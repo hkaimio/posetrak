@@ -535,39 +535,49 @@ def cmd_export(
     except Exception as exc:
         fail(f"Cannot open source session: {exc}")
 
-    # Resolve prefixes against the source DB
-    anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, tracking_run_ids)
-
-    resolved_scope = ExportScope(scope) if scope else _default_scope(anchor)
-
-    click.echo(f"Source:  {session_path}", err=True)
-    click.echo(f"Output:  {output_path}", err=True)
-    click.echo(f"Scope:   {resolved_scope.value}", err=True)
-    if dry_run:
-        click.echo("Mode:    dry-run (no files written)", err=True)
-    if skip_set:
-        click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
-    click.echo("", err=True)
-
     dst = None
-    if not dry_run:
-        try:
-            dst = create_session(output_path)
-        except FileExistsError as exc:
-            fail(str(exc))
+    created_output = False
+    try:
+        # Resolve prefixes against the source DB
+        anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, tracking_run_ids)
 
-    result = export_trials(
-        src, dst, anchor,
-        scope=resolved_scope,
-        include_cache=include_cache,
-        skip_tables=skip_set,
-        on_progress=lambda msg: click.echo(msg, err=True),
-        dry_run=dry_run,
-    )
+        resolved_scope = ExportScope(scope) if scope else _default_scope(anchor)
 
-    src.close()
-    if dst is not None:
-        dst.close()
+        click.echo(f"Source:  {session_path}", err=True)
+        click.echo(f"Output:  {output_path}", err=True)
+        click.echo(f"Scope:   {resolved_scope.value}", err=True)
+        if dry_run:
+            click.echo("Mode:    dry-run (no files written)", err=True)
+        if skip_set:
+            click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
+        click.echo("", err=True)
+
+        if not dry_run:
+            try:
+                dst = create_session(output_path)
+                created_output = True
+            except FileExistsError as exc:
+                fail(str(exc))
+
+        result = export_trials(
+            src, dst, anchor,
+            scope=resolved_scope,
+            include_cache=include_cache,
+            skip_tables=skip_set,
+            on_progress=lambda msg: click.echo(msg, err=True),
+            dry_run=dry_run,
+        )
+    except ValueError as exc:
+        if dst is not None:
+            dst.close()
+            dst = None
+        if created_output:
+            output_path.unlink()
+        fail(str(exc))
+    finally:
+        src.close()
+        if dst is not None:
+            dst.close()
 
     click.echo("", err=True)
     errors = [t for t in result.tables if t.error]

@@ -60,10 +60,6 @@ class CamCalibState:
     last_frame: int = 0               # capture_videos.last_video_frame
 
 
-
-
-
-
 @dataclass
 class CamPosObs:
     """User-placed observation of one camera's world position in another camera's view.
@@ -75,8 +71,6 @@ class CamPosObs:
     observer: str               # video_id of the camera whose view we're looking at
     subject: str                # video_id of the camera whose position is being observed
     pixel: tuple[float, float]  # observed pixel in observer's (distorted) image
-
-
 
 
 @dataclass
@@ -1666,8 +1660,6 @@ def load_control_points(
 # piggybacks on the rest of run_calibration's solved cameras) -- only the
 # marker's own 6 DOF are recovered, from per-corner pixel observations
 # across >= 2 cameras. Validated in test_marker_pose_prototype.py.
-
-
 
 
 def project_marker_corners(

@@ -482,6 +482,8 @@ def export_trials(
         result.tables.append(TableResult(table="<resolve>", rows_copied=0, error=str(exc)))
         return result
 
+    # Admission errors reject the entire export before copying, unlike recoverable
+    # per-table copy failures recorded in result.tables. Skipping cannot preserve policy closure.
     from .time_maps import load_time_map
     for config_id in sorted(plan.sync_config_ids):
         if load_time_map(src, config_id) is not None:

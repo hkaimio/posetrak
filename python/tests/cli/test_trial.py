@@ -406,6 +406,51 @@ class TestTrialList:
 
 
 class TestExportCommand:
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_policy_export_refusal_leaves_no_output_and_can_be_retried(
+        self, cli_runner: CliRunner, tmp_path: Path, monkeypatch, dry_run: bool,
+    ) -> None:
+        from posetrak.db.time_maps import import_time_map
+        import posetrak.cli.trial as commands
+
+        src = tmp_path / "source.db"
+        ids = _make_full_session(src)
+        conn = open_session(src)
+        fixture = Path(__file__).resolve().parents[3] / "testdata/optical-neutral-v3.json"
+        document = json.loads(fixture.read_text(encoding="utf-8"))["expected_time_map"]
+        video = document["videos"]["a"]
+        video.update(camera_id=ids["camera_inst"], mode_id=ids["camera_mode"])
+        document["videos"] = {ids["video"]: video}
+        config = import_time_map(conn, ids["capture"], document, verify_sources=False)
+        conn.commit()
+        conn.close()
+        connections = []
+        open_source = commands.open_source_readonly
+        create_output = commands.create_session
+
+        def track_open(factory, *args):
+            connection = factory(*args)
+            connections.append(connection)
+            return connection
+
+        monkeypatch.setattr(commands, "open_source_readonly", lambda path: track_open(open_source, path))
+        monkeypatch.setattr(commands, "create_session", lambda path: track_open(create_output, path))
+        output = tmp_path / "export.db"
+        args = ["--session", str(src), "export", str(output), "--trial", ids["trial"], "--scope", "full"]
+        if dry_run:
+            args.append("--dry-run")
+        for _ in range(2):
+            result = cli_runner.invoke(main, args)
+            assert result.exit_code != 0
+            assert f"Trial export refuses policy configuration {config}" in result.output
+            assert "complete policy-table transfer is not supported" in result.output
+            assert "Traceback" not in result.output and "FileExistsError" not in result.output
+            assert not output.exists()
+            assert isinstance(result.exception, SystemExit)
+            for connection in connections:
+                with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                    connection.execute("SELECT 1")
+
     def test_export_capture(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         src = tmp_path / "src.db"
         ids = _make_full_session(src)

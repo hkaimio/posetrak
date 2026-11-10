@@ -144,6 +144,8 @@ class _WireValidator:
                     and type(row["pts_segment"]) is int,
                     "Invalid canonical frame address",
                 )
+                require(-(2**63) < row["pts"] < 2**63, "Native PTS outside signed integer range")
+                require(row["pts_segment"] >= 0, "Invalid native PTS domain")
                 require(Fraction(row["time_base"]) > 0, "Invalid native time base")
                 current = Fraction(row["pts"]) * Fraction(row["time_base"])
                 if row["pts_segment"] != domain:
@@ -367,5 +369,5 @@ def validate_wire(document):
         return _WireValidator(document).snapshot
     except SyncLoadError:
         raise
-    except (KeyError, TypeError, ValueError, OverflowError, IndexError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError, IndexError, AttributeError) as error:
         raise SyncLoadError(str(error)) from error

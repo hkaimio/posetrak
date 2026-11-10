@@ -122,3 +122,49 @@ def test_inverse_cache_is_worker_owned_and_snapshot_can_be_rebound():
         result = executor.submit(wrong_worker).result()
     assert result.frame_address.ordinal == 10
     assert not timeline._inverse_cache
+
+
+def test_native_typed_query_section_has_no_wire_node_operations():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[3] / "cpp/src/core/time_map.cpp").read_text(
+        encoding="utf-8"
+    )
+    query = source[source.index("VideoTiming const* TimeMap::video(") :]
+    for forbidden in (
+        "nlohmann::",
+        "J::",
+        "J(",
+        "to_wire(",
+        ".dump(",
+        ".parse(",
+        "policy_for(",
+        "optional_wire(",
+        ".document(",
+    ):
+        assert forbidden not in query, forbidden
+
+
+@pytest.mark.parametrize(
+    "change", ["negative_domain", "unsigned_overflow", "float_ordinal", "wrong_uncertainty_shape"]
+)
+def test_published_native_identity_ranges_are_validated(change):
+    from posetrak.sync.identity import frame_ledger_id
+
+    data = document()
+    ledger = data["videos"]["video"]["ledger"]
+    if change == "negative_domain":
+        for row in ledger["frames"]:
+            row["pts_segment"] = -1
+        data["videos"]["video"]["intervals"] = [
+            dict(first_frame=0, end_frame=100, support="invalid")
+        ]
+    elif change == "unsigned_overflow":
+        ledger["frames"][0]["pts"] = 2**64 - 1
+    elif change == "float_ordinal":
+        ledger["frames"][0]["ordinal"] = 0.0
+    else:
+        data["videos"]["video"]["models"][0]["uncertainty"] = None
+    ledger["id"] = frame_ledger_id(ledger)
+    with pytest.raises(SyncLoadError):
+        TimeMap(data)

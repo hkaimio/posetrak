@@ -7,14 +7,15 @@ never used by this reader. The optical acquisition fitter currently has a
 near-unit-rate envelope; a reader supporting slow-motion scales does not
 automatically qualify that fitter for them.
 
-Python clock values and results are frozen typed records. `TimeMap(document)`
+Python clock values and results are frozen typed records; native values publish
+owned const data through typed handles. `TimeMap(document)`
 validates the wire input once and retains an immutable snapshot; `document` and
 `TimeEstimate.to_dict()` are explicit serialization boundaries. `videos` returns
 read-only typed metadata. Finite clocks that collapse successive supported mapped
 times raise `SyncLoadError` during parsing. Inverse-query scratch belongs to one
 worker evaluator, which can be rebound to the same snapshot without reparsing.
 The [interface table](optical-sync-integration.md#consumer-interface) distinguishes
-implemented Python types from proposed job/native APIs.
+implemented clock/Python-job APIs from proposed native-job APIs.
 
 `posetrak.db.timed_observations.build_sync_job` loads a policy once and verifies
 producer/sequence/camera/reference bindings before returning `SyncJobContext`.

@@ -122,7 +122,7 @@ void Camera::set_sync_points(std::vector<SyncPoint> const& points) {
 }
 
 void Camera::set_time_map(std::shared_ptr<TimeMap const> map, std::string video_id) {
-    if (!map || !map->document().at("videos").contains(video_id))
+    if (!map || !map->video(video_id))
         throw std::invalid_argument("Missing policy video outcome");
     time_map_ = std::move(map);
     policy_video_id_ = std::move(video_id);

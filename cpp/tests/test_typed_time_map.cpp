@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Harri Kaimio
+// SPDX-License-Identifier: Apache-2.0
+#include <posetrak/core/time_map.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <fstream>
+#include <future>
+#include <limits>
+#include <type_traits>
+using namespace posetrak;
+namespace {
+nlohmann::json typed_document() {
+    nlohmann::json fixture;
+    std::ifstream("testdata/optical-neutral-v3.json") >> fixture;
+    return fixture.at("expected_time_map");
+}
+}  // namespace
+static_assert(!std::is_assignable_v<decltype((std::declval<FrameAddress const&>().value().pts)),
+                                    std::optional<std::int64_t>>);
+static_assert(!std::is_assignable_v<decltype((std::declval<TimeEstimate const&>().value().time_s)),
+                                    std::optional<double>>);
+static_assert(!std::is_assignable_v<
+              decltype((std::declval<FrameLedger const&>().value().frames[0].pts)), std::int64_t>);
+static_assert(std::is_same_v<decltype(std::declval<TimeMap const&>().estimate_frame(
+                                 std::declval<FrameAddress const&>())),
+                             TimeEstimate>);
+
+TEST_CASE("Typed policy values own immutable frame identity and preserve wire serialization",
+          "[time_map]") {
+    auto doc = typed_document();
+    TimeMap map(doc);
+    auto a = map.canonical_address("a", 0);
+    auto result = map.estimate_frame(a);
+    REQUIRE(result.usable());
+    CHECK(result.value().time_s == std::optional<double>(-.5));
+    CHECK(result.frame_address()->value().ordinal == 0);
+    REQUIRE(result.value().uncertainty);
+    CHECK_FALSE(result.value().uncertainty->value().evaluated_clock_variance_s2);
+    CHECK(map.document() == doc);
+    doc["videos"]["a"]["ledger"]["frames"][0]["pts"] = 99999;
+    CHECK(map.canonical_address("a", 0).value().pts == std::optional<std::int64_t>(1200));
+    auto rejected = map.estimate_frame(FrameAddress({"a", 0, "unverified"}));
+    CHECK_FALSE(rejected.usable());
+    CHECK(rejected.reason().code == ReasonCode::FrameAddressMismatch);
+}
+TEST_CASE("Mapped precision collapse is rejected before native queries", "[time_map]") {
+    auto doc = typed_document();
+    doc["videos"]["a"]["models"][0]["offset_s"] = 1e16;
+    try {
+        TimeMap invalid(doc);
+        FAIL("Unrepresentable clock was accepted");
+    } catch (SyncLoadError const& error) {
+        CHECK(error.code() == "numeric_precision");
+        CHECK(error.path() == "$.videos.a.models.observed-0");
+    }
+}
+TEST_CASE("Typed snapshots can be rebound without sharing inverse scratch", "[time_map]") {
+    auto doc = typed_document();
+    TimeMap map(doc);
+    auto snapshot = map.snapshot();
+    auto future = std::async(std::launch::async, [&] {
+        bool rejected = false;
+        try {
+            (void)map.estimate_at_time("a", -.5);
+        } catch (std::logic_error const&) {
+            rejected = true;
+        }
+        if (!rejected)
+            throw std::runtime_error("Cross-worker inverse query was accepted");
+        TimeMap local(snapshot);
+        return local.estimate_at_time("a", -.5);
+    });
+    auto result = future.get();
+    REQUIRE(result.usable());
+    CHECK(result.frame_address()->value().ordinal == 0);
+    CHECK(snapshot == map.snapshot());
+}
+TEST_CASE("Typed unusable estimates preserve custom reasons and unknown uncertainty",
+          "[time_map]") {
+    auto doc = typed_document();
+    TimeMap map(doc);
+    auto result = map.estimate_frame(map.canonical_address("d", 0));
+    CHECK_FALSE(result.usable());
+    CHECK(result.reason().code == ReasonCode::OtherUnsupported);
+    CHECK(result.reason().wire_reason == "uncalibrated_reference");
+    REQUIRE(result.value().uncertainty);
+    CHECK_FALSE(result.value().uncertainty->value().evaluated_clock_variance_s2);
+    CHECK(to_wire(result)["reason"] == "uncalibrated_reference");
+}
+
+TEST_CASE("Native typed parse rejects identity coercion and malformed uncertainty", "[time_map]") {
+    for (int kind = 0; kind < 4; ++kind) {
+        auto doc = typed_document();
+        auto& video = doc["videos"]["a"];
+        auto& ledger = video["ledger"];
+        if (kind == 0) {
+            for (auto& row : ledger["frames"])
+                row["pts_segment"] = -1;
+            video["intervals"] = {{{"first_frame", 0}, {"end_frame", 241}, {"support", "invalid"}}};
+        }
+        if (kind == 1)
+            ledger["frames"][0]["pts"] = std::numeric_limits<std::uint64_t>::max();
+        if (kind == 2)
+            ledger["frames"][0]["ordinal"] = 0.;
+        if (kind == 3)
+            video["models"][0]["uncertainty"] = nullptr;
+        ledger["id"] = frame_ledger_id(ledger);
+        CHECK_THROWS_AS(TimeMap(doc), SyncLoadError);
+    }
+}

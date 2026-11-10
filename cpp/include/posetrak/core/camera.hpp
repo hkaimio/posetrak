@@ -132,13 +132,13 @@ class Camera {
     void set_fps(double fps);
 
     /// @brief Set synchronization points for frame-to-timestamp conversion
-    /// @param points Synchronization points (frame_idx → timestamp)
+    /// @param points Synchronization points (frame_idx â†’ timestamp)
     void set_sync_points(std::vector<SyncPoint> const& points);
 
     void set_time_map(std::shared_ptr<TimeMap const> map, std::string video_id);
     bool has_policy_timing() const { return static_cast<bool>(time_map_); }
     std::string const& policy_video_id() const { return policy_video_id_; }
-    nlohmann::json const& policy_document() const { return time_map_->document(); }
+    nlohmann::json policy_document() const { return time_map_->document(); }
     nlohmann::json time_for_frame(uint32_t frame, std::string const& index_space_id) const;
     nlohmann::json time_for_observation(uint32_t frame, std::string const& index_space_id,
                                         nlohmann::json const& location) const;
@@ -215,10 +215,10 @@ class Camera {
     /// Must be called when loading cameras from the DB so that undistort()
     /// normalises input pixels correctly using K_original rather than K_new.
     /// If never called, K_original defaults to K_new (undistorted matrix).
-    /// @param K 3×3 camera matrix for the original distorted image space
+    /// @param K 3Ã—3 camera matrix for the original distorted image space
     void set_K_original(Eigen::Matrix3d const& K);
 
-    /// @brief Remove distortion from distorted pixel coordinates → undistorted pixel space.
+    /// @brief Remove distortion from distorted pixel coordinates â†’ undistorted pixel space.
     ///
     /// Input is assumed to be in distorted pixel space (K_original coordinates).
     /// Output is in undistorted pixel space (K_new / intrinsics_ coordinates).

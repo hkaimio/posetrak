@@ -13,6 +13,7 @@ test_sources = files(
   'test_state.cpp',
   'test_skeleton.cpp',
   'test_camera.cpp',
+  'test_typed_time_map.cpp',
   'test_observation.cpp',
   'test_config.cpp',
 

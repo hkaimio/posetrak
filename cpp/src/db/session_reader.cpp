@@ -1060,9 +1060,9 @@ SessionReader::load_cameras(std::string const& session_id,
 
         if (policy_map) {
             std::vector<std::string> videos;
-            for (auto const& item : policy_map->document().at("videos").items())
-                if (item.value().at("camera_id") == row.instance_id)
-                    videos.push_back(item.key());
+            for (auto const& item : policy_map->videos())
+                if (item.camera_id == std::optional<std::string>(row.instance_id))
+                    videos.push_back(item.video_id);
             if (videos.size() != 1)
                 throw std::runtime_error(
                     "Policy camera requires exactly one chapter-specific video outcome");

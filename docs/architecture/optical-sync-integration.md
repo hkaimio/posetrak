@@ -95,8 +95,8 @@ keypoint is expressed in the calibration's pixel coordinates.
 ## Consumer interface
 
 Python clock values, parsing, job binding, returned reports and a typed body-label
-DB reader are implemented. Native equivalents remain proposed in the status table
-below. Configuration repositories and chunked streams are separate proposed
+DB reader are implemented. Native clock values and parsing are implemented;
+native job/reader bindings remain proposed in the status table below. Configuration repositories and chunked streams are separate proposed
 boundaries. Existing legacy admission guards remain active.
 
 ### Configuration and job binding
@@ -116,18 +116,18 @@ reloading complete ledgers or repeating cross-camera compatibility checks.
 | Type | Fields / contract | Python | C++ |
 |---|---|---|---|
 | `FrameAddress` | `video_id`, `ordinal`, `index_space_id`, optional `pts`, `time_base`, `pts_segment` | Implemented frozen/slotted value | Proposed |
-| `NativeFrame` | `ordinal`, exact integer `pts`, rational-string `time_base`, `pts_segment` | Implemented | Proposed |
-| `FrameLedger` | `id`, `source_sha256`, `decoder`, `stream_index`, `transform_id`, tuple `frames`, tuple `translations` | Implemented | Proposed |
-| `IndexSpace` | `id`, `source_sha256`, `decoder`, tuple `rows`; each translation row adds `canonical_ordinal` to native identity | Implemented | Proposed |
-| `TimeReference` | `id`, `kind`, optional tuple `location`, `calibration_status`, opaque `wire_json` | Implemented | Proposed |
-| `TimingUncertainty` | optional tuple covariance, `reference_pts_s`, `systematic_status`, opaque `wire_json`, optional `evaluated_clock_variance_s2`, `evaluated`, optional `readout_spread_s` | Implemented | Proposed |
-| `ClockModel` | `id`, `pts_segment`, `rate`, `offset_s`, enum `source_kind`, typed `reference`, `uncertainty`, optional `temporal_calibration`, opaque `wire_json` | Implemented | Proposed |
-| `SupportInterval` | `first_frame`, `end_frame`, optional `model_id`, enum `support`, `evidence`, typed `reason`, optional `qualification`, opaque `wire_json` | Implemented | Proposed |
-| `TimeEstimate` | `usable`, typed `reason`, optional typed `frame_address`, optional `producer_ordinal`, accepted/candidate seconds, optional tuple integration interval/location, reference/support/evidence/calibration/model/policy/qualification identities, typed uncertainty, optional selection offset | Implemented | Proposed |
-| `Policy` | `id`, existing boolean flags, opaque `wire_json` retaining supplied fields | Implemented | Proposed |
-| `ImageLocation` | `u`, `v`, coordinate domain, transform ID, optional tuple footprint | Implemented | Proposed |
-| `TimingReason` | `wire_reason`, derived enum code; custom unsupported reasons round-trip unchanged | Implemented | Proposed |
-| `ReasonCode`, `SupportKind`, `SourceKind`, `SelectionMode` | Enumerated reason/support/source/selection conventions | Implemented | Proposed |
+| `NativeFrame` | `ordinal`, exact integer `pts`, rational-string `time_base`, `pts_segment` | Implemented | Implemented |
+| `FrameLedger` | `id`, `source_sha256`, `decoder`, `stream_index`, `transform_id`, tuple `frames`, tuple `translations` | Implemented | Implemented |
+| `IndexSpace` | `id`, `source_sha256`, `decoder`, tuple `rows`; each translation row adds `canonical_ordinal` to native identity | Implemented | Implemented |
+| `TimeReference` | `id`, `kind`, optional tuple `location`, `calibration_status`, opaque `wire_json` | Implemented | Implemented |
+| `TimingUncertainty` | optional tuple covariance, `reference_pts_s`, `systematic_status`, opaque `wire_json`, optional `evaluated_clock_variance_s2`, `evaluated`, optional `readout_spread_s` | Implemented | Implemented |
+| `ClockModel` | `id`, `pts_segment`, `rate`, `offset_s`, enum `source_kind`, typed `reference`, `uncertainty`, optional `temporal_calibration`, opaque `wire_json` | Implemented | Implemented |
+| `SupportInterval` | `first_frame`, `end_frame`, optional `model_id`, enum `support`, `evidence`, typed `reason`, optional `qualification`, opaque `wire_json` | Implemented | Implemented |
+| `TimeEstimate` | `usable`, typed `reason`, optional typed `frame_address`, optional `producer_ordinal`, accepted/candidate seconds, optional tuple integration interval/location, reference/support/evidence/calibration/model/policy/qualification identities, typed uncertainty, optional selection offset | Implemented | Implemented |
+| `Policy` | `id`, existing boolean flags, opaque `wire_json` retaining supplied fields | Implemented | Implemented |
+| `ImageLocation` | `u`, `v`, coordinate domain, transform ID, optional tuple footprint | Implemented | Implemented |
+| `TimingReason` | `wire_reason`, derived enum code; custom unsupported reasons round-trip unchanged | Implemented | Implemented |
+| `ReasonCode`, `SupportKind`, `SourceKind`, `SelectionMode` | Enumerated reason/support/source/selection conventions | Implemented | Implemented |
 | `SyncConfig` | Legacy/policy variant with configuration identity and capabilities | Proposed repository API | Proposed |
 | `ConsumerRequirements` | Supported `capabilities`, optional `reference_kind`, `reference_id`, `epoch_id`; repository-format admission remains separate | Implemented | Proposed |
 | `ProducerBinding` | Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance | Implemented | Proposed |
@@ -225,6 +225,32 @@ prevents completion. Nothing writes a timing summary to stderr in this entry poi
 The Python repository and chunked delivery interfaces remain proposed. Current
 `require_legacy_consumer` guards and legacy loader behavior are unchanged.
 
+Native clock API:
+
+```cpp
+TimeMap clock(wire_document);
+auto address = clock.canonical_address(video_id, native_ordinal);
+TimeEstimate estimate = clock.estimate_frame(address);
+auto pixel = clock.estimate_observation(address, typed_location);
+auto selected = clock.estimate_at_time(video_id, shared_seconds, SelectionMode::Nearest);
+auto const& fields = estimate.value();
+auto wire_result = to_wire(estimate);       // explicit serialization boundary
+```
+
+Native published values own `shared_ptr<const Data>` with const accessors. A
+handle can be replaced without mutating its copies; nested frames, covariance and
+coordinates have no mutable access through a published value. Native frames cache
+validated rational components and native seconds. The immutable snapshot contains
+no JSON frame graph. The `TimeMap` facade owns bounded inverse scratch for one
+worker and rejects cross-worker inverse calls; rebinding a snapshot creates a new
+evaluator without validation or ledger parsing. The old JSON query names are
+compatibility serializers, not the typed clock entry points.
+
+Camera setup reads typed metadata and binds a typed snapshot. Native DB
+measurement loops still use the compatibility serializers until the job-context
+reader migration; no JSON-free measurement-loop claim applies to that adapter path.
+The legacy camera archive remains an explicit boundary serializer.
+
 Proposed C++ signatures (ID wrappers, immutable structs and enums are implied):
 
 ```cpp
@@ -275,7 +301,7 @@ class TimedFrameStream {
 | Outcome | Proposed representation | Consumer action |
 |---|---|---|
 | Configuration has an unsupported/wrong format | Exception `UnsupportedSyncFormat`; also used by both thin loaders. | Refuse that consumer/configuration combination. |
-| Missing/corrupt stored policy, invalid schema or unsupported required capability | Python exception `SyncLoadError(message, *, code, path)` is implemented; the native equivalent remains proposed. | Report a configuration load failure; do not substitute anchors/FPS. |
+| Missing/corrupt stored policy, invalid schema or unsupported required capability | Exception `SyncLoadError`, with code and path, in both languages. | Report a configuration load failure; do not substitute anchors/FPS. |
 | Unverified producer, wrong video/ledger/owner or transform binding | Python exception `ProducerBindingError`; native equivalent proposed. | Stop the job and obtain a verified producer registration. |
 | Incompatible common epoch/reference across the selected cameras | Python exception `SyncReferenceError` from `SyncJobContext.build`; native equivalent proposed. | Refuse fusion of that camera set. |
 | Valid input has unsupported, contradictory or forbidden predicted time | Returned `TimeEstimate(usable=false, reason=...)`. | Skip the measurement; the reader records it in `TimingReport`. |

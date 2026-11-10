@@ -88,13 +88,12 @@ std::string content_id(J const& value) {
 }
 void require(bool ok, char const* message) {
     if (!ok)
-        throw std::invalid_argument(message);
+        throw SyncLoadError(message);
 }
 bool finite(J const& v) {
     return v.is_number() && std::isfinite(v.get<double>());
 }
-std::pair<int64_t, int64_t> native_fraction(J const& r) {
-    auto tb = r.at("time_base").get<std::string>();
+std::pair<int64_t, int64_t> native_fraction(int64_t pts, std::string const& tb) {
     auto slash = tb.find('/');
     auto integer = [](std::string const& text) {
         size_t end = 0;
@@ -105,7 +104,6 @@ std::pair<int64_t, int64_t> native_fraction(J const& r) {
     int64_t n = integer(tb.substr(0, slash)),
             d = slash == std::string::npos ? 1 : integer(tb.substr(slash + 1));
     require(n > 0 && d > 0, "Invalid native time base");
-    auto pts = r.at("pts").get<int64_t>();
     require(pts != std::numeric_limits<int64_t>::min(),
             "PTS outside supported exact integer range");
     auto factor = std::gcd(pts, d);
@@ -117,6 +115,14 @@ std::pair<int64_t, int64_t> native_fraction(J const& r) {
     require(pts == 0 || std::abs(pts) <= std::numeric_limits<int64_t>::max() / n,
             "PTS ratio outside supported exact integer range");
     return {pts * n, d};
+}
+std::pair<int64_t, int64_t> native_fraction(J const& r) {
+    require(r.at("pts").is_number_integer(), "Native PTS must be an integer");
+    require(!r.at("pts").is_number_unsigned() ||
+                r.at("pts").get<std::uint64_t>() <=
+                    static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()),
+            "Native PTS outside signed integer range");
+    return native_fraction(r.at("pts").get<int64_t>(), r.at("time_base").get<std::string>());
 }
 double seconds(J const& r) {
     auto [n, d] = native_fraction(r);
@@ -164,19 +170,159 @@ J policy_for(J const& base, J const& extra) {
             base.at("id").get<std::string>() + ":query-" + content_id(overrides).substr(0, 16);
     return p;
 }
-J reject(J r, std::string const& reason) {
-    r["usable"] = false;
-    r["reason"] = reason;
-    r["candidate_time_s"] = r["time_s"];
-    r["time_s"] = nullptr;
-    return r;
-}
 J const& model_for(J const& video, J const& id) {
     for (auto const& model : video.at("models"))
         if (model.at("id") == id)
             return model;
     throw std::invalid_argument("Missing clock model");
 }
+// Wire parsing/serialization helpers. None are called by typed measurement queries.
+template <class T>
+std::optional<T> optional_field(J const& value, char const* key) {
+    if (!value.contains(key) || value[key].is_null())
+        return std::nullopt;
+    return value[key].get<T>();
+}
+NativeFrame parse_native_frame(J const& r) {
+    auto [n, d] = native_fraction(r);
+    return {r.at("ordinal").get<std::uint64_t>(),
+            r.at("pts").get<std::int64_t>(),
+            r.at("time_base").get<std::string>(),
+            r.at("pts_segment").get<int>(),
+            static_cast<double>(n) / static_cast<double>(d),
+            n,
+            d};
+}
+TimingPolicy parse_policy(J const& p) {
+    return TimingPolicy({p.at("id").get<std::string>(), p.value("allow_interpolation", true),
+                         p.value("allow_extrapolation", false), p.value("allow_coarse", false),
+                         p.value("allow_reference_approximation", false),
+                         p.value("require_integration_interval", false), p.dump()});
+}
+ClockModel parse_clock_model(J const& model) {
+    auto const& ref = model.at("reference");
+    TimeReferenceData reference{ref.at("id").get<std::string>(), ref.at("kind").get<std::string>(),
+                                optional_field<std::array<double, 2>>(ref, "location"),
+                                ref.value("calibration_status", "unknown"), ref.dump()};
+    auto u = model.value("uncertainty", J::object());
+    require(u.is_object(), "Uncertainty must be an object");
+    TimingUncertaintyData uncertainty;
+    uncertainty.covariance = optional_field<std::array<std::array<double, 2>, 2>>(u, "covariance");
+    uncertainty.reference_pts_s = optional_field<double>(u, "reference_pts_s");
+    uncertainty.systematic_status = u.value("systematic_status", "unknown");
+    uncertainty.wire_json = u.dump();
+    std::optional<ReadoutCalibration> calibration;
+    if (model.contains("temporal_calibration") && !model["temporal_calibration"].is_null()) {
+        auto const& c = model["temporal_calibration"];
+        calibration =
+            ReadoutCalibration{c.at("id").get<std::string>(),
+                               c.at("status").get<std::string>(),
+                               optional_field<std::string>(c, "mode_id"),
+                               optional_field<std::string>(c, "transform_id"),
+                               c.at("row_s_per_pixel").get<double>(),
+                               c.at("column_s_per_pixel").get<double>(),
+                               c.value("integration_center_verified", false),
+                               c.value("exposure_verified", false),
+                               optional_field<double>(c, "reference_to_integration_center_s"),
+                               optional_field<double>(c, "exposure_duration_s")};
+    }
+    return ClockModel({model.at("id").get<std::string>(), model.at("pts_segment").get<int>(),
+                       model.at("rate").get<double>(), model.at("offset_s").get<double>(),
+                       source_kind(model.at("source_kind").get<std::string>()),
+                       TimeReference(std::move(reference)),
+                       TimingUncertainty(std::move(uncertainty)), std::move(calibration),
+                       model.dump()});
+}
+SupportInterval parse_interval(J const& value) {
+    std::optional<Qualification> q;
+    if (value.contains("qualification") && !value["qualification"].is_null()) {
+        auto const& item = value["qualification"];
+        auto number = [&](char const* key) -> std::optional<double> {
+            return item.contains(key) && finite(item[key]) ? std::optional(item[key].get<double>())
+                                                           : std::nullopt;
+        };
+        q = Qualification{optional_field<std::string>(item, "id"),
+                          optional_field<std::string>(item, "status"), number("max_gap_s"),
+                          number("anchor_pts_s"), number("max_prediction_age_s")};
+    }
+    return SupportInterval(
+        {value.at("first_frame").get<int>(), value.at("end_frame").get<int>(),
+         optional_field<std::string>(value, "model_id"),
+         support_kind(value.at("support").get<std::string>()), value.value("evidence", "none"),
+         TimingReason(value.value("reason", "unsupported_interval")), std::move(q), value.dump()});
+}
+IndexSpace parse_index_space(J const& value) {
+    IndexSpaceData data{value.at("id").get<std::string>(),
+                        value.at("source_sha256").get<std::string>(),
+                        value.at("decoder").get<std::string>(),
+                        {}};
+    for (auto const& r : value.at("rows"))
+        data.rows.push_back({parse_native_frame(r), r.at("canonical_ordinal").get<int>()});
+    return IndexSpace(std::move(data));
+}
+ClockModelData const& typed_model(VideoTiming const& video, std::string const& id) {
+    for (auto const& model : video.models)
+        if (model.value().id == id)
+            return model.value();
+    throw SyncLoadError("Missing clock model");
+}
+TimeEstimate typed_reject(TimeEstimateData data, std::string const& reason) {
+    data.usable = false;
+    data.reason = TimingReason(reason);
+    data.candidate_time_s = data.time_s;
+    data.time_s.reset();
+    return TimeEstimate(std::move(data));
+}
+FrameAddress parse_address(J const& a) {
+    auto ordinal = a.at("ordinal").is_number_integer() ? a.at("ordinal").get<std::int64_t>() : -1;
+    return FrameAddress(
+        {a.at("video_id").get<std::string>(), ordinal, a.at("index_space_id").get<std::string>(),
+         optional_field<std::int64_t>(a, "pts"), optional_field<std::string>(a, "time_base"),
+         optional_field<int>(a, "pts_segment")});
+}
+ImageLocation parse_location(J const& loc) {
+    return ImageLocation({loc.at("u").get<double>(), loc.at("v").get<double>(),
+                          loc.value("coordinate_domain", "native-distorted-pixels"),
+                          loc.value("transform_id", "native-v1"),
+                          optional_field<std::array<double, 4>>(loc, "footprint")});
+}
+J frame_wire(NativeFrame const& r) {
+    return {{"ordinal", r.ordinal},
+            {"pts", r.pts},
+            {"time_base", r.time_base},
+            {"pts_segment", r.pts_segment}};
+}
+J ledger_wire(FrameLedger const& value) {
+    auto const& ledger = value.value();
+    auto frames = J::array(), translations = J::array();
+    for (auto const& r : ledger.frames)
+        frames.push_back(frame_wire(r));
+    for (auto const& item : ledger.translations) {
+        auto const& t = item.value();
+        auto rows = J::array();
+        for (auto const& row : t.rows) {
+            auto r = frame_wire(row.native);
+            r["canonical_ordinal"] = row.canonical_ordinal;
+            rows.push_back(std::move(r));
+        }
+        translations.push_back({{"id", t.id},
+                                {"source_sha256", t.source_sha256},
+                                {"decoder", t.decoder},
+                                {"rows", std::move(rows)}});
+    }
+    return {{"id", ledger.id},
+            {"source_sha256", ledger.source_sha256},
+            {"decoder", ledger.decoder},
+            {"stream_index", ledger.stream_index},
+            {"transform_id", ledger.transform_id},
+            {"frames", std::move(frames)},
+            {"translations", std::move(translations)}};
+}
+template <class T>
+J optional_wire(std::optional<T> const& value) {
+    return value ? J(*value) : J();
+}
+
 }  // namespace
 
 std::string frame_ledger_bytes(nlohmann::json const& ledger) {
@@ -192,7 +338,10 @@ std::string frame_ledger_id(nlohmann::json const& ledger) {
     return content_id(identity);
 }
 
-TimeMap::TimeMap(J document) : document_(std::move(document)) {
+TimeMap::TimeMap(J document, std::string config_id) try
+    : config_id_(std::move(config_id)), worker_id_(std::this_thread::get_id()) {
+    auto const& document_ = document;
+    std::vector<VideoTiming> typed_videos;
     require(document_.at("schema") == "posetrak.time-map.v1", "Unsupported time-map schema");
     std::set<std::string> capabilities{"frame-ledger-v1", "support-intervals-v1",
                                        "spatial-reference-v1"};
@@ -202,7 +351,8 @@ TimeMap::TimeMap(J document) : document_(std::move(document)) {
             "Policy identity required");
     policy_for(document_.at("policy"), J::object());
     require(!document_.at("videos").empty(), "Time map requires videos");
-    for (auto const& video : document_.at("videos")) {
+    for (auto const& video_item : document_.at("videos").items()) {
+        auto const& video = video_item.value();
         auto const& ledger = video.at("ledger");
         require(!ledger.at("source_sha256").get<std::string>().empty() &&
                     ledger.at("source_sha256") == video.at("source_sha256") &&
@@ -215,9 +365,6 @@ TimeMap::TimeMap(J document) : document_(std::move(document)) {
                     ledger.at("transform_id").is_string() &&
                     !ledger.at("transform_id").get<std::string>().empty(),
                 "Ledger decoder/stream/transform provenance required");
-        auto identity = ledger;
-        identity.erase("id");
-        identity["translations"] = J::array();
         require(frame_ledger_id(ledger) == ledger.at("id").get<std::string>(),
                 "Canonical ledger identity mismatch");
         if (video.contains("coordinate_transforms"))
@@ -231,7 +378,15 @@ TimeMap::TimeMap(J document) : document_(std::move(document)) {
                         require(finite(x), "Nonfinite coordinate transform");
                 }
             }
+        FrameLedgerData typed_ledger{ledger.at("id").get<std::string>(),
+                                     ledger.at("source_sha256").get<std::string>(),
+                                     ledger.at("decoder").get<std::string>(),
+                                     ledger.at("stream_index").get<int>(),
+                                     ledger.at("transform_id").get<std::string>(),
+                                     {},
+                                     {}};
         auto const& frames = ledger.at("frames");
+        typed_ledger.frames.reserve(frames.size());
         require(frames.size() >= 2 &&
                     frames.size() <= static_cast<size_t>(std::numeric_limits<int>::max()),
                 "Ledger frame count outside supported range");
@@ -239,17 +394,22 @@ TimeMap::TimeMap(J document) : document_(std::move(document)) {
         double previous = 0;
         for (size_t i = 0; i < frames.size(); ++i) {
             auto const& r = frames[i];
-            require(r.at("ordinal") == i && r.at("pts").is_number_integer() &&
-                        r.at("pts_segment").is_number_integer(),
+            require(r.at("ordinal").is_number_integer() && r.at("ordinal") == i &&
+                        r.at("pts").is_number_integer() && r.at("pts_segment").is_number_integer(),
                     "Invalid frame address");
+            require(r.at("pts_segment").get<std::uint64_t>() <=
+                        static_cast<std::uint64_t>(std::numeric_limits<int>::max()),
+                    "Invalid native PTS domain");
             auto d = r.at("pts_segment").get<int>();
-            double s = seconds(r);
+            auto typed_row = parse_native_frame(r);
+            double s = typed_row.seconds;
             if (d != domain) {
                 require(d == domain + 1, "Invalid PTS-domain sequence");
                 domain = d;
             } else
                 require(s > previous, "Non-increasing PTS inside a domain");
             previous = s;
+            typed_ledger.frames.push_back(std::move(typed_row));
         }
         for (auto const& translation : ledger.value("translations", J::array())) {
             auto identity = translation;
@@ -272,6 +432,9 @@ TimeMap::TimeMap(J document) : document_(std::move(document)) {
                 previous_ordinal = ordinal;
             }
         }
+        for (auto const& t : ledger.value("translations", J::array()))
+            typed_ledger.translations.push_back(parse_index_space(t));
+        std::vector<ClockModel> typed_models;
         std::set<std::string> ids;
         for (auto const& model : video.at("models")) {
             require(!model.at("id").get<std::string>().empty() &&
@@ -323,7 +486,9 @@ TimeMap::TimeMap(J document) : document_(std::move(document)) {
                 require(a >= 0 && d >= 0 && c[0][1] == c[1][0] && a * d >= b * b,
                         "Invalid covariance");
             }
+            typed_models.push_back(parse_clock_model(model));
         }
+        std::vector<SupportInterval> typed_intervals;
         int end = 0;
         for (auto const& interval : video.at("intervals")) {
             int first = interval.at("first_frame"), stop = interval.at("end_frame");
@@ -336,265 +501,455 @@ TimeMap::TimeMap(J document) : document_(std::move(document)) {
                     "Unknown support state");
             if (interval.contains("model_id") && !interval["model_id"].is_null()) {
                 auto const& model = model_for(video, interval["model_id"]);
-                for (int i = first; i < stop; ++i)
-                    require(frames[i].at("pts_segment") == model.at("pts_segment"),
+                std::optional<double> previous_mapped;
+                for (int i = first; i < stop; ++i) {
+                    auto const& row = typed_ledger.frames[i];
+                    require(row.pts_segment == model.at("pts_segment"),
                             "Clock interval crosses PTS domains");
+                    if (interval.at("support") != "invalid") {
+                        double mapped = model.at("rate").get<double>() * row.seconds +
+                                        model.at("offset_s").get<double>();
+                        if (!std::isfinite(mapped) ||
+                            (previous_mapped && mapped <= *previous_mapped))
+                            throw SyncLoadError("Nonmonotonic mapped frame times: precision loss",
+                                                "numeric_precision",
+                                                "$.videos." + video_item.key() + ".models." +
+                                                    model.at("id").get<std::string>());
+                        previous_mapped = mapped;
+                    }
+                }
             } else
                 require(interval.at("support") == "invalid", "Supported interval has no model");
+            typed_intervals.push_back(parse_interval(interval));
         }
+        std::vector<CoordinateTransform> transforms;
+        auto wire_transforms = video.value("coordinate_transforms", J::object());
+        for (auto const& item : wire_transforms.items()) {
+            auto const& t = item.value();
+            transforms.push_back({item.key(), t.at("from_domain").get<std::string>(),
+                                  t.at("matrix").get<std::array<std::array<double, 3>, 2>>()});
+        }
+        auto metadata = J::object();
+        for (auto const& entry : video.items())
+            if (entry.key() != "ledger" && entry.key() != "models" && entry.key() != "intervals")
+                metadata[entry.key()] = entry.value();
+        typed_videos.push_back({video_item.key(), optional_field<std::string>(video, "camera_id"),
+                                optional_field<std::string>(video, "mode_id"),
+                                FrameLedger(std::move(typed_ledger)), std::move(typed_models),
+                                std::move(typed_intervals), std::move(transforms),
+                                metadata.dump()});
     }
+    auto metadata = J::object();
+    for (auto const& entry : document.items())
+        if (entry.key() != "policy" && entry.key() != "videos")
+            metadata[entry.key()] = entry.value();
+    snapshot_ = std::make_shared<ParsedTimeMap const>(ParsedTimeMap{
+        metadata.dump(), parse_policy(document.at("policy")), std::move(typed_videos)});
+} catch (SyncLoadError const&) {
+    throw;
+} catch (std::exception const& error) {
+    throw SyncLoadError(error.what());
 }
 
-J TimeMap::address(std::string const& video, int ordinal) const {
-    auto const& ledger = document_.at("videos").at(video).at("ledger");
-    require(ordinal >= 0 && ordinal < static_cast<int>(ledger.at("frames").size()),
-            "Frame ordinal out of range");
-    auto const& r = ledger.at("frames")[ordinal];
-    return {{"video_id", video},
-            {"ordinal", ordinal},
-            {"index_space_id", ledger.at("id")},
-            {"pts", r.at("pts")},
-            {"time_base", r.at("time_base")},
-            {"pts_segment", r.at("pts_segment")}};
+TimingReason::TimingReason(std::string value)
+    : code(ReasonCode::OtherUnsupported), wire_reason(std::move(value)) {
+    static std::pair<char const*, ReasonCode> const known[] = {
+        {"ok", ReasonCode::Ok},
+        {"frame_address_mismatch", ReasonCode::FrameAddressMismatch},
+        {"unsupported_interval", ReasonCode::UnsupportedInterval},
+        {"ambiguous_time_domain", ReasonCode::AmbiguousTimeDomain},
+        {"clock_reset", ReasonCode::ClockReset},
+        {"coarse_only", ReasonCode::CoarseOnly},
+        {"contradictory_evidence", ReasonCode::ContradictoryEvidence},
+        {"unqualified_interpolation", ReasonCode::UnqualifiedInterpolation},
+        {"unqualified_extrapolation", ReasonCode::UnqualifiedExtrapolation},
+        {"temporal_calibration_required", ReasonCode::TemporalCalibrationRequired},
+        {"temporal_calibration_mismatch", ReasonCode::TemporalCalibrationMismatch},
+        {"temporal_reference_unknown", ReasonCode::TemporalReferenceUnknown},
+        {"exposure_calibration_required", ReasonCode::ExposureCalibrationRequired},
+        {"coordinate_transform_required", ReasonCode::CoordinateTransformRequired},
+        {"reference_approximation", ReasonCode::ReferenceApproximation},
+        {"unknown_video", ReasonCode::UnknownVideo},
+        {"invalid_frame_index", ReasonCode::InvalidFrameIndex}};
+    for (auto const& [text, reason] : known)
+        if (wire_reason == text) {
+            code = reason;
+            break;
+        }
 }
-
+std::string support_name(SupportKind kind) {
+    switch (kind) {
+        case SupportKind::Observed:
+            return "observed-supported";
+        case SupportKind::Interpolated:
+            return "interpolated";
+        case SupportKind::Extrapolated:
+            return "extrapolated";
+        case SupportKind::Invalid:
+            return "invalid";
+    }
+    throw SyncLoadError("Unknown support state");
+}
+SupportKind support_kind(std::string const& value) {
+    if (value == "observed-supported")
+        return SupportKind::Observed;
+    if (value == "interpolated")
+        return SupportKind::Interpolated;
+    if (value == "extrapolated")
+        return SupportKind::Extrapolated;
+    if (value == "invalid")
+        return SupportKind::Invalid;
+    throw SyncLoadError("Unknown support state");
+}
+SourceKind source_kind(std::string const& value) {
+    if (value == "optical")
+        return SourceKind::Optical;
+    if (value == "manual")
+        return SourceKind::Manual;
+    if (value == "audio")
+        return SourceKind::Audio;
+    if (value == "external-clock")
+        return SourceKind::ExternalClock;
+    if (value == "legacy")
+        return SourceKind::Legacy;
+    throw SyncLoadError("Unknown clock source");
+}
+J to_wire(FrameAddress const& value) {
+    auto const& a = value.value();
+    return {{"video_id", a.video_id},
+            {"ordinal", a.ordinal},
+            {"index_space_id", a.index_space_id},
+            {"pts", optional_wire(a.pts)},
+            {"time_base", optional_wire(a.time_base)},
+            {"pts_segment", optional_wire(a.pts_segment)}};
+}
+J to_wire(TimeEstimate const& value) {
+    auto const& r = value.value();
+    auto out = result(r.usable, r.reason.wire_reason);
+    out["frame_address"] = r.frame_address ? to_wire(*r.frame_address) : J();
+    out["time_s"] = optional_wire(r.time_s);
+    out["candidate_time_s"] = optional_wire(r.candidate_time_s);
+    out["integration_interval_s"] = optional_wire(r.integration_interval_s);
+    out["reference_kind"] = optional_wire(r.reference_kind);
+    out["reference_location"] = optional_wire(r.reference_location);
+    out["reference_approximation"] = r.reference_approximation;
+    out["evidence"] = r.evidence;
+    out["support"] = support_name(r.support);
+    out["calibration_status"] = r.calibration_status;
+    out["model_id"] = optional_wire(r.model_id);
+    out["reference_id"] = optional_wire(r.reference_id);
+    out["policy_id"] = optional_wire(r.policy_id);
+    out["qualification_id"] = optional_wire(r.qualification_id);
+    out["selection_offset_s"] = optional_wire(r.selection_offset_s);
+    if (r.uncertainty) {
+        auto const& u = r.uncertainty->value();
+        auto wire = J::parse(u.wire_json);
+        if (u.evaluated)
+            wire["evaluated_clock_variance_s2"] = optional_wire(u.evaluated_clock_variance_s2);
+        if (u.readout_spread_s)
+            wire["readout_spread_s"] = *u.readout_spread_s;
+        out["uncertainty"] = std::move(wire);
+    }
+    return out;
+}
+TimeMap::TimeMap(std::shared_ptr<ParsedTimeMap const> snapshot, std::string config_id)
+    : snapshot_(std::move(snapshot)),
+      config_id_(std::move(config_id)),
+      worker_id_(std::this_thread::get_id()) {
+    require(static_cast<bool>(snapshot_), "Timing snapshot required");
+}
+J TimeMap::document() const {
+    auto out = J::parse(snapshot_->metadata_json);
+    out["policy"] = J::parse(policy().value().wire_json);
+    out["videos"] = J::object();
+    for (auto const& v : snapshot_->videos) {
+        auto item = J::parse(v.metadata_json);
+        item["ledger"] = ledger_wire(v.ledger);
+        item["models"] = J::array();
+        for (auto const& m : v.models)
+            item["models"].push_back(J::parse(m.value().wire_json));
+        item["intervals"] = J::array();
+        for (auto const& i : v.intervals)
+            item["intervals"].push_back(J::parse(i.value().wire_json));
+        out["videos"][v.video_id] = std::move(item);
+    }
+    return out;
+}
+J TimeMap::address(std::string const& id, int ordinal) const {
+    return to_wire(canonical_address(id, ordinal));
+}
 J TimeMap::time_for_frame(J const& a, J const& extra) const {
-    auto p = policy_for(document_.at("policy"), extra);
-    auto mismatch = result(false, "frame_address_mismatch");
-    mismatch["policy_id"] = p["id"];
-    auto id = a.at("video_id").get<std::string>();
-    if (!document_.at("videos").contains(id) || !a.at("ordinal").is_number_integer())
-        return mismatch;
-    auto const& video = document_.at("videos").at(id);
-    auto const& ledger = video.at("ledger");
-    if (a.at("ordinal") < 0 || a.at("ordinal") >= ledger.at("frames").size())
-        return mismatch;
-    int ordinal = a.at("ordinal");
-    if (ordinal < 0)
-        return mismatch;
-    if (a.at("index_space_id") != ledger.at("id")) {
+    auto p = parse_policy(policy_for(J::parse(policy().value().wire_json), extra));
+    return to_wire(estimate_frame(parse_address(a), &p));
+}
+J TimeMap::time_for_observation(J const& a, J const& location, J const& extra) const {
+    auto p = parse_policy(policy_for(J::parse(policy().value().wire_json), extra));
+    auto address = parse_address(a);
+    auto frame = estimate_frame(address, &p);
+    if (!frame.usable())
+        return to_wire(frame);
+    return to_wire(estimate_observation(address, parse_location(location), &p));
+}
+J TimeMap::frame_at_time(std::string const& id, double time, std::string const& selection,
+                         J const& location, J const& extra) const {
+    require(selection == "nearest" || selection == "at_or_before", "Invalid frame-selection query");
+    auto p = parse_policy(policy_for(J::parse(policy().value().wire_json), extra));
+    std::optional<ImageLocation> point;
+    if (!location.is_null())
+        point = parse_location(location);
+    return to_wire(estimate_at_time(
+        id, time, selection == "nearest" ? SelectionMode::Nearest : SelectionMode::AtOrBefore,
+        point, &p));
+}
+
+// SPDX-FileCopyrightText: 2026 Harri Kaimio
+// SPDX-License-Identifier: Apache-2.0
+// Native typed queries. Wire parsing and serialization stay outside these functions.
+VideoTiming const* TimeMap::video(std::string const& id) const {
+    auto found = std::find_if(snapshot_->videos.begin(), snapshot_->videos.end(),
+                              [&](auto const& v) { return v.video_id == id; });
+    return found == snapshot_->videos.end() ? nullptr : &*found;
+}
+FrameAddress TimeMap::canonical_address(std::string const& id, int ordinal) const {
+    auto v = video(id);
+    require(v && ordinal >= 0 && ordinal < static_cast<int>(v->ledger.value().frames.size()),
+            "Frame ordinal out of range");
+    auto const& ledger = v->ledger.value();
+    auto const& r = ledger.frames[ordinal];
+    return FrameAddress({id, ordinal, ledger.id, r.pts, r.time_base, r.pts_segment});
+}
+TimeEstimate TimeMap::estimate_frame(FrameAddress const& address, TimingPolicy const* extra) const {
+    auto const& p = extra ? extra->value() : policy().value();
+    auto const& a = address.value();
+    TimeEstimateData mismatch;
+    mismatch.reason = TimingReason("frame_address_mismatch");
+    mismatch.policy_id = p.id;
+    auto v = video(a.video_id);
+    if (!v || a.ordinal < 0)
+        return TimeEstimate(std::move(mismatch));
+    auto const& ledger = v->ledger.value();
+    std::int64_t ordinal = a.ordinal;
+    if (a.index_space_id != ledger.id) {
         bool found = false;
-        for (auto const& t : ledger.value("translations", J::array()))
-            if (t.at("id") == a.at("index_space_id") &&
-                ordinal < static_cast<int>(t.at("rows").size())) {
-                ordinal = t["rows"][ordinal]["canonical_ordinal"];
+        for (auto const& item : ledger.translations) {
+            auto const& t = item.value();
+            if (t.id == a.index_space_id && ordinal < static_cast<std::int64_t>(t.rows.size())) {
+                ordinal = t.rows[ordinal].canonical_ordinal;
                 found = true;
                 break;
             }
+        }
         if (!found)
-            return mismatch;
+            return TimeEstimate(std::move(mismatch));
     }
-    if (ordinal >= static_cast<int>(ledger.at("frames").size()))
-        return mismatch;
-    auto canonical = address(id, ordinal);
-    auto const& row = ledger["frames"][ordinal];
-    if (a.contains("pts_segment") && !a["pts_segment"].is_null() &&
-        a["pts_segment"] != row["pts_segment"])
-        return mismatch;
-    if (a.contains("pts") && !a["pts"].is_null() &&
-        (!a.contains("time_base") || a["time_base"].is_null() ||
-         native_fraction(a) != native_fraction(row)))
-        return mismatch;
-    J interval;
-    for (auto const& i : video.at("intervals"))
-        if (i.at("first_frame").get<int>() <= ordinal && ordinal < i.at("end_frame").get<int>()) {
-            interval = i;
+    if (ordinal >= static_cast<std::int64_t>(ledger.frames.size()))
+        return TimeEstimate(std::move(mismatch));
+    auto const& row = ledger.frames[ordinal];
+    if (a.pts_segment && *a.pts_segment != row.pts_segment)
+        return TimeEstimate(std::move(mismatch));
+    if (a.pts && (!a.time_base || native_fraction(*a.pts, *a.time_base) !=
+                                      std::pair(row.numerator, row.denominator)))
+        return TimeEstimate(std::move(mismatch));
+    auto canonical = canonical_address(a.video_id, static_cast<int>(ordinal));
+    SupportIntervalData const* interval = nullptr;
+    for (auto const& span : v->intervals)
+        if (span.value().first_frame <= ordinal && ordinal < span.value().end_frame) {
+            interval = &span.value();
             break;
         }
-    if (interval.is_null() || !interval.contains("model_id") || interval["model_id"].is_null()) {
-        auto r =
-            result(false, interval.is_null() ? "unsupported_interval"
-                                             : interval.value("reason", "unsupported_interval"));
-        r["frame_address"] = canonical;
-        r["policy_id"] = p["id"];
-        return r;
+    TimeEstimateData r;
+    r.frame_address = canonical;
+    r.policy_id = p.id;
+    if (!interval || !interval->model_id) {
+        r.reason = interval ? interval->reason : TimingReason("unsupported_interval");
+        return TimeEstimate(std::move(r));
     }
-    auto const& model = model_for(video, interval["model_id"]);
-    double pts = seconds(row), rate = model["rate"],
-           time = rate * pts + model["offset_s"].get<double>();
-    std::string support = interval["support"], reason = "ok";
-    J q = interval.value("qualification", J());
-    if (support == "invalid")
-        reason = interval.value("reason", "unsupported_interval");
-    else if (support == "interpolated" || support == "extrapolated") {
-        bool interpolation = support == "interpolated";
+    auto const& model = typed_model(*v, *interval->model_id);
+    double pts = row.seconds, time = model.rate * pts + model.offset_s;
+    std::string reason = "ok";
+    auto const& q = interval->qualification;
+    if (interval->support == SupportKind::Invalid)
+        reason = interval->reason.wire_reason;
+    else if (interval->support == SupportKind::Interpolated ||
+             interval->support == SupportKind::Extrapolated) {
+        bool interpolation = interval->support == SupportKind::Interpolated;
         auto bad = interpolation ? "unqualified_interpolation" : "unqualified_extrapolation";
-        if (!p.value(interpolation ? "allow_interpolation" : "allow_extrapolation",
-                     interpolation) ||
-            q.is_null() || !q.contains("id") || q["id"].is_null() || q["id"] == "" ||
-            q.value("status", "") != "qualified")
+        if (!(interpolation ? p.allow_interpolation : p.allow_extrapolation) || !q || !q->id ||
+            q->id->empty() || q->status != std::optional<std::string>("qualified"))
             reason = bad;
         else if (interpolation) {
-            double span = (seconds(ledger["frames"][interval["end_frame"].get<int>() - 1]) -
-                           seconds(ledger["frames"][interval["first_frame"].get<int>()])) *
-                          rate;
-            if (!q.contains("max_gap_s") || !finite(q["max_gap_s"]) ||
-                span > q["max_gap_s"].get<double>() + 1e-12)
+            double span = (ledger.frames[interval->end_frame - 1].seconds -
+                           ledger.frames[interval->first_frame].seconds) *
+                          model.rate;
+            if (!q->max_gap_s || !std::isfinite(*q->max_gap_s) || span > *q->max_gap_s + 1e-12)
                 reason = bad;
-        } else if (!q.contains("anchor_pts_s") || !finite(q["anchor_pts_s"]) ||
-                   !q.contains("max_prediction_age_s") || !finite(q["max_prediction_age_s"]) ||
-                   std::abs(pts - q["anchor_pts_s"].get<double>()) * rate >
-                       q["max_prediction_age_s"].get<double>())
+        } else if (!q->anchor_pts_s || !q->max_prediction_age_s ||
+                   !std::isfinite(*q->anchor_pts_s) || !std::isfinite(*q->max_prediction_age_s) ||
+                   std::abs(pts - *q->anchor_pts_s) * model.rate > *q->max_prediction_age_s)
             reason = bad;
     }
-    auto evidence = interval.value("evidence", "none");
-    if (evidence == "conflicting")
+    if (interval->evidence == "conflicting")
         reason = "contradictory_evidence";
-    else if (evidence == "optical_coarse" && !p.value("allow_coarse", false))
+    else if (interval->evidence == "optical_coarse" && !p.allow_coarse)
         reason = "coarse_only";
-    auto r = result(reason == "ok", reason);
-    auto const& ref = model["reference"];
-    r["frame_address"] = canonical;
-    r[reason == "ok" ? "time_s" : "candidate_time_s"] = time;
-    r["support"] = support;
-    r["evidence"] = evidence;
-    r["reference_kind"] = ref["kind"];
-    r["reference_location"] = ref.value("location", J());
-    r["calibration_status"] = ref.value("calibration_status", "unknown");
-    r["model_id"] = model["id"];
-    r["reference_id"] = ref["id"];
-    r["policy_id"] = p["id"];
-    r["qualification_id"] = q.is_null() ? J() : q.value("id", J());
-    auto u = model.value("uncertainty", J::object());
-    u["evaluated_clock_variance_s2"] = nullptr;
-    if (u.contains("covariance") && !u["covariance"].is_null()) {
-        auto const& c = u["covariance"];
-        double dt = pts - u["reference_pts_s"].get<double>();
-        u["evaluated_clock_variance_s2"] =
-            std::max(0., c[0][0].get<double>() * dt * dt + 2 * c[0][1].get<double>() * dt +
-                             c[1][1].get<double>());
+    r.usable = reason == "ok";
+    r.reason = TimingReason(reason);
+    if (r.usable)
+        r.time_s = time;
+    else
+        r.candidate_time_s = time;
+    auto const& reference = model.reference.value();
+    r.support = interval->support;
+    r.evidence = interval->evidence;
+    r.reference_kind = reference.kind;
+    r.reference_location = reference.location;
+    r.calibration_status = reference.calibration_status;
+    r.model_id = model.id;
+    r.reference_id = reference.id;
+    r.qualification_id = q ? q->id : std::nullopt;
+    auto uncertainty = model.uncertainty.value();
+    uncertainty.evaluated = true;
+    uncertainty.evaluated_clock_variance_s2.reset();
+    if (uncertainty.covariance) {
+        auto const& c = *uncertainty.covariance;
+        double dt = pts - *uncertainty.reference_pts_s;
+        uncertainty.evaluated_clock_variance_s2 =
+            std::max(0., c[0][0] * dt * dt + 2 * c[0][1] * dt + c[1][1]);
     }
-    r["uncertainty"] = u;
-    return r;
+    r.uncertainty = TimingUncertainty(std::move(uncertainty));
+    return TimeEstimate(std::move(r));
 }
-
-J TimeMap::time_for_observation(J const& a, J const& location, J const& extra) const {
-    auto r = time_for_frame(a, extra);
-    if (!r["usable"].get<bool>())
-        return r;
-    require(finite(location.at("u")) && finite(location.at("v")), "Nonfinite image location");
-    auto p = policy_for(document_["policy"], extra);
-    auto const& video = document_["videos"][a.at("video_id").get<std::string>()];
-    auto const& model = model_for(video, r["model_id"]);
-    if (!model.contains("temporal_calibration") ||
-        model["temporal_calibration"].value("status", "") != "calibrated") {
-        if (p.value("require_integration_interval", false))
-            return reject(r, "exposure_calibration_required");
-        if (p.value("allow_reference_approximation", false)) {
-            r["reason"] = "reference_approximation";
-            r["reference_approximation"] = true;
-            return r;
+TimeEstimate TimeMap::estimate_observation(FrameAddress const& address,
+                                           ImageLocation const& location,
+                                           TimingPolicy const* extra) const {
+    auto result = estimate_frame(address, extra);
+    auto r = result.value();
+    if (!r.usable)
+        return result;
+    auto const& p = extra ? extra->value() : policy().value();
+    auto const& loc = location.value();
+    require(std::isfinite(loc.u) && std::isfinite(loc.v), "Nonfinite image location");
+    auto const& v = *video(address.value().video_id);
+    auto const& m = typed_model(v, *r.model_id);
+    auto const& calibration = m.temporal_calibration;
+    if (!calibration || calibration->status != "calibrated") {
+        if (p.require_integration_interval)
+            return typed_reject(std::move(r), "exposure_calibration_required");
+        if (p.allow_reference_approximation) {
+            r.reason = TimingReason("reference_approximation");
+            r.reference_approximation = true;
+            return TimeEstimate(std::move(r));
         }
-        return reject(r, "temporal_calibration_required");
+        return typed_reject(std::move(r), "temporal_calibration_required");
     }
-    auto const& c = model["temporal_calibration"];
-    if (!video.contains("mode_id") || video["mode_id"].is_null() ||
-        c.at("mode_id") != video["mode_id"])
-        return reject(r, "temporal_calibration_mismatch");
-    auto native = [&](double u, double v) -> std::pair<double, double> {
-        require(std::isfinite(u) && std::isfinite(v), "Nonfinite image location");
-        auto id = location.value("transform_id", "native-v1");
-        auto domain = location.value("coordinate_domain", "native-distorted-pixels");
-        if (id == "native-v1" && domain == "native-distorted-pixels")
-            return {u, v};
-        auto const& t = video.at("coordinate_transforms").at(id);
-        auto const& m = t.at("matrix");
-        require(t.at("from_domain") == domain, "Coordinate transform domain mismatch");
-        return {m[0][0].get<double>() * u + m[0][1].get<double>() * v + m[0][2].get<double>(),
-                m[1][0].get<double>() * u + m[1][1].get<double>() * v + m[1][2].get<double>()};
+    auto const& c = *calibration;
+    if (!v.mode_id || c.mode_id != v.mode_id)
+        return typed_reject(std::move(r), "temporal_calibration_mismatch");
+    CoordinateTransform const* transform = nullptr;
+    if (loc.transform_id != "native-v1" || loc.coordinate_domain != "native-distorted-pixels") {
+        for (auto const& t : v.coordinate_transforms)
+            if (t.id == loc.transform_id && t.from_domain == loc.coordinate_domain) {
+                transform = &t;
+                break;
+            }
+        if (!transform)
+            return typed_reject(std::move(r), "coordinate_transform_required");
+    }
+    auto native = [&](double x, double y) {
+        require(std::isfinite(x) && std::isfinite(y), "Nonfinite image location");
+        if (!transform)
+            return std::array<double, 2>{x, y};
+        auto const& a = transform->matrix;
+        return std::array<double, 2>{a[0][0] * x + a[0][1] * y + a[0][2],
+                                     a[1][0] * x + a[1][1] * y + a[1][2]};
     };
-    auto tid = location.value("transform_id", "native-v1"),
-         domain = location.value("coordinate_domain", "native-distorted-pixels");
-    if ((tid != "native-v1" || domain != "native-distorted-pixels") &&
-        (!video.contains("coordinate_transforms") ||
-         !video["coordinate_transforms"].contains(tid) ||
-         video["coordinate_transforms"][tid].value("from_domain", "") != domain))
-        return reject(r, "coordinate_transform_required");
-    auto ref = model["reference"].value("location", J());
-    if (ref.is_null() || c.value("transform_id", "") != "native-v1")
-        return reject(r, "temporal_reference_unknown");
-    double u = location.at("u"), v = location.at("v");
-    auto point = native(u, v);
-    auto correction = [&](std::pair<double, double> xy) {
-        return (xy.first - ref[0].get<double>()) * c.at("column_s_per_pixel").get<double>() +
-               (xy.second - ref[1].get<double>()) * c.at("row_s_per_pixel").get<double>();
+    auto const& ref = m.reference.value().location;
+    if (!ref || c.transform_id != std::optional<std::string>("native-v1"))
+        return typed_reject(std::move(r), "temporal_reference_unknown");
+    auto point = native(loc.u, loc.v);
+    auto correction = [&](auto xy) {
+        return (xy[0] - (*ref)[0]) * c.column_s_per_pixel + (xy[1] - (*ref)[1]) * c.row_s_per_pixel;
     };
     double offset = correction(point), minimum = offset, maximum = offset;
-    if (location.contains("footprint") && !location["footprint"].is_null()) {
-        auto f = location["footprint"];
-        double x0 = f[0], y0 = f[1], x1 = f[2], y1 = f[3];
-        require(x0 <= u && u <= x1 && y0 <= v && v <= y1, "Image location outside footprint");
-        for (double x : {x0, x1})
-            for (double y : {y0, y1}) {
+    if (loc.footprint) {
+        auto f = *loc.footprint;
+        require(f[0] <= loc.u && loc.u <= f[2] && f[1] <= loc.v && loc.v <= f[3],
+                "Image location outside footprint");
+        for (double x : {f[0], f[2]})
+            for (double y : {f[1], f[3]}) {
                 double dt = correction(native(x, y));
                 minimum = std::min(minimum, dt);
                 maximum = std::max(maximum, dt);
             }
     }
-    r["uncertainty"]["readout_spread_s"] = maximum - minimum;
-    double base = r["time_s"], time = base + offset;
-    bool integration =
-        c.value("integration_center_verified", false) && c.value("exposure_verified", false);
-    bool centre_known = c.value("integration_center_verified", false);
-    if (centre_known)
-        time += c.at("reference_to_integration_center_s").get<double>();
+    auto uncertainty = r.uncertainty->value();
+    uncertainty.readout_spread_s = maximum - minimum;
+    r.uncertainty = TimingUncertainty(std::move(uncertainty));
+    double base = *r.time_s, time = base + offset;
+    bool integration = c.integration_center_verified && c.exposure_verified;
+    if (c.integration_center_verified)
+        time += *c.reference_to_integration_center_s;
     if (integration) {
-        double centre = c.at("reference_to_integration_center_s"),
-               exposure = c.at("exposure_duration_s");
-        r["integration_interval_s"] = {base + minimum + centre - exposure / 2,
-                                       base + maximum + centre + exposure / 2};
+        double centre = *c.reference_to_integration_center_s, exposure = *c.exposure_duration_s;
+        r.integration_interval_s = std::array<double, 2>{base + minimum + centre - exposure / 2,
+                                                         base + maximum + centre + exposure / 2};
     }
-    if (p.value("require_integration_interval", false) && !integration) {
-        r["time_s"] = time;
-        return reject(r, "exposure_calibration_required");
+    if (p.require_integration_interval && !integration) {
+        r.time_s = time;
+        return typed_reject(std::move(r), "exposure_calibration_required");
     }
-    r["time_s"] = time;
-    r["reference_kind"] = centre_known ? "pixel_integration_center" : "pixel_effective";
-    r["reference_location"] = {point.first, point.second};
-    r["calibration_status"] = "calibrated-relative-readout";
-    return r;
+    r.time_s = time;
+    r.reference_kind =
+        c.integration_center_verified ? "pixel_integration_center" : "pixel_effective";
+    r.reference_location = point;
+    r.calibration_status = "calibrated-relative-readout";
+    return TimeEstimate(std::move(r));
 }
-
-J TimeMap::frame_at_time(std::string const& video, double time, std::string const& selection,
-                         J const& location, J const& extra) const {
-    require(std::isfinite(time) && (selection == "nearest" || selection == "at_or_before"),
-            "Invalid frame-selection query");
-    if (!document_["videos"].contains(video))
-        return result(false, "unknown_video");
-    auto p = policy_for(document_["policy"], extra);
-    auto key = J({video, location, p}).dump();
-    std::lock_guard<std::mutex> lock(inverse_mutex_);
+TimeEstimate TimeMap::estimate_at_time(std::string const& id, double time, SelectionMode selection,
+                                       std::optional<ImageLocation> const& location,
+                                       TimingPolicy const* extra) const {
+    require(std::isfinite(time), "Invalid frame-selection query");
+    auto v = video(id);
+    if (!v) {
+        TimeEstimateData r;
+        r.reason = TimingReason("unknown_video");
+        return TimeEstimate(std::move(r));
+    }
+    if (std::this_thread::get_id() != worker_id_)
+        throw std::logic_error("Inverse evaluator is confined to its owning worker");
+    auto const& p = extra ? *extra : policy();
+    auto key =
+        InverseKey{id, p.value(), location ? std::optional(location->value()) : std::nullopt};
     if (!inverse_cache_.count(key)) {
         if (inverse_cache_.size() >= 8)
             inverse_cache_.erase(inverse_cache_.begin());
         std::vector<InverseTable> tables;
-        for (auto const& interval : document_["videos"][video]["intervals"]) {
-            std::vector<J> estimates;
+        for (auto const& item : v->intervals) {
+            auto const& span = item.value();
+            std::vector<TimeEstimate> estimates;
             std::vector<double> times;
-            for (int i = interval.at("first_frame"); i < interval.at("end_frame").get<int>(); ++i) {
-                auto a = address(video, i);
-                auto r = location.is_null() ? time_for_frame(a, extra)
-                                            : time_for_observation(a, location, extra);
-                if (r["usable"].get<bool>()) {
-                    double t = r["time_s"];
-                    require(times.empty() || t > times.back(), "Nonmonotonic mapped frame times");
-                    times.push_back(t);
+            for (int i = span.first_frame; i < span.end_frame; ++i) {
+                auto a = canonical_address(id, i);
+                auto r = location ? estimate_observation(a, *location, &p) : estimate_frame(a, &p);
+                if (r.usable()) {
+                    require(times.empty() || *r.time_s() > times.back(),
+                            "Nonmonotonic mapped frame times");
+                    times.push_back(*r.time_s());
                     estimates.push_back(std::move(r));
                 }
             }
             if (!estimates.empty() && !tables.empty() && !tables.back().estimates.empty()) {
-                auto const& previous = tables.back().estimates.back();
-                auto const& current = estimates.front();
-                bool same_reference = true;
-                for (auto field :
-                     {"reference_id", "reference_kind", "reference_location", "calibration_status"})
-                    if (previous[field] != current[field])
-                        same_reference = false;
-                if (previous["frame_address"]["ordinal"].get<int>() + 1 ==
-                        current["frame_address"]["ordinal"].get<int>() &&
-                    previous["frame_address"]["pts_segment"] ==
-                        current["frame_address"]["pts_segment"] &&
-                    same_reference && times.front() > tables.back().times.back()) {
+                auto const& previous = tables.back().estimates.back().value();
+                auto const& current = estimates.front().value();
+                bool same = previous.reference_id == current.reference_id &&
+                            previous.reference_kind == current.reference_kind &&
+                            previous.reference_location == current.reference_location &&
+                            previous.calibration_status == current.calibration_status;
+                if (previous.frame_address->value().ordinal + 1 ==
+                        current.frame_address->value().ordinal &&
+                    previous.frame_address->value().pts_segment ==
+                        current.frame_address->value().pts_segment &&
+                    same && times.front() > tables.back().times.back()) {
                     tables.back().times.insert(tables.back().times.end(), times.begin(),
                                                times.end());
                     tables.back().estimates.insert(tables.back().estimates.end(), estimates.begin(),
@@ -606,26 +961,28 @@ J TimeMap::frame_at_time(std::string const& video, double time, std::string cons
         }
         inverse_cache_[key] = std::move(tables);
     }
-    std::vector<J> candidates;
+    std::vector<TimeEstimate> candidates;
     for (auto const& table : inverse_cache_.at(key)) {
         auto const& times = table.times;
-        auto const& estimates = table.estimates;
         if (times.empty() || time < times.front() - 1e-12 || time > times.back() + 1e-12)
             continue;
         auto before =
             std::upper_bound(times.begin(), times.end(), time + 1e-12) - times.begin() - 1;
         before = std::max<decltype(before)>(0, before);
-        if (selection == "nearest" && before + 1 < static_cast<decltype(before)>(times.size()) &&
+        if (selection == SelectionMode::Nearest &&
+            before + 1 < static_cast<decltype(before)>(times.size()) &&
             times[before + 1] - time < time - times[before] - 1e-12)
             ++before;
-        auto r = estimates[before];
-        r["selection_offset_s"] = times[before] - time;
-        candidates.push_back(std::move(r));
+        auto r = table.estimates[before].value();
+        r.selection_offset_s = times[before] - time;
+        candidates.emplace_back(std::move(r));
     }
     if (candidates.size() == 1)
         return candidates.front();
-    auto r = result(false, candidates.empty() ? "unsupported_interval" : "ambiguous_time_domain");
-    r["policy_id"] = p["id"];
-    return r;
+    TimeEstimateData r;
+    r.reason = TimingReason(candidates.empty() ? "unsupported_interval" : "ambiguous_time_domain");
+    r.policy_id = p.value().id;
+    return TimeEstimate(std::move(r));
 }
+
 }  // namespace posetrak

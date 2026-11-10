@@ -61,7 +61,8 @@ std::vector<std::vector<Json>> policy_rows(sqlite3* db, char const* sql,
     return rows;
 }
 
-std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& config) {
+std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& config,
+                                               SyncLoadMetrics& metrics) {
     auto columns = policy_rows(db, "PRAGMA table_info(sync_configs)", {});
     bool has_format = false;
     for (auto const& row : columns)
@@ -82,6 +83,7 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
         {config});
     if (header.size() != 1)
         throw std::runtime_error("Missing required time-map policy");
+    ++metrics.map_loads;
     Json doc = Json::parse(header[0][2].get<std::string>());
     doc.update(Json::parse(header[0][1].get<std::string>()));
     doc["schema"] = header[0][0];
@@ -96,6 +98,7 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
                                    {row[1].get<std::string>()});
         if (ledgers.size() != 1)
             throw std::runtime_error("Missing canonical frame ledger");
+        ++metrics.ledger_parses;
         video["ledger"] = Json::parse(ledgers[0][0].get<std::string>());
         video["ledger"]["translations"] = Json::array();
         for (auto const& translation_id : video.value("_ledger_translation_ids", Json::array())) {
@@ -289,7 +292,8 @@ SessionReader::~SessionReader() {
     }
 }
 
-SessionReader::SessionReader(SessionReader&& other) noexcept : db_(other.db_) {
+SessionReader::SessionReader(SessionReader&& other) noexcept
+    : sync_metrics_(other.sync_metrics_), db_(other.db_) {
     other.db_ = nullptr;
 }
 
@@ -298,6 +302,7 @@ SessionReader& SessionReader::operator=(SessionReader&& other) noexcept {
         if (db_)
             sqlite3_close(db_);
         db_ = other.db_;
+        sync_metrics_ = other.sync_metrics_;
         other.db_ = nullptr;
     }
     return *this;
@@ -306,7 +311,7 @@ SessionReader& SessionReader::operator=(SessionReader&& other) noexcept {
 // ---------------------------------------------------------------------------
 
 std::string SessionReader::resolve_id(std::string const& table, std::string const& prefix) {
-    // Use a dynamic query — table name cannot be parameterised in SQLite
+    // Use a dynamic query â€” table name cannot be parameterised in SQLite
     std::string sql = "SELECT id FROM " + table + " WHERE id LIKE ? || '%'";
     Stmt stmt(db_, sql.c_str());
     sqlite3_bind_text(stmt.ptr, 1, prefix.c_str(), -1, SQLITE_STATIC);
@@ -428,7 +433,7 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
 
     DbTrackerConfig out;
     // Columns: 0=alpha, 1=beta, 2=kappa, 3=process_noise_std,
-    //          4=measurement_noise_std (legacy → calib_noise_std),
+    //          4=measurement_noise_std (legacy â†’ calib_noise_std),
     //          5=outlier_threshold, 6=tracker_fps, 7=ik_max_iterations, 8=ik_tolerance,
     //          9=init_position_std, 10=init_orientation_std, 11=init_joint_std,
     //         12=init_velocity_std, 13=min_cameras_for_init, 14=process_noise_vel_std,
@@ -485,7 +490,7 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
     apply_real(1, out.tracker.ukf_beta);
     apply_real(2, out.tracker.ukf_kappa);
     apply_real(3, out.tracker.process_noise_std);
-    apply_real(4, out.tracker.calib_noise_std);  // legacy measurement_noise_std → calib_noise_std
+    apply_real(4, out.tracker.calib_noise_std);  // legacy measurement_noise_std â†’ calib_noise_std
     apply_real(5, out.tracker.outlier_threshold);
     apply_real(6, out.tracker_fps);
     apply_int(7, out.tracker.ik_max_iterations);
@@ -965,7 +970,7 @@ SessionReader::load_cameras(std::string const& session_id,
         row.width = sqlite3_column_int(cam_stmt.ptr, 8);
         row.height = sqlite3_column_int(cam_stmt.ptr, 9);
 
-        // matrix_original blob (nullable) — 9 float64 values, row-major
+        // matrix_original blob (nullable) â€” 9 float64 values, row-major
         if (sqlite3_column_type(cam_stmt.ptr, 10) != SQLITE_NULL) {
             void const* blob = sqlite3_column_blob(cam_stmt.ptr, 10);
             int nbytes = sqlite3_column_bytes(cam_stmt.ptr, 10);
@@ -998,7 +1003,7 @@ SessionReader::load_cameras(std::string const& session_id,
                    " WHERE sp.sync_config_id = ? AND sp.camera_instance_id = ?"
                    " ORDER BY sp.video_frame ASC");
 
-    auto policy_map = load_policy_map(db_, sync_config_id);
+    auto policy_map = load_policy_map(db_, sync_config_id, sync_metrics_);
     std::map<std::string, Camera> result;
     int camera_id = 0;
 
@@ -1022,7 +1027,7 @@ SessionReader::load_cameras(std::string const& session_id,
         Eigen::Vector3d tvec = db::decode_translation(t_blob, t_bytes);
 
         // Same convention as camera_loader.cpp:
-        //   point_cam = R * point_world + t  →  camera_position = -R^T * t
+        //   point_cam = R * point_world + t  â†’  camera_position = -R^T * t
         Eigen::Vector3d camera_position = -R_matrix.transpose() * tvec;
         Eigen::Quaterniond orientation(R_matrix);
 
@@ -1141,13 +1146,13 @@ ObservationSet SessionReader::load_observations(
     // Step 0: Read pixels_are_undistorted flag for this sequence
     bool pixels_are_undistorted = load_pixels_are_undistorted(sequence_id);
 
-    // Step 1: Build instance_id → Camera const* map.
+    // Step 1: Build instance_id â†’ Camera const* map.
     std::unordered_map<std::string, Camera const*> inst_to_cam =
         load_instance_camera_map(sequence_id, cameras);
     auto resolve_time = observation_clock(db_, sequence_id, "labelled");
     bool const policy_timing = has_policy_cameras(cameras);
 
-    // Step 2: Build COCO keypoint ID → skeleton marker index map (the implied COCO-133 layout).
+    // Step 2: Build COCO keypoint ID â†’ skeleton marker index map (the implied COCO-133 layout).
     std::unordered_map<int, int> coco_to_marker_idx;
     auto const& markers = skeleton.markers();
     for (size_t i = 0; i < markers.size(); ++i) {
@@ -1298,12 +1303,12 @@ ObservationSet SessionReader::load_observations(
     // Step 2.6: Build marker parent map (hierarchical RELATIVE pairs, Phase 3) and
     // all-pairs distance matrix (spatial cross-pairs, Phase 4).
     // For each marker, find the nearest ancestor joint that also has a marker attached.
-    std::unordered_map<int, int> marker_parent_map;  // marker_id → parent_marker_id (-1 = none)
+    std::unordered_map<int, int> marker_parent_map;  // marker_id â†’ parent_marker_id (-1 = none)
     // marker_dist_matrix[a][b] = joint-hop distance between marker a and marker b.
     std::vector<std::vector<int>> marker_dist_matrix;
     if (use_relative_obs || cross_pair_max_px > 0.0) {
         auto const& joints = skeleton.joints();
-        // joint_index → first marker_idx attached to it
+        // joint_index â†’ first marker_idx attached to it
         std::unordered_map<uint32_t, int> joint_to_first_marker;
         for (int i = 0; i < static_cast<int>(markers.size()); ++i) {
             auto key = markers[static_cast<size_t>(i)].joint_index;
@@ -1396,7 +1401,7 @@ ObservationSet SessionReader::load_observations(
             }
             sqlite3_finalize(edit_raw);
         }
-        // rc != SQLITE_OK means table absent — edits stays empty, silently skipped
+        // rc != SQLITE_OK means table absent â€” edits stays empty, silently skipped
     }
 
     // Step 3: Fetch all observations for this sequence and person, one row per
@@ -1669,7 +1674,7 @@ ObservationSet SessionReader::load_observations(
 
         // Generate RELATIVE observations: one per (child, parent) pair visible in this frame.
         if (use_relative_obs && pose_noise_std > 0.0 && !frame_obs.empty()) {
-            // Build marker_id → observation index for this frame
+            // Build marker_id â†’ observation index for this frame
             std::unordered_map<int, int> marker_to_frame_idx;
             for (int i = 0; i < static_cast<int>(frame_obs.size()); ++i)
                 marker_to_frame_idx[frame_obs[i].marker_id] = i;
@@ -1710,7 +1715,7 @@ ObservationSet SessionReader::load_observations(
 
         // Generate SPATIAL cross-pair RELATIVE observations (Phase 4):
         // pairs of visible markers close in image space but far in the skeleton tree.
-        // Calibration error cancels (same camera, same frame) → noise = ep * sqrt(2) * scale.
+        // Calibration error cancels (same camera, same frame) â†’ noise = ep * sqrt(2) * scale.
         if (cross_pair_max_px > 0.0 && pose_noise_std > 0.0 && frame_obs.size() >= 2) {
             struct Candidate {
                 int ai, bi;
@@ -1782,7 +1787,7 @@ ObservationSet SessionReader::load_observations(
     }
     flush_group();
 
-    // Step 5: Build ObservationSet — throw a diagnostic error if nothing came through.
+    // Step 5: Build ObservationSet â€” throw a diagnostic error if nothing came through.
     // Exception: a skeleton with no labeled (coco_id / non-unlabeled_points-track)
     // marker at all -- e.g. a ball: a single unlabeled_points marker,
     // nothing else -- can *never* produce a labeled Observation here by construction
@@ -1809,7 +1814,7 @@ ObservationSet SessionReader::load_observations(
                                  std::to_string(window_end_s) + ") s");
     }
     if (rows_total == 0 && has_any_labeled_marker) {
-        // Query returned no rows — most likely wrong person_id. Show available IDs.
+        // Query returned no rows â€” most likely wrong person_id. Show available IDs.
         Stmt pid_stmt(db_,
                       "SELECT DISTINCT person_id FROM pose_observations"
                       " WHERE sequence_id = ? ORDER BY person_id");
@@ -1883,12 +1888,15 @@ SessionReader::load_instance_camera_map(std::string const& sequence_id,
         {sequence_id});
     if (configs.empty() && has_policy_cameras(cameras))
         throw std::runtime_error("Unknown observation sequence");
-    auto required_map = configs.empty() ? std::shared_ptr<TimeMap const>()
-                                        : load_policy_map(db_, configs[0][0].get<std::string>());
+    auto required_map = configs.empty()
+                            ? std::shared_ptr<TimeMap const>()
+                            : load_policy_map(db_, configs[0][0].get<std::string>(), sync_metrics_);
     if (required_map && configs[0][1] != configs[0][2])
         throw std::runtime_error("Sequence/capture timing association mismatch");
     for (auto const& [name, camera] : cameras) {
         (void)name;
+        if (required_map && camera.has_policy_timing())
+            ++sync_metrics_.whole_document_comparisons;
         if (static_cast<bool>(required_map) != camera.has_policy_timing() ||
             (required_map && required_map->document() != camera.policy_document()))
             throw std::runtime_error(

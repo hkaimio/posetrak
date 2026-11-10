@@ -132,3 +132,12 @@ test('frame_ledger_digest_vectors', find_program('python3'),
   args: [files('check_frame_ledger_digests.py'), time_map_conformance,
          meson.project_source_root() / 'testdata/frame-ledger-digest-v1.json'],
 )
+
+benchmark_platform_deps = []
+if host_machine.system() == 'windows'
+  benchmark_platform_deps += meson.get_compiler('cpp').find_library('psapi')
+endif
+executable('time-map-benchmark', 'time_map_benchmark.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep, sqlite3_dep] + benchmark_platform_deps,
+)

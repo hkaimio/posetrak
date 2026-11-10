@@ -183,12 +183,18 @@ struct KeypointChoiceData {
     std::vector<KeypointChoiceRow> candidates;
 };
 
-/// @brief Reads tracking data from a per-session SQLite database
-///
-/// Opens the DB read-only and provides typed accessors for all data needed
-/// to run the tracker.
+/// @brief Per-reader diagnostic counters for policy reconstruction costs.
+struct SyncLoadMetrics {
+    std::size_t map_loads = 0;
+    std::size_t ledger_parses = 0;
+    std::size_t whole_document_comparisons = 0;
+};
+
+/// @brief Reads tracking data from a per-session SQLite database.
+/// Opens the DB read-only and provides typed accessors for tracker inputs.
 class SessionReader {
    public:
+    SyncLoadMetrics const& sync_load_metrics() const { return sync_metrics_; }
     /// @brief Open a session database file
     /// @param db_path Path to the SQLite session DB
     /// @throws std::runtime_error if the file cannot be opened
@@ -243,7 +249,7 @@ class SessionReader {
     /// @brief Load cameras by resolving all IDs from a pose observation sequence
     ///
     /// Derives session_id, extrinsic_calibration_id, and sync_config_id by following
-    /// the link chain: pose_observation_sequences → shots → (session, extrinsics, sync).
+    /// the link chain: pose_observation_sequences â†’ shots â†’ (session, extrinsics, sync).
     ///
     /// @param sequence_id pose_observation_sequences primary key
     /// @return Map from camera label to Camera (ordered by label for deterministic ID assignment)
@@ -268,7 +274,7 @@ class SessionReader {
     /// physical camera as the matching camera_id in a Camera map built from
     /// the same sync_config_id. Used to resolve which seg_masks row (keyed by
     /// shot_video_id, not camera_instance_id) covers a given camera
-    /// (segmentation-mask-dot-assignment-design.md §5).
+    /// (segmentation-mask-dot-assignment-design.md Â§5).
     /// @param sync_config_id sync_configs primary key
     std::unordered_map<int, std::string>
     load_camera_shot_video_ids(std::string const& sync_config_id);
@@ -276,7 +282,7 @@ class SessionReader {
     /// @brief Highest closed revision of a segmentation run's masks, or
     /// std::nullopt if the run has none. A job resolves this once at its start
     /// and reads every mask at that revision, so a save made while it runs
-    /// cannot change what it reads (segmentation-versioning-design.md §2.3).
+    /// cannot change what it reads (segmentation-versioning-design.md Â§2.3).
     /// @param seg_run_id seg_quality_runs primary key
     std::optional<int> newest_closed_seg_revision(std::string const& seg_run_id);
 
@@ -301,7 +307,7 @@ class SessionReader {
     /// @brief Load pose observations for a sequence
     ///
     /// @param sequence_id pose_observation_sequences primary key
-    /// @param cameras Camera map (label → Camera) as returned by load_cameras()
+    /// @param cameras Camera map (label â†’ Camera) as returned by load_cameras()
     /// @param skeleton Skeleton whose markers have COCO IDs to map keypoints
     /// @param min_confidence Minimum keypoint confidence to include (default 0.1)
     /// @param person_id Person index within each frame blob (default 0)
@@ -351,7 +357,7 @@ class SessionReader {
     /// ambiguity the shared dot-assignment phase resolves at tracking time.
     ///
     /// @param sequence_id pose_observation_sequences primary key
-    /// @param cameras Camera map (label → Camera) as returned by load_cameras()
+    /// @param cameras Camera map (label â†’ Camera) as returned by load_cameras()
     /// @return Every candidate across every camera/frame with a `source='dots'`
     ///         row, ordered by camera then frame. Empty if the sequence has no
     ///         such rows (every sequence before the dot-detection write path
@@ -408,6 +414,7 @@ class SessionReader {
     load_instance_camera_map(std::string const& sequence_id,
                              std::map<std::string, Camera> const& cameras);
 
+    SyncLoadMetrics sync_metrics_;
     sqlite3* db_{};
 
     /// @brief RAII wrapper around a prepared SQLite statement

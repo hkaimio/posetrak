@@ -32,7 +32,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 23
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 74
+SESSION_SCHEMA_VERSION: Final[int] = 75
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -2344,6 +2344,18 @@ def _migrate_session_v68_to_v69(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_session_v74_to_v75(conn: sqlite3.Connection) -> None:
+    """Add policy-bearing time maps and source-qualified frame-index identities."""
+    sql = (_DB_DIR / "migrations" / "035_sync_time_maps.sql").read_text(encoding="utf-8")
+    if "format" in {row[1] for row in conn.execute("PRAGMA table_info(sync_configs)")}:
+        sql = sql.replace("ALTER TABLE sync_configs ADD COLUMN format TEXT NOT NULL DEFAULT 'legacy-anchors';", "")
+    try:
+        conn.executescript("BEGIN IMMEDIATE;\n" + sql + "\nPRAGMA user_version=75;\nCOMMIT;")
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate_session_v73_to_v74(conn: sqlite3.Connection) -> None:
     """Migrate a session database from schema version 73 to 74.
 
@@ -2831,6 +2843,9 @@ def open_session(path: Path) -> sqlite3.Connection:
         actual = 73
     if actual == 73:
         _migrate_session_v73_to_v74(conn)
+        actual = 74
+    if actual == 74:
+        _migrate_session_v74_to_v75(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

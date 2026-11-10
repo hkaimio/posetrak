@@ -1,0 +1,134 @@
+# Policy time maps
+
+`posetrak.sync.time_map.TimeMap` is the source-independent clock-query API.
+`posetrak.time-map.v1` maps native presentation timestamps to shared seconds;
+an evidence-derived positive rate need not be close to one. Reported FPS is
+never used by this reader. The optical acquisition fitter currently has a
+near-unit-rate envelope; a reader supporting slow-motion scales does not
+automatically qualify that fitter for them.
+
+## Addresses and queries
+
+A canonical frame ledger binds encoded-file SHA-256, stream, decoder/index
+policy, image transform, native integer PTS/time base and continuity domain to
+each ordinal. Its content digest is its index-space ID. PTS resets form separate
+domains. Repeated PTS inside a domain are unsupported rather than guessed.
+
+`FrameAddress(video_id, ordinal, index_space_id, pts, time_base, pts_segment)`
+can name a canonical frame or a qualified foreign-decoder translation.
+`validate_translation` joins actual, unique native PTS per domain, producing an
+explicit foreign-to-canonical row map. It handles dropped prefix/interior frames;
+equal frame counts or guessed constant offsets do not prove a match. Missing,
+repeated or ambiguous timestamps require additional evidence and are rejected.
+
+```python
+from posetrak.sync.time_map import TimeMap, ImageLocation
+
+timeline = TimeMap(document)
+address = timeline.address(video_id, canonical_ordinal)
+frame_time = timeline.time_for_frame(address)
+pixel_time = timeline.time_for_observation(address, ImageLocation(u, v))
+selection = timeline.frame_at_time(video_id, shared_seconds, selection="nearest")
+```
+
+Results include usability/reason, canonical address, accepted or candidate time,
+evidence, observed/interpolated/extrapolated/invalid support, model/reference/
+policy/qualification identities and uncertainty. Policy overrides get a distinct
+query identity unless the caller supplies one. Unknown options/capabilities fail
+closed. Unknown covariance stays null; evaluated clock variance is not total
+physical synchronization variance.
+
+Inverse queries support nearest (ties earlier) and at-or-before. They search
+mapped native frames, merge adjacent usable support with the same reference and
+PTS domain, and reject holes, out-of-range times and overlapping clock epochs.
+They never round an inverse affine map into an unqualified frame.
+
+An optical frame time currently refers to the beacon's effective response. Pixel
+queries require compatible temporal calibration and native coordinates, or an
+explicit coordinate transform. Relative row/column readout, scan direction and
+footprint readout spread are represented. An integration interval additionally
+requires verified exposure duration and a verified integration-centre reference.
+An explicit reference approximation is flagged; it cannot satisfy a requirement
+for a known integration interval. The existing recordings do not provide such a
+physical calibration.
+
+## Storage and producer provenance
+
+Session schema 75 distinguishes `legacy-anchors` from `policy-time-map-v1`.
+`posetrak.db.time_maps.import_time_map` creates a new configuration transactionally;
+`import_analysis_time_map` accepts the capability-bearing analysis-result v2
+envelope. Both bind outcomes to capture-video/camera IDs and verify source hashes
+by default. They do not select or replace a previous configuration.
+
+Models, support intervals, policies, immutable ledgers and qualified translations
+have separate tables. Cameras with no usable model remain explicit outcomes.
+Missing/corrupt policy cannot be interpreted as a legacy configuration. The schema
+migration is transactional and leaves existing configs as legacy anchors.
+
+Before using stored pose observations, register the actual producer's index
+space with `register_observation_space`. Validate a foreign decoder using its
+actual PTS rows first; supplying a string and provenance note is not a substitute
+for doing that validation. Registration is immutable per sequence/video and
+checks the sequence/capture association.
+
+The C++ `TimeMap` uses the same JSON contract and structured queries. `Camera`
+requires explicit index-space provenance for policy frame-to-time queries.
+`SessionReader` loads normalized policy storage, verifies supplied camera maps,
+replaces stored observation timestamps and filters unsupported frames before
+creating tracker measurements. Window filtering follows mapped times, not stale
+database timestamps. All labelled points, anonymous candidates and relative pairs
+from a frame use the same qualified beacon-effective frame reference. This is a
+deliberate convention: the current tracker propagates and updates one state per
+frame, not one per pixel exposure. Dot assignment uses its frame-context time;
+it must not restore a per-point timestamp override without an asynchronous-state
+and pair-measurement design. Frame-grouped keypoint choice follows this convention
+without requiring a reference-approximation policy flag.
+
+Strict pixel-time queries remain available for diagnostics. Without compatible
+readout calibration they still return `temporal_calibration_required`; frame-level
+tracker ingestion does not claim calibrated pixel exposure centres. Known clock
+covariance and unknown timing terms remain in the selected immutable configuration;
+unknown variance is not replaced with zero. The sequence/run's sync-config binding
+identifies that stored reference and qualification. No new physical uncertainty is
+invented or propagated into measurement noise.
+
+A multi-chapter camera needs a chapter-aware tracker address;
+the older camera-wide DB interface rejects it rather than merging ordinal zero.
+
+## Compatibility and activation
+
+`load_sync_table` preserves policy semantics. Its policy adapter rejects ordinal-
+only producers; canonical selection requires the ledger ID. Legacy manual anchor
+maps retain their previous behavior. `LegacyTimeMapAdapter` exposes their unknown
+quality through the structured API without inventing optical evidence.
+
+Existing OpenCV detection/finalisation, calibration, scrubber and legacy export
+boundaries reject policy configurations until their decoder provenance is wired
+through. Automatic legacy config selection excludes policy maps. A typed policy
+envelope is rejected by legacy JSON importers/readers. Old binaries cannot be made
+safe just by adding SQLite tables: do not hand them these configs.
+
+The next capture-integration step must connect validated native frame identities
+to detection, cached crops, previews and finalisation before enabling v2 automatic
+selection. The existing observed-only v1 experiment path remains separate. The
+legacy C++ FPS extrapolation defect is not changed by this implementation.
+
+## Verification
+
+`testdata/time-map-conformance.json` is shared by Python tests and the standalone
+native `time-map-conformance` executable. Meson runs the native golden checker.
+It covers selection, support boundaries, unknown uncertainty, non-unit and signed/
+VFR clocks, resets, ambiguity, translations, spatial queries and malformed data.
+
+Set `POSETRAK_TIME_MAP_CONSUMER` to the built `time-map-consumer` executable to run
+`python/tests/db/test_time_map_cpp_consumer.py`. These disposable-session tests
+exercise actual DB camera loading and candidate input, including unverified
+producers, forbidden gaps, stale timestamps, foreign ordinals, frame-level
+labelled/candidate/pair timing and strict diagnostic pixel queries. Other tests cover migration rollback and existing legacy behavior.
+The dot-assignment suite checks the frame-context timestamp convention.
+Meson registers these DB-consumer cases with the built executable path.
+Run `python scripts/test_optical_sync.py --decoder-source <sync-device>/host`
+to test both the core-only environment and the installed-decoder boundary.
+
+Physical shutter/optical calibration, prediction beyond the qualified bracketed
+gap envelope and statistical timing covariance remain separate qualifications.

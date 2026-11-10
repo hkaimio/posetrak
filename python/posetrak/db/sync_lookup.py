@@ -24,6 +24,11 @@ def load_sync_table(session: sqlite3.Connection, sync_config_id: str):
         ``frame_to_global_time(frame, shot_video_id)`` returns ``None`` for a
         video the configuration has no points for.
     """
+    from .time_maps import load_time_map
+    timeline = load_time_map(session, sync_config_id)
+    if timeline is not None:
+        from posetrak.sync.table import PolicySyncTable
+        return PolicySyncTable(timeline)
     # Imported here: it lives in the GUI application's package.
     from app.setup.db_context import SyncPoint, SyncTable
 

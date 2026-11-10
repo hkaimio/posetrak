@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.sparse import lil_matrix
+from posetrak.calibration.marker_domain import ControlPoint, MarkerGroup, ObsPoint, marker_local_corners
 
 _log = logging.getLogger(__name__)
 
@@ -59,31 +60,8 @@ class CamCalibState:
     last_frame: int = 0               # capture_videos.last_video_frame
 
 
-@dataclass
-class ObsPoint:
-    """One control point's observation in one camera.
-
-    See docs/roadmap/features/extrinsics-improvements/
-    extrinsics-improvements-design.md, "Per-control-point, per-frame
-    observations" — `frame_idx` records which video frame the point was
-    placed on for this camera (independent of every other camera's frame,
-    and independent of any other control point's frame in this same
-    camera). Only `px`/`py` (distorted pixel coordinates, same convention
-    as before) feed the solver; `frame_idx` is provenance for the UI and
-    the saved file.
-    """
-    frame_idx: int
-    px: float
-    py: float
 
 
-@dataclass
-class ControlPoint:
-    name: str
-    # distorted pixel observations per camera; solver undistorts before use
-    obs: dict[str, ObsPoint] = field(default_factory=dict)
-    # if set, this point's 3D position is fixed in the BA
-    world_xyz: np.ndarray | None = None
 
 
 @dataclass
@@ -99,51 +77,6 @@ class CamPosObs:
     pixel: tuple[float, float]  # observed pixel in observer's (distorted) image
 
 
-@dataclass
-class MarkerGroup:
-    """One physical ArUco marker's corner observations across cameras.
-
-    See docs/roadmap/features/extrinsics-improvements/
-    extrinsics-improvements-design.md, sections 3 and 5. Detected corners
-    accumulate here across however many cameras/detect-clicks find this
-    ``marker_id``; ``size`` (if known) drives the rigid-pose post-pass in
-    ``solve_marker_groups`` -- see that function's docstring for how this
-    differs from the design's originally-sketched joint-BA parameter block.
-    """
-    marker_id: str
-    size: float | None = None  # None = unknown; corners contribute as free points only
-    # ArUco dictionary this marker was decoded from -- carried along so a
-    # solved pose (once it has a real size, see solve_marker_groups) can be
-    # persisted to scene_marker_bodies with enough information to redetect
-    # it later (design doc section 9 Tier B); not used by the solve itself.
-    dictionary: str = "DICT_4X4_50"
-    obs: dict[str, dict[int, ObsPoint]] = field(default_factory=dict)  # video_id -> {corner_index: ObsPoint}
-
-    def cameras_observing(self) -> set[str]:
-        """video_ids with all 4 corners observed (partial detections don't count)."""
-        return {vid for vid, corners in self.obs.items() if len(corners) == 4}
-
-    def as_control_points(self) -> list["ControlPoint"]:
-        """Represent this marker's 4 corners as independent free ControlPoints.
-
-        This is how *every* detected marker -- known size or not -- helps
-        constrain camera poses during the ordinary SIFT+CP bundle
-        adjustment: each corner becomes its own DLT-triangulated free point,
-        reusing the existing, unmodified free-CP machinery instead of new
-        solver code. A marker observed by fewer than 2 cameras degrades
-        gracefully here for free, the same way any other single-observation
-        free CP already does (skipped by run_bundle_adjustment's own
-        ``len(solved_obs) >= 2`` check) -- no special-casing needed.
-        """
-        cps = []
-        for corner_idx in range(4):
-            cp = ControlPoint(name=f"aruco_{self.marker_id}_c{corner_idx}")
-            for vid, corners in self.obs.items():
-                obs = corners.get(corner_idx)
-                if obs is not None:
-                    cp.obs[vid] = obs
-            cps.append(cp)
-        return cps
 
 
 @dataclass
@@ -1735,23 +1668,6 @@ def load_control_points(
 # across >= 2 cameras. Validated in test_marker_pose_prototype.py.
 
 
-def marker_local_corners(size: float) -> np.ndarray:
-    """Corner offsets (4, 3) for a square planar marker of side length
-    *size*, centred at the local origin, lying in the local XY plane (Z=0).
-
-    Order matches cv2.aruco's convention (top-left, top-right, bottom-right,
-    bottom-left, clockwise as seen facing the marker) -- re-verify against
-    real ``cv2.aruco.ArucoDetector`` output when Phase 3 wires up actual
-    detection.  This prototype only needs a *consistent* order among corner
-    index / local offset / observed pixel, not necessarily the final one.
-    """
-    half = size / 2.0
-    return np.array([
-        [-half, half, 0.0],
-        [half, half, 0.0],
-        [half, -half, 0.0],
-        [-half, -half, 0.0],
-    ], dtype=np.float64)
 
 
 def project_marker_corners(

@@ -11,7 +11,7 @@ from fractions import Fraction
 from pathlib import Path
 from .native_video import FrameIdentity
 
-from app.setup.fiducial_markers import ArucoDetector
+from posetrak.calibration.fiducial_markers import ArucoDetector
 
 
 @dataclass(frozen=True)

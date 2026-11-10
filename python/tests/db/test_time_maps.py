@@ -190,3 +190,30 @@ def test_failed_migration_rolls_back_every_schema_change(session_db, tmp_path, m
         database._migrate_session_v74_to_v75(session_db)
     assert "format" not in {r[1] for r in session_db.execute("PRAGMA table_info(sync_configs)")}
     assert session_db.execute("PRAGMA user_version").fetchone()[0] == 74
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_trial_export_refuses_policy_before_destination_changes(session_db, tmp_path, dry_run):
+    from posetrak.db.db import create_session
+    from posetrak.db.trial_export import AnchorSpec, ExportScope, export_trials
+
+    session_db.execute("INSERT INTO mocap_sessions(id,recorded_at) VALUES ('session','test')")
+    session_db.execute("INSERT INTO captures(id,session_id,capture_number) VALUES ('capture','session',1)")
+    session_db.execute("INSERT INTO capture_videos(id,shot_id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,camera_mode_id) "
+                       "VALUES ('video','capture','camera','missing.mp4',0,99,120,'mode')")
+    config = import_time_map(session_db, "capture", document(), verify_sources=False)
+    session_db.execute("INSERT INTO trials(id,capture_id,name,time_start_s,time_end_s) "
+                       "VALUES ('trial','capture','test',-2,0)")
+    session_db.commit()
+    destination = create_session(tmp_path / "export.db")
+    before = list(destination.iterdump())
+    foreign_keys = destination.execute("PRAGMA foreign_keys").fetchone()[0]
+    try:
+        with pytest.raises(ValueError, match="Trial export refuses policy configuration.*policy-table transfer"):
+            export_trials(session_db, destination, AnchorSpec(trial_ids=["trial"]),
+                          scope=ExportScope.FULL, dry_run=dry_run)
+        assert list(destination.iterdump()) == before
+        assert destination.execute("PRAGMA foreign_keys").fetchone()[0] == foreign_keys
+        assert load_time_map(session_db, config).document == document()
+    finally:
+        destination.close()

@@ -482,6 +482,14 @@ def export_trials(
         result.tables.append(TableResult(table="<resolve>", rows_copied=0, error=str(exc)))
         return result
 
+    from .time_maps import load_time_map
+    for config_id in sorted(plan.sync_config_ids):
+        if load_time_map(src, config_id) is not None:
+            raise ValueError(
+                f"Trial export refuses policy configuration {config_id}: "
+                "complete policy-table transfer is not supported"
+            )
+
     if not dry_run:
         assert dst is not None
         dst.execute("PRAGMA foreign_keys = OFF")

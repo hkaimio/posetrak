@@ -124,7 +124,9 @@ reloading complete ledgers or repeating cross-camera compatibility checks.
 | `TimeReference` | Reference identity, kind, location and applicable temporal calibration. |
 | `FrameSupportRange` | Canonical half-open frame range, PTS segment, support, usability/reason and optional shared-time bounds, including unusable intervals. |
 | `TimingReport` | Rejected input-frame counts grouped by camera, video and reason, plus kept estimates/uncertainty when requested. A reader returns it; callers do not collect rejection counts themselves. |
-| `TimedFrameRead` | Reader result containing grouped frames with their `TimeEstimate` values and one typed `TimingReport`. Unusable entries retain frame identity without requiring a decoded observation payload. |
+| `ObservationQuery` | Sequence, mutually exclusive person/subject selector, source set and optional half-open shared-time window. Anonymous sources can omit a subject selector. |
+| `TimedFrameStream` | Bounded iterator of frame chunks with estimates and a returned `TimingReport` on completion. Rejected entries retain frame identity without loading observation payloads. |
+| `TimedFrameChunk` | A bounded group of input frames and estimates; consuming a chunk releases its payload before advancing. |
 
 Proposed Python signatures:
 
@@ -151,9 +153,21 @@ class BoundFrameClock:
                              location: ImageLocation) -> TimeEstimate: ...
     def support_intervals(self) -> tuple[FrameSupportRange, ...]: ...
 
+@dataclass(frozen=True)
+class ObservationQuery:
+    sequence_id: SequenceId
+    person_id: int | None
+    subject_id: SubjectId | None
+    sources: tuple[ObservationSource, ...]
+    shared_window: SharedTimeWindow | None
+
 class ObservationReader:
-    def read_frames(self, sequence_id: SequenceId,
-                    clock: BoundFrameClock) -> TimedFrameRead: ...
+    def read_chunks(self, query: ObservationQuery, clock: BoundFrameClock,
+                    chunk_frames: int = 256) -> TimedFrameStream: ...
+
+class TimedFrameStream:
+    def __iter__(self) -> Iterator[TimedFrameChunk]: ...
+    def report(self) -> TimingReport: ...
 ```
 
 Proposed C++ signatures (ID wrappers, immutable structs and enums are implied):
@@ -182,9 +196,22 @@ class BoundFrameClock {
                                      ImageLocation const&) const;
     std::span<FrameSupportRange const> support_intervals() const;
 };
+struct ObservationQuery {
+    SequenceId sequence_id;
+    std::optional<int> person_id;
+    std::optional<SubjectId> subject_id;
+    std::vector<ObservationSource> sources;
+    std::optional<SharedTimeWindow> shared_window;
+};
 class ObservationReader {
  public:
-    TimedFrameRead read_frames(SequenceId const&, BoundFrameClock const&) const;
+    TimedFrameStream read_chunks(ObservationQuery const&, BoundFrameClock const&,
+                                 std::size_t chunk_frames = 256) const;
+};
+class TimedFrameStream {
+ public:
+    std::optional<TimedFrameChunk> next_chunk();
+    TimingReport report() const;
 };
 ```
 
@@ -215,9 +242,17 @@ reference immutable data whose lifetime is retained by the bound clock/context.
 
 ### Worked consumer loops
 
-These snippets use the proposed APIs. All producer bindings for the selected
-cameras are collected before context construction. The reader queries each input
-frame, creates its estimate and returns a typed `TimingReport`.
+These snippets use the proposed APIs. All selected camera/producer bindings enter
+the job context once. A query identifies person or subject, sources and an optional
+shared-time window; selectors are validated before reading. Readers return bounded
+chunks, so a long multi-camera capture is not materialized as one in-memory frame
+collection. Reports default to counts and bounded estimate samples; full estimates
+can be consumed from chunks when needed.
+
+The merge below retains only bounded per-video chunk buffers, drains unusable
+entries and orders usable observations by shared time before tracker ingestion.
+Its input streams expose mapped-time order. A report describes one reader/query;
+collecting returned reports does not count each observation again in the caller.
 
 ```python
 config = repository.load(config_id, tracking_requirements)
@@ -226,15 +261,18 @@ if isinstance(config, LegacyConfig):
 producers = tuple(repository.sequence_producer(sequence_id, video)
                   for video in video_ids)
 job = SyncJobContext.build(config, producers, tracking_requirements)
-clock = job.bind_video(video_id)
-result = observation_reader.read_frames(sequence_id, clock)
-for frame in result.frames:
+query = ObservationQuery(sequence_id=sequence_id, person_id=person_id,
+                         subject_id=None, sources=(ObservationSource.BODY,),
+                         shared_window=shared_window)
+streams = {video: observation_reader.read_chunks(query, job.bind_video(video))
+           for video in video_ids}
+for frame in merge_in_shared_time(streams.values()):
     estimate = frame.estimate
     if not estimate.usable:
         continue
     assert estimate.time_s is not None
     tracker.add_frame_observations(frame.observations, estimate.time_s)
-return result.report
+return {video: stream.report() for video, stream in streams.items()}
 ```
 
 C++ policy branch:
@@ -244,19 +282,26 @@ std::vector<ProducerBinding> producers;
 for (auto const& video : video_ids)
     producers.push_back(repository.sequence_producer(sequence_id, video));
 auto job = SyncJobContext::build(policy_config, producers, tracking_requirements);
-auto clock = job.bind_video(video_id);
-auto result = observation_reader.read_frames(sequence_id, clock);
-for (auto const& frame : result.frames) {
-    TimeEstimate const& estimate = frame.estimate;
-    if (!estimate.usable)
+ObservationQuery query{sequence_id, person_id, std::nullopt,
+                       {ObservationSource::Body}, shared_window};
+std::vector<TimedFrameStream> streams;
+for (auto const& video : video_ids)
+    streams.push_back(observation_reader.read_chunks(query, job.bind_video(video)));
+for (auto const& frame : merge_in_shared_time(streams)) {
+    if (!frame.estimate.usable)
         continue;
-    tracker.add_frame_observations(frame.observations, *estimate.time_s);
+    tracker.add_frame_observations(frame.observations, *frame.estimate.time_s);
 }
-return result.report;
+std::vector<TimingReport> reports;
+for (auto const& stream : streams)
+    reports.push_back(stream.report());
+return reports;
 ```
 
-The returned `TimingReport` carries rejected reasons and retained estimates/
+Each returned `TimingReport` carries rejected reasons and retained estimates/
 uncertainty to the job result or GUI. Unknown variance is not replaced with zero.
+A completed report covers consumed input; cancellation returns a partial report
+marked incomplete rather than implying that unread frames were accepted.
 
 ## Storage inventory
 
@@ -310,7 +355,7 @@ null meanings and encodings. A consumer reads the subset required by its job.
 
 | Path | Reads/writes | Policy data retained today |
 |---|---|---|
-| `posetrak/db/trial_export.py` | Copies selected capture, calibration, detection, sequence and run rows through its dependency graph; also copies `sync_configs` and `sync_points`. | Omits `sync_map_policies`, `sync_map_videos`, `sync_frame_ledgers`, `sync_index_translations`, `sync_clock_models`, `sync_time_intervals` and `sync_observation_spaces`. A copied policy header is incomplete. |
+| `posetrak/db/trial_export.py` | Resolves the selected capture/trial dependency graph before copying. Export admits legacy configurations only. Import still uses the existing copy plan. | Export refuses policy configurations before destination changes, including dry runs. The transfer plan lacks `sync_map_policies`, `sync_map_videos`, `sync_frame_ledgers`, `sync_index_translations`, `sync_clock_models`, `sync_time_intervals` and `sync_observation_spaces`. |
 | `posetrak/db/reassign_camera.py` | Reads capture videos/camera models/modes/result references; writes `capture_videos`, legacy `sync_points` camera IDs and `session_cameras`. | Leaves stored policy video camera/mode metadata, ledgers and producer registrations unchanged. |
 
 ### Stored content and bindings
@@ -402,8 +447,9 @@ that every direct SQL path supports an explicitly supplied policy configuration.
 
 | Operation | Formats/behavior today | Policy consequence/error | Dependency for policy-safe operation |
 |---|---|---|---|
-| `posetrak/db/trial_export.py :: export_trials` and `import_trials` | Copy the selected dependency graph, including `sync_configs` and `sync_points`, without policy-table closure. Neither performs policy admission. | Export can return `success=true` while a destination policy load raises `ValueError: Policy configuration has no required policy data`. | Transfer all required policy rows, deduplicated ledgers/translations, producer registrations and observation/calibration dependencies; then verify DB-only policy load and tracking in the destination. |
-| `posetrak/db/reassign_camera.py :: reassign_cameras` | Changes video-to-camera association and legacy `sync_points.camera_instance_id`; can also change mode/intrinsics. Existing result references require recomputation confirmation. | **No policy-specific admission error.** Policy video metadata is not rebound. With replacement extrinsics available, a stale policy/camera association can reach `std::runtime_error: Policy camera requires exactly one chapter-specific video outcome`. | Reject incompatible policy reassignment or create/revalidate new policy bindings and affected producer registrations; preserve prior configurations and run meaning. |
+| `posetrak/db/trial_export.py :: export_trials` | Admits legacy timing; checks the selected dependency graph before destination mutation or dry-run copying. | Raises `ValueError: Trial export refuses policy configuration {config_id}: complete policy-table transfer is not supported`. | Transfer and validate the full policy/ledger/translation/producer dependency graph before admitting policy export. |
+| `posetrak/db/trial_export.py :: import_trials` | Uses the existing dependency copy plan without policy admission. | An incomplete policy transfer can later fail loading with `ValueError: Policy configuration has no required policy data`. | Preserve and validate policy closure and observation/calibration dependencies, including DB-only tracking in the destination. |
+| `posetrak/db/reassign_camera.py :: reassign_cameras` | No policy admission. Changes video/camera and legacy anchor associations, optionally mode/intrinsics; policy video metadata is not rebound. Existing results require recomputation confirmation. | The stored policy can name a different camera from the video. With replacement extrinsics available, native binding then raises `std::runtime_error: Policy camera requires exactly one chapter-specific video outcome`. | Reject incompatible policy reassignment or create/revalidate new policy bindings and affected producer registrations; preserve prior configurations and run meaning. |
 
 Historical migration `_migrate_session_v1_to_v2` copies `sync_points` while changing
 storage; it is not a frame-time consumer. Deletion/maintenance statements in the
@@ -429,8 +475,9 @@ are distinct from the direct readers above.
 | Editing / reprocessing | Preserve prior configurations/runs and original observations. Store edit overlays or new runs, with explicit configuration/provenance bindings. |
 
 The DB-only guarantee requires the complete policy dependency graph. Trial export
-does not preserve that graph, so a policy-bearing exported trial is not a supported
-self-contained tracking input until transfer preserves and validates it. The
+does not preserve that graph and therefore refuses policy configurations. Policy
+transfer requires preserving and validating the complete graph before it can
+produce a self-contained tracking input. The
 compatibility tables identify the consumers requiring verified frame provenance
 and the data operations requiring policy-aware handling. Legacy external-file workflows, including geometry-loading diagnostic
 tools, do not satisfy that guarantee by virtue of having a session DB argument.

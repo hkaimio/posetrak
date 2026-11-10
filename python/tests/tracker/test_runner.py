@@ -91,7 +91,7 @@ def test_devbuild_binary_path_matches_cpp_reorg_layout():
     building a packaging prototype surfaced it by comparison against the
     real build output location."""
     assert _DEVBUILD_BINARY == _REPO_ROOT / "optbuild" / "cpp" / "cli" / _tracker_binary_name()
-    assert _REPO_ROOT.name == "posetrak"
+    assert _REPO_ROOT == Path(__file__).resolve().parents[3]
 
 
 def test_build_multi_person_args_gives_each_seeded_subject_its_own_seed():

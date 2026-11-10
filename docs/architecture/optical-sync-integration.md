@@ -493,6 +493,13 @@ Previously exported v2 envelopes remain readable without the decoder.
 `posetrak.calibration.fiducial_markers` and `marker_domain` own the shared detector
 and domain objects. `posetrak.analysis.shared_pass` uses those headless modules;
 application compatibility imports resolve to the same implementations and settings.
+This extraction covers the shared-pass path, not every calibration module.
+`posetrak.calibration.rigid_marker_body` still imports `app.setup.db_context`,
+`app.setup.extrinsics_solver` and `app.setup.fiducial_markers`;
+`session_cameras` still imports `app.setup.db_context` and
+`app.setup.extrinsics_solver`; `video_marker_body` still imports
+`app.setup.extrinsics_solver` and `app.setup.fiducial_markers`.
+These are known application dependencies outside the headless shared-pass boundary.
 The [wire contract](time-map-contract.md) specifies identity and validation. The
 [current JSON API](policy-time-maps.md) remains the implemented interface; the typed
 reader and job-context interfaces above are proposals.

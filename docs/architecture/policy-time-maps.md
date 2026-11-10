@@ -92,6 +92,14 @@ unknown variance is not replaced with zero. The sequence/run's sync-config bindi
 identifies that stored reference and qualification. No new physical uncertainty is
 invented or propagated into measurement noise.
 
+Timing rejections are reported on stderr at the end of each reader call, grouped
+by sequence, reader, camera, video and reason. `input_frames` counts distinct
+rejected frames visited by that reader, not keypoints, relative pairs or successful
+frames excluded by a requested time window. A summary is still emitted if every
+input frame is rejected and labelled loading throws. These are per-call diagnostics;
+do not add counts from different readers as if they were different captured frames.
+Legacy inputs and supported frames do not produce timing-rejection entries.
+
 A multi-chapter camera needs a chapter-aware tracker address;
 the older camera-wide DB interface rejects it rather than merging ordinal zero.
 
@@ -126,7 +134,10 @@ exercise actual DB camera loading and candidate input, including unverified
 producers, forbidden gaps, stale timestamps, foreign ordinals, frame-level
 labelled/candidate/pair timing and strict diagnostic pixel queries. Other tests cover migration rollback and existing legacy behavior.
 The dot-assignment suite checks the frame-context timestamp convention.
-Meson registers these DB-consumer cases with the built executable path.
+Meson registers these DB-consumer cases with the built executable path when its
+selected Python has pytest and NumPy. Posetrak is imported from the source checkout;
+a separately installed Posetrak package is not required. Configure from the project
+environment to include the test, otherwise Meson reports that it was omitted.
 Run `python scripts/test_optical_sync.py --decoder-source <sync-device>/host`
 to test both the core-only environment and the installed-decoder boundary.
 

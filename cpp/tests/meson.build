@@ -110,13 +110,20 @@ time_map_consumer = executable('time-map-consumer', 'time_map_consumer.cpp',
   dependencies: [posetrak_dep, sqlite3_dep],
 )
 
-test('time_map_database_consumer', find_program('python3'),
-  args: ['-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-         meson.project_source_root() / 'python/tests/db/test_time_map_cpp_consumer.py'],
-  env: {'PYTHONPATH': meson.project_source_root() / 'python',
-        'PYTHONDONTWRITEBYTECODE': '1',
-        'POSETRAK_TIME_MAP_CONSUMER': time_map_consumer.full_path()},
-  depends: time_map_consumer,
-  workdir: meson.project_source_root(),
-  timeout: 120,
+consumer_python = import('python').find_installation('python3',
+  modules: ['pytest', 'numpy'], required: false,
 )
+if consumer_python.found()
+  test('time_map_database_consumer', consumer_python,
+    args: ['-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+           meson.project_source_root() / 'python/tests/db/test_time_map_cpp_consumer.py'],
+    env: {'PYTHONPATH': meson.project_source_root() / 'python',
+          'PYTHONDONTWRITEBYTECODE': '1',
+          'POSETRAK_TIME_MAP_CONSUMER': time_map_consumer.full_path()},
+    depends: time_map_consumer,
+    workdir: meson.project_source_root(),
+    timeout: 120,
+  )
+else
+  message('Native DB consumer tests omitted: configure with a Python environment containing pytest and NumPy.')
+endif

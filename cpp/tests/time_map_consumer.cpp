@@ -62,6 +62,11 @@ int main(int argc, char** argv) {
         auto imported = posetrak::load_openpose_frame(
             argv[4], camera, "test", skeleton,
             openpose_document.at("frame_ordinal").get<uint32_t>(), .1);
+        auto unsupported = posetrak::load_openpose_frame(
+            argv[4], camera, "test", skeleton,
+            openpose_document.at("unsupported_frame_ordinal").get<uint32_t>(), .1);
+        if (!unsupported.observations.empty())
+            throw std::runtime_error("OpenPose accepted an unsupported frame");
         auto windowed = reader.load_observations("seq", cameras, skeleton, .1, 0, false, .5, 0., 0.,
                                                  10, 0., {}, 0., -1.94, -1.90);
         auto candidates = reader.load_keypoint_candidates("seq", cameras, skeleton);

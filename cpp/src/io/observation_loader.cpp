@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <regex>
 #include <stdexcept>
@@ -41,8 +42,14 @@ parse_openpose_person(nlohmann::json const& person, Camera const& camera, uint32
         if (index_space_id.empty())
             throw std::invalid_argument("unverified_frame_index_space: OpenPose metadata required");
         auto estimate = camera.time_for_frame(frame_idx, index_space_id);
-        if (!estimate.at("usable").get<bool>())
+        if (!estimate.at("usable").get<bool>()) {
+            fmt::print(stderr,
+                       "Timing rejection: consumer=openpose camera={} video={} reason={} "
+                       "input_frames=1\n",
+                       camera.name(), camera.policy_video_id(),
+                       estimate.at("reason").get<std::string>());
             return {};
+        }
         timestamp = estimate.at("time_s").get<double>();
     } else
         timestamp = camera.get_timestamp(frame_idx);

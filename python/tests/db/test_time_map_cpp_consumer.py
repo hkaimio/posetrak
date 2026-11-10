@@ -13,7 +13,7 @@ from posetrak.sync.time_map import validate_translation
 from .test_time_maps import document
 
 
-@pytest.mark.parametrize("mode", ["strict", "approximate", "calibrated", "foreign-decoder"])
+@pytest.mark.parametrize("mode", ["strict", "approximate", "calibrated", "foreign-decoder", "all-invalid"])
 def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
     binary = os.environ.get("POSETRAK_TIME_MAP_CONSUMER")
     if not binary:
@@ -46,6 +46,9 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
         doc["videos"]["video"]["models"][0]["temporal_calibration"] = {
             "id": "readout", "status": "calibrated", "mode_id": "mode", "transform_id": "native-v1",
             "row_s_per_pixel": 1e-5, "column_s_per_pixel": 0.}
+    if mode == "all-invalid":
+        doc["videos"]["video"]["intervals"] = [
+            {"first_frame": 0, "end_frame": 100, "support": "invalid", "reason": "clock_reset"}]
     config = import_time_map(conn, "capture", doc, verify_sources=False)
     conn.execute("INSERT INTO pose_observation_sequences(id,shot_id,sync_config_id,time_start_s,time_end_s,pixels_are_undistorted) "
                  "VALUES ('seq','capture',?,-2,0,0)", (config,))
@@ -65,7 +68,7 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
                      "VALUES ('seq','kp_candidates',?,?, 'test')", (index, name))
     conn.commit()
     openpose_path = tmp_path / "openpose.json"
-    openpose_path.write_text(json.dumps({"frame_index_space_id": index_space, "frame_ordinal": frames[0],
+    openpose_path.write_text(json.dumps({"frame_index_space_id": index_space, "frame_ordinal": frames[0], "unsupported_frame_ordinal": frames[2],
         "people": [{"pose_keypoints_2d": [10, 20, 1, 10, 80, 1]}]}), encoding="utf-8")
     map_path = tmp_path/"map.json"
     map_path.write_text(json.dumps(doc), encoding="utf-8")
@@ -78,7 +81,16 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
                                {"source_sha256": "source", "validation_method": "decoded-native-pts"})
     conn.commit()
     process = run()
+    if mode == "all-invalid":
+        assert process.returncode != 0
+        assert "consumer=labelled camera=test video=video reason=clock_reset input_frames=5" in process.stderr
+        return
     assert process.returncode == 0, process.stderr
+    for consumer, calls in [("labelled", 2), ("dots", 1), ("keypoint_candidates", 2), ("keypoint_choice", 1)]:
+        for reason in ["clock_reset", "unqualified_extrapolation", "contradictory_evidence"]:
+            summary = f"consumer={consumer} camera=test video=video reason={reason} input_frames=1"
+            assert process.stderr.count(summary) == calls, process.stderr
+    assert "consumer=openpose camera=test video=video reason=clock_reset input_frames=1" in process.stderr
     actual = json.loads(process.stdout)
     expected_frames = [0, 0, 1, 1] if mode == "foreign-decoder" else [10, 10, 30, 30]
     expected_times = [-1.975, -1.975, -1.925, -1.925]

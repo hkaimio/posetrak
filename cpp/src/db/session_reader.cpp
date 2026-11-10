@@ -8,6 +8,7 @@
 
 #include <Eigen/Geometry>
 
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include <sqlite3.h>
@@ -15,12 +16,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <queue>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -133,8 +136,46 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
     return std::make_shared<TimeMap>(std::move(doc));
 }
 
-auto observation_clock(sqlite3* db, std::string sequence) {
-    return [db, sequence = std::move(sequence),
+struct TimingRejectionSummary {
+    std::string sequence;
+    std::string consumer;
+    struct Count {
+        std::size_t frames = 0;
+        std::optional<int> last_frame;
+    };
+    std::map<std::tuple<std::string, std::string, std::string>, Count> counts;
+
+    void reject(Camera const& camera, int frame, std::string const& reason) {
+        auto& count = counts[{camera.name(), camera.policy_video_id(), reason}];
+        // Each reader visits frames in camera/frame order. Count a rejected frame
+        // once, regardless of how many source rows or keypoints name that frame.
+        if (!count.last_frame || *count.last_frame != frame) {
+            ++count.frames;
+            count.last_frame = frame;
+        }
+    }
+
+    ~TimingRejectionSummary() noexcept {
+        // Report even when an all-rejected load throws. Diagnostics must not mask
+        // the original exception if stderr cannot be written.
+        try {
+            for (auto const& [key, count] : counts) {
+                auto const& [camera, video, reason] = key;
+                fmt::print(stderr,
+                           "Timing rejection: sequence={} consumer={} camera={} video={} "
+                           "reason={} input_frames={}\n",
+                           sequence, consumer, camera, video, reason, count.frames);
+            }
+        } catch (...) {
+        }
+    }
+};
+
+auto observation_clock(sqlite3* db, std::string sequence, std::string consumer) {
+    auto summary = std::make_shared<TimingRejectionSummary>();
+    summary->sequence = sequence;
+    summary->consumer = std::move(consumer);
+    return [db, sequence = std::move(sequence), summary = std::move(summary),
             spaces = std::unordered_map<std::string, std::string>()](
                Camera const& camera, int frame, double legacy) mutable -> std::optional<double> {
         if (!camera.has_policy_timing())
@@ -150,13 +191,17 @@ auto observation_clock(sqlite3* db, std::string sequence) {
                     "unverified_frame_index_space: sequence producer metadata required");
             spaces[id] = rows[0][0].get<std::string>();
         }
-        if (frame < 0)
+        if (frame < 0) {
+            summary->reject(camera, frame, "invalid_frame_index");
             return std::nullopt;
+        }
         // The tracker updates one state per frame. Pixel-specific optical times remain
         // diagnostic queries until asynchronous propagation and pair semantics are supported.
         auto estimate = camera.time_for_frame(static_cast<uint32_t>(frame), spaces.at(id));
-        if (!estimate.at("usable").get<bool>())
+        if (!estimate.at("usable").get<bool>()) {
+            summary->reject(camera, frame, estimate.at("reason").get<std::string>());
             return std::nullopt;
+        }
         return estimate.at("time_s").get<double>();
     };
 }
@@ -1099,7 +1144,7 @@ ObservationSet SessionReader::load_observations(
     // Step 1: Build instance_id → Camera const* map.
     std::unordered_map<std::string, Camera const*> inst_to_cam =
         load_instance_camera_map(sequence_id, cameras);
-    auto resolve_time = observation_clock(db_, sequence_id);
+    auto resolve_time = observation_clock(db_, sequence_id, "labelled");
     bool const policy_timing = has_policy_cameras(cameras);
 
     // Step 2: Build COCO keypoint ID → skeleton marker index map (the implied COCO-133 layout).
@@ -1878,7 +1923,7 @@ SessionReader::load_unlabeled_candidates(std::string const& sequence_id,
     bool const pixels_are_undistorted = load_pixels_are_undistorted(sequence_id);
     std::unordered_map<std::string, Camera const*> inst_to_cam =
         load_instance_camera_map(sequence_id, cameras);
-    auto resolve_time = observation_clock(db_, sequence_id);
+    auto resolve_time = observation_clock(db_, sequence_id, "dots");
 
     Stmt stmt(db_,
               "SELECT po.camera_instance_id, po.video_frame, po.timestamp_s, po.kp_blob"
@@ -1980,7 +2025,7 @@ SessionReader::load_keypoint_candidates(std::string const& sequence_id,
     bool const pixels_are_undistorted = load_pixels_are_undistorted(sequence_id);
     std::unordered_map<std::string, Camera const*> inst_to_cam =
         load_instance_camera_map(sequence_id, cameras);
-    auto resolve_time = observation_clock(db_, sequence_id);
+    auto resolve_time = observation_clock(db_, sequence_id, "keypoint_candidates");
     bool const policy_timing = has_policy_cameras(cameras);
 
     Stmt stmt(db_,
@@ -2092,7 +2137,7 @@ KeypointChoiceData SessionReader::load_keypoint_choice_data(
     bool const pixels_are_undistorted = load_pixels_are_undistorted(sequence_id);
     std::unordered_map<std::string, Camera const*> inst_to_cam =
         load_instance_camera_map(sequence_id, cameras);
-    auto resolve_time = observation_clock(db_, sequence_id);
+    auto resolve_time = observation_clock(db_, sequence_id, "keypoint_choice");
     bool const policy_timing = has_policy_cameras(cameras);
 
     Stmt stmt(db_,

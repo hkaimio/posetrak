@@ -56,8 +56,11 @@ physical calibration.
 
 Session schema 75 distinguishes `legacy-anchors` from `policy-time-map-v1`.
 `posetrak.db.time_maps.import_time_map` creates a new configuration transactionally;
-`import_analysis_time_map` accepts the capability-bearing analysis-result v2
-envelope. Both bind outcomes to capture-video/camera IDs and verify source hashes
+`import_analysis_time_map` compiles neutral analysis-result v3 through
+`posetrak.sync.from_analysis`; it also accepts existing capability-bearing v2
+envelopes. Neither path imports the decoder or application package. The
+[wire contract](time-map-contract.md) specifies structural and semantic validation.
+Both bind outcomes to capture-video/camera IDs and verify source hashes
 by default. They do not select or replace a previous configuration.
 
 Models, support intervals, policies, immutable ledgers and qualified translations
@@ -116,9 +119,8 @@ through. Automatic legacy config selection excludes policy maps. A typed policy
 envelope is rejected by legacy JSON importers/readers. Old binaries cannot be made
 safe just by adding SQLite tables: do not hand them these configs.
 
-The next capture-integration step must connect validated native frame identities
-to detection, cached crops, previews and finalisation before enabling v2 automatic
-selection. The existing observed-only v1 experiment path remains separate. The
+Automatic policy selection requires validated native frame identities in
+detection, cached crops, previews and finalisation. The existing observed-only v1 experiment path remains separate. The
 legacy C++ FPS extrapolation defect is not changed by this implementation.
 
 ## Verification

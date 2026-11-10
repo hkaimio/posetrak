@@ -24,15 +24,21 @@ def require_legacy_consumer(session, config_id, consumer):
 
 
 def import_analysis_time_map(session, capture_id, result, *, consumer_capabilities, **kwargs):
-    if result.get("schema") != "sync-device.capture-analysis-result.v2" or result.get("capture_id") != capture_id:
+    from posetrak.sync.from_analysis import compile_time_map
+    if result.get("schema") == "sync-device.capture-analysis-result.v3":
+        document = compile_time_map(result)
+    elif result.get("schema") == "sync-device.capture-analysis-result.v2":
+        document = result["time_map"]
+        if set(result.get("required_capabilities", [])) != set(document.get("required_capabilities", [])):
+            raise ValueError("Analysis envelope/time-map capability mismatch")
+    else:
         raise ValueError("Unsupported analysis result/capture identity")
-    required = set(result.get("required_capabilities", []))
-    if required != set(result["time_map"].get("required_capabilities", [])):
-        raise ValueError("Analysis envelope/time-map capability mismatch")
-    missing = required-set(consumer_capabilities)
+    if result.get("capture_id") != capture_id:
+        raise ValueError("Unsupported analysis result/capture identity")
+    missing = set(document.get("required_capabilities", []))-set(consumer_capabilities)
     if missing:
         raise ValueError("Consumer lacks required timing capabilities: " + ", ".join(sorted(missing)))
-    return import_time_map(session, capture_id, result["time_map"], **kwargs)
+    return import_time_map(session, capture_id, document, **kwargs)
 
 
 def encoded(value):

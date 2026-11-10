@@ -48,6 +48,7 @@ where = ["python"]
 
 [tool.setuptools.package-data]
 "posetrak.data.skeletons" = ["*.yaml", "layers/*.yaml", "layers/marker-sets/*.yaml"]
+"posetrak.sync" = ["schemas/*.json"]
 "posetrak.db.sql" = ["*.sql", "migrations/*.sql"]
 "pipeline.capture" = ["web/*", "web/vendor/*"]
 "posetrak.data.licences" = ["*.txt"]
@@ -56,6 +57,7 @@ where = ["python"]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "jsonschema>=4.0",
 ]
 segmentation = [
     # Pin torch so uv picks the CUDA 12.6 wheel via [tool.uv.sources] above

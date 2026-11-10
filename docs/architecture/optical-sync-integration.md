@@ -482,11 +482,20 @@ compatibility tables identify the consumers requiring verified frame provenance
 and the data operations requiring policy-aware handling. Legacy external-file workflows, including geometry-loading diagnostic
 tools, do not satisfy that guarantee by virtue of having a session DB argument.
 
-Offline result import and numerical consumption require no optional optical
-decoder or GUI-package import at the generic boundary. The current result envelope
-embeds a Posetrak time map compiled in sync-device, and shared marker analysis
-imports application types. These dependencies are transitional; the
-[current implementation reference](policy-time-maps.md) describes that API.
+Offline result import and numerical consumption require neither the optical decoder
+nor GUI packages. sync-device emits its own neutral analysis-result v3, containing
+observed outcomes, native indexes and optical gap qualifications.
+`posetrak.sync.from_analysis` validates their source, emission epoch and physical
+reference bindings, selects the common reference and compiles Posetrak capabilities,
+models and support. `posetrak.db.time_maps` imports that document transactionally.
+Previously exported v2 envelopes remain readable without the decoder.
+
+`posetrak.calibration.fiducial_markers` and `marker_domain` own the shared detector
+and domain objects. `posetrak.analysis.shared_pass` uses those headless modules;
+application compatibility imports resolve to the same implementations and settings.
+The [wire contract](time-map-contract.md) specifies identity and validation. The
+[current JSON API](policy-time-maps.md) remains the implemented interface; the typed
+reader and job-context interfaces above are proposals.
 
 ## Multi-chapter recordings
 

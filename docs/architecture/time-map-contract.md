@@ -1,0 +1,109 @@
+# Time-map wire contract
+
+The packaged [JSON Schema](../../python/posetrak/sync/schemas/time-map-v1.schema.json)
+is the structural production-wire contract for `posetrak.time-map.v1`. Its local
+references work offline. JSON Schema validation is necessary for exported documents
+but cannot establish the semantic rules below. `TimeMap` and the database importer
+validate those rules; schema-only acceptance is insufficient. In-memory diagnostic
+fixtures can use opaque source labels; production source identities are lowercase
+64-character SHA-256 hex strings.
+
+## Capabilities and coordinates
+
+`frame-ledger-v1` requires native frame identity, `support-intervals-v1` requires
+qualified support decisions, and `spatial-reference-v1` requires explicit temporal
+reference and image-coordinate semantics. A consumer must explicitly support every
+required capability; unknown capabilities or formats are errors, not legacy timing.
+
+Native `pts` is an exact signed integer tick count; `time_base` is a positive
+rational number of seconds per tick. PTS seconds are their product. Ordinals are
+zero-based presentation-order indices, not time or an FPS-derived address. PTS reset
+domains start at zero and increase consecutively. Native time must increase strictly
+within a domain. Repeated timestamps and overlapping epochs cannot be guessed away.
+
+Affine models use `shared_seconds = rate * pts_seconds + offset_s`, with finite
+positive rate. Shared seconds refer to the identified emission epoch, not necessarily
+UTC. `beacon_effective` references name the physical optical bank and its effective
+image location; different banks cannot silently share a clock reference. An optical
+bank is a physical strip/face carrying a complete timing pattern, including its fine
+and coarse emitters. A reference ID includes the emission-group identity and bank.
+A model's source kind, reference, PTS domain and ledger must agree with its intervals.
+Frame queries retain that reference. Pixel queries require compatible image transforms
+and temporal calibration; an explicitly allowed reference approximation is flagged.
+
+Image coordinates are pixels in the declared transform. Readout is seconds per
+pixel; exposure/integration bounds are seconds. Covariance parameter order is
+`[rate, time_at_reference_s]`, with units `[s/s, s]` and origin `reference_pts_s`.
+Its evaluation vector is `[pts_seconds - reference_pts_s, 1]`; `offset_s` still
+means the intercept at PTS zero. Covariance must be finite, symmetric and positive
+semidefinite when known. Unknown covariance is null with its reason, never zero.
+Empirical gap-error budgets are bounds, not covariance or total synchronization error.
+
+## Support and import semantics
+
+Frame support intervals are half-open `[first_frame, end_frame)`, nonempty,
+nonoverlapping and bounded by the canonical ledger. Missing coverage is unsupported.
+Observed, interpolated and extrapolated support retain evidence and qualification;
+invalid intervals retain a reason. Accepted intervals must resolve exactly one model
+in the same PTS domain. Policy flags cannot manufacture missing qualification or
+repair contradictory evidence. Inverse selection searches qualified native frames;
+it does not round a nominal frame-rate calculation across a hole or reset.
+
+The neutral analysis importer checks capture, camera/video association, request
+fingerprint, source hash, mode, waveform, emission group/run, segment/domain and
+physical reference. Gap qualifications bind the exact measured segment indices and
+independently locked brackets. The consumer verifies both bracket bindings and the
+bridge clock derived from their endpoint times. The producer owns empirical optical
+qualification; the consumer owns common-reference selection and policy compilation.
+Import verifies media identity while sources are available and stores complete
+policy data. Loading stored numerical timing never requires media, decoder caches,
+the optical decoder, or GUI packages. Existing v2 embedded-map envelopes remain
+supported; new results use neutral v3. Database schema and manual timing meanings
+are unchanged.
+
+Malformed documents, unsupported capabilities and inconsistent stored bindings raise
+`ValueError` in the current Python API and native exceptions in C++. The typed
+exception names in the reader proposal are not implemented replacements. A valid
+map with unusable frame support returns an unusable estimate instead of throwing.
+
+Query reasons include `ok`, `reference_approximation`, `frame_address_mismatch`,
+`unsupported_interval`, `ambiguous_time_domain`, `clock_reset`, `coarse_only`,
+`contradictory_evidence`, `unqualified_interpolation`, `unqualified_extrapolation`,
+`temporal_calibration_required`, `temporal_calibration_mismatch`,
+`temporal_reference_unknown`, `exposure_calibration_required`, and
+`coordinate_transform_required`. Invalid intervals can preserve a producer-specific
+reason such as `outside_qualified_support` or `uncalibrated_reference`. Consumers
+must display unknown reasons as unsupported, not reinterpret them as usable.
+
+## Native-ledger digest bytes
+
+`native-frame-ledger-digest-v1` preserves existing ledger identities. Its exact
+input object has `source_sha256`, `decoder`, `stream_index`, `transform_id`, `frames`,
+and `translations`. Each frame has `ordinal`, `pts`, `time_base`, `pts_segment`.
+The schema excludes other ledger/frame members. Remove `id` and set `translations`
+to an empty array, regardless of appended translations or whether the member was
+absent. Locators, capture/video labels and model/policy metadata are outside this
+object and outside its digest. Translation objects have separate identities.
+
+Serialize recursively with object keys in lexicographic Unicode order and arrays in
+stored order. Use compact JSON without spaces, BOM or trailing newline. Integers
+use exact decimal spelling without a plus sign or leading zeros, retaining values
+above 2^53; booleans do not substitute for integers. The ledger contains no floats.
+Escape quote and backslash; use JSON short escapes for backspace, formfeed, newline,
+carriage return and tab. Other code points below U+0020, U+007F and all non-ASCII
+characters use lowercase `\uXXXX` escapes; supplementary characters use UTF-16
+surrogate pairs. Slash remains literal. Do not normalize Unicode strings.
+Encode those ASCII JSON characters as UTF-8, hash with SHA-256, and render lowercase
+hex. This matches Python `json.dumps(sort_keys=True, separators=(",", ":"),
+ensure_ascii=True, allow_nan=False)` on the normalized object.
+
+Rational time-base **spelling is retained** for digest v1: `1/120` and `2/240`
+compare as equal times but have different identity bytes. There is no reduction
+or reformatting before hashing. Changing this rule would invalidate stored ledgers
+and requires a new digest version. Numerical comparisons reduce rational values
+exactly; they never use the hash spelling as a scale heuristic.
+
+The [literal vectors](../../testdata/frame-ledger-digest-v1.json) record canonical
+JSON, UTF-8 hex and SHA-256 for signed ticks, Unicode/escaping, large integers,
+appended translations, and equivalent time-base spellings. Independent Python
+implementations in producer and consumer and the native reader reproduce them.

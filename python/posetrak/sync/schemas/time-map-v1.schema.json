@@ -1,0 +1,515 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://posetrak.org/schemas/time-map-v1.schema.json",
+  "title": "Posetrak native-frame policy time map",
+  "description": "Structural production-wire contract. Native identity, domain, support, covariance and binding semantics also require the documented semantic validation.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "posetrak.time-map.v1"
+    },
+    "required_capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "frame-ledger-v1",
+          "support-intervals-v1",
+          "spatial-reference-v1"
+        ]
+      }
+    },
+    "policy": {
+      "$ref": "#/$defs/policy"
+    },
+    "videos": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/video"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "required_capabilities",
+    "policy",
+    "videos"
+  ],
+  "additionalProperties": true,
+  "$defs": {
+    "frame": {
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pts": {
+          "type": "integer",
+          "minimum": -9223372036854775807,
+          "maximum": 9223372036854775807
+        },
+        "time_base": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(/[1-9][0-9]*)?$"
+        },
+        "pts_segment": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ordinal",
+        "pts",
+        "time_base",
+        "pts_segment"
+      ],
+      "additionalProperties": false
+    },
+    "translatedFrame": {
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pts": {
+          "type": "integer",
+          "minimum": -9223372036854775807,
+          "maximum": 9223372036854775807
+        },
+        "time_base": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(/[1-9][0-9]*)?$"
+        },
+        "pts_segment": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "canonical_ordinal": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ordinal",
+        "pts",
+        "time_base",
+        "pts_segment",
+        "canonical_ordinal"
+      ],
+      "additionalProperties": false
+    },
+    "translation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "decoder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/translatedFrame"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "id",
+        "source_sha256",
+        "decoder",
+        "rows"
+      ],
+      "additionalProperties": false
+    },
+    "ledger": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "decoder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stream_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "transform_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/frame"
+          },
+          "minItems": 2
+        },
+        "translations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/translation"
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "id",
+        "source_sha256",
+        "decoder",
+        "stream_index",
+        "transform_id",
+        "frames"
+      ],
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allow_interpolation": {
+          "type": "boolean"
+        },
+        "allow_extrapolation": {
+          "type": "boolean"
+        },
+        "allow_coarse": {
+          "type": "boolean"
+        },
+        "allow_reference_approximation": {
+          "type": "boolean"
+        },
+        "require_integration_interval": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "reference": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          ]
+        },
+        "calibration_status": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "additionalProperties": true
+    },
+    "uncertainty": {
+      "type": "object",
+      "properties": {
+        "covariance": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          ]
+        },
+        "parameter_order": {
+          "const": [
+            "rate",
+            "time_at_reference_s"
+          ]
+        },
+        "parameter_units": {
+          "const": [
+            "s/s",
+            "s"
+          ]
+        },
+        "reference_pts_s": {
+          "type": "number"
+        },
+        "systematic_status": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": true
+    },
+    "temporalCalibration": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "const": "calibrated"
+        },
+        "mode_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transform_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "row_s_per_pixel": {
+          "type": "number"
+        },
+        "column_s_per_pixel": {
+          "type": "number"
+        },
+        "integration_center_verified": {
+          "type": "boolean"
+        },
+        "reference_to_integration_center_s": {
+          "type": "number"
+        },
+        "exposure_verified": {
+          "type": "boolean"
+        },
+        "exposure_duration_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "row_s_per_pixel",
+        "column_s_per_pixel"
+      ],
+      "additionalProperties": true
+    },
+    "model": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pts_segment": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rate": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "offset_s": {
+          "type": "number"
+        },
+        "source_kind": {
+          "enum": [
+            "optical",
+            "manual",
+            "audio",
+            "external-clock",
+            "legacy"
+          ]
+        },
+        "reference": {
+          "$ref": "#/$defs/reference"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/uncertainty"
+        },
+        "temporal_calibration": {
+          "$ref": "#/$defs/temporalCalibration"
+        }
+      },
+      "required": [
+        "id",
+        "pts_segment",
+        "rate",
+        "offset_s",
+        "source_kind",
+        "reference"
+      ],
+      "additionalProperties": true
+    },
+    "interval": {
+      "type": "object",
+      "properties": {
+        "first_frame": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_frame": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "model_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "support": {
+          "enum": [
+            "observed-supported",
+            "interpolated",
+            "extrapolated",
+            "invalid"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "qualification": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "first_frame",
+        "end_frame",
+        "support"
+      ],
+      "additionalProperties": true
+    },
+    "video": {
+      "type": "object",
+      "properties": {
+        "camera_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "mode_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ledger": {
+          "$ref": "#/$defs/ledger"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/model"
+          },
+          "minItems": 0
+        },
+        "intervals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/interval"
+          },
+          "minItems": 0
+        },
+        "coordinate_transforms": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "from_domain": {
+                "type": "string",
+                "minLength": 1
+              },
+              "matrix": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "from_domain",
+              "matrix"
+            ],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": [
+        "camera_id",
+        "source_sha256",
+        "ledger",
+        "models",
+        "intervals"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

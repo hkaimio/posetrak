@@ -31,6 +31,9 @@ class ReasonCode(StrEnum):
     COORDINATE_TRANSFORM_REQUIRED = "coordinate_transform_required"
     REFERENCE_APPROXIMATION = "reference_approximation"
     UNKNOWN_VIDEO = "unknown_video"
+    LEGACY_UNQUALIFIED = "legacy_unqualified"
+    UNVERIFIED_FRAME_INDEX_SPACE = "unverified_frame_index_space"
+    LEGACY_SELECTION_MODE_UNSUPPORTED = "legacy_selection_mode_unsupported"
     OTHER_UNSUPPORTED = "other_unsupported"
 
 

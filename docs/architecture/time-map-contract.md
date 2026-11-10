@@ -64,8 +64,9 @@ are unchanged.
 Malformed documents, unsupported capabilities and inconsistent stored bindings raise
 `SyncLoadError` (a `ValueError` subclass with `code` and `path`) during Python
 wire parsing, and native exceptions in C++. Database binding errors retain their
-existing `ValueError` behavior. The remaining
-job-binding exception types and native typed exceptions are proposed. A valid
+existing `ValueError` behavior. Python job construction raises `ProducerBindingError` for unverified/incorrect
+producer bindings and `SyncReferenceError` for incompatible eligible references
+or declared epochs. Native typed exceptions remain proposed. A valid
 map with unusable frame support returns an unusable estimate instead of throwing.
 
 Query reasons include `ok`, `reference_approximation`, `frame_address_mismatch`,

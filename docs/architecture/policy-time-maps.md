@@ -16,6 +16,13 @@ worker evaluator, which can be rebound to the same snapshot without reparsing.
 The [interface table](optical-sync-integration.md#consumer-interface) distinguishes
 implemented Python types from proposed job/native APIs.
 
+`posetrak.db.timed_observations.build_sync_job` loads a policy once and verifies
+producer/sequence/camera/reference bindings before returning `SyncJobContext`.
+`read_labelled_observations(connection, query, job)` proves that context through
+a body-labelled DB reader and returns immutable frames and a `TimingReport`.
+The window is applied to mapped time after lookup. No DataFrame or visualization
+loader is migrated, and SQL-window restriction remains separate work.
+
 ## Addresses and queries
 
 A canonical frame ledger binds encoded-file SHA-256, stream, decoder/index

@@ -94,9 +94,9 @@ keypoint is expressed in the calibration's pixel coordinates.
 
 ## Consumer interface
 
-Python clock values, parsing and typed results are implemented. Job binding,
-returned reader reports and the native equivalents remain proposed in the status
-table below. Configuration repositories and chunked streams are separate proposed
+Python clock values, parsing, job binding, returned reports and a typed body-label
+DB reader are implemented. Native equivalents remain proposed in the status table
+below. Configuration repositories and chunked streams are separate proposed
 boundaries. Existing legacy admission guards remain active.
 
 ### Configuration and job binding
@@ -123,19 +123,22 @@ reloading complete ledgers or repeating cross-camera compatibility checks.
 | `TimingUncertainty` | optional tuple covariance, `reference_pts_s`, `systematic_status`, opaque `wire_json`, optional `evaluated_clock_variance_s2`, `evaluated`, optional `readout_spread_s` | Implemented | Proposed |
 | `ClockModel` | `id`, `pts_segment`, `rate`, `offset_s`, enum `source_kind`, typed `reference`, `uncertainty`, optional `temporal_calibration`, opaque `wire_json` | Implemented | Proposed |
 | `SupportInterval` | `first_frame`, `end_frame`, optional `model_id`, enum `support`, `evidence`, typed `reason`, optional `qualification`, opaque `wire_json` | Implemented | Proposed |
-| `TimeEstimate` | `usable`, typed `reason`, optional typed `frame_address`, optional `producer_ordinal`, accepted/candidate seconds, optional tuple integration interval/location, reference/support/evidence/calibration/model/policy/qualification identities, typed uncertainty, optional selection offset | Implemented value; producer binding proposed | Proposed |
+| `TimeEstimate` | `usable`, typed `reason`, optional typed `frame_address`, optional `producer_ordinal`, accepted/candidate seconds, optional tuple integration interval/location, reference/support/evidence/calibration/model/policy/qualification identities, typed uncertainty, optional selection offset | Implemented | Proposed |
 | `Policy` | `id`, existing boolean flags, opaque `wire_json` retaining supplied fields | Implemented | Proposed |
 | `ImageLocation` | `u`, `v`, coordinate domain, transform ID, optional tuple footprint | Implemented | Proposed |
 | `TimingReason` | `wire_reason`, derived enum code; custom unsupported reasons round-trip unchanged | Implemented | Proposed |
 | `ReasonCode`, `SupportKind`, `SourceKind`, `SelectionMode` | Enumerated reason/support/source/selection conventions | Implemented | Proposed |
 | `SyncConfig` | Legacy/policy variant with configuration identity and capabilities | Proposed repository API | Proposed |
-| `ConsumerRequirements` | Accepted formats/capabilities and required temporal reference | Proposed | Proposed |
-| `ProducerBinding` | Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance | Proposed | Proposed |
-| `SyncJobContext` | Configuration ID/snapshot, producer set, epoch and reference requirements; checked once by `build` | Proposed | Proposed |
-| `BoundFrameClock` | Context, video ID and verified producer; owns the worker's evaluator | Proposed | Proposed |
-| `FrameSupportRange` | Canonical half-open bounds, domain, support, usability/reason, optional shared bounds/reference | Proposed | Proposed |
-| `TimingReport` | Sequence, reader, frozen per-camera/video/reason counts, bounded estimate samples and truncation flag | Proposed | Proposed |
-| `ObservationQuery` | Sequence, mutually exclusive person/subject selector, source set, optional half-open shared window | Proposed | Proposed |
+| `ConsumerRequirements` | Supported `capabilities`, optional `reference_kind`, `reference_id`, `epoch_id`; repository-format admission remains separate | Implemented | Proposed |
+| `ProducerBinding` | Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance | Implemented | Proposed |
+| `SyncJobContext` | Configuration ID/snapshot, producer set, epoch and reference requirements; checked once by `build` | Implemented | Proposed |
+| `BoundFrameClock` | Context, video ID and verified producer; owns the worker's evaluator | Implemented | Proposed |
+| `FrameSupportRange` | Canonical half-open bounds, domain, support, usability/reason, optional sampled-time bounds/reference | Implemented | Proposed |
+| `TimingReport` | `sequence_id`, `reader`, `input_frames`, `kept_frames`, `outside_window_frames`, frozen `counts`, bounded `estimate_samples`, `samples_truncated` | Implemented | Proposed |
+| `ObservationQuery` | Sequence, mutually exclusive person/subject selector, source set, optional half-open shared window | Implemented | Proposed |
+| `SharedTimeWindow` | `start_s`, `end_s`; half-open interval | Implemented | Proposed |
+| `TimingCount`, `TimingSample` | Camera/video/reason/frame count; bounded video/producer-ordinal/estimate sample | Implemented | Proposed |
+| `ObservationReadResult` | Immutable labelled `frames` and `report`; raw point indices/coordinates/confidences and image-domain flag retained | Implemented for body source | Proposed |
 | `TimedFrameStream`, `TimedFrameChunk` | Bounded delivery, ordered merge and completion reports | Proposed, deferred | Proposed, deferred |
 
 Python values are frozen slotted dataclasses with tuples or other immutable values;
@@ -183,47 +186,44 @@ cache, separate from the immutable snapshot. Cross-worker inverse use is rejecte
 results and ordinary metadata access construct no JSON. Serialization remains
 explicit, including in golden-fixture IO and compatibility camera archives.
 
-Proposed Python job/reader signatures:
+Python job and labelled-reader API:
 
 ```python
-class SyncConfigRepository:
-    def load(self, config_id: SyncConfigId,
-             requirements: ConsumerRequirements) -> LegacyConfig | PolicyConfig: ...
-    def load_legacy(self, config_id: SyncConfigId) -> LegacyConfig: ...
-    def load_policy(self, config_id: SyncConfigId) -> PolicyConfig: ...
-    def sequence_producer(self, sequence_id: SequenceId,
-                          video_id: VideoId) -> ProducerBinding: ...
+SyncJobContext.build(timeline: TimeMap, producers: tuple[ProducerBinding, ...],
+                     *, config_id: str,
+                     requirements: ConsumerRequirements | None = None) -> SyncJobContext
+job.bind_video(video_id: str) -> BoundFrameClock
+clock.time_for_frame(producer_ordinal: int) -> TimeEstimate
+clock.time_for_observation(producer_ordinal: int, location: ImageLocation) -> TimeEstimate
+clock.frame_at_time(shared_seconds: float, selection: SelectionMode = SelectionMode.NEAREST) -> TimeEstimate
+clock.support_intervals() -> tuple[FrameSupportRange, ...]
 
-class SyncJobContext:
-    @classmethod
-    def build(cls, config: PolicyConfig, producers: tuple[ProducerBinding, ...],
-              requirements: ConsumerRequirements) -> SyncJobContext: ...
-    def bind_video(self, video_id: VideoId) -> BoundFrameClock: ...
-
-class BoundFrameClock:
-    def time_for_frame(self, producer_ordinal: int) -> TimeEstimate: ...
-    def frame_at_time(self, shared_seconds: float,
-                      selection: SelectionMode = SelectionMode.NEAREST) -> TimeEstimate: ...
-    def time_for_observation(self, producer_ordinal: int,
-                             location: ImageLocation) -> TimeEstimate: ...
-    def support_intervals(self) -> tuple[FrameSupportRange, ...]: ...
-
-@dataclass(frozen=True)
-class ObservationQuery:
-    sequence_id: SequenceId
-    person_id: int | None
-    subject_id: SubjectId | None
-    sources: tuple[ObservationSource, ...]
-    shared_window: SharedTimeWindow | None
-
-class ObservationReader:
-    def read_chunks(self, query: ObservationQuery, clock: BoundFrameClock,
-                    chunk_frames: int = 256) -> TimedFrameStream: ...
-
-class TimedFrameStream:
-    def __iter__(self) -> Iterator[TimedFrameChunk]: ...
-    def report(self) -> TimingReport: ...
+build_sync_job(connection, sequence_id, *, video_ids=None, requirements=None) -> SyncJobContext
+read_labelled_observations(connection, query: ObservationQuery, job: SyncJobContext,
+                          *, sample_limit: int = 0) -> ObservationReadResult
 ```
+
+`build_sync_job` uses the existing DB loader once, reads verified producer
+registrations and builds the job before a reader starts. All bound clocks share
+its immutable snapshot. Binding an already selected video does not repeat epoch,
+reference or source checks. Common-reference comparison considers usable support;
+a selected camera with entirely unusable support retains explicit unusable outcomes.
+Optional declared emission epoch/run/shift metadata is checked together with the
+physical reference identity. No UTC origin is inferred.
+
+`read_labelled_observations` accepts the `body` source only. It resolves a person
+index or its existing sequence subject assignment, maps each frame using the bound
+producer clock, applies the shared window after lookup, and returns frames sorted
+by mapped time. Stored timestamps and reported FPS are not timing inputs. Geometry
+and observation edits are outside this raw labelled-source entry point; no
+DataFrame or guarded visualization-loader migration is implied. The result retains
+whether source pixels are already undistorted. Unsupported frames produce counts
+and optional bounded samples. All-rejected input returns an empty payload with its
+report. `ObservationReadError` retains a partial report when a malformed payload
+prevents completion. Nothing writes a timing summary to stderr in this entry point.
+
+The Python repository and chunked delivery interfaces remain proposed. Current
+`require_legacy_consumer` guards and legacy loader behavior are unchanged.
 
 Proposed C++ signatures (ID wrappers, immutable structs and enums are implied):
 
@@ -276,8 +276,8 @@ class TimedFrameStream {
 |---|---|---|
 | Configuration has an unsupported/wrong format | Exception `UnsupportedSyncFormat`; also used by both thin loaders. | Refuse that consumer/configuration combination. |
 | Missing/corrupt stored policy, invalid schema or unsupported required capability | Python exception `SyncLoadError(message, *, code, path)` is implemented; the native equivalent remains proposed. | Report a configuration load failure; do not substitute anchors/FPS. |
-| Unverified producer, wrong video/ledger/owner or transform binding | Exception `ProducerBindingError`. | Stop the job and obtain a verified producer registration. |
-| Incompatible common epoch/reference across the selected cameras | Exception `SyncReferenceError` from `SyncJobContext.build`. | Refuse fusion of that camera set. |
+| Unverified producer, wrong video/ledger/owner or transform binding | Python exception `ProducerBindingError`; native equivalent proposed. | Stop the job and obtain a verified producer registration. |
+| Incompatible common epoch/reference across the selected cameras | Python exception `SyncReferenceError` from `SyncJobContext.build`; native equivalent proposed. | Refuse fusion of that camera set. |
 | Valid input has unsupported, contradictory or forbidden predicted time | Returned `TimeEstimate(usable=false, reason=...)`. | Skip the measurement; the reader records it in `TimingReport`. |
 | Diagnostic pixel query lacks compatible temporal calibration/coordinates | Returned unusable `TimeEstimate`, preserving its reason and uncertainty. | Retain the diagnostic outcome; frame-reference queries remain independent. |
 
@@ -292,43 +292,30 @@ frame; at-or-before selection is explicit. Selection does not fill support holes
 
 `support_intervals()` exposes both usable and unusable ranges with reasons so a
 scrubber can draw gaps. Its ranges use canonical ordinals and identify the PTS
-segment. Shared-time bounds can be absent when no valid mapping exists. C++ spans
+segment. Shared-time bounds can be absent when no valid mapping exists. Python bounds are
+the closed envelope of retained sample times, while canonical ordinal ranges are
+half-open; they do not claim an exposure interval beyond the last retained frame. C++ spans
 reference immutable data whose lifetime is retained by the bound clock/context.
 
 ### Worked consumer loops
 
-These snippets use the proposed APIs. All selected camera/producer bindings enter
-the job context once. A query identifies person or subject, sources and an optional
-shared-time window; selectors are validated before reading. Readers return bounded
-chunks, so a long multi-camera capture is not materialized as one in-memory frame
-collection. Reports default to counts and bounded estimate samples; full estimates
-can be consumed from chunks when needed.
-
-The merge below retains only bounded per-video chunk buffers, drains unusable
-entries and orders usable observations by shared time before tracker ingestion.
-Its input streams expose mapped-time order. A report describes one reader/query;
-collecting returned reports does not count each observation again in the caller.
+The Python body-label reader uses one job context across the selected camera set.
+It materializes its result; it is not a chunked-stream or pipeline integration.
 
 ```python
-config = repository.load(config_id, tracking_requirements)
-if isinstance(config, LegacyConfig):
-    return run_with_explicit_legacy_adapter(config, source)
-producers = tuple(repository.sequence_producer(sequence_id, video)
-                  for video in video_ids)
-job = SyncJobContext.build(config, producers, tracking_requirements)
+job = build_sync_job(connection, sequence_id, video_ids=video_ids,
+                     requirements=tracking_requirements)
 query = ObservationQuery(sequence_id=sequence_id, person_id=person_id,
-                         subject_id=None, sources=(ObservationSource.BODY,),
-                         shared_window=shared_window)
-streams = {video: observation_reader.read_chunks(query, job.bind_video(video))
-           for video in video_ids}
-for frame in merge_in_shared_time(streams.values()):
-    estimate = frame.estimate
-    if not estimate.usable:
-        continue
-    assert estimate.time_s is not None
-    tracker.add_frame_observations(frame.observations, estimate.time_s)
-return {video: stream.report() for video, stream in streams.items()}
+                         sources=("body",), shared_window=shared_window)
+result = read_labelled_observations(connection, query, job, sample_limit=8)
+for frame in result.frames:
+    consume_labelled_frame(frame)
+return result.report
 ```
+
+The following native loop includes proposed repository and streaming APIs. A real
+streaming merge must bound per-video buffers and retain the history/lookahead
+needed by its consumers before it replaces materialized reads.
 
 C++ policy branch:
 
@@ -640,15 +627,11 @@ whole-document camera equality test. `sequence_dots.add_dots_to_sequence` uses
 `load_sync_table` once but lacks producer metadata for a policy forward call;
 that image-ingestion path is not enabled by the typed query work.
 
-Add headless typed observation entry points beside the legacy DB loaders, taking
-`(connection, query: ObservationQuery, job: SyncJobContext)` and returning a typed
-payload plus `TimingReport`. Legacy guarded visualization entry points keep their
-behavior until callers explicitly migrate. Resolve mutually exclusive person or
-subject selection through existing sequence/subject records once; sources remain
-explicit, and anonymous dot input can omit the subject selector. Native readers
-likewise take `ObservationQuery` plus the same `SyncJobContext`, retaining existing
-skeleton/noise/relative-measurement options separately. Camera and point geometry
-options do not belong in the timing query. No capture/detection pipeline is changed.
+The implemented Python typed entry point is separate from those legacy visualization
+loaders. It loads one snapshot in `build_sync_job`, then reads the body-labelled
+source through `ObservationQuery` and returns `TimingReport`. Repeated reads with
+the same job never reparse a policy. Native readers will take the same query/context
+contract while retaining skeleton/noise/relative-measurement options separately.
 
 ### Bounded windows and memory
 
@@ -709,24 +692,19 @@ A windowed API alone does not establish bounded materialization or streaming.
 Each change is independently reviewable and preserves the existing wire format;
 compatibility adapters stay outside the migrated measurement loop.
 
-1. Add Python job building, bound clocks and returned reports; add one labelled-observation
-   Python DB reader with `ObservationQuery` and post-lookup shared-time filtering. Keep
-   existing legacy guard behavior. Check build-time epoch/reference rejection,
-   foreign producer omissions, unusable support reporting and DB-only operation.
-   The fixture and existing legacy consumers must remain green before committing.
-2. Add the corresponding C++ values/parser and compatibility boundary serializers,
+1. Add the corresponding C++ values/parser and compatibility boundary serializers,
    then the job context. Reuse one typed configuration through camera loading and
    all four native readers; migrate each reader's parameter normalization to
    `ObservationQuery`. Keep a compiling compatibility forwarding overload while
    its callers migrate. Golden harnesses serialize typed results only at test IO.
    Validate bindings once and remove reconstruction/equality from instance lookup.
    Keep any worker-local cache explicitly owned by that worker.
-3. Return `TimingReport` with each reader payload and let callers decide how to
+2. Return `TimingReport` with each reader payload and let callers decide how to
    display it. A still-needed stderr adapter is explicit and transitional, consumes
    that returned report and never recounts observations. Update all reader callers
    and test report counts, including all-rejected inputs and exceptions carrying
    the report. No destructor side effect is required by the typed core.
-4. Update signatures/type tables and the wire-contract error description in the
+3. Update signatures/type tables and the wire-contract error description in the
    same commits as behavior. Mark only implemented pieces as implemented; the
    repository, admission consolidation and chunked stream remain proposals.
 

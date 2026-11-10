@@ -113,6 +113,18 @@ TEST_CASE("resolve_dot_assignment: candidate beyond the gate resolves to nothing
     REQUIRE(result.count(0) == 0);
 }
 
+TEST_CASE("resolve_dot_assignment uses the assignment frame timestamp", "[dot_assignment]") {
+    SubjectDotPredictions subject;
+    subject.subject_id = 0;
+    subject.predictions_by_camera[0][7] = make_prediction(100.0, 200.0);
+    auto candidate = make_candidate(0, 100.5, 200.5);
+    candidate.timestamp = 1.4992;
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {candidate};
+    auto result = resolve_dot_assignment({subject}, candidates, make_context(3, 1.5));
+    REQUIRE(result.at(0).resolved[0].timestamp == Catch::Approx(1.5));
+}
+
 // ---------------------------------------------------------------------------
 // Tracklet gate relaxation -- see dot_assignment.hpp's own doc comment on
 // resolve_dot_assignment()'s dot_tracklet_gate_multiplier/prev_tracklet_ids

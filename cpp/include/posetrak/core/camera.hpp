@@ -4,11 +4,14 @@
 
 #pragma once
 
+#include <posetrak/core/time_map.hpp>
+
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
 #include <nlohmann/json.hpp>
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -131,6 +134,14 @@ class Camera {
     /// @brief Set synchronization points for frame-to-timestamp conversion
     /// @param points Synchronization points (frame_idx → timestamp)
     void set_sync_points(std::vector<SyncPoint> const& points);
+
+    void set_time_map(std::shared_ptr<TimeMap const> map, std::string video_id);
+    bool has_policy_timing() const { return static_cast<bool>(time_map_); }
+    std::string const& policy_video_id() const { return policy_video_id_; }
+    nlohmann::json const& policy_document() const { return time_map_->document(); }
+    nlohmann::json time_for_frame(uint32_t frame, std::string const& index_space_id) const;
+    nlohmann::json time_for_observation(uint32_t frame, std::string const& index_space_id,
+                                        nlohmann::json const& location) const;
 
     /// @brief Get timestamp for frame index
     /// @param frame_idx Frame index (0-based)
@@ -259,6 +270,8 @@ class Camera {
     double fps_;                          ///< Frame rate (fallback when no sync points)
     int start_frame_;                     ///< Starting frame offset
     std::vector<SyncPoint> sync_points_;  ///< Synchronization points for timestamp conversion
+    std::shared_ptr<TimeMap const> time_map_;
+    std::string policy_video_id_;
     /// Original (distorted) camera matrix used to normalise distorted input pixels in undistort().
     /// Defaults to K_new (intrinsics_ matrix) when set_K_original() has not been called.
     Eigen::Matrix3d K_original_;

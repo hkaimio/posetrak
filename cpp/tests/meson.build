@@ -95,3 +95,28 @@ test('posetrak_tests', test_exe,
   # rather than left to intermittently time out as more tests get added.
   timeout: 120,
 )
+
+time_map_conformance = executable('time-map-conformance',
+  'time_map_conformance.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep],
+)
+test('time_map_conformance', find_program('python3'),
+  args: [files('check_time_map_conformance.py'), time_map_conformance,
+         meson.project_source_root() / 'testdata/time-map-conformance.json'],
+)
+time_map_consumer = executable('time-map-consumer', 'time_map_consumer.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep, sqlite3_dep],
+)
+
+test('time_map_database_consumer', find_program('python3'),
+  args: ['-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+         meson.project_source_root() / 'python/tests/db/test_time_map_cpp_consumer.py'],
+  env: {'PYTHONPATH': meson.project_source_root() / 'python',
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'POSETRAK_TIME_MAP_CONSUMER': time_map_consumer.full_path()},
+  depends: time_map_consumer,
+  workdir: meson.project_source_root(),
+  timeout: 120,
+)

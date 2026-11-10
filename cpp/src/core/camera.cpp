@@ -121,7 +121,33 @@ void Camera::set_sync_points(std::vector<SyncPoint> const& points) {
               [](SyncPoint const& a, SyncPoint const& b) { return a.frame_idx < b.frame_idx; });
 }
 
+void Camera::set_time_map(std::shared_ptr<TimeMap const> map, std::string video_id) {
+    if (!map || !map->document().at("videos").contains(video_id))
+        throw std::invalid_argument("Missing policy video outcome");
+    time_map_ = std::move(map);
+    policy_video_id_ = std::move(video_id);
+}
+
+nlohmann::json Camera::time_for_frame(uint32_t frame, std::string const& index_space_id) const {
+    if (!time_map_)
+        throw std::invalid_argument("Camera has no policy time map");
+    return time_map_->time_for_frame(
+        {{"video_id", policy_video_id_}, {"ordinal", frame}, {"index_space_id", index_space_id}});
+}
+
+nlohmann::json Camera::time_for_observation(uint32_t frame, std::string const& index_space_id,
+                                            nlohmann::json const& location) const {
+    if (!time_map_)
+        throw std::invalid_argument("Camera has no policy time map");
+    return time_map_->time_for_observation(
+        {{"video_id", policy_video_id_}, {"ordinal", frame}, {"index_space_id", index_space_id}},
+        location);
+}
+
 double Camera::get_timestamp(uint32_t frame_idx) const {
+    if (time_map_)
+        throw std::invalid_argument(
+            "unverified_frame_index_space: explicit producer metadata required");
     if (sync_points_.empty()) {
         // Fallback: uniform frame rate
         return static_cast<double>(frame_idx - start_frame_) / fps_;
@@ -160,6 +186,12 @@ double Camera::get_timestamp(uint32_t frame_idx) const {
 }
 
 std::optional<uint32_t> Camera::get_frame_at_time(double timestamp) const {
+    if (time_map_) {
+        auto estimate = time_map_->frame_at_time(policy_video_id_, timestamp, "at_or_before");
+        if (!estimate.at("usable").get<bool>())
+            return std::nullopt;
+        return estimate.at("frame_address").at("ordinal").get<uint32_t>();
+    }
     if (sync_points_.empty()) {
         // Fallback: uniform frame rate
         double const t_start = get_timestamp(start_frame_);
@@ -412,6 +444,11 @@ nlohmann::json Camera::to_json() const {
     j["extrinsics"] = extrinsics_.to_json();
     j["fps"] = fps_;
     j["start_frame"] = start_frame_;
+    if (time_map_) {
+        j["time_map"] = time_map_->document();
+        j["policy_video_id"] = policy_video_id_;
+        j["required_capabilities"] = {"policy-time-map-v1"};
+    }
 
     if (!sync_points_.empty()) {
         j["sync_points"] = nlohmann::json::array();
@@ -432,6 +469,11 @@ Camera Camera::from_json(nlohmann::json const& j) {
     uint32_t const start_frame = j.value("start_frame", 0u);
 
     Camera cam(id, name, intrinsics, extrinsics, fps, start_frame);
+    if (j.contains("time_map"))
+        cam.set_time_map(std::make_shared<TimeMap>(j.at("time_map")),
+                         j.at("policy_video_id").get<std::string>());
+    else if (j.contains("required_capabilities"))
+        throw std::invalid_argument("Required camera timing capability missing");
 
     if (j.contains("sync_points")) {
         std::vector<SyncPoint> sync_points;

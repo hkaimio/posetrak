@@ -352,6 +352,8 @@ def load_sync_from_session(session_db: str, sync_config_id: str) -> dict:
     """
     conn = _open_db(session_db)
     try:
+        from .time_maps import require_legacy_consumer
+        require_legacy_consumer(conn, sync_config_id, "Legacy visualization sync adapter")
         rows = conn.execute(
             """
             SELECT sp.video_frame, sp.timestamp_s, sv.actual_fps,
@@ -420,6 +422,10 @@ def load_observations_from_session(
     """
     conn = _open_db(session_db)
     try:
+        from .time_maps import require_legacy_consumer
+        config = conn.execute("SELECT sync_config_id FROM pose_observation_sequences WHERE id=?", (sequence_id,)).fetchone()
+        if config:
+            require_legacy_consumer(conn, config[0], "Legacy stored-observation visualization")
         rows = conn.execute(
             "SELECT camera_instance_id, video_frame, timestamp_s, person_id, kp_blob "
             "FROM pose_observations "

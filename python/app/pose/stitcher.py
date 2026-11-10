@@ -43,6 +43,8 @@ def _build_frame_to_time(
 
     Uses the first sync_point per video as the anchor; fps from shot_videos.
     """
+    from posetrak.db.time_maps import require_legacy_consumer
+    require_legacy_consumer(session, sync_config_id, "Stitcher frame/FPS adapter")
     result: dict[str, tuple[int, float, float]] = {}
     for svid in shot_video_ids:
         row = session.execute(

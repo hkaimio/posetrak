@@ -126,6 +126,8 @@ def import_pose_json(
     PoseImportResult
         Sequence ID, total observation count, and skipped camera keys.
     """
+    from .time_maps import require_legacy_consumer
+    require_legacy_consumer(session, sync_config_id, "Legacy OpenPose importer")
     person_id_filter: set[int] | None = set(person_ids) if person_ids is not None else None
     result = PoseImportResult()
 

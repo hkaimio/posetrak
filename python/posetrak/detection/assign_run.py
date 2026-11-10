@@ -97,12 +97,11 @@ def _subtract(first: int, last: int, taken: list[tuple[int, int]]) -> list[tuple
 
 def load_sync(conn: sqlite3.Connection, sync_id: str) -> SyncTable:
     """The sync table of one sync configuration."""
-    rows = conn.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps FROM sync_points sp "
-        "JOIN capture_videos cv ON cv.id = sp.shot_video_id WHERE sp.sync_config_id = ?", (sync_id,)).fetchall()
-    pts = [SyncPoint(r["shot_video_id"], r["shot_video_id"], int(r["video_frame"]), float(r["timestamp_s"]))
-           for r in rows]
-    return SyncTable(pts, {r["shot_video_id"]: float(r["actual_fps"]) for r in rows})
+    from posetrak.db.time_maps import require_legacy_consumer
+    from posetrak.db.sync_lookup import load_sync_table
+    require_legacy_consumer(conn, sync_id, "Detection assignment frame producer")
+    return load_sync_table(conn, sync_id)
+
 
 
 def _load_observations(conn, run, spec, states, prm):

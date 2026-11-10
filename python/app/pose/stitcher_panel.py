@@ -55,31 +55,11 @@ class _Selection:
     sel_last: int       # selected frame range end   (== seg_last  for full-bar click)
 
 
-def _load_sync_table(conn: sqlite3.Connection, sync_config_id: str) -> SyncTable:
-    rows = conn.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-        "FROM sync_points sp "
-        "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ? ORDER BY sp.shot_video_id, sp.video_frame",
-        (sync_config_id,),
-    ).fetchall()
-    fps_by_video: dict[str, float] = {}
-    sync_points: list[SyncPoint] = []
-    for r in rows:
-        svid = r["shot_video_id"]
-        fps_by_video.setdefault(svid, float(r["actual_fps"] or 30.0))
-        sync_points.append(SyncPoint(
-            camera_instance_id=svid,
-            shot_video_id=svid,
-            video_frame=int(r["video_frame"]),
-            timestamp_s=float(r["timestamp_s"]),
-        ))
-    return SyncTable(sync_points, fps_by_video)
+def _load_sync_table(session: sqlite3.Connection, sync_config_id: str) -> SyncTable:
+    """Load legacy anchors or a policy-bearing native timeline."""
+    from posetrak.db.sync_lookup import load_sync_table
+    return load_sync_table(session, sync_config_id)
 
-
-# ---------------------------------------------------------------------------
-# SegmentCropPanel — right-side preview of the hovered bar frame
-# ---------------------------------------------------------------------------
 
 class SegmentCropPanel(QWidget):
     """Displays the person crop for the frame currently under the mouse cursor.

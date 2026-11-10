@@ -181,6 +181,8 @@ def load_sync_table(conn: sqlite3.Connection, shot_id: str) -> tuple[SyncTable, 
         raise ValueError(f"capture {shot_id!r} has no sync_configs row")
     sync_id = row["id"]
 
+    from posetrak.db.time_maps import require_legacy_consumer
+    require_legacy_consumer(conn, sync_id, "Calibration OpenCV producer")
     sp_rows = conn.execute(
         "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps, "
         "       cv.camera_instance_id "

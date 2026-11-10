@@ -420,6 +420,8 @@ class DetectionPipeline:
 
     def _load_cameras(self) -> tuple[list[CameraInfo], SyncTable]:
         """Load shot videos and build a SyncTable from all sync points."""
+        from posetrak.db.time_maps import require_legacy_consumer
+        require_legacy_consumer(self._session, self._sync_config_id, "OpenCV detection producer")
         sp_rows = self._session.execute(
             "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
             "FROM sync_points sp "

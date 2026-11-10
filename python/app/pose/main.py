@@ -44,27 +44,9 @@ from app.setup.job_runner import BackgroundJob
 
 
 def _load_sync_table(session: sqlite3.Connection, sync_config_id: str) -> SyncTable:
-    """Build a SyncTable from all sync_points for a given sync_config_id."""
-    rows = session.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-        "FROM sync_points sp "
-        "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ?",
-        (sync_config_id,),
-    ).fetchall()
-    sync_points = [
-        SyncPoint(
-            camera_instance_id=r["shot_video_id"],
-            shot_video_id=r["shot_video_id"],
-            video_frame=r["video_frame"],
-            timestamp_s=r["timestamp_s"],
-        )
-        for r in rows
-    ]
-    fps_by_video: dict[str, float] = {}
-    for r in rows:
-        fps_by_video.setdefault(r["shot_video_id"], float(r["actual_fps"] or 30.0))
-    return SyncTable(sync_points, fps_by_video)
+    """Load legacy anchors or a policy-bearing native timeline."""
+    from posetrak.db.sync_lookup import load_sync_table
+    return load_sync_table(session, sync_config_id)
 
 
 class _ComboBox(QComboBox):

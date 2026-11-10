@@ -755,6 +755,12 @@ class DBContext:
 
     def load_sync_config(self, config_id: str) -> SyncTable | None:
         """Load a specific sync config into a SyncTable."""
+        from posetrak.db.time_maps import load_time_map
+        timeline = load_time_map(self._conn, config_id)
+        if timeline is not None:
+            from posetrak.sync.table import PolicySyncTable
+            return PolicySyncTable(timeline)
+
         rows = self._conn.execute(
             "SELECT sp.camera_instance_id, sp.shot_video_id, "
             "sp.video_frame, sp.timestamp_s, sv.actual_fps "
@@ -788,6 +794,10 @@ class DBContext:
             "SELECT id, created_by FROM sync_configs WHERE shot_id = ? ORDER BY rowid",
             (shot_id,),
         ).fetchall()
+        # Automatic legacy selection never opts a producer into policy timing.
+        if "format" in {r[1] for r in self._conn.execute("PRAGMA table_info(sync_configs)")}:
+            legacy_ids = {r[0] for r in self._conn.execute("SELECT id FROM sync_configs WHERE format='legacy-anchors'")}
+            configs = [r for r in configs if r["id"] in legacy_ids]
         if not configs:
             return None
 
@@ -797,28 +807,4 @@ class DBContext:
             key=lambda r: (_SYNC_METHOD_RANK.get(r["created_by"] or "", 99), r.keys()),
         )
         config_id = best["id"]
-
-        # Load sync points
-        rows = self._conn.execute(
-            "SELECT sp.camera_instance_id, sp.shot_video_id, "
-            "sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (config_id,),
-        ).fetchall()
-
-        if not rows:
-            return None
-
-        points = [
-            SyncPoint(
-                camera_instance_id=r["camera_instance_id"],
-                shot_video_id=r["shot_video_id"],
-                video_frame=r["video_frame"],
-                timestamp_s=r["timestamp_s"],
-            )
-            for r in rows
-        ]
-        fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in rows}
-        return SyncTable(points, fps_by_video)
+        return self.load_sync_config(config_id)

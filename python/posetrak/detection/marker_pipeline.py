@@ -529,6 +529,8 @@ class MarkerDetectionPipeline:
         Identical in structure to ``pipeline.DetectionPipeline._load_cameras``
         -- see this module's docstring for why it isn't shared yet.
         """
+        from posetrak.db.time_maps import require_legacy_consumer
+        require_legacy_consumer(self._session, self._sync_config_id, "OpenCV detection producer")
         sp_rows = self._session.execute(
             "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
             "FROM sync_points sp "

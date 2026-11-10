@@ -881,6 +881,8 @@ class CapturePanel(QWidget):
             # Load sync table into the scrubber so global time slider appears
             if has_sync:
                 sync_id = syncs[0]["id"]
+                from posetrak.db.time_maps import require_legacy_consumer
+                require_legacy_consumer(self._conn, sync_id, "Capture scrubber OpenCV decoder")
                 sp_rows = self._conn.execute(
                     "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
                     "FROM sync_points sp "
@@ -998,6 +1000,8 @@ class CapturePanel(QWidget):
         if not has_sync or self._scrubber is None:
             return
         sync_id = syncs[0]["id"]
+        from posetrak.db.time_maps import require_legacy_consumer
+        require_legacy_consumer(self._conn, sync_id, "Capture scrubber OpenCV decoder")
         sp_rows = self._conn.execute(
             "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
             "FROM sync_points sp "
@@ -4243,6 +4247,8 @@ class PersonCropGridWidget(QWidget):
             (seq["shot_id"],),
         ).fetchall()
 
+        from posetrak.db.time_maps import require_legacy_consumer
+        require_legacy_consumer(self._conn, seq["sync_config_id"], "Sequence view OpenCV decoder")
         sp_rows = self._conn.execute(
             "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
             "FROM sync_points sp "

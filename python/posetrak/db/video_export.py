@@ -155,6 +155,8 @@ def plan_clip(
             f"Camera {camera_label!r} has no video registered for capture {capture_id!r}."
         )
 
+    from .time_maps import require_legacy_consumer
+    require_legacy_consumer(conn, sync_config_id, "Legacy clip export")
     rows = conn.execute(
         "SELECT video_frame, timestamp_s FROM sync_points "
         "WHERE sync_config_id = ? AND shot_video_id = ?",

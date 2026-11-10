@@ -108,7 +108,7 @@ def test_persistent_markers_reuse_detection_and_reject_stale_source(tmp_path):
 
 def test_optical_adapter_accepts_host_owned_frames_without_reopening(tmp_path, monkeypatch):
     from posetrak.analysis.optical_wand import OpticalWandInput
-    from sync_device.wand_profile import WandProfile
+    WandProfile = pytest.importorskip("sync_device.wand_profile").WandProfile
     packets = list(VideoFrames(video(tmp_path), "source"))
     def cannot_open(*args, **kwargs):
         raise AssertionError("Adapter reopened a host-owned source")

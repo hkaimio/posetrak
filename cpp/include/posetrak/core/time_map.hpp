@@ -9,6 +9,8 @@
 #include <vector>
 
 namespace posetrak {
+std::string frame_ledger_bytes(nlohmann::json const& ledger);
+std::string frame_ledger_id(nlohmann::json const& ledger);
 /// Native-frame policy map. Results retain validity and reference metadata.
 /// No query falls back to nominal FPS or assumes a foreign decoder's ordinal.
 class TimeMap {

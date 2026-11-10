@@ -17,6 +17,17 @@
 namespace posetrak {
 namespace {
 using J = nlohmann::json;
+std::string canonical_json(J const& value) {
+    auto encoded = value.dump(-1, ' ', true);
+    std::string result;
+    for (unsigned char byte : encoded) {
+        if (byte == 0x7f)
+            result += "\\u007f";
+        else
+            result += static_cast<char>(byte);
+    }
+    return result;
+}
 // Portable SHA-256 for canonical ledger/translation content identities.
 std::string content_id(J const& value) {
     static constexpr uint32_t k[] = {
@@ -30,7 +41,7 @@ std::string content_id(J const& value) {
         0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2};
-    auto text = value.dump(-1, ' ', true);
+    auto text = canonical_json(value);
     std::vector<uint8_t> bytes(text.begin(), text.end());
     uint64_t bits = static_cast<uint64_t>(bytes.size()) * 8;
     bytes.push_back(0x80);
@@ -168,6 +179,19 @@ J const& model_for(J const& video, J const& id) {
 }
 }  // namespace
 
+std::string frame_ledger_bytes(nlohmann::json const& ledger) {
+    auto identity = ledger;
+    identity.erase("id");
+    identity["translations"] = J::array();
+    return canonical_json(identity);
+}
+std::string frame_ledger_id(nlohmann::json const& ledger) {
+    auto identity = ledger;
+    identity.erase("id");
+    identity["translations"] = J::array();
+    return content_id(identity);
+}
+
 TimeMap::TimeMap(J document) : document_(std::move(document)) {
     require(document_.at("schema") == "posetrak.time-map.v1", "Unsupported time-map schema");
     std::set<std::string> capabilities{"frame-ledger-v1", "support-intervals-v1",
@@ -194,7 +218,7 @@ TimeMap::TimeMap(J document) : document_(std::move(document)) {
         auto identity = ledger;
         identity.erase("id");
         identity["translations"] = J::array();
-        require(content_id(identity) == ledger.at("id").get<std::string>(),
+        require(frame_ledger_id(ledger) == ledger.at("id").get<std::string>(),
                 "Canonical ledger identity mismatch");
         if (video.contains("coordinate_transforms"))
             for (auto const& t : video["coordinate_transforms"]) {

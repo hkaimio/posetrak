@@ -127,3 +127,8 @@ if consumer_python.found()
 else
   message('Native DB consumer tests omitted: configure with a Python environment containing pytest and NumPy.')
 endif
+
+test('frame_ledger_digest_vectors', find_program('python3'),
+  args: [files('check_frame_ledger_digests.py'), time_map_conformance,
+         meson.project_source_root() / 'testdata/frame-ledger-digest-v1.json'],
+)

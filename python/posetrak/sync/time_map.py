@@ -8,6 +8,7 @@ from fractions import Fraction
 import hashlib
 import json
 import math
+from .identity import frame_ledger_id
 
 SCHEMA = "posetrak.time-map.v1"
 CAPABILITIES = {"frame-ledger-v1", "support-intervals-v1", "spatial-reference-v1"}
@@ -75,7 +76,7 @@ class TimeEstimate:
 def make_ledger(source_sha256, frames, *, decoder, stream_index=0, transform_id="native-v1"):
     value = {"source_sha256": source_sha256, "decoder": decoder, "stream_index": stream_index,
              "transform_id": transform_id, "frames": frames, "translations": []}
-    value["id"] = digest(value)
+    value["id"] = frame_ledger_id(value)
     return value
 
 
@@ -125,7 +126,7 @@ class TimeMap:
                     and isinstance(ledger.get("transform_id"), str) and bool(ledger["transform_id"]), "Ledger decoder/stream/transform provenance required")
             identity = {k: v for k, v in ledger.items() if k != "id"}
             identity["translations"] = []
-            require(digest(identity) == ledger["id"], "Canonical ledger identity mismatch")
+            require(frame_ledger_id(ledger) == ledger["id"], "Canonical ledger identity mismatch")
             for transform in video.get("coordinate_transforms", {}).values():
                 matrix = transform.get("matrix", [])
                 require(bool(transform.get("from_domain")) and len(matrix) == 2

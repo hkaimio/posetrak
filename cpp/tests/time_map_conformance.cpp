@@ -9,6 +9,13 @@ int main() {
         nlohmann::json input;
         std::cin >> input;
         nlohmann::json output = nlohmann::json::array();
+        if (input.is_object() && input.contains("ledger_digests")) {
+            for (auto const& ledger : input.at("ledger_digests"))
+                output.push_back({{"canonical_json", posetrak::frame_ledger_bytes(ledger)},
+                                  {"sha256", posetrak::frame_ledger_id(ledger)}});
+            std::cout << output.dump();
+            return 0;
+        }
         for (auto const& fixture : input) {
             if (fixture.value("expect_rejection", false)) {
                 bool rejected = false;

@@ -839,6 +839,9 @@ class PoseExtractionWindow(QMainWindow):
         """Populate FrameViewWidget from shot_videos using the current sync config."""
         if self._session is None or self._shot_id is None:
             return
+        if self._sync_config_id:
+            from posetrak.db.time_maps import require_legacy_consumer
+            require_legacy_consumer(self._session, self._sync_config_id, "Pose preview OpenCV decoder")
 
         rows = self._session.execute(
             "SELECT sv.id, sv.file_path, sv.actual_fps, ci.label "

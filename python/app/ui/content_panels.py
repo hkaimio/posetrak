@@ -7560,6 +7560,8 @@ class ObjectCropGridWidget(QWidget):
         if seq is None:
             root.addWidget(QLabel("Sequence not found."))
             return
+        from posetrak.db.time_maps import require_legacy_consumer
+        require_legacy_consumer(self._conn, seq["sync_config_id"], "Object sequence view OpenCV decoder")
         self._shot_id = seq["shot_id"]
         self._time_start_s = seq["time_start_s"]
         self._time_end_s = seq["time_end_s"]

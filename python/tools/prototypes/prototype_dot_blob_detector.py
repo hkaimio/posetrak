@@ -71,6 +71,8 @@ def main() -> None:
         raise ValueError("no sync_configs row found for this capture")
     sync_id = sync_row["id"]
 
+    from posetrak.db.time_maps import require_legacy_consumer
+    require_legacy_consumer(conn, sync_id, "Dot prototype decoder")
     sp_rows = conn.execute(
         "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps, cv.file_path "
         "FROM sync_points sp JOIN capture_videos cv ON cv.id = sp.shot_video_id "

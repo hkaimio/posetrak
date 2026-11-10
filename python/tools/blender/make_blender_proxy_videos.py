@@ -246,6 +246,8 @@ def main() -> None:
     sync_config = conn.execute(
         "SELECT id FROM sync_configs WHERE shot_id = ?", (capture_id,)
     ).fetchone()
+    from posetrak.db.time_maps import require_legacy_consumer
+    require_legacy_consumer(conn, sync_config["id"], "Blender proxy decoder")
     sp_rows = conn.execute(
         "SELECT shot_video_id, video_frame, timestamp_s FROM sync_points WHERE sync_config_id = ?",
         (sync_config["id"],),

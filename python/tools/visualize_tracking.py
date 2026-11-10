@@ -410,6 +410,8 @@ def _load_sync_from_db(
     to get camera_instances.label and actual_fps.
     """
     from collections import defaultdict
+    from posetrak.db.time_maps import require_legacy_consumer
+    require_legacy_consumer(conn, sync_config_id, "Tracking visualization sync adapter")
     rows = conn.execute(
         """
         SELECT sp.video_frame, sp.timestamp_s, cv.actual_fps, ci.label

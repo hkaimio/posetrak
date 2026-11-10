@@ -24,43 +24,43 @@ time-map-benchmark.exe reader-fixture.db $fixture.config_id
 ```
 
 Do not overwrite the fixture between before/after runs. The generator refuses an
-existing destination. Retain its manifest and database; `--frames` permits smaller
-correctness checks but the reported load fixture uses 360,000 frames total.
+existing destination. Retain its manifest and database; `--frames` can generate smaller
+test databases. The benchmark checks its reported workload of 360,000 frames total.
 The preserved fixture SHA-256 is
 `e48ebcedd288c67392fc26284cef4decc8a32fd575f73daf1930929d4dd95d96`.
 Use an optimized build for timings. Creating a new build directory requires the
 operator to confirm its F-Secure exclusion first; these measurements use the existing
 approved release build with optimization level 3 and static project libraries.
 
-## Baseline
+## Measurements
 
-The baseline has the existing JSON query core and separate reader reconstruction.
-Instrumentation adds counters only; it does not cache or alter timing decisions.
-Camera setup is included in the total. A single Windows x64 optimized run produced:
+The baseline reconstructs a map at camera setup and again in each reader.
+The shared path builds one job from the snapshot loaded at camera setup and
+passes it to all four typed readers. Both runs used the same preserved database,
+optimized build settings, subject and source data, and output retention.
 
-| Metric | Baseline |
-|---|---:|
-| Camera setup | 1.501 s |
-| Labelled observations | 11.732 s |
-| Dot candidates | 12.336 s |
-| Keypoint candidates | 12.564 s |
-| Keypoint choice | 12.354 s |
-| Total | 50.488 s |
-| Process peak working set | 821.5 MiB |
-| Initial process peak working set | 4.5 MiB |
-| Complete map loads | 5 |
-| Canonical ledger parses | 25 |
-| Whole-document comparisons | 20 |
-| Labelled observations retained | 720,000 |
-| Dot candidates retained | 720,000 |
-| Keypoint candidates retained | 720,000 |
-| Choice frames / rows retained | 360,000 / 720,000 |
+| Metric | Reconstruction baseline | Shared job |
+|---|---:|---:|
+| Camera setup and job binding | 1.501 s | 1.365 s |
+| Labelled observations | 11.732 s | 0.566 s |
+| Dot candidates | 12.336 s | 0.421 s |
+| Keypoint candidates | 12.564 s | 0.452 s |
+| Keypoint choice | 12.354 s | 0.538 s |
+| Total | 50.488 s | 3.342 s |
+| Process peak working set | 821.5 MiB | 448.8 MiB |
+| Initial process peak working set | 4.5 MiB | 4.0 MiB |
+| Complete map loads | 5 | 1 |
+| Canonical ledger parses | 25 | 5 |
+| Whole-document comparisons | 20 | 0 |
+| Labelled observations retained | 720,000 | 720,000 |
+| Dot candidates retained | 720,000 | 720,000 |
+| Keypoint candidates retained | 720,000 | 720,000 |
+| Choice frames / rows retained | 360,000 / 720,000 | 360,000 / 720,000 |
 
-This is the real database-reader path, including observation decoding and retained
-results. It is not the timing-only Python probe or an in-memory query benchmark.
-The data are synthetic and entirely supported; malformed/gapped cases remain
-correctness tests, not performance qualifications. Working-set measurements include
-allocator/process overhead. Times are one-run observations, not latency guarantees.
-The after measurement must use the same fixture, selected source/subject, output
-cardinalities, build settings and retention rules. Report one shared load including
-setup, not merely the disappearance of four redundant loads.
+These are single Windows x64 runs through the database readers, including
+observation decoding and retained results. Working set includes transient parse
+allocations, allocator overhead and all live outputs. The synthetic fixture
+exercises entirely supported timing at two points per source and frame.
+Malformed and gapped cases are covered by the correctness fixtures. Higher
+point densities or translated ledgers can have a different memory profile;
+the shared job still materializes the requested observations.

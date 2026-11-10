@@ -283,6 +283,7 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
         fmt::print("Loading cameras for sequence '{}'\n", full_sequence_id);
     }
     ctx->cameras_by_name = reader.load_cameras_for_sequence(full_sequence_id);
+    ctx->timing_job = reader.build_sync_job(full_sequence_id, ctx->cameras_by_name);
     if (!quiet) {
         fmt::print("  Loaded {} cameras\n", ctx->cameras_by_name.size());
     }
@@ -312,13 +313,19 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     ctx->observation_min_confidence = opts.min_confidence;
     ctx->observation_window_start = window_start;
     ctx->observation_window_end = window_end;
-    ctx->observations = reader.load_observations(
-        full_sequence_id, ctx->cameras_by_name, ctx->skeleton, opts.min_confidence, spec.person_id,
-        ctx->tracker_config.use_relative_observations, ctx->tracker_config.relative_min_confidence,
-        ctx->tracker_config.pose_noise_std, ctx->tracker_config.cross_pair_max_px,
-        ctx->tracker_config.cross_pair_max_n, ctx->tracker_config.edited_kp_noise_std,
-        ctx->tracker_config.confidence_threshold_marker_names,
-        ctx->tracker_config.confidence_threshold_override, window_start, window_end);
+    ObservationQuery observation_query{full_sequence_id,
+                                       spec.person_id,
+                                       {},
+                                       ObservationSource::Labelled,
+                                       SharedTimeWindow{window_start, window_end}};
+    auto const& tc = ctx->tracker_config;
+    ctx->observations = ctx->read_timed([&] {
+        return reader.read_observations(
+            observation_query, ctx->timing_job.get(), ctx->cameras_by_name, ctx->skeleton,
+            {opts.min_confidence, tc.use_relative_observations, tc.relative_min_confidence,
+             tc.pose_noise_std, tc.cross_pair_max_px, tc.cross_pair_max_n, tc.edited_kp_noise_std,
+             tc.confidence_threshold_marker_names, tc.confidence_threshold_override});
+    });
 
     // A dots-track skeleton (has_dot_track) can legitimately have zero labeled
     // observations here by construction -- load_observations() itself already
@@ -338,8 +345,14 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // only worth querying for a skeleton that actually declares a dot track; every
     // existing person/object sequence has has_dot_track == false and pays nothing here.
     if (ctx->has_dot_track) {
-        ctx->unlabeled_candidates =
-            reader.load_unlabeled_candidates(full_sequence_id, ctx->cameras_by_name);
+        ctx->unlabeled_candidates = ctx->read_timed([&] {
+            return reader.read_unlabeled_candidates({full_sequence_id,
+                                                     {},
+                                                     {},
+                                                     ObservationSource::Dots,
+                                                     observation_query.shared_window},
+                                                    ctx->timing_job.get(), ctx->cameras_by_name);
+        });
         if (!quiet) {
             fmt::print("  Loaded {} unlabeled dot candidates\n", ctx->unlabeled_candidates.size());
         }
@@ -359,9 +372,13 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // first step after initialisation, which still uses the fixed observations.
     // With the windowed choice the candidates are loaded by run_keypoint_choice_phase() instead.
     if (ctx->tracker_config.kp_candidates_enabled && !ctx->tracker_config.kp_choice.window) {
-        auto kp = reader.load_keypoint_candidates(full_sequence_id, ctx->cameras_by_name,
-                                                  ctx->skeleton, opts.min_confidence,
-                                                  spec.person_id, window_start, window_end);
+        auto kp = ctx->read_timed([&] {
+            auto query = observation_query;
+            query.source = ObservationSource::KeypointCandidates;
+            return reader.read_keypoint_candidates(query, ctx->timing_job.get(),
+                                                   ctx->cameras_by_name, ctx->skeleton,
+                                                   opts.min_confidence);
+        });
         if (kp.candidates.empty()) {
             throw std::runtime_error(
                 "The tracker config asks for keypoint candidates, but sequence '" +

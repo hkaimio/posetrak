@@ -147,6 +147,21 @@ struct PersonContext {
     // Loaded once in build_person_context().
     Skeleton skeleton;
     std::map<std::string, Camera> cameras_by_name;
+    std::shared_ptr<SyncJobContext const> timing_job;
+    std::vector<TimingReport> timing_reports;
+
+    template <class Read>
+    auto read_timed(Read read) {
+        try {
+            auto result = read();
+            emit_timing_report(result.report);
+            timing_reports.push_back(std::move(result.report));
+            return std::move(result.payload);
+        } catch (ObservationReadError const& error) {
+            emit_timing_report(error.report());
+            throw;
+        }
+    }
     std::unordered_map<int, Camera> cameras_by_id;
     TrackerConfig tracker_config;
     double tracker_fps = 100.0;

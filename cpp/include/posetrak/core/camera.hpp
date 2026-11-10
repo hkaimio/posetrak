@@ -138,7 +138,9 @@ class Camera {
     void set_time_map(std::shared_ptr<TimeMap const> map, std::string video_id);
     bool has_policy_timing() const { return static_cast<bool>(time_map_); }
     std::string const& policy_video_id() const { return policy_video_id_; }
+    std::shared_ptr<TimeMap const> const& policy_time_map() const { return time_map_; }
     nlohmann::json policy_document() const { return time_map_->document(); }
+    TimeEstimate frame_time(std::int64_t frame, std::string const& index_space_id) const;
     nlohmann::json time_for_frame(uint32_t frame, std::string const& index_space_id) const;
     nlohmann::json time_for_observation(uint32_t frame, std::string const& index_space_id,
                                         nlohmann::json const& location) const;

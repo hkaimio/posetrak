@@ -15,7 +15,7 @@ read-only typed metadata. Finite clocks that collapse successive supported mappe
 times raise `SyncLoadError` during parsing. Inverse-query scratch belongs to one
 worker evaluator, which can be rebound to the same snapshot without reparsing.
 The [interface table](optical-sync-integration.md#consumer-interface) distinguishes
-implemented clock/Python-job APIs from proposed native-job APIs.
+implemented clock and job APIs from the proposed repository and streaming interfaces.
 
 `posetrak.db.timed_observations.build_sync_job` loads a policy once and verifies
 producer/sequence/camera/reference bindings before returning `SyncJobContext`.
@@ -92,9 +92,11 @@ for doing that validation. Registration is immutable per sequence/video and
 checks the sequence/capture association.
 
 The C++ `TimeMap` uses the same JSON contract and structured queries. `Camera`
-requires explicit index-space provenance for policy frame-to-time queries.
-`SessionReader` loads normalized policy storage, verifies supplied camera maps,
-replaces stored observation timestamps and filters unsupported frames before
+requires explicit index-space provenance for policy frame-to-time queries. New consumers use bound clocks; ordinal-only camera timing methods are legacy compatibility APIs.
+`SessionReader` loads normalized policy storage during camera setup. A single
+`SyncJobContext` verifies the selected producers and common reference, and all
+four readers reuse its snapshot. They replace stored observation timestamps
+and filter unsupported frames before
 creating tracker measurements. Window filtering follows mapped times, not stale
 database timestamps. All labelled points, anonymous candidates and relative pairs
 from a frame use the same qualified beacon-effective frame reference. This is a
@@ -112,13 +114,12 @@ unknown variance is not replaced with zero. The sequence/run's sync-config bindi
 identifies that stored reference and qualification. No new physical uncertainty is
 invented or propagated into measurement noise.
 
-Timing rejections are reported on stderr at the end of each reader call, grouped
-by sequence, reader, camera, video and reason. `input_frames` counts distinct
-rejected frames visited by that reader, not keypoints, relative pairs or successful
-frames excluded by a requested time window. A summary is still emitted if every
-input frame is rejected and labelled loading throws. These are per-call diagnostics;
-do not add counts from different readers as if they were different captured frames.
-Legacy inputs and supported frames do not produce timing-rejection entries.
+Each typed reader returns a `TimingReport`. Its rejection counts are grouped
+by camera, video and reason. They count frames, not keypoints or relative pairs.
+Mapped frames excluded by a requested window have a separate count. If a labelled
+read fails because every frame was rejected, `ObservationReadError` carries the
+report. Existing CLI callers can emit the report through a transitional stderr
+adapter. These are per-read diagnostics; a frame can occur in several reports.
 
 A multi-chapter camera needs a chapter-aware tracker address;
 the older camera-wide DB interface rejects it rather than merging ordinal zero.

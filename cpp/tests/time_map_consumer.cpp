@@ -6,6 +6,19 @@
 #include <fstream>
 #include <iostream>
 
+nlohmann::json report_wire(posetrak::TimingReport const& report) {
+    auto const& r = report.value();
+    auto counts = nlohmann::json::object();
+    for (auto const& c : r.counts)
+        counts[c.reason.wire_reason] = c.input_frames;
+    return {{"input_frames", r.input_frames},
+            {"kept_frames", r.kept_frames},
+            {"outside_window_frames", r.outside_window_frames},
+            {"counts", counts},
+            {"sample_count", r.estimate_samples.size()},
+            {"samples_truncated", r.samples_truncated}};
+}
+
 int main(int argc, char** argv) {
     if (argc != 5)
         return 2;
@@ -15,6 +28,20 @@ int main(int argc, char** argv) {
         posetrak::SessionReader reader(argv[1]);
         auto cameras = reader.load_cameras("session", "extrinsics", argv[3]);
         auto const& camera = cameras.begin()->second;
+        auto job = reader.build_sync_job("seq", cameras);
+        using posetrak::ObservationSource;
+        auto clock = job->bind_video("video");
+        auto support = nlohmann::json::array();
+        for (auto const& interval : clock.support_intervals()) {
+            auto const& r = interval.value();
+            support.push_back({r.first_frame, r.end_frame, r.usable, r.reason.wire_reason});
+        }
+        auto selected = clock.frame_at_time(-1.9975);
+        posetrak::ObservationQuery labelled_query{"seq", {}, "person", ObservationSource::Body, {}};
+        posetrak::ObservationQuery dot_query{"seq", {}, {}, ObservationSource::Dots, {}};
+        posetrak::ObservationQuery kp_query{
+            "seq", 0, {}, ObservationSource::KeypointCandidates, {}};
+        posetrak::SharedTimeWindow window{-1.94, -1.90};
         bool rejected = false;
         try {
             camera.get_timestamp(10);
@@ -40,8 +67,9 @@ int main(int argc, char** argv) {
                     {{"frame", observation.frame_idx}, {"time_s", observation.timestamp}});
             return output;
         };
-        auto labelled = reader.load_observations("seq", cameras, skeleton, .1, 0, true, .5, 3.);
-        auto sequence = labelled.get_sequence(cameras.begin()->first);
+        auto labelled = reader.read_observations(labelled_query, job.get(), cameras, skeleton,
+                                                 {.1, true, .5, 3.}, 1);
+        auto sequence = labelled.payload.get_sequence(cameras.begin()->first);
         auto pairs = nlohmann::json::array();
         auto positions = nlohmann::json::array();
         for (auto const& observation : sequence->observations) {
@@ -67,29 +95,50 @@ int main(int argc, char** argv) {
             openpose_document.at("unsupported_frame_ordinal").get<uint32_t>(), .1);
         if (!unsupported.observations.empty())
             throw std::runtime_error("OpenPose accepted an unsupported frame");
-        auto windowed = reader.load_observations("seq", cameras, skeleton, .1, 0, false, .5, 0., 0.,
-                                                 10, 0., {}, 0., -1.94, -1.90);
-        auto candidates = reader.load_keypoint_candidates("seq", cameras, skeleton);
-        auto choices = reader.load_keypoint_choice_data("seq", cameras, skeleton);
+        auto candidates = reader.read_keypoint_candidates(kp_query, job.get(), cameras, skeleton);
+        auto choices = reader.read_keypoint_choice_data(kp_query, job.get(), cameras, skeleton);
+        auto dots = reader.read_unlabeled_candidates(dot_query, job.get(), cameras);
+        labelled_query.shared_window = dot_query.shared_window = kp_query.shared_window = window;
+        auto windowed = reader.read_observations(labelled_query, job.get(), cameras, skeleton);
+        auto windowed_dots = reader.read_unlabeled_candidates(dot_query, job.get(), cameras);
+        auto windowed_kp = reader.read_keypoint_candidates(kp_query, job.get(), cameras, skeleton);
+        auto const& metrics = reader.sync_load_metrics();
+        if (metrics.map_loads != 1 || metrics.ledger_parses != 1 ||
+            metrics.whole_document_comparisons != 0)
+            throw std::runtime_error("Timing job did not reuse the camera snapshot");
         auto choice_frames = nlohmann::json::array();
-        for (auto const& choice_camera : choices.cameras)
+        for (auto const& choice_camera : choices.payload.cameras)
             for (auto const& frame : choice_camera.frames)
                 choice_frames.push_back(
                     {{"frame", frame.video_frame}, {"time_s", frame.timestamp}});
-        auto window =
-            reader.load_keypoint_candidates("seq", cameras, skeleton, .1, 0, -1.94, -1.90);
         std::cout << nlohmann::json{
-            {"dots", rows(reader.load_unlabeled_candidates("seq", cameras))},
+            {"dots", rows(dots.payload)},
+            {"windowed_dots", rows(windowed_dots.payload)},
+            {"reports",
+             {{"labelled", report_wire(labelled.report)},
+              {"dots", report_wire(dots.report)},
+              {"keypoints", report_wire(candidates.report)},
+              {"choice", report_wire(choices.report)},
+              {"windowed_dots", report_wire(windowed_dots.report)}}},
+            {"support", support},
+            {"selected_canonical", selected.frame_address()->value().ordinal},
+            {"selected_producer", selected.value().producer_ordinal
+                                      ? nlohmann::json(*selected.value().producer_ordinal)
+                                      : nlohmann::json(nullptr)},
             {"labelled", positions},
             {"pairs", pairs},
             {"choice_frames", choice_frames},
-            {"keypoints", rows(candidates.candidates)},
-            {"windowed_keypoints", rows(window.candidates)},
+            {"keypoints", rows(candidates.payload.candidates)},
+            {"windowed_keypoints", rows(windowed_kp.payload.candidates)},
             {"openpose", rows(imported.observations)},
             {"windowed_labelled",
-             rows(windowed.get_sequence(cameras.begin()->first)->observations)},
+             rows(windowed.payload.get_sequence(cameras.begin()->first)->observations)},
             {"point_query",
              point}}.dump();
+    } catch (posetrak::ObservationReadError const& error) {
+        std::cout << report_wire(error.report()).dump();
+        std::cerr << error.what();
+        return 1;
     } catch (std::exception const& e) {
         std::cerr << e.what();
         return 1;

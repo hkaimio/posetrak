@@ -129,10 +129,14 @@ void Camera::set_time_map(std::shared_ptr<TimeMap const> map, std::string video_
 }
 
 nlohmann::json Camera::time_for_frame(uint32_t frame, std::string const& index_space_id) const {
+    return to_wire(frame_time(frame, index_space_id));
+}
+
+TimeEstimate Camera::frame_time(std::int64_t frame, std::string const& index_space_id) const {
     if (!time_map_)
         throw std::invalid_argument("Camera has no policy time map");
-    return time_map_->time_for_frame(
-        {{"video_id", policy_video_id_}, {"ordinal", frame}, {"index_space_id", index_space_id}});
+    return time_map_->estimate_frame(
+        FrameAddress({policy_video_id_, frame, index_space_id, {}, {}, {}}));
 }
 
 nlohmann::json Camera::time_for_observation(uint32_t frame, std::string const& index_space_id,

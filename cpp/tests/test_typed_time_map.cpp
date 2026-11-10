@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Harri Kaimio
 // SPDX-License-Identifier: Apache-2.0
-#include <posetrak/core/time_map.hpp>
+#include <posetrak/core/sync_job.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -107,5 +107,41 @@ TEST_CASE("Native typed parse rejects identity coercion and malformed uncertaint
             video["models"][0]["uncertainty"] = nullptr;
         ledger["id"] = frame_ledger_id(ledger);
         CHECK_THROWS_AS(TimeMap(doc), SyncLoadError);
+    }
+}
+
+TEST_CASE("Native timing jobs reject incompatible references and epochs at build", "[time_map]") {
+    auto document = typed_document();
+    auto& first = document["videos"]["a"];
+    first["camera_id"] = "camera-a";
+    // Keep a single usable physical reference within each producer.
+    first["intervals"] = nlohmann::json::array({first["intervals"][0]});
+    first["intervals"].push_back({{"first_frame", first["intervals"][0]["end_frame"]},
+                                  {"end_frame", first["ledger"]["frames"].size()},
+                                  {"support", "invalid"}});
+    document["videos"]["copy"] = first;
+    document["videos"]["copy"]["camera_id"] = "camera-copy";
+    auto binding = [&](std::string const& id) {
+        auto const& v = document["videos"][id];
+        auto const& ledger = v["ledger"];
+        return ProducerBinding({id, v["camera_id"], ledger["id"], ledger["id"], "sequence", "seq",
+                                ledger["transform_id"],
+                                nlohmann::json{{"source_sha256", ledger["source_sha256"]},
+                                               {"validation_method", "fixture"}}
+                                    .dump()});
+    };
+    auto bindings = std::vector{binding("a"), binding("copy")};
+    auto job = SyncJobContext::build(TimeMap(document, "config"), bindings);
+    CHECK(job.bind_video("a").time_for_frame(0).value().producer_ordinal == 0);
+    for (auto const& [field, code] :
+         {std::pair{"id", "reference_mismatch"}, std::pair{"epoch_id", "epoch_mismatch"}}) {
+        auto mismatch = document;
+        mismatch["videos"]["copy"]["models"][0]["reference"][field] = "different";
+        try {
+            (void)SyncJobContext::build(TimeMap(mismatch, "config"), bindings);
+            FAIL("Incompatible producer accepted");
+        } catch (SyncReferenceError const& error) {
+            CHECK(error.code() == code);
+        }
     }
 }

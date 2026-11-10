@@ -21,6 +21,7 @@ posetrak_sources = files(
   'core/skeleton_layout.cpp',
   'core/camera.cpp',
   'core/time_map.cpp',
+  'core/sync_job.cpp',
   'core/observation.cpp',
   'core/config.cpp',
 

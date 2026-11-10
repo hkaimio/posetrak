@@ -8,6 +8,7 @@
 #include <posetrak/core/config.hpp>
 #include <posetrak/core/observation.hpp>
 #include <posetrak/core/skeleton.hpp>
+#include <posetrak/core/sync_job.hpp>
 #include <posetrak/db/blob_codec.hpp>
 
 #include <sqlite3.h>
@@ -181,6 +182,68 @@ struct KeypointChoiceData {
     std::vector<std::string> keypoint_landmark;
     std::vector<KeypointChoiceCamera> cameras;
     std::vector<KeypointChoiceRow> candidates;
+};
+
+enum class ObservationSource { Labelled, Body, Dots, KeypointCandidates };
+
+struct SharedTimeWindow {
+    double start_s, end_s;
+    bool contains(double time) const { return start_s <= time && time < end_s; }
+};
+
+struct ObservationQuery {
+    std::string sequence_id;
+    std::optional<int> person_id;
+    std::optional<std::string> subject_id;
+    ObservationSource source = ObservationSource::Labelled;
+    std::optional<SharedTimeWindow> shared_window;
+};
+
+struct TimingCount {
+    std::string camera_id, video_id;
+    TimingReason reason;
+    std::size_t input_frames;
+};
+struct TimingSample {
+    std::string video_id;
+    int producer_ordinal;
+    TimeEstimate estimate;
+};
+struct TimingReportData {
+    std::string sequence_id, reader;
+    std::size_t input_frames = 0, kept_frames = 0, outside_window_frames = 0;
+    std::vector<TimingCount> counts;
+    std::vector<TimingSample> estimate_samples;
+    bool samples_truncated = false;
+};
+using TimingReport = SyncValue<TimingReportData>;
+template <class Payload>
+struct TimedReadResult {
+    Payload payload;
+    TimingReport report;
+};
+class ObservationReadError : public std::runtime_error {
+   public:
+    ObservationReadError(std::string message, TimingReport report)
+        : std::runtime_error(std::move(message)), report_(std::move(report)) {}
+    TimingReport const& report() const { return report_; }
+
+   private:
+    TimingReport report_;
+};
+
+// Transitional diagnostics for CLI callers. Readers themselves do not write to stderr.
+void emit_timing_report(TimingReport const& report) noexcept;
+
+struct LabelledReadOptions {
+    double min_confidence = .1;
+    bool use_relative_obs = false;
+    double relative_min_conf = .5, pose_noise_std = 0., cross_pair_max_px = 0.;
+    int cross_pair_max_n = 10;
+    double edited_kp_noise_std = 0.;
+    std::vector<std::string> confidence_threshold_marker_names;
+    double confidence_threshold_override = 0.;
+    KeypointRowOverrides const* row_overrides = nullptr;
 };
 
 /// @brief Per-reader diagnostic counters for policy reconstruction costs.
@@ -400,6 +463,26 @@ class SessionReader {
                               double window_start_s = -std::numeric_limits<double>::infinity(),
                               double window_end_s = std::numeric_limits<double>::infinity());
 
+    // Build once from the snapshot loaded during camera setup. Null denotes legacy timing.
+    std::shared_ptr<SyncJobContext const>
+    build_sync_job(std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
+                   ConsumerRequirements requirements = {});
+    TimedReadResult<ObservationSet>
+    read_observations(ObservationQuery const&, SyncJobContext const*,
+                      std::map<std::string, Camera> const&, Skeleton const&,
+                      LabelledReadOptions const& = {}, std::size_t sample_limit = 0);
+    TimedReadResult<std::vector<UnlabeledCandidate>>
+    read_unlabeled_candidates(ObservationQuery const&, SyncJobContext const*,
+                              std::map<std::string, Camera> const&, std::size_t sample_limit = 0);
+    TimedReadResult<KeypointCandidates>
+    read_keypoint_candidates(ObservationQuery const&, SyncJobContext const*,
+                             std::map<std::string, Camera> const&, Skeleton const&,
+                             double min_confidence = .1, std::size_t sample_limit = 0);
+    TimedReadResult<KeypointChoiceData>
+    read_keypoint_choice_data(ObservationQuery const&, SyncJobContext const*,
+                              std::map<std::string, Camera> const&, Skeleton const&,
+                              std::size_t sample_limit = 0);
+
    private:
     /// @brief Read pose_observation_sequences.pixels_are_undistorted for sequence_id.
     /// @return true (safe default for pre-flag data) if NULL or the row is absent.
@@ -412,7 +495,30 @@ class SessionReader {
     /// @note The returned pointers alias `cameras`; callers must not outlive it.
     std::unordered_map<std::string, Camera const*>
     load_instance_camera_map(std::string const& sequence_id,
-                             std::map<std::string, Camera> const& cameras);
+                             std::map<std::string, Camera> const& cameras,
+                             SyncJobContext const* job);
+
+    int resolve_observation_person(ObservationQuery const&);
+    ObservationSet read_observations_impl(ObservationQuery const& query, SyncJobContext const* job,
+                                          std::map<std::string, Camera> const& cameras,
+                                          Skeleton const& skeleton,
+                                          LabelledReadOptions const& options,
+                                          TimingReportData& report, std::size_t sample_limit);
+    std::vector<UnlabeledCandidate>
+    read_unlabeled_candidates_impl(ObservationQuery const& query, SyncJobContext const* job,
+                                   std::map<std::string, Camera> const& cameras,
+                                   TimingReportData& report, std::size_t sample_limit);
+    KeypointCandidates
+    read_keypoint_candidates_impl(ObservationQuery const& query, SyncJobContext const* job,
+                                  std::map<std::string, Camera> const& cameras,
+                                  Skeleton const& skeleton, double min_confidence,
+                                  TimingReportData& report, std::size_t sample_limit);
+    KeypointChoiceData read_keypoint_choice_data_impl(ObservationQuery const& query,
+                                                      SyncJobContext const* job,
+                                                      std::map<std::string, Camera> const& cameras,
+                                                      Skeleton const& skeleton,
+                                                      TimingReportData& report,
+                                                      std::size_t sample_limit);
 
     SyncLoadMetrics sync_metrics_;
     sqlite3* db_{};

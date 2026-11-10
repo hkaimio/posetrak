@@ -168,3 +168,22 @@ def test_published_native_identity_ranges_are_validated(change):
     ledger["id"] = frame_ledger_id(ledger)
     with pytest.raises(SyncLoadError):
         TimeMap(data)
+
+
+def test_native_measurement_queries_stay_on_typed_path():
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[3] / "cpp" / "src"
+    db = (source / "db/session_reader.cpp").read_text(encoding="utf-8")
+    clock = db[db.index("class ReaderTiming") : db.index("std::optional<SharedTimeWindow> window(")]
+    bound = (source / "core/sync_job.cpp").read_text(encoding="utf-8")
+    bound = bound[bound.index("FrameAddress BoundFrameClock::address(") :]
+    loop = db[db.index("SessionReader::read_observations_impl(") :]
+    # Binding and instance lookup are admission boundaries, not measurement code.
+    loop = (
+        loop[: loop.index("SessionReader::build_sync_job")]
+        + loop[loop.index("SessionReader::read_unlabeled_candidates_impl") :]
+    )
+    for measurement_path in (clock, bound, loop):
+        for wire_operation in ("Json::", "nlohmann::", ".dump(", ".document(", "to_wire("):
+            assert wire_operation not in measurement_path, wire_operation

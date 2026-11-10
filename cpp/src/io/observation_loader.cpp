@@ -41,16 +41,15 @@ parse_openpose_person(nlohmann::json const& person, Camera const& camera, uint32
     if (camera.has_policy_timing()) {
         if (index_space_id.empty())
             throw std::invalid_argument("unverified_frame_index_space: OpenPose metadata required");
-        auto estimate = camera.time_for_frame(frame_idx, index_space_id);
-        if (!estimate.at("usable").get<bool>()) {
+        auto estimate = camera.frame_time(frame_idx, index_space_id);
+        if (!estimate.usable()) {
             fmt::print(stderr,
                        "Timing rejection: consumer=openpose camera={} video={} reason={} "
                        "input_frames=1\n",
-                       camera.name(), camera.policy_video_id(),
-                       estimate.at("reason").get<std::string>());
+                       camera.name(), camera.policy_video_id(), estimate.reason().wire_reason);
             return {};
         }
-        timestamp = estimate.at("time_s").get<double>();
+        timestamp = *estimate.time_s();
     } else
         timestamp = camera.get_timestamp(frame_idx);
 

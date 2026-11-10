@@ -33,8 +33,8 @@ some views, but do not establish a complete video archive.
 Posetrak owns the generic clock contract, persistence and frame identities. The
 optional sync-device decoder supplies optical measurements and qualification
 evidence. Posetrak owns result conversion at its import boundary.
-The [current policy API](policy-time-maps.md) documents the transitional JSON-based
-implementation. [Legacy sync JSON](../sync-metadata-format.md) and the
+The [policy API](policy-time-maps.md) describes the typed queries and their
+JSON boundary. [Legacy sync JSON](../sync-metadata-format.md) and the
 [video synchronization guide](../user-guide/synchronizing-videos.md) describe the
 anchor-based workflows; their FPS fallback is not a policy-timing rule.
 
@@ -94,14 +94,15 @@ keypoint is expressed in the calibration's pixel coordinates.
 
 ## Consumer interface
 
-Python clock values, parsing, job binding, returned reports and a typed body-label
-DB reader are implemented. Native clock values and parsing are implemented;
-native job/reader bindings remain proposed in the status table below. Configuration repositories and chunked streams are separate proposed
-boundaries. Existing legacy admission guards remain active.
+Python and C++ use immutable clocks, explicit producer bindings and returned
+timing reports. The Python entry point reads body labels. Native tracker readers
+share one context for labels, dots, keypoint candidates and keypoint choice.
+Existing legacy admission guards remain active.
 
 ### Configuration and job binding
 
-`load(config_id, requirements)` returns an explicit legacy/policy variant. Thin
+The proposed configuration repository returns an explicit legacy/policy variant
+from `load(config_id, requirements)`. Thin
 `load_legacy(config_id)` and `load_policy(config_id)` helpers select the required
 alternative and raise `UnsupportedSyncFormat` for a mismatch. Legacy-only consumers
 call `load_legacy`: it is the single rejection point replacing scattered admission
@@ -115,7 +116,7 @@ reloading complete ledgers or repeating cross-camera compatibility checks.
 
 | Type | Fields / contract | Python | C++ |
 |---|---|---|---|
-| `FrameAddress` | `video_id`, `ordinal`, `index_space_id`, optional `pts`, `time_base`, `pts_segment` | Implemented frozen/slotted value | Proposed |
+| `FrameAddress` | `video_id`, `ordinal`, `index_space_id`, optional `pts`, `time_base`, `pts_segment` | Implemented frozen/slotted value | Implemented |
 | `NativeFrame` | `ordinal`, exact integer `pts`, rational-string `time_base`, `pts_segment` | Implemented | Implemented |
 | `FrameLedger` | `id`, `source_sha256`, `decoder`, `stream_index`, `transform_id`, tuple `frames`, tuple `translations` | Implemented | Implemented |
 | `IndexSpace` | `id`, `source_sha256`, `decoder`, tuple `rows`; each translation row adds `canonical_ordinal` to native identity | Implemented | Implemented |
@@ -129,16 +130,16 @@ reloading complete ledgers or repeating cross-camera compatibility checks.
 | `TimingReason` | `wire_reason`, derived enum code; custom unsupported reasons round-trip unchanged | Implemented | Implemented |
 | `ReasonCode`, `SupportKind`, `SourceKind`, `SelectionMode` | Enumerated reason/support/source/selection conventions | Implemented | Implemented |
 | `SyncConfig` | Legacy/policy variant with configuration identity and capabilities | Proposed repository API | Proposed |
-| `ConsumerRequirements` | Supported `capabilities`, optional `reference_kind`, `reference_id`, `epoch_id`; repository-format admission remains separate | Implemented | Proposed |
-| `ProducerBinding` | Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance | Implemented | Proposed |
-| `SyncJobContext` | Configuration ID/snapshot, producer set, epoch and reference requirements; checked once by `build` | Implemented | Proposed |
-| `BoundFrameClock` | Context, video ID and verified producer; owns the worker's evaluator | Implemented | Proposed |
-| `FrameSupportRange` | Canonical half-open bounds, domain, support, usability/reason, optional sampled-time bounds/reference | Implemented | Proposed |
-| `TimingReport` | `sequence_id`, `reader`, `input_frames`, `kept_frames`, `outside_window_frames`, frozen `counts`, bounded `estimate_samples`, `samples_truncated` | Implemented | Proposed |
-| `ObservationQuery` | Sequence, mutually exclusive person/subject selector, source set, optional half-open shared window | Implemented | Proposed |
-| `SharedTimeWindow` | `start_s`, `end_s`; half-open interval | Implemented | Proposed |
-| `TimingCount`, `TimingSample` | Camera/video/reason/frame count; bounded video/producer-ordinal/estimate sample | Implemented | Proposed |
-| `ObservationReadResult` | Immutable labelled `frames` and `report`; raw point indices/coordinates/confidences and image-domain flag retained | Implemented for body source | Proposed |
+| `ConsumerRequirements` | Supported `capabilities`, optional `reference_kind`, `reference_id`, `epoch_id`; repository-format admission remains separate | Implemented | Implemented |
+| `ProducerBinding` | Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance | Implemented | Implemented |
+| `SyncJobContext` | Configuration ID/snapshot, producer set, epoch and reference requirements; checked once by `build` | Implemented | Implemented |
+| `BoundFrameClock` | Verified producer and worker evaluator sharing the job snapshot | Implemented | Implemented |
+| `FrameSupportRange` | Canonical half-open bounds, domain, support, usability/reason, optional sampled-time bounds/reference | Implemented | Implemented |
+| `TimingReport` | `sequence_id`, `reader`, `input_frames`, `kept_frames`, `outside_window_frames`, frozen `counts`, bounded `estimate_samples`, `samples_truncated` | Implemented | Implemented |
+| `ObservationQuery` | Sequence, mutually exclusive person/subject selector, source set (Python) or source selector (C++), optional half-open shared window | Implemented | Implemented |
+| `SharedTimeWindow` | `start_s`, `end_s`; half-open interval | Implemented | Implemented |
+| `TimingCount`, `TimingSample` | Camera/video/reason/frame count; bounded video/producer-ordinal/estimate sample | Implemented | Implemented |
+| Reader result | Python `ObservationReadResult`: raw body frames, image-domain flag and report. Native `TimedReadResult<Payload>`: existing tracker payload and immutable report | Implemented for body source | Implemented for four readers |
 | `TimedFrameStream`, `TimedFrameChunk` | Bounded delivery, ordered merge and completion reports | Proposed, deferred | Proposed, deferred |
 
 Python values are frozen slotted dataclasses with tuples or other immutable values;
@@ -246,64 +247,34 @@ worker and rejects cross-worker inverse calls; rebinding a snapshot creates a ne
 evaluator without validation or ledger parsing. The old JSON query names are
 compatibility serializers, not the typed clock entry points.
 
-Camera setup reads typed metadata and binds a typed snapshot. Native DB
-measurement loops still use the compatibility serializers until the job-context
-reader migration; no JSON-free measurement-loop claim applies to that adapter path.
-The legacy camera archive remains an explicit boundary serializer.
+Camera setup loads and shares the typed snapshot. For policy timing,
+`SessionReader::build_sync_job(sequence_id, cameras, requirements)` checks the
+sequence/configuration and selected video registrations, then calls
+`SyncJobContext::build(TimeMap const&, std::vector<ProducerBinding>, ConsumerRequirements)`.
+Legacy configurations return a null context. No map is reconstructed during
+job binding. `job.bind_video(video_id)` creates a worker-owned `BoundFrameClock`
+with typed frame, pixel and inverse queries. `support_intervals()` returns
+immutable range values in a vector owned by the caller.
 
-Proposed C++ signatures (ID wrappers, immutable structs and enums are implied):
+The four native `read_*` methods take `ObservationQuery const&`, the job pointer
+and the camera map. Labelled, keypoint-candidate and keypoint-choice reads also
+take a skeleton; labelled reads accept `LabelledReadOptions`, and
+keypoint-candidate reads accept a confidence threshold. All four accept a
+rejection sample limit and return `TimedReadResult<Payload>`. The labelled
+selector keeps the existing source overlays; `Body` selects only the body layer.
+The dots selector is scene-wide and rejects person or subject selectors.
 
-```cpp
-using SyncConfig = std::variant<LegacyConfig, PolicyConfig>;
-class SyncConfigRepository {
- public:
-    SyncConfig load(SyncConfigId const&, ConsumerRequirements const&) const;
-    LegacyConfig load_legacy(SyncConfigId const&) const;
-    PolicyConfig load_policy(SyncConfigId const&) const;
-    ProducerBinding sequence_producer(SequenceId const&, VideoId const&) const;
-};
-class SyncJobContext {
- public:
-    static SyncJobContext build(PolicyConfig const&, std::span<ProducerBinding const>,
-                                ConsumerRequirements const&);
-    BoundFrameClock bind_video(VideoId const&) const;
-};
-class BoundFrameClock {
- public:
-    TimeEstimate time_for_frame(std::uint64_t producer_ordinal) const;
-    TimeEstimate frame_at_time(double shared_seconds,
-                               SelectionMode selection = SelectionMode::Nearest) const;
-    TimeEstimate time_for_observation(std::uint64_t producer_ordinal,
-                                     ImageLocation const&) const;
-    std::span<FrameSupportRange const> support_intervals() const;
-};
-struct ObservationQuery {
-    SequenceId sequence_id;
-    std::optional<int> person_id;
-    std::optional<SubjectId> subject_id;
-    std::vector<ObservationSource> sources;
-    std::optional<SharedTimeWindow> shared_window;
-};
-class ObservationReader {
- public:
-    TimedFrameStream read_chunks(ObservationQuery const&, BoundFrameClock const&,
-                                 std::size_t chunk_frames = 256) const;
-};
-class TimedFrameStream {
- public:
-    std::optional<TimedFrameChunk> next_chunk();
-    TimingReport report() const;
-};
-```
+`SyncConfigRepository` (including its legacy/policy variant and format admission),
+`TimedFrameStream` and `TimedFrameChunk` remain proposed.
 
 ### Errors, selection and support
 
-| Outcome | Proposed representation | Consumer action |
+| Outcome | Representation | Consumer action |
 |---|---|---|
-| Configuration has an unsupported/wrong format | Exception `UnsupportedSyncFormat`; also used by both thin loaders. | Refuse that consumer/configuration combination. |
+| Configuration has an unsupported/wrong format | Proposed `UnsupportedSyncFormat` for both repository loaders; existing format guards remain. | Refuse that consumer/configuration combination. |
 | Missing/corrupt stored policy, invalid schema or unsupported required capability | Exception `SyncLoadError`, with code and path, in both languages. | Report a configuration load failure; do not substitute anchors/FPS. |
-| Unverified producer, wrong video/ledger/owner or transform binding | Python exception `ProducerBindingError`; native equivalent proposed. | Stop the job and obtain a verified producer registration. |
-| Incompatible common epoch/reference across the selected cameras | Python exception `SyncReferenceError` from `SyncJobContext.build`; native equivalent proposed. | Refuse fusion of that camera set. |
+| Unverified producer, wrong video/ledger/owner or transform binding | `ProducerBindingError` in Python and C++. | Stop the job and obtain a verified producer registration. |
+| Incompatible common epoch/reference across the selected cameras | `SyncReferenceError` at context construction in Python and C++. | Refuse fusion of that camera set. |
 | Valid input has unsupported, contradictory or forbidden predicted time | Returned `TimeEstimate(usable=false, reason=...)`. | Skip the measurement; the reader records it in `TimingReport`. |
 | Diagnostic pixel query lacks compatible temporal calibration/coordinates | Returned unusable `TimeEstimate`, preserving its reason and uncertainty. | Retain the diagnostic outcome; frame-reference queries remain independent. |
 
@@ -318,10 +289,10 @@ frame; at-or-before selection is explicit. Selection does not fill support holes
 
 `support_intervals()` exposes both usable and unusable ranges with reasons so a
 scrubber can draw gaps. Its ranges use canonical ordinals and identify the PTS
-segment. Shared-time bounds can be absent when no valid mapping exists. Python bounds are
-the closed envelope of retained sample times, while canonical ordinal ranges are
-half-open; they do not claim an exposure interval beyond the last retained frame. C++ spans
-reference immutable data whose lifetime is retained by the bound clock/context.
+segment. Shared-time bounds are the closed envelope of retained sample times
+and are absent without a valid mapping. Canonical ordinal ranges are half-open.
+The bounds describe samples, not exposure intervals. Returned range values own
+their data.
 
 ### Worked consumer loops
 
@@ -339,37 +310,27 @@ for frame in result.frames:
 return result.report
 ```
 
-The following native loop includes proposed repository and streaming APIs. A real
-streaming merge must bound per-video buffers and retain the history/lookahead
-needed by its consumers before it replaces materialized reads.
-
-C++ policy branch:
+The native tracker shares one context across all reads of the sequence,
+including the keypoint-choice reload:
 
 ```cpp
-std::vector<ProducerBinding> producers;
-for (auto const& video : video_ids)
-    producers.push_back(repository.sequence_producer(sequence_id, video));
-auto job = SyncJobContext::build(policy_config, producers, tracking_requirements);
-ObservationQuery query{sequence_id, person_id, std::nullopt,
-                       {ObservationSource::Body}, shared_window};
-std::vector<TimedFrameStream> streams;
-for (auto const& video : video_ids)
-    streams.push_back(observation_reader.read_chunks(query, job.bind_video(video)));
-for (auto const& frame : merge_in_shared_time(streams)) {
-    if (!frame.estimate.usable)
-        continue;
-    tracker.add_frame_observations(frame.observations, *frame.estimate.time_s);
-}
-std::vector<TimingReport> reports;
-for (auto const& stream : streams)
-    reports.push_back(stream.report());
-return reports;
+auto cameras = reader.load_cameras_for_sequence(sequence_id);
+auto job = reader.build_sync_job(sequence_id, cameras);
+ObservationQuery labelled{sequence_id, person_id, {}, ObservationSource::Labelled, window};
+auto observations = reader.read_observations(labelled, job.get(), cameras, skeleton);
+ObservationQuery dots{sequence_id, {}, {}, ObservationSource::Dots, window};
+auto candidates = reader.read_unlabeled_candidates(dots, job.get(), cameras);
 ```
 
-Each returned `TimingReport` carries rejected reasons and retained estimates/
-uncertainty to the job result or GUI. Unknown variance is not replaced with zero.
-A completed report covers consumed input; cancellation returns a partial report
-marked incomplete rather than implying that unread frames were accepted.
+Reports distinguish frames with unusable timing from frames outside the window.
+Counts are per camera/video and rejection reason; retained samples are bounded
+and keep the typed estimate and producer ordinal. Counts describe frame timing
+before keypoint confidence or skeleton filtering. A native labelled read that
+cannot produce observations preserves the legacy failure and attaches the report
+to `ObservationReadError`. The tracker and the old `load_*` wrappers can print
+reports through an explicit transitional adapter; the typed readers themselves
+do not print timing diagnostics.
+
 
 ## Storage inventory
 
@@ -501,10 +462,10 @@ not a second intrinsic calibration tool.
 
 | Reader | Accepted formats today | Exact policy error or behavior | Dependency for complete consumer support |
 |---|---|---|---|
-| `posetrak/db/sync_lookup.py :: load_sync_table` and `app/setup/db_context.py :: DBContext.load_sync_config` | Legacy and policy, dispatched by format | Policy returns `PolicySyncTable`; no policy-format error on load. A provenance-free forward call raises `ValueError: unverified_frame_index_space: optical/policy observations need producer index metadata`. A lookup without the canonical ledger ID raises `ValueError: unverified_frame_index_space: select frames using the canonical decoder ledger`. | Callers must provide verified producer identity; adopting the proposed typed interface removes the legacy-looking signature mismatch. |
+| `posetrak/db/sync_lookup.py :: load_sync_table` and `app/setup/db_context.py :: DBContext.load_sync_config` | Legacy and policy, dispatched by format | Policy returns `PolicySyncTable`; no policy-format error on load. A provenance-free forward call raises `ValueError: unverified_frame_index_space: optical/policy observations need producer index metadata`. A lookup without the canonical ledger ID raises `ValueError: unverified_frame_index_space: select frames using the canonical decoder ledger`. | Callers must provide verified producer identity; use the bound-clock interface for new consumers. |
 | `app/pose/main.py :: _load_sync_table` and `app/pose/stitcher_panel.py :: _load_sync_table` | Legacy and policy via the reader above | Same adapter errors as above; these wrappers add no policy-specific error. | Downstream crop/frame services must bind their own producer instead of assuming adapter load implies image compatibility. |
 | `cpp/src/db/session_reader.cpp :: SessionReader::load_cameras` | Legacy and policy | The legacy `sync_points` query is followed by policy binding. Multiple policy outcomes for a camera raise `std::runtime_error: Policy camera requires exactly one chapter-specific video outcome`. | Chapter-aware addressing/admission; a shared validated timing context avoids repeated reconstruction. |
-| `SessionReader::load_observations`, `load_unlabeled_candidates`, `load_keypoint_candidates`, `load_keypoint_choice_data` | Legacy and policy | A missing sequence/video registration raises `std::runtime_error: unverified_frame_index_space: sequence producer metadata required`. Unusable frame estimates are excluded and reported by camera/reason. | Upstream production detection/finalisation must provide that verified registration. |
+| `SessionReader::read_observations`, `read_unlabeled_candidates`, `read_keypoint_candidates`, `read_keypoint_choice_data` | Legacy and policy | Missing sequence/video registration raises `ProducerBindingError` at job construction. Unusable estimates are excluded and reported by camera/video/reason. | Production detection and finalisation must provide the verified registration. |
 | `Camera::get_timestamp` | Legacy ordinal-only calls | Policy calls raise `std::invalid_argument: unverified_frame_index_space: explicit producer metadata required`. | Use an explicitly bound policy clock rather than an ordinal-only camera API. |
 
 `DBContext.get_active_sync` excludes policy configurations from automatic legacy
@@ -568,9 +529,8 @@ This extraction covers the shared-pass path, not every calibration module.
 `app.setup.extrinsics_solver`; `video_marker_body` still imports
 `app.setup.extrinsics_solver` and `app.setup.fiducial_markers`.
 These are known application dependencies outside the headless shared-pass boundary.
-The [wire contract](time-map-contract.md) specifies identity and validation. The
-[current JSON API](policy-time-maps.md) remains the implemented interface; the typed
-reader and job-context interfaces above are proposals.
+The [wire contract](time-map-contract.md) specifies identity and validation at
+the boundary of the [typed policy API](policy-time-maps.md).
 
 ## Multi-chapter recordings
 
@@ -607,36 +567,21 @@ The following counts describe one sequence/configuration with five selected
 single-chapter cameras, all four native readers called once, and nonempty keypoint
 manifests. Early-returning empty readers do less work.
 
-| Current path | Policy reconstruction and comparisons | Counts for that job |
-|---|---|---|
-| `load_cameras_for_sequence` -> `load_cameras` -> `load_policy_map` | Read policy/video metadata and parse each ledger; construct `TimeMap`; share its pointer among cameras | 1 complete map load, 5 ledger parses |
-| `load_observations` -> `load_instance_camera_map` -> `load_policy_map` | Reconstruct and validate the complete map, compare `required_map->document()` with each camera's `policy_document()`, then build instance lookup | 1 map load, 5 ledger parses, 5 whole-map comparisons |
-| `load_unlabeled_candidates` -> same helpers | Same reconstruction/comparisons before dot decoding | 1 map load, 5 ledger parses, 5 whole-map comparisons |
-| `load_keypoint_candidates` -> manifest -> same helpers | Same reconstruction/comparisons before candidate decoding | 1 map load, 5 ledger parses, 5 whole-map comparisons |
-| `load_keypoint_choice_data` -> manifest -> same helpers | Same reconstruction/comparisons before choice-frame/row accumulation | 1 map load, 5 ledger parses, 5 whole-map comparisons |
-| **Total** | No process-global map cache currently prevents those reconstructions | **5 complete loads, 25 ledger parses, 20 whole-map comparisons** |
+| Native path | Work for five policy videos |
+|---|---|
+| Camera setup: `load_cameras_for_sequence` -> `load_cameras` -> `load_policy_map` | 1 complete map load and 5 canonical ledger parses |
+| `build_sync_job` -> registration lookup -> `SyncJobContext::build` | Verify each producer and common epoch/reference against the already loaded snapshot |
+| Labelled, dots, keypoint candidates and keypoint choice -> `load_instance_camera_map` -> bound frame clock | Check sequence/configuration and snapshot identity; no reconstruction, ledger parsing or whole-document comparison |
+| **Total** | **1 complete load, 5 ledger parses, 0 whole-document comparisons** |
 
-Each reader creates its own `observation_clock`. Its `spaces` lookup lazily reads
-one `sync_observation_spaces` index-space ID per visited video, so all four readers
-can issue 20 registration lookups. It resolves each input row's frame time through
-`Camera::time_for_frame` -> `TimeMap::time_for_frame`; several source rows may name
-the same frame. The result is JSON today. A row's decoded points share its mapped
-time. Policy cameras bypass stale SQL timestamp filters and apply shared-time
-windows to the mapped result. Labelled output is sorted by mapped time; dots and
-candidate collections are retained in camera/frame order. A destructor currently
-writes rejection counts to stderr.
+Each reader resolves one frame time per camera/frame before using it for any
+points in that frame. Policy readers ignore stored SQL timestamps and apply shared
+windows after the typed lookup. Labelled output is sorted by mapped time; dots
+and candidate collections retain camera/frame order. The legacy readers still
+use legacy timestamps. See the [native database benchmark](policy-time-map-benchmark.md)
+for comparison with the reconstruction baseline and measured peak memory.
 
-After migration, a job loads one map through the existing database loading path,
-builds one context and passes it to all four readers. The expected totals are one
-map load, five ledger parses, zero whole-document comparisons, and one verified
-registration per selected producer. `load_instance_camera_map` checks the context's
-already bound sequence/camera identities without reloading ledgers. Changing the
-selected configuration creates another job context, not a cache invalidation guess.
-The required optimized database-path benchmark must distinguish these initial
-camera-load costs from the four redundant reconstructions and report both totals.
-
-Python has different current paths; there is no already working equivalent policy
-observation job hidden behind the visualization loaders:
+The existing Python visualization and ingestion paths have different loading costs:
 
 | Current Python path | Work for five policy videos |
 |---|---|
@@ -656,8 +601,7 @@ that image-ingestion path is not enabled by the typed query work.
 The implemented Python typed entry point is separate from those legacy visualization
 loaders. It loads one snapshot in `build_sync_job`, then reads the body-labelled
 source through `ObservationQuery` and returns `TimingReport`. Repeated reads with
-the same job never reparse a policy. Native readers will take the same query/context
-contract while retaining skeleton/noise/relative-measurement options separately.
+the same job never reparse a policy.
 
 ### Bounded windows and memory
 
@@ -713,42 +657,11 @@ the restricted result must equal the unwindowed result filtered to the same shar
 window. Any `window_membership=unknown` reporting is part of that separate change.
 A windowed API alone does not establish bounded materialization or streaming.
 
-### Migration and verification sequence
+### Verification
 
-Each change is independently reviewable and preserves the existing wire format;
-compatibility adapters stay outside the migrated measurement loop.
-
-1. Add the corresponding C++ values/parser and compatibility boundary serializers,
-   then the job context. Reuse one typed configuration through camera loading and
-   all four native readers; migrate each reader's parameter normalization to
-   `ObservationQuery`. Keep a compiling compatibility forwarding overload while
-   its callers migrate. Golden harnesses serialize typed results only at test IO.
-   Validate bindings once and remove reconstruction/equality from instance lookup.
-   Keep any worker-local cache explicitly owned by that worker.
-2. Return `TimingReport` with each reader payload and let callers decide how to
-   display it. A still-needed stderr adapter is explicit and transitional, consumes
-   that returned report and never recounts observations. Update all reader callers
-   and test report counts, including all-rejected inputs and exceptions carrying
-   the report. No destructor side effect is required by the typed core.
-3. Update signatures/type tables and the wire-contract error description in the
-   same commits as behavior. Mark only implemented pieces as implemented; the
-   repository, admission consolidation and chunked stream remain proposals.
-
-Before each implementation commit, run the full C++ and Python suites without tag
-filters. Retain all 897 golden outcomes and five fixed digest vectors; compare the
-real S1/O1 maps and support results through typed serialization. Test optional
-`producer_ordinal`, unknown uncertainty, unusable ranges and build-time reference
-failures. Inspect the four reader loops and query call graph for JSON construction;
-keep a source-level regression gate that distinguishes boundary serializers from
-query/measurement code. There is no indexed-lookup or concurrency rewrite in this
-sequence.
-
-The [real-path benchmark](policy-time-map-benchmark.md) uses one disposable session, five distinct source ledgers,
-ten minutes per camera and specified observation counts for all four readers.
-Record map-load/ledger-parse counters, whole-document comparisons, elapsed time and
-process peak memory for camera setup plus all readers, before and after, with the
-same outputs retained. SQL-restricted windows and their separate equivalence/benchmark gate remain deferred.
-Use an optimized existing approved build if available; a new build directory needs
-confirmation of its F-Secure exclusion. The Python timing-only probe above does not
-satisfy this native benchmark gate. Storage consolidation and unsupported legacy
-consumer admission remain outside this implementation sequence.
+The cross-language conformance and digest vectors exercise the boundary
+serializers. Native database fixtures exercise all four readers with canonical
+and translated producer ordinals, supported and rejected timing, stale stored
+timestamps and mapped windows. The source-level checks guard the typed clock and
+measurement paths against wire-node construction. The benchmark measures the
+four real readers with camera setup included.

@@ -61,22 +61,12 @@ std::vector<std::vector<Json>> policy_rows(sqlite3* db, char const* sql,
     return rows;
 }
 
+bool requires_policy(sqlite3*, std::string const&);
+
 std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& config,
                                                SyncLoadMetrics& metrics) {
-    auto columns = policy_rows(db, "PRAGMA table_info(sync_configs)", {});
-    bool has_format = false;
-    for (auto const& row : columns)
-        if (row[1] == "format")
-            has_format = true;
-    if (!has_format)
+    if (!requires_policy(db, config))
         return {};
-    auto format = policy_rows(db, "SELECT format FROM sync_configs WHERE id=?", {config});
-    if (format.empty())
-        throw std::runtime_error("Unknown sync configuration");
-    if (format[0][0] == "legacy-anchors")
-        return {};
-    if (format[0][0] != "policy-time-map-v1")
-        throw std::runtime_error("Unsupported sync configuration format");
     auto header = policy_rows(
         db,
         "SELECT schema_id,policy_json,metadata_json FROM sync_map_policies WHERE sync_config_id=?",
@@ -136,82 +126,135 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
         }
         doc["videos"][id] = video;
     }
-    return std::make_shared<TimeMap>(std::move(doc));
+    return std::make_shared<TimeMap>(std::move(doc), config);
 }
 
-struct TimingRejectionSummary {
-    std::string sequence;
-    std::string consumer;
-    struct Count {
-        std::size_t frames = 0;
-        std::optional<int> last_frame;
-    };
-    std::map<std::tuple<std::string, std::string, std::string>, Count> counts;
-
-    void reject(Camera const& camera, int frame, std::string const& reason) {
-        auto& count = counts[{camera.name(), camera.policy_video_id(), reason}];
-        // Each reader visits frames in camera/frame order. Count a rejected frame
-        // once, regardless of how many source rows or keypoints name that frame.
-        if (!count.last_frame || *count.last_frame != frame) {
-            ++count.frames;
-            count.last_frame = frame;
-        }
-    }
-
-    ~TimingRejectionSummary() noexcept {
-        // Report even when an all-rejected load throws. Diagnostics must not mask
-        // the original exception if stderr cannot be written.
-        try {
-            for (auto const& [key, count] : counts) {
-                auto const& [camera, video, reason] = key;
-                fmt::print(stderr,
-                           "Timing rejection: sequence={} consumer={} camera={} video={} "
-                           "reason={} input_frames={}\n",
-                           sequence, consumer, camera, video, reason, count.frames);
+class ReaderTiming {
+   public:
+    ReaderTiming(ObservationQuery const& query, SyncJobContext const* job, TimingReportData& report,
+                 std::size_t sample_limit)
+        : window_(query.shared_window), report_(report), sample_limit_(sample_limit) {
+        if (window_ && !(window_->start_s < window_->end_s))
+            throw std::invalid_argument("Invalid shared-time window");
+        if (job)
+            for (auto const& producer : job->value().producers) {
+                auto const& p = producer.value();
+                clocks_.emplace(p.video_id, job->bind_video(p.video_id));
             }
-        } catch (...) {
-        }
     }
+
+    std::optional<double> operator()(Camera const& camera, int frame, double legacy) {
+        // Rows arrive in camera/frame order. Several dot rows can name the same frame.
+        if (camera.has_policy_timing() && previous_camera_ == &camera && previous_frame_ == frame)
+            return previous_time_;
+        auto resolved = resolve(camera, frame, legacy);
+        previous_camera_ = &camera;
+        previous_frame_ = frame;
+        previous_time_ = resolved;
+        return resolved;
+    }
+
+   private:
+    std::optional<double> resolve(Camera const& camera, int frame, double legacy) {
+        ++report_.input_frames;
+        double time = legacy;
+        if (camera.has_policy_timing()) {
+            auto const& clock = clocks_.at(camera.policy_video_id());
+            auto estimate = frame < 0 ? invalid_index() : clock.time_for_frame(frame);
+            if (!estimate.usable()) {
+                auto const& producer = clock.producer_binding().value();
+                auto& counts = report_.counts;
+                auto it = std::find_if(counts.begin(), counts.end(), [&](auto const& count) {
+                    return count.video_id == producer.video_id && count.reason == estimate.reason();
+                });
+                if (it == counts.end())
+                    counts.push_back({producer.camera_id, producer.video_id, estimate.reason(), 1});
+                else
+                    ++it->input_frames;
+                if (report_.estimate_samples.size() < sample_limit_)
+                    report_.estimate_samples.push_back({producer.video_id, frame, estimate});
+                else
+                    report_.samples_truncated = true;
+                return std::nullopt;
+            }
+            time = *estimate.time_s();
+        }
+        if (window_ && !window_->contains(time)) {
+            ++report_.outside_window_frames;
+            return std::nullopt;
+        }
+        ++report_.kept_frames;
+        return time;
+    }
+
+    static TimeEstimate invalid_index() {
+        TimeEstimateData data;
+        data.reason = TimingReason("invalid_frame_index");
+        return TimeEstimate(std::move(data));
+    }
+    std::optional<SharedTimeWindow> window_;
+    TimingReportData& report_;
+    std::size_t sample_limit_;
+    std::unordered_map<std::string, BoundFrameClock> clocks_;
+    Camera const* previous_camera_ = nullptr;
+    int previous_frame_ = 0;
+    std::optional<double> previous_time_;
 };
 
-auto observation_clock(sqlite3* db, std::string sequence, std::string consumer) {
-    auto summary = std::make_shared<TimingRejectionSummary>();
-    summary->sequence = sequence;
-    summary->consumer = std::move(consumer);
-    return [db, sequence = std::move(sequence), summary = std::move(summary),
-            spaces = std::unordered_map<std::string, std::string>()](
-               Camera const& camera, int frame, double legacy) mutable -> std::optional<double> {
-        if (!camera.has_policy_timing())
-            return legacy;
-        auto id = camera.policy_video_id();
-        if (!spaces.count(id)) {
-            auto rows = policy_rows(db,
-                                    "SELECT index_space_id FROM sync_observation_spaces WHERE "
-                                    "sequence_id=? AND shot_video_id=?",
-                                    {sequence, id});
-            if (rows.size() != 1)
-                throw std::runtime_error(
-                    "unverified_frame_index_space: sequence producer metadata required");
-            spaces[id] = rows[0][0].get<std::string>();
-        }
-        if (frame < 0) {
-            summary->reject(camera, frame, "invalid_frame_index");
-            return std::nullopt;
-        }
-        // The tracker updates one state per frame. Pixel-specific optical times remain
-        // diagnostic queries until asynchronous propagation and pair semantics are supported.
-        auto estimate = camera.time_for_frame(static_cast<uint32_t>(frame), spaces.at(id));
-        if (!estimate.at("usable").get<bool>()) {
-            summary->reject(camera, frame, estimate.at("reason").get<std::string>());
-            return std::nullopt;
-        }
-        return estimate.at("time_s").get<double>();
-    };
+template <class Payload, class Read>
+TimedReadResult<Payload> with_timing_report(ObservationQuery const& query, char const* reader,
+                                            Read read) {
+    TimingReportData report;
+    report.sequence_id = query.sequence_id;
+    report.reader = reader;
+    try {
+        auto payload = read(report);
+        return {std::move(payload), TimingReport(std::move(report))};
+    } catch (SyncLoadError const&) {
+        throw;
+    } catch (std::invalid_argument const&) {
+        throw;
+    } catch (std::runtime_error const& error) {
+        throw ObservationReadError(error.what(), TimingReport(std::move(report)));
+    }
+}
+
+std::optional<SharedTimeWindow> window(double start, double end) {
+    if (std::isfinite(start) || std::isfinite(end))
+        return SharedTimeWindow{start, end};
+    return std::nullopt;
+}
+
+template <class Read>
+auto legacy_reader_result(Read read) {
+    try {
+        auto result = read();
+        emit_timing_report(result.report);
+        return std::move(result.payload);
+    } catch (ObservationReadError const& error) {
+        emit_timing_report(error.report());
+        throw;
+    }
 }
 
 bool has_policy_cameras(std::map<std::string, Camera> const& cameras) {
     return std::any_of(cameras.begin(), cameras.end(),
                        [](auto const& item) { return item.second.has_policy_timing(); });
+}
+
+bool requires_policy(sqlite3* db, std::string const& config) {
+    auto columns = policy_rows(db, "PRAGMA table_info(sync_configs)", {});
+    if (std::none_of(columns.begin(), columns.end(),
+                     [](auto const& row) { return row[1] == "format"; }))
+        return false;
+    auto format = policy_rows(db, "SELECT format FROM sync_configs WHERE id=?", {config});
+    if (format.empty())
+        throw SyncLoadError("Unknown sync configuration", "unknown_config");
+    if (format[0][0] == "legacy-anchors")
+        return false;
+    if (format[0][0] != "policy-time-map-v1")
+        throw SyncLoadError("Unsupported sync configuration format", "unsupported_format");
+    return true;
 }
 
 }  // namespace
@@ -1133,13 +1176,25 @@ std::optional<std::string> SessionReader::load_seg_mask_blob(std::string const& 
 
 // ---------------------------------------------------------------------------
 
-ObservationSet SessionReader::load_observations(
-    std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
-    Skeleton const& skeleton, double min_confidence, int person_id, bool use_relative_obs,
-    double relative_min_conf, double pose_noise_std, double cross_pair_max_px, int cross_pair_max_n,
-    double edited_kp_noise_std, std::vector<std::string> const& confidence_threshold_marker_names,
-    double confidence_threshold_override, double window_start_s, double window_end_s,
-    KeypointRowOverrides const* row_overrides) {
+ObservationSet
+SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobContext const* job,
+                                      std::map<std::string, Camera> const& cameras,
+                                      Skeleton const& skeleton, LabelledReadOptions const& options,
+                                      TimingReportData& report, std::size_t sample_limit) {
+    auto const& sequence_id = query.sequence_id;
+    ReaderTiming resolve_time(query, job, report, sample_limit);
+    auto inst_to_cam = load_instance_camera_map(sequence_id, cameras, job);
+    auto const& [min_confidence, use_relative_obs, relative_min_conf, pose_noise_std,
+                 cross_pair_max_px, cross_pair_max_n, edited_kp_noise_std,
+                 confidence_threshold_marker_names, confidence_threshold_override, row_overrides] =
+        options;
+    if (query.source != ObservationSource::Labelled && query.source != ObservationSource::Body)
+        throw std::invalid_argument("Invalid source or person selection for this reader");
+    int const person_id = resolve_observation_person(query);
+    double const window_start_s = query.shared_window ? query.shared_window->start_s
+                                                      : -std::numeric_limits<double>::infinity();
+    double const window_end_s =
+        query.shared_window ? query.shared_window->end_s : std::numeric_limits<double>::infinity();
     bool const windowed = std::isfinite(window_start_s) || std::isfinite(window_end_s);
     std::unordered_set<std::string> confidence_override_set(
         confidence_threshold_marker_names.begin(), confidence_threshold_marker_names.end());
@@ -1147,10 +1202,7 @@ ObservationSet SessionReader::load_observations(
     bool pixels_are_undistorted = load_pixels_are_undistorted(sequence_id);
 
     // Step 1: Build instance_id â†’ Camera const* map.
-    std::unordered_map<std::string, Camera const*> inst_to_cam =
-        load_instance_camera_map(sequence_id, cameras);
-    auto resolve_time = observation_clock(db_, sequence_id, "labelled");
-    bool const policy_timing = has_policy_cameras(cameras);
+    bool const policy_timing = job != nullptr;
 
     // Step 2: Build COCO keypoint ID â†’ skeleton marker index map (the implied COCO-133 layout).
     std::unordered_map<int, int> coco_to_marker_idx;
@@ -1421,15 +1473,16 @@ ObservationSet SessionReader::load_observations(
                   " po.kp_blob, COALESCE(po.noise_scale, 1.0) AS crop_scale"
                   " FROM pose_observations po"
                   " WHERE po.sequence_id = ? AND po.person_id = ? AND po.source NOT IN ('dots', "
-                  "'kp_candidates')"
+                  "'kp_candidates') AND (? OR po.source = 'body')"
                   " AND (? OR po.timestamp_s >= ?) AND (? OR po.timestamp_s < ?)"
                   " ORDER BY po.camera_instance_id, po.video_frame");
     sqlite3_bind_text(obs_stmt.ptr, 1, sequence_id.c_str(), -1, SQLITE_STATIC);
     sqlite3_bind_int(obs_stmt.ptr, 2, person_id);
-    sqlite3_bind_int(obs_stmt.ptr, 3, (policy_timing || !std::isfinite(window_start_s)) ? 1 : 0);
-    sqlite3_bind_double(obs_stmt.ptr, 4, std::isfinite(window_start_s) ? window_start_s : 0.0);
-    sqlite3_bind_int(obs_stmt.ptr, 5, (policy_timing || !std::isfinite(window_end_s)) ? 1 : 0);
-    sqlite3_bind_double(obs_stmt.ptr, 6, std::isfinite(window_end_s) ? window_end_s : 0.0);
+    sqlite3_bind_int(obs_stmt.ptr, 3, query.source == ObservationSource::Labelled);
+    sqlite3_bind_int(obs_stmt.ptr, 4, (policy_timing || !std::isfinite(window_start_s)) ? 1 : 0);
+    sqlite3_bind_double(obs_stmt.ptr, 5, std::isfinite(window_start_s) ? window_start_s : 0.0);
+    sqlite3_bind_int(obs_stmt.ptr, 6, (policy_timing || !std::isfinite(window_end_s)) ? 1 : 0);
+    sqlite3_bind_double(obs_stmt.ptr, 7, std::isfinite(window_end_s) ? window_end_s : 0.0);
 
     // Takes a *base* source name (any ".refined" suffix already stripped by
     // split_source below) -- 'hand_l' and 'hand_l.refined' both resolve here
@@ -1543,8 +1596,7 @@ ObservationSet SessionReader::load_observations(
             base_timestamp_s = group_rows.front().timestamp_s;
         }
         auto mapped_time = resolve_time(*camera, group_frame, base_timestamp_s);
-        if (!mapped_time || (std::isfinite(window_start_s) && *mapped_time < window_start_s) ||
-            (std::isfinite(window_end_s) && *mapped_time >= window_end_s)) {
+        if (!mapped_time) {
             group_rows.clear();
             return;
         }
@@ -1878,31 +1930,120 @@ bool SessionReader::load_pixels_are_undistorted(std::string const& sequence_id) 
     return pixels_are_undistorted;
 }
 
-std::unordered_map<std::string, Camera const*>
-SessionReader::load_instance_camera_map(std::string const& sequence_id,
-                                        std::map<std::string, Camera> const& cameras) {
+std::shared_ptr<SyncJobContext const>
+SessionReader::build_sync_job(std::string const& sequence_id,
+                              std::map<std::string, Camera> const& cameras,
+                              ConsumerRequirements requirements) {
     auto configs = policy_rows(
         db_,
-        "SELECT seq.sync_config_id,seq.shot_id,config.shot_id FROM pose_observation_sequences seq "
-        "JOIN sync_configs config ON config.id=seq.sync_config_id WHERE seq.id=?",
+        "SELECT seq.sync_config_id,seq.shot_id,cfg.shot_id FROM pose_observation_sequences seq "
+        "JOIN sync_configs cfg ON cfg.id=seq.sync_config_id WHERE seq.id=?",
         {sequence_id});
-    if (configs.empty() && has_policy_cameras(cameras))
-        throw std::runtime_error("Unknown observation sequence");
-    auto required_map = configs.empty()
-                            ? std::shared_ptr<TimeMap const>()
-                            : load_policy_map(db_, configs[0][0].get<std::string>(), sync_metrics_);
-    if (required_map && configs[0][1] != configs[0][2])
-        throw std::runtime_error("Sequence/capture timing association mismatch");
-    for (auto const& [name, camera] : cameras) {
-        (void)name;
-        if (required_map && camera.has_policy_timing())
-            ++sync_metrics_.whole_document_comparisons;
-        if (static_cast<bool>(required_map) != camera.has_policy_timing() ||
-            (required_map && required_map->document() != camera.policy_document()))
-            throw std::runtime_error(
-                "Consumer camera map does not match the sequence timing policy");
+    if (configs.empty() || !requires_policy(db_, configs[0][0].get<std::string>())) {
+        if (has_policy_cameras(cameras))
+            throw ProducerBindingError(
+                "Consumer camera map does not match the sequence timing policy", "producer_config");
+        return {};
     }
-    // Enumerate cameras from capture_videos for the capture this sequence belongs to.
+    auto const config = configs[0][0].get<std::string>();
+    if (configs[0][1] != configs[0][2])
+        throw ProducerBindingError("Sequence/capture timing association mismatch",
+                                   "producer_capture");
+    auto rows = policy_rows(
+        db_,
+        "SELECT ci.label,cv.id,ci.id,p.ledger_id,p.index_space_id,p.verification_json "
+        "FROM capture_videos cv JOIN camera_instances ci ON ci.id=cv.camera_instance_id "
+        "LEFT JOIN sync_observation_spaces p ON p.sequence_id=? AND p.shot_video_id=cv.id "
+        "WHERE cv.shot_id=?",
+        {sequence_id, configs[0][1].get<std::string>()});
+    std::shared_ptr<TimeMap const> map;
+    std::vector<ProducerBinding> bindings;
+    for (auto const& row : rows) {
+        auto camera = cameras.find(row[0].get<std::string>());
+        if (camera == cameras.end())
+            continue;
+        auto const& video_id = row[1].get_ref<std::string const&>();
+        // Other chapters may exist in the capture. Only the explicitly selected policy
+        // video can supply the producer registration for this camera.
+        if (!camera->second.has_policy_timing())
+            throw ProducerBindingError(
+                "Consumer camera map does not match the sequence timing policy", "producer_config");
+        if (camera->second.policy_video_id() != video_id)
+            continue;
+        auto const& clock = camera->second.policy_time_map();
+        if (clock->config_id() != config || (map && clock->snapshot() != map->snapshot()))
+            throw ProducerBindingError(
+                "Consumer camera map does not match the sequence timing policy", "producer_config");
+        map = clock;
+        if (row[3].is_null())
+            throw ProducerBindingError(
+                "unverified_frame_index_space: sequence producer metadata required",
+                "unverified_frame_index_space");
+        auto const* video = map->video(video_id);
+        bindings.emplace_back(
+            ProducerBindingData{video_id, row[2].get<std::string>(), row[4].get<std::string>(),
+                                row[3].get<std::string>(), "sequence", sequence_id,
+                                video->ledger.value().transform_id, row[5].get<std::string>()});
+    }
+    if (!map || bindings.size() != cameras.size())
+        throw ProducerBindingError("Missing or ambiguous sequence camera binding",
+                                   "producer_identity");
+    return std::make_shared<SyncJobContext const>(
+        SyncJobContext::build(*map, std::move(bindings), std::move(requirements)));
+}
+
+int SessionReader::resolve_observation_person(ObservationQuery const& query) {
+    if (query.person_id && query.subject_id)
+        throw std::invalid_argument("Select a person or a subject, not both");
+    if (!query.subject_id)
+        return query.person_id.value_or(0);
+    Stmt stmt(db_, "SELECT person_id FROM sequence_persons WHERE sequence_id=? AND subject_id=?");
+    sqlite3_bind_text(stmt.ptr, 1, query.sequence_id.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt.ptr, 2, query.subject_id->c_str(), -1, SQLITE_STATIC);
+    if (!stmt.step())
+        throw std::invalid_argument("Unknown observation subject");
+    int person = sqlite3_column_int(stmt.ptr, 0);
+    if (stmt.step())
+        throw std::invalid_argument("Ambiguous observation subject");
+    return person;
+}
+
+std::unordered_map<std::string, Camera const*>
+SessionReader::load_instance_camera_map(std::string const& sequence_id,
+                                        std::map<std::string, Camera> const& cameras,
+                                        SyncJobContext const* job) {
+    auto configs = policy_rows(db_,
+                               "SELECT seq.sync_config_id FROM pose_observation_sequences seq "
+                               "JOIN sync_configs cfg ON cfg.id=seq.sync_config_id WHERE seq.id=?",
+                               {sequence_id});
+    if (job) {
+        auto const& data = job->value();
+        if (data.producers.front().value().owner_id != sequence_id)
+            throw ProducerBindingError("Timing job belongs to a different sequence",
+                                       "owner_mismatch");
+        if (configs.size() != 1 || configs[0][0] != data.config_id)
+            throw ProducerBindingError("Timing job no longer matches the sequence configuration",
+                                       "producer_config");
+        std::unordered_map<std::string, Camera const*> result;
+        for (auto const& [label, camera] : cameras) {
+            auto const& map = camera.policy_time_map();
+            auto p = std::find_if(data.producers.begin(), data.producers.end(), [&](auto const& b) {
+                return b.value().video_id == camera.policy_video_id();
+            });
+            if (!map || map->config_id() != data.config_id ||
+                map->snapshot() != data.configuration || p == data.producers.end() ||
+                !result.emplace(p->value().camera_id, &camera).second)
+                throw ProducerBindingError("Consumer cameras do not match the job binding",
+                                           "producer_config");
+        }
+        return result;
+    }
+    // Preserve the legacy admission guard, including databases predating the format column.
+    if (has_policy_cameras(cameras) ||
+        (!configs.empty() && requires_policy(db_, configs[0][0].get<std::string>())))
+        throw ProducerBindingError("Policy observation reads require a timing job",
+                                   "missing_job_binding");
+
     Stmt inst_stmt(db_,
                    "SELECT ci.id, ci.label"
                    " FROM pose_observation_sequences pos"
@@ -1916,22 +2057,24 @@ SessionReader::load_instance_camera_map(std::string const& sequence_id,
     while (inst_stmt.step()) {
         std::string inst_id = reinterpret_cast<char const*>(sqlite3_column_text(inst_stmt.ptr, 0));
         std::string label = reinterpret_cast<char const*>(sqlite3_column_text(inst_stmt.ptr, 1));
-
         auto it = cameras.find(label);
-        if (it != cameras.end()) {
+        if (it != cameras.end())
             inst_to_cam[inst_id] = &it->second;
-        }
     }
     return inst_to_cam;
 }
 
 std::vector<UnlabeledCandidate>
-SessionReader::load_unlabeled_candidates(std::string const& sequence_id,
-                                         std::map<std::string, Camera> const& cameras) {
+SessionReader::read_unlabeled_candidates_impl(ObservationQuery const& query,
+                                              SyncJobContext const* job,
+                                              std::map<std::string, Camera> const& cameras,
+                                              TimingReportData& report, std::size_t sample_limit) {
+    auto const& sequence_id = query.sequence_id;
+    ReaderTiming resolve_time(query, job, report, sample_limit);
+    auto inst_to_cam = load_instance_camera_map(sequence_id, cameras, job);
+    if (query.source != ObservationSource::Dots || query.person_id || query.subject_id)
+        throw std::invalid_argument("Invalid source or person selection for this reader");
     bool const pixels_are_undistorted = load_pixels_are_undistorted(sequence_id);
-    std::unordered_map<std::string, Camera const*> inst_to_cam =
-        load_instance_camera_map(sequence_id, cameras);
-    auto resolve_time = observation_clock(db_, sequence_id, "dots");
 
     Stmt stmt(db_,
               "SELECT po.camera_instance_id, po.video_frame, po.timestamp_s, po.kp_blob"
@@ -1983,11 +2126,20 @@ SessionReader::load_unlabeled_candidates(std::string const& sequence_id,
     return result;
 }
 
-KeypointCandidates
-SessionReader::load_keypoint_candidates(std::string const& sequence_id,
-                                        std::map<std::string, Camera> const& cameras,
-                                        Skeleton const& skeleton, double min_confidence,
-                                        int person_id, double window_start_s, double window_end_s) {
+KeypointCandidates SessionReader::read_keypoint_candidates_impl(
+    ObservationQuery const& query, SyncJobContext const* job,
+    std::map<std::string, Camera> const& cameras, Skeleton const& skeleton, double min_confidence,
+    TimingReportData& report, std::size_t sample_limit) {
+    auto const& sequence_id = query.sequence_id;
+    ReaderTiming resolve_time(query, job, report, sample_limit);
+    auto inst_to_cam = load_instance_camera_map(sequence_id, cameras, job);
+    if (query.source != ObservationSource::KeypointCandidates)
+        throw std::invalid_argument("Invalid source or person selection for this reader");
+    int const person_id = resolve_observation_person(query);
+    double const window_start_s = query.shared_window ? query.shared_window->start_s
+                                                      : -std::numeric_limits<double>::infinity();
+    double const window_end_s =
+        query.shared_window ? query.shared_window->end_s : std::numeric_limits<double>::infinity();
     KeypointCandidates result;
 
     // keypoint_idx -> marker, through the manifest names against Marker::landmark. A name without
@@ -2031,10 +2183,7 @@ SessionReader::load_keypoint_candidates(std::string const& sequence_id,
         return result;
 
     bool const pixels_are_undistorted = load_pixels_are_undistorted(sequence_id);
-    std::unordered_map<std::string, Camera const*> inst_to_cam =
-        load_instance_camera_map(sequence_id, cameras);
-    auto resolve_time = observation_clock(db_, sequence_id, "keypoint_candidates");
-    bool const policy_timing = has_policy_cameras(cameras);
+    bool const policy_timing = job != nullptr;
 
     Stmt stmt(db_,
               "SELECT po.camera_instance_id, po.video_frame, po.timestamp_s, po.kp_blob,"
@@ -2069,9 +2218,6 @@ SessionReader::load_keypoint_candidates(std::string const& sequence_id,
         if (!mapped_time)
             continue;
         double const timestamp_s = *mapped_time;
-        if ((std::isfinite(window_start_s) && timestamp_s < window_start_s) ||
-            (std::isfinite(window_end_s) && timestamp_s >= window_end_s))
-            continue;
         double const crop_scale = sqlite3_column_double(stmt.ptr, 4);
         for (auto const& c : db::decode_kp_candidates(sqlite3_column_blob(stmt.ptr, 3),
                                                       sqlite3_column_bytes(stmt.ptr, 3))) {
@@ -2099,9 +2245,20 @@ SessionReader::load_keypoint_candidates(std::string const& sequence_id,
     return result;
 }
 
-KeypointChoiceData SessionReader::load_keypoint_choice_data(
-    std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
-    Skeleton const& skeleton, int person_id, double window_start_s, double window_end_s) {
+KeypointChoiceData SessionReader::read_keypoint_choice_data_impl(
+    ObservationQuery const& query, SyncJobContext const* job,
+    std::map<std::string, Camera> const& cameras, Skeleton const& skeleton,
+    TimingReportData& report, std::size_t sample_limit) {
+    auto const& sequence_id = query.sequence_id;
+    ReaderTiming resolve_time(query, job, report, sample_limit);
+    auto inst_to_cam = load_instance_camera_map(sequence_id, cameras, job);
+    if (query.source != ObservationSource::KeypointCandidates)
+        throw std::invalid_argument("Invalid source or person selection for this reader");
+    int const person_id = resolve_observation_person(query);
+    double const window_start_s = query.shared_window ? query.shared_window->start_s
+                                                      : -std::numeric_limits<double>::infinity();
+    double const window_end_s =
+        query.shared_window ? query.shared_window->end_s : std::numeric_limits<double>::infinity();
     KeypointChoiceData result;
 
     std::unordered_map<std::string, int> landmark_to_marker;
@@ -2143,10 +2300,7 @@ KeypointChoiceData SessionReader::load_keypoint_choice_data(
         return result;
 
     bool const pixels_are_undistorted = load_pixels_are_undistorted(sequence_id);
-    std::unordered_map<std::string, Camera const*> inst_to_cam =
-        load_instance_camera_map(sequence_id, cameras);
-    auto resolve_time = observation_clock(db_, sequence_id, "keypoint_choice");
-    bool const policy_timing = has_policy_cameras(cameras);
+    bool const policy_timing = job != nullptr;
 
     Stmt stmt(db_,
               "SELECT po.camera_instance_id, po.video_frame, po.timestamp_s, po.kp_blob,"
@@ -2183,8 +2337,7 @@ KeypointChoiceData SessionReader::load_keypoint_choice_data(
         frame.video_frame = sqlite3_column_int(stmt.ptr, 1);
         auto mapped_time =
             resolve_time(*camera, frame.video_frame, sqlite3_column_double(stmt.ptr, 2));
-        if (!mapped_time || (std::isfinite(window_start_s) && *mapped_time < window_start_s) ||
-            (std::isfinite(window_end_s) && *mapped_time >= window_end_s))
+        if (!mapped_time)
             continue;
         frame.timestamp = *mapped_time;
         frame.crop_scale = sqlite3_column_double(stmt.ptr, 4);
@@ -2213,6 +2366,125 @@ KeypointChoiceData SessionReader::load_keypoint_choice_data(
         }
     }
     return result;
+}
+
+TimedReadResult<ObservationSet>
+SessionReader::read_observations(ObservationQuery const& query, SyncJobContext const* job,
+                                 std::map<std::string, Camera> const& cameras,
+                                 Skeleton const& skeleton, LabelledReadOptions const& options,
+                                 std::size_t sample_limit) {
+    return with_timing_report<ObservationSet>(query, "labelled", [&](TimingReportData& report) {
+        return read_observations_impl(query, job, cameras, skeleton, options, report, sample_limit);
+    });
+}
+
+TimedReadResult<std::vector<UnlabeledCandidate>>
+SessionReader::read_unlabeled_candidates(ObservationQuery const& query, SyncJobContext const* job,
+                                         std::map<std::string, Camera> const& cameras,
+                                         std::size_t sample_limit) {
+    return with_timing_report<std::vector<UnlabeledCandidate>>(
+        query, "dots", [&](TimingReportData& report) {
+            return read_unlabeled_candidates_impl(query, job, cameras, report, sample_limit);
+        });
+}
+
+TimedReadResult<KeypointCandidates>
+SessionReader::read_keypoint_candidates(ObservationQuery const& query, SyncJobContext const* job,
+                                        std::map<std::string, Camera> const& cameras,
+                                        Skeleton const& skeleton, double min_confidence,
+                                        std::size_t sample_limit) {
+    return with_timing_report<KeypointCandidates>(
+        query, "keypoint_candidates", [&](TimingReportData& report) {
+            return read_keypoint_candidates_impl(query, job, cameras, skeleton, min_confidence,
+                                                 report, sample_limit);
+        });
+}
+
+TimedReadResult<KeypointChoiceData>
+SessionReader::read_keypoint_choice_data(ObservationQuery const& query, SyncJobContext const* job,
+                                         std::map<std::string, Camera> const& cameras,
+                                         Skeleton const& skeleton, std::size_t sample_limit) {
+    return with_timing_report<KeypointChoiceData>(
+        query, "keypoint_choice", [&](TimingReportData& report) {
+            return read_keypoint_choice_data_impl(query, job, cameras, skeleton, report,
+                                                  sample_limit);
+        });
+}
+
+void emit_timing_report(TimingReport const& report) noexcept {
+    try {
+        auto const& r = report.value();
+        for (auto const& count : r.counts)
+            fmt::print(stderr,
+                       "Timing rejection: sequence={} consumer={} camera={} video={} "
+                       "reason={} input_frames={}\n",
+                       r.sequence_id, r.reader, count.camera_id, count.video_id,
+                       count.reason.wire_reason, count.input_frames);
+    } catch (...) {
+        // Diagnostics must not mask the original read result or error.
+    }
+}
+
+ObservationSet SessionReader::load_observations(
+    std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
+    Skeleton const& skeleton, double min_confidence, int person_id, bool use_relative_obs,
+    double relative_min_conf, double pose_noise_std, double cross_pair_max_px, int cross_pair_max_n,
+    double edited_kp_noise_std, std::vector<std::string> const& confidence_threshold_marker_names,
+    double confidence_threshold_override, double window_start_s, double window_end_s,
+    KeypointRowOverrides const* row_overrides) {
+    auto job = build_sync_job(sequence_id, cameras);
+    return legacy_reader_result([&] {
+        return read_observations({sequence_id,
+                                  person_id,
+                                  {},
+                                  ObservationSource::Labelled,
+                                  window(window_start_s, window_end_s)},
+                                 job.get(), cameras, skeleton,
+                                 {min_confidence, use_relative_obs, relative_min_conf,
+                                  pose_noise_std, cross_pair_max_px, cross_pair_max_n,
+                                  edited_kp_noise_std, confidence_threshold_marker_names,
+                                  confidence_threshold_override, row_overrides});
+    });
+}
+
+std::vector<UnlabeledCandidate>
+SessionReader::load_unlabeled_candidates(std::string const& sequence_id,
+                                         std::map<std::string, Camera> const& cameras) {
+    auto job = build_sync_job(sequence_id, cameras);
+    return legacy_reader_result([&] {
+        return read_unlabeled_candidates({sequence_id, {}, {}, ObservationSource::Dots, {}},
+                                         job.get(), cameras);
+    });
+}
+
+KeypointCandidates
+SessionReader::load_keypoint_candidates(std::string const& sequence_id,
+                                        std::map<std::string, Camera> const& cameras,
+                                        Skeleton const& skeleton, double min_confidence,
+                                        int person_id, double window_start_s, double window_end_s) {
+    auto job = build_sync_job(sequence_id, cameras);
+    return legacy_reader_result([&] {
+        return read_keypoint_candidates({sequence_id,
+                                         person_id,
+                                         {},
+                                         ObservationSource::KeypointCandidates,
+                                         window(window_start_s, window_end_s)},
+                                        job.get(), cameras, skeleton, min_confidence);
+    });
+}
+
+KeypointChoiceData SessionReader::load_keypoint_choice_data(
+    std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
+    Skeleton const& skeleton, int person_id, double window_start_s, double window_end_s) {
+    auto job = build_sync_job(sequence_id, cameras);
+    return legacy_reader_result([&] {
+        return read_keypoint_choice_data({sequence_id,
+                                          person_id,
+                                          {},
+                                          ObservationSource::KeypointCandidates,
+                                          window(window_start_s, window_end_s)},
+                                         job.get(), cameras, skeleton);
+    });
 }
 
 }  // namespace posetrak

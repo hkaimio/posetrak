@@ -65,10 +65,11 @@ Malformed documents, unsupported capabilities and inconsistent stored bindings r
 `SyncLoadError` (a `ValueError` subclass with `code` and `path`) during Python
 wire parsing. Native wire parsing raises `SyncLoadError` (an
 `std::invalid_argument` subclass with code/path accessors). Database binding errors retain their
-existing `ValueError` behavior. Python job construction raises `ProducerBindingError` for unverified/incorrect
-producer bindings and `SyncReferenceError` for incompatible eligible references
-or declared epochs. Native job-binding exceptions remain proposed. A valid
-map with unusable frame support returns an unusable estimate instead of throwing.
+existing `ValueError` behavior in Python. Job construction in both languages
+raises `ProducerBindingError` for unverified or incorrect producers and
+`SyncReferenceError` for incompatible eligible references or declared epochs.
+Both are typed subclasses of `SyncLoadError`. A valid map with unusable frame
+support returns an unusable estimate instead of throwing.
 
 Query reasons include `ok`, `reference_approximation`, `frame_address_mismatch`,
 `unsupported_interval`, `ambiguous_time_domain`, `clock_reset`, `coarse_only`,

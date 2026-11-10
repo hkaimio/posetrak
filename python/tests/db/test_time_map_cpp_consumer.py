@@ -52,6 +52,8 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
     config = import_time_map(conn, "capture", doc, verify_sources=False)
     conn.execute("INSERT INTO pose_observation_sequences(id,shot_id,sync_config_id,time_start_s,time_end_s,pixels_are_undistorted) "
                  "VALUES ('seq','capture',?,-2,0,0)", (config,))
+    conn.execute("INSERT INTO capture_persons(id,capture_id,name,created_at) VALUES ('person','capture','actor','fixture')")
+    conn.execute("INSERT INTO sequence_persons VALUES ('seq',0,'actor','person','person')")
     blob = struct.pack('<i18f',2,10,20,3,1,2,2,0,0,1,10,80,3,1,2,2,0,0,2)
     for frame in frames:
         conn.execute("INSERT INTO pose_observations(sequence_id,camera_instance_id,video_frame,person_id,source,timestamp_s,kp_blob) "
@@ -83,15 +85,32 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
     process = run()
     if mode == "all-invalid":
         assert process.returncode != 0
-        assert "consumer=labelled camera=test video=video reason=clock_reset input_frames=5" in process.stderr
+        report = json.loads(process.stdout)
+        assert report["counts"] == {"clock_reset": 5}
+        assert report["kept_frames"] == 0
         return
     assert process.returncode == 0, process.stderr
-    for consumer, calls in [("labelled", 2), ("dots", 1), ("keypoint_candidates", 2), ("keypoint_choice", 1)]:
-        for reason in ["clock_reset", "unqualified_extrapolation", "contradictory_evidence"]:
-            summary = f"consumer={consumer} camera=test video=video reason={reason} input_frames=1"
-            assert process.stderr.count(summary) == calls, process.stderr
     assert "consumer=openpose camera=test video=video reason=clock_reset input_frames=1" in process.stderr
+    assert "consumer=labelled" not in process.stderr
     actual = json.loads(process.stdout)
+    for name, report in actual["reports"].items():
+        assert report["input_frames"] == 5
+        assert report["kept_frames"] == (1 if name == "windowed_dots" else 2)
+        assert report["outside_window_frames"] == (1 if name == "windowed_dots" else 0)
+        assert report["counts"] == {
+            "clock_reset": 1,
+            "unqualified_extrapolation": 1,
+            "contradictory_evidence": 1,
+        }
+        assert report["sample_count"] == (1 if name == "labelled" else 0)
+        assert report["samples_truncated"] is True
+    assert actual["support"][2:] == [
+        [40, 60, False, "clock_reset"],
+        [60, 80, False, "unqualified_extrapolation"],
+        [80, 100, False, "contradictory_evidence"],
+    ]
+    assert actual["selected_canonical"] == 1
+    assert actual["selected_producer"] == (None if mode == "foreign-decoder" else 1)
     expected_frames = [0, 0, 1, 1] if mode == "foreign-decoder" else [10, 10, 30, 30]
     expected_times = [-1.975, -1.975, -1.925, -1.925]
     for key in ["dots", "labelled", "keypoints"]:
@@ -101,6 +120,8 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
     assert [v["time_s"] for v in actual["choice_frames"]] == pytest.approx(expected_times[::2])
     assert [v["frame"] for v in actual["pairs"]] == expected_frames[::2]
     assert [v["time_s"] for v in actual["pairs"]] == pytest.approx(expected_times[::2])
+    assert [v["frame"] for v in actual["windowed_dots"]] == expected_frames[2:]
+    assert [v["time_s"] for v in actual["windowed_dots"]] == pytest.approx(expected_times[2:])
     assert [v["frame"] for v in actual["windowed_keypoints"]] == expected_frames[2:]
     assert [v["time_s"] for v in actual["windowed_keypoints"]] == pytest.approx(expected_times[2:])
     assert [v["time_s"] for v in actual["openpose"]] == pytest.approx(expected_times[:2])

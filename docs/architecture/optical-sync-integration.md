@@ -92,11 +92,12 @@ An ordinal is an identity, not a timestamp. Image rotation, crop and undistortio
 are separate coordinate transforms; proving frame identity does not prove that a
 keypoint is expressed in the calibration's pixel coordinates.
 
-## Consumer interface proposal
+## Consumer interface
 
-**These are proposed types and methods, not implemented APIs.** The existing
-JSON-based queries and stderr rejection summaries are transitional. The target
-interface uses immutable typed values, a shared job context and returned reports.
+Python clock values, parsing and typed results are implemented. Job binding,
+returned reader reports and the native equivalents remain proposed in the status
+table below. Configuration repositories and chunked streams are separate proposed
+boundaries. Existing legacy admission guards remain active.
 
 ### Configuration and job binding
 
@@ -112,23 +113,77 @@ configuration snapshot, validates its producer bindings and checks the common ep
 and reference **once**. Its bound video clocks share that snapshot rather than
 reloading complete ledgers or repeating cross-camera compatibility checks.
 
-| Proposed type | Meaning |
-|---|---|
-| `SyncConfig` | `LegacyConfig` or `PolicyConfig`, with configuration identity and capabilities. |
-| `ConsumerRequirements` | Accepted formats, capabilities and time-reference requirements; does not relax stored policy. |
-| `ProducerBinding` | Video, producer index-space ID, canonical ledger ID, owning run/sequence and verified image-transform/provenance information. |
-| `SyncJobContext` | Job-scoped configuration and verified camera/producer set, with a compatible common epoch/reference. Supplies bound clocks. |
-| `FrameAddress` | Canonical video/ordinal/index-space identity, native PTS, rational time base and PTS segment. |
-| `TimeEstimate` | `usable`, typed reason, optional accepted/candidate time, canonical address, optional bound `producer_ordinal`, support/evidence, model/policy/qualification identities, reference and uncertainty. |
-| `TimingUncertainty` | Known clock variance/reference/readout terms and systematic status; missing values remain unknown. |
-| `TimeReference` | Reference identity, kind, location and applicable temporal calibration. |
-| `FrameSupportRange` | Canonical half-open frame range, PTS segment, support, usability/reason and optional shared-time bounds, including unusable intervals. |
-| `TimingReport` | Rejected input-frame counts grouped by camera, video and reason, plus kept estimates/uncertainty when requested. A reader returns it; callers do not collect rejection counts themselves. |
-| `ObservationQuery` | Sequence, mutually exclusive person/subject selector, source set and optional half-open shared-time window. Anonymous sources can omit a subject selector. |
-| `TimedFrameStream` | Bounded iterator of frame chunks with estimates and a returned `TimingReport` on completion. Rejected entries retain frame identity without loading observation payloads. |
-| `TimedFrameChunk` | A bounded group of input frames and estimates; consuming a chunk releases its payload before advancing. |
+| Type | Fields / contract | Python | C++ |
+|---|---|---|---|
+| `FrameAddress` | `video_id`, `ordinal`, `index_space_id`, optional `pts`, `time_base`, `pts_segment` | Implemented frozen/slotted value | Proposed |
+| `NativeFrame` | `ordinal`, exact integer `pts`, rational-string `time_base`, `pts_segment` | Implemented | Proposed |
+| `FrameLedger` | `id`, `source_sha256`, `decoder`, `stream_index`, `transform_id`, tuple `frames`, tuple `translations` | Implemented | Proposed |
+| `IndexSpace` | `id`, `source_sha256`, `decoder`, tuple `rows`; each translation row adds `canonical_ordinal` to native identity | Implemented | Proposed |
+| `TimeReference` | `id`, `kind`, optional tuple `location`, `calibration_status`, opaque `wire_json` | Implemented | Proposed |
+| `TimingUncertainty` | optional tuple covariance, `reference_pts_s`, `systematic_status`, opaque `wire_json`, optional `evaluated_clock_variance_s2`, `evaluated`, optional `readout_spread_s` | Implemented | Proposed |
+| `ClockModel` | `id`, `pts_segment`, `rate`, `offset_s`, enum `source_kind`, typed `reference`, `uncertainty`, optional `temporal_calibration`, opaque `wire_json` | Implemented | Proposed |
+| `SupportInterval` | `first_frame`, `end_frame`, optional `model_id`, enum `support`, `evidence`, typed `reason`, optional `qualification`, opaque `wire_json` | Implemented | Proposed |
+| `TimeEstimate` | `usable`, typed `reason`, optional typed `frame_address`, optional `producer_ordinal`, accepted/candidate seconds, optional tuple integration interval/location, reference/support/evidence/calibration/model/policy/qualification identities, typed uncertainty, optional selection offset | Implemented value; producer binding proposed | Proposed |
+| `Policy` | `id`, existing boolean flags, opaque `wire_json` retaining supplied fields | Implemented | Proposed |
+| `ImageLocation` | `u`, `v`, coordinate domain, transform ID, optional tuple footprint | Implemented | Proposed |
+| `TimingReason` | `wire_reason`, derived enum code; custom unsupported reasons round-trip unchanged | Implemented | Proposed |
+| `ReasonCode`, `SupportKind`, `SourceKind`, `SelectionMode` | Enumerated reason/support/source/selection conventions | Implemented | Proposed |
+| `SyncConfig` | Legacy/policy variant with configuration identity and capabilities | Proposed repository API | Proposed |
+| `ConsumerRequirements` | Accepted formats/capabilities and required temporal reference | Proposed | Proposed |
+| `ProducerBinding` | Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance | Proposed | Proposed |
+| `SyncJobContext` | Configuration ID/snapshot, producer set, epoch and reference requirements; checked once by `build` | Proposed | Proposed |
+| `BoundFrameClock` | Context, video ID and verified producer; owns the worker's evaluator | Proposed | Proposed |
+| `FrameSupportRange` | Canonical half-open bounds, domain, support, usability/reason, optional shared bounds/reference | Proposed | Proposed |
+| `TimingReport` | Sequence, reader, frozen per-camera/video/reason counts, bounded estimate samples and truncation flag | Proposed | Proposed |
+| `ObservationQuery` | Sequence, mutually exclusive person/subject selector, source set, optional half-open shared window | Proposed | Proposed |
+| `TimedFrameStream`, `TimedFrameChunk` | Bounded delivery, ordered merge and completion reports | Proposed, deferred | Proposed, deferred |
 
-Proposed Python signatures:
+Python values are frozen slotted dataclasses with tuples or other immutable values;
+no mutable dict/list is retained in a query result. Read-only field access supports
+metadata callers migrating from wire dictionaries. Unused extensible metadata and
+provenance are opaque canonical JSON strings, thawed only for explicit boundary
+serialization. The small original model/reference/interval records retain opaque
+wire text to preserve optional fields; the native frame graph is stored as typed
+values, not a retained multi-camera JSON object. No recursively tagged metadata
+hierarchy is introduced.
+
+The private `ParsedTimeMap(metadata_json, policy, videos)` owns immutable
+`VideoTiming(video_id, camera_id, mode_id, ledger, models, intervals,
+coordinate_transforms, metadata_json)` values. `ReadoutCalibration` carries only
+the ID/status/mode/transform, row/column seconds per pixel, integration/exposure
+verification flags and optional correction/exposure seconds used by the clock.
+`Qualification` carries ID/status and the gap/anchor/prediction limits used by
+support queries. Coordinate transforms retain the ID/domain and immutable matrix.
+These auxiliary values serve existing clock queries rather than new wire formats.
+
+`TimeMap(document)` validates native identity, support, covariance and mapped
+representability while constructing this snapshot. Finite affine parameters that
+collapse successive supported frame times, including an offset of `1e16`, raise
+`SyncLoadError(code="numeric_precision", path=...)` at parse. Exact rational native
+ordering is checked before conversion. Unknown variance remains unknown. The
+existing digest bytes and native time-base spelling are preserved.
+
+Python clock API:
+
+```python
+clock = TimeMap(document)                  # wire input and typed validation
+clock.videos                             # immutable typed metadata view
+clock.policy                             # immutable Policy
+clock.time_for_frame(address, policy=typed_policy)
+clock.time_for_observation(address, location, policy=typed_policy)
+clock.frame_at_time(video_id, seconds, selection=SelectionMode.NEAREST)
+wire_document = clock.document            # explicit serialization boundary
+wire_result = estimate.to_dict()          # existing golden wire fields
+```
+
+Compatibility policy dictionaries are normalized at the wire boundary; job loops
+use the typed policy. The worker-owned `TimeMap` evaluator retains a bounded inverse
+cache, separate from the immutable snapshot. Cross-worker inverse use is rejected;
+`TimeMap.from_snapshot(snapshot)` binds a fresh evaluator without reparsing. Query
+results and ordinary metadata access construct no JSON. Serialization remains
+explicit, including in golden-fixture IO and compatibility camera archives.
+
+Proposed Python job/reader signatures:
 
 ```python
 class SyncConfigRepository:
@@ -220,7 +275,7 @@ class TimedFrameStream {
 | Outcome | Proposed representation | Consumer action |
 |---|---|---|
 | Configuration has an unsupported/wrong format | Exception `UnsupportedSyncFormat`; also used by both thin loaders. | Refuse that consumer/configuration combination. |
-| Missing/corrupt stored policy, invalid schema or unsupported required capability | Exception `SyncLoadError`, with a typed reason. | Report a configuration load failure; do not substitute anchors/FPS. |
+| Missing/corrupt stored policy, invalid schema or unsupported required capability | Python exception `SyncLoadError(message, *, code, path)` is implemented; the native equivalent remains proposed. | Report a configuration load failure; do not substitute anchors/FPS. |
 | Unverified producer, wrong video/ledger/owner or transform binding | Exception `ProducerBindingError`. | Stop the job and obtain a verified producer registration. |
 | Incompatible common epoch/reference across the selected cameras | Exception `SyncReferenceError` from `SyncJobContext.build`. | Refuse fusion of that camera set. |
 | Valid input has unsupported, contradictory or forbidden predicted time | Returned `TimeEstimate(usable=false, reason=...)`. | Skip the measurement; the reader records it in `TimingReport`. |
@@ -526,134 +581,14 @@ missing frames are not synthesized. Changing chapter membership/order creates a
 new recording/index-space identity. Persist the mapping and support in the DB so
 numerical tracking does not need the original files.
 
-## Typed query core design
+## Reader loading and memory
 
-This design covers immutable query values and a job-scoped timing context. It is
-not an implemented API. The configuration repository, consolidated format-admission
-boundary and chunked stream interfaces above remain separate proposals. Existing
-`require_legacy_consumer` guards, session tables, schema numbers and manual-anchor
-semantics remain unchanged. Parsing and serialization accept the existing wire
-contract; numerical consumers use typed values without constructing JSON objects.
-
-### Concrete values and ownership
-
-Python values use `@dataclass(frozen=True, slots=True)`, tuples, enums and optional
-scalars or frozen values. Frozen dataclasses containing dicts/lists are insufficient.
-C++ values have validated construction, private fields, const accessors and immutable
-shared ownership of collection storage; a public writable struct or a span into a
-mutable vector is insufficient. IDs remain distinct semantic aliases/wrappers, not
-new database identities. Both languages use the same field names below.
-
-| Value | Fields | Python representation | C++ representation |
-|---|---|---|---|
-| `NativeTimeBase` | `numerator`, `denominator`, `wire_spelling` | Exact integers, original string; positive reduced value for arithmetic | Checked integer rational and original string; overflow-safe comparison/conversion |
-| `NativeFrame` | `ordinal`, `pts`, `time_base`, `pts_segment` | Frozen record; exact integer ticks | Value record; checked 64-bit ticks/ordinal and domain identifier |
-| `FrameAddress` | `video_id`, `ordinal`, `index_space_id`, `pts`, `time_base`, `pts_segment` | Replaces the existing frozen address; optional native fields allow producer addresses | Replaces JSON address objects; optional native fields are explicit |
-| `TranslationRow` | `ordinal`, `pts`, `time_base`, `pts_segment`, `canonical_ordinal` | Frozen record | Immutable value |
-| `IndexSpace` | `id`, `source_sha256`, `decoder`, `canonical_ledger_id`, `rows` | Frozen value; tuple of qualified translation rows; canonical space refers to ledger rows | Immutable owned translation vector, or canonical-ledger reference |
-| `FrameLedger` | `id`, `source_sha256`, `decoder`, `stream_index`, `transform_id`, `frames`, `translations` | Tuple of `NativeFrame`, tuple of `IndexSpace` | Immutable vectors of frames/spaces; one owner in the configuration |
-| `TimeReference` | `id`, `kind`, `location`, `calibration_status`, `temporal_calibration` | Frozen pixel point and optional frozen calibration | Enum kind, optional pixel point and immutable calibration |
-| `TimingUncertainty` | `parameter_order`, `parameter_units`, `reference_pts_s`, `covariance`, `unknown_reason`, `systematic_status`, `camera_specific`, `shared_reference`, `provenance`, `evaluated_clock_variance_s2` | Optional tuple-of-tuples covariance; frozen status/reference terms | Optional fixed-size covariance and typed status/reference terms |
-| `ClockModel` | `id`, `pts_segment`, `rate`, `offset_s`, `source_kind`, `reference`, `uncertainty`, `readout_calibration` | Frozen model, reference and optional calibration | Immutable values; finite positive rate |
-| `SupportInterval` | `first_frame`, `end_frame`, `model_id`, `support`, `evidence`, `reason`, `qualification` | Frozen half-open interval with optional frozen qualification | Immutable interval and qualification |
-| `TimeEstimate` | `usable`, `reason`, `frame_address`, `producer_ordinal`, `time_s`, `candidate_time_s`, `integration_interval_s`, `reference_kind`, `reference_location`, `reference_approximation`, `evidence`, `support`, `calibration_status`, `model_id`, `reference_id`, `policy_id`, `qualification_id`, `uncertainty`, `selection_offset_s` | Replaces nested mutable fields in today's result; no dict/list fields | Replaces JSON results, including the measurement-loop result |
-| `FrameSupportRange` | `first_frame`, `end_frame`, `pts_segment`, `support`, `usable`, `reason`, `shared_bounds_s`, `reference_id` | Tuple-backed immutable ranges | Immutable ranges retained by clock/context; const span accessor |
-| `TimingReport` | `sequence_id`, `reader`, `counts`, `estimate_samples`, `samples_truncated` | Tuple of frozen rejection counts; bounded frozen samples | Immutable count/sample vectors returned with reader output |
-| `ProducerBinding` | `video_id`, `camera_id`, `index_space_id`, `canonical_ledger_id`, `owner_kind`, `owner_id`, `image_transform_id`, `verification` | Frozen binding, including frozen verification provenance | Validated immutable binding into the shared configuration |
-| `SyncJobContext` | `config_id`, `configuration`, `producers`, `epoch`, `reference_requirements` | Frozen owner of one parsed snapshot and verified binding tuple | Owner of `shared_ptr<const ParsedTimeMap>` and immutable bindings |
-| `BoundFrameClock` | `context`, `video_id`, `producer_binding` | Frozen handle retaining its context | Cheap immutable handle retaining shared context lifetime |
-| `ObservationQuery` | `sequence_id`, `person_id`, `subject_id`, `sources`, `shared_window` | Frozen query with tuple source set and optional frozen window | Immutable query with source vector and optional window |
-
-Supporting values are `PixelPoint(u, v)`, `SharedTimeWindow(start_s, end_s)`,
-`RejectedFrameCount(camera_id, video_id, reason, input_frames, window_membership)`,
-`ReadoutCalibration(id, source_sha256, mode_id, transform_id, reference_id,
-row_s_per_pixel, column_s_per_pixel, reference_to_integration_center_s,
-exposure_s, systematic_bound_s)`, and
-`Qualification(id, status, max_gap_s, anchor_pts_s, max_prediction_age_s,
-empirical_additional_error_budget_s, provenance)`. Optional fields mirror their
-existing wire meaning; no new calibration evidence is invented. Camera-specific
-and shared-reference uncertainty terms retain status, correlation group, any bounds
-and provenance. Unused extensible provenance is recursively frozen tagged metadata,
-not a mutable JSON node and not a numerical query input. Wire serialization thaws
-metadata only at an explicit boundary. Native time-base spelling remains unchanged
-for the existing digest version.
-A typed `ObservationReadResult(payload, report)` carries each reader's existing
-payload and frozen report. Empty/all-rejected reads can return an empty payload
-with that report; an `ObservationReadError` for a genuinely failed read retains
-its partial report and underlying cause.
-
-`ReasonCode`, `SupportKind`, `SourceKind` and `SelectionMode` are enums in both
-languages. Reasons cover the wire-contract vocabulary plus binding/load validation
-codes. `TimingReason(code, wire_reason)` retains an unrecognized invalid-interval
-reason as an unusable `OTHER_UNSUPPORTED` value with its original string; round trips
-must not discard producer-specific reasons. References, evidence, systematic status
-and observation source have typed representations with the same extensibility rule.
-Unknown required capabilities or support/source formats still fail closed.
-
-`ParsedTimeMap(schema, required_capabilities, policy, videos, provenance)` and
-`VideoTiming(video_id, camera_id, source_sha256, mode_id, mode_fingerprint,
-ledger, models, intervals, coordinate_transforms)` are internal immutable owners.
-`Policy` retains its ID and existing boolean flags. They wrap no JSON containers.
-`TimeMap(document)` remains the wire entry point and delegates to one typed parser;
-explicit serialization reconstructs the wire document. Ordinary metadata access
-returns immutable references, not a serialized or deep-copied complete map.
-
-The current Python `FrameAddress` and `TimeEstimate` names migrate to the values
-above. The current Python `_document`, `_videos`, `_models`, `_translations` and
-native `document_` move to `ParsedTimeMap`. `Camera::time_map_` and
-`policy_video_id_` become compatibility handles to the job's bound clock, rather
-than each reader reconstructing a second policy. Geometry stays in `Camera`;
-its legacy anchors/FPS remain available to legacy callers. Camera archives can
-retain an explicit legacy compatibility serializer, while a job bundle serializes
-its configuration once and references it from cameras. Existing ordinal-only
-camera methods remain compatibility APIs; new callers use a bound producer clock.
-
-`SyncLoadError(code, path, message)` reports parse/corruption/capability failures;
-`ProducerBindingError` reports owner/video/ledger/transform failures;
-`SyncReferenceError` reports incompatible selected epochs or physical references.
-They remain proposed exceptions until implemented. `UnsupportedSyncFormat` and
-repository thin-loader rejection remain deferred with storage/admission work.
-No exception path silently selects a legacy map.
-
-### Parsing, binding and reader calls
-
-The parser validates structural fields, digests, exact native ordering and qualified
-translations once, then checks finite and strictly increasing representable mapped
-times inside each supported model/domain. A finite offset of `1e16` with ordinary
-adjacent frame spacing can collapse distinct mapped doubles; it must raise a typed
-precision error at parse, rather than fail only on inverse lookup. Invalid support
-with no mapping stays representable as an unusable range. Preserve clock resets,
-overlapping epochs, holes and existing golden query outcomes; numeric
-representability must not erase valid domain boundaries. Numerical conversion
-must be checked after exact rational native comparisons and affine evaluation.
-
-`SyncJobContext.build` receives the existing loader's parsed configuration and
-all selected producer registrations. It validates configuration/sequence/capture,
-ledger, owner and transform bindings once and derives the job's common epoch and
-reference from existing reference/provenance fields and consumer requirements.
-Reference locations differ by camera; physical reference identity must agree.
-Compare references over support eligible for fusion, not discarded invalid models;
-cameras without usable support retain explicit unusable outcomes. Different native
-PTS segments in different cameras are not themselves different emission epochs.
-Missing identity needed to establish a common reference, or incompatible eligible
-references/epoch shifts, raises during `build`, never deferred to `bind_video`.
-There is no inferred UTC epoch or new wire field.
-
-`bind_video(video_id)` only selects an already verified handle. Forward queries
-interpret ordinals in that binding's index space. Inverse selection returns a
-canonical address and optional `producer_ordinal`; it stays absent when that
-producer omitted the selected canonical frame. `support_intervals()` includes
-unusable coverage with its reason and absent shared bounds where no mapping is
-valid. Reports count rejected input frames once per camera/video/reason for each
-reader/query, irrespective of point count. Samples are bounded and optional;
-unknown uncertainty remains unknown in usable and unusable estimates.
-
-A worker-local report builder and, if required, a last-frame estimate memo are
-mutable during a reader call. They are not part of the immutable snapshot. Existing
-inverse caches must be confined to a single worker-owned query evaluator, not a
-mutable field secretly shared by job clocks. No global cache or concurrent cache
-publication is introduced. Initial lookup can remain a linear scan; indexed lookup
-and synchronization of shared caches are separate performance work.
+The shared job context and native reader migration remove redundant reconstruction;
+configuration storage and format-admission consolidation remain separate work.
+Producer binding and common epoch/reference checks belong to context construction,
+not lazy video binding. Immutable snapshots may be shared; mutable query scratch
+and report accumulation belong to one worker. Existing guarded visualization
+loaders retain their behavior.
 
 The following counts describe one sequence/configuration with five selected
 single-chapter cameras, all four native readers called once, and nonempty keypoint
@@ -697,10 +632,11 @@ observation job hidden behind the visualization loaders:
 | `load_session.load_observations_from_session` -> sequence config -> same guard | 1 map reconstruction and 5 ledger parses, then refusal before `fetchall`; no policy observations returned |
 | `register_observation_space` -> `load_time_map` | 1 map/5 ledger parses per registration; five separate video registrations mean 5 maps/25 parses. This is ingestion, not a tracking reader job. |
 
-The Python loader reconstructs dictionaries with `json.loads`; `TimeMap` then
-`deepcopy`s the document and validates it. `document`/`videos` metadata access makes
-further copies. These are copies and consistency checks, not native-style
-whole-document camera equality tests. `sequence_dots.add_dots_to_sequence` uses
+The Python loader decodes the stored wire payload once; `TimeMap` validates it
+and constructs immutable values without retaining or deep-copying a complete JSON
+frame graph. `videos` metadata access returns a read-only typed view. Explicit
+`document` access serializes a fresh wire document. Python has no native-style
+whole-document camera equality test. `sequence_dots.add_dots_to_sequence` uses
 `load_sync_table` once but lacks producer metadata for a policy forward call;
 that image-ingestion path is not enabled by the typed query work.
 
@@ -721,7 +657,7 @@ not 360,000 per camera. There is no single peak-memory number determined by that
 count: observation cardinality, source payload, edits, candidates, translations,
 inverse caches and simultaneous retained reader outputs all change it.
 
-A disposable database probe of the current Python `load_time_map` used five distinct
+A disposable database probe of the JSON/deep-copy loading baseline used five distinct
 source/ledger identities, 72,000 frames each, no translations, no observations,
 no models and no inverse queries. The five stored ledger payloads total 23,650,155
 bytes (22.55 MiB). With 64-bit CPython 3.13, process working set was 33.9 MiB before
@@ -748,8 +684,10 @@ native readers use SQLite stepping, but collect full `ObservationSet`, dot vecto
 `KeypointCandidates` or `KeypointChoiceData`; Python's visualization loader uses
 `fetchall`, a record list and a DataFrame. None is a bounded-memory stream today.
 
-**Recommendation: implement bounded query windows here; defer `TimedFrameStream`
-and `TimedFrameChunk` to dedicated reader/performance work.** A chunk iterator
+SQL-restricted windows and chunked delivery are separate reader/performance work.
+The typed core preserves post-lookup shared-time filtering and gives dots the same
+window parameter; it does not tighten SQL ranges. `TimedFrameStream` and
+`TimedFrameChunk` remain deferred. A chunk iterator
 wrapped around those retained collections would add an interface without reducing
 peak memory. Real streaming also needs mapped-time ordering, source/subject merge
 rules, relative/velocity history and keypoint-choice lookahead, plus tracker caller
@@ -757,60 +695,38 @@ integration. Those changes exceed a typed-core migration and require a separate
 decision. The unrestricted query remains available for existing small captures;
 it is not advertised as a bounded-memory ten-minute tracking run.
 
-A bounded-window implementation can use the parsed snapshot to scan eligible
-support/models for conservative canonical frame ranges, translate to producer
-ordinals, and restrict observation SQL by video/frame/source/subject. Multiple
-ranges remain separate across holes and PTS domains. Apply the exact mapped-time
-half-open window after lookup, not stored `timestamp_s`, and preserve boundary
-context needed by relative/velocity operations. No index redesign is needed for a
-correct first implementation, though a scan can remain expensive. Use SQLite
-stepping/`fetchmany` and retain only the selected window's data, including scoped
-edits/overrides; merely filtering after full payload materialization is insufficient.
-Intervals without a usable mapping cannot be assigned a shared-window membership.
-Preserve their input-frame counts through source/subject/video-scoped metadata
-queries without decoding point payloads, with `window_membership=unknown` in the
-report. Do not present them as known in-window rejections or as zero timing loss.
-These per-query reports are not additive across repeated windows. The bound clock
-also retains every unsupported range. SQL sort workspace and algorithm history
-remain part of the measured peak, beyond the selected payload's frame bound.
-
-Labelled and keypoint readers already accept time windows, but policy SQL currently
-bypasses the stored-time filter and scans rows; dots have no window parameter.
-`ObservationQuery` gives dots the same shared window and makes all selectors
-explicit. For a one-second window the frame count drops to about 600 across five
-cameras, while the one shared timing snapshot remains resident. Point/candidate
-multiplicity still determines payload memory. Bounds may only be tightened from
-qualified native timing, never nominal FPS. Performance of these SQL predicates
-and a true bounded multi-camera merge must be measured separately.
+A later SQL-window change can scan qualified support/models for conservative
+canonical ranges, translate to producer ordinals and restrict source/subject/video
+SQL without trusting stored timestamps. Holes, PTS domains, relative/velocity
+boundary context, scoped edits and timing of rows with unplaceable shared time all
+need explicit equivalence checks. For labelled, dot, keypoint and choice readers,
+the restricted result must equal the unwindowed result filtered to the same shared
+window. Any `window_membership=unknown` reporting is part of that separate change.
+A windowed API alone does not establish bounded materialization or streaming.
 
 ### Migration and verification sequence
 
 Each change is independently reviewable and preserves the existing wire format;
 compatibility adapters stay outside the migrated measurement loop.
 
-1. Add Python immutable values, enum/reason preservation and typed load errors.
-   Parse into them once behind `TimeMap(document)` and serialize only explicitly.
-   Keep existing wire/golden serializers at the boundary. Add deep immutability,
-   exact native ordering and mapped representability tests, including the finite
-   `1e16` offset case. Run full suites before committing.
-2. Add Python job building, bound clocks and returned reports; add the headless
-   DB reader entry points with `ObservationQuery` and bounded windows. Keep
+1. Add Python job building, bound clocks and returned reports; add one labelled-observation
+   Python DB reader with `ObservationQuery` and post-lookup shared-time filtering. Keep
    existing legacy guard behavior. Check build-time epoch/reference rejection,
    foreign producer omissions, unusable support reporting and DB-only operation.
    The fixture and existing legacy consumers must remain green before committing.
-3. Add the corresponding C++ values/parser and compatibility boundary serializers,
+2. Add the corresponding C++ values/parser and compatibility boundary serializers,
    then the job context. Reuse one typed configuration through camera loading and
    all four native readers; migrate each reader's parameter normalization to
    `ObservationQuery`. Keep a compiling compatibility forwarding overload while
    its callers migrate. Golden harnesses serialize typed results only at test IO.
    Validate bindings once and remove reconstruction/equality from instance lookup.
    Keep any worker-local cache explicitly owned by that worker.
-4. Return `TimingReport` with each reader payload and let callers decide how to
+3. Return `TimingReport` with each reader payload and let callers decide how to
    display it. A still-needed stderr adapter is explicit and transitional, consumes
    that returned report and never recounts observations. Update all reader callers
    and test report counts, including all-rejected inputs and exceptions carrying
    the report. No destructor side effect is required by the typed core.
-5. Update signatures/type tables and the wire-contract error description in the
+4. Update signatures/type tables and the wire-contract error description in the
    same commits as behavior. Mark only implemented pieces as implemented; the
    repository, admission consolidation and chunked stream remain proposals.
 
@@ -823,11 +739,11 @@ keep a source-level regression gate that distinguishes boundary serializers from
 query/measurement code. There is no indexed-lookup or concurrency rewrite in this
 sequence.
 
-The real-path benchmark uses one disposable session, five distinct source ledgers,
+The [real-path benchmark](policy-time-map-benchmark.md) uses one disposable session, five distinct source ledgers,
 ten minutes per camera and specified observation counts for all four readers.
 Record map-load/ledger-parse counters, whole-document comparisons, elapsed time and
 process peak memory for camera setup plus all readers, before and after, with the
-same outputs retained. Also report the chosen bounded-window case separately.
+same outputs retained. SQL-restricted windows and their separate equivalence/benchmark gate remain deferred.
 Use an optimized existing approved build if available; a new build directory needs
 confirmation of its F-Secure exclusion. The Python timing-only probe above does not
 satisfy this native benchmark gate. Storage consolidation and unsupported legacy

@@ -62,8 +62,10 @@ supported; new results use neutral v3. Database schema and manual timing meaning
 are unchanged.
 
 Malformed documents, unsupported capabilities and inconsistent stored bindings raise
-`ValueError` in the current Python API and native exceptions in C++. The typed
-exception names in the reader proposal are not implemented replacements. A valid
+`SyncLoadError` (a `ValueError` subclass with `code` and `path`) during Python
+wire parsing, and native exceptions in C++. Database binding errors retain their
+existing `ValueError` behavior. The remaining
+job-binding exception types and native typed exceptions are proposed. A valid
 map with unusable frame support returns an unusable estimate instead of throwing.
 
 Query reasons include `ok`, `reference_approximation`, `frame_address_mismatch`,

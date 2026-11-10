@@ -7,6 +7,15 @@ never used by this reader. The optical acquisition fitter currently has a
 near-unit-rate envelope; a reader supporting slow-motion scales does not
 automatically qualify that fitter for them.
 
+Python clock values and results are frozen typed records. `TimeMap(document)`
+validates the wire input once and retains an immutable snapshot; `document` and
+`TimeEstimate.to_dict()` are explicit serialization boundaries. `videos` returns
+read-only typed metadata. Finite clocks that collapse successive supported mapped
+times raise `SyncLoadError` during parsing. Inverse-query scratch belongs to one
+worker evaluator, which can be rebound to the same snapshot without reparsing.
+The [interface table](optical-sync-integration.md#consumer-interface) distinguishes
+implemented Python types from proposed job/native APIs.
+
 ## Addresses and queries
 
 A canonical frame ledger binds encoded-file SHA-256, stream, decoder/index

@@ -79,6 +79,7 @@ CHILDREN = (
     ("pose_observations", "sequence_id", "pose_observation_sequences", "id"),
     ("pose_observation_edits", "sequence_id", "pose_observation_sequences", "id"),
     ("detection_keypoints", "detection_run_id", "detection_runs", "id"),
+    ("detection_video_spaces", "detection_run_id", "detection_runs", "id"),
     ("person_detections", "detection_run_id", "detection_runs", "id"),
     ("person_tracks", "detection_run_id", "detection_runs", "id"),
     ("detection_track_assignments", "detection_run_id", "detection_runs", "id"),
@@ -262,6 +263,9 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                             table="pose_sequence_keypoints",
                             key=(key, source),
                         )
+        from .detection_producers import DetectionProducerRepository
+        for run, in conn.execute("SELECT DISTINCT p.detection_run_id FROM detection_video_spaces p JOIN detection_runs r ON r.id=p.detection_run_id WHERE r.shot_id IN (" + (",".join("?" for _ in policy_captures) or "NULL") + ")", tuple(policy_captures)):
+            DetectionProducerRepository(conn).load(run)
         for capture in set(capture_ids) & policy_captures:
             cal = conn.execute(
                 "SELECT extrinsic_calibration_id FROM captures WHERE id=?", (capture,)

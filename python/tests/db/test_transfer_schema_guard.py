@@ -32,6 +32,7 @@ TABLE_EXCEPTIONS = {
 OMITTED_TABLES = frozenset({"control_endpoints", "settings", "run_progress"})
 
 COLUMN_EXCEPTIONS = {
+    ("detection_video_spaces", "image_transform_id"): "Native image-view transform fingerprint, validated by the producer repository, not a relational row key.",
     (
         "capture_subjects",
         "id",

@@ -32,7 +32,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 23
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 75
+SESSION_SCHEMA_VERSION: Final[int] = 76
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -2344,6 +2344,20 @@ def _migrate_session_v68_to_v69(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_session_v75_to_v76(conn: sqlite3.Connection) -> None:
+    """Install immutable detection producer ownership in one owner transaction."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute((_DB_DIR / "migrations" / "036_detection_video_spaces.sql").read_text(encoding="utf-8"))
+        _set_schema_version(conn, 76)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate_session_v74_to_v75(conn: sqlite3.Connection) -> None:
     """Install normalized timing storage under one migration-owned transaction."""
     from .sync_storage import _convert_bodies
@@ -2874,6 +2888,9 @@ def open_session(path: Path) -> sqlite3.Connection:
         actual = 74
     if actual == 74:
         _migrate_session_v74_to_v75(conn)
+        actual = 75
+    if actual == 75:
+        _migrate_session_v75_to_v76(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

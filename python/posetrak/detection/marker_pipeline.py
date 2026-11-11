@@ -392,6 +392,8 @@ class MarkerDetectionPipeline:
             dot_threshold_by_camera; absent from the dict means "use the
             scalar".
         """
+        from posetrak.db.detection_producers import prepare_marker_job
+        self._policy_job = prepare_marker_job(session, shot_id, sync_config_id)
         if not detect_coded:
             if not detect_dots_for_cameras:
                 raise ValueError(

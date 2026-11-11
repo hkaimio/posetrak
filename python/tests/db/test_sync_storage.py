@@ -29,6 +29,8 @@ def stored(tmp_path):
 
 
 def restore_complete_payloads(conn, config, wire):
+    # Explicitly manufacture the unpublished prototype version for conversion tests.
+    conn.execute("PRAGMA user_version=75")
     for video_id, video in wire["videos"].items():
         for model in video["models"]:
             conn.execute(

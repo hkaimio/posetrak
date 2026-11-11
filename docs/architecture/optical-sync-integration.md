@@ -667,3 +667,277 @@ and translated producer ordinals, supported and rejected timing, stale stored
 timestamps and mapped windows. The source-level checks guard the typed clock and
 measurement paths against wire-node construction. The benchmark measures the
 four real readers with camera setup included.
+
+## Repository admission and portable trial design
+
+This section proposes the repository, transfer and storage changes. It does not
+enable policy timing in image producers, change capture/detection behavior, or
+change the database schema. SQL-restricted windows and streaming remain separate.
+
+### Repository and format admission
+
+Python adds `posetrak.db.sync_repository.SyncConfigRepository(connection)` with
+`load(config_id, requirements) -> LegacyConfig | PolicyConfig`,
+`load_legacy(config_id, requirements) -> LegacyConfig` and
+`load_policy(config_id, requirements) -> PolicyConfig`. C++ adds the same repository
+over a borrowed `sqlite3*`, returning `std::variant<LegacyConfig, PolicyConfig>`
+or the selected alternative. The connection must outlive a load; returned values
+own their data and retain no statements or borrowed SQLite text.
+
+`LegacyConfig` owns configuration/capture identities, typed video/camera anchors
+and the recorded FPS used by the existing legacy interpolation and extrapolation.
+Its adapter preserves manual timing meanings and unknown uncertainty.
+`PolicyConfig` owns configuration/capture identities and the immutable parsed
+timing snapshot. Its clock factory creates a worker-owned evaluator without
+revalidation. `ConsumerRequirements` supplies supported capabilities and optional
+reference kind/ID/epoch requirements. Format/capability admission happens in the
+repository; common-reference compatibility of the selected producers happens once
+in `SyncJobContext.build`.
+
+The thin helpers are the single format-rejection boundary.
+`UnsupportedSyncFormat(SyncLoadError)` carries requested and actual formats plus
+configuration identity. An absent configuration raises `SyncLoadError`; unknown
+format values raise `UnsupportedSyncFormat`. A known policy requested through
+`load_legacy` is refused before anchor access. `load` and `load_policy` validate
+the complete policy graph and raise `SyncLoadError` for corruption. There is no
+fallback from corrupt policy to anchors or FPS. A pre-policy schema without the
+format column is admitted only by the explicit legacy schema adapter. Existing
+`require_legacy_consumer` callers migrate to `load_legacy`, rather than keeping a
+second independent format check.
+
+No process-global cache is added. Camera setup loads one repository result, the
+job keeps its snapshot, and all four readers reuse it. `load_time_map` and
+`load_sync_table` remain compatibility entry points delegating to the repository.
+The GUI package is not the owner of the repository or its legacy anchor types.
+
+The following inventory names each guarded consumer or direct numerical reader.
+Repeated rows in one UI module represent distinct panels. All proposed legacy
+targets obtain anchors from the returned `LegacyConfig`, never SQL.
+
+| Current consumer | Target |
+|---|---|
+| `posetrak/db/sync_lookup.py: load_sync_table` | Repository `load`; retain legacy/policy facade dispatch |
+| `app/setup/db_context.py: load_sync_config` | Same repository dispatch; move anchor ownership out of the GUI |
+| `posetrak/db/time_maps.py: load_time_map` | Repository `load` compatibility wrapper; low-level storage decoding private to repository |
+| `posetrak/db/timed_observations.py: build_sync_job` | Repository `load_policy` once, then typed producer binding |
+| `cpp/src/db/session_reader.cpp: load_cameras` and `load_policy_map` | Native repository `load` once; install the selected typed clock or legacy anchors |
+| `SessionReader::build_sync_job` and the legacy admission in `load_instance_camera_map` | Reuse the repository result for policy jobs; delegate legacy format admission to the repository and remove `requires_policy` as a second owner |
+| `posetrak/db/load_session.py: load_sync_from_session` | `load_legacy`, preserve visualization refusal |
+| `posetrak/db/load_session.py: load_observations_from_session` | `load_legacy` admission, preserve stored legacy timestamps |
+| `posetrak/db/import_pose_json.py: import_pose_json` | `load_legacy`; no unverified policy producer import |
+| `posetrak/db/video_export.py: plan_clip` | `load_legacy`; retain existing clip semantics |
+| `posetrak/calibration/session_cameras.py: load_sync_table` | `load_legacy`; OpenCV producer remains unqualified |
+| `posetrak/detection/assign_run.py: load_sync` | `load_legacy` |
+| `posetrak/detection/pipeline.py: _load_cameras` | `load_legacy` for anchors and video selection; remove both direct anchor queries |
+| `posetrak/detection/marker_pipeline.py: _load_cameras` | Same target, including its anchor-based video-selection subquery |
+| `app/pose/main.py: _load_cameras_for_shot` | `load_legacy`, retain preview refusal |
+| `app/pose/cutie_init_panel.py: _build_sync_table` | `load_legacy` |
+| `app/pose/stitcher.py: _build_frame_to_time` | `load_legacy` |
+| `app/pose/filmstrip_stitcher.py: _build_frame_to_time` | `load_legacy` |
+| `app/pose/finalise.py: finalise_to_db` | `load_legacy` |
+| `app/pose/finalise.py: finalise_object_to_db` | `load_legacy` |
+| `app/setup/box_video.py: load_capture_cameras` | `load_legacy` |
+| `app/ui/content_panels.py: capture panel _build and _refresh_sync` | `load_legacy` in both paths |
+| `app/ui/content_panels.py: sequence panel _build` | `load_legacy` |
+| `app/ui/content_panels.py: object-sequence panel _build` | `load_legacy` |
+| `tools/visualize_tracking.py: _load_sync_from_db` | `load_legacy` |
+| `tools/spot_check_box_calibration.py: main` | `load_legacy` |
+| `tools/blender/make_blender_proxy_videos.py: main` | `load_legacy` |
+| `tools/prototypes/prototype_dot_blob_detector.py: main` | `load_legacy`; being a prototype does not exempt its active timing reader |
+
+The current function `require_legacy_consumer` becomes a deprecated forwarding
+adapter during migration, then is removed after its last call site migrates.
+Legacy JSON file loaders remain explicit legacy wire adapters, not database
+repository substitutes. Camera archive parsing remains a serialization boundary.
+
+### Raw-anchor bypass gate
+
+The proposed gate scans tracked Python application, library and tool sources with
+AST/token handling, joining adjacent SQL string literals and static portions of
+formatted SQL. It also scans native database/IO source SQL and tracked schema and
+migration SQL. The forbidden read is a `SELECT`, `FROM` or `JOIN` of
+`sync_points` outside the repository and the exact exceptions below. Indirect
+table-copy helpers and table-name literals are inventoried too; a new helper
+cannot bypass the check by moving the table name into an argument.
+
+| Allowed location | Allowed operation and reason |
+|---|---|
+| Python/native repository storage boundary | Read anchors after format admission; own all numerical anchor reads |
+| `posetrak/db/db.py` and tracked migration/schema SQL | Historical table creation/copy/upgrade; migration tests exercise rollback |
+| `posetrak/db/import_sync_json.py` and `import_session_yaml.py` | Legacy persistence writes; not consumer reads |
+| `app/setup/page_sync.py` | Manual configuration persistence/deletion; numerical reads move to repository |
+| `app/setup/db_context.py: save_sync_config` | Manual configuration persistence writes; `load_sync_config` reads move to repository |
+| `app/ui/session_tree.py` | Capture deletion cleanup, not anchor interpretation |
+| `posetrak/db/trial_export.py` | Exact dependency-copy operations for export/import, after transfer-plan validation |
+| `posetrak/db/reassign_camera.py` | Exact legacy-only transactional reassignment; refuse policy first |
+
+Exceptions are operation/function scoped, not unrestricted whole-file escapes.
+A new `SELECT` injected into a write-only exception must fail. Tests inject reads
+into an ordinary consumer, a write-only exception, adjacent string literals and
+a native SQL string. They also prove the repository and permitted transfer reads
+pass. The gate runs in the full Python suite; native source coverage is registered
+with Meson so it runs on machines running only native tests. No consumer becomes
+policy-aware merely by replacing its guard.
+
+### Portable trial dependency closure
+
+The current migration creates seven policy-related tables: six configuration
+dependencies plus producer registrations. Transfer includes the existing
+`sync_configs` header as well; no extra unnamed policy table is assumed.
+
+| Table | Transfer scope |
+|---|---|
+| `sync_configs` | Every selected or referenced configuration and listing metadata |
+| `sync_map_policies` | Schema, capabilities, query policy and provenance |
+| `sync_map_videos` | All outcomes of each selected configuration, including unusable cameras |
+| `sync_frame_ledgers` | Every referenced immutable canonical ledger |
+| `sync_index_translations` | Every translation named by a transferred ledger/video outcome or producer registration |
+| `sync_clock_models` | All models of transferred outcomes, including uncertainty and physical references |
+| `sync_time_intervals` | All ordered supported and invalid intervals |
+| `sync_observation_spaces` | Every registration of each transferred observation sequence/video |
+
+Closure is computed to a fixed point: a selected sequence selects its config and
+capture; a config selects all video outcomes and their ledger/translation graph;
+registrations must resolve to those identities. A configuration is not truncated
+to just the camera that triggered selection. Immutable identities are deduplicated
+only when their complete stored contents agree.
+
+The tracking-input closure also contains the session, trial, captures and videos;
+camera models, instances and modes; intrinsics and extrinsics with their entries;
+skeletons, tracker configurations and their stage overrides; observation sequences,
+sequence persons, capture persons/objects/subjects, pose keypoint manifests,
+observations and edits. Include detection-run provenance and assignments referenced
+by these rows. A reproducible rerun also needs any selected segmentation revision,
+masks/subject mappings, stored keypoint picks and tracklet decisions it consumes.
+Existing tracking runs, run-person bindings and result tables are copied when
+the requested scope includes results. The transfer planner inventories the actual
+reader queries rather than treating the old table-copy list as complete.
+
+At present the copy list omits policy dependencies and some tracker inputs such as
+`pose_sequence_keypoints`. Export's refusal stays until the dependency and native
+rerun gates pass. Import gets the same validation and failure policy; it must not
+silently accept a partial policy merely because export usually refuses one.
+
+Import validates schema/storage versions and format/capabilities, every ledger
+and translation content digest, model/domain/interval consistency, foreign keys,
+capture/video/camera/mode associations and every producer registration. It builds
+the typed job for each transferred sequence. Media absence is permitted: validation
+checks stored source identity and existing evidence without pretending to hash or
+redecode missing files. Unknown uncertainty remains null.
+
+Initial policy transfer preserves IDs. Existing identical immutable rows may be
+reused; any conflicting ID with different contents aborts the transaction.
+Automatic collision renaming is refused. If a later interface explicitly supplies
+an ID map, it must rewrite every relational reference and typed embedded
+camera/video/owner reference before rebuilding and validating the policy.
+Canonical ledger and translation digests stay unchanged when encoded source/index
+contents stay unchanged. Physical reference IDs and epoch origins must not be
+renamed as camera aliases. Opaque provenance cannot be safely rewritten by string
+replacement, so unsupported nonidentity mappings are refused.
+
+Build and validate the complete transfer plan before writing. Full policy transfer
+cannot skip required dependency tables: `--skip-tables` must refuse an incomplete
+closure, including in dry run. Apply session writes in one owner-controlled
+transaction/savepoint and validate before commit; copy failures must roll back
+instead of being downgraded to per-table warnings. Validate optional registry
+mirroring before session commit, or use a staging-and-publish protocol that reports
+the two-database boundary explicitly. Never claim atomic commit across two unrelated
+SQLite connections. CLI export writes a temporary destination and publishes only
+after validation, removing refused temporary outputs without deleting a preexisting
+destination. Dry run performs resolution/validation and leaves destination
+databases byte-for-byte unchanged.
+
+For camera reassignment, refuse any capture referenced by a policy configuration,
+before changing cameras, modes, intrinsics, anchors or runs. This is the proposed
+default. Reassignment changes qualified camera/mode bindings and can invalidate
+readout calibration; metadata relabelling alone is insufficient. A later explicit
+rebind can create a new validated configuration and producer registrations with
+provenance. It must not mutate the old immutable graph. Legacy reassignment retains
+its existing behavior.
+
+### Storage consolidation choice
+
+| Option | Concrete cost | Concrete benefit |
+|---|---|---|
+| Keep normalized tables, remove duplicate payload fields and replace live SQL-text migration rewriting | Version the stored payload encoding; validate old JSON/column agreement once, then write model/interval body payloads without duplicate keys and hydrate wire records from authoritative SQL columns. Ledger/translation digest validation remains. Add a forward conversion and rollback tests. | Reuses existing identities, foreign keys and transfer closure; no configuration-sized JSON rewrite when one structural relationship is read. Removes repeated JSON-versus-column reconciliation without dropping corruption checks. |
+| One validated manifest per configuration, listing summary in `sync_configs` | New manifest table/column and explicit migration of every imported policy; decide embedded versus shared ledgers/translations and registration ownership. Both loaders, importer, transfer and cleanup must change together. A complete embedded manifest duplicates ledgers across configurations; external blobs keep a dependency graph. | One authoritative payload and simpler reconstruction/transaction boundary; fewer column/payload duplicates and fewer SQL reads. It does not by itself provide bounded memory or eliminate registration validation. |
+
+The proposed choice is to retain normalized tables for this work. Repository
+ownership and safe transfer do not require a new manifest. Use a versioned
+normalized-body payload envelope so old complete-payload rows cannot be silently
+reinterpreted. On conversion, validate the old representation, preserve digest
+identities and uncertainty, strip only proven redundant model/interval fields,
+and verify wire-equivalent maps after hydration. Do not remove safety checks by
+blindly trusting either side of a conflicting row.
+
+This differs from the delivery plan's manifest preference and requires acceptance
+at this review. It is a proposed storage choice, not an implemented deviation.
+
+Stored policies, including the recorded S1/O1 imports, keep their configuration,
+video, ledger, producer-space and physical-reference identities. Repository and
+transfer work reads the existing encoding unchanged. Any later encoding conversion
+is explicit, transactional and tested against the recorded wire results. Disposable
+prototype databases can instead be rebuilt only when their owner chooses that
+route; they are never silently cleared or reinterpreted.
+
+New migrations use the migration owner's transaction and individual statements,
+not `executescript` that can commit a caller transaction or string replacement of
+DDL. Published migration history is not rewritten. The current historical helper
+which conditionally removes the format-column DDL cannot simply be deleted from
+old upgrade paths without an explicit compatibility decision. Freeze it until
+the migration-base decision; new forward conversion code does not copy that
+pattern.
+
+### Migration base requiring a decision
+
+Local main reports session schema 71 and this feature reports 75. The intended
+camera-control base in the task is 74; the local `feature/camera-control` ref
+currently reports 55 and is not evidence for the intended schema-74 state.
+The implementation needs the exact schema-74 integration commit containing the
+capture metadata/provenance changes before assigning any forward migration.
+Numeric equality alone cannot establish schema compatibility.
+
+The required decisions are: identify the merge-base commit to target; confirm
+whether the provisional policy migration number is unpublished and movable;
+choose normalized bodies or a full manifest; and choose explicit migration or
+rebuild for disposable imported policies. Until then, leave version constants,
+published SQL and imported databases unchanged. If the provisional migration is
+already distributed, preserve it and add a forward transition under the merge
+owner's assigned number. Never reinterpret an unrelated database merely because
+it has `user_version=75`.
+
+### Database-only transfer fixture and comparison
+
+Create a disposable session using the real schema and current import/registration
+APIs. Include three cameras with consistent intrinsics/extrinsics, an explicit
+manual tracker configuration and a small deterministic rigid skeleton/trajectory.
+Provide a usable common-reference policy with known accepted frames, explicit
+invalid support and null uncertainty; register canonical and qualified translated
+producer spaces; populate labelled points, dots, keypoint manifests/candidates and
+required subject assignments/edits. Use missing media locators from the beginning
+and create no analysis caches or GUI state.
+
+Run the actual C++ tracker CLI on the source under fixed settings and seed, then
+export and run it from the exported database, then import into another disposable
+session and run again. Use an isolated result namespace for each run so copied
+results cannot masquerade as rerun output. Compare the four native reader payloads,
+accepted/rejected frame sets, mapped frame times and reason counts exactly; compare
+tracker states and numeric results with absolute/relative tolerance 1e-9 on the same binary/platform and fixed seed, with matching
+discrete assignments and initialization outcome. Store a normalized configuration
+digest and settings in each comparison. Paths, generated run IDs and timestamps
+are excluded only as metadata, never camera/frame identities or accepted data.
+The policy frame/clock and its null uncertainty must also round-trip identically
+through Python import and native loading.
+
+The negative fixture contains only `sync_configs` and `sync_points` for the
+policy header: repository load and native tracking must fail before admitting
+observations, with a missing-policy-dependency error. Separately remove a ledger,
+translation, registration, manifest and calibration dependency to prove each is
+required. Exercise direct export/import APIs and CLI, dry runs, required-table
+skips, conflicting IDs, refused-output cleanup and failures during writes.
+Snapshot schema and data before injected failures and require equality after
+rollback; verify `foreign_key_check` and connection transaction state afterward.
+
+The export refusal is removed only when all positive and negative cases pass.
+Full Python and native suites gate every implementation commit. No single-file
+three-camera integration or image-producer migration is included here.

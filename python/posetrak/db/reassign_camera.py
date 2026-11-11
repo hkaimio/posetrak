@@ -19,7 +19,9 @@ their videos.
 
 Detection and tracking results carry camera ids of their own and are not
 rewritten; the operation therefore refuses when any exist for the capture,
-unless the caller confirms that they will be recomputed.
+unless the caller confirms that they will be recomputed. Policy synchronization
+bindings are immutable here: any referenced capture is refused without changes,
+even with recomputation confirmation.
 """
 
 from __future__ import annotations
@@ -30,6 +32,43 @@ from dataclasses import dataclass
 
 class CameraReassignError(ValueError):
     """The reassignment is invalid or refused; nothing was changed."""
+
+
+class PolicyCameraReassignError(CameraReassignError):
+    """A capture has immutable policy camera bindings; nothing was changed."""
+
+    def __init__(self, capture_id: str, config_id: str):
+        super().__init__(
+            f"Capture {capture_id} is referenced by policy synchronization configuration "
+            f"{config_id}; camera reassignment requires a new validated policy binding"
+        )
+        self.capture_id = capture_id
+        self.config_id = config_id
+        self.code = "policy_camera_reassignment"
+
+
+def _refuse_policy_reassignment(conn: sqlite3.Connection, capture_id: str) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_configs)")}
+    if "format" not in columns:
+        return
+    policy = conn.execute(
+        "SELECT id FROM sync_configs WHERE shot_id = ? AND format = ? ORDER BY id LIMIT 1",
+        (capture_id, "policy-time-map-v1"),
+    ).fetchone()
+    if policy is None and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_map_videos'"
+    ).fetchone():
+        # Refuse stored video bindings even when their configuration header is inconsistent.
+        policy = conn.execute(
+            "SELECT sc.id FROM sync_configs sc "
+            "JOIN sync_map_videos mv ON mv.sync_config_id = sc.id "
+            "JOIN capture_videos cv ON cv.id = mv.shot_video_id "
+            "WHERE cv.shot_id = ? AND sc.format = ? ORDER BY sc.id LIMIT 1",
+            (capture_id, "policy-time-map-v1"),
+        ).fetchone()
+    if policy is not None:
+        raise PolicyCameraReassignError(capture_id, policy[0])
+
 
 
 @dataclass
@@ -97,8 +136,10 @@ def reassign_cameras(
     Several videos may exchange cameras in one call (a swap). Returns warnings for the
     caller to show; raises ``CameraReassignError`` without changing anything when the
     result would give two videos of the capture the same camera, an id is unknown, or
-    results exist and *confirm_recompute* is false.
+    results exist and *confirm_recompute* is false. Captures referenced by policy
+    synchronization configurations are always refused before any mutation.
     """
+    _refuse_policy_reassignment(conn, capture_id)
     videos = {
         r[0]: (r[1], r[2]) for r in conn.execute(
             "SELECT id, camera_instance_id, camera_mode_id FROM capture_videos WHERE shot_id = ?",

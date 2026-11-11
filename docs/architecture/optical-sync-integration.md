@@ -389,7 +389,7 @@ null meanings and encodings. A consumer reads the subset required by its job.
 | Path | Reads/writes | Policy data retained today |
 |---|---|---|
 | `posetrak/db/trial_export.py` | Resolves the selected capture/trial dependency graph before copying. Export admits legacy configurations only. Import still uses the existing copy plan. | Export refuses policy configurations before destination changes, including dry runs. The transfer plan lacks `sync_map_policies`, `sync_map_videos`, `sync_frame_ledgers`, `sync_index_translations`, `sync_clock_models`, `sync_time_intervals` and `sync_observation_spaces`. |
-| `posetrak/db/reassign_camera.py` | Reads capture videos/camera models/modes/result references; writes `capture_videos`, legacy `sync_points` camera IDs and `session_cameras`. | Leaves stored policy video camera/mode metadata, ledgers and producer registrations unchanged. |
+| `posetrak/db/reassign_camera.py` | Refuses captures referenced by any stored policy configuration before mutation. Legacy reassignment reads capture videos/camera models/modes/result references and updates video/anchor camera IDs and session membership. | `PolicyCameraReassignError` names the capture and configuration. Policy bindings, intrinsics, anchors, runs and transaction state remain unchanged; recomputation confirmation does not bypass refusal. |
 
 ### Stored content and bindings
 
@@ -482,7 +482,7 @@ that every direct SQL path supports an explicitly supplied policy configuration.
 |---|---|---|---|
 | `posetrak/db/trial_export.py :: export_trials` | Admits legacy timing; checks the selected dependency graph before destination mutation or dry-run copying. | Raises `ValueError: Trial export refuses policy configuration {config_id}: complete policy-table transfer is not supported`. | Transfer and validate the full policy/ledger/translation/producer dependency graph before admitting policy export. |
 | `posetrak/db/trial_export.py :: import_trials` | Uses the existing dependency copy plan without policy admission. | An incomplete policy transfer can later fail loading with `ValueError: Policy configuration has no required policy data`. | Preserve and validate policy closure and observation/calibration dependencies, including DB-only tracking in the destination. |
-| `posetrak/db/reassign_camera.py :: reassign_cameras` | No policy admission. Changes video/camera and legacy anchor associations, optionally mode/intrinsics; policy video metadata is not rebound. Existing results require recomputation confirmation. | The stored policy can name a different camera from the video. With replacement extrinsics available, native binding then raises `std::runtime_error: Policy camera requires exactly one chapter-specific video outcome`. | Reject incompatible policy reassignment or create/revalidate new policy bindings and affected producer registrations; preserve prior configurations and run meaning. |
+| `posetrak/db/reassign_camera.py :: reassign_cameras` | Refuses a capture named by a policy header or one of its stored video bindings before assignment validation or writes. Legacy reassignment and recomputation confirmation retain their meaning. | Raises typed `PolicyCameraReassignError` with capture/configuration IDs, including for unselected policies and no-op requests. No database or transaction change occurs. | Implemented refusal. A separate future rebind operation would create and validate new policy bindings and registrations while preserving existing configurations. |
 
 Historical migration `_migrate_session_v1_to_v2` copies `sync_points` while changing
 storage; it is not a frame-time consumer. Deletion/maintenance statements in the
@@ -772,8 +772,10 @@ below.
 
 Persistence and deletion in import_sync_json, import_session_yaml, page_sync,
 db_context and session_tree are writes, not read exceptions. Injecting a SELECT
-there fails. Reassignment has no raw anchor read exemption. Transfer and
-reassignment redesign remain deferred.
+there fails. Reassignment has no raw anchor read exemption: it performs only
+legacy writes after refusing policy-referenced captures. A negative case injects
+a read into reassignment to enforce this boundary. Transfer redesign remains
+deferred.
 
 This is a literal scan, not a SQL parser. It cannot prove fully dynamic SQL,
 macro-generated queries or external query builders. Those boundaries need code
@@ -853,9 +855,11 @@ after validation, removing refused temporary outputs without deleting a preexist
 destination. Dry run performs resolution/validation and leaves destination
 databases byte-for-byte unchanged.
 
-For camera reassignment, refuse any capture referenced by a policy configuration,
-before changing cameras, modes, intrinsics, anchors or runs. This is the proposed
-default. Reassignment changes qualified camera/mode bindings and can invalidate
+Camera reassignment refuses any capture referenced by a policy header or stored
+policy video binding before changing cameras, modes, intrinsics, anchors or runs.
+PolicyCameraReassignError carries both capture and configuration IDs. The check
+also applies to unselected policies, no-op requests and recomputation confirmation;
+it does not commit or roll back the caller transaction. Reassignment changes qualified camera/mode bindings and can invalidate
 readout calibration; metadata relabelling alone is insufficient. A later explicit
 rebind can create a new validated configuration and producer registrations with
 provenance. It must not mutate the old immutable graph. Legacy reassignment retains

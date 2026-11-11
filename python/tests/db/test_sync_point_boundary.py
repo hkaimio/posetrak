@@ -5,6 +5,7 @@
 Checks Python constants/f-strings and ordinary/adjacent/raw native literals.
 Cannot prove fully dynamic SQL, macro-generated queries or external builders.
 Known migration and transfer helpers remain explicit exceptions.
+Camera reassignment is write-only after policy refusal, with no read exception.
 """
 
 import ast
@@ -125,6 +126,10 @@ def test_no_raw_anchor_read_bypasses_repository():
             'def reader():\n    db.execute("SELECT * " "FROM sync_points")\n',
         ),
         ("cpp/src/io/camera_loader.cpp", 'auto sql = "SELECT * " "FROM sync_points";'),
+        (
+            "python/posetrak/db/reassign_camera.py",
+            'def writer():\n    db.execute("SELECT * FROM sync_points")\n',
+        ),
         (
             "python/posetrak/db/import_sync_json.py",
             'def writer():\n    db.execute("DELETE FROM x WHERE id IN (SELECT id FROM sync_points)")\n',

@@ -942,8 +942,10 @@ bindings, and missing intrinsics produce substituted camera parameters; the exac
 input/payload oracle catches these permissive reader behaviors. Extrinsic loss
 fails native loading. No transfer implementation is enabled by the harness.
 
-The fixture tests run in the full Python suite when POSETRAK_TRANSFER_READER and
-POSETRAK_TRACKER name the built probe and CLI. Meson registers the same suite with
+The fixture tests require POSETRAK_TRANSFER_READER and POSETRAK_TRACKER to name
+the built probe and CLI; missing configuration fails rather than silently skipping.
+The exact-refusal expected failure is strict, so successful export requires an
+explicit update of that assertion. Meson registers the same suite with
 both targets as dependencies. The normal tracker runtime libraries must be on the
 process library path; on Windows this includes the configured Pinocchio runtime.
 

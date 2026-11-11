@@ -49,7 +49,7 @@ def binaries():
         os.environ.get("POSETRAK_TRACKER"),
     )
     if not reader or not tracker:
-        pytest.skip(
+        pytest.fail(
             "Set POSETRAK_TRANSFER_READER and POSETRAK_TRACKER to the built test reader and CLI"
         )
     assert Path(reader).is_file() and Path(tracker).is_file()
@@ -349,6 +349,13 @@ def test_cli_refusal_preserves_existing_destination_and_cleans_new_output(
         assert not output.exists()
 
 
+class PolicyExportPending(Exception):
+    """Only the exact public policy refusal permits this expected failure."""
+
+
+@pytest.mark.xfail(
+    strict=True, raises=PolicyExportPending, reason="Policy export remains refused"
+)
 def test_public_transfer_round_trip_requires_complete_closure(
     source, tmp_path, binaries
 ):
@@ -368,9 +375,7 @@ def test_public_transfer_round_trip_requires_complete_closure(
                 "complete policy-table transfer is not supported"
             )
             assert str(error) == expected
-            pytest.xfail(
-                "Public policy export is intentionally refused until dependency closure is implemented"
-            )
+            raise PolicyExportPending(str(error)) from error
         finally:
             dst.close()
         assert result.success

@@ -768,7 +768,7 @@ below.
 |---|---|
 | Python repository _legacy; native repository source | Read anchors after format admission |
 | db.py: _migrate_session_v1_to_v2; SQL migration files | Historical table copy/upgrade |
-| trial_export.py: _copy_by_ids, _copy_where, _execute_plan | Existing dependency-copy operations |
+| trial_export.py: _copy_by_ids, _copy_where, _execute_plan, _snapshot_rows | Existing dependency-copy operations |
 
 Persistence and deletion in import_sync_json, import_session_yaml, page_sync,
 db_context and session_tree are writes, not read exceptions. Injecting a SELECT
@@ -1003,3 +1003,14 @@ by compatibility readers without exposing raw anchor SQL. File locators are kept
 values; numerical admission does not resolve or open media. Consumer-specific FPS
 fallbacks and the visualization empty result for an unknown configuration remain
 unchanged. No require_legacy_consumer call sites remain.
+
+
+The policy transfer planner in posetrak.db.transfer_plan owns immutable table-row
+snapshots. prepare_policy_transfer expands semantic children and declared/explicit
+parents to a fixed point under a read snapshot, then validates repository timing,
+producer registrations, explicit manifests and calibration inputs. It refuses
+nonempty required-table skips, missing dependencies and incompatible destination
+schemas or immutable identities with TransferError. Snapshot rows preserve storage
+values, including null uncertainty; they are not a second numerical timing API.
+The raw anchor copy remains in trial_export._snapshot_rows, an operation-scoped
+storage exception. Planning alone does not enable public policy export.

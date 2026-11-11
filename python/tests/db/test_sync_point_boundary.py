@@ -21,6 +21,7 @@ ALLOWED_PYTHON_READS = {
     ("python/posetrak/db/trial_export.py", "_copy_by_ids"),
     ("python/posetrak/db/trial_export.py", "_copy_where"),
     ("python/posetrak/db/trial_export.py", "_execute_plan"),
+    ("python/posetrak/db/trial_export.py", "_snapshot_rows"),
 }
 ALLOWED_NATIVE_READS = {"cpp/src/db/sync_repository.cpp"}
 

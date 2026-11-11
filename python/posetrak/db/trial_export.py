@@ -575,3 +575,36 @@ def import_trials(
         result.tables.extend(registry_results)
 
     return result
+
+
+def _snapshot_rows(src, table, predicate="1", values=()):
+    """Copy-storage boundary, including anchors; never interprets their timing."""
+    if not table.replace("_", "").isalnum():
+        raise ValueError("Invalid storage table")
+    return tuple(tuple(r) for r in src.execute(f'SELECT * FROM "{table}" WHERE {predicate}', values))
+
+
+def prepare_policy_transfer(src, anchor, scope, *, skip_tables=frozenset(), include_cache=False):
+    """Return an owned policy plan, or None for the existing legacy transfer path."""
+    from .sync_repository import PolicyConfig, SyncConfigRepository
+    from .transfer_plan import RootSelection, TransferError, build_plan
+
+    selection = _resolve_plan(src, anchor, scope)
+    repository = SyncConfigRepository(src)
+    try:
+        policies = [repository.load(key) for key in sorted(selection.sync_config_ids)]
+    except (ValueError, sqlite3.DatabaseError) as error:
+        raise TransferError(f"Invalid policy transfer dependency: {error}") from error
+    if not any(isinstance(value, PolicyConfig) for value in policies):
+        return None
+    roots = tuple(RootSelection(table, tuple(sorted(getattr(selection, field)))) for table, field in (
+        ("camera_models", "camera_model_ids"), ("camera_modes", "camera_mode_ids"),
+        ("camera_instances", "camera_instance_ids"), ("intrinsics_calibrations", "intrinsics_ids"),
+        ("skeletons", "skeleton_ids"), ("tracker_configs", "config_ids"),
+        ("mocap_sessions", "session_ids"), ("extrinsic_calibrations", "extrinsic_cal_ids"),
+        ("captures", "capture_ids"), ("sync_configs", "sync_config_ids"),
+        ("sync_anchors", "sync_anchor_ids"), ("trials", "trial_ids"),
+        ("detection_runs", "detection_run_ids"), ("seg_quality_runs", "seg_quality_ids"),
+        ("pose_observation_sequences", "sequence_ids"), ("tracking_runs", "tracking_run_ids"),
+    ))
+    return build_plan(src, roots, scope.value, skip_tables=skip_tables, include_cache=include_cache)

@@ -29,8 +29,9 @@ class UnsupportedSyncFormat(SyncLoadError):
             message = f"{prefix}Unsupported sync configuration format {actual_format!r}"
             if requested_format:
                 message += f"; expected {requested_format}"
-        ValueError.__init__(self, message)
-        self.code, self.path = "unsupported_format", "$.format"
+        super().__init__(message, code="unsupported_format", path="$.format")
+        # Keep the public consumer refusal unprefixed while retaining structured diagnostics.
+        self.args = (message,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +65,7 @@ class LegacyConfig:
         limit=None,
         require_camera=None,
     ):
-        """Project immutable legacy anchors into the data shapes used by compatibility readers."""
+        """Adapt row-shaped callers until they migrate to typed anchors, then remove this adapter."""
         videos = {v.video_id: v for v in self.videos}
         fps = dict(self.fps_by_video)
         labels = dict(self.camera_labels)

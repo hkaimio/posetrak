@@ -46,6 +46,9 @@ def test_legacy_consumer_error_keeps_exact_name(labelled_session):
         str(caught.value)
         == "Example decoder requires a validated native frame-index producer for policy timing"
     )
+    assert caught.value.code == "unsupported_format"
+    assert caught.value.path == "$.format"
+    assert caught.value.args == (str(caught.value),)
     assert caught.value.consumer == "Example decoder"
     assert caught.value.config_id == key
     assert caught.value.requested_format == "legacy-anchors"

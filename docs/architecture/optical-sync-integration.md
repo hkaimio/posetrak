@@ -130,7 +130,9 @@ reloading complete ledgers or repeating cross-camera compatibility checks.
 | `ImageLocation` | `u`, `v`, coordinate domain, transform ID, optional tuple footprint | Implemented | Implemented |
 | `TimingReason` | `wire_reason`, derived enum code; custom unsupported reasons round-trip unchanged | Implemented | Implemented |
 | `ReasonCode`, `SupportKind`, `SourceKind`, `SelectionMode` | Enumerated reason/support/source/selection conventions | Implemented | Implemented |
-| `SyncConfig` | Legacy/policy variant with configuration identity and capabilities | Proposed repository API | Proposed |
+| `SyncConfig` | Legacy/policy variant with configuration identity and capabilities | Implemented repository dispatch | Proposed |
+| `LegacyConfig` | config_id, capture_id, immutable anchors and per-video FPS; legacy table factory | Implemented | Proposed |
+| `PolicyConfig` | config_id, capture_id, immutable configuration snapshot and worker clock factory | Implemented | Proposed |
 | `ConsumerRequirements` | Supported `capabilities`, optional `reference_kind`, `reference_id`, `epoch_id`; repository-format admission remains separate | Implemented | Implemented |
 | `ProducerBinding` | Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance | Implemented | Implemented |
 | `SyncJobContext` | Configuration ID/snapshot, producer set, epoch and reference requirements; checked once by `build` | Implemented | Implemented |
@@ -670,15 +672,17 @@ four real readers with camera setup included.
 
 ## Repository admission and portable trial design
 
-This section proposes the repository, transfer and storage changes. It does not
+The Python repository and core-owned legacy types are implemented. Native
+repository, consumer migration, transfer and storage changes remain proposed. This
+interface does not
 enable policy timing in image producers, change capture/detection behavior, or
 change the database schema. SQL-restricted windows and streaming remain separate.
 
 ### Repository and format admission
 
-Python adds `posetrak.db.sync_repository.SyncConfigRepository(connection)` with
+Python provides `posetrak.db.sync_repository.SyncConfigRepository(connection)` with
 `load(config_id, requirements) -> LegacyConfig | PolicyConfig`,
-`load_legacy(config_id, requirements) -> LegacyConfig` and
+`load_legacy(config_id, *, consumer) -> LegacyConfig` and
 `load_policy(config_id, requirements) -> PolicyConfig`. C++ adds the same repository
 over a borrowed `sqlite3*`, returning `std::variant<LegacyConfig, PolicyConfig>`
 or the selected alternative. The connection must outlive a load; returned values
@@ -698,7 +702,8 @@ The thin helpers are the single format-rejection boundary.
 `UnsupportedSyncFormat(SyncLoadError)` carries requested and actual formats plus
 configuration identity. An absent configuration raises `SyncLoadError`; unknown
 format values raise `UnsupportedSyncFormat`. A known policy requested through
-`load_legacy` is refused before anchor access. `load` and `load_policy` validate
+`load_legacy` is refused before anchor access. Its required consumer name is
+preserved in the existing refusal message. Legacy loading takes no ConsumerRequirements. `load` and `load_policy` validate
 the complete policy graph and raise `SyncLoadError` for corruption. There is no
 fallback from corrupt policy to anchors or FPS. A pre-policy schema without the
 format column is admitted only by the explicit legacy schema adapter. Existing
@@ -862,7 +867,7 @@ its existing behavior.
 | Keep normalized tables, remove duplicate payload fields and replace live SQL-text migration rewriting | Version the stored payload encoding; validate old JSON/column agreement once, then write model/interval body payloads without duplicate keys and hydrate wire records from authoritative SQL columns. Ledger/translation digest validation remains. Add a forward conversion and rollback tests. | Reuses existing identities, foreign keys and transfer closure; no configuration-sized JSON rewrite when one structural relationship is read. Removes repeated JSON-versus-column reconciliation without dropping corruption checks. |
 | One validated manifest per configuration, listing summary in `sync_configs` | New manifest table/column and explicit migration of every imported policy; decide embedded versus shared ledgers/translations and registration ownership. Both loaders, importer, transfer and cleanup must change together. A complete embedded manifest duplicates ledgers across configurations; external blobs keep a dependency graph. | One authoritative payload and simpler reconstruction/transaction boundary; fewer column/payload duplicates and fewer SQL reads. It does not by itself provide bounded memory or eliminate registration validation. |
 
-The proposed choice is to retain normalized tables for this work. Repository
+Normalized tables remain the current storage representation. The choice between normalized bodies and a manifest remains pending. Repository
 ownership and safe transfer do not require a new manifest. Use a versioned
 normalized-body payload envelope so old complete-payload rows cannot be silently
 reinterpreted. On conversion, validate the old representation, preserve digest
@@ -870,8 +875,6 @@ identities and uncertainty, strip only proven redundant model/interval fields,
 and verify wire-equivalent maps after hydration. Do not remove safety checks by
 blindly trusting either side of a conflicting row.
 
-This differs from the delivery plan's manifest preference and requires acceptance
-at this review. It is a proposed storage choice, not an implemented deviation.
 
 Stored policies, including the recorded S1/O1 imports, keep their configuration,
 video, ledger, producer-space and physical-reference identities. Repository and
@@ -891,7 +894,7 @@ pattern.
 ### Migration base requiring a decision
 
 Local main reports session schema 71 and this feature reports 75. The intended
-camera-control base in the task is 74; the local `feature/camera-control` ref
+camera-control integration base is 74; the local `feature/camera-control` ref
 currently reports 55 and is not evidence for the intended schema-74 state.
 The implementation needs the exact schema-74 integration commit containing the
 capture metadata/provenance changes before assigning any forward migration.
@@ -941,3 +944,9 @@ rollback; verify `foreign_key_check` and connection transaction state afterward.
 The export refusal is removed only when all positive and negative cases pass.
 Full Python and native suites gate every implementation commit. No single-file
 three-camera integration or image-producer migration is included here.
+
+Python legacy anchor and interpolation types live in posetrak.sync.legacy. The
+setup application retains compatibility imports; core repository loading does not
+import the GUI for these types. load_sync_table and load_time_map delegate format
+admission to the repository. UnsupportedSyncFormat is also a ValueError and legacy
+refusals preserve the consumer name and existing message format.

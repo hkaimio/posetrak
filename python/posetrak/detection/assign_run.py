@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.setup.db_context import SyncPoint, SyncTable
+from posetrak.sync.legacy import SyncPoint, SyncTable
 from app.setup.extrinsics_solver import _proj_matrix, _undistort_pts
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.db.manage_person import find_or_create_person, list_persons

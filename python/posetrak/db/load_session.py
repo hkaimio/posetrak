@@ -353,7 +353,13 @@ def load_sync_from_session(session_db: str, sync_config_id: str) -> dict:
     conn = _open_db(session_db)
     try:
         from .time_maps import require_legacy_consumer
-        require_legacy_consumer(conn, sync_config_id, "Legacy visualization sync adapter")
+        from posetrak.sync.values import SyncLoadError
+        try:
+            require_legacy_consumer(conn, sync_config_id, "Legacy visualization sync adapter")
+        except SyncLoadError as error:
+            if error.code == "unknown_config":
+                return {}
+            raise
         rows = conn.execute(
             """
             SELECT sp.video_frame, sp.timestamp_s, sv.actual_fps,

@@ -32,7 +32,7 @@ from posetrak.detection.backends import PersonDetection, PersonDetector, PoseEst
 from posetrak.detection.box_sources import BoxSource, FrameWork
 from posetrak.detection.frame_readers import FrameReader, get_reader
 from app.pose.db_cache import DetectionBatchWriter, create_detection_run, mark_run_complete
-from app.setup.db_context import SyncPoint, SyncTable
+from posetrak.sync.legacy import SyncPoint, SyncTable
 
 _log = logging.getLogger(__name__)
 

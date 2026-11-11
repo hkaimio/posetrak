@@ -7,6 +7,7 @@ import pytest
 
 from posetrak.db.db import create_session
 from posetrak.db.time_maps import import_time_map
+from posetrak.db.sync_repository import UnsupportedSyncFormat
 from posetrak.sync.time_map import make_ledger
 
 
@@ -50,7 +51,7 @@ def test_pose_preview_rejects_policy_before_anchor_or_image_access(policy_view_s
 
     conn, config, queries = policy_view_session
     view = SimpleNamespace(_session=conn, _shot_id="capture", _sync_config_id=config)
-    with pytest.raises(ValueError, match="Pose preview OpenCV decoder requires a validated native"):
+    with pytest.raises(UnsupportedSyncFormat, match="Pose preview OpenCV decoder requires a validated native"):
         PoseExtractionWindow._load_cameras_for_shot(view)
     assert not any("FROM SYNC_POINTS" in sql.upper() for sql in queries)
 
@@ -59,6 +60,6 @@ def test_object_crop_view_rejects_policy_before_anchor_or_image_access(qapp, pol
     from app.ui.content_panels import ObjectCropGridWidget
 
     conn, _, queries = policy_view_session
-    with pytest.raises(ValueError, match="Object sequence view OpenCV decoder requires a validated native"):
+    with pytest.raises(UnsupportedSyncFormat, match="Object sequence view OpenCV decoder requires a validated native"):
         ObjectCropGridWidget(conn, "sequence")
     assert not any("FROM SYNC_POINTS" in sql.upper() for sql in queries)

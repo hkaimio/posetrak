@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from app.setup.db_context import SyncTable
+from posetrak.sync.legacy import SyncTable
 from app.setup.extrinsics_solver import (
     CamCalibState,
     _proj_matrix,

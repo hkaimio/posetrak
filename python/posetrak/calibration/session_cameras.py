@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from app.setup.db_context import SyncPoint, SyncTable
+from posetrak.sync.legacy import SyncPoint, SyncTable
 from app.setup.extrinsics_solver import CamCalibState
 
 

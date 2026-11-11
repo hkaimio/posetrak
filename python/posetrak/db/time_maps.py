@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Transactional, append-only policy time-map storage and frame-space registration."""
 from copy import deepcopy
+from warnings import deprecated
 import hashlib
 import json
 from pathlib import Path
@@ -12,15 +13,11 @@ from .db import generate_id
 FORMAT = "policy-time-map-v1"
 
 
+@deprecated("Use SyncConfigRepository.load_legacy with a consumer name", category=None)
 def require_legacy_consumer(session, config_id, consumer):
-    """Reject a policy config at an unmigrated ordinal-only producer boundary."""
-    if "format" not in {r[1] for r in session.execute("PRAGMA table_info(sync_configs)")}:
-        return
-    row = session.execute("SELECT format FROM sync_configs WHERE id=?", (config_id,)).fetchone()
-    if row is None or row[0] == "legacy-anchors":
-        return
-    if load_time_map(session, config_id) is not None:
-        raise ValueError(f"{consumer} requires a validated native frame-index producer for policy timing")
+    """Deprecated compatibility forwarder to the repository admission helper."""
+    from .sync_repository import SyncConfigRepository
+    SyncConfigRepository(session).load_legacy(config_id, consumer=consumer)
 
 
 def import_analysis_time_map(session, capture_id, result, *, consumer_capabilities, **kwargs):
@@ -113,26 +110,26 @@ def import_time_map(session, capture_id, document, *, video_assignments=None, ve
 
 
 def load_time_map(session, config_id):
-    columns = {row[1] for row in session.execute("PRAGMA table_info(sync_configs)")}
-    if "format" not in columns:
-        return None
-    row = session.execute("SELECT format FROM sync_configs WHERE id=?", (config_id,)).fetchone()
-    if row is None:
-        raise ValueError("Unknown sync configuration")
-    if row[0] == "legacy-anchors":
-        return None
-    if row[0] != FORMAT:
-        raise ValueError("Unsupported sync configuration format")
+    """Compatibility facade over the configuration repository."""
+    from .sync_repository import SyncConfigRepository, PolicyConfig
+    config = SyncConfigRepository(session).load(config_id)
+    return config.clock() if isinstance(config, PolicyConfig) else None
+
+
+def _load_policy_payload(session, config_id):
+    """Decode normalized policy storage after repository format admission."""
     header = session.execute("SELECT schema_id,policy_json,metadata_json FROM sync_map_policies WHERE sync_config_id=?", (config_id,)).fetchone()
     if header is None:
         raise ValueError("Policy configuration has no required policy data")
     payload = dict(json.loads(header[2]), schema=header[0], **json.loads(header[1]), videos={})
     for video_id, ledger_id, metadata in session.execute("SELECT shot_video_id,ledger_id,metadata_json FROM sync_map_videos WHERE sync_config_id=?", (config_id,)):
         video = json.loads(metadata)
-        stored = session.execute("SELECT payload_json FROM sync_frame_ledgers WHERE id=?", (ledger_id,)).fetchone()
+        stored = session.execute("SELECT payload_json,source_sha256 FROM sync_frame_ledgers WHERE id=?", (ledger_id,)).fetchone()
         if stored is None:
             raise ValueError("Missing canonical frame ledger")
         video["ledger"] = json.loads(stored[0])
+        if video["ledger"]["id"] != ledger_id or video["ledger"]["source_sha256"] != stored[1]:
+            raise ValueError("Canonical frame ledger identity mismatch")
         video["ledger"]["translations"] = []
         for translation_id in video.pop("_ledger_translation_ids", []):
             translation = session.execute("SELECT payload_json FROM sync_index_translations WHERE id=?", (translation_id,)).fetchone()

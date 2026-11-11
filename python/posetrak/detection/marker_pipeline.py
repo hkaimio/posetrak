@@ -60,7 +60,7 @@ from app.pose.db_cache import (
     create_marker_detection_run,
     mark_run_complete,
 )
-from app.setup.db_context import SyncPoint, SyncTable
+from posetrak.sync.legacy import SyncPoint, SyncTable
 from app.setup.fiducial_markers import ArucoDetector, MarkerRigConfig, MarkerRigDetector, load_marker_body_yaml
 from posetrak.detection.dot_blob_detector import compute_background, detect_blobs
 from posetrak.detection.dot_tracklet import MotionGatedLinker

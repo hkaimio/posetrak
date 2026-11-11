@@ -1054,82 +1054,25 @@ from a policy time map. It authorizes no implementation by itself. Chapter
 recordings and body/Cutie workflows remain separate. Old runs retain their
 legacy identity; a canonical run is always a new attempt.
 
-#### Recorded-input readiness
+#### Real-recording gate prerequisites
 
-The common-bank selection is `gopro13_01`, `gopro13_03` and
-`gopro11_mini_01`, using electrical bank 4. Each has exactly one original MP4
-in S1 and one in O1. The five-camera timing imports must not silently expand
-this selection: `gopro13_02` is coarse-only and the Ace's other-bank reference
-is uncalibrated in the stored policy. All selected files are 3840 x 2160 at
-approximately 119.88 presentation frames/s; timestamps, not that nominal rate,
-remain authoritative.
+A tracking session needs explicit camera instances and exact-mode intrinsics,
+a registered metric marker body with dictionary/IDs/corner geometry, a compatible
+rigid skeleton and landmark manifest, a capture object and scene/subject setup,
+and accepted camera extrinsics in one shared frame. Each selected camera must
+have one source file and a source-qualified policy/producer binding. Timing-only
+imports are not spatial calibration sessions.
 
-The visible object is the stationary T-wand with DICT_4X4_1000 markers
-51/52/53/56, each with a measured black-square side of 0.141 m. The retained
-`sync-device/doc/data/wand-static-20261108-marker-body-PROVISIONAL.yaml`
-contains the connected body in marker 51's frame. These marker identities
-must not be confused with electrical strip order: marker 51 is beside bank 4,
-52 beside bank 1, 56 beside bank 2 and 53 beside bank 3. Retained geometry
-observations include successful marker pose fits for all three selected cameras
-in both takes. This establishes detectability in sampled frames, not continuous
-visibility throughout the recordings or coverage during an occlusion.
+Use independent calibration/setup views and held-out checks. A static object
+reconstructed with camera poses fitted to that same object can exercise software
+admission, but cannot independently establish spatial or physical synchronization
+accuracy. A moving-target gate needs independently qualified geometry and spatial
+calibration. Occlusion tests must distinguish clock recovery from marker visibility;
+never synthesize measurements because a clock recovered. Any provisional spatial
+setup requires explicit review acceptance before the existing-recordings gate.
 
-Available intrinsics are HERO13 Linear `cc817fba-8d98-42fe-b787-3cae93e32682`
-and HERO11 Mini `0afd26b6-0ee9-4fcc-813e-4201297bd204`. The same HERO13
-calibration was used provisionally for both physical units; per-unit equivalence
-is not established. The marker body has 3.19 px training RMS, a 3.43 px median /
-10.59 px p95 held-out G1 pose residual, and about 5.74 px median residual for
-the S1 HERO13_03 pose fits. The fixed-view PnP results are candidates, not an
-accepted, independently validated extrinsics calibration. The source record is
-`sync-device/doc/wand-static-results-20261108.md`; detailed geometry and
-intrinsics snapshots are in `sync-device/artifacts/wand-static-20261108/`.
-
-Both timing roundtrip databases contain five source-video outcomes but zero
-intrinsics calibrations, extrinsics calibrations/entries, capture objects,
-detection runs or observation sequences. They are timing fixtures, not ready
-spatial-tracking sessions. A disposable spatial session still needs the actual
-intrinsics and camera instances/modes imported, the body registered, its rigid
-skeleton and landmark mapping created, a capture object and scene/subject
-configuration, persisted camera extrinsics and a deterministic tracker setup.
-Reuse `db/manage_marker_body.py`, `db/manage_capture_object.py`,
-`skeleton/marker_body_to_skeleton.py` and `calibration/session_cameras.py`;
-do not invent a second object-definition or camera-calibration format.
-
-S1 can support a **provisional static software demonstrator**, after review
-accepts spatial setup derived from this body and fixed-camera PnP. Calibrate on
-separate setup frames and evaluate on held-out frames; label the shared-target
-calibration dependency explicitly. A successful stationary reconstruction proves
-software ingestion, timing coverage and tracker admission, not motion accuracy,
-extrinsics accuracy or physical shutter synchronization. It cannot prove that a
-clock offset is correct by observing target motion, because the target is static.
-Without acceptance of that provisional calibration, S1 is not spatially ready;
-do not manufacture calibration rows merely to make the gate pass.
-
-O1 has the same prerequisites, plus its own camera-pose verification. Do not
-assume cameras or the wand stayed fixed between takes. HERO13_03 has only one
-retained successful O1 pose sample, so visibility and recovery must be measured
-with fresh detection. Its native intervals are observed [2638,8632),
-interpolated [8632,9351), then observed [9351,9951). Exercise interpolation
-both enabled and disabled; interpolated estimates are never described as observed
-support. The Mini also has the invalid uncalibrated-reference interval
-[3957,4076); it must never supply accepted measurements. Unsupported heads and
-tails in both takes remain unsupported. Timing recovery and visible marker
-recovery are separate results: a fitted clock cannot recreate an occluded tag.
-
-If a spatially qualified real-recording gate is required, request a focused new
-capture: at least three fixed cameras, each with intrinsics for its exact mode,
-resolution and stabilization/crop; an independently measured rigid marker target
-with registered dictionary, IDs and corner geometry; an accepted shared-frame
-extrinsics calibration with held-out checks; then a simultaneous moving-target
-sequence while the wand emits the same known coarse/fine program. Use a common qualified emitting bank across the cameras, or independently qualify the cross-bank/reference offsets before combining banks. Keep the wand
-visible to every camera during acquisition, add a controlled occlusion of one
-view with a clear recovery period, and save firmware/run identity. Record one
-file per camera per take (short enough to avoid chaptering); use supported
-frame rates, not the accidental 24 fps mode. Keep the setup fixed between
-calibration and test, or repeat calibration. If tracking the wand itself, derive
-camera calibration from independent setup views/targets, then move it through
-the volume. This request is a fallback for spatial validation, not a prerequisite
-to implementing the deterministic software gate.
+Capture-specific inventories, calibration candidates and support intervals belong
+in the sync-device evidence repository: [recording readiness](../../../sync-device/doc/reviews/single-file-marker-recording-readiness.md).
 
 #### Frame-identity boundaries and proposed ownership
 

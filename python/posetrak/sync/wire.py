@@ -17,6 +17,7 @@ from .values import (
     TranslationRow,
     IndexSpace,
     model_value,
+    emission_epoch,
     interval_value,
     policy_value,
     opaque,
@@ -249,7 +250,7 @@ class _WireValidator:
                     )
                 models[model["id"]] = model
             self._models[video_id] = models
-            typed_models = tuple(model_value(model) for model in models.values())
+            typed_models = tuple(model_value(model, document.get("provenance")) for model in models.values())
             typed_intervals = []
             end = 0
             for interval in video.get("intervals", []):
@@ -329,6 +330,8 @@ class _WireValidator:
         digest(self._document)
         self._policy(self._default_policy)
         self.snapshot = ParsedTimeMap(
+            emission_epoch(provenance=document.get("provenance")),
+            tuple(document.get("required_capabilities", ())),
             opaque({k: v for k, v in document.items() if k not in ("policy", "videos")}),
             policy_value(self._default_policy),
             tuple(typed_videos),

@@ -120,7 +120,8 @@ reloading complete ledgers or repeating cross-camera compatibility checks.
 | `NativeFrame` | `ordinal`, exact integer `pts`, rational-string `time_base`, `pts_segment` | Implemented | Implemented |
 | `FrameLedger` | `id`, `source_sha256`, `decoder`, `stream_index`, `transform_id`, tuple `frames`, tuple `translations` | Implemented | Implemented |
 | `IndexSpace` | `id`, `source_sha256`, `decoder`, tuple `rows`; each translation row adds `canonical_ordinal` to native identity | Implemented | Implemented |
-| `TimeReference` | `id`, `kind`, optional tuple `location`, `calibration_status`, opaque `wire_json` | Implemented | Implemented |
+| `EmissionEpoch` | Emission group, run, shift seconds and epoch identity; parsed at the boundary | Implemented | Implemented |
+| `TimeReference` | `id`, `kind`, typed `epoch`, optional tuple `location`, `calibration_status`, opaque `wire_json` | Implemented | Implemented |
 | `TimingUncertainty` | optional tuple covariance, `reference_pts_s`, `systematic_status`, opaque `wire_json`, optional `evaluated_clock_variance_s2`, `evaluated`, optional `readout_spread_s` | Implemented | Implemented |
 | `ClockModel` | `id`, `pts_segment`, `rate`, `offset_s`, enum `source_kind`, typed `reference`, `uncertainty`, optional `temporal_calibration`, opaque `wire_json` | Implemented | Implemented |
 | `SupportInterval` | `first_frame`, `end_frame`, optional `model_id`, enum `support`, `evidence`, typed `reason`, optional `qualification`, opaque `wire_json` | Implemented | Implemented |
@@ -209,6 +210,7 @@ registrations and builds the job before a reader starts. All bound clocks share
 its immutable snapshot. Binding an already selected video does not repeat epoch,
 reference or source checks. Common-reference comparison considers usable support;
 a selected camera with entirely unusable support retains explicit unusable outcomes.
+Emission epoch data is parsed with each reference. Job construction compares typed values without reparsing model, reference or provenance wire JSON.
 Optional declared emission epoch/run/shift metadata is checked together with the
 physical reference identity. No UTC origin is inferred.
 

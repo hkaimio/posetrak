@@ -9,6 +9,7 @@ from .time_map import TimeMap
 from .values import (
     FrameAddress,
     ParsedTimeMap,
+    EmissionEpoch,
     SelectionMode,
     SupportKind,
     SyncLoadError,
@@ -48,6 +49,18 @@ class ProducerBinding:
     owner_id: str
     image_transform_id: str
     verification: str
+    verification_source: str | None = field(init=False, repr=False)
+    verification_method: str | None = field(init=False, repr=False)
+
+    def __post_init__(self):
+        try:
+            value = json.loads(self.verification)
+        except (ValueError, TypeError):
+            value = None
+        source = value.get("source_sha256") if isinstance(value, dict) else None
+        method = value.get("validation_method") if isinstance(value, dict) else None
+        object.__setattr__(self, "verification_source", source if isinstance(source, str) else None)
+        object.__setattr__(self, "verification_method", method if isinstance(method, str) else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +80,7 @@ class SyncJobContext:
     config_id: str
     configuration: ParsedTimeMap
     producers: tuple[ProducerBinding, ...]
-    epoch: str
+    epoch: EmissionEpoch
     reference_requirements: ConsumerRequirements
 
     @classmethod
@@ -88,14 +101,8 @@ class SyncJobContext:
             raise ProducerBindingError(
                 "One observation owner required per job", code="owner_mismatch"
             )
-        metadata = json.loads(timeline.snapshot.metadata_json)
-        if set(metadata.get("required_capabilities", ())) - set(requirements.capabilities):
-            raise SyncLoadError(
-                "Consumer lacks required timing capabilities", code="unsupported_capability"
-            )
-        provenance = metadata.get("provenance") or {}
-        if not isinstance(provenance, dict):
-            provenance = {}
+        if set(timeline.snapshot.required_capabilities) - set(requirements.capabilities):
+            raise SyncLoadError("Consumer lacks required timing capabilities", code="unsupported_capability")
         references = set()
         epochs = set()
         for binding in producers:
@@ -124,20 +131,8 @@ class SyncJobContext:
                 raise ProducerBindingError(
                     "Producer index space is unverified", code="unverified_index_space"
                 )
-            try:
-                verification = json.loads(binding.verification)
-            except (ValueError, TypeError) as error:
-                raise ProducerBindingError(
-                    "Invalid producer verification", code="invalid_verification"
-                ) from error
-            if (
-                not isinstance(verification, dict)
-                or verification.get("source_sha256") != ledger.source_sha256
-                or not verification.get("validation_method")
-            ):
-                raise ProducerBindingError(
-                    "Producer source verification mismatch", code="unverified_source"
-                )
+            if (binding.verification_source != ledger.source_sha256 or not binding.verification_method):
+                raise ProducerBindingError("Producer source verification mismatch", code="unverified_source")
             for interval in video.intervals:
                 if interval.model_id is None or interval.support == SupportKind.INVALID:
                     continue
@@ -148,20 +143,7 @@ class SyncJobContext:
                     continue
                 model = next(m for m in video.models if m.id == interval.model_id)
                 references.add((model.reference.id, model.reference.kind))
-                details = json.loads(model.wire_json)
-                ref = json.loads(model.reference.wire_json)
-                epoch = opaque(
-                    (
-                        details.get(
-                            "emission_group_id",
-                            ref.get("emission_group_id", provenance.get("emission_group_id")),
-                        ),
-                        details.get("run_id", ref.get("run_id", provenance.get("run_id"))),
-                        details.get("epoch_shift_s", provenance.get("epoch_shift_s", 0.0)),
-                        ref.get("epoch_id", provenance.get("epoch_id")),
-                    )
-                )
-                epochs.add(epoch)
+                epochs.add(model.reference.epoch)
         if len(references) > 1:
             raise SyncReferenceError(
                 "Selected cameras have incompatible physical references", code="reference_mismatch"
@@ -186,18 +168,8 @@ class SyncJobContext:
             raise SyncReferenceError(
                 "Required temporal reference mismatch", code="reference_mismatch"
             )
-        epoch = next(
-            iter(epochs),
-            opaque(
-                (
-                    provenance.get("emission_group_id"),
-                    provenance.get("run_id"),
-                    provenance.get("epoch_shift_s", 0.0),
-                    provenance.get("epoch_id"),
-                )
-            ),
-        )
-        if requirements.epoch_id is not None and json.loads(epoch)[3] != requirements.epoch_id:
+        epoch = next(iter(epochs), timeline.snapshot.epoch)
+        if requirements.epoch_id is not None and epoch.epoch_id != requirements.epoch_id:
             raise SyncReferenceError("Required emission epoch mismatch", code="epoch_mismatch")
         return cls(config_id, timeline.snapshot, producers, epoch, requirements)
 

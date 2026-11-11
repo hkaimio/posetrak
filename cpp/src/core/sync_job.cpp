@@ -7,17 +7,6 @@
 
 namespace posetrak {
 namespace {
-using Json = nlohmann::json;
-
-Json field(Json const& object, char const* key, Json fallback = nullptr) {
-    if (object.is_object()) {
-        auto it = object.find(key);
-        if (it != object.end())
-            return *it;
-    }
-    return fallback;
-}
-
 TimeEstimate with_producer(TimeEstimate const& estimate, std::optional<std::int64_t> ordinal) {
     auto data = estimate.value();
     data.producer_ordinal = data.frame_address ? ordinal : std::nullopt;
@@ -31,25 +20,14 @@ SyncJobContext SyncJobContext::build(TimeMap const& timeline,
     if (timeline.config_id().empty() || producers.empty())
         throw ProducerBindingError("Configuration and producer set required",
                                    "missing_job_binding");
-    auto metadata = Json::parse(timeline.snapshot()->metadata_json);
-    for (auto const& capability : field(metadata, "required_capabilities", Json::array()))
+    for (auto const& capability : timeline.snapshot()->required_capabilities)
         if (std::find(requirements.capabilities.begin(), requirements.capabilities.end(),
-                      capability.get<std::string>()) == requirements.capabilities.end())
+                      capability) == requirements.capabilities.end())
             throw SyncLoadError("Consumer lacks required timing capabilities",
                                 "unsupported_capability");
-
-    auto provenance = field(metadata, "provenance");
-    auto epoch_of = [&](Json const& model, Json const& reference) {
-        return Json::array(
-            {field(model, "emission_group_id",
-                   field(reference, "emission_group_id", field(provenance, "emission_group_id"))),
-             field(model, "run_id", field(reference, "run_id", field(provenance, "run_id"))),
-             field(model, "epoch_shift_s", field(provenance, "epoch_shift_s", 0.0)),
-             field(reference, "epoch_id", field(provenance, "epoch_id"))});
-    };
     std::set<std::string> videos, cameras;
     std::optional<std::pair<std::string, std::string>> reference;
-    std::optional<Json> epoch;
+    std::optional<EmissionEpoch> epoch;
     for (auto const& producer : producers) {
         auto const& p = producer.value();
         if (!videos.insert(p.video_id).second || !cameras.insert(p.camera_id).second)
@@ -69,12 +47,8 @@ SyncJobContext SyncJobContext::build(TimeMap const& timeline,
                          [&](auto const& space) { return space.value().id == p.index_space_id; }))
             throw ProducerBindingError("Producer index space is unverified",
                                        "unverified_index_space");
-        auto verification = Json::parse(p.verification, nullptr, false);
-        if (verification.is_discarded() || !verification.is_object())
-            throw ProducerBindingError("Invalid producer verification", "invalid_verification");
-        auto method = field(verification, "validation_method");
-        if (field(verification, "source_sha256") != ledger.source_sha256 || !method.is_string() ||
-            method.get_ref<std::string const&>().empty())
+        if (p.verification_source != ledger.source_sha256 || !p.verification_method ||
+            p.verification_method->empty())
             throw ProducerBindingError("Producer source verification mismatch",
                                        "unverified_source");
 
@@ -100,7 +74,7 @@ SyncJobContext SyncJobContext::build(TimeMap const& timeline,
                 throw SyncReferenceError("Selected cameras have incompatible physical references",
                                          "reference_mismatch");
             reference = std::move(pair);
-            auto candidate = epoch_of(Json::parse(model.wire_json), Json::parse(ref.wire_json));
+            auto candidate = ref.epoch;
             if (epoch && *epoch != candidate)
                 throw SyncReferenceError("Selected cameras have incompatible emission epochs",
                                          "epoch_mismatch");
@@ -108,11 +82,11 @@ SyncJobContext SyncJobContext::build(TimeMap const& timeline,
         }
     }
     if (!epoch)
-        epoch = epoch_of(nullptr, nullptr);
-    if (requirements.epoch_id && (*epoch)[3] != *requirements.epoch_id)
+        epoch = timeline.snapshot()->epoch;
+    if (requirements.epoch_id && epoch->epoch_id != EpochIdentity(*requirements.epoch_id))
         throw SyncReferenceError("Required emission epoch mismatch", "epoch_mismatch");
-    return SyncJobContext({timeline.config_id(), timeline.snapshot(), std::move(producers),
-                           epoch->dump(), std::move(requirements)});
+    return SyncJobContext({timeline.config_id(), timeline.snapshot(), std::move(producers), *epoch,
+                           std::move(requirements)});
 }
 
 BoundFrameClock SyncJobContext::bind_video(std::string const& id) const {

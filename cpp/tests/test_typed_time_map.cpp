@@ -133,6 +133,13 @@ TEST_CASE("Native timing jobs reject incompatible references and epochs at build
     auto bindings = std::vector{binding("a"), binding("copy")};
     auto job = SyncJobContext::build(TimeMap(document, "config"), bindings);
     CHECK(job.bind_video("a").time_for_frame(0).value().producer_ordinal == 0);
+    CHECK(job.value().epoch.epoch_shift_s == 0.);
+    CHECK(job.value()
+              .configuration->videos.front()
+              .models.front()
+              .value()
+              .reference.value()
+              .epoch.epoch_shift_s == 0.);
     for (auto const& [field, code] :
          {std::pair{"id", "reference_mismatch"}, std::pair{"epoch_id", "epoch_mismatch"}}) {
         auto mismatch = document;

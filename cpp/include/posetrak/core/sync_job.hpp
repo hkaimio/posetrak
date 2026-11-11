@@ -20,8 +20,12 @@ struct ConsumerRequirements {
 struct ProducerBindingData {
     std::string video_id, camera_id, index_space_id, canonical_ledger_id;
     std::string owner_kind, owner_id, image_transform_id, verification;
+    std::optional<std::string> verification_source, verification_method;
 };
-using ProducerBinding = SyncValue<ProducerBindingData>;
+class ProducerBinding : public SyncValue<ProducerBindingData> {
+   public:
+    explicit ProducerBinding(ProducerBindingData);
+};
 
 struct FrameSupportRangeData {
     int first_frame, end_frame, pts_segment;
@@ -37,7 +41,7 @@ struct SyncJobData {
     std::string config_id;
     std::shared_ptr<ParsedTimeMap const> configuration;
     std::vector<ProducerBinding> producers;
-    std::string epoch;
+    EmissionEpoch epoch;
     ConsumerRequirements reference_requirements;
 };
 class BoundFrameClock;

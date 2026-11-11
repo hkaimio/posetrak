@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace posetrak {
@@ -111,11 +112,19 @@ struct FrameLedgerData {
     std::vector<IndexSpace> translations;
 };
 using FrameLedger = SyncValue<FrameLedgerData>;
+using EpochIdentity = std::variant<std::monostate, std::string, double, bool>;
+struct EmissionEpoch {
+    EpochIdentity emission_group_id, run_id;
+    double epoch_shift_s = 0.;
+    EpochIdentity epoch_id;
+    bool operator==(EmissionEpoch const&) const = default;
+};
 struct TimeReferenceData {
     std::string id, kind;
     std::optional<std::array<double, 2>> location;
     std::string calibration_status = "unknown";
     std::string wire_json;
+    EmissionEpoch epoch;
 };
 using TimeReference = SyncValue<TimeReferenceData>;
 struct TimingUncertaintyData {
@@ -185,6 +194,8 @@ struct ParsedTimeMap {
     std::string metadata_json;
     TimingPolicy policy;
     std::vector<VideoTiming> videos;
+    EmissionEpoch epoch;
+    std::vector<std::string> required_capabilities;
 };
 struct TimeEstimateData {
     bool usable = false;

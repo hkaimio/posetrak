@@ -293,3 +293,27 @@ assert job.bind_video('video').time_for_frame(10).usable
         [sys.executable, "-c", code, path], text=True, capture_output=True, env=env
     )
     assert process.returncode == 0, process.stdout + process.stderr
+
+
+def test_job_build_uses_typed_epoch_without_json(monkeypatch):
+    from posetrak.sync.values import EmissionEpoch
+    data = document()
+    data["provenance"] = {"emission_group_id": "group", "run_id": 7, "epoch_shift_s": 0}
+    timeline = TimeMap(data)
+    binding = producer(data)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("JSON used during job build")
+    monkeypatch.setattr(json, "loads", forbidden)
+    monkeypatch.setattr(json, "dumps", forbidden)
+    job = SyncJobContext.build(timeline, (binding,), config_id="config")
+    assert job.epoch == EmissionEpoch("group", 7, 0.0, None)
+    assert timeline.videos["video"].models[0].reference.epoch == job.epoch
+
+
+def test_epoch_shift_integer_and_float_are_same_epoch():
+    data = document()
+    data["videos"]["other"] = deepcopy(data["videos"]["video"])
+    data["videos"]["other"]["camera_id"] = "other-camera"
+    data["videos"]["video"]["models"][0]["epoch_shift_s"] = 0
+    data["videos"]["other"]["models"][0]["epoch_shift_s"] = 0.0
+    SyncJobContext.build(TimeMap(data), (producer(data), producer(data, "other")), config_id="config")

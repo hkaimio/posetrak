@@ -199,11 +199,37 @@ TimingPolicy parse_policy(J const& p) {
                          p.value("allow_reference_approximation", false),
                          p.value("require_integration_interval", false), p.dump()});
 }
-ClockModel parse_clock_model(J const& model) {
+J epoch_field(J const& object, char const* key, J fallback = nullptr) {
+    return object.is_object() && object.contains(key) ? object.at(key) : fallback;
+}
+EpochIdentity epoch_identity(J const& value) {
+    if (value.is_null())
+        return std::monostate{};
+    if (value.is_string())
+        return value.get<std::string>();
+    if (value.is_boolean())
+        return value.get<bool>();
+    require(finite(value), "Epoch identities must be finite scalar values");
+    return value.get<double>();
+}
+EmissionEpoch parse_epoch(J const& model, J const& reference, J const& provenance) {
+    auto shift = epoch_field(model, "epoch_shift_s", epoch_field(provenance, "epoch_shift_s", 0.));
+    require(finite(shift), "Epoch shift must be finite seconds");
+    return {
+        epoch_identity(epoch_field(model, "emission_group_id",
+                                   epoch_field(reference, "emission_group_id",
+                                               epoch_field(provenance, "emission_group_id")))),
+        epoch_identity(epoch_field(
+            model, "run_id", epoch_field(reference, "run_id", epoch_field(provenance, "run_id")))),
+        shift.get<double>(),
+        epoch_identity(epoch_field(reference, "epoch_id", epoch_field(provenance, "epoch_id")))};
+}
+ClockModel parse_clock_model(J const& model, J const& provenance) {
     auto const& ref = model.at("reference");
     TimeReferenceData reference{ref.at("id").get<std::string>(), ref.at("kind").get<std::string>(),
                                 optional_field<std::array<double, 2>>(ref, "location"),
                                 ref.value("calibration_status", "unknown"), ref.dump()};
+    reference.epoch = parse_epoch(model, ref, provenance);
     auto u = model.value("uncertainty", J::object());
     require(u.is_object(), "Uncertainty must be an object");
     TimingUncertaintyData uncertainty;
@@ -470,6 +496,7 @@ TimeMap::TimeMap(J document, std::string config_id) try
                                 c.at("exposure_duration_s").get<double>() > 0,
                             "Invalid exposure duration");
             }
+
             auto u = model.value("uncertainty", J::object());
             if (u.contains("covariance") && !u["covariance"].is_null()) {
                 auto const& c = u["covariance"];
@@ -486,7 +513,7 @@ TimeMap::TimeMap(J document, std::string config_id) try
                 require(a >= 0 && d >= 0 && c[0][1] == c[1][0] && a * d >= b * b,
                         "Invalid covariance");
             }
-            typed_models.push_back(parse_clock_model(model));
+            typed_models.push_back(parse_clock_model(model, epoch_field(document, "provenance")));
         }
         std::vector<SupportInterval> typed_intervals;
         int end = 0;
@@ -543,8 +570,10 @@ TimeMap::TimeMap(J document, std::string config_id) try
     for (auto const& entry : document.items())
         if (entry.key() != "policy" && entry.key() != "videos")
             metadata[entry.key()] = entry.value();
-    snapshot_ = std::make_shared<ParsedTimeMap const>(ParsedTimeMap{
-        metadata.dump(), parse_policy(document.at("policy")), std::move(typed_videos)});
+    snapshot_ = std::make_shared<ParsedTimeMap const>(
+        ParsedTimeMap{metadata.dump(), parse_policy(document.at("policy")), std::move(typed_videos),
+                      parse_epoch(nullptr, nullptr, epoch_field(document, "provenance")),
+                      document.value("required_capabilities", std::vector<std::string>{})});
 } catch (SyncLoadError const&) {
     throw;
 } catch (std::exception const& error) {

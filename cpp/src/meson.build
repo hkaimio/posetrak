@@ -22,6 +22,7 @@ posetrak_sources = files(
   'core/camera.cpp',
   'core/time_map.cpp',
   'core/sync_job.cpp',
+  'core/sync_job_wire.cpp',
   'core/observation.cpp',
   'core/config.cpp',
 

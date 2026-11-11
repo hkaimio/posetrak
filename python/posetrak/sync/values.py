@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
 import json
+import math
 
 
 class SyncLoadError(ValueError):
@@ -207,11 +208,39 @@ class FrameLedger(Fields):
 
 
 @dataclass(frozen=True, slots=True)
+class EmissionEpoch:
+    emission_group_id: str | int | float | bool | None = None
+    run_id: str | int | float | bool | None = None
+    epoch_shift_s: float = 0.0
+    epoch_id: str | int | float | bool | None = None
+
+
+def emission_epoch(model=None, reference=None, provenance=None):
+    model, reference, provenance = (v if isinstance(v, dict) else {} for v in
+                                    (model, reference, provenance))
+    values = (
+        model.get("emission_group_id", reference.get("emission_group_id", provenance.get("emission_group_id"))),
+        model.get("run_id", reference.get("run_id", provenance.get("run_id"))),
+        model.get("epoch_shift_s", provenance.get("epoch_shift_s", 0.0)),
+        reference.get("epoch_id", provenance.get("epoch_id")),
+    )
+    if any(v is not None and not isinstance(v, (str, int, float, bool)) for v in (values[0], values[1], values[3])):
+        raise SyncLoadError("Epoch identities must be scalars", code="invalid_epoch")
+    shift = values[2]
+    if isinstance(shift, bool) or not isinstance(shift, (int, float)) or not math.isfinite(shift):
+        raise SyncLoadError("Epoch shift must be finite seconds", code="invalid_epoch")
+    if any(isinstance(v, float) and not math.isfinite(v) for v in values):
+        raise SyncLoadError("Epoch identities must be finite", code="invalid_epoch")
+    return EmissionEpoch(values[0], values[1], float(shift), values[3])
+
+
+@dataclass(frozen=True, slots=True)
 class TimeReference:
     id: str
     kind: str
     location: tuple[float, float] | None
     calibration_status: str
+    epoch: EmissionEpoch
     wire_json: str = field(repr=False)
 
     def to_dict(self):
@@ -427,6 +456,8 @@ class TimeEstimate:
 
 @dataclass(frozen=True, slots=True)
 class ParsedTimeMap:
+    epoch: EmissionEpoch
+    required_capabilities: tuple[str, ...]
     metadata_json: str
     policy: Policy
     videos: tuple[VideoTiming, ...]
@@ -444,7 +475,7 @@ def policy_value(value):
     )
 
 
-def model_value(model):
+def model_value(model, provenance=None):
     ref = model["reference"]
     loc = ref.get("location")
     cal = model.get("temporal_calibration")
@@ -473,6 +504,7 @@ def model_value(model):
             ref["kind"],
             tuple(loc) if loc is not None else None,
             ref.get("calibration_status", "unknown"),
+            emission_epoch(model, ref, provenance),
             opaque(ref),
         ),
         TimingUncertainty.from_wire(model.get("uncertainty", {})),

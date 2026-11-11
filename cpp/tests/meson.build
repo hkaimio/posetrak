@@ -156,3 +156,22 @@ executable('time-map-memory', 'time_map_memory.cpp',
   include_directories: posetrak_inc,
   dependencies: [posetrak_dep, sqlite3_dep] + benchmark_platform_deps,
 )
+
+transfer_reader = executable('transfer-reader', 'transfer_reader.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep, sqlite3_dep],
+)
+
+if consumer_python.found()
+  test('policy_transfer_fixture', consumer_python,
+    args: ['-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+           meson.project_source_root() / 'python/tests/db/test_policy_transfer_fixture.py'],
+    env: {'PYTHONPATH': meson.project_source_root() / 'python',
+          'PYTHONDONTWRITEBYTECODE': '1',
+          'POSETRAK_TRANSFER_READER': transfer_reader.full_path(),
+          'POSETRAK_TRACKER': tracker_cli.full_path()},
+    depends: [transfer_reader, tracker_cli],
+    workdir: meson.project_source_root(),
+    timeout: 180,
+  )
+endif

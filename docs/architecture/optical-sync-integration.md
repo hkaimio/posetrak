@@ -915,6 +915,39 @@ it has `user_version=75`.
 
 ### Database-only transfer fixture and comparison
 
+The implemented test fixture and oracle are in
+`python/tests/db/transfer_fixture.py` and `test_policy_transfer_fixture.py`, with
+`cpp/tests/transfer_reader.cpp` providing native snapshots. The fixture uses three
+calibrated cameras and a moving rigid triangle, canonical and qualified translated
+producer indices, explicit invalid timing, null uncertainty, manifests and human
+edits. All media locators are absent and no analysis cache is created.
+
+A complete SQLite backup is the positive control: all four reader payloads,
+camera parameters, frame estimates and rejection reports must match exactly.
+Each reader admits 62 of 75 frame groups and rejects 13 clock-reset groups.
+The actual tracker CLI runs independently on both databases with a fixed root
+seed and manual settings. Only new run IDs count. States, covariance and projected
+observations are compared within 1e-9; camera/marker ordering, frame identities,
+inlier/outlier decisions, modes and tracking status match exactly. A changed state
+is rejected by the comparison. Binary and settings digests are retained.
+
+This backup control does not prove transfer. The public export/import round-trip
+oracle is expected to fail only on the exact policy export refusal until closure
+is implemented. The current import/copy plan reports success while omitting policy
+tables, manifests and subject rows, accepts required-table skips, and silently
+retains conflicting immutable rows. These are characterized as negative outcomes,
+not accepted transfer semantics. Isolated missing ledgers, translations and
+registrations fail policy/native admission. Missing manifests silently remove
+bindings, and missing intrinsics produce substituted camera parameters; the exact
+input/payload oracle catches these permissive reader behaviors. Extrinsic loss
+fails native loading. No transfer implementation is enabled by the harness.
+
+The fixture tests run in the full Python suite when POSETRAK_TRANSFER_READER and
+POSETRAK_TRACKER name the built probe and CLI. Meson registers the same suite with
+both targets as dependencies. The normal tracker runtime libraries must be on the
+process library path; on Windows this includes the configured Pinocchio runtime.
+
+
 Create a disposable session using the real schema and current import/registration
 APIs. Include three cameras with consistent intrinsics/extrinsics, an explicit
 manual tracker configuration and a small deterministic rigid skeleton/trajectory.

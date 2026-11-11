@@ -1046,3 +1046,195 @@ self-references cannot classify themselves; excluded tables do not make their
 parents portable. Registry additions also require mirror classification.
 The guard scans column-adjacent and explicit named schema comments; it does not
 infer IDs inside arbitrary JSON or unfamiliar documentation syntax.
+
+### Single-file marker pipeline: readiness and implementation design
+
+This design covers three-camera ArUco object detection, finalisation and tracking
+from a policy time map. It authorizes no implementation by itself. Chapter
+recordings and body/Cutie workflows remain separate. Old runs retain their
+legacy identity; a canonical run is always a new attempt.
+
+#### Recorded-input readiness
+
+The common-bank selection is `gopro13_01`, `gopro13_03` and
+`gopro11_mini_01`, using electrical bank 4. Each has exactly one original MP4
+in S1 and one in O1. The five-camera timing imports must not silently expand
+this selection: `gopro13_02` is coarse-only and the Ace's other-bank reference
+is uncalibrated in the stored policy. All selected files are 3840 x 2160 at
+approximately 119.88 presentation frames/s; timestamps, not that nominal rate,
+remain authoritative.
+
+The visible object is the stationary T-wand with DICT_4X4_1000 markers
+51/52/53/56, each with a measured black-square side of 0.141 m. The retained
+`sync-device/doc/data/wand-static-20261108-marker-body-PROVISIONAL.yaml`
+contains the connected body in marker 51's frame. These marker identities
+must not be confused with electrical strip order: marker 51 is beside bank 4,
+52 beside bank 1, 56 beside bank 2 and 53 beside bank 3. Retained geometry
+observations include successful marker pose fits for all three selected cameras
+in both takes. This establishes detectability in sampled frames, not continuous
+visibility throughout the recordings or coverage during an occlusion.
+
+Available intrinsics are HERO13 Linear `cc817fba-8d98-42fe-b787-3cae93e32682`
+and HERO11 Mini `0afd26b6-0ee9-4fcc-813e-4201297bd204`. The same HERO13
+calibration was used provisionally for both physical units; per-unit equivalence
+is not established. The marker body has 3.19 px training RMS, a 3.43 px median /
+10.59 px p95 held-out G1 pose residual, and about 5.74 px median residual for
+the S1 HERO13_03 pose fits. The fixed-view PnP results are candidates, not an
+accepted, independently validated extrinsics calibration. The source record is
+`sync-device/doc/wand-static-results-20261108.md`; detailed geometry and
+intrinsics snapshots are in `sync-device/artifacts/wand-static-20261108/`.
+
+Both timing roundtrip databases contain five source-video outcomes but zero
+intrinsics calibrations, extrinsics calibrations/entries, capture objects,
+detection runs or observation sequences. They are timing fixtures, not ready
+spatial-tracking sessions. A disposable spatial session still needs the actual
+intrinsics and camera instances/modes imported, the body registered, its rigid
+skeleton and landmark mapping created, a capture object and scene/subject
+configuration, persisted camera extrinsics and a deterministic tracker setup.
+Reuse `db/manage_marker_body.py`, `db/manage_capture_object.py`,
+`skeleton/marker_body_to_skeleton.py` and `calibration/session_cameras.py`;
+do not invent a second object-definition or camera-calibration format.
+
+S1 can support a **provisional static software demonstrator**, after review
+accepts spatial setup derived from this body and fixed-camera PnP. Calibrate on
+separate setup frames and evaluate on held-out frames; label the shared-target
+calibration dependency explicitly. A successful stationary reconstruction proves
+software ingestion, timing coverage and tracker admission, not motion accuracy,
+extrinsics accuracy or physical shutter synchronization. It cannot prove that a
+clock offset is correct by observing target motion, because the target is static.
+Without acceptance of that provisional calibration, S1 is not spatially ready;
+do not manufacture calibration rows merely to make the gate pass.
+
+O1 has the same prerequisites, plus its own camera-pose verification. Do not
+assume cameras or the wand stayed fixed between takes. HERO13_03 has only one
+retained successful O1 pose sample, so visibility and recovery must be measured
+with fresh detection. Its native intervals are observed [2638,8632),
+interpolated [8632,9351), then observed [9351,9951). Exercise interpolation
+both enabled and disabled; interpolated estimates are never described as observed
+support. The Mini also has the invalid uncalibrated-reference interval
+[3957,4076); it must never supply accepted measurements. Unsupported heads and
+tails in both takes remain unsupported. Timing recovery and visible marker
+recovery are separate results: a fitted clock cannot recreate an occluded tag.
+
+If a spatially qualified real-recording gate is required, request a focused new
+capture: at least three fixed cameras, each with intrinsics for its exact mode,
+resolution and stabilization/crop; an independently measured rigid marker target
+with registered dictionary, IDs and corner geometry; an accepted shared-frame
+extrinsics calibration with held-out checks; then a simultaneous moving-target
+sequence while the wand emits the same known coarse/fine program. Use a common qualified emitting bank across the cameras, or independently qualify the cross-bank/reference offsets before combining banks. Keep the wand
+visible to every camera during acquisition, add a controlled occlusion of one
+view with a clear recovery period, and save firmware/run identity. Record one
+file per camera per take (short enough to avoid chaptering); use supported
+frame rates, not the accidental 24 fps mode. Keep the setup fixed between
+calibration and test, or repeat calibration. If tracking the wand itself, derive
+camera calibration from independent setup views/targets, then move it through
+the volume. This request is a fallback for spatial validation, not a prerequisite
+to implementing the deterministic software gate.
+
+#### Frame-identity boundaries and proposed ownership
+
+Paths below are relative to the Posetrak repository unless stated otherwise.
+
+| Boundary | Existing behavior | Required work for policy marker runs |
+|---|---|---|
+| Job creation | `cli/detect.py::cmd_run` constructs `MarkerDetectionPipeline`; its `_load_cameras` deliberately calls `SyncConfigRepository.load_legacy`. C++ `SessionReader::load_cameras` has a defensive one-outcome check. | One shared typed preflight at marker job construction, reached by CLI and direct callers, counts selected source files per physical camera and rejects duplicates before a run row, worker, decoder or detector is started. Name the camera/files and explain that verified chapter support is unavailable and a validated single-file recording is required. Require three distinct cameras for the demonstrator; a three-file/two-camera input is insufficient. Do not weaken the current refusal before native provenance is available. |
+| Full-file native decode | `analysis/native_video.py::VideoFrames` counts presentation ordinals sequentially, retains integer PTS/rational time base, starts domains on reset/duplicate PTS or shape changes, checks cancellation and owns container close. It rejects undeclared rotation. `analysis/shared_pass.py::SharedAruco` can share typed native-frame detections. | Reuse/consolidate this Posetrak-owned source for the marker path, with a completed source-qualified ledger and explicit decoder/version identity. An interrupted partial index is not a completed ledger. No second FPS-based ordinal implementation. Domain assignment records a discontinuity; it does not by itself qualify an ambiguous seek or clock bridge. |
+| Selected decode and seek | `detection/frame_source.py::_seek_av`, `_iter_frames_av` and `iter_frames_at` use FPS/PTS arithmetic and can label a post-seek image with the requested integer. `frame_readers.py` transports only integer/image pairs. | Use typed decoded identities matched against the stored ledger. Sequential-from-start is the first correctness fallback; optimize seeking only after exact ordinal/PTS/domain matching passes. Never label an image merely because its PTS is at or after a target. Reject unresolved duplicates/reset-domain selection. Preserve cancellation, bounded transport and safe early close in both supported reader modes. No OpenCV ordinal-only fallback for canonical runs. |
+| Image coordinates | `calibration/fiducial_markers.py::ArucoDetector` returns raw image corners. `MarkerKeypointWriter` stores ordered float32 corner blobs. Native analysis reports `native-v1` / native distorted pixels; the old detection source silently applies rotation. | Carry an explicit immutable image-view transform and coordinate convention alongside frame identity. Start with the identity native distorted view; declare/reject other views until their mapping and intrinsics compatibility are tested. Frame space and pixel transform are distinct identities. Preserve marker order, corner winding, confidence/NaN conventions and `pixels_are_undistorted=0`; never substitute the undistorted K for raw-pixel K. |
+| Detection persistence | `app/pose/db_cache.py::create_marker_detection_run` stores detector settings and ordered marker IDs. `MarkerKeypointWriter.add_frame` stores only run/video/integer plus corner blobs; there is no immutable per-run/video ledger producer binding. | Persist a typed per-run/video producer association before admitting canonical rows: source ledger/index-space identity, image transform/coordinate convention and decoder/producer versions. Derive source hash through the ledger instead of treating a path as identity. Use dedicated relational ownership, not an ad hoc `config_json` capability flag. Update schema docs, transfer closure and drift tests with any new table. Missing metadata means legacy/unqualified, never inferred canonical from equal frame counts. Local detections may be retained without a usable shared clock. |
+| Crops/masks/cache | The ArUco-only path needs full frames and no person crops/masks. Optional dot/mask paths and `app/pose/wide_crop_cache.py`, `detection/proxy_cache.py` and `app/pose/frame_cache.py` include ordinal-only or old-domain assumptions. `SharedAruco` is a bounded source-qualified external analysis cache, not run provenance. | Disable incompatible optional cache/mask paths for the initial policy marker slice or version their keys with source/index-space/transform identities before allowing them. No reuse by filename and integer. Add a negative stale-cache test even for the cache-free marker default. Do not claim full body/Cutie cache support in this slice. |
+| Finalisation | `app/pose/finalise.py::finalise_object_to_db` calls `load_legacy`, makes a `SyncTable`, converts each integer to shared time and copies blobs to `source='markers'`; current re-finalisation can replace an untracked sequence. | Create a new policy sequence with the exact source producer association copied/validated into its per-video binding, preserving native ordinals and blob bytes. Load the policy once and bind each producer once; use frame-reference time, never per-corner timing or FPS. Apply the shared-time window after mapping; skip/report unusable frames by reason. Persist sequence association and observations atomically. Preserve local detections and existing sequences/runs. A legacy detection run cannot be promoted to canonical by finalisation. |
+| Stored producer/clock attachment | `sync/from_analysis.py::compile_time_map` compiles neutral optical evidence; `db/time_maps.py::import_analysis_time_map` imports through `import_time_map`. `register_observation_space` validates sequence/video/ledger bindings. `db/timed_observations.py::build_sync_job` creates a typed `SyncJobContext` from these rows. | Attach compiled policy models/support to the same Posetrak source ledger used by detection; compare immutable ledger/transform identities, not frame counts or FPS. Add typed producer repository APIs for detection admission and finalisation; storage codecs may encode bodies, but public/job interfaces take typed values, not JSON maps. Carry the full detection verification into the sequence binding; do not synthesize it only after detection. Optical JSON is an import boundary, not a per-frame consumer API. |
+| C++ input | `cpp/src/db/sync_repository.cpp` loads the policy snapshot; `SessionReader::build_sync_job`, `observation_clock` and `read_observations` bind each video clock once, use `time_for_frame`, filter unsupported/windowed frames and report reasons. Marker points use the labelled-observation path. | Retain these semantics and prove them with real finalized `source='markers'` rows from all three cameras. No timing-core redesign is needed merely to pass a new producer binding. Keep the camera-loader restriction as defense after the earlier job preflight. Assert actual tracker input/result rows, not just a successful clock lookup. |
+
+The sequence binding remains `sync_observation_spaces`. A new detection binding
+must carry equivalent immutable source/index/transform ownership, but its exact
+SQL name and schema number require the implementation's migration review. Its
+repository returns owned immutable producer values, reusable by the detector,
+finaliser and job builder; no live SQLite cursor or configuration-sized JSON
+object crosses those interfaces. The source/index identity is valid independently
+of a solved optical clock. Attach a clock only when its source-qualified ledger
+matches or an explicitly validated translation is available.
+
+#### Deterministic three-video fixture
+
+Render a rigid board with three distinct DICT_4X4_1000 tags of known 0.16 m
+sides and known corner transforms. Use a 960 x 720 native distorted-pixel domain
+with supplied pinhole intrinsics (for the baseline, zero distortion), focal
+length about 850 px, three non-collinear camera centers around x=-0.7/0/+0.7 m
+looking at a target near z=2.5 m. Choose tag spacing and camera poses so every
+view has several decodable, roughly 50 px-wide tags. Store exact camera poses,
+marker-body/skeleton definition and an analytic smooth SE(3) trajectory with
+translation in x/y/z and small rotation. Project each tag with its full corner
+geometry and rasterize with a white margin, correct corner winding and visibility.
+Add an independent binary image/frame identifier outside the target; never
+substitute it for actual ArUco detection. Use exact pose initialization and fixed
+tracker settings so the test measures ingestion and filtering rather than a
+separate initializer or random-seed experiment.
+
+Encode lossless FFV1 in Matroska through PyAV, explicitly setting encoder and
+stream time bases to 1/1000 s. Use modest-duration files with baseline 40 ms
+cadence. Probe the resulting native PTS and independently verify decoded image
+hashes/barcodes against the render manifest; a muxer rebasing or rounding the
+requested PTS fails fixture generation, not the pipeline under test. Truth is
+rendered at each camera's physical sampling time; camera PTS origin is not world
+time. The typed ledger uses dense presentation ordinals over retained images.
+
+| Fixture variation | Construction and assertions |
+|---|---|
+| Baseline three-camera path | Native decode, actual ArUco detection, marker finalisation and optimized C++ tracking all run. Assert each of three cameras contributes nonempty accepted observations, correct marker slot/blob geometry and bounded pose/reprojection error against independent rendered truth. Keep numeric spatial tolerances separate from exact frame/provenance equality. |
+| Nonzero-origin CFR | Camera A starts at +2700 ticks with 40-tick steps. Its first decoded image is ordinal zero, not FPS times the origin. Shared clock subtracts that origin. |
+| Zero-origin VFR | Camera B starts at zero with a repeated cadence such as 40/20/60/80/40 ticks. Ordinal counts decoded images; every native PTS and image identifier matches the manifest. |
+| Combined origin/VFR | Camera C starts at +5300 ticks with a different VFR pattern. Run all three together, not only as isolated unit variants. Exact native integer/rational timestamps survive persistence. |
+| Skipped frames | Omit selected rendered samples before encoding while retaining their physical time/PTS gaps; the surviving ordinal is dense but is not the original render-sample number. Separately use detector stride and selected-decode requests to skip processing without compacting ordinals. Assert image ID, native ordinal and stored row identity at both sides of every gap. |
+| Random access | A fixed-seed request list includes zero, keyframe neighborhoods, forward/backward requests, duplicates and last/out-of-range ordinals. Compare every delivered image/identity with an independent full sequential decode. Sequential fallback is valid; an approximate seek is not. |
+| Source replacement | Use another file with the same dimensions, frame count and nominal rate but different pixels/hash. Refuse binding/reuse before canonical rows or a successful run are published. Test changed mode/transform and stale caches separately. |
+| Ambiguous PTS | Encode an explicit duplicate PTS pair and a reset-domain variant; verify the demuxed identities contain those conditions. Reject unresolved selected lookup across the ambiguity, or use a full sequential ordinal/domain match with explicit unsupported boundary timing. Do not equate a repeated PTS with a unique ordinal. If the muxer rejects/normalizes this negative fixture, generate controlled Matroska packet timecodes or stop for fixture review; a mock-only case does not count as the actual decode gate. |
+| Unsupported interval | Mark a known physical-time span invalid in the policy, with supported observations before/after; retain local marker detections there. Finalisation/tracker receive no gap measurements and report the exact frame IDs/reasons. A separate qualified-interpolation case tests both policy settings; do not fill the invalid span through FPS or a tracker prediction. |
+| Lifecycle and immutability | Cancel during index/decode/detection and close early; no completed canonical provenance or successful partial run is published. A retry creates a new run. Reopen the DB, compare persisted run/sequence associations and byte-identical corner blobs, and prove legacy rows are unchanged. Multi-file input fails before detector/decode invocation and before any run row. |
+
+The required per-frame evidence is the rendered image identifier, decoded native
+identity, producer binding, persisted detection/observation key and C++ acceptance
+or rejection reason. Track predictions through a gap may exist, but they are
+not measurements and must not appear as accepted observations there.
+
+#### Delivery order and gates
+
+Each implementation commit keeps both full Python and native suites green,
+without tag filters; include positive and negative regressions with the behavior
+introduced. Keep a not-yet-supported path explicitly refused rather than adding
+a broad expected failure to existing working gates.
+
+1. **Fixture and native source contract.** Add generated images/videos, truth and
+   decode/seek/transform/lifecycle tests; consolidate the marker source behind
+   typed frame identities. Keep policy marker admission refused while its stored
+   provenance is not ready. Freeze independent image/PTS truth before wiring
+   storage. No GPU dependency.
+2. **Producer persistence and job admission.** Add immutable per-run/video binding
+   storage/repository, migration/rollback/schema/transfer drift tests and the
+   early single-file preflight. Only a verified native producer may tag a new
+   run canonical. Preserve the legacy path and optional-cache refusals.
+3. **Marker production and finalisation.** Integrate actual ArUco detection and
+   exact sequence binding copy, atomic finalisation, mapped-window/support reports
+   and byte preservation. Complete the deterministic three-camera tracker gate;
+   none of its required cases is a permanent expected failure.
+4. **Existing-recordings gate.** Build disposable S1/O1 spatial sessions only after
+   the provisional-versus-qualified calibration choice is reviewed. Use the
+   actual optical result, new detection runs and new sequences, with all three
+   selected cameras contributing accepted S1 measurements. Verify O1 invalid,
+   interpolated and recovered support without inventing observations under an
+   occlusion. Report timing/coverage separately from spatial calibration and
+   independent physical timing accuracy.
+5. **Database-independence gate.** Save a files-present baseline, then make all
+   source videos and external result/index/intensity/marker/crop caches
+   unavailable to a fresh process. From the session DB alone, compare policy
+   estimates, accepted/rejected frame/corner keys and reason counts exactly, and
+   new tracker outputs under fixed settings/seed and the established numeric
+   tolerance. Distinguish newly generated outputs from copied tracking rows.
+   No path existence check or source rehash may be required after admission.
+   Image display is outside this DB-only computation. Restore test inputs after
+   the gate; never delete original capture data.
+
+No marker-pipeline code is included in this design checkpoint. The offline
+prototype-copy conversion utility belongs to sync-device/tools and is not a
+new Posetrak command, ingestion step or startup migration.

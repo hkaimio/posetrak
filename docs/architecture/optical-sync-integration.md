@@ -101,7 +101,7 @@ Legacy-only consumers use the repository admission helper.
 
 ### Configuration and job binding
 
-The proposed configuration repository returns an explicit legacy/policy variant
+The configuration repository returns an explicit legacy/policy variant
 from `load(config_id, requirements)`. Thin
 `load_legacy(config_id)` and `load_policy(config_id)` helpers select the required
 alternative and raise `UnsupportedSyncFormat` for a mismatch. Legacy-only consumers
@@ -275,7 +275,7 @@ The dots selector is scene-wide and rejects person or subject selectors.
 
 | Outcome | Representation | Consumer action |
 |---|---|---|
-| Configuration has an unsupported/wrong format | Proposed `UnsupportedSyncFormat` for both repository loaders; existing format guards remain. | Refuse that consumer/configuration combination. |
+| Configuration has an unsupported/wrong format | `UnsupportedSyncFormat` from both repository loaders, preserving named legacy-consumer refusals. | Refuse that consumer/configuration combination. |
 | Missing/corrupt stored policy, invalid schema or unsupported required capability | Exception `SyncLoadError`, with code and path, in both languages. | Report a configuration load failure; do not substitute anchors/FPS. |
 | Unverified producer, wrong video/ledger/owner or transform binding | `ProducerBindingError` in Python and C++. | Stop the job and obtain a verified producer registration. |
 | Incompatible common epoch/reference across the selected cameras | `SyncReferenceError` at context construction in Python and C++. | Refuse fusion of that camera set. |
@@ -716,8 +716,8 @@ job keeps its snapshot, and all four readers reuse it. `load_time_map` and
 The GUI package is not the owner of the repository or its legacy anchor types.
 
 The following inventory names each guarded consumer or direct numerical reader.
-Repeated rows in one UI module represent distinct panels. All proposed legacy
-targets obtain anchors from the returned `LegacyConfig`, never SQL.
+Repeated rows in one UI module represent distinct panels. The migrated legacy
+consumers obtain anchors from the returned `LegacyConfig`, never SQL.
 
 | Current consumer | Target |
 |---|---|
@@ -725,7 +725,7 @@ targets obtain anchors from the returned `LegacyConfig`, never SQL.
 | `app/setup/db_context.py: load_sync_config` | Same repository dispatch; move anchor ownership out of the GUI |
 | `posetrak/db/time_maps.py: load_time_map` | Repository `load` compatibility wrapper; low-level storage decoding private to repository |
 | `posetrak/db/timed_observations.py: build_sync_job` | Repository `load_policy` once, then typed producer binding |
-| `cpp/src/db/session_reader.cpp: load_cameras` and `load_policy_map` | Native repository `load` once; install the selected typed clock or legacy anchors |
+| `cpp/src/db/session_reader.cpp: load_cameras` | Native repository `load` once; install the selected typed clock or legacy anchors |
 | `SessionReader::build_sync_job` and the legacy admission in `load_instance_camera_map` | Reuse the repository result for policy jobs; delegate legacy format admission to the repository and remove `requires_policy` as a second owner |
 | `posetrak/db/load_session.py: load_sync_from_session` | `load_legacy`, preserve visualization refusal |
 | `posetrak/db/load_session.py: load_observations_from_session` | `load_legacy` admission, preserve stored legacy timestamps |
@@ -751,38 +751,39 @@ targets obtain anchors from the returned `LegacyConfig`, never SQL.
 | `tools/prototypes/prototype_dot_blob_detector.py: main` | `load_legacy`; being a prototype does not exempt its active timing reader |
 
 Legacy-only consumers call load_legacy directly. The obsolete compatibility
-forwarder is removed after all internal call sites have migrated.
+forwarder has been removed; no internal call sites remain.
 Legacy JSON file loaders remain explicit legacy wire adapters, not database
 repository substitutes. Camera archive parsing remains a serialization boundary.
 
 ### Raw-anchor bypass gate
 
-The proposed gate scans tracked Python application, library and tool sources with
-AST/token handling, joining adjacent SQL string literals and static portions of
-formatted SQL. It also scans native database/IO source SQL and tracked schema and
-migration SQL. The forbidden read is a `SELECT`, `FROM` or `JOIN` of
-`sync_points` outside the repository and the exact exceptions below. Indirect
-table-copy helpers and table-name literals are inventoried too; a new helper
-cannot bypass the check by moving the table name into an argument.
+The literal-SQL gate scans Python application, library and tool sources, native
+source/header literals and SQL files beneath those source roots. Python AST
+constants join adjacent literals; static f-string portions are also checked.
+Native ordinary, adjacent and raw string literals are scanned. A SELECT reading
+sync_points through FROM or JOIN is rejected outside the exact read exceptions
+below.
 
-| Allowed location | Allowed operation and reason |
+| Allowed read location | Operation and reason |
 |---|---|
-| Python/native repository storage boundary | Read anchors after format admission; own all numerical anchor reads |
-| `posetrak/db/db.py` and tracked migration/schema SQL | Historical table creation/copy/upgrade; migration tests exercise rollback |
-| `posetrak/db/import_sync_json.py` and `import_session_yaml.py` | Legacy persistence writes; not consumer reads |
-| `app/setup/page_sync.py` | Manual configuration persistence/deletion; numerical reads move to repository |
-| `app/setup/db_context.py: save_sync_config` | Manual configuration persistence writes; `load_sync_config` reads move to repository |
-| `app/ui/session_tree.py` | Capture deletion cleanup, not anchor interpretation |
-| `posetrak/db/trial_export.py` | Exact dependency-copy operations for export/import, after transfer-plan validation |
-| `posetrak/db/reassign_camera.py` | Exact legacy-only transactional reassignment; refuse policy first |
+| Python repository _legacy; native repository source | Read anchors after format admission |
+| db.py: _migrate_session_v1_to_v2; SQL migration files | Historical table copy/upgrade |
+| trial_export.py: _copy_by_ids, _copy_where, _execute_plan | Existing dependency-copy operations |
 
-Exceptions are operation/function scoped, not unrestricted whole-file escapes.
-A new `SELECT` injected into a write-only exception must fail. Tests inject reads
-into an ordinary consumer, a write-only exception, adjacent string literals and
-a native SQL string. They also prove the repository and permitted transfer reads
-pass. The gate runs in the full Python suite; native source coverage is registered
-with Meson so it runs on machines running only native tests. No consumer becomes
-policy-aware merely by replacing its guard.
+Persistence and deletion in import_sync_json, import_session_yaml, page_sync,
+db_context and session_tree are writes, not read exceptions. Injecting a SELECT
+there fails. Reassignment has no raw anchor read exemption. Transfer and
+reassignment redesign remain deferred.
+
+This is a literal scan, not a SQL parser. It cannot prove fully dynamic SQL,
+macro-generated queries or external query builders. Those boundaries need code
+review; the test does not claim to resolve table names passed into helpers.
+Tests reject injected reads in an ordinary consumer, a write-only location,
+adjacent literals, native SQL and a nested SELECT inside a write. Positive cases
+cover repository reads, historical migration and a write without anchor reads.
+The gate runs in the full Python suite and is registered with Meson when its
+Python test environment is available. No consumer becomes policy-aware merely
+by replacing its guard.
 
 ### Portable trial dependency closure
 

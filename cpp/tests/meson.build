@@ -116,6 +116,14 @@ consumer_python = import('python').find_installation('python3',
   modules: ['pytest', 'numpy'], required: false,
 )
 if consumer_python.found()
+  test('sync_anchor_read_boundary', consumer_python,
+    args: ['-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+           meson.project_source_root() / 'python/tests/db/test_sync_point_boundary.py'],
+    env: {'PYTHONPATH': meson.project_source_root() / 'python',
+          'PYTHONDONTWRITEBYTECODE': '1'},
+    workdir: meson.project_source_root(),
+    timeout: 120,
+  )
   test('time_map_database_consumer', consumer_python,
     args: ['-m', 'pytest', '-q', '-p', 'no:cacheprovider',
            meson.project_source_root() / 'python/tests/db/test_time_map_cpp_consumer.py'],

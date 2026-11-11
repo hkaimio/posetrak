@@ -1,10 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Database-only transfer oracle and current-plan failure characterization.
-
-The public export refusal remains mandatory. Private copy-plan calls below are
-test-only probes of why that refusal cannot yet be removed, not an export API.
-"""
+"""Database-only policy transfer round-trip and strict dependency refusals."""
 
 import json
 import os
@@ -20,11 +16,10 @@ from posetrak.db.db import create_session
 from posetrak.db.trial_export import (
     AnchorSpec,
     ExportScope,
-    _execute_plan,
-    _resolve_plan,
     export_trials,
     import_trials,
 )
+from posetrak.db.transfer_plan import TransferError
 from .transfer_fixture import (
     POLICY_TABLES,
     assert_dependencies_equal,
@@ -133,24 +128,15 @@ def test_database_backup_control_proves_native_and_tracker_comparison(
         assert_tracker_equal(a, changed)
 
 
-def test_current_import_plan_reports_success_but_omits_required_inputs(
-    source, tmp_path
-):
+def test_public_import_preserves_complete_policy_inputs(source, tmp_path):
     with sqlite3.connect(source.path) as src:
         src.row_factory = sqlite3.Row
-        dst = create_session(tmp_path / "partial.db")
+        dst = create_session(tmp_path / "complete.db")
         result = import_trials(src, dst, anchor=AnchorSpec(trial_ids=["trial"]))
         assert result.success
-        for table in POLICY_TABLES + ("pose_sequence_keypoints", "capture_persons"):
-            assert src.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] > 0
-            assert dst.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, (
-                table
-            )
-        with pytest.raises(ValueError, match="policy data"):
-            validate_policy(dst, source.config_id)
-        assert dst.execute("PRAGMA foreign_key_check").fetchall()
-        with pytest.raises(AssertionError, match="missing or conflicting dependency"):
-            assert_dependencies_equal(src, dst)
+        assert_dependencies_equal(src, dst)
+        validate_policy(dst, source.config_id)
+        assert not dst.execute("PRAGMA foreign_key_check").fetchall()
         dst.close()
 
 
@@ -253,46 +239,43 @@ def test_native_snapshot_exposes_dependency_loss(
     + ("pose_sequence_keypoints", "intrinsics_calibrations", "extrinsic_entries"),
 )
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_required_skips_cannot_bypass_public_refusal_and_current_plan_is_incomplete(
+def test_required_skips_refuse_both_public_apis_without_mutation(
     source, tmp_path, table, dry_run
 ):
     with sqlite3.connect(source.path) as src:
         src.row_factory = sqlite3.Row
         dst = create_session(tmp_path / "destination.db")
         before = tuple(dst.iterdump())
-        with pytest.raises(
-            ValueError, match="Trial export refuses policy configuration"
-        ):
-            export_trials(
-                src,
-                dst,
-                AnchorSpec(trial_ids=["trial"]),
-                scope=ExportScope.FULL,
-                skip_tables={table},
-                dry_run=dry_run,
+        changes = dst.total_changes
+        for operation in ("export", "import"):
+            with pytest.raises(TransferError) as caught:
+                if operation == "export":
+                    export_trials(
+                        src,
+                        dst,
+                        AnchorSpec(trial_ids=["trial"]),
+                        scope=ExportScope.FULL,
+                        skip_tables={table},
+                        dry_run=dry_run,
+                    )
+                else:
+                    import_trials(
+                        src,
+                        dst,
+                        anchor=AnchorSpec(trial_ids=["trial"]),
+                        skip_tables={table},
+                        dry_run=dry_run,
+                    )
+            assert (
+                caught.value.code == "incomplete_skip" and caught.value.table == table
             )
-        assert tuple(dst.iterdump()) == before
-        # Probe the copy plan without removing or monkeypatching the public refusal.
-        plan = _resolve_plan(src, AnchorSpec(trial_ids=["trial"]), ExportScope.FULL)
-        dst.execute("PRAGMA foreign_keys=OFF")
-        results = _execute_plan(
-            src, dst, plan, ExportScope.FULL, False, {table}, dry_run, None
-        )
-        assert all(not r.error for r in results)
-        assert table not in {r.table for r in results}
-        if dry_run:
-            assert tuple(dst.iterdump()) == before
-        else:
-            assert dst.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
-            with pytest.raises(
-                AssertionError, match="missing or conflicting dependency"
-            ):
-                assert_dependencies_equal(src, dst)
+            assert tuple(dst.iterdump()) == before and dst.total_changes == changes
+            assert not dst.in_transaction
         dst.close()
 
 
 @pytest.mark.parametrize("table", ["intrinsics_calibrations", "sync_frame_ledgers"])
-def test_conflicting_immutable_id_is_silently_kept_by_current_copy_plan(
+def test_conflicting_immutable_ids_refuse_public_import_without_mutation(
     source, tmp_path, table
 ):
     path = tmp_path / "conflict.db"
@@ -307,19 +290,22 @@ def test_conflicting_immutable_id_is_silently_kept_by_current_copy_plan(
             dst.execute("UPDATE sync_frame_ledgers SET payload_json='{}'")
         dst.commit()
         before = tuple(dst.iterdump())
-        result = import_trials(src, dst, anchor=AnchorSpec(trial_ids=["trial"]))
-        assert result.success
-        assert tuple(dst.iterdump()) == before
-        with pytest.raises(AssertionError, match=table):
-            assert_dependencies_equal(src, dst)
+        changes = dst.total_changes
+        with pytest.raises(TransferError) as caught:
+            import_trials(src, dst, anchor=AnchorSpec(trial_ids=["trial"]))
+        assert caught.value.code == "identity_conflict" and caught.value.table == table
+        assert tuple(dst.iterdump()) == before and dst.total_changes == changes
 
 
 @pytest.mark.parametrize(
     "dry_run,existing", [(False, False), (True, False), (False, True), (True, True)]
 )
-def test_cli_refusal_preserves_existing_destination_and_cleans_new_output(
+def test_invalid_policy_cli_refusal_preserves_existing_destination_and_cleans_staging(
     source, tmp_path, dry_run, existing
 ):
+    with sqlite3.connect(source.path) as src:
+        src.execute("DELETE FROM sync_frame_ledgers")
+        src.commit()
     output = tmp_path / "output.db"
     if existing:
         output.write_bytes(b"preexisting destination must survive")
@@ -341,21 +327,15 @@ def test_cli_refusal_preserves_existing_destination_and_cleans_new_output(
     assert (
         "Output already exists"
         if existing and not dry_run
-        else "Trial export refuses policy configuration"
+        else "canonical frame ledger"
     ) in result.output
     if existing:
         assert output.read_bytes() == before
     else:
         assert not output.exists()
+    assert not list(tmp_path.glob(".output.db.transfer-*"))
 
 
-class PolicyExportPending(Exception):
-    """Only the exact public policy refusal permits this expected failure."""
-
-
-@pytest.mark.xfail(
-    strict=True, raises=PolicyExportPending, reason="Policy export remains refused"
-)
 def test_public_transfer_round_trip_requires_complete_closure(
     source, tmp_path, binaries
 ):
@@ -369,13 +349,6 @@ def test_public_transfer_round_trip_requires_complete_closure(
             result = export_trials(
                 src, dst, AnchorSpec(trial_ids=["trial"]), scope=ExportScope.FULL
             )
-        except ValueError as error:
-            expected = (
-                f"Trial export refuses policy configuration {source.config_id}: "
-                "complete policy-table transfer is not supported"
-            )
-            assert str(error) == expected
-            raise PolicyExportPending(str(error)) from error
         finally:
             dst.close()
         assert result.success

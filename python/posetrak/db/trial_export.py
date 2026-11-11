@@ -5,9 +5,10 @@
 """trial_export.py — Export and import trial data between posetrak session databases.
 
 All reads from the source DB use a read-only URI connection so corrupted or
-foreign DBs are opened without triggering Python-side migrations.  Each table
+foreign DBs are opened without triggering Python-side migrations.  Legacy table
 copy is wrapped independently so a bad table (e.g. pose_observation_edits with
-B-tree corruption) can be skipped via ``skip_tables`` without aborting the run.
+B-tree corruption) can be skipped via ``skip_tables`` without aborting the run. Policy transfers use an owned fixed-point plan, strict
+dependency validation and one atomic destination transaction.
 """
 
 from __future__ import annotations
@@ -452,7 +453,7 @@ def _execute_plan(
 
 def open_source_readonly(path: Path) -> sqlite3.Connection:
     """Open *path* read-only via URI; no migration code is called."""
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -474,6 +475,10 @@ def export_trials(
     source but nothing is written.  Otherwise *dst* must already have the
     session schema applied (use ``create_session()`` or ``open_session()``).
     """
+    policy_plan = prepare_policy_transfer(src, anchor, scope, skip_tables=skip_tables, include_cache=include_cache)
+    if policy_plan is not None:
+        return _copy_policy_plan(dst, policy_plan, anchor, dry_run=dry_run, on_progress=on_progress)
+
     result = ExportResult(anchor=anchor)
 
     try:
@@ -481,16 +486,6 @@ def export_trials(
     except sqlite3.DatabaseError as exc:
         result.tables.append(TableResult(table="<resolve>", rows_copied=0, error=str(exc)))
         return result
-
-    # Admission errors reject the entire export before copying, unlike recoverable
-    # per-table copy failures recorded in result.tables. Skipping cannot preserve policy closure.
-    from .time_maps import load_time_map
-    for config_id in sorted(plan.sync_config_ids):
-        if load_time_map(src, config_id) is not None:
-            raise ValueError(
-                f"Trial export refuses policy configuration {config_id}: "
-                "complete policy-table transfer is not supported"
-            )
 
     if not dry_run:
         assert dst is not None
@@ -527,6 +522,11 @@ def import_trials(
     """
     if anchor is None:
         anchor = AnchorSpec()
+
+    policy_plan = prepare_policy_transfer(src, anchor, ExportScope.FULL, skip_tables=skip_tables)
+    if policy_plan is not None:
+        return _copy_policy_plan(dst_session, policy_plan, anchor, dry_run=dry_run,
+                                 dst_registry=dst_registry, on_progress=on_progress)
 
     result = ExportResult(anchor=anchor)
 
@@ -611,3 +611,54 @@ def prepare_policy_transfer(src, anchor, scope, *, skip_tables=frozenset(), incl
         ("pose_observation_sequences", "sequence_ids"), ("tracking_runs", "tracking_run_ids"),
     ))
     return build_plan(src, roots, scope.value, skip_tables=skip_tables, include_cache=include_cache)
+
+
+def _copy_policy_plan(dst, plan, anchor, *, dry_run=False, dst_registry=None, on_progress=None):
+    """Session atomicity; an optional registry mirror commits on its own connection."""
+    from .transfer_plan import REGISTRY_TABLES, TransferError, validate_destination
+    from .transfer_writer import execute_plan
+
+    if dst is None and not dry_run:
+        raise TransferError("A destination connection is required", code="missing_destination")
+    if dst is not None:
+        validate_destination(dst, plan)
+        if dst.execute("PRAGMA foreign_key_check").fetchone():
+            raise TransferError("Destination has foreign-key violations", code="foreign_key_violation")
+    if dst_registry is not None:
+        from .db import REGISTRY_SCHEMA_VERSION
+        if dst_registry.execute("PRAGMA user_version").fetchone()[0] != REGISTRY_SCHEMA_VERSION:
+            raise TransferError("Unsupported registry schema version", code="schema_mismatch")
+        if dst_registry is dst:
+            raise TransferError("Registry mirror requires a separate connection", code="invalid_destination")
+        if dst_registry.in_transaction:
+            raise TransferError("Registry mirror requires an idle connection", code="invalid_transaction")
+        session_path = dst.execute("PRAGMA database_list").fetchone()[2] if dst is not None else ""
+        registry_path = dst_registry.execute("PRAGMA database_list").fetchone()[2]
+        if session_path and session_path == registry_path:
+            raise TransferError("Registry mirror must use a different database", code="invalid_destination")
+        validate_destination(dst_registry, plan, registry=True)
+        if dst_registry.execute("PRAGMA foreign_key_check").fetchone():
+            raise TransferError("Registry has foreign-key violations", code="foreign_key_violation")
+    counts = tuple((batch.table, len(batch.rows)) for batch in plan.tables)
+    if dry_run:
+        if dst is not None:
+            execute_plan(dst, plan, dry_run=True, on_progress=on_progress)
+        elif on_progress:
+            for table, rows in counts: on_progress(f"  {table}: {rows} rows (planned)")
+        if dst_registry is not None:
+            execute_plan(dst_registry, plan, dry_run=True, registry=True)
+        mirrored = tuple((b.table,len(b.rows)) for b in plan.tables if b.table in REGISTRY_TABLES) if dst_registry is not None else ()
+        return ExportResult(anchor, [TableResult(table, rows) for table,rows in counts+mirrored])
+    if dst_registry is not None:
+        execute_plan(dst_registry, plan, registry=True)
+    try:
+        execute_plan(dst, plan, on_progress=on_progress)
+    except TransferError as error:
+        if dst_registry is not None:
+            raise TransferError(
+                f"Registry mirror committed independently; session transfer rolled back: {error}",
+                code="registry_committed_session_failed", table=error.table, key=error.key,
+            ) from error
+        raise
+    mirrored = tuple((b.table,len(b.rows)) for b in plan.tables if b.table in REGISTRY_TABLES) if dst_registry is not None else ()
+    return ExportResult(anchor, [TableResult(table, rows) for table,rows in counts+mirrored])

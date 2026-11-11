@@ -98,6 +98,18 @@ CHILDREN = (
     ("dot_assignment_edits", "trial_id", "trials", "id"),
 )
 SOFT_PARENTS = (
+    ("captures", "default_tracker_config_id", "tracker_configs"),
+    ("trials", "default_tracker_config_id", "tracker_configs"),
+    ("session_cameras", "camera_instance_id", "camera_instances"),
+    ("extrinsic_entries", "camera_instance_id", "camera_instances"),
+    ("scene_marker_bodies", "marker_body_definition_id", "marker_body_definitions"),
+    ("pose_observations", "camera_instance_id", "camera_instances"),
+    ("pose_observation_edits", "camera_instance_id", "camera_instances"),
+    ("tracking_kp_picks", "camera_instance_id", "camera_instances"),
+    ("dot_assignment_proposals", "camera_instance_id", "camera_instances"),
+    ("dot_assignment_edits", "camera_instance_id", "camera_instances"),
+    ("capture_events", "camera_instance_id", "camera_instances"),
+    ("capture_events", "camera_mode_id", "camera_modes"),
     ("capture_videos", "camera_instance_id", "camera_instances"),
     ("capture_videos", "camera_mode_id", "camera_modes"),
     ("capture_videos", "intrinsics_calibration_id", "intrinsics_calibrations"),

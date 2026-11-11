@@ -388,7 +388,7 @@ null meanings and encodings. A consumer reads the subset required by its job.
 
 | Path | Reads/writes | Policy data retained today |
 |---|---|---|
-| `posetrak/db/trial_export.py` | Resolves the selected capture/trial dependency graph before copying. Export admits legacy configurations only. Import still uses the existing copy plan. | Export refuses policy configurations before destination changes, including dry runs. The transfer plan lacks `sync_map_policies`, `sync_map_videos`, `sync_frame_ledgers`, `sync_index_translations`, `sync_clock_models`, `sync_time_intervals` and `sync_observation_spaces`. |
+| `posetrak/db/trial_export.py` | Resolves and validates a fixed-point owned row plan for policy exports/imports through the timing repository. Legacy transfer retains its adapter. | Missing dependencies, incomplete skips, schema mismatch and conflicting immutable IDs raise typed TransferError before copying. A session write is atomic; optional registry mirroring has an explicit independent boundary. |
 | `posetrak/db/reassign_camera.py` | Refuses captures referenced by any stored policy configuration before mutation. Legacy reassignment reads capture videos/camera models/modes/result references and updates video/anchor camera IDs and session membership. | `PolicyCameraReassignError` names the capture and configuration. Policy bindings, intrinsics, anchors, runs and transaction state remain unchanged; recomputation confirmation does not bypass refusal. |
 
 ### Stored content and bindings
@@ -480,8 +480,8 @@ that every direct SQL path supports an explicitly supplied policy configuration.
 
 | Operation | Formats/behavior today | Policy consequence/error | Dependency for policy-safe operation |
 |---|---|---|---|
-| `posetrak/db/trial_export.py :: export_trials` | Admits legacy timing; checks the selected dependency graph before destination mutation or dry-run copying. | Raises `ValueError: Trial export refuses policy configuration {config_id}: complete policy-table transfer is not supported`. | Transfer and validate the full policy/ledger/translation/producer dependency graph before admitting policy export. |
-| `posetrak/db/trial_export.py :: import_trials` | Uses the existing dependency copy plan without policy admission. | An incomplete policy transfer can later fail loading with `ValueError: Policy configuration has no required policy data`. | Preserve and validate policy closure and observation/calibration dependencies, including DB-only tracking in the destination. |
+| `posetrak/db/trial_export.py :: export_trials` | Preserves complete policy, ledger, translation, producer, calibration and tracker-input closure with IDs unchanged. | TransferError refuses invalid closure, skips or conflicts without destination mutation. | Implemented; CLI validates a staged standalone DB and atomically publishes without replacing an existing output. |
+| `posetrak/db/trial_export.py :: import_trials` | Validates the same policy closure before an owner-controlled transaction/savepoint and validates the copied graph before commit. | Typed dependency/identity/SQL failures roll back the session write. A committed optional registry mirror is explicitly reported if the session later fails. | Implemented; database-only source/export/re-import native and actual tracker gates pass. |
 | `posetrak/db/reassign_camera.py :: reassign_cameras` | Refuses a capture named by a policy header or one of its stored video bindings before assignment validation or writes. Legacy reassignment and recomputation confirmation retain their meaning. | Raises typed `PolicyCameraReassignError` with capture/configuration IDs, including for unselected policies and no-op requests. No database or transaction change occurs. | Implemented refusal. A separate future rebind operation would create and validate new policy bindings and registrations while preserving existing configurations. |
 
 Historical migration `_migrate_session_v1_to_v2` copies `sync_points` while changing
@@ -508,9 +508,8 @@ are distinct from the direct readers above.
 | Editing / reprocessing | Preserve prior configurations/runs and original observations. Store edit overlays or new runs, with explicit configuration/provenance bindings. |
 
 The DB-only guarantee requires the complete policy dependency graph. Trial export
-does not preserve that graph and therefore refuses policy configurations. Policy
-transfer requires preserving and validating the complete graph before it can
-produce a self-contained tracking input. The
+and import preserve and validate that graph with calibration and tracker inputs,
+producing self-contained tracking databases. The
 compatibility tables identify the consumers requiring verified frame provenance
 and the data operations requiring policy-aware handling. Legacy external-file workflows, including geometry-loading diagnostic
 tools, do not satisfy that guarantee by virtue of having a session DB argument.
@@ -673,7 +672,7 @@ four real readers with camera setup included.
 ## Repository admission and portable trial design
 
 The Python and native repositories and core-owned legacy types are implemented.
-Legacy-only consumer admission is implemented; transfer and storage changes remain proposed. This
+Legacy-only consumer admission and policy transfer are implemented; storage consolidation remains pending. This
 interface does not
 enable policy timing in image producers, change capture/detection behavior, or
 change the database schema. SQL-restricted windows and streaming remain separate.
@@ -812,7 +811,8 @@ only when their complete stored contents agree.
 
 The tracking-input closure also contains the session, trial, captures and videos;
 camera models, instances and modes; intrinsics and extrinsics with their entries;
-skeletons, tracker configurations and their stage overrides; observation sequences,
+skeletons, tracker configurations (including capture/trial defaults without prior
+runs) and their stage overrides; observation sequences,
 sequence persons, capture persons/objects/subjects, pose keypoint manifests,
 observations and edits. Include detection-run provenance and assignments referenced
 by these rows. A reproducible rerun also needs any selected segmentation revision,
@@ -821,10 +821,12 @@ Existing tracking runs, run-person bindings and result tables are copied when
 the requested scope includes results. The transfer planner inventories the actual
 reader queries rather than treating the old table-copy list as complete.
 
-At present the copy list omits policy dependencies and some tracker inputs such as
-`pose_sequence_keypoints`. Export's refusal stays until the dependency and native
-rerun gates pass. Import gets the same validation and failure policy; it must not
-silently accept a partial policy merely because export usually refuses one.
+Policy transfer includes all seven policy dependencies and producer registrations,
+keypoint manifests, subject identity and edits, tracker stages, stored picks and
+assignment decisions, masks/revisions and their referenced inputs. Both public
+APIs validate the fixed-point closure before mutation and reject required-table
+skips. Policy rows are never downgraded to per-table copy warnings. Legacy
+transfers retain their existing adapter and explicit skip behavior.
 
 Import validates schema/storage versions and format/capabilities, every ledger
 and translation content digest, model/domain/interval consistency, foreign keys,
@@ -931,21 +933,19 @@ observations are compared within 1e-9; camera/marker ordering, frame identities,
 inlier/outlier decisions, modes and tracking status match exactly. A changed state
 is rejected by the comparison. Binary and settings digests are retained.
 
-This backup control does not prove transfer. The public export/import round-trip
-oracle is expected to fail only on the exact policy export refusal until closure
-is implemented. The current import/copy plan reports success while omitting policy
-tables, manifests and subject rows, accepts required-table skips, and silently
-retains conflicting immutable rows. These are characterized as negative outcomes,
-not accepted transfer semantics. Isolated missing ledgers, translations and
-registrations fail policy/native admission. Missing manifests silently remove
-bindings, and missing intrinsics produce substituted camera parameters; the exact
-input/payload oracle catches these permissive reader behaviors. Extrinsic loss
-fails native loading. No transfer implementation is enabled by the harness.
+The backup control is supplemented by passing public API and CLI source/export/
+re-import gates. Fresh tracker runs are required in every database. Missing
+ledgers, translations, registrations, manifests or calibration inputs and
+conflicting immutable IDs raise TransferError before destination changes;
+required skips refuse both real and dry runs. Copying only the policy header and
+anchors fails. Native readers can still silently lose bindings without manifests
+or substitute missing intrinsics, so the transfer boundary validates those inputs
+explicitly. CLI tests cover late copy failure, cleanup, publication races and
+byte-for-byte preservation of existing files in dry runs.
 
 The fixture tests require POSETRAK_TRANSFER_READER and POSETRAK_TRACKER to name
 the built probe and CLI; missing configuration fails rather than silently skipping.
-The exact-refusal expected failure is strict, so successful export requires an
-explicit update of that assertion. Meson registers the same suite with
+Policy transfer has no expected-failure exemption. Meson registers the same suite with
 both targets as dependencies. The normal tracker runtime libraries must be on the
 process library path; on Windows this includes the configured Pinocchio runtime.
 
@@ -980,7 +980,7 @@ skips, conflicting IDs, refused-output cleanup and failures during writes.
 Snapshot schema and data before injected failures and require equality after
 rollback; verify `foreign_key_check` and connection transaction state afterward.
 
-The export refusal is removed only when all positive and negative cases pass.
+Public policy transfer is admitted by the passing positive and negative gates.
 Full Python and native suites gate every implementation commit. No single-file
 three-camera integration or image-producer migration is included here.
 
@@ -1013,7 +1013,7 @@ nonempty required-table skips, missing dependencies and incompatible destination
 schemas or immutable identities with TransferError. Snapshot rows preserve storage
 values, including null uncertainty; they are not a second numerical timing API.
 The raw anchor copy remains in trial_export._snapshot_rows, an operation-scoped
-storage exception. Planning alone does not enable public policy export.
+storage exception. Public policy export and import consume this same validated plan.
 
 
 The policy snapshot writer applies one immutable plan under BEGIN IMMEDIATE, or a
@@ -1027,4 +1027,16 @@ objects and tombstones. A dry run validates the same snapshot and returns the sa
 logical row counts without writing. Registry-only application is a separate
 connection/transaction boundary. Candidate writer controls compare all four native
 readers and independent actual tracker reruns across source and two copied DBs;
-public export admission is still refused until its own API gate is enabled.
+the public API and CLI gates exercise the same writer.
+
+
+Optional registry mirroring is preflighted along with the session, then committed
+on its own idle connection before the session write. There is no cross-connection
+atomicity claim: a later session failure leaves the registry mirror committed,
+rolls back the session and raises registry_committed_session_failed. Dry runs
+write neither connection. The CLI opens existing import targets without implicit
+migrations, read-only for dry runs. Export stages in an owned directory beside the
+requested output, checkpoints/closes a standalone SQLite database, then publishes
+with an atomic no-replace hard link. Publication failure removes only staging;
+preexisting or concurrently created output files are preserved. The filesystem
+must support hard links; failure is reported without replacing the destination.

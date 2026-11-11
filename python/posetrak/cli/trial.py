@@ -14,6 +14,8 @@ import SOURCE.db    Import data from an exported DB into the current session.
 from __future__ import annotations
 
 import sys
+import sqlite3
+import tempfile
 from pathlib import Path
 
 import click
@@ -25,6 +27,7 @@ from posetrak.db.trial_export import (
     AnchorSpec,
     ExportScope,
     export_trials,
+    prepare_policy_transfer,
     import_trials,
     open_source_readonly,
 )
@@ -536,7 +539,7 @@ def cmd_export(
         fail(f"Cannot open source session: {exc}")
 
     dst = None
-    created_output = False
+    staging = None
     try:
         # Resolve prefixes against the source DB
         anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, tracking_run_ids)
@@ -552,12 +555,13 @@ def cmd_export(
             click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
         click.echo("", err=True)
 
+        # Validate the complete source plan before creating any staged output.
+        prepare_policy_transfer(src, anchor, resolved_scope, skip_tables=skip_set, include_cache=include_cache)
         if not dry_run:
-            try:
-                dst = create_session(output_path)
-                created_output = True
-            except FileExistsError as exc:
-                fail(str(exc))
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            staging = tempfile.TemporaryDirectory(prefix=f".{output_path.name}.transfer-", dir=output_path.parent)
+            staged = Path(staging.name) / output_path.name
+            dst = create_session(staged)
 
         result = export_trials(
             src, dst, anchor,
@@ -567,17 +571,17 @@ def cmd_export(
             on_progress=lambda msg: click.echo(msg, err=True),
             dry_run=dry_run,
         )
-    except ValueError as exc:
-        if dst is not None:
-            dst.close()
+        if not dry_run:
+            _publish_export(dst, staged, output_path)
             dst = None
-        if created_output:
-            output_path.unlink()
+    except (ValueError, OSError, sqlite3.DatabaseError) as exc:
         fail(str(exc))
     finally:
         src.close()
         if dst is not None:
             dst.close()
+        if staging is not None:
+            staging.cleanup()
 
     click.echo("", err=True)
     errors = [t for t in result.tables if t.error]
@@ -602,7 +606,7 @@ def cmd_export(
 @click.option("--capture",   "capture_ids",   multiple=True, metavar="ID", help="Capture ID or prefix to import (default: all).")
 @click.option("--detection", "detection_ids", multiple=True, metavar="ID", help="Detection run ID or prefix to import (default: all).")
 @click.option("--sync-registry", is_flag=True, default=False,
-              help="Also copy camera/skeleton/config data to --registry.")
+              help="Also mirror camera/skeleton/config data in a separate registry transaction.")
 @click.option("--skip-tables", default="", metavar="TABLE,...",
               help="Comma-separated table names to skip.")
 @click.option("--dry-run", is_flag=True, default=False,
@@ -642,43 +646,31 @@ def cmd_import(
     except Exception as exc:
         fail(f"Cannot open source: {exc}")
 
-    # Resolve prefixes against the source DB
-    anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, ())
-
-    try:
-        dst_session = open_session(Path(session_path))
-    except Exception as exc:
-        fail(f"Cannot open session: {exc}")
-
+    dst_session = None
     dst_registry = None
-    if sync_registry:
-        from posetrak.db.db import open_registry
-        try:
-            dst_registry = open_registry(Path(registry_path))
-        except Exception as exc:
-            fail(f"Cannot open registry: {exc}")
-
-    click.echo(f"Source:  {source}", err=True)
-    click.echo(f"Session: {session_path}", err=True)
-    if sync_registry:
-        click.echo(f"Registry: {registry_path}", err=True)
-    if dry_run:
-        click.echo("Mode:    dry-run (no files written)", err=True)
-    if skip_set:
-        click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
-    click.echo("", err=True)
-
-    result = import_trials(
-        src, dst_session, dst_registry, anchor,
-        skip_tables=skip_set,
-        dry_run=dry_run,
-        on_progress=lambda msg: click.echo(msg, err=True),
-    )
-
-    src.close()
-    dst_session.close()
-    if dst_registry is not None:
-        dst_registry.close()
+    try:
+        anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, ())
+        dst_session = _open_transfer_destination(session_path, readonly=dry_run)
+        if sync_registry:
+            dst_registry = _open_transfer_destination(registry_path, readonly=dry_run)
+        click.echo(f"Source:  {source}", err=True)
+        click.echo(f"Session: {session_path}", err=True)
+        if sync_registry:
+            click.echo(f"Registry: {registry_path} (independent transaction)", err=True)
+        if dry_run:
+            click.echo("Mode:    dry-run (no files written)", err=True)
+        if skip_set:
+            click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
+        result = import_trials(src, dst_session, dst_registry, anchor, skip_tables=skip_set,
+                               dry_run=dry_run, on_progress=lambda msg: click.echo(msg, err=True))
+    except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+        fail(str(exc))
+    finally:
+        src.close()
+        if dst_session is not None:
+            dst_session.close()
+        if dst_registry is not None:
+            dst_registry.close()
 
     click.echo("", err=True)
     errors = [t for t in result.tables if t.error]
@@ -690,3 +682,25 @@ def cmd_import(
         click.echo(f"Done. {result.total_rows} rows {'would be ' if dry_run else ''}imported.", err=True)
 
     sys.exit(0 if result.success else 1)
+
+
+def _open_transfer_destination(path, *, readonly=False):
+    """Inspect or write an existing DB without implicit migrations or journal changes."""
+    import sqlite3
+    uri = Path(path).resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rw")
+    connection = sqlite3.connect(uri, uri=True)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys=ON")
+    return connection
+
+
+def _publish_export(connection, staged, destination):
+    """Publish a complete standalone database without replacing a competing output."""
+    import os
+    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if checkpoint and checkpoint[0]:
+        raise ValueError("Cannot checkpoint staged export")
+    connection.execute("PRAGMA journal_mode=DELETE").fetchone()
+    connection.close()
+    # Both paths share a directory/filesystem. A hard link atomically refuses replacement.
+    os.link(staged, destination)

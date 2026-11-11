@@ -193,9 +193,10 @@ def test_failed_migration_rolls_back_every_schema_change(session_db, tmp_path, m
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_trial_export_refuses_policy_before_destination_changes(session_db, tmp_path, dry_run):
+def test_trial_export_refuses_missing_dependencies_before_destination_changes(session_db, tmp_path, dry_run):
     from posetrak.db.db import create_session
     from posetrak.db.trial_export import AnchorSpec, ExportScope, export_trials
+    from posetrak.db.transfer_plan import TransferError
 
     session_db.execute("INSERT INTO mocap_sessions(id,recorded_at) VALUES ('session','test')")
     session_db.execute("INSERT INTO captures(id,session_id,capture_number) VALUES ('capture','session',1)")
@@ -209,9 +210,11 @@ def test_trial_export_refuses_policy_before_destination_changes(session_db, tmp_
     before = list(destination.iterdump())
     foreign_keys = destination.execute("PRAGMA foreign_keys").fetchone()[0]
     try:
-        with pytest.raises(ValueError, match="Trial export refuses policy configuration.*policy-table transfer"):
+        with pytest.raises(TransferError, match="Missing dependency row in camera_modes") as caught:
             export_trials(session_db, destination, AnchorSpec(trial_ids=["trial"]),
                           scope=ExportScope.FULL, dry_run=dry_run)
+        assert caught.value.code == "invalid_dependency"
+        assert caught.value.table == "camera_modes"
         assert list(destination.iterdump()) == before
         assert destination.execute("PRAGMA foreign_keys").fetchone()[0] == foreign_keys
         assert load_time_map(session_db, config).document == document()

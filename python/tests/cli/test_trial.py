@@ -407,7 +407,7 @@ class TestTrialList:
 
 class TestExportCommand:
     @pytest.mark.parametrize("dry_run", [False, True])
-    def test_policy_export_refusal_leaves_no_output_and_can_be_retried(
+    def test_incomplete_policy_export_leaves_no_output_and_can_be_retried(
         self, cli_runner: CliRunner, tmp_path: Path, monkeypatch, dry_run: bool,
     ) -> None:
         from posetrak.db.time_maps import import_time_map
@@ -442,8 +442,7 @@ class TestExportCommand:
         for _ in range(2):
             result = cli_runner.invoke(main, args)
             assert result.exit_code != 0
-            assert f"Trial export refuses policy configuration {config}" in result.output
-            assert "complete policy-table transfer is not supported" in result.output
+            assert "extrinsic entry" in result.output
             assert "Traceback" not in result.output and "FileExistsError" not in result.output
             assert not output.exists()
             assert isinstance(result.exception, SystemExit)

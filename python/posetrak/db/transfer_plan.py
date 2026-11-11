@@ -98,6 +98,15 @@ CHILDREN = (
     ("dot_assignment_edits", "trial_id", "trials", "id"),
 )
 SOFT_PARENTS = (
+    ("capture_subjects", "capture_id", "captures"),
+    ("detection_track_assignments", "shot_video_id", "capture_videos"),
+    ("detection_track_assignments", "subject_id", "capture_subjects"),
+    ("dot_assignment_edits", "subject_id", "capture_subjects"),
+    ("dot_assignment_proposals", "subject_id", "capture_subjects"),
+    ("tracking_run_persons", "subject_id", "capture_subjects"),
+    ("keypoint_obs_quality", "seg_run_id", "seg_quality_runs"),
+    ("keypoint_obs_quality", "shot_video_id", "capture_videos"),
+    ("frame_cache_entries", "detection_run_id", "detection_runs"),
     ("captures", "default_tracker_config_id", "tracker_configs"),
     ("trials", "default_tracker_config_id", "tracker_configs"),
     ("session_cameras", "camera_instance_id", "camera_instances"),
@@ -204,6 +213,9 @@ class _Closure:
                     self.add(parent, predicate, values, required=True)
         for child, field, parent in SOFT_PARENTS:
             values = self.values(child, field)
+            if (child, field) == ("frame_cache_entries", "detection_run_id"):
+                # Unlinked cache entries use an empty-string sentinel, not NULL.
+                values.discard("")
             if values:
                 self.select_values(parent, "id", values, required=True)
 

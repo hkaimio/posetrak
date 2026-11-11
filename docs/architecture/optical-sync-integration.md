@@ -1040,3 +1040,18 @@ requested output, checkpoints/closes a standalone SQLite database, then publishe
 with an atomic no-replace hard link. Publication failure removes only staging;
 preexisting or concurrently created output files are preserved. The filesystem
 must support hard links; failure is reported without replacing the destination.
+
+
+The schema-driven transfer drift guard classifies every session table, including
+embedded registry tables, against the actual CHILDREN/SOFT_PARENTS/REGISTRY_TABLES
+rules and declared SQLite foreign keys. Exact named exceptions distinguish
+optional/manual traversal from omitted machine-local settings, transports and
+worker heartbeats. Every undeclared _id/_ids column or documented table reference
+must have a soft-parent edge or a reasoned exact column exception. Local detector
+indices, packed arrays, composite model/revision keys and polymorphic identities
+are explicitly explained. Stale links/exceptions and injected future tables,
+columns or documented references fail with their names. New children and
+self-references cannot classify themselves; excluded tables do not make their
+parents portable. Registry additions also require mirror classification.
+The guard scans column-adjacent and explicit named schema comments; it does not
+infer IDs inside arbitrary JSON or unfamiliar documentation syntax.

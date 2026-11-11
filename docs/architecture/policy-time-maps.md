@@ -163,3 +163,27 @@ to test both the core-only environment and the installed-decoder boundary.
 
 Physical shutter/optical calibration, prediction beyond the qualified bracketed
 gap envelope and statistical timing covariance remain separate qualifications.
+
+The ordinal camera compatibility methods carry native deprecation attributes or
+Python deprecation markers. New callers bind a verified producer through
+SyncJobContext.bind_video and use BoundFrameClock; compatibility results remain
+unchanged.
+
+
+## Native wire boundary source gate
+
+The native test binary scans clock and reader implementations and their headers,
+including newly added time_map, sync_ and session_reader files. It rejects
+nlohmann/JSON node operations outside an explicit boundary-file allowlist:
+core/time_map.cpp and its header, core/sync_job_wire.cpp, camera archive
+implementation/header, db/session_reader.cpp, and the OpenPose and legacy sync
+input implementation/headers. The allowlist and each reason live in
+cpp/tests/test_timing_source_boundary.cpp.
+
+The mixed boundary files also have scoped checks: the typed clock section and
+helpers, ReaderTiming, each of the four read implementations, Camera::frame_time,
+and OpenPose's timing block cannot construct or serialize JSON. A source rename
+or missing checked function fails instead of silently dropping coverage.
+Mutation checks inject wire operations into otherwise typed code and verify that
+the detector rejects them. This test runs with the unfiltered native suite through
+Meson; it complements the Python query test that disables JSON operations.

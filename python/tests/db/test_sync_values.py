@@ -187,3 +187,10 @@ def test_native_measurement_queries_stay_on_typed_path():
     for measurement_path in (clock, bound, loop):
         for wire_operation in ("Json::", "nlohmann::", ".dump(", ".document(", "to_wire("):
             assert wire_operation not in measurement_path, wire_operation
+
+def test_ordinal_compatibility_methods_declare_bound_clock_replacement():
+    from app.setup.db_context import SyncTable
+    from posetrak.sync.table import PolicySyncTable
+    for facade in (SyncTable, PolicySyncTable):
+        for name in ("lookup", "frame_to_global_time"):
+            assert "BoundFrameClock" in getattr(facade, name).__deprecated__

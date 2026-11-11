@@ -14,6 +14,7 @@ test_sources = files(
   'test_skeleton.cpp',
   'test_camera.cpp',
   'test_typed_time_map.cpp',
+  'test_timing_source_boundary.cpp',
   'test_observation.cpp',
   'test_config.cpp',
 
@@ -139,6 +140,11 @@ if host_machine.system() == 'windows'
   benchmark_platform_deps += meson.get_compiler('cpp').find_library('psapi')
 endif
 executable('time-map-benchmark', 'time_map_benchmark.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep, sqlite3_dep] + benchmark_platform_deps,
+)
+
+executable('time-map-memory', 'time_map_memory.cpp',
   include_directories: posetrak_inc,
   dependencies: [posetrak_dep, sqlite3_dep] + benchmark_platform_deps,
 )

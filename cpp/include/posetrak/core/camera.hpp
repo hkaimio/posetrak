@@ -140,8 +140,11 @@ class Camera {
     std::string const& policy_video_id() const { return policy_video_id_; }
     std::shared_ptr<TimeMap const> const& policy_time_map() const { return time_map_; }
     nlohmann::json policy_document() const { return time_map_->document(); }
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
     TimeEstimate frame_time(std::int64_t frame, std::string const& index_space_id) const;
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
     nlohmann::json time_for_frame(uint32_t frame, std::string const& index_space_id) const;
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
     nlohmann::json time_for_observation(uint32_t frame, std::string const& index_space_id,
                                         nlohmann::json const& location) const;
 
@@ -149,6 +152,7 @@ class Camera {
     /// @param frame_idx Frame index (0-based)
     /// @return Timestamp in seconds
     /// @note Uses sync points if available, otherwise falls back to uniform FPS
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
     double get_timestamp(uint32_t frame_idx) const;
 
     /// @brief Get frame index at given timestamp (inverse lookup)
@@ -160,6 +164,7 @@ class Camera {
     ///       using the rate from the nearest two sync points (or FPS if only one sync point).
     ///       Without sync points: uses uniform FPS from start_frame.
     ///       Returns std::nullopt only if backward extrapolation would result in frame < 0.
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
     std::optional<uint32_t> get_frame_at_time(double timestamp) const;
 
     // --- Projection API ---

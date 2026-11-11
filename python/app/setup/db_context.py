@@ -11,6 +11,8 @@ own connections.  A single transaction is held open within each page so that
 
 from __future__ import annotations
 
+from warnings import deprecated
+
 import bisect
 import logging
 import sqlite3
@@ -114,6 +116,7 @@ class SyncTable:
             fps = fps_by_video.get(vid_id, 0.0)
             self._tables[vid_id] = (timestamps, frames, fps)
 
+    @deprecated("Use SyncJobContext.bind_video and BoundFrameClock for new callers", category=None)
     def lookup(self, timestamp_s: float, shot_video_id: str) -> int | None:
         """Return the video frame index for *shot_video_id* at *timestamp_s*.
 
@@ -157,6 +160,7 @@ class SyncTable:
             return frames[idx]
         return frames[idx - 1]
 
+    @deprecated("Use SyncJobContext.bind_video and BoundFrameClock for new callers", category=None)
     def frame_to_global_time(self, frame_idx: int, shot_video_id: str) -> float | None:
         """Return the approximate global timestamp for a local frame index.
 

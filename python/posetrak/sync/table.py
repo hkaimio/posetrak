@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compatibility surfaces that retain policy enforcement and legacy provenance."""
 
+from warnings import deprecated
 from dataclasses import replace
 from .time_map import FrameAddress, ImageLocation, TimeEstimate
 from .values import TimingUncertainty
@@ -12,6 +13,7 @@ class PolicySyncTable:
         self.timeline = timeline
         self.policy_aware = True
 
+    @deprecated("Use SyncJobContext.bind_video and BoundFrameClock for new callers", category=None)
     def lookup(self, timestamp_s, shot_video_id, *, selection="nearest", index_space_id=None):
         if index_space_id != self.ledger(shot_video_id)["id"]:
             raise ValueError(
@@ -20,6 +22,7 @@ class PolicySyncTable:
         estimate = self.timeline.frame_at_time(shot_video_id, timestamp_s, selection=selection)
         return estimate.frame_address["ordinal"] if estimate.usable else None
 
+    @deprecated("Use SyncJobContext.bind_video and BoundFrameClock for new callers", category=None)
     def frame_to_global_time(self, frame_idx, shot_video_id, *, index_space_id=None):
         if index_space_id is None:
             raise ValueError(

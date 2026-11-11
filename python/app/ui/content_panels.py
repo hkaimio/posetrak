@@ -881,15 +881,20 @@ class CapturePanel(QWidget):
             # Load sync table into the scrubber so global time slider appears
             if has_sync:
                 sync_id = syncs[0]["id"]
-                from posetrak.db.time_maps import require_legacy_consumer
-                require_legacy_consumer(self._conn, sync_id, "Capture scrubber OpenCV decoder")
-                sp_rows = self._conn.execute(
-                    "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
-                    "FROM sync_points sp "
-                    "JOIN capture_videos cv ON cv.id = sp.shot_video_id "
-                    "WHERE sp.sync_config_id = ? ORDER BY sp.shot_video_id, sp.video_frame",
-                    (sync_id,),
-                ).fetchall()
+                from posetrak.db.sync_repository import SyncConfigRepository
+                legacy_timing = SyncConfigRepository(self._conn).load_legacy(
+                    sync_id,
+                    consumer='Capture scrubber OpenCV decoder',
+                )
+                sp_rows = legacy_timing.records(
+                    (
+                        ('shot_video_id', 'shot_video_id'),
+                        ('video_frame', 'video_frame'),
+                        ('timestamp_s', 'timestamp_s'),
+                        ('actual_fps', 'actual_fps'),
+                    ),
+                    order_by=('shot_video_id', 'video_frame'),
+                )
                 if sp_rows:
                     fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0)
                                     for r in sp_rows}
@@ -1000,15 +1005,20 @@ class CapturePanel(QWidget):
         if not has_sync or self._scrubber is None:
             return
         sync_id = syncs[0]["id"]
-        from posetrak.db.time_maps import require_legacy_consumer
-        require_legacy_consumer(self._conn, sync_id, "Capture scrubber OpenCV decoder")
-        sp_rows = self._conn.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos cv ON cv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ? ORDER BY sp.shot_video_id, sp.video_frame",
-            (sync_id,),
-        ).fetchall()
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
+            sync_id,
+            consumer='Capture scrubber OpenCV decoder',
+        )
+        sp_rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+            order_by=('shot_video_id', 'video_frame'),
+        )
         if not sp_rows:
             return
         fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in sp_rows}
@@ -4247,15 +4257,19 @@ class PersonCropGridWidget(QWidget):
             (seq["shot_id"],),
         ).fetchall()
 
-        from posetrak.db.time_maps import require_legacy_consumer
-        require_legacy_consumer(self._conn, seq["sync_config_id"], "Sequence view OpenCV decoder")
-        sp_rows = self._conn.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos cv ON cv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (seq["sync_config_id"],),
-        ).fetchall()
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
+            seq['sync_config_id'],
+            consumer='Sequence view OpenCV decoder',
+        )
+        sp_rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+        )
         if sp_rows:
             points = [
                 SyncPoint(
@@ -7560,18 +7574,23 @@ class ObjectCropGridWidget(QWidget):
         if seq is None:
             root.addWidget(QLabel("Sequence not found."))
             return
-        from posetrak.db.time_maps import require_legacy_consumer
-        require_legacy_consumer(self._conn, seq["sync_config_id"], "Object sequence view OpenCV decoder")
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
+            seq['sync_config_id'],
+            consumer='Object sequence view OpenCV decoder',
+        )
         self._shot_id = seq["shot_id"]
         self._time_start_s = seq["time_start_s"]
         self._time_end_s = seq["time_end_s"]
 
-        sp_rows = self._conn.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (seq["sync_config_id"],),
-        ).fetchall()
+        sp_rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+        )
         points = [
             SyncPoint(camera_instance_id="", shot_video_id=r["shot_video_id"],
                       video_frame=r["video_frame"], timestamp_s=r["timestamp_s"])

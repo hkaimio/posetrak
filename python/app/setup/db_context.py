@@ -606,34 +606,16 @@ class DBContext:
         return [(r["id"], r["created_by"] or "") for r in rows]
 
     def load_sync_config(self, config_id: str) -> SyncTable | None:
-        """Load a specific sync config into a SyncTable."""
-        from posetrak.db.time_maps import load_time_map
-        timeline = load_time_map(self._conn, config_id)
-        if timeline is not None:
+        """Load the selected configuration through the repository."""
+        from posetrak.db.sync_repository import SyncConfigRepository, PolicyConfig
+        config = SyncConfigRepository(self._conn).load(config_id)
+        if isinstance(config, PolicyConfig):
             from posetrak.sync.table import PolicySyncTable
-            return PolicySyncTable(timeline)
-
-        rows = self._conn.execute(
-            "SELECT sp.camera_instance_id, sp.shot_video_id, "
-            "sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (config_id,),
-        ).fetchall()
-        if not rows:
+            return PolicySyncTable(config.clock())
+        if not config.anchors:
             return None
-        points = [
-            SyncPoint(
-                camera_instance_id=r["camera_instance_id"],
-                shot_video_id=r["shot_video_id"],
-                video_frame=r["video_frame"],
-                timestamp_s=r["timestamp_s"],
-            )
-            for r in rows
-        ]
-        fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in rows}
-        return SyncTable(points, fps_by_video)
+        return SyncTable(list(config.anchors),
+                         {video: float(fps or 30.0) for video, fps in config.fps_by_video})
 
     def get_active_sync(self, shot_id: str) -> SyncTable | None:
         """Return a ``SyncTable`` for the best available sync config, or ``None``.

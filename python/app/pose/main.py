@@ -840,8 +840,11 @@ class PoseExtractionWindow(QMainWindow):
         if self._session is None or self._shot_id is None:
             return
         if self._sync_config_id:
-            from posetrak.db.time_maps import require_legacy_consumer
-            require_legacy_consumer(self._session, self._sync_config_id, "Pose preview OpenCV decoder")
+            from posetrak.db.sync_repository import SyncConfigRepository
+            legacy_timing = SyncConfigRepository(self._session).load_legacy(
+                self._sync_config_id,
+                consumer='Pose preview OpenCV decoder',
+            )
 
         rows = self._session.execute(
             "SELECT sv.id, sv.file_path, sv.actual_fps, ci.label "
@@ -856,12 +859,14 @@ class PoseExtractionWindow(QMainWindow):
         # Build per-camera sync anchors from the current sync config (if any)
         anchors: dict[str, tuple[int, float]] = {}
         if self._sync_config_id:
-            sp_rows = self._session.execute(
-                "SELECT shot_video_id, video_frame, timestamp_s "
-                "FROM sync_points WHERE sync_config_id = ? "
-                "ORDER BY shot_video_id, video_frame",
-                (self._sync_config_id,),
-            ).fetchall()
+            sp_rows = legacy_timing.records(
+                (
+                    ('shot_video_id', 'shot_video_id'),
+                    ('video_frame', 'video_frame'),
+                    ('timestamp_s', 'timestamp_s'),
+                ),
+                order_by=('shot_video_id', 'video_frame'),
+            )
             for sp in sp_rows:
                 svid = sp["shot_video_id"]
                 if svid not in anchors:

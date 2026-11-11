@@ -176,7 +176,7 @@ The native test binary scans clock and reader implementations and their headers,
 including newly added time_map, sync_ and session_reader files. It rejects
 nlohmann/JSON node operations outside an explicit boundary-file allowlist:
 core/time_map.cpp and its header, core/sync_job_wire.cpp, camera archive
-implementation/header, db/session_reader.cpp, and the OpenPose and legacy sync
+implementation/header, db/session_reader.cpp, db/sync_repository.cpp, and the OpenPose and legacy sync
 input implementation/headers. The allowlist and each reason live in
 cpp/tests/test_timing_source_boundary.cpp.
 

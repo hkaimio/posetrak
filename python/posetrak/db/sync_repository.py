@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import sqlite3
 
 from posetrak.sync.job import ConsumerRequirements, SyncReferenceError
-from posetrak.sync.legacy import SyncPoint, SyncTable
+from posetrak.sync.legacy import SyncPoint, SyncTable, LegacyVideo, LegacyRecord
 from posetrak.sync.time_map import TimeMap
 from posetrak.sync.values import ParsedTimeMap, SyncLoadError
 
@@ -40,9 +40,72 @@ class LegacyConfig:
     anchors: tuple[SyncPoint, ...]
     fps_by_video: tuple[tuple[str, float | None], ...]
     format: str = LEGACY
+    videos: tuple[LegacyVideo, ...] = ()
+    camera_labels: tuple[tuple[str, str | None], ...] = ()
+    session_labels: tuple[tuple[str, str | None], ...] = ()
 
     def table(self):
-        return SyncTable(list(self.anchors), {video: float(fps) for video, fps in self.fps_by_video})
+        return SyncTable(
+            list(self.anchors), {video: float(fps) for video, fps in self.fps_by_video}
+        )
+
+    def video_ids(self):
+        return tuple(video for video, _ in self.fps_by_video)
+
+    def records(
+        self,
+        columns,
+        *,
+        video_id=None,
+        camera_id=None,
+        video_camera_id=None,
+        capture_id=None,
+        order_by=(),
+        limit=None,
+        require_camera=None,
+    ):
+        """Project immutable legacy anchors into the data shapes used by compatibility readers."""
+        videos = {v.video_id: v for v in self.videos}
+        fps = dict(self.fps_by_video)
+        labels = dict(self.camera_labels)
+        session_labels = dict(self.session_labels)
+        rows = []
+        for anchor in self.anchors:
+            video = videos.get(anchor.shot_video_id)
+            actual_camera = video.camera_id if video else anchor.camera_instance_id
+            actual_capture = video.capture_id if video else self.capture_id
+            if (
+                (video_id is not None and anchor.shot_video_id != video_id)
+                or (camera_id is not None and anchor.camera_instance_id != camera_id)
+                or (video_camera_id is not None and actual_camera != video_camera_id)
+                or (capture_id is not None and actual_capture != capture_id)
+            ):
+                continue
+            if require_camera == "stored" and anchor.camera_instance_id not in labels:
+                continue
+            if require_camera == "video" and actual_camera not in labels:
+                continue
+            data = {
+                "camera_instance_id": anchor.camera_instance_id,
+                "shot_video_id": anchor.shot_video_id,
+                "video_frame": anchor.video_frame,
+                "timestamp_s": anchor.timestamp_s,
+                "actual_fps": fps.get(anchor.shot_video_id),
+                "video_camera_instance_id": actual_camera,
+                "file_path": video.file_path if video else None,
+                "video_label": labels.get(actual_camera),
+                "cam_label": session_labels.get(anchor.camera_instance_id),
+            }
+            rows.append(data)
+        if order_by:
+            rows.sort(key=lambda row: tuple((row[key] is not None, row[key]) for key in order_by))
+        if limit is not None:
+            rows = rows[:limit]
+        fields, names = zip(*columns)
+        return tuple(LegacyRecord(tuple(names), tuple(row[key] for key in fields)) for row in rows)
+
+    def first_record(self, columns, **kwargs):
+        return next(iter(self.records(columns, limit=1, **kwargs)), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,7 +177,49 @@ class SyncConfigRepository:
         ).fetchall()
         anchors = tuple(SyncPoint(row[0], row[1], row[2], row[3]) for row in rows)
         fps = tuple(sorted({row[1]: row[4] for row in rows}.items()))
-        return LegacyConfig(config_id, capture, anchors, fps)
+        video_columns = {
+            r[1] for r in self._connection.execute("PRAGMA table_info(capture_videos)")
+        }
+        selection = [
+            field if field in video_columns else "NULL"
+            for field in ("id", "shot_id", "camera_instance_id", "file_path", "actual_fps")
+        ]
+        ids = tuple(dict.fromkeys(anchor.shot_video_id for anchor in anchors))
+        videos = ()
+        if ids:
+            rows = self._connection.execute(
+                "SELECT "
+                + ",".join(selection)
+                + " FROM capture_videos WHERE id IN ("
+                + ",".join("?" for _ in ids)
+                + ")",
+                ids,
+            ).fetchall()
+            videos = tuple(LegacyVideo(*row) for row in rows)
+        tables = {
+            r[0]
+            for r in self._connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        labels, session_labels = (), ()
+        if "camera_instances" in tables:
+            labels = tuple(
+                tuple(row)
+                for row in self._connection.execute("SELECT id,label FROM camera_instances")
+            )
+            session_labels = labels
+            if {"session_cameras", "captures"} <= tables:
+                session_labels = tuple(
+                    tuple(row)
+                    for row in self._connection.execute(
+                        "SELECT ci.id,COALESCE(sc.label,ci.label) FROM camera_instances ci "
+                        "LEFT JOIN session_cameras sc ON sc.camera_instance_id=ci.id AND "
+                        "sc.session_id=(SELECT session_id FROM captures WHERE id=?)",
+                        (capture,),
+                    )
+                )
+        return LegacyConfig(
+            config_id, capture, anchors, fps, LEGACY, videos, labels, session_labels
+        )
 
     def _policy(self, config_id, capture, requirements):
         from .time_maps import _load_policy_payload
@@ -132,6 +237,8 @@ class SyncConfigRepository:
             ).fetchone()
             if (
                 row is None
+                or not isinstance(row[3], int)
+                or not isinstance(row[4], int)
                 or row[0] != capture
                 or row[1] != video.camera_id
                 or (video.mode_id is not None and row[2] != video.mode_id)

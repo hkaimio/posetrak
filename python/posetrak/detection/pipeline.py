@@ -420,16 +420,21 @@ class DetectionPipeline:
 
     def _load_cameras(self) -> tuple[list[CameraInfo], SyncTable]:
         """Load shot videos and build a SyncTable from all sync points."""
-        from posetrak.db.time_maps import require_legacy_consumer
-        require_legacy_consumer(self._session, self._sync_config_id, "OpenCV detection producer")
-        sp_rows = self._session.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ? AND sv.shot_id = ? "
-            "ORDER BY sp.shot_video_id, sp.video_frame",
-            (self._sync_config_id, self._shot_id),
-        ).fetchall()
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(self._session).load_legacy(
+            self._sync_config_id,
+            consumer='OpenCV detection producer',
+        )
+        sp_rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+            capture_id=self._shot_id,
+            order_by=('shot_video_id', 'video_frame'),
+        )
 
         sync_points: list[SyncPoint] = []
         fps_by_video: dict[str, float] = {}
@@ -449,16 +454,7 @@ class DetectionPipeline:
 
         sync_table = SyncTable(sync_points, fps_by_video)
 
-        cam_rows = self._session.execute(
-            "SELECT sv.id, sv.camera_instance_id, sv.file_path, sv.actual_fps,"
-            "       COALESCE(ci.label, sv.camera_instance_id) AS camera_label "
-            "FROM capture_videos sv "
-            "LEFT JOIN camera_instances ci ON ci.id = sv.camera_instance_id "
-            "WHERE sv.id IN (SELECT DISTINCT shot_video_id FROM sync_points WHERE sync_config_id = ?) "
-            "  AND sv.shot_id = ? "
-            "ORDER BY sv.camera_instance_id",
-            (self._sync_config_id, self._shot_id),
-        ).fetchall()
+        cam_rows = self._session.execute('SELECT sv.id, sv.camera_instance_id, sv.file_path, sv.actual_fps,       COALESCE(ci.label, sv.camera_instance_id) AS camera_label FROM capture_videos sv LEFT JOIN camera_instances ci ON ci.id = sv.camera_instance_id WHERE sv.id IN (' + (",".join("?" for _ in legacy_timing.video_ids()) or "NULL") + ')   AND sv.shot_id = ? ORDER BY sv.camera_instance_id', (*legacy_timing.video_ids(), self._shot_id)).fetchall()
 
         cameras = []
         for row in cam_rows:

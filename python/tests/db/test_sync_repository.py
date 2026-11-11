@@ -115,12 +115,14 @@ def test_pre_format_schema_uses_explicit_legacy_adapter():
     assert value.table().frame_to_global_time(130, "video") == 3.0
 
 
-@pytest.mark.parametrize("corruption", ["camera", "source", "ledger-key"])
+@pytest.mark.parametrize("corruption", ["camera", "source", "ledger-key", "bounds"])
 def test_repository_rejects_corrupt_stored_bindings(labelled_session, corruption):
     conn = labelled_session
     key = config_id(conn)
     if corruption == "camera":
         conn.execute("UPDATE capture_videos SET camera_instance_id='wrong' WHERE id='video'")
+    elif corruption == "bounds":
+        conn.execute("UPDATE capture_videos SET first_video_frame='invalid' WHERE id='video'")
     elif corruption == "source":
         conn.execute("UPDATE sync_frame_ledgers SET source_sha256='wrong'")
     else:
@@ -128,3 +130,35 @@ def test_repository_rejects_corrupt_stored_bindings(labelled_session, corruption
         conn.execute("UPDATE sync_map_videos SET ledger_id='wrong'")
     with pytest.raises(SyncLoadError):
         SyncConfigRepository(conn).load_policy(key)
+
+
+def test_legacy_projection_keeps_frame_order_aliases_and_tuple_access(labelled_session):
+    conn = labelled_session
+    conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('legacy','capture')")
+    conn.execute("INSERT INTO sync_points VALUES ('legacy','stored-camera','video',30,2.0)")
+    conn.execute("INSERT INTO sync_points VALUES ('legacy','stored-camera','video',10,1.0)")
+    value = SyncConfigRepository(conn).load_legacy("legacy", consumer="Projection fixture")
+    columns = (
+        ("video_frame", "frame"),
+        ("timestamp_s", "time"),
+        ("video_camera_instance_id", "camera"),
+    )
+    rows = value.records(
+        columns, order_by=("video_frame",), video_camera_id="camera", capture_id="capture"
+    )
+    assert [tuple(row) for row in rows] == [(10, 1.0, "camera"), (30, 2.0, "camera")]
+    assert dict(rows[0]) == {"frame": 10, "time": 1.0, "camera": "camera"}
+    assert value.first_record(columns, order_by=("video_frame",))["frame"] == 10
+    assert value.records(columns, camera_id="camera") == ()
+    assert value.video_ids() == ("video",)
+
+
+def test_legacy_projection_keeps_unknown_fps_for_consumers(labelled_session):
+    conn = labelled_session
+    conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('legacy','capture')")
+    conn.execute("INSERT INTO sync_points VALUES ('legacy','camera','video',10,1.0)")
+    value = SyncConfigRepository(conn).load_legacy("legacy", consumer="Projection fixture")
+    from dataclasses import replace
+
+    value = replace(value, fps_by_video=(("video", None),))
+    assert value.first_record((("actual_fps", "fps"),))["fps"] is None

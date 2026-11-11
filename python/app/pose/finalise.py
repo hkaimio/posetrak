@@ -109,16 +109,20 @@ def finalise_to_db(
 
     Returns the list of new sequence IDs (one per person).
     """
-    from posetrak.db.time_maps import require_legacy_consumer
-    require_legacy_consumer(session, sync_config_id, "Detection finalisation")
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(session).load_legacy(
+        sync_config_id,
+        consumer='Detection finalisation',
+    )
     # Build SyncTable from DB
-    rows = session.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-        "FROM sync_points sp "
-        "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ?",
-        (sync_config_id,),
-    ).fetchall()
+    rows = legacy_timing.records(
+        (
+            ('shot_video_id', 'shot_video_id'),
+            ('video_frame', 'video_frame'),
+            ('timestamp_s', 'timestamp_s'),
+            ('actual_fps', 'actual_fps'),
+        ),
+    )
 
     points = [
         SyncPoint(
@@ -558,8 +562,11 @@ def finalise_object_to_db(
 
     shot_id = run["shot_id"]
     sync_config_id = run["sync_config_id"]
-    from posetrak.db.time_maps import require_legacy_consumer
-    require_legacy_consumer(session, sync_config_id, "Object detection finalisation")
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(session).load_legacy(
+        sync_config_id,
+        consumer='Object detection finalisation',
+    )
     time_start_s = float(run["time_start_s"])
     time_end_s = float(run["time_end_s"])
     config = json.loads(run["config_json"] or "{}")
@@ -643,13 +650,14 @@ def finalise_object_to_db(
         )
 
     # Build SyncTable + camera_instance_id lookup, same as finalise_to_db.
-    rows = session.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-        "FROM sync_points sp "
-        "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ?",
-        (sync_config_id,),
-    ).fetchall()
+    rows = legacy_timing.records(
+        (
+            ('shot_video_id', 'shot_video_id'),
+            ('video_frame', 'video_frame'),
+            ('timestamp_s', 'timestamp_s'),
+            ('actual_fps', 'actual_fps'),
+        ),
+    )
     points = [
         SyncPoint(
             camera_instance_id="", shot_video_id=r["shot_video_id"],

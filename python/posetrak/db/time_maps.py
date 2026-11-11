@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Transactional, append-only policy time-map storage and frame-space registration."""
 from copy import deepcopy
-from warnings import deprecated
 import hashlib
 import json
 from pathlib import Path
@@ -11,13 +10,6 @@ from posetrak.sync.time_map import TimeMap
 from .db import generate_id
 
 FORMAT = "policy-time-map-v1"
-
-
-@deprecated("Use SyncConfigRepository.load_legacy with a consumer name", category=None)
-def require_legacy_consumer(session, config_id, consumer):
-    """Deprecated compatibility forwarder to the repository admission helper."""
-    from .sync_repository import SyncConfigRepository
-    SyncConfigRepository(session).load_legacy(config_id, consumer=consumer)
 
 
 def import_analysis_time_map(session, capture_id, result, *, consumer_capabilities, **kwargs):

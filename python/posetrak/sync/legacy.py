@@ -167,3 +167,27 @@ class SyncTable:
         if not all_ts:
             return None
         return (min(all_ts), max(all_ts))
+
+
+@dataclass(frozen=True, slots=True)
+class LegacyVideo:
+    video_id: str
+    capture_id: str | None
+    camera_id: str | None
+    file_path: str | None
+    fps: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class LegacyRecord:
+    columns: tuple[str, ...]
+    values: tuple[object, ...]
+
+    def __getitem__(self, key):
+        return self.values[self.columns.index(key)] if isinstance(key, str) else self.values[key]
+
+    def __iter__(self):
+        return iter(self.values)
+
+    def keys(self):
+        return self.columns

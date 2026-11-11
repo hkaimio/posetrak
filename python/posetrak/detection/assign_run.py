@@ -97,10 +97,12 @@ def _subtract(first: int, last: int, taken: list[tuple[int, int]]) -> list[tuple
 
 def load_sync(conn: sqlite3.Connection, sync_id: str) -> SyncTable:
     """The sync table of one sync configuration."""
-    from posetrak.db.time_maps import require_legacy_consumer
-    from posetrak.db.sync_lookup import load_sync_table
-    require_legacy_consumer(conn, sync_id, "Detection assignment frame producer")
-    return load_sync_table(conn, sync_id)
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(conn).load_legacy(
+        sync_id,
+        consumer='Detection assignment frame producer',
+    )
+    return legacy_timing.table()
 
 
 

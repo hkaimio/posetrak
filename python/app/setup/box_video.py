@@ -334,16 +334,12 @@ def load_capture_cameras(conn: sqlite3.Connection, capture_id: str) -> tuple[lis
         ).fetchone()
         if sync_cfg is None:
             raise BoxVideoError("The capture has no sync configuration; synchronise the videos first")
-        from posetrak.db.time_maps import require_legacy_consumer
-        require_legacy_consumer(conn, sync_cfg["id"], "Box-video OpenCV decoder")
-        points = [
-            SyncPoint(camera_instance_id="", shot_video_id=r["shot_video_id"],
-                      video_frame=r["video_frame"], timestamp_s=r["timestamp_s"])
-            for r in conn.execute(
-                "SELECT shot_video_id, video_frame, timestamp_s FROM sync_points "
-                "WHERE sync_config_id = ?", (sync_cfg["id"],),
-            )
-        ]
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(conn).load_legacy(
+            sync_cfg['id'],
+            consumer='Box-video OpenCV decoder',
+        )
+        points = list(legacy_timing.anchors)
         unsynced = [c.label for c in cams if not any(p.shot_video_id == c.video_id for p in points)]
         if unsynced:
             raise BoxVideoError(f"No sync points for camera(s): {', '.join(unsynced)}")

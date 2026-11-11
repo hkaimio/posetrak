@@ -97,7 +97,7 @@ keypoint is expressed in the calibration's pixel coordinates.
 Python and C++ use immutable clocks, explicit producer bindings and returned
 timing reports. The Python entry point reads body labels. Native tracker readers
 share one context for labels, dots, keypoint candidates and keypoint choice.
-Existing legacy admission guards remain active.
+Legacy-only consumers use the repository admission helper.
 
 ### Configuration and job binding
 
@@ -227,8 +227,8 @@ and optional bounded samples. All-rejected input returns an empty payload with i
 report. `ObservationReadError` retains a partial report when a malformed payload
 prevents completion. Nothing writes a timing summary to stderr in this entry point.
 
-The Python repository and chunked delivery interfaces remain proposed. Current
-`require_legacy_consumer` guards and legacy loader behavior are unchanged.
+The repository is implemented; chunked delivery remains proposed. Legacy-only
+consumers call load_legacy with their consumer name; manual timing meanings are unchanged.
 
 Native clock API:
 
@@ -590,8 +590,8 @@ The existing Python visualization and ingestion paths have different loading cos
 | Current Python path | Work for five policy videos |
 |---|---|
 | `sync_lookup.load_sync_table` or `DBContext.load_sync_config` -> `load_time_map` -> `TimeMap` -> `PolicySyncTable` | 1 map reconstruction and 5 ledger parses per call; no cross-camera whole-document comparison |
-| `load_session.load_sync_from_session` -> `require_legacy_consumer` -> `load_time_map` | 1 map reconstruction and 5 ledger parses, then refusal before legacy anchor loading |
-| `load_session.load_observations_from_session` -> sequence config -> same guard | 1 map reconstruction and 5 ledger parses, then refusal before `fetchall`; no policy observations returned |
+| load_session.load_sync_from_session -> repository.load_legacy | Header-only policy refusal before anchor or ledger loading |
+| load_session.load_observations_from_session -> repository.load_legacy | Header-only policy refusal before observation loading |
 | `register_observation_space` -> `load_time_map` | 1 map/5 ledger parses per registration; five separate video registrations mean 5 maps/25 parses. This is ingestion, not a tracking reader job. |
 
 The Python loader decodes the stored wire payload once; `TimeMap` validates it
@@ -673,7 +673,7 @@ four real readers with camera setup included.
 ## Repository admission and portable trial design
 
 The Python and native repositories and core-owned legacy types are implemented.
-Guarded-consumer migration, transfer and storage changes remain proposed. This
+Legacy-only consumer admission is implemented; transfer and storage changes remain proposed. This
 interface does not
 enable policy timing in image producers, change capture/detection behavior, or
 change the database schema. SQL-restricted windows and streaming remain separate.
@@ -707,7 +707,7 @@ preserved in the existing refusal message. Legacy loading takes no ConsumerRequi
 the complete policy graph and raise `SyncLoadError` for corruption. There is no
 fallback from corrupt policy to anchors or FPS. A pre-policy schema without the
 format column is admitted only by the explicit legacy schema adapter. Existing
-`require_legacy_consumer` callers migrate to `load_legacy`, rather than keeping a
+`require_legacy_consumer` callers use `load_legacy`, rather than keeping a
 second independent format check.
 
 No process-global cache is added. Camera setup loads one repository result, the
@@ -750,8 +750,8 @@ targets obtain anchors from the returned `LegacyConfig`, never SQL.
 | `tools/blender/make_blender_proxy_videos.py: main` | `load_legacy` |
 | `tools/prototypes/prototype_dot_blob_detector.py: main` | `load_legacy`; being a prototype does not exempt its active timing reader |
 
-The current function `require_legacy_consumer` becomes a deprecated forwarding
-adapter during migration, then is removed after its last call site migrates.
+Legacy-only consumers call load_legacy directly. The obsolete compatibility
+forwarder is removed after all internal call sites have migrated.
 Legacy JSON file loaders remain explicit legacy wire adapters, not database
 repository substitutes. Camera archive parsing remains a serialization boundary.
 
@@ -868,11 +868,10 @@ its existing behavior.
 | One validated manifest per configuration, listing summary in `sync_configs` | New manifest table/column and explicit migration of every imported policy; decide embedded versus shared ledgers/translations and registration ownership. Both loaders, importer, transfer and cleanup must change together. A complete embedded manifest duplicates ledgers across configurations; external blobs keep a dependency graph. | One authoritative payload and simpler reconstruction/transaction boundary; fewer column/payload duplicates and fewer SQL reads. It does not by itself provide bounded memory or eliminate registration validation. |
 
 Normalized tables remain the current storage representation. The choice between normalized bodies and a manifest remains pending. Repository
-ownership and safe transfer do not require a new manifest. Use a versioned
-normalized-body payload envelope so old complete-payload rows cannot be silently
-reinterpreted. On conversion, validate the old representation, preserve digest
-identities and uncertainty, strip only proven redundant model/interval fields,
-and verify wire-equivalent maps after hydration. Do not remove safety checks by
+ownership and safe transfer do not require a new manifest. A normalized-body encoding would use a versioned payload envelope so old complete
+payloads cannot be silently reinterpreted. A conversion would validate the old
+representation, preserve identities and uncertainty, strip only proven redundant
+fields, and verify wire-equivalent maps after hydration. Do not remove safety checks by
 blindly trusting either side of a conflicting row.
 
 
@@ -957,3 +956,10 @@ uses load once; SessionReader delegates subsequent format checks to that same
 repository owner. Legacy anchor reads live in db/sync_repository.cpp; the
 requires_policy helper is removed. Returned snapshots and anchor values own their
 data and the repository adds no process-global cache.
+
+LegacyConfig retains immutable anchor, FPS and video/label snapshots. Its records
+and first_record adapters preserve the data projections, ordering and filters used
+by compatibility readers without exposing raw anchor SQL. File locators are kept as
+values; numerical admission does not resolve or open media. Consumer-specific FPS
+fallbacks and the visualization empty result for an unknown configuration remain
+unchanged. No require_legacy_consumer call sites remain.

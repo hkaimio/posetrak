@@ -131,13 +131,13 @@ def test_storage_roundtrip_and_immutable_registration(session_db):
     assert load_time_map(session_db, config).document == document()
     assert load_time_map(session_db, "old") is None
     from posetrak.db.sync_lookup import load_sync_table
-    from posetrak.db.time_maps import require_legacy_consumer
+    from posetrak.db.sync_repository import SyncConfigRepository
     table = load_sync_table(session_db, config)
     with pytest.raises(ValueError, match="unverified_frame_index_space"):
         table.lookup(-1.975, "video")
     assert table.lookup(-1.975, "video", index_space_id=document()["videos"]["video"]["ledger"]["id"]) == 10
     with pytest.raises(ValueError, match="validated native"):
-        require_legacy_consumer(session_db, config, "OpenCV producer")
+        SyncConfigRepository(session_db).load_legacy(config, consumer="OpenCV producer")
     session_db.execute("INSERT INTO pose_observation_sequences(id,shot_id,sync_config_id,time_start_s,time_end_s) VALUES ('seq','capture',?,-2,0)", (config,))
     ledger = document()["videos"]["video"]["ledger"]
     verification = {"source_sha256": "source", "validation_method": "decoded-native-pts"}

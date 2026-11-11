@@ -126,8 +126,11 @@ def import_pose_json(
     PoseImportResult
         Sequence ID, total observation count, and skipped camera keys.
     """
-    from .time_maps import require_legacy_consumer
-    require_legacy_consumer(session, sync_config_id, "Legacy OpenPose importer")
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(session).load_legacy(
+        sync_config_id,
+        consumer='Legacy OpenPose importer',
+    )
     person_id_filter: set[int] | None = set(person_ids) if person_ids is not None else None
     result = PoseImportResult()
 
@@ -159,12 +162,14 @@ def import_pose_json(
         else:
             instance_id = camera_instances
 
-        sp_row = session.execute(
-            "SELECT video_frame, timestamp_s FROM sync_points "
-            "WHERE sync_config_id = ? AND camera_instance_id = ? "
-            "ORDER BY video_frame LIMIT 1",
-            (sync_config_id, instance_id),
-        ).fetchone()
+        sp_row = legacy_timing.first_record(
+            (
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+            ),
+            camera_id=instance_id,
+            order_by=('video_frame',),
+        )
 
         sv_row = session.execute(
             "SELECT actual_fps FROM capture_videos "

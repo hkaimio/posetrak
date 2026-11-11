@@ -1010,15 +1010,20 @@ class CutieInitPanel(QWidget):
         """Return a SyncTable for *sync_config_id*, or None if it has no
         sync_points (a sync_configs row can exist with nothing solved yet)."""
         from app.setup.db_context import SyncPoint, SyncTable
-        from posetrak.db.time_maps import require_legacy_consumer
-        require_legacy_consumer(self._conn, sync_config_id, "Cutie OpenCV frame producer")
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
+            sync_config_id,
+            consumer='Cutie OpenCV frame producer',
+        )
 
-        rows = self._conn.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (sync_config_id,),
-        ).fetchall()
+        rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+        )
         if not rows:
             return None
         points = [

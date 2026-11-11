@@ -25,6 +25,32 @@ int main(int argc, char** argv) {
     try {
         nlohmann::json document;
         std::ifstream(argv[2]) >> document;
+        sqlite3* raw = nullptr;
+        if (sqlite3_open_v2(argv[1], &raw, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK)
+            throw std::runtime_error("Cannot open policy fixture");
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        posetrak::SyncConfigRepository repository(db.get());
+        auto policy = repository.load_policy(argv[3]);
+        if (policy.value().clock->document() != document)
+            throw std::runtime_error("Repository changed policy wire semantics");
+        bool refused = false;
+        try {
+            (void)repository.load_legacy(argv[3], "Native policy fixture");
+        } catch (posetrak::UnsupportedSyncFormat const& error) {
+            refused = error.consumer() == "Native policy fixture";
+        }
+        if (!refused)
+            throw std::runtime_error("Repository admitted policy as legacy");
+        posetrak::ConsumerRequirements missing_capabilities;
+        missing_capabilities.capabilities.clear();
+        refused = false;
+        try {
+            (void)repository.load_policy(argv[3], missing_capabilities);
+        } catch (posetrak::SyncLoadError const& error) {
+            refused = error.code() == "unsupported_capability";
+        }
+        if (!refused)
+            throw std::runtime_error("Repository admitted unsupported capabilities");
         posetrak::SessionReader reader(argv[1]);
         auto cameras = reader.load_cameras("session", "extrinsics", argv[3]);
         auto const& camera = cameras.begin()->second;

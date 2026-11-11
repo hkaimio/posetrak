@@ -1740,3 +1740,21 @@ TEST_CASE("SessionReader reads segmentation masks at a pinned revision", "[sessi
     }
     fs::remove(path);
 }
+
+TEST_CASE("Timing repository admits legacy data without a format column", "[session_reader]") {
+    auto path = ensure_fixture();
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open_v2(path.string().c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) ==
+            SQLITE_OK);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    SyncConfigRepository repository(db.get());
+    auto summary = repository.inspect("sc1");
+    CHECK(summary.format == SyncFormat::LegacyAnchors);
+    auto value = repository.load_legacy("sc1", "Native legacy fixture");
+    CHECK(value.value().config_id == "sc1");
+    REQUIRE_FALSE(value.value().anchors.empty());
+    CHECK(value.value().anchors.front().fps == Catch::Approx(120.));
+    CHECK(std::holds_alternative<LegacyConfig>(repository.load("sc1")));
+    CHECK_THROWS_AS(repository.load_policy("sc1"), UnsupportedSyncFormat);
+    CHECK_THROWS_AS(repository.load("missing"), SyncLoadError);
+}

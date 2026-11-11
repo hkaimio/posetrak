@@ -10,6 +10,7 @@
 #include <posetrak/core/skeleton.hpp>
 #include <posetrak/core/sync_job.hpp>
 #include <posetrak/db/blob_codec.hpp>
+#include <posetrak/db/sync_repository.hpp>
 
 #include <sqlite3.h>
 
@@ -244,13 +245,6 @@ struct LabelledReadOptions {
     std::vector<std::string> confidence_threshold_marker_names;
     double confidence_threshold_override = 0.;
     KeypointRowOverrides const* row_overrides = nullptr;
-};
-
-/// @brief Per-reader diagnostic counters for policy reconstruction costs.
-struct SyncLoadMetrics {
-    std::size_t map_loads = 0;
-    std::size_t ledger_parses = 0;
-    std::size_t whole_document_comparisons = 0;
 };
 
 /// @brief Reads tracking data from a per-session SQLite database.

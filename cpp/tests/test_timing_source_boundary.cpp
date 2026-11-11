@@ -60,6 +60,7 @@ std::map<std::string, std::string> const boundaries{
     {"core/time_map.cpp", "Wire validation, digests and compatibility serialization"},
     {"core/sync_job_wire.cpp", "Producer-verification wire constructor"},
     {"core/camera.cpp", "Camera archive and legacy compatibility serializers"},
+    {"db/sync_repository.cpp", "Timing repository storage and format admission"},
     {"db/session_reader.cpp", "Normalized storage and tracker-config ingestion"},
     {"io/observation_loader.cpp", "OpenPose JSON ingestion"},
     {"io/sync_loader.cpp", "Legacy sync-file input boundary"},

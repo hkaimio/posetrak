@@ -61,74 +61,6 @@ std::vector<std::vector<Json>> policy_rows(sqlite3* db, char const* sql,
     return rows;
 }
 
-bool requires_policy(sqlite3*, std::string const&);
-
-std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& config,
-                                               SyncLoadMetrics& metrics) {
-    if (!requires_policy(db, config))
-        return {};
-    auto header = policy_rows(
-        db,
-        "SELECT schema_id,policy_json,metadata_json FROM sync_map_policies WHERE sync_config_id=?",
-        {config});
-    if (header.size() != 1)
-        throw std::runtime_error("Missing required time-map policy");
-    ++metrics.map_loads;
-    Json doc = Json::parse(header[0][2].get<std::string>());
-    doc.update(Json::parse(header[0][1].get<std::string>()));
-    doc["schema"] = header[0][0];
-    doc["videos"] = Json::object();
-    for (auto const& row : policy_rows(db,
-                                       "SELECT shot_video_id,ledger_id,metadata_json FROM "
-                                       "sync_map_videos WHERE sync_config_id=?",
-                                       {config})) {
-        auto id = row[0].get<std::string>();
-        auto video = Json::parse(row[2].get<std::string>());
-        auto ledgers = policy_rows(db, "SELECT payload_json FROM sync_frame_ledgers WHERE id=?",
-                                   {row[1].get<std::string>()});
-        if (ledgers.size() != 1)
-            throw std::runtime_error("Missing canonical frame ledger");
-        ++metrics.ledger_parses;
-        video["ledger"] = Json::parse(ledgers[0][0].get<std::string>());
-        video["ledger"]["translations"] = Json::array();
-        for (auto const& translation_id : video.value("_ledger_translation_ids", Json::array())) {
-            auto translations =
-                policy_rows(db, "SELECT payload_json FROM sync_index_translations WHERE id=?",
-                            {translation_id.get<std::string>()});
-            if (translations.size() != 1)
-                throw std::runtime_error("Missing qualified frame translation");
-            video["ledger"]["translations"].push_back(
-                Json::parse(translations[0][0].get<std::string>()));
-        }
-        video.erase("_ledger_translation_ids");
-        video["models"] = Json::array();
-        video["intervals"] = Json::array();
-        for (auto const& m :
-             policy_rows(db,
-                         "SELECT model_id,pts_segment,payload_json FROM sync_clock_models WHERE "
-                         "sync_config_id=? AND shot_video_id=? ORDER BY rowid",
-                         {config, id})) {
-            auto model = Json::parse(m[2].get<std::string>());
-            if (model.at("id") != m[0] || model.at("pts_segment") != m[1])
-                throw std::runtime_error("Clock model identity mismatch");
-            video["models"].push_back(model);
-        }
-        for (auto const& i : policy_rows(
-                 db,
-                 "SELECT first_frame,end_frame,model_id,support,payload_json FROM "
-                 "sync_time_intervals WHERE sync_config_id=? AND shot_video_id=? ORDER BY ordinal",
-                 {config, id})) {
-            auto interval = Json::parse(i[4].get<std::string>());
-            if (interval.at("first_frame") != i[0] || interval.at("end_frame") != i[1] ||
-                interval.value("model_id", Json()) != i[2] || interval.at("support") != i[3])
-                throw std::runtime_error("Time interval metadata mismatch");
-            video["intervals"].push_back(interval);
-        }
-        doc["videos"][id] = video;
-    }
-    return std::make_shared<TimeMap>(std::move(doc), config);
-}
-
 class ReaderTiming {
    public:
     ReaderTiming(ObservationQuery const& query, SyncJobContext const* job, TimingReportData& report,
@@ -240,21 +172,6 @@ auto legacy_reader_result(Read read) {
 bool has_policy_cameras(std::map<std::string, Camera> const& cameras) {
     return std::any_of(cameras.begin(), cameras.end(),
                        [](auto const& item) { return item.second.has_policy_timing(); });
-}
-
-bool requires_policy(sqlite3* db, std::string const& config) {
-    auto columns = policy_rows(db, "PRAGMA table_info(sync_configs)", {});
-    if (std::none_of(columns.begin(), columns.end(),
-                     [](auto const& row) { return row[1] == "format"; }))
-        return false;
-    auto format = policy_rows(db, "SELECT format FROM sync_configs WHERE id=?", {config});
-    if (format.empty())
-        throw SyncLoadError("Unknown sync configuration", "unknown_config");
-    if (format[0][0] == "legacy-anchors")
-        return false;
-    if (format[0][0] != "policy-time-map-v1")
-        throw SyncLoadError("Unsupported sync configuration format", "unsupported_format");
-    return true;
 }
 
 }  // namespace
@@ -1039,14 +956,10 @@ SessionReader::load_cameras(std::string const& session_id,
                   "SELECT R, t FROM extrinsic_entries"
                   " WHERE extrinsic_calibration_id = ? AND camera_instance_id = ?");
 
-    Stmt sync_stmt(db_,
-                   "SELECT sp.video_frame, sp.timestamp_s, sv.actual_fps"
-                   " FROM sync_points sp"
-                   " JOIN capture_videos sv ON sv.id = sp.shot_video_id"
-                   " WHERE sp.sync_config_id = ? AND sp.camera_instance_id = ?"
-                   " ORDER BY sp.video_frame ASC");
-
-    auto policy_map = load_policy_map(db_, sync_config_id, sync_metrics_);
+    auto timing = SyncConfigRepository(db_, &sync_metrics_).load(sync_config_id);
+    auto policy = std::get_if<PolicyConfig>(&timing);
+    auto legacy = std::get_if<LegacyConfig>(&timing);
+    auto policy_map = policy ? policy->value().clock : std::shared_ptr<TimeMap const>{};
     std::map<std::string, Camera> result;
     int camera_id = 0;
 
@@ -1083,19 +996,14 @@ SessionReader::load_cameras(std::string const& session_id,
             cam.set_K_original(row.K_original.value());
         }
 
-        // Step 3: Fetch all sync points for this camera
-        sync_stmt.reset();
-        sqlite3_bind_text(sync_stmt.ptr, 1, sync_config_id.c_str(), -1, SQLITE_STATIC);
-        sqlite3_bind_text(sync_stmt.ptr, 2, row.instance_id.c_str(), -1, SQLITE_STATIC);
-
         std::vector<SyncPoint> sync_pts;
-        double actual_fps = 0.0;
-        while (sync_stmt.step()) {
-            int video_frame = sqlite3_column_int(sync_stmt.ptr, 0);
-            double timestamp_s = sqlite3_column_double(sync_stmt.ptr, 1);
-            actual_fps = sqlite3_column_double(sync_stmt.ptr, 2);
-            sync_pts.push_back({static_cast<uint32_t>(video_frame), timestamp_s});
-        }
+        double actual_fps = 0.;
+        if (legacy)
+            for (auto const& anchor : legacy->value().anchors)
+                if (anchor.camera_id == row.instance_id) {
+                    sync_pts.push_back(anchor.point);
+                    actual_fps = anchor.fps;
+                }
         if (!sync_pts.empty()) {
             cam.set_fps(actual_fps);
             cam.set_sync_points(sync_pts);
@@ -1939,7 +1847,9 @@ SessionReader::build_sync_job(std::string const& sequence_id,
         "SELECT seq.sync_config_id,seq.shot_id,cfg.shot_id FROM pose_observation_sequences seq "
         "JOIN sync_configs cfg ON cfg.id=seq.sync_config_id WHERE seq.id=?",
         {sequence_id});
-    if (configs.empty() || !requires_policy(db_, configs[0][0].get<std::string>())) {
+    if (configs.empty() ||
+        SyncConfigRepository(db_).inspect(configs[0][0].get<std::string>()).format ==
+            SyncFormat::LegacyAnchors) {
         if (has_policy_cameras(cameras))
             throw ProducerBindingError(
                 "Consumer camera map does not match the sequence timing policy", "producer_config");
@@ -2038,11 +1948,12 @@ SessionReader::load_instance_camera_map(std::string const& sequence_id,
         }
         return result;
     }
-    // Preserve the legacy admission guard, including databases predating the format column.
-    if (has_policy_cameras(cameras) ||
-        (!configs.empty() && requires_policy(db_, configs[0][0].get<std::string>())))
+    if (has_policy_cameras(cameras))
         throw ProducerBindingError("Policy observation reads require a timing job",
                                    "missing_job_binding");
+    if (!configs.empty())
+        (void)SyncConfigRepository(db_).load_legacy(configs[0][0].get<std::string>(),
+                                                    "Native observation reader");
 
     Stmt inst_stmt(db_,
                    "SELECT ci.id, ci.label"

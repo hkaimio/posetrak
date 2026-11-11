@@ -4,5 +4,6 @@
 
 db_sources = files(
   'session_reader.cpp',
+  'sync_repository.cpp',
   'result_writer.cpp',
 )

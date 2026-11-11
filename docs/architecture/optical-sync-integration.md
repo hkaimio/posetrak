@@ -130,9 +130,9 @@ reloading complete ledgers or repeating cross-camera compatibility checks.
 | `ImageLocation` | `u`, `v`, coordinate domain, transform ID, optional tuple footprint | Implemented | Implemented |
 | `TimingReason` | `wire_reason`, derived enum code; custom unsupported reasons round-trip unchanged | Implemented | Implemented |
 | `ReasonCode`, `SupportKind`, `SourceKind`, `SelectionMode` | Enumerated reason/support/source/selection conventions | Implemented | Implemented |
-| `SyncConfig` | Legacy/policy variant with configuration identity and capabilities | Implemented repository dispatch | Proposed |
-| `LegacyConfig` | config_id, capture_id, immutable anchors and per-video FPS; legacy table factory | Implemented | Proposed |
-| `PolicyConfig` | config_id, capture_id, immutable configuration snapshot and worker clock factory | Implemented | Proposed |
+| `SyncConfig` | Legacy/policy variant with configuration identity and capabilities | Implemented repository dispatch | Implemented |
+| `LegacyConfig` | config_id, capture_id, immutable anchors and per-video FPS; legacy table factory | Implemented | Implemented |
+| `PolicyConfig` | config_id, capture_id, immutable configuration snapshot and worker clock factory | Implemented | Implemented |
 | `ConsumerRequirements` | Supported `capabilities`, optional `reference_kind`, `reference_id`, `epoch_id`; repository-format admission remains separate | Implemented | Implemented |
 | `ProducerBinding` | Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance | Implemented | Implemented |
 | `SyncJobContext` | Configuration ID/snapshot, producer set, epoch and reference requirements; checked once by `build` | Implemented | Implemented |
@@ -672,8 +672,8 @@ four real readers with camera setup included.
 
 ## Repository admission and portable trial design
 
-The Python repository and core-owned legacy types are implemented. Native
-repository, consumer migration, transfer and storage changes remain proposed. This
+The Python and native repositories and core-owned legacy types are implemented.
+Guarded-consumer migration, transfer and storage changes remain proposed. This
 interface does not
 enable policy timing in image producers, change capture/detection behavior, or
 change the database schema. SQL-restricted windows and streaming remain separate.
@@ -683,7 +683,7 @@ change the database schema. SQL-restricted windows and streaming remain separate
 Python provides `posetrak.db.sync_repository.SyncConfigRepository(connection)` with
 `load(config_id, requirements) -> LegacyConfig | PolicyConfig`,
 `load_legacy(config_id, *, consumer) -> LegacyConfig` and
-`load_policy(config_id, requirements) -> PolicyConfig`. C++ adds the same repository
+`load_policy(config_id, requirements) -> PolicyConfig`. C++ provides the same repository
 over a borrowed `sqlite3*`, returning `std::variant<LegacyConfig, PolicyConfig>`
 or the selected alternative. The connection must outlive a load; returned values
 own their data and retain no statements or borrowed SQLite text.
@@ -950,3 +950,10 @@ setup application retains compatibility imports; core repository loading does no
 import the GUI for these types. load_sync_table and load_time_map delegate format
 admission to the repository. UnsupportedSyncFormat is also a ValueError and legacy
 refusals preserve the consumer name and existing message format.
+
+Native SyncConfigRepository.inspect returns a validated identity/format summary
+for already-loaded camera bindings, without reconstructing a ledger. Camera setup
+uses load once; SessionReader delegates subsequent format checks to that same
+repository owner. Legacy anchor reads live in db/sync_repository.cpp; the
+requires_policy helper is removed. Returned snapshots and anchor values own their
+data and the repository adds no process-global cache.

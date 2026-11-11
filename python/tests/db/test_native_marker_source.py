@@ -126,3 +126,10 @@ def test_cancelled_index_and_early_close_are_not_completed(videos):
     with closing(source.selected(index, [0, 4, 8])) as iterator:
         next(iterator)
     assert len(list(source.selected(index, [8]))) == 1
+
+
+def test_generated_source_bytes_are_reproducible(tmp_path):
+    a = render_video(tmp_path / "a.mkv")
+    b = render_video(tmp_path / "b.mkv")
+    assert a.path.read_bytes() == b.path.read_bytes()
+    assert a.hashes == b.hashes and a.ticks == b.ticks

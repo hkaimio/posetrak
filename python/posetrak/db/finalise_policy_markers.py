@@ -1,0 +1,155 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Atomic native marker finalisation with typed coverage diagnostics."""
+
+from collections import Counter
+from dataclasses import dataclass
+import json
+import logging
+
+from posetrak.calibration.fiducial_markers import load_marker_body_yaml
+from posetrak.sync.job import ProducerBindingError, SyncJobContext
+from .db import generate_id
+from .detection_producers import DetectionProducerRepository
+
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerTimingCount:
+    video_id: str
+    reason: str
+    frames: int
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerFinalisation:
+    sequence_id: str
+    counts: tuple[MarkerTimingCount, ...]
+
+
+def finalise_policy_markers(connection, run_id, policy, *, notes=""):
+    row = connection.execute(
+        "SELECT shot_id,sync_config_id,time_start_s,time_end_s,status,capture_object_id,config_json,detector_model,detector_type FROM detection_runs WHERE id=?",
+        (run_id,),
+    ).fetchone()
+    if (
+        row is None
+        or tuple(row[:2]) != (policy.capture_id, policy.config_id)
+        or row[4] != "complete"
+        or not row[5]
+        or row[8] != "aruco"
+    ):
+        raise ProducerBindingError(
+            "A completed object-bound native marker run is required",
+            code="producer_identity",
+        )
+    if connection.execute(
+        "SELECT 1 FROM pose_observation_sequences WHERE detection_run_id=?", (run_id,)
+    ).fetchone():
+        raise ProducerBindingError(
+            "Canonical finalisation is append-only; create a new detection attempt",
+            code="immutable_producer",
+        )
+    repository = DetectionProducerRepository(connection)
+    producers = repository.load(run_id, policy)
+    if {p.video_id for p in producers} != {
+        v.video_id for v in policy.configuration.videos
+    }:
+        raise ProducerBindingError(
+            "Missing native producer metadata; legacy detections cannot be promoted",
+            code="unverified_index_space",
+        )
+    body = connection.execute(
+        "SELECT b.yaml_content,o.capture_id,o.marker_body_definition_id FROM capture_objects o JOIN marker_body_definitions b ON b.id=o.marker_body_definition_id WHERE o.id=?",
+        (row[5],),
+    ).fetchone()
+    if body is None or body[1] != policy.capture_id:
+        raise ProducerBindingError(
+            "Missing marker body for this capture object", code="producer_identity"
+        )
+    rig = load_marker_body_yaml(body[0])
+    settings = json.loads(row[6] or "{}")
+    ids = tuple(settings.get("marker_ids") or ())
+    if (
+        not ids
+        or len(set(ids)) != len(ids)
+        or not set(ids) <= set(rig.marker_corners)
+        or settings.get("marker_body_definition_id", body[2]) != body[2]
+    ):
+        raise ProducerBindingError(
+            "Marker slot order/body ownership is invalid", code="producer_identity"
+        )
+    names = tuple(
+        f"{rig.marker_names.get(mid, mid)}:c{corner}"
+        for mid in ids
+        for corner in range(4)
+    )
+    sequence = generate_id()
+    counts = Counter()
+    connection.execute("SAVEPOINT finalise_policy_markers")
+    try:
+        connection.execute(
+            "INSERT INTO pose_observation_sequences(id,shot_id,sync_config_id,time_start_s,time_end_s,pose_model,notes,pixels_are_undistorted,detection_run_id) VALUES (?,?,?,?,?,?,?,0,?)",
+            (
+                sequence,
+                policy.capture_id,
+                policy.config_id,
+                row[2],
+                row[3],
+                row[7],
+                notes,
+                run_id,
+            ),
+        )
+        connection.executemany(
+            "INSERT INTO pose_sequence_keypoints(sequence_id,obs_source,keypoint_idx,name,source) VALUES (?,'markers',?,?,'aruco')",
+            [(sequence, i, name) for i, name in enumerate(names)],
+        )
+        bindings = repository.bind_sequence(sequence, producers, policy=policy)
+        job = SyncJobContext.build(policy.clock(), bindings, config_id=policy.config_id)
+        clocks = {b.video_id: job.bind_video(b.video_id) for b in bindings}
+        cameras = {p.video_id: p.camera_id for p in producers}
+        for vid, frame, blob, noise in connection.execute(
+            "SELECT shot_video_id,video_frame,keypoints,noise_scale FROM detection_keypoints WHERE detection_run_id=? AND track_id=0 AND region_type='markers' ORDER BY shot_video_id,video_frame",
+            (run_id,),
+        ):
+            if vid not in clocks or len(blob) != len(names) * 3 * 4:
+                raise ProducerBindingError(
+                    "Marker row does not match its producer/slot layout",
+                    code="producer_identity",
+                )
+            estimate = clocks[vid].time_for_frame(frame)
+            reason = (
+                str(estimate.reason)
+                if not estimate.usable
+                else (
+                    "accepted"
+                    if row[2] <= estimate.time_s < row[3]
+                    else "outside_window"
+                )
+            )
+            counts[vid, reason] += 1
+            if reason != "accepted":
+                continue
+            connection.execute(
+                "INSERT INTO pose_observations(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,source,detection_run_id,kp_blob,noise_scale) VALUES (?,?,?,?,0,'markers',?,?,?)",
+                (sequence, cameras[vid], frame, estimate.time_s, run_id, blob, noise),
+            )
+        connection.execute("RELEASE finalise_policy_markers")
+    except BaseException:
+        connection.execute("ROLLBACK TO finalise_policy_markers")
+        connection.execute("RELEASE finalise_policy_markers")
+        raise
+    report = MarkerFinalisation(
+        sequence,
+        tuple(
+            MarkerTimingCount(vid, reason, count)
+            for (vid, reason), count in sorted(counts.items())
+        ),
+    )
+    for c in report.counts:
+        _log.info(
+            "Marker timing video=%s reason=%s frames=%s", c.video_id, c.reason, c.frames
+        )
+    return report

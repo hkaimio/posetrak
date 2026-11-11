@@ -1178,6 +1178,15 @@ a broad expected failure to existing working gates.
    Image display is outside this DB-only computation. Restore test inputs after
    the gate; never delete original capture data.
 
-No marker-pipeline code is included in this design checkpoint. The offline
-prototype-copy conversion utility belongs to sync-device/tools and is not a
-new Posetrak command, ingestion step or startup migration.
+Policy marker jobs use the verified native source and immutable detection/video
+producer rows. Finalisation creates a new sequence, preserves corner bytes and
+native ordinals, copies the exact producer verification, and reports timing
+exclusions. Native distorted pixels are supported; unqualified optional dot/mask
+paths are refused. The parallel entry point uses the cancellable sequential
+native implementation until a qualified parallel producer is available. The
+generated-video gate includes an optimized tracker run and fresh-process DB-only
+comparison. Existing-recording spatial validation remains subject to its explicit
+calibration acceptance gate.
+
+The offline prototype-copy conversion utility belongs to sync-device/tools and
+is not a new Posetrak command, ingestion step or startup migration.

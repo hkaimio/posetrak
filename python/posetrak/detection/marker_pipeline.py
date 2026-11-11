@@ -394,6 +394,8 @@ class MarkerDetectionPipeline:
         """
         from posetrak.db.detection_producers import prepare_marker_job
         self._policy_job = prepare_marker_job(session, shot_id, sync_config_id)
+        if self._policy_job is not None and (not detect_coded or detect_dots_for_cameras):
+            raise ValueError("Policy marker jobs require native full-frame ArUco detection; optional dot/mask/cache paths need qualified producer identity")
         if not detect_coded:
             if not detect_dots_for_cameras:
                 raise ValueError(
@@ -470,6 +472,13 @@ class MarkerDetectionPipeline:
         on_progress: ProgressCallback | None = None,
         on_camera_done: Callable[[int, int], None] | None = None,
     ) -> MarkerPipelineResult:
+        if self._policy_job is not None:
+            from .policy_markers import MarkerRunSettings, run_native_markers
+            settings=MarkerRunSettings(tuple(self._marker_ids),self._dictionary,self._time_start_s,self._time_end_s,
+                self._frame_step,self._min_marker_perimeter_rate,self._trial_id,self._capture_object_id,self._marker_body_definition_id)
+            result=run_native_markers(self._session,self._policy_job,self._detector,settings,
+                cancelled=self._stop_event.is_set,progress=on_progress,camera_done=on_camera_done)
+            return MarkerPipelineResult(result.run_id,list(result.cameras),result.frames,result.status)
         dot_detection_config = None
         if self._detect_dots_for_cameras:
             dot_detection_config = {
@@ -531,6 +540,9 @@ class MarkerDetectionPipeline:
         Identical in structure to ``pipeline.DetectionPipeline._load_cameras``
         -- see this module's docstring for why it isn't shared yet.
         """
+        if self._policy_job is not None:
+            return [MarkerCameraInfo(s.video_id,s.camera_id,s.path,0.,0,0.,s.camera_id)
+                    for s in self._policy_job.sources], None
         from posetrak.db.sync_repository import SyncConfigRepository
         legacy_timing = SyncConfigRepository(self._session).load_legacy(
             self._sync_config_id,
@@ -694,6 +706,9 @@ class MarkerDetectionPipeline:
         a per-connection busy_timeout here, so concurrent writers retry
         briefly on lock contention rather than failing immediately).
         """
+        if self._policy_job is not None:
+            _log.info("Policy marker jobs use the cancellable sequential native source")
+            return self.run(on_camera_done=on_camera_done)
         session_path = self._resolve_session_path()
         dot_detection_config = None
         if self._detect_dots_for_cameras:

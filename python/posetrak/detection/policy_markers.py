@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Native ArUco production for source-qualified policy marker jobs."""
+
+from contextlib import closing
+from dataclasses import dataclass
+
+from posetrak.analysis.native_source import NativeSource
+from posetrak.db.detection_producers import DetectionProducerRepository, MarkerJob
+from app.pose.db_cache import (
+    MarkerKeypointWriter,
+    create_marker_detection_run,
+    mark_run_complete,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerRunSettings:
+    marker_ids: tuple[str, ...]
+    dictionary: str
+    first_time_s: float
+    end_time_s: float
+    frame_step: int
+    min_marker_perimeter_rate: float | None
+    trial_id: str | None
+    object_id: str | None
+    body_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeMarkerResult:
+    run_id: str
+    cameras: tuple[str, ...]
+    frames: int
+    status: str
+
+
+def run_native_markers(
+    connection,
+    job: MarkerJob,
+    detector,
+    settings: MarkerRunSettings,
+    *,
+    cancelled=lambda: False,
+    progress=None,
+    camera_done=None,
+):
+    repository = DetectionProducerRepository(connection)
+    sources = []
+    # A completed scan and exact policy comparison precede any canonical row.
+    for video in job.sources:
+        source = NativeSource(video.path, video.video_id, cancelled=cancelled)
+        index = source.scan()
+        repository.verify_index(job, index)
+        sources.append((video, source, index))
+    if cancelled():
+        raise InterruptedError("Marker detection cancelled before run creation")
+    run = create_marker_detection_run(
+        connection,
+        shot_id=job.policy.capture_id,
+        sync_config_id=job.policy.config_id,
+        time_start_s=settings.first_time_s,
+        time_end_s=settings.end_time_s,
+        dictionary=settings.dictionary,
+        marker_ids=list(settings.marker_ids),
+        min_marker_perimeter_rate=settings.min_marker_perimeter_rate,
+        frame_step=settings.frame_step,
+        trial_id=settings.trial_id,
+        capture_object_id=settings.object_id,
+        marker_body_definition_id=settings.body_id,
+    )
+    processed = []
+    count = 0
+    status = "complete"
+    try:
+        for _, _, index in sources:
+            repository.register(run, job, index)
+        connection.commit()
+        for video, source, index in sources:
+            writer = MarkerKeypointWriter(
+                connection, run, video.video_id, list(settings.marker_ids)
+            )
+            try:
+                ordinals = range(0, len(index.identities), settings.frame_step)
+                with closing(source.selected(index, ordinals)) as frames:
+                    for done, frame in enumerate(frames, 1):
+                        if cancelled():
+                            raise InterruptedError("Marker detection cancelled")
+                        corners = detector.detect(
+                            frame.image.bgr(),
+                            video_id=video.camera_id,
+                            frame_idx=frame.reference.ordinal,
+                        )
+                        writer.add_frame(frame.reference.ordinal, corners)
+                        count += 1
+                        if progress:
+                            progress(done, len(ordinals), video.camera_id)
+            finally:
+                writer.finalise()
+            processed.append(video.camera_id)
+            if camera_done:
+                camera_done(len(processed), len(sources))
+    except InterruptedError:
+        status = "failed"
+    except BaseException:
+        mark_run_complete(connection, run, "failed")
+        raise
+    mark_run_complete(connection, run, status)
+    return NativeMarkerResult(run, tuple(processed), count, status)

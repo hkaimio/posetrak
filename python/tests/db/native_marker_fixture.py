@@ -86,8 +86,11 @@ def render_video(
     samples = []
     hashes = []
     elapsed = 0
-    with av.open(str(path), "w", format="matroska") as container:
+    with av.open(
+        str(path), "w", format="matroska", options={"fflags": "+bitexact"}
+    ) as container:
         stream = container.add_stream("ffv1", rate=25)
+        stream.codec_context.flags |= av.codec.context.Flags.bitexact.value
         stream.width = WIDTH
         stream.height = HEIGHT
         stream.pix_fmt = "bgr0"

@@ -485,6 +485,7 @@ def finalise_object_to_db(
     notes: str = "",
     dot_mask_seg_run_id: str | None = None,
     dot_mask_dilate_px: float = 150.0,
+    timing_report=None,
 ) -> str:
     """Finalise a marker detection run into one `pose_observation_sequence`
     for its tracked object (marker-based-mocap design doc §4.3, §7.1).
@@ -563,6 +564,16 @@ def finalise_object_to_db(
     shot_id = run["shot_id"]
     sync_config_id = run["sync_config_id"]
     from posetrak.db.sync_repository import SyncConfigRepository
+    from posetrak.db.sync_repository import PolicyConfig
+    stored_timing = SyncConfigRepository(session).load(sync_config_id)
+    if isinstance(stored_timing, PolicyConfig):
+        if dot_mask_seg_run_id is not None:
+            raise ValueError("Policy marker finalisation cannot reuse unqualified ordinal-only masks")
+        from posetrak.db.finalise_policy_markers import finalise_policy_markers
+        result = finalise_policy_markers(session, detection_run_id, stored_timing, notes=notes)
+        if timing_report is not None:
+            timing_report(result)
+        return result.sequence_id
     legacy_timing = SyncConfigRepository(session).load_legacy(
         sync_config_id,
         consumer='Object detection finalisation',

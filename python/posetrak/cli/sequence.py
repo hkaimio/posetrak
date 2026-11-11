@@ -82,9 +82,13 @@ def sequence_finalise_object(
                     conn, run_id, _resolve_capture_object(conn, shot_id, object_ref), with_dots=with_dots,
                 )
             seg_run_id = _resolve(conn, "seg_quality_runs", dot_mask_seg_run)
+            def report_timing(report):
+                for count in report.counts:
+                    click.echo(f"Timing {count.video_id}: {count.reason}={count.frames} frames", err=True)
             sequence_id = finalise_object_to_db(
                 conn, run_id, notes=notes,
                 dot_mask_seg_run_id=seg_run_id, dot_mask_dilate_px=dot_mask_dilate_px,
+                timing_report=report_timing,
             )
         except (ValueError, RuntimeError) as exc:
             raise click.ClickException(str(exc)) from exc

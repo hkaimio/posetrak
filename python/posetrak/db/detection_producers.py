@@ -287,7 +287,7 @@ class DetectionProducerRepository:
             result.append(p)
         return tuple(result)
 
-    def bind_sequence(self, sequence_id, producers):
+    def bind_sequence(self, sequence_id, producers, *, policy=None):
         row = self.connection.execute(
             "SELECT detection_run_id,shot_id,sync_config_id FROM pose_observation_sequences WHERE id=?",
             (sequence_id,),
@@ -305,13 +305,13 @@ class DetectionProducerRepository:
                 "Sequence configuration differs from detection owner",
                 code="producer_identity",
             )
-        actual = self.load(row[0])
+        policy = policy or SyncConfigRepository(self.connection).load_policy(row[2])
+        actual = self.load(row[0], policy)
         if tuple(producers) != actual:
             raise ProducerBindingError(
                 "Sequence producer set differs from persisted detections",
                 code="producer_identity",
             )
-        policy = SyncConfigRepository(self.connection).load_policy(row[2])
         if policy.capture_id != row[1]:
             raise ProducerBindingError(
                 "Sequence capture mismatch", code="producer_capture"

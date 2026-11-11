@@ -182,3 +182,21 @@ if consumer_python.found()
     timeout: 180,
   )
 endif
+
+marker_pipeline_reader = executable('marker-pipeline-reader', 'marker_pipeline_reader.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep, sqlite3_dep],
+)
+if consumer_python.found()
+  test('native_marker_pipeline', consumer_python,
+    args: ['-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+           meson.project_source_root() / 'python/tests/db/test_native_marker_pipeline.py'],
+    env: {'PYTHONPATH': meson.project_source_root() / 'python',
+          'PYTHONDONTWRITEBYTECODE': '1',
+          'POSETRAK_MARKER_READER': marker_pipeline_reader.full_path(),
+          'POSETRAK_TRACKER': tracker_cli.full_path()},
+    depends: [marker_pipeline_reader, tracker_cli],
+    workdir: meson.project_source_root(),
+    timeout: 180,
+  )
+endif

@@ -28,6 +28,7 @@ DOCUMENTED_TABLES = [
     ("session_schema.sql", "sync_map_policies"),
     ("session_schema.sql", "sync_frame_ledgers"),
     ("session_schema.sql", "sync_map_videos"),
+    # Versioned bodies hydrate structural fields from their documented SQL columns.
     ("session_schema.sql", "sync_clock_models"),
     ("session_schema.sql", "sync_time_intervals"),
     ("session_schema.sql", "sync_observation_spaces"),

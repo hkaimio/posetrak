@@ -8,6 +8,7 @@ from pathlib import Path
 
 from posetrak.sync.time_map import TimeMap
 from .db import generate_id
+from .sync_storage import encode_model, encode_interval, decode_model, decode_interval
 
 FORMAT = "policy-time-map-v1"
 
@@ -89,10 +90,10 @@ def import_time_map(session, capture_id, document, *, video_assignments=None, ve
             metadata["_ledger_translation_ids"] = [t["id"] for t in translations]
             session.execute("INSERT INTO sync_map_videos VALUES (?,?,?,?)", (config_id, video_id, ledger["id"], encoded(metadata)))
             for model in video.get("models", []):
-                session.execute("INSERT INTO sync_clock_models VALUES (?,?,?,?,?)", (config_id, video_id, model["id"], model["pts_segment"], encoded(model)))
+                session.execute("INSERT INTO sync_clock_models VALUES (?,?,?,?,?)", (config_id, video_id, model["id"], model["pts_segment"], encoded(encode_model(model))))
             for ordinal, interval in enumerate(video.get("intervals", [])):
                 session.execute("INSERT INTO sync_time_intervals VALUES (?,?,?,?,?,?,?,?)", (config_id, video_id, ordinal,
-                    interval["first_frame"], interval["end_frame"], interval.get("model_id"), interval["support"], encoded(interval)))
+                    interval["first_frame"], interval["end_frame"], interval.get("model_id"), interval["support"], encoded(encode_interval(interval))))
         session.execute("RELEASE import_time_map")
     except BaseException:
         session.execute("ROLLBACK TO import_time_map")
@@ -108,7 +109,7 @@ def load_time_map(session, config_id):
     return config.clock() if isinstance(config, PolicyConfig) else None
 
 
-def _load_policy_payload(session, config_id):
+def _load_policy_payload(session, config_id, *, _legacy_bodies=False):
     """Decode normalized policy storage after repository format admission."""
     header = session.execute("SELECT schema_id,policy_json,metadata_json FROM sync_map_policies WHERE sync_config_id=?", (config_id,)).fetchone()
     if header is None:
@@ -130,15 +131,11 @@ def _load_policy_payload(session, config_id):
             video["ledger"]["translations"].append(json.loads(translation[0]))
         video["models"] = []
         for model_id, domain, data in session.execute("SELECT model_id,pts_segment,payload_json FROM sync_clock_models WHERE sync_config_id=? AND shot_video_id=? ORDER BY rowid", (config_id, video_id)):
-            model = json.loads(data)
-            if model["id"] != model_id or model["pts_segment"] != domain:
-                raise ValueError("Clock model identity mismatch")
+            model = decode_model(data, model_id, domain, legacy=_legacy_bodies)
             video["models"].append(model)
         video["intervals"] = []
         for first, stop, model_id, support, data in session.execute("SELECT first_frame,end_frame,model_id,support,payload_json FROM sync_time_intervals WHERE sync_config_id=? AND shot_video_id=? ORDER BY ordinal", (config_id, video_id)):
-            interval = json.loads(data)
-            if (interval["first_frame"], interval["end_frame"], interval.get("model_id"), interval["support"]) != (first, stop, model_id, support):
-                raise ValueError("Time interval metadata mismatch")
+            interval = decode_interval(data, first, stop, model_id, support, legacy=_legacy_bodies)
             video["intervals"].append(interval)
         payload["videos"][video_id] = video
     return TimeMap(payload)

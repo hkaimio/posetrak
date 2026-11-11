@@ -1060,7 +1060,7 @@ CREATE TABLE IF NOT EXISTS sync_clock_models (
     shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- native video domain
     model_id TEXT NOT NULL, -- model identity local to this video and configuration
     pts_segment INTEGER NOT NULL, -- zero-based native PTS continuity domain
-    payload_json TEXT NOT NULL, -- affine seconds map, source kind, reference and known/unknown uncertainty
+    payload_json TEXT NOT NULL, -- posetrak.sync-model-body.v1 envelope; body excludes SQL id/pts_segment; null uncertainty stays unknown
     PRIMARY KEY (sync_config_id, shot_video_id, model_id)
 );
 -- Half-open canonical frame intervals; invalid holes are stored explicitly.
@@ -1072,7 +1072,7 @@ CREATE TABLE IF NOT EXISTS sync_time_intervals (
     end_frame INTEGER NOT NULL, -- exclusive canonical native ordinal
     model_id TEXT, -- sync_clock_models.model_id; NULL for an interval with no candidate model
     support TEXT NOT NULL, -- observed-supported, interpolated, extrapolated or invalid
-    payload_json TEXT NOT NULL, -- evidence, qualification and rejection reasons
+    payload_json TEXT NOT NULL, -- posetrak.sync-interval-body.v1 envelope; body excludes SQL bounds/model/support; model_reference_present preserves absent vs NULL
     PRIMARY KEY (sync_config_id, shot_video_id, ordinal)
 );
 -- Explicit producer-index identity for an observation sequence and source video.

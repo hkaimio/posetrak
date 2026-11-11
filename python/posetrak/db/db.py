@@ -2345,7 +2345,35 @@ def _migrate_session_v68_to_v69(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_session_v74_to_v75(conn: sqlite3.Connection) -> None:
-    """Add policy-bearing time maps and source-qualified frame-index identities."""
+    """Install normalized timing storage under one migration-owned transaction."""
+    from .sync_storage import _convert_bodies
+
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_configs)")}
+        if "format" not in columns:
+            conn.execute("ALTER TABLE sync_configs ADD COLUMN format TEXT NOT NULL DEFAULT 'legacy-anchors'")
+        sql = (_DB_DIR / "migrations" / "035_sync_time_maps.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip() and any(not line.lstrip().startswith("--") and line.strip() for line in statement.splitlines()):
+            raise sqlite3.OperationalError("Incomplete timing migration statement")
+        _convert_bodies(conn)
+        _set_schema_version(conn, 75)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _historical_policy_format_migration(conn: sqlite3.Connection) -> None:
+    """Frozen unpublished format-column helper; not an active upgrade path."""
     sql = (_DB_DIR / "migrations" / "035_sync_time_maps.sql").read_text(encoding="utf-8")
     if "format" in {row[1] for row in conn.execute("PRAGMA table_info(sync_configs)")}:
         sql = sql.replace("ALTER TABLE sync_configs ADD COLUMN format TEXT NOT NULL DEFAULT 'legacy-anchors';", "")

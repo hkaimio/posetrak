@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <set>
 namespace posetrak {
 namespace {
 using Json = nlohmann::json;
@@ -36,6 +37,38 @@ std::vector<std::vector<Json>> policy_rows(sqlite3* db, char const* sql,
     if (status != SQLITE_DONE)
         throw std::runtime_error("Failed reading policy rows");
     return rows;
+}
+
+Json parse_timing_body(std::string const& text) {
+    std::vector<std::set<std::string>> objects;
+    return Json::parse(text, [&](int, Json::parse_event_t event, Json& value) {
+        if (event == Json::parse_event_t::object_start)
+            objects.emplace_back();
+        else if (event == Json::parse_event_t::object_end)
+            objects.pop_back();
+        else if (event == Json::parse_event_t::key &&
+                 !objects.back().insert(value.get<std::string>()).second)
+            throw SyncLoadError("Duplicate stored timing key", "invalid_storage_encoding",
+                                "$.storage");
+        return true;
+    });
+}
+
+Json timing_body(Json const& envelope, char const* schema,
+                 std::initializer_list<char const*> sql_fields, bool interval = false) {
+    if (!envelope.is_object() || envelope.size() != (interval ? 3u : 2u) ||
+        envelope.value("schema", Json()) != schema || !envelope.contains("body") ||
+        !envelope.at("body").is_object() ||
+        (interval && (!envelope.contains("model_reference_present") ||
+                      !envelope.at("model_reference_present").is_boolean())))
+        throw SyncLoadError("Unsupported timing body envelope; explicit conversion required",
+                            "invalid_storage_encoding", "$.storage");
+    auto body = envelope.at("body");
+    for (auto field : sql_fields)
+        if (body.contains(field))
+            throw SyncLoadError("Timing body repeats authoritative SQL fields",
+                                "invalid_storage_encoding", "$.storage");
+    return body;
 }
 
 std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& config,
@@ -84,9 +117,11 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
                          "SELECT model_id,pts_segment,payload_json FROM sync_clock_models WHERE "
                          "sync_config_id=? AND shot_video_id=? ORDER BY rowid",
                          {config, id})) {
-            auto model = Json::parse(m[2].get<std::string>());
-            if (model.at("id") != m[0] || model.at("pts_segment") != m[1])
-                throw std::runtime_error("Clock model identity mismatch");
+            auto envelope = parse_timing_body(m[2].get<std::string>());
+            auto model =
+                timing_body(envelope, "posetrak.sync-model-body.v1", {"id", "pts_segment"});
+            model["id"] = m[0];
+            model["pts_segment"] = m[1];
             video["models"].push_back(model);
         }
         for (auto const& i : policy_rows(
@@ -94,10 +129,17 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
                  "SELECT first_frame,end_frame,model_id,support,payload_json FROM "
                  "sync_time_intervals WHERE sync_config_id=? AND shot_video_id=? ORDER BY ordinal",
                  {config, id})) {
-            auto interval = Json::parse(i[4].get<std::string>());
-            if (interval.at("first_frame") != i[0] || interval.at("end_frame") != i[1] ||
-                interval.value("model_id", Json()) != i[2] || interval.at("support") != i[3])
-                throw std::runtime_error("Time interval metadata mismatch");
+            auto envelope = parse_timing_body(i[4].get<std::string>());
+            auto interval = timing_body(envelope, "posetrak.sync-interval-body.v1",
+                                        {"first_frame", "end_frame", "model_id", "support"}, true);
+            interval["first_frame"] = i[0];
+            interval["end_frame"] = i[1];
+            interval["support"] = i[3];
+            if (envelope.at("model_reference_present").get<bool>())
+                interval["model_id"] = i[2];
+            else if (!i[2].is_null())
+                throw SyncLoadError("Invalid model-reference presence", "invalid_storage_encoding",
+                                    "$.storage");
             video["intervals"].push_back(interval);
         }
         doc["videos"][id] = video;

@@ -672,7 +672,7 @@ four real readers with camera setup included.
 ## Repository admission and portable trial design
 
 The Python and native repositories and core-owned legacy types are implemented.
-Legacy-only consumer admission and policy transfer are implemented; storage consolidation remains pending. This
+Legacy-only consumer admission, policy transfer and normalized-body storage are implemented. This
 interface does not
 enable policy timing in image producers, change capture/detection behavior, or
 change the database schema. SQL-restricted windows and streaming remain separate.
@@ -874,46 +874,37 @@ its existing behavior.
 | Keep normalized tables, remove duplicate payload fields and replace live SQL-text migration rewriting | Version the stored payload encoding; validate old JSON/column agreement once, then write model/interval body payloads without duplicate keys and hydrate wire records from authoritative SQL columns. Ledger/translation digest validation remains. Add a forward conversion and rollback tests. | Reuses existing identities, foreign keys and transfer closure; no configuration-sized JSON rewrite when one structural relationship is read. Removes repeated JSON-versus-column reconciliation without dropping corruption checks. |
 | One validated manifest per configuration, listing summary in `sync_configs` | New manifest table/column and explicit migration of every imported policy; decide embedded versus shared ledgers/translations and registration ownership. Both loaders, importer, transfer and cleanup must change together. A complete embedded manifest duplicates ledgers across configurations; external blobs keep a dependency graph. | One authoritative payload and simpler reconstruction/transaction boundary; fewer column/payload duplicates and fewer SQL reads. It does not by itself provide bounded memory or eliminate registration validation. |
 
-Normalized tables remain the current storage representation. The choice between normalized bodies and a manifest remains pending. Repository
-ownership and safe transfer do not require a new manifest. A normalized-body encoding would use a versioned payload envelope so old complete
-payloads cannot be silently reinterpreted. A conversion would validate the old
-representation, preserve identities and uncertainty, strip only proven redundant
-fields, and verify wire-equivalent maps after hydration. Do not remove safety checks by
-blindly trusting either side of a conflicting row.
+The storage choice is normalized tables with versioned model and interval bodies.
+`sync_clock_models.payload_json` contains a `posetrak.sync-model-body.v1`
+envelope with a body excluding `id` and `pts_segment`. Their SQL columns are
+authoritative. `sync_time_intervals.payload_json` contains a
+`posetrak.sync-interval-body.v1` envelope whose body excludes `first_frame`,
+`end_frame`, `model_id` and `support`. Its boolean `model_reference_present`
+preserves the wire distinction between an absent optional model reference and
+an explicit null. It does not store the reference value. Both repositories
+hydrate the wire records from these columns, reject unknown envelopes and
+repeated structural fields, and retain all evidence, provenance and unknown
+uncertainty. Ledger and translation identities/digests remain unchanged.
 
+Complete old payloads require the explicit `convert_policy_bodies(connection)`
+prototype conversion. Normal repository reads and opening a database never
+reinterpret them. The conversion validates every JSON/SQL relationship and
+complete wire map before updating bodies, preserves identities and null
+uncertainty, then checks wire equality again. An owned immediate transaction
+or caller-preserving savepoint covers validation, all writes and hydration;
+any refusal or late failure rolls it back. Only copies of recorded imports
+are used for conversion verification.
 
-Stored policies, including the recorded S1/O1 imports, keep their configuration,
-video, ledger, producer-space and physical-reference identities. Repository and
-transfer work reads the existing encoding unchanged. Any later encoding conversion
-is explicit, transactional and tested against the recorded wire results. Disposable
-prototype databases can instead be rebuilt only when their owner chooses that
-route; they are never silently cleared or reinterpreted.
-
-New migrations use the migration owner's transaction and individual statements,
-not `executescript` that can commit a caller transaction or string replacement of
-DDL. Published migration history is not rewritten. The current historical helper
-which conditionally removes the format-column DDL cannot simply be deleted from
-old upgrade paths without an explicit compatibility decision. Freeze it until
-the migration-base decision; new forward conversion code does not copy that
-pattern.
-
-### Migration base requiring a decision
-
-Local main reports session schema 71 and this feature reports 75. The intended
-camera-control integration base is 74; the local `feature/camera-control` ref
-currently reports 55 and is not evidence for the intended schema-74 state.
-The implementation needs the exact schema-74 integration commit containing the
-capture metadata/provenance changes before assigning any forward migration.
-Numeric equality alone cannot establish schema compatibility.
-
-The required decisions are: identify the merge-base commit to target; confirm
-whether the provisional policy migration number is unpublished and movable;
-choose normalized bodies or a full manifest; and choose explicit migration or
-rebuild for disposable imported policies. Until then, leave version constants,
-published SQL and imported databases unchanged. If the provisional migration is
-already distributed, preserve it and add a forward transition under the merge
-owner's assigned number. Never reinterpret an unrelated database merely because
-it has `user_version=75`.
+The integration base is `origin/feature/camera-control-update` (`f447d63`),
+which has session schema 74 and is an ancestor of the feature branch. Policy
+storage remains schema 75: refreshed remote refs do not contain its introducing
+commit and the published optical-wand branch also has schema 74. The migration
+installs tables and converts any existing prototype bodies using individual
+statements in the migration owner's transaction. No live path rewrites DDL or
+uses `executescript`. The historical format-column helper is frozen and is not
+an active upgrade path; new conversion code does not call it. The assigned
+version applies to this verified integration lineage, not arbitrary databases
+with a numerically matching `user_version`.
 
 ### Database-only transfer fixture and comparison
 

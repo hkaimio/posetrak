@@ -184,7 +184,7 @@ def test_failed_migration_rolls_back_every_schema_change(session_db, tmp_path, m
     session_db.commit()
     directory = tmp_path/"migrations"
     directory.mkdir()
-    (directory/"035_sync_time_maps.sql").write_text("ALTER TABLE sync_configs ADD COLUMN format TEXT;\nINVALID SQL;", encoding="utf-8")
+    (directory/"035_sync_time_maps.sql").write_text("CREATE TABLE migration_probe(id TEXT);\nINVALID SQL;", encoding="utf-8")
     monkeypatch.setattr(database, "_DB_DIR", tmp_path)
     with pytest.raises(sqlite3.OperationalError):
         database._migrate_session_v74_to_v75(session_db)

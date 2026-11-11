@@ -1014,3 +1014,17 @@ schemas or immutable identities with TransferError. Snapshot rows preserve stora
 values, including null uncertainty; they are not a second numerical timing API.
 The raw anchor copy remains in trial_export._snapshot_rows, an operation-scoped
 storage exception. Planning alone does not enable public policy export.
+
+
+The policy snapshot writer applies one immutable plan under BEGIN IMMEDIATE, or a
+savepoint when the caller already owns a transaction. It checks primary and unique
+identities before insertion and again under the write lock. SQL, progress-callback
+and final-validation failures roll back the complete write unit; caller-owned work
+and transaction/foreign-key settings are preserved. Deferred constraints allow
+cyclic dependencies without disabling foreign-key enforcement. Subject-label
+triggers reconcile only newly generated rows, preserving interleaved people,
+objects and tombstones. A dry run validates the same snapshot and returns the same
+logical row counts without writing. Registry-only application is a separate
+connection/transaction boundary. Candidate writer controls compare all four native
+readers and independent actual tracker reruns across source and two copied DBs;
+public export admission is still refused until its own API gate is enabled.

@@ -577,11 +577,14 @@ def import_trials(
     return result
 
 
-def _snapshot_rows(src, table, predicate="1", values=()):
+def _snapshot_rows(src, table, predicate="1", values=(), columns=None):
     """Copy-storage boundary, including anchors; never interprets their timing."""
     if not table.replace("_", "").isalnum():
         raise ValueError("Invalid storage table")
-    return tuple(tuple(r) for r in src.execute(f'SELECT * FROM "{table}" WHERE {predicate}', values))
+    if columns and any(not c.replace("_", "").isalnum() for c in columns):
+        raise ValueError("Invalid storage column")
+    projection = ",".join(f'"{c}"' for c in columns) if columns else "*"
+    return tuple(tuple(r) for r in src.execute(f'SELECT {projection} FROM "{table}" WHERE {predicate}', values))
 
 
 def prepare_policy_transfer(src, anchor, scope, *, skip_tables=frozenset(), include_cache=False):

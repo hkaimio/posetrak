@@ -116,11 +116,11 @@ SOFT_PARENTS = (
 )
 
 
-def _select(conn, table, predicate="1", values=()):
+def _select(conn, table, predicate="1", values=(), columns=None):
     # The transfer storage reader is the explicit raw-anchor copy exception.
     from .trial_export import _snapshot_rows
 
-    return _snapshot_rows(conn, table, predicate, values)
+    return _snapshot_rows(conn, table, predicate, values, columns)
 
 
 class _Closure:
@@ -297,6 +297,10 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
 
 def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=False):
     """Resolve semantic children and relational parents until no row is added."""
+    from .db import SESSION_SCHEMA_VERSION
+
+    if conn.execute("PRAGMA user_version").fetchone()[0] != SESSION_SCHEMA_VERSION:
+        raise TransferError("Unsupported source schema version", code="schema_mismatch")
     graph = _Closure(conn)
     try:
         for root in roots:
@@ -403,18 +407,42 @@ def validate_destination(conn, plan, *, registry=False):
         actual = tuple(
             r[1] for r in conn.execute(f'PRAGMA table_info("{batch.table}")')
         )
-        if actual != batch.columns:
+        if set(actual) != set(batch.columns):
             raise TransferError(
                 f"Schema mismatch for {batch.table}",
                 code="schema_mismatch",
                 table=batch.table,
             )
+        unique_keys = []
+        for index in conn.execute(f'PRAGMA index_list("{batch.table}")'):
+            if index[2] and not index[4]:
+                name = index[1].replace('"', '""')
+                fields = tuple(
+                    r[2] for r in conn.execute(f'PRAGMA index_info("{name}")')
+                )
+                if fields and all(c in batch.columns for c in fields):
+                    unique_keys.append(fields)
+        for fields in unique_keys:
+            indices = tuple(batch.columns.index(c) for c in fields)
+            predicate = " AND ".join(f'"{c}"=?' for c in fields)
+            for row in batch.rows:
+                key = tuple(row[i] for i in indices)
+                if any(v is None for v in key):
+                    continue
+                found = _select(conn, batch.table, predicate, key, batch.columns)
+                if found and any(tuple(r) != row for r in found):
+                    raise TransferError(
+                        f"Conflicting unique identity in {batch.table}: {key}",
+                        code="identity_conflict",
+                        table=batch.table,
+                        key=key,
+                    )
         keycols = batch.primary_key or batch.columns
         indices = tuple(batch.columns.index(c) for c in keycols)
         predicate = " AND ".join(f'"{c}" IS ?' for c in keycols)
         for row in batch.rows:
             key = tuple(row[i] for i in indices)
-            found = _select(conn, batch.table, predicate, key)
+            found = _select(conn, batch.table, predicate, key, batch.columns)
             if found and (len(found) != 1 or tuple(found[0]) != row):
                 raise TransferError(
                     f"Conflicting immutable row in {batch.table}: {key}",

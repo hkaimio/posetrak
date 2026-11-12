@@ -897,8 +897,11 @@ are used for conversion verification.
 
 The integration base is `origin/feature/camera-control-update` (`f447d63`),
 which has session schema 74 and is an ancestor of the feature branch. Policy
-storage remains schema 75: refreshed remote refs do not contain its introducing
-commit and the published optical-wand branch also has schema 74. The migration
+storage uses schema 75 and native detection producer ownership uses schema 76.
+Both migrations are unpublished; the merge owner may renumber or fold them when
+integrating the branch. Refreshed remote refs did not contain the policy
+introduction, and the published optical-wand branch had schema 74 at that check.
+The migration
 installs tables and converts any existing prototype bodies using individual
 statements in the migration owner's transaction. No live path rewrites DDL or
 uses `executescript`. The historical format-column helper is frozen and is not

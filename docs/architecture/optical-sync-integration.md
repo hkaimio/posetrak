@@ -1193,3 +1193,11 @@ calibration acceptance gate.
 
 The offline prototype-copy conversion utility belongs to sync-device/tools and
 is not a new Posetrak command, ingestion step or startup migration.
+
+## Native decode performance proposal
+
+[Native marker decode performance](native-marker-decode-performance.md) describes
+isolated measurements, decoder threading and hardware qualification, and the
+proposed single-pass completion/publication barrier. The existing verified native
+source remains implemented until that design is accepted; performance proposals
+do not weaken presentation identity or source verification.

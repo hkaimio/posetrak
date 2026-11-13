@@ -2,7 +2,9 @@
 
 ## Scope and invariant
 
-This is a proposed design, not an implemented producer. Source-qualified native
+The implemented producer uses bounded software threading and the completed two-pass
+verification lifecycle. The alternative decode architectures below are not
+implemented. Source-qualified native
 presentation ordinals, integer PTS with exact rational time bases and reset domains,
 full source SHA-256, image coordinates and immutable producer ownership remain the
 contract. Faster decoding must not turn nominal FPS, packet number or a successful
@@ -13,8 +15,8 @@ The current source scans and decodes the entire file to complete the index, hash
 before/after that scan, then hashes again and decodes sequentially to the last
 requested frame for marker detection. The selected pass compares actual frame
 identities against the completed index. Lazy BGR conversion runs only on sampled
-frames. The marker implementation selects slice threading with four codec threads;
-that setting is not equivalent to allowing frame threading.
+frames. The reference measurements use slice threading with four codec threads.
+The implemented default allows frame threading under a shared codec/OpenCV budget.
 
 ## Measurement method
 
@@ -126,8 +128,10 @@ The dominant gain is the measured codec configuration, not removal of hash reads
 | Parallel GOPs | No defensible point estimate before anchor/stitch qualification. Even ideal unlimited decode workers leave about 181.0 s (~3.02 min) of serial conversion/detection across the files, plus hashing/index/stitch costs. Exact serial fallback is ~5.52 min | Closed recovery points, reference preroll, boundary drain/stitch identity, duplicate/reset PTS, actual resource scaling |
 
 These bounds compare options; they are not measurements of concurrent workers.
-The two-pass recommendation retains the existing admission/publication behavior
-and can be evaluated before accepting a more invasive lifecycle optimization.
+The implemented two-pass configuration retains the existing admission/publication
+behavior. The reference benchmark used 24 OpenCV threads during analysis; the
+implemented workstation budget uses 12. Component projections are not a substitute
+for the measured production result below.
 
 
 ## Options and contract effects
@@ -245,30 +249,89 @@ B-frame drain and edit lists make this substantially harder than independent
 camera workers. Without those proofs, use sequential decode. Ideal core-count
 speedups are bounds, not measurements or a promised implementation time.
 
-## Recommendation and verification boundary
+## Implemented thread configuration and verification boundary
 
-Recommend **bounded software frame threading with the existing two-pass verified
-source first**. The measured candidate enables AUTO (FRAME plus SLICE) with a
-12-thread codec budget on a 12-core/24-logical-processor machine. It changes both
-thread mode and count; these measurements do not isolate their individual effects
-or prove 12 threads optimal on every machine. Keep an explicit bounded resource
-policy and qualify the selected configuration, including low-core-count operation.
-Configure the source through a frozen typed decoder configuration with explicit
-thread mode and a positive capped thread budget; do not expose an unbounded kwargs
-bag or mutate the codec configuration while decoding. Record the effective
-configuration in producer-version/audit provenance so a cached verification cannot
-silently stand in for an unqualified profile. Preserve the presentation-ledger
-semantics and existing typed completed-index interface. No schema or publication
-lifecycle change is required merely to choose the qualified codec configuration.
+`DecoderConfiguration` is a frozen typed value passed from the marker pipeline to
+`NativeSource` and `VideoFrames`. Callers can provide a configuration explicitly;
+native source/pipeline entry points construct a machine-derived value when it is
+omitted. Unconfigured low-level `VideoFrames` callers retain their legacy slice4
+and independent OpenCV policy; the verified source always passes its typed
+configuration explicitly. There is no
+module-level configuration override or environment switch. Mode, codec count and
+OpenCV count are validated before source/run creation. Invalid mode/type, boolean
+or nonpositive counts and an over-budget request produce the typed
+`invalid_decoder_configuration` error.
 
-This captures the largest measured benefit while retaining the completed scan,
-pre/post source hashes, exact selected-frame checks and publication semantics.
-It does not require provisional canonical rows, a new spool or new transaction
-ownership. The full storage/finalisation/tracker and independence gates still have
-to pass after implementation; an offline decoder comparison is not that gate.
+The default uses the available logical CPU count from `os.process_cpu_count()`
+(with a conservative fallback of one). The effective resource cap is the minimum
+of that availability, 24 and any explicit positive cap. Codec threads are
+`min(12, max(1, budget // 2))`; OpenCV gets `max(1, budget - codec_threads)`.
+Thus 24 available CPUs give 12+12, eight give 4+4, and four give 2+2. At one CPU,
+both counts are one: the one-thread codec and OpenCV execute synchronously on
+the caller, so their worker counts do not add. These are pool limits, not OS
+CPU affinity or a claim that a particular count is optimal on every machine.
 
-The single-pass design above is the next option if the remaining measured wall
-time warrants it. It saves another complete frame-threaded decode, but also needs
+OpenCV has a process-wide pool API. A private synchronization lock serializes
+participating native iterators while a scoped context applies their configured
+OpenCV limit and restores the previous setting in `finally`. The scope covers
+callbacks consuming yielded images; completion, exception, cancellation and early
+iterator close release the codec and restore OpenCV. The lock is synchronization
+state, not a configuration interface. No parallel camera/GOP producer is added.
+
+The effective mode/counts/cap are stored only in
+`detection_runs.config_json.native_decoder`. They are audit data, not producer,
+ledger, index-space or binding identity. Decoder semantic/version identity remains
+unchanged. A completed ledger/binding made with one configuration verifies with
+another; generated tests compare complete native images/identities and canonical
+corner blobs across serial and threaded configurations. No schema migration is
+needed for the audit value.
+
+The implemented change retains completed scanning, source hashing before/after
+that scan, rehashing before selected decode, exact selected-frame comparisons and
+the existing publication/finalisation lifecycle. No provisional canonical rows,
+spool, one-pass implementation or new publication transaction is introduced.
+
+The implemented default was measured with actual three-camera detection, native
+producer persistence, policy finalisation and optimized tracking on scratch copies.
+One marker job ran serially with no overlapping decode, tracking or test job.
+The workstation audit is AUTO / 12 codec threads / 12 OpenCV threads / cap 24.
+
+| Camera | Full index plus hashes s | RGB/detection/writer pass s | Camera total s |
+|---|---:|---:|---:|
+| gopro11_mini_01 | 34.981 | 80.826 | 115.807 |
+| gopro13_01 | 49.989 | 69.534 | 119.523 |
+| gopro13_03 | 51.391 | 65.927 | 117.319 |
+
+Measured marker production plus finalisation: **353.774 s (5.90 min)**.
+The marker pipeline itself is 353.042 s and finalisation
+is 0.732 s. Per-camera totals add the two serial phases;
+all indexes complete before any detection, preserving the publication contract.
+This is 82.8% below the 34.21-minute reference. It is
+22.536 s (6.8%) above the 5.52-minute component projection.
+The projection used 24 OpenCV threads and a standalone analysis loop; the actual
+default uses a shared 12+12 budget and includes native validation, DB writing and
+finalisation. Those contributions have not been separately isolated.
+
+All 5,926 detection rows and 3,597 accepted frame rows match the accepted baseline,
+including exact corner blobs, admission identities and unchanged source producer
+identity. Native timing/admission snapshots and the normalized optimized tracker
+snapshot are byte-identical SHA-256; all 1,798 states therefore also meet the 1e-9
+numeric tolerance. All three cameras contribute actual inlier measurements.
+Fresh-process files-hidden computation reproduces these outputs from the session
+DB without external video, registry or calibration/cache inputs.
+
+A separate isolated optimized-tracker process, including its own DB loading and
+result persistence, took **5.662 s** and produced the same
+1,798 states. Marker production/finalisation plus that tracker stage sums to
+**359.435 s** of serial active compute;
+verification-only native-reader/snapshot work and idle gaps are excluded. This
+additional timed run has a new tracking identity and the same output hashes.
+
+These are software timing/coverage results. Retained same-target provisional PnP
+does not validate spatial calibration, reconstruction or physical shutter timing.
+
+The single-pass design above remains an alternative if the remaining measured
+wall time warrants it. It saves another complete frame-threaded decode, but also needs
 the provisional/verified typed boundary, spool ownership and atomic all-source
 publication barrier reviewed above. Do not implement that lifecycle change merely
 to obtain the codec-threading gain. Preserve software-only operation; hardware is
@@ -277,10 +340,10 @@ with packet-derived ordinals, parallel GOP stitching or concurrent live-source
 hashing. Independent-camera parallelism can be measured afterward under a shared
 resource budget; parallel GOPs are not recommended for the initial change.
 
-Before accepting the recommended configuration change, keep the existing gates
-unchanged and add any required decoder-configuration/provenance tests. If the
-single-pass option is subsequently chosen, review its typed completion and spool
-transaction boundaries before code, then add the completion-failure cases below:
+Qualification preserves the generated-video gates and adds typed budget, audit,
+cross-configuration binding and cancellation/resource-release checks. If the
+single-pass option is chosen, its typed completion/spool transaction boundaries
+require qualification before publication can change:
 
 - Preserve the generated-video gate unchanged, including actual duplicate-PTS
   media, VFR/nonzero origins, explicit reset domains, source replacement, unsupported

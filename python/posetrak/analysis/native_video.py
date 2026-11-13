@@ -1,9 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
 """Sequential native PTS identities and lazy read-only BGR/crop conversion."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 from fractions import Fraction
 import av
+
+from .decoder_configuration import (
+    DecoderConfiguration,
+    opencv_thread_budget,
+    require_decoder_configuration,
+)
 
 
 @dataclass(frozen=True)
@@ -72,7 +79,12 @@ class VideoFrames:
     nominal FPS. A native PTS reset starts a separate index segment.
     """
 
-    def __init__(self, path, video_id, *, cancelled=lambda: False, metrics=None):
+    def __init__(self, path, video_id, *, cancelled=lambda: False, metrics=None,
+                 decoder_config: DecoderConfiguration | None = None):
+        self.decoder_config = (
+            require_decoder_configuration(decoder_config)
+            if decoder_config is not None else None
+        )
         self.path, self.video_id, self.cancelled = str(path), video_id, cancelled
         self.metrics = metrics if metrics is not None else {"decoded": 0, "conversions": 0, "passes": 0}
         self.index = []
@@ -81,10 +93,19 @@ class VideoFrames:
     def __iter__(self):
         self.index, self.complete = [], False
         self.metrics["passes"] += 1
-        with av.open(self.path) as container:
+        # Unconfigured low-level readers retain their independent legacy policy.
+        budget = (
+            opencv_thread_budget(self.decoder_config)
+            if self.decoder_config is not None else nullcontext()
+        )
+        with budget, av.open(self.path) as container:
             stream = container.streams.video[0]
-            stream.thread_type = "SLICE"
-            stream.codec_context.thread_count = 4
+            stream.thread_type = (
+                self.decoder_config.threading_mode if self.decoder_config else "SLICE"
+            )
+            stream.codec_context.thread_count = (
+                self.decoder_config.thread_count if self.decoder_config else 4
+            )
             previous, shape, segment, graphs = None, None, 0, {}
             for ordinal, frame in enumerate(container.decode(stream)):
                 if self.cancelled():

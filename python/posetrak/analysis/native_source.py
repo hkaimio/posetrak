@@ -11,6 +11,10 @@ from pathlib import Path
 import av
 
 from .native_video import FrameIdentity, VideoFrames
+from .decoder_configuration import (
+    DecoderConfiguration,
+    require_decoder_configuration,
+)
 from posetrak.sync.identity import frame_ledger_id
 from posetrak.sync.values import FrameLedger, NativeFrame
 
@@ -73,12 +77,16 @@ class NativeSource:
     sequential ordinals; a timestamp-only request remains ambiguous.
     """
 
-    def __init__(self, path, video_id, *, cancelled=lambda: False):
+    def __init__(self, path, video_id, *, cancelled=lambda: False,
+                 decoder_config: DecoderConfiguration | None = None):
+        self.decoder_config = require_decoder_configuration(
+            DecoderConfiguration.for_machine() if decoder_config is None else decoder_config)
         self.path, self.video_id, self.cancelled = Path(path), video_id, cancelled
 
     def scan(self):
         before = source_hash(self.path, self.cancelled)
-        source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled)
+        source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled,
+                             decoder_config=self.decoder_config)
         try:
             with closing(iter(source)) as frames:
                 for _ in frames:
@@ -135,7 +143,8 @@ class NativeSource:
         if not wanted:
             return
         targets = set(wanted)
-        source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled)
+        source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled,
+                             decoder_config=self.decoder_config)
         with closing(iter(source)) as frames:
             for frame in frames:
                 n = frame.reference.ordinal

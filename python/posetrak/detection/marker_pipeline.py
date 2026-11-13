@@ -54,6 +54,11 @@ from typing import Callable
 
 import cv2
 
+from posetrak.analysis.decoder_configuration import (
+    DecoderConfiguration,
+    require_decoder_configuration,
+)
+
 from app.pose.db_cache import (
     DotCandidateWriter,
     MarkerKeypointWriter,
@@ -314,6 +319,7 @@ class MarkerDetectionPipeline:
         dot_max_saturation_by_camera: dict[str, float] | None = None,
         dot_bg_sample_count: int = 40,
         detect_coded: bool = True,
+        decoder_config: DecoderConfiguration | None = None,
     ) -> None:
         """See the class docstring for the two ways to drive this pipeline.
 
@@ -393,6 +399,8 @@ class MarkerDetectionPipeline:
             scalar".
         """
         from posetrak.db.detection_producers import prepare_marker_job
+        self._decoder_config = require_decoder_configuration(
+            DecoderConfiguration.for_machine() if decoder_config is None else decoder_config)
         self._policy_job = prepare_marker_job(session, shot_id, sync_config_id)
         if self._policy_job is not None and (not detect_coded or detect_dots_for_cameras):
             raise ValueError("Policy marker jobs require native full-frame ArUco detection; optional dot/mask/cache paths need qualified producer identity")
@@ -477,6 +485,7 @@ class MarkerDetectionPipeline:
             settings=MarkerRunSettings(tuple(self._marker_ids),self._dictionary,self._time_start_s,self._time_end_s,
                 self._frame_step,self._min_marker_perimeter_rate,self._trial_id,self._capture_object_id,self._marker_body_definition_id)
             result=run_native_markers(self._session,self._policy_job,self._detector,settings,
+                decoder_config=self._decoder_config,
                 cancelled=self._stop_event.is_set,progress=on_progress,camera_done=on_camera_done)
             return MarkerPipelineResult(result.run_id,list(result.cameras),result.frames,result.status)
         dot_detection_config = None

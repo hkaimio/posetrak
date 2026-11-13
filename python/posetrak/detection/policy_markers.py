@@ -6,6 +6,10 @@ from contextlib import closing
 from dataclasses import dataclass
 
 from posetrak.analysis.native_source import NativeSource
+from posetrak.analysis.decoder_configuration import (
+    DecoderConfiguration,
+    require_decoder_configuration,
+)
 from posetrak.db.detection_producers import DetectionProducerRepository, MarkerJob
 from app.pose.db_cache import (
     MarkerKeypointWriter,
@@ -41,15 +45,18 @@ def run_native_markers(
     detector,
     settings: MarkerRunSettings,
     *,
+    decoder_config: DecoderConfiguration,
     cancelled=lambda: False,
     progress=None,
     camera_done=None,
 ):
+    decoder_config = require_decoder_configuration(decoder_config)
     repository = DetectionProducerRepository(connection)
     sources = []
     # A completed scan and exact policy comparison precede any canonical row.
     for video in job.sources:
-        source = NativeSource(video.path, video.video_id, cancelled=cancelled)
+        source = NativeSource(video.path, video.video_id, cancelled=cancelled,
+                              decoder_config=decoder_config)
         index = source.scan()
         repository.verify_index(job, index)
         sources.append((video, source, index))
@@ -68,6 +75,7 @@ def run_native_markers(
         trial_id=settings.trial_id,
         capture_object_id=settings.object_id,
         marker_body_definition_id=settings.body_id,
+        decoder_configuration=decoder_config,
     )
     processed = []
     count = 0

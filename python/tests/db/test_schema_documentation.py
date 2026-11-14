@@ -24,6 +24,14 @@ SQL_DIR = Path(__file__).resolve().parents[2] / "posetrak" / "db" / "sql"
 
 # (schema file, table). Tables that are fully column-documented.
 DOCUMENTED_TABLES = [
+    ("session_schema.sql", "camera_recordings"),
+    ("session_schema.sql", "recording_chapters"),
+    ("session_schema.sql", "recording_boundary_verifications"),
+    ("session_schema.sql", "recording_boundary_evidence"),
+    ("session_schema.sql", "sync_recording_policies"),
+    ("session_schema.sql", "detection_recording_spaces"),
+    ("session_schema.sql", "sync_recording_spaces"),
+
     ("session_schema.sql", "detection_video_spaces"),
     ("session_schema.sql", "sync_configs"),
     ("session_schema.sql", "sync_map_policies"),

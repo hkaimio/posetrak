@@ -56,6 +56,14 @@ REGISTRY_TABLES = frozenset(
 
 # Child collections are semantic dependencies; declared FKs supply their parents.
 CHILDREN = (
+    ("camera_recordings", "capture_id", "captures", "id"),
+    ("recording_chapters", "recording_id", "camera_recordings", "id"),
+    ("recording_boundary_verifications", "recording_id", "camera_recordings", "id"),
+    ("recording_boundary_evidence", "verification_id", "recording_boundary_verifications", "id"),
+    ("sync_recording_policies", "sync_config_id", "sync_configs", "id"),
+    ("detection_recording_spaces", "detection_run_id", "detection_runs", "id"),
+    ("sync_recording_spaces", "sequence_id", "pose_observation_sequences", "id"),
+
     ("capture_videos", "shot_id", "captures", "id"),
     ("sync_configs", "shot_id", "captures", "id"),
     ("sync_anchors", "shot_id", "captures", "id"),
@@ -99,6 +107,7 @@ CHILDREN = (
     ("dot_assignment_edits", "trial_id", "trials", "id"),
 )
 SOFT_PARENTS = (
+    ("camera_recordings", "camera_instance_id", "camera_instances"),
     ("capture_subjects", "capture_id", "captures"),
     ("detection_track_assignments", "shot_video_id", "capture_videos"),
     ("detection_track_assignments", "subject_id", "capture_subjects"),
@@ -226,6 +235,12 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
     from .timed_observations import build_sync_job
 
     try:
+        from .recordings import RecordingRepository
+        for capture in capture_ids:
+            for recording_id, in conn.execute(
+                "SELECT id FROM camera_recordings WHERE capture_id=?", (capture,)
+            ):
+                RecordingRepository(conn).load(recording_id)
         repo = SyncConfigRepository(conn)
         policy_captures = set()
         for key in config_ids:

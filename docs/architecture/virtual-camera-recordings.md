@@ -1,4 +1,4 @@
-﻿# Virtual camera recordings and verified chapter boundaries
+# Virtual camera recordings and verified chapter boundaries
 
 Status: proposal for review. No chapter route is enabled by this document.
 
@@ -29,7 +29,7 @@ There were no same-directory original GoPro filename chapter groups and no
 multi-file camera/capture groups in the six inspected databases. There are 61
 media files under apa102-test and seven in the earlier sync-tests directory.
 Several large renamed files exist; neither size nor renamed filenames establish
-an original chapter join. No real join with a continuously running beacon was
+an original chapter join. At inventory time, no real join with a continuously running beacon was
 confirmed, nor a confirmed raw join without it. This is an inventory of those
 roots, not a claim about other machines or storage.
 
@@ -49,12 +49,17 @@ Add a real qualification capture to the protocol:
    Run one logged emission epoch with the same coarse/fine profile and seed on both
    sides. Do not restart the beacon at the join. Retain firmware logs and camera
    settings, including exposure and stabilization/crop mode.
-3. Aim for 20–30 seconds of usable beacon signal on either side, with at least
+3. The capture protocol takes D/E use three HERO13 units and the finite S1/O1
+   program (about 60 seconds of emission). Aim for 20–30 seconds of usable beacon signal on either side, with at least
    ten seconds initially planned for each cold-lock window. Duration alone never
    grants acceptance: ambiguity and uncertainty gates still apply. A finite
    firmware run may need to start near the predicted split, or a separately
-   prepared longer emission mode may be needed. Existing firmware is not assumed
-   to support indefinite emission.
+   prepared longer emission mode may be needed. Start approximately 30–35 seconds before the predicted earliest split after a
+   dry run. If the split spread cannot fit one emission with usable signal on
+   both sides, repeat with emission timed for one camera at a time. Optional take
+   E deliberately has no beacon near the join. Do not change camera mode merely
+   to reach a split sooner. Real three-HERO13 joins are expected separately;
+   generated gates proceed without waiting for them.
 4. Include a stable-mode positive capture and occlusion/long-exposure cases.
    Create dropped/reordered/replaced negatives from copies; retain raw originals.
    If the available signal cannot resolve one missing frame, retain an unsupported
@@ -74,23 +79,31 @@ ordinals/counts are checked signed 64-bit integers. Ranges are zero-based,
 half-open. Every column receives an SQL comment and schema-documentation coverage
 when implemented. Composite foreign keys enforce scope, not merely existence.
 
-| Table | Columns and meaning |
+The collapsed design has **seven tables**. Complete-file membership makes the
+recording and its index space one-to-one; both IDs live in camera_recordings.
+Each ordered chapter is also its single mapping segment. Native PTS domains are
+derived from the referenced ledger, never copied into a second span table.
+
+| Table | Columns and meaning; reader/writer need |
 |---|---|
-| camera_recordings | id (versioned manifest digest), capture_id (capture FK), camera_instance_id (registry identity), identity_version (canonical digest format), manifest_digest (ordered immutable source description) |
-| recording_index_spaces | id (versioned map digest), recording_id (FK), format_version (mapping contract), frame_count (retained frames), map_digest (canonical segments) |
-| recording_chapters | id (occurrence identity), recording_id (FK), position (unique order), source_video_id (capture_videos FK), source_sha256 (verified bytes), ledger_id (native ledger FK), stream_index (selected stream), transform_id and coordinate_domain (image view), width and height (decoded dimensions), native_frame_count (complete ledger count), local_first and local_end (retained native range) |
-| recording_pts_domains | id, chapter_id (FK), position (span order), native_pts_segment (original domain label), local_first/local_end (span), time_base_num/time_base_den (exact rational), first_pts/last_pts (native endpoints) |
-| recording_segments | index_space_id (FK), position (map order), chapter_id and pts_domain_id (scoped FKs), global_first/global_end (camera range), local_first/local_end (equal-length chapter range) |
-| recording_boundary_verifications | id (immutable proof digest), recording_id, left_chapter_id/right_chapter_id (adjacent scoped FKs), status (supported/unsupported), evidence_kind, reason_code, verifier_version, profile_version, reference_key, emission_epoch_key, delta_lower/delta_upper (nullable time bounds), missing_min/missing_max (nullable count bounds), uncertainty_kind (known/unknown including systematic terms), evidence_digest |
-| recording_boundary_samples | verification_id (FK), position, side, chapter_id/ledger_id (scoped FKs), local_ordinal, reference_key/emission_epoch_key, bank_id, time_lower/time_upper (nullable optical bounds), uncertainty_kind, coarse_score/fine_score (nullable diagnostics), measurement_digest |
-| recording_boundary_hypotheses | verification_id (FK), hypothesis_code (contiguous/missing/overlap/cadence alternative), feasible, delta_lower/delta_upper (nullable), missing_min/missing_max (nullable), score (nullable), reason_code |
-| sync_recording_policies | sync_config_id (FK), camera_instance_id, recording_id/index_space_id (scoped FKs), format_version (recording policy contract) |
-| sync_recording_boundaries | sync_config_id, recording_id, left_chapter_id/right_chapter_id, verification_id (scoped proof FK selected by this policy) |
-| detection_recording_spaces | detection_run_id (FK), camera_instance_id, recording_id/index_space_id (scoped FKs), verification_digest (producer binding) |
-| sync_recording_spaces | sequence_id (FK), camera_instance_id, recording_id/index_space_id (scoped FKs), verification_digest (finalized observation binding) |
+| camera_recordings | id (manifest identity), capture_id (captures FK), camera_instance_id (registry identity), identity_version (digest contract), index_space_id (unique segment-map identity), frame_count (retained count). Repository writes immutable owner; resolver loads it once. |
+| recording_chapters | recording_id (FK), position (chapter key/order), source_video_id (capture_videos FK), ledger_id (native ledger FK), width/height (native image dimensions), coordinate_domain (pixel interpretation), global_first/global_end (half-open mapping segment). Source hash, stream, transform, PTS domains and local count come from the ledger; local range is [0,global_end-global_first). Decoder/resolver need this exact map. |
+| recording_boundary_verifications | id (proof digest), recording_id (FK), left_position/right_position (adjacent scoped chapter FKs), evidence_kind, status, reason_code, verifier_version, profile_version, reference_key, emission_epoch_key, delta_lower/delta_upper (nullable seconds), missing_min/missing_max (nullable sample counts), uncertainty_kind, evidence_sha256 (producer evidence digest). Import writes immutable compiled decision; clock/admission read columns only. |
+| sync_recording_policies | sync_config_id (FK), recording_id (FK), left_position/right_position (edge), verification_id (scoped proof FK). One row per selected edge; existing sync_map_videos supplies camera/file policy membership. Policy reader validates all expected edges and that they share one recording for each camera. A one-chapter policy continues through the existing file route. |
+| detection_recording_spaces | detection_run_id (FK), recording_id (FK), index_space_id (scoped recording FK). Run reader needs one recording per camera; camera is derived from recording, not duplicated. |
+| sync_recording_spaces | sequence_id (FK), recording_id (FK), index_space_id (scoped recording FK). Sequence reader needs the explicit interpretation of its global integer keys. |
+| recording_boundary_evidence | verification_id (one-to-one proof FK), payload_json (canonical versioned producer evidence only). Needed to re-check optical hypothesis inputs, exact endpoint frame/ledger/source identities and producer digest without media. Decision/status/bounds are absent from this payload, avoiding duplicate authoritative columns. |
+
+The evidence row is retained because a digest alone cannot re-check which endpoint
+samples and uncertainty/hypothesis inputs justified a decision. There are no
+separate sample/hypothesis tables. The validated wire document has only producer
+inputs; compiled decisions exist only in verification columns. Source relationships
+are the chapter positions and ledger references already normalized above; payload
+identities are checked against those rows, never independently selected transfer
+parents. PTS segment spans are always reconstructed from the native ledger.
 
 Initially chapters retain complete files [0,n); job windows do not renumber frames.
-Segments partition [0,N) densely and reversibly, with equal global/local lengths,
+Chapter segments partition [0,N) densely and reversibly, with equal global/local lengths,
 no duplicate source occurrence, gaps, overlapping segments or integer overflow.
 PTS spans may reset between chapters and remain chapter-qualified. A global
 ordinal denotes a retained image, never a synthetic missing frame or global PTS.
@@ -115,12 +128,15 @@ policy-recording-map-v1 with required camera-recordings-v1/boundary-support-v1
 capabilities. Older readers and deferred workflows fail closed.
 
 Existing native ledgers, per-file clock models and policy intervals remain the
-source of chapter timing. New recording policy rows compose them rather than
+source of chapter timing. New recording edge-policy rows select proofs and compose them rather than
 flattening/resetting their domains. A recording binding is unique per camera/job;
 relaxing the current uniqueness check into first-file-wins is prohibited.
 
 Migration belongs in the migration owner's transaction after schema 76, with the
 next version reserved there. No helper commits or nested executescript transaction.
+The seven tables add capture-to-recording, recording-to-chapter/proof,
+proof-to-evidence, configuration-to-proof-selection and run/sequence-to-recording
+closure edges. Registry camera membership remains an explicit soft dependency.
 Add every table/column to DOCUMENTED_TABLES, SQL documentation, the transfer
 CHILDREN/FK and soft-registry closure classifications and the schema drift guard.
 Transfer must validate ordered membership, map/proof digests, scoped references,
@@ -171,6 +187,36 @@ resolver. Disable/refuse any unadapted fallback. Missing media reports image
 unavailable; persisted timing, observations, calibration and tracking still work.
 This does not imply full pose/Cutie workflow support.
 
+## Optical evidence ownership and wire contract
+
+The sync-device producer owns empirical optical qualification: decoding beacon
+pixels, independent cold-locks, exposure/phase/cadence hypothesis construction and
+uncertainty estimation. Posetrak does not decode the beacon. Posetrak owns native
+source verification, schema/identity validation and deterministic conservative
+policy compilation from supplied optical evidence. Its classifier only checks
+whether producer bounds uniquely exclude loss/overlap alternatives; it is not an
+optical fitter. Generated evidence exercises that boundary without claiming a
+working cross-chapter producer decoder.
+
+Add a separately versioned `sync-device.chapter-boundary-evidence.v1` envelope:
+recording/index identities, ordered source/ledger identities, adjacent positions,
+last-left/first-right native ordinal/domain/PTS/rational time-base identities,
+reference and emission epoch, profile/verifier version, evidence kind, uncertainty
+status, conservative delta bounds and contiguous/missing/overlap hypothesis
+intervals. Canonical sorted-key JSON SHA-256 follows existing fingerprint rules:
+no NaN/infinity, booleans as numbers, unknown versions or unqualified frame keys.
+Unknown bounds are explicit null. The envelope digest is computed over inputs
+without a digest member; it does not sign or prove the physical truth of evidence.
+
+`from_analysis` validates this envelope before compilation. Re-check source and
+ledger digests, recording/index identity, exact adjacent endpoint addresses,
+compatible views, expected profile/epoch/reference, bound ordering and hypothesis
+completeness. A producer cannot force `supported`: no decision field is accepted.
+Independent Python/C++ conformance vectors cover parsing, canonical identity and
+compiled support/refusal outcomes. Persisted input is revalidated on load/transfer;
+normal runtime uses owned typed values. Schema and evidence contract additions
+must keep existing versions backwards compatible and reject unknown additions.
+
 ## Boundary evidence and admission
 
 Evaluate each join using native PTS/stream metadata, declared source order and
@@ -179,9 +225,9 @@ Metadata and image similarity corroborate; neither plausible FPS nor identical
 static images proves no missing frame. Resetting PTS never licenses an invented
 chapter offset.
 
-Decode the actual boundary-adjacent frames at native cadence, including the last
+The sync-device producer decodes the actual boundary-adjacent frames at native cadence, including the last
 retained left and first retained right frame; a sparse marker-detection stride is
-insufficient. Cold-lock both sides independently to the same emission epoch and
+insufficient. It cold-locks both sides independently to the same emission epoch and
 reference, with coarse unwrapping, fine phase and exposure integration. Do not
 force their offsets to agree. Include exposure, rolling-shutter/reference-location
 changes, correlations and unknown systematic errors. A good residual alone can

@@ -1201,3 +1201,10 @@ isolated measurements, implemented bounded software threading and its run audit,
 and alternative single-pass completion/publication and hardware designs. Thread
 configuration does not enter producer identity; the two-pass verified native
 source and publication contract remain unchanged.
+
+## Proposed virtual chapter recordings
+
+See [Virtual camera recordings and verified chapter boundaries](virtual-camera-recordings.md)
+for the design proposal, schema, boundary evidence gates and implementation order,
+and its [caller inventory](chapter-recording-callers.md) for the reader/workflow scope.
+Chapter support remains rejected pending implementation and all admission gates.

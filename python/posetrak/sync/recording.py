@@ -246,6 +246,7 @@ class RecordingIndex:
     """Owned immutable map; number queries never inspect files or parse JSON."""
 
     recording: Recording
+    _count: int
     _starts: tuple[int, ...]
     _positions: Mapping[str, int]
 
@@ -263,6 +264,7 @@ class RecordingIndex:
         for chapter in recording.chapters:
             starts.append(cursor)
             cursor += len(chapter.ledger.frames)
+        object.__setattr__(self, "_count", cursor)
         object.__setattr__(self, "_starts", tuple(starts))
         object.__setattr__(
             self,
@@ -274,7 +276,7 @@ class RecordingIndex:
 
     def address(self, ordinal: int) -> CameraFrameAddress:
         require(
-            integer(ordinal) and ordinal < self.recording.frame_count,
+            integer(ordinal) and ordinal < self._count,
             "Camera ordinal outside recording",
             "invalid_ordinal",
         )
@@ -330,9 +332,7 @@ class RecordingIndex:
 
     def split_range(self, first: int, end: int) -> tuple[ChapterSlice, ...]:
         require(
-            integer(first)
-            and integer(end)
-            and first <= end <= self.recording.frame_count,
+            integer(first) and integer(end) and first <= end <= self._count,
             "Invalid camera range",
             "invalid_ordinal",
         )

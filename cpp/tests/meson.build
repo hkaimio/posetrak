@@ -208,3 +208,11 @@ recording_index_conformance = executable('recording-index-conformance', 'recordi
 test('recording_index_conformance', recording_index_conformance,
   args: [meson.project_source_root() / 'testdata/recording-index-v1.json'],
 )
+
+chapter_boundary_conformance = executable('chapter-boundary-conformance', 'chapter_boundary_conformance.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep],
+)
+test('chapter_boundary_conformance', chapter_boundary_conformance,
+  args: [meson.project_source_root() / 'testdata/chapter-boundary-v1.json'],
+)

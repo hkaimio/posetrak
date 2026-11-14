@@ -4,6 +4,7 @@
 
 from contextlib import closing
 from dataclasses import dataclass
+from fractions import Fraction
 
 from posetrak.sync.recording import (
     RecordingChapter,
@@ -115,6 +116,23 @@ class RecordingSource:
                     chapter.ledger.transform_id,
                 ),
                 "Recording source order/index mismatch",
+                "source_mismatch",
+            )
+            require(
+                all(
+                    native.video_id == chapter.source_video_id
+                    and type(native.ordinal) is int
+                    and native.ordinal == frame.ordinal
+                    and type(native.pts) is int
+                    and native.pts == frame.pts
+                    and isinstance(native.time_base, Fraction)
+                    and native.time_base == Fraction(frame.time_base)
+                    and type(native.pts_segment) is int
+                    and native.pts_segment == frame.pts_segment
+                    and (native.width, native.height) == (chapter.width, chapter.height)
+                    for native, frame in zip(index.identities, index.ledger.frames)
+                ),
+                "Recording native identities disagree with ledger",
                 "source_mismatch",
             )
             require(

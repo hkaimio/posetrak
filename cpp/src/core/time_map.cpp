@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
@@ -13,21 +15,90 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace posetrak {
 namespace {
 using J = nlohmann::json;
+std::string python_float(double value) {
+    char buffer[64];
+    auto converted =
+        std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::scientific);
+    if (converted.ec != std::errc{})
+        throw std::invalid_argument("Invalid canonical float");
+    std::string text(buffer, converted.ptr);
+    auto exponent_at = text.find('e');
+    auto exponent = std::stoi(text.substr(exponent_at + 1));
+    bool negative = text.front() == '-';
+    auto digits = text.substr(negative ? 1 : 0, exponent_at - (negative ? 1 : 0));
+    digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
+    std::string result = negative ? "-" : "";
+    // Python's shortest round-trip spelling switches to scientific notation
+    // outside [-4,16), independently of the JSON library's formatting threshold.
+    if (exponent >= -4 && exponent < 16) {
+        auto position = exponent + 1;
+        if (position <= 0)
+            return result + "0." + std::string(-position, '0') + digits;
+        if (static_cast<std::size_t>(position) >= digits.size())
+            return result + digits + std::string(position - digits.size(), '0') + ".0";
+        return result + digits.substr(0, position) + "." + digits.substr(position);
+    }
+    result += digits.front();
+    if (digits.size() > 1)
+        result += "." + digits.substr(1);
+    result += exponent < 0 ? "e-" : "e+";
+    auto power = std::to_string(std::abs(exponent));
+    if (power.size() < 2)
+        result += '0';
+    return result + power;
+}
 std::string canonical_json(J const& value) {
     auto encoded = value.dump(-1, ' ', true);
     std::string result;
-    for (unsigned char byte : encoded) {
+    result.reserve(encoded.size());
+    bool quoted = false, escaped = false;
+    for (std::size_t i = 0; i < encoded.size();) {
+        unsigned char byte = encoded[i];
+        if (!quoted && (byte == '-' || (byte >= '0' && byte <= '9'))) {
+            auto end = i + 1;
+            while (end < encoded.size() &&
+                   (std::isdigit(static_cast<unsigned char>(encoded[end])) || encoded[end] == '.' ||
+                    encoded[end] == 'e' || encoded[end] == 'E' || encoded[end] == '+' ||
+                    encoded[end] == '-'))
+                ++end;
+            std::string_view number(encoded.data() + i, end - i);
+            if (number.find_first_of(".eE") != std::string_view::npos) {
+                double parsed;
+                auto conversion =
+                    std::from_chars(number.data(), number.data() + number.size(), parsed);
+                if (conversion.ec != std::errc{} || conversion.ptr != number.data() + number.size())
+                    throw std::invalid_argument("Invalid canonical float");
+                result += python_float(parsed);
+            } else {
+                // Native ordinals/PTS stay exact integers, never pass through double.
+                result.append(number);
+            }
+            i = end;
+            continue;
+        }
         if (byte == 0x7f)
             result += "\\u007f";
         else
             result += static_cast<char>(byte);
+        if (quoted) {
+            if (escaped)
+                escaped = false;
+            else if (byte == '\\')
+                escaped = true;
+            else if (byte == '"')
+                quoted = false;
+        } else if (byte == '"')
+            quoted = true;
+        ++i;
     }
     return result;
 }
+
 // Portable SHA-256 for canonical ledger/translation content identities.
 std::string content_id(J const& value) {
     static constexpr uint32_t k[] = {

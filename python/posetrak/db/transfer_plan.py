@@ -241,6 +241,11 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                 "SELECT id FROM camera_recordings WHERE capture_id=?", (capture,)
             ):
                 RecordingRepository(conn).load(recording_id)
+                from .recording_boundaries import BoundaryRepository
+                for proof_id, in conn.execute(
+                    "SELECT id FROM recording_boundary_verifications WHERE recording_id=?", (recording_id,)
+                ):
+                    BoundaryRepository(conn).load(proof_id)
         repo = SyncConfigRepository(conn)
         policy_captures = set()
         for key in config_ids:

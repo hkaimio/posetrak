@@ -1,0 +1,3212 @@
+{
+  "schema": "posetrak.chapter-boundary-vectors.v1",
+  "capture_id": "c",
+  "camera_id": "camera",
+  "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+  "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+  "chapters": [
+    {
+      "source_video_id": "v0",
+      "ledger": {
+        "id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+        "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "decoder": "fixture-presentation-v1",
+        "stream_index": 0,
+        "transform_id": "native-v1",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": 0,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 40,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 2,
+            "pts": 80,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 3,
+            "pts": 120,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          }
+        ],
+        "translations": []
+      },
+      "width": 320,
+      "height": 240
+    },
+    {
+      "source_video_id": "v1",
+      "ledger": {
+        "id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+        "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "decoder": "fixture-presentation-v1",
+        "stream_index": 0,
+        "transform_id": "native-v1",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": 0,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 40,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 2,
+            "pts": 80,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 3,
+            "pts": 120,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          }
+        ],
+        "translations": []
+      },
+      "width": 320,
+      "height": 240
+    }
+  ],
+  "cases": [
+    {
+      "name": "contiguous",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "b1f7413c58947c0d35d69752a2aafa4c9601e230c8fcef29a93a794bb850c7fe",
+      "expected": [
+        "supported",
+        "contiguous_optical",
+        0.040000000000000036,
+        0.040000000000000036,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "one_missing",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.08,
+            1.08
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "75e3dc2b1c11b1afa1a1bfc00f494104f53a719e84d2d9a1e650b7b74f4424aa",
+      "expected": [
+        "unsupported",
+        "known_missing_sample",
+        0.08000000000000007,
+        0.08000000000000007,
+        1,
+        2
+      ]
+    },
+    {
+      "name": "two_missing",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.12,
+            1.12
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "a81a0e3b075cb67a0afd4390a8f64c74e888584f6ad1789306faf3f07733618f",
+      "expected": [
+        "unsupported",
+        "known_missing_sample",
+        0.1200000000000001,
+        0.1200000000000001,
+        1,
+        2
+      ]
+    },
+    {
+      "name": "no_beacon",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "none",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "7db228e7b0a0a754e2ec1c934d24d3a07a3c16fd6ce88928994bb92177b8fc5c",
+      "expected": [
+        "unsupported",
+        "no_optical_evidence",
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "uncertainty_kind",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "unknown",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "3b91a13bfe859c7789382619f636bd65550f1ec64bb2f2561dcec3ba6b52a27d",
+      "expected": [
+        "unsupported",
+        "unknown_uncertainty",
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "locks_qualified",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": false,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "54f29dcd83e9dbf99acc99aedbc93ac6bbb7cc9255b1e0a2150f54ec4498d5a0",
+      "expected": [
+        "unsupported",
+        "unqualified_lock",
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "cadence_verified",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": false,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "7e26da1e58665ae19c6ab745cfdece566db6de606dde741deb7f07bcd434012e",
+      "expected": [
+        "unsupported",
+        "unverified_cadence",
+        0.040000000000000036,
+        0.040000000000000036,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "native_compatible",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": false,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "21461540e4e56b87bc38205cd8fe7a897329efaf3672547b8f9092128dd804da",
+      "expected": [
+        "unsupported",
+        "incompatible_native_evidence",
+        0.040000000000000036,
+        0.040000000000000036,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "epoch",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "different"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "6f06fd82ed76f3f3e0b1c92bee104490a7099de74408213d2380556973af0070",
+      "expected": [
+        "unsupported",
+        "unknown_reference_or_epoch",
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "reference",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": null,
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "f7be579ff56a8485803e3075f3e550880c793f425501bedf9bdf90bd6190addf",
+      "expected": [
+        "unsupported",
+        "unknown_reference_or_epoch",
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "ambiguous",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            0.98,
+            1.02
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.08
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "e988ae48d998a86ab27cca7996c650e6718976e6c36c3dd185853487bce7cf52",
+      "expected": [
+        "unsupported",
+        "ambiguous_gap",
+        0.020000000000000018,
+        0.10000000000000009,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "unknown_gap",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": null,
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "dc639cdd2518f5d00b7a862bc6d4dbd7a109b44e9e85845b2cd08969dd354af6",
+      "expected": [
+        "unsupported",
+        "unresolved_gap",
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "unknown_alternative",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": null,
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "fb4321bac881f08a6dd85ae2d50369e9786c3c7caef6d0ae96d7550c23ca564c",
+      "expected": [
+        "unsupported",
+        "ambiguous_gap",
+        0.040000000000000036,
+        0.040000000000000036,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "partial_bound",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.038,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "ab5c623330a0cd70c1b8e9b8d3eaa7b83b0a1d2701de88f025a2e21358678a36",
+      "expected": [
+        "unsupported",
+        "unresolved_gap",
+        0.038000000000000034,
+        0.040000000000000036,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "overlap",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "848eb22fa2689ab47604b25dbe1f463d7d6f47fbace4e74ba08349fccc2d499d",
+      "expected": [
+        "unsupported",
+        "overlapping_samples",
+        0.0,
+        0.0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "contradiction",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.2,
+            1.2
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "17dd6f03dbbff4dab401414539d450e00d719c06f35afdaad0bb825cd85bfe0e",
+      "expected": [
+        "unsupported",
+        "contradictory_evidence",
+        0.19999999999999996,
+        0.19999999999999996,
+        null,
+        null
+      ]
+    },
+    {
+      "name": "cadence_change",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.02,
+            1.02
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "cadence",
+            "interval_s": [
+              0.019,
+              0.021
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "3e95e09a21db1b0c78fe2aba1b34de1f4ddafbdd1998d7ef3c8c2ee50316b49d",
+      "expected": [
+        "unsupported",
+        "cadence_alternative",
+        0.020000000000000018,
+        0.020000000000000018,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "negative_common_origin",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            -1,
+            -1
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            -0.96,
+            -0.96
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "6718d8e6a2ecc5d837346455d20ca11bc8a9fefeadaccf6b46b93f9438ecbbf8",
+      "expected": [
+        "supported",
+        "contiguous_optical",
+        0.040000000000000036,
+        0.040000000000000036,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "status",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ],
+        "status": "supported"
+      },
+      "sha256": "4874a13df0d8ed00d69ba6e50d551c6ada6836e7f0cd3aa1c2f196d970f295c4",
+      "expected": null
+    },
+    {
+      "name": "ordinal",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 1,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "336aca9e0f8eef56b26d54b93a95e60536064492dd9e135a1e97d329e241b256",
+      "expected": null
+    },
+    {
+      "name": "source",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "0012ffcba506237ed6cc32fd5def828f17adef8c4b3e2e69093ebda33a3504fc",
+      "expected": null
+    },
+    {
+      "name": "flag",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": 1,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "498dda9573203207fc92c90705ab2fa927abf86afd136dcbf81831277af21a2d",
+      "expected": null
+    },
+    {
+      "name": "bool_count",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": true,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "e7e091c117654418a1726d7a74a458aa04adf55b8f302f001aa43bed256dc0ac",
+      "expected": null
+    },
+    {
+      "name": "profile",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "unknown",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "bc91196647544aabeba6cfb4e9c191a534871991a604f840a32739cbd9c03b39",
+      "expected": null
+    },
+    {
+      "name": "schema",
+      "wire": {
+        "schema": "future",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "61ca5a0e9388f6b591203bd6157ca048407fbf8ece19912ed0fcb6e2036052fa",
+      "expected": null
+    },
+    {
+      "name": "reference_type",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": true,
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "666675c0c7e9e9d6439b19edcc11b89d67acfde74a5c57cdab086dd3de4bce8c",
+      "expected": null
+    },
+    {
+      "name": "missing_alternative",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          }
+        ]
+      },
+      "sha256": "f1cb6a0b318b5d34625c9e7a66e15789b2b89e763d4d90f7542e3ed2ee4506f9",
+      "expected": null
+    },
+    {
+      "name": "skip_one_loss",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 2,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "76800ab78158c419189933d430f7796e5162ce710d872656311968983b38d3bc",
+      "expected": null
+    },
+    {
+      "name": "zero_cadence",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0,
+              0
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "c19ce1acb3706e27fc0ad960c40da58274925996493344b9bbf441646dcb78fe",
+      "expected": null
+    },
+    {
+      "name": "wrong_digest",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": false,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "b1f7413c58947c0d35d69752a2aafa4c9601e230c8fcef29a93a794bb850c7fe",
+      "expected": null
+    },
+    {
+      "name": "noncanonical_time_base",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.0,
+            1.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "2/2000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1.04,
+            1.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "e544cfac58eb399327de70fcbcbed4921981b21b7f9a2588b4ad3d1d6b66822c",
+      "expected": null
+    },
+    {
+      "name": "large_float_origin",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1000000000000000.0,
+            1000000000000000.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1000000000000000.0,
+            1000000000000000.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "d1d3e382c559e54ef3cd6d7587b38c7692068c070fe1916bb746f079aa11d38c",
+      "expected": [
+        "unsupported",
+        "overlapping_samples",
+        0.0,
+        0.0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "unix_scale_origin",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1000000000.0,
+            1000000000.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1000000000.04,
+            1000000000.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "9062a8604b602eee8c96815ac627523d272cd05edbff1f1639caad5585832761",
+      "expected": [
+        "supported",
+        "contiguous_optical",
+        0.039999961853027344,
+        0.039999961853027344,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "small_exponent",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            0.0,
+            0.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            1e-05,
+            1e-05
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "fad8573353eb8f278f03e00cce888e3ac9751474d8c92e4fcaa5b21a70946f81",
+      "expected": [
+        "unsupported",
+        "overlapping_samples",
+        1e-05,
+        1e-05,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "negative_zero",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            -0.0,
+            -0.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            0.04,
+            0.04
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "a67250220c4ddca5000f9cf970c2a45a85a1c52426f5b9694858ca6262d499b3",
+      "expected": [
+        "supported",
+        "contiguous_optical",
+        0.04,
+        0.04,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "large_fractional_origin",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            -2065594985630696.2,
+            -2065594985630696.2
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            -2065594985630696.2,
+            -2065594985630696.2
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "6d8251b270991ea26f4297b3647e50766bdac2d2f6afe5b4b7e5c65090ad6108",
+      "expected": [
+        "unsupported",
+        "overlapping_samples",
+        0.0,
+        0.0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "large_integral_origin",
+      "wire": {
+        "schema": "sync-device.chapter-boundary-evidence.v1",
+        "recording_id": "0326512839d708b719a2093fa31cfce1c85d9c1b5558b4704a4b1cf05ca28a09",
+        "index_space_id": "1fa3cdd833c1e0eddac22327c3accb8889454bae991d50bb3c9724c8f4a41898",
+        "left_position": 0,
+        "right_position": 1,
+        "evidence_kind": "optical",
+        "verifier_version": "fixture-verifier-v1",
+        "profile_version": "fixture-cadence-v1",
+        "uncertainty_kind": "bounded",
+        "left_endpoint": {
+          "source_video_id": "v0",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "ledger_id": "dd18190ed80fa1723cf5607a5e6aa0b4696951807191ae3433d230c58355e5f7",
+          "ordinal": 3,
+          "pts": 120,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            5160685781647987.0,
+            5160685781647987.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "right_endpoint": {
+          "source_video_id": "v1",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "ledger_id": "b7f3c25a1dcf18166bb62032f0f820e7eb21e5b30ef92e3c0019e016236c961f",
+          "ordinal": 0,
+          "pts": 0,
+          "time_base": "1/1000",
+          "pts_segment": 0,
+          "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "interval_s": [
+            5160685781647987.0,
+            5160685781647987.0
+          ],
+          "reference_key": "fixture-reference",
+          "emission_epoch_key": "fixture-epoch"
+        },
+        "locks_qualified": true,
+        "cadence_verified": true,
+        "native_compatible": true,
+        "hypotheses": [
+          {
+            "kind": "contiguous",
+            "interval_s": [
+              0.039,
+              0.041
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          },
+          {
+            "kind": "missing",
+            "interval_s": [
+              0.079,
+              0.121
+            ],
+            "missing_min": 1,
+            "missing_max": 2
+          },
+          {
+            "kind": "overlap",
+            "interval_s": [
+              -0.041,
+              0.001
+            ],
+            "missing_min": 0,
+            "missing_max": 0
+          }
+        ]
+      },
+      "sha256": "48f190898a45684cf87eb7234e7ae4712ae6425e85fe23368e8b8517e4513a96",
+      "expected": [
+        "unsupported",
+        "overlapping_samples",
+        0.0,
+        0.0,
+        0,
+        0
+      ]
+    }
+  ]
+}

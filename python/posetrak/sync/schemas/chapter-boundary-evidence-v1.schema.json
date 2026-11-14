@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sync-device.chapter-boundary-evidence.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "sync-device.chapter-boundary-evidence.v1"
+    },
+    "recording_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "index_space_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "left_position": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "right_position": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "evidence_kind": {
+      "enum": [
+        "optical",
+        "none"
+      ]
+    },
+    "verifier_version": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[!-~]+$"
+    },
+    "profile_version": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[!-~]+$"
+    },
+    "uncertainty_kind": {
+      "enum": [
+        "bounded",
+        "unknown"
+      ]
+    },
+    "left_endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_video_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ledger_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "pts": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        },
+        "time_base": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(/[1-9][0-9]*)?$"
+        },
+        "pts_segment": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "image_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "interval_s": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          ]
+        },
+        "reference_key": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[!-~]+$"
+            }
+          ]
+        },
+        "emission_epoch_key": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[!-~]+$"
+            }
+          ]
+        }
+      },
+      "required": [
+        "source_video_id",
+        "source_sha256",
+        "ledger_id",
+        "ordinal",
+        "pts",
+        "time_base",
+        "pts_segment",
+        "image_sha256",
+        "interval_s",
+        "reference_key",
+        "emission_epoch_key"
+      ]
+    },
+    "right_endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_video_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ledger_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "pts": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        },
+        "time_base": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(/[1-9][0-9]*)?$"
+        },
+        "pts_segment": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "image_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "interval_s": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          ]
+        },
+        "reference_key": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[!-~]+$"
+            }
+          ]
+        },
+        "emission_epoch_key": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[!-~]+$"
+            }
+          ]
+        }
+      },
+      "required": [
+        "source_video_id",
+        "source_sha256",
+        "ledger_id",
+        "ordinal",
+        "pts",
+        "time_base",
+        "pts_segment",
+        "image_sha256",
+        "interval_s",
+        "reference_key",
+        "emission_epoch_key"
+      ]
+    },
+    "locks_qualified": {
+      "type": "boolean"
+    },
+    "cadence_verified": {
+      "type": "boolean"
+    },
+    "native_compatible": {
+      "type": "boolean"
+    },
+    "hypotheses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "contiguous",
+              "missing",
+              "overlap",
+              "cadence"
+            ]
+          },
+          "interval_s": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            ]
+          },
+          "missing_min": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "missing_max": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "kind",
+          "interval_s",
+          "missing_min",
+          "missing_max"
+        ]
+      },
+      "minItems": 3,
+      "maxItems": 4
+    }
+  },
+  "required": [
+    "schema",
+    "recording_id",
+    "index_space_id",
+    "left_position",
+    "right_position",
+    "evidence_kind",
+    "verifier_version",
+    "profile_version",
+    "uncertainty_kind",
+    "left_endpoint",
+    "right_endpoint",
+    "locks_qualified",
+    "cadence_verified",
+    "native_compatible",
+    "hypotheses"
+  ]
+}

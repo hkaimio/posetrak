@@ -201,8 +201,9 @@ working cross-chapter producer decoder.
 Add a separately versioned `sync-device.chapter-boundary-evidence.v1` envelope:
 recording/index identities, ordered source/ledger identities, adjacent positions,
 last-left/first-right native ordinal/domain/PTS/rational time-base identities,
-reference and emission epoch, profile/verifier version, evidence kind, uncertainty
-status, conservative delta bounds and contiguous/missing/overlap hypothesis
+independent endpoint references and emission epochs, profile/verifier version,
+evidence kind, uncertainty status, conservative endpoint time bounds and
+contiguous/missing/overlap hypothesis
 intervals. Canonical sorted-key JSON SHA-256 follows existing fingerprint rules:
 no NaN/infinity, booleans as numbers, unknown versions or unqualified frame keys.
 Unknown bounds are explicit null. The envelope digest is computed over inputs
@@ -211,7 +212,11 @@ without a digest member; it does not sign or prove the physical truth of evidenc
 `from_analysis` validates this envelope before compilation. Re-check source and
 ledger digests, recording/index identity, exact adjacent endpoint addresses,
 compatible views, expected profile/epoch/reference, bound ordering and hypothesis
-completeness. A producer cannot force `supported`: no decision field is accepted.
+completeness. A producer cannot force `supported`: no decision field is accepted. The
+[wire and normalized proof contract](chapter-boundary-evidence.md) specifies the
+exact input fields, conservative compilation and SQL body hydration. No runtime
+JSON-schema dependency is added; schema conformance is checked in development
+and both production language adapters validate the contract explicitly.
 Independent Python/C++ conformance vectors cover parsing, canonical identity and
 compiled support/refusal outcomes. Persisted input is revalidated on load/transfer;
 normal runtime uses owned typed values. Schema and evidence contract additions

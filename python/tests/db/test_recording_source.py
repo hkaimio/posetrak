@@ -135,3 +135,17 @@ def test_source_changed_after_yield_fails_before_successful_exhaustion(tmp_path)
     path.write_bytes(path.read_bytes() + b"changed-after-first-image")
     with pytest.raises(RecordingError, match="bytes"):
         next(frames)
+
+
+def test_unselected_chapter_identity_snapshot_is_rechecked_before_yield(tmp_path):
+    from dataclasses import replace
+
+    media = render_chapters(tmp_path)
+    source = RecordingSource(media.sources, "capture", "camera")
+    scan = source.scan()
+    second = scan.native_indexes[1]
+    wrong = replace(second.identities[0], pts=second.identities[0].pts + 1)
+    forged = replace(second, identities=(wrong, *second.identities[1:]))
+    bad = replace(scan, native_indexes=(scan.native_indexes[0], forged))
+    with pytest.raises(RecordingError, match="identities"):
+        next(source.selected(bad, [0]))

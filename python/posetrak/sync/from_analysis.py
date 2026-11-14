@@ -275,3 +275,12 @@ def _compile_policy_result(request, result, indexes, *, bridges=None):
     return {"schema": RESULT_SCHEMA_V2, "capture_id": result["capture_id"], "request_sha256": result["request_sha256"],
             "required_capabilities": REQUIRED_CAPABILITIES, "time_map": timeline,
             "observed_result": deepcopy(result)}
+
+
+def compile_chapter_boundary(recording, document, *, expected_sha256, expected_profile, expected_verifier):
+    """Validate producer optical evidence; never decode a beacon or infer a join from FPS."""
+    from .boundary_evidence import validate_evidence, classify_boundary
+
+    evidence = validate_evidence(recording, document, expected_sha256=expected_sha256,
+                                 expected_profile=expected_profile, expected_verifier=expected_verifier)
+    return evidence, classify_boundary(evidence)

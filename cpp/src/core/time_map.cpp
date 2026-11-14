@@ -351,6 +351,10 @@ J optional_wire(std::optional<T> const& value) {
 
 }  // namespace
 
+std::string canonical_content_id(nlohmann::json const& value) {
+    return content_id(value);
+}
+
 std::string frame_ledger_bytes(nlohmann::json const& ledger) {
     auto identity = ledger;
     identity.erase("id");

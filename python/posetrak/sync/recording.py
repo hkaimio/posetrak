@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Immutable, source-qualified complete-chapter recording values."""
 
+from bisect import bisect_right
+from types import MappingProxyType
+from typing import Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 import hashlib
@@ -208,3 +211,143 @@ def make_recording(capture_id, camera_instance_id, chapters):
         }
     )
     return Recording(rid, capture_id, camera_instance_id, index, chapters)
+
+
+@dataclass(frozen=True, slots=True)
+class CameraFrameAddress:
+    recording_id: str
+    index_space_id: str
+    ordinal: int
+
+
+@dataclass(frozen=True, slots=True)
+class ChapterFrameAddress:
+    source_video_id: str
+    ledger_id: str
+    local_ordinal: int
+    pts: int
+    time_base: Fraction
+    pts_segment: int
+    transform_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChapterSlice:
+    position: int
+    source_video_id: str
+    local_first: int
+    local_end: int
+    global_first: int
+    global_end: int
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class RecordingIndex:
+    """Owned immutable map; number queries never inspect files or parse JSON."""
+
+    recording: Recording
+    _starts: tuple[int, ...]
+    _positions: Mapping[str, int]
+
+    def __init__(self, recording: Recording):
+        require(
+            make_recording(
+                recording.capture_id, recording.camera_instance_id, recording.chapters
+            )
+            == recording,
+            "Recording identity mismatch",
+        )
+        object.__setattr__(self, "recording", recording)
+        starts = []
+        cursor = 0
+        for chapter in recording.chapters:
+            starts.append(cursor)
+            cursor += len(chapter.ledger.frames)
+        object.__setattr__(self, "_starts", tuple(starts))
+        object.__setattr__(
+            self,
+            "_positions",
+            MappingProxyType(
+                {c.source_video_id: n for n, c in enumerate(recording.chapters)}
+            ),
+        )
+
+    def address(self, ordinal: int) -> CameraFrameAddress:
+        require(
+            integer(ordinal) and ordinal < self.recording.frame_count,
+            "Camera ordinal outside recording",
+            "invalid_ordinal",
+        )
+        return CameraFrameAddress(
+            self.recording.id, self.recording.index_space_id, ordinal
+        )
+
+    def locate(self, address: CameraFrameAddress) -> ChapterFrameAddress:
+        require(
+            isinstance(address, CameraFrameAddress)
+            and (address.recording_id, address.index_space_id)
+            == (self.recording.id, self.recording.index_space_id),
+            "Recording/index-space owner mismatch",
+            "owner_mismatch",
+        )
+        self.address(address.ordinal)
+        position = bisect_right(self._starts, address.ordinal) - 1
+        chapter = self.recording.chapters[position]
+        n = address.ordinal - self._starts[position]
+        frame = chapter.ledger.frames[n]
+        return ChapterFrameAddress(
+            chapter.source_video_id,
+            chapter.ledger.id,
+            n,
+            frame.pts,
+            Fraction(frame.time_base),
+            frame.pts_segment,
+            chapter.ledger.transform_id,
+        )
+
+    def camera_address(self, address: ChapterFrameAddress) -> CameraFrameAddress:
+        require(
+            isinstance(address, ChapterFrameAddress)
+            and address.source_video_id in self._positions,
+            "Chapter belongs to another recording",
+            "owner_mismatch",
+        )
+        position = self._positions[address.source_video_id]
+        chapter = self.recording.chapters[position]
+        require(
+            integer(address.local_ordinal)
+            and address.local_ordinal < len(chapter.ledger.frames),
+            "Local ordinal outside chapter",
+            "invalid_ordinal",
+        )
+        result = self.address(self._starts[position] + address.local_ordinal)
+        require(
+            self.locate(result) == address,
+            "Native ledger/frame identity mismatch",
+            "owner_mismatch",
+        )
+        return result
+
+    def split_range(self, first: int, end: int) -> tuple[ChapterSlice, ...]:
+        require(
+            integer(first)
+            and integer(end)
+            and first <= end <= self.recording.frame_count,
+            "Invalid camera range",
+            "invalid_ordinal",
+        )
+        if first == end:
+            return ()
+        result = []
+        position = bisect_right(self._starts, first) - 1
+        while position < len(self._starts) and self._starts[position] < end:
+            start = self._starts[position]
+            chapter = self.recording.chapters[position]
+            a, b = max(first, start), min(end, start + len(chapter.ledger.frames))
+            result.append(
+                ChapterSlice(
+                    position, chapter.source_video_id, a - start, b - start, a, b
+                )
+            )
+            position += 1
+        return tuple(result)

@@ -200,3 +200,11 @@ if consumer_python.found()
     timeout: 180,
   )
 endif
+
+recording_index_conformance = executable('recording-index-conformance', 'recording_index_conformance.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep],
+)
+test('recording_index_conformance', recording_index_conformance,
+  args: [meson.project_source_root() / 'testdata/recording-index-v1.json'],
+)

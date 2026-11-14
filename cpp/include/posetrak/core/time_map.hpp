@@ -10,6 +10,8 @@
 #include <tuple>
 
 namespace posetrak {
+/// Canonical content digest at a wire/storage boundary; never a per-frame query.
+std::string canonical_content_id(nlohmann::json const& value);
 std::string frame_ledger_bytes(nlohmann::json const& ledger);
 std::string frame_ledger_id(nlohmann::json const& ledger);
 nlohmann::json to_wire(FrameAddress const& value);

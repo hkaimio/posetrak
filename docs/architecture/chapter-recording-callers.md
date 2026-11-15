@@ -74,9 +74,9 @@ and legacy data retain their semantics.
 | `python/app/setup/pair_scrubber.py` | Adapt: Use recording-aware service for minimum marker review path. |
 | `python/app/setup/sync_solver.py` | Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation. |
 | `python/app/setup/video_probe.py` | Carry/audit: probe metadata remains chapter-local and is not continuity proof or camera-wide FPS addressing. |
-| `python/app/setup/video_reader.py` | Adapt: Add exact resolver-backed reader for marker review; no FPS/global-to-local shortcut. |
+| `python/app/setup/video_reader.py` | Legacy-only reader. Recording-bound object review routes to policy_video_reader.py before construction; no OpenCV/FPS seeking for recordings. |
 | `python/app/setup/video_scrub_bar.py` | Adapt: Route recording requests through typed frame service; suppress raw file fallback. |
-| `python/app/ui/content_panels.py` | Adapt admission guard: enable only qualified marker recording review; refuse deferred body/Cutie/pose/dot workflows before launching workers. |
+| `python/app/ui/content_panels.py` | Implemented for recording-bound object marker review: native seek/crop, shared clock, generation-qualified replies and camera-wide edits. Person/body/Cutie/mask views remain refused for this format. |
 | `python/app/ui/hand_redetect_worker.py` | Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation. |
 | `python/posetrak/analysis/native_source.py` | Adapt: Compose verified chapter indexes through the resolver; shared sequential/selected route. |
 | `python/posetrak/analysis/native_video.py` | Adapt: Keep native decoding local; compose recording source without changing decoder identity. |
@@ -140,3 +140,11 @@ sequence bindings are validated against the detection run before observation
 reads; unsupported edges reject a window spanning components. Single-chapter
 cameras continue through the existing file binding route. Marker job admission
 remains guarded until media review and database transfer gates are complete.
+
+The existing object grid uses `app/setup/policy_video_reader.py` for recording
+policies. `RecordingIndex` and `RecordingSource` supply exact native addresses
+and images; the persisted sequence job supplies shared-time selection. Replies
+carry a file/recording owner, index space, image transform, request serial,
+reader generation and crop. Images are copied before the decoder advances.
+Changed or missing media clears the displayed image and disables edits for
+that request. Existing legacy and single-file policy view admission is unchanged.

@@ -7559,6 +7559,9 @@ class ObjectCropGridWidget(QWidget):
         self._sync_table: SyncTable | None = None
         self._time_start_s = 0.0
         self._time_end_s = 0.0
+        self._policy_sources = ()
+        self._review_replies = {}
+        self._timing_error = None
         self._build()
 
     def _build(self) -> None:
@@ -7575,41 +7578,41 @@ class ObjectCropGridWidget(QWidget):
             root.addWidget(QLabel("Sequence not found."))
             return
         from posetrak.db.sync_repository import SyncConfigRepository
-        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
-            seq['sync_config_id'],
-            consumer='Object sequence view OpenCV decoder',
-        )
+        repository = SyncConfigRepository(self._conn)
         self._shot_id = seq["shot_id"]
         self._time_start_s = seq["time_start_s"]
         self._time_end_s = seq["time_end_s"]
-
-        sp_rows = legacy_timing.records(
-            (
-                ('shot_video_id', 'shot_video_id'),
-                ('video_frame', 'video_frame'),
-                ('timestamp_s', 'timestamp_s'),
-                ('actual_fps', 'actual_fps'),
-            ),
-        )
-        points = [
-            SyncPoint(camera_instance_id="", shot_video_id=r["shot_video_id"],
-                      video_frame=r["video_frame"], timestamp_s=r["timestamp_s"])
-            for r in sp_rows
-        ]
-        fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in sp_rows}
-        self._sync_table = SyncTable(points, fps_by_video)
-
-        cam_rows = self._conn.execute(
-            "SELECT DISTINCT po.camera_instance_id, cv.id AS shot_video_id, cv.file_path, "
-            "       COALESCE(ci.label, cv.camera_instance_id) AS label "
-            "FROM pose_observations po "
-            "JOIN capture_videos cv ON cv.camera_instance_id = po.camera_instance_id "
-            "    AND cv.shot_id = ? "
-            "LEFT JOIN camera_instances ci ON ci.id = po.camera_instance_id "
-            "WHERE po.sequence_id = ?",
-            (self._shot_id, self._sequence_id),
-        ).fetchall()
-        self._cameras = [dict(r) for r in cam_rows]
+        if repository._header(seq['sync_config_id'])[1] == 'policy-recording-map-v1':
+            from posetrak.db.timed_observations import build_sync_job
+            from app.setup.policy_video_reader import review_sources
+            try:
+                job = build_sync_job(self._conn, self._sequence_id)
+                self._policy_sources = review_sources(self._conn, job)
+            except ValueError as error:
+                self._timing_error = str(error)
+                root.addWidget(QLabel(f"Cannot review this timing window: {error}"))
+                return
+            self._cameras = []
+            for source in self._policy_sources:
+                cid = source.owner.camera_id
+                row = self._conn.execute('SELECT label FROM camera_instances WHERE id=?',(cid,)).fetchone()
+                self._cameras.append(dict(camera_instance_id=cid, label=row[0] or cid,
+                                          review_source=source))
+        else:
+            legacy_timing = repository.load_legacy(seq['sync_config_id'],
+                consumer='Object sequence view OpenCV decoder')
+            sp_rows = legacy_timing.records((('shot_video_id','shot_video_id'),
+                ('video_frame','video_frame'),('timestamp_s','timestamp_s'),('actual_fps','actual_fps')))
+            points = [SyncPoint(camera_instance_id='',shot_video_id=r['shot_video_id'],
+                                video_frame=r['video_frame'],timestamp_s=r['timestamp_s']) for r in sp_rows]
+            self._sync_table = SyncTable(points,{r['shot_video_id']:float(r['actual_fps'] or 30.0) for r in sp_rows})
+            cam_rows = self._conn.execute(
+                "SELECT DISTINCT po.camera_instance_id,cv.id AS shot_video_id,cv.file_path,"
+                "COALESCE(ci.label,cv.camera_instance_id) AS label FROM pose_observations po "
+                "JOIN capture_videos cv ON cv.camera_instance_id=po.camera_instance_id AND cv.shot_id=? "
+                "LEFT JOIN camera_instances ci ON ci.id=po.camera_instance_id WHERE po.sequence_id=?",
+                (self._shot_id,self._sequence_id)).fetchall()
+            self._cameras = [dict(r) for r in cam_rows]
 
         if not self._cameras:
             root.addWidget(QLabel("No camera observations for this sequence."))
@@ -7637,10 +7640,16 @@ class ObjectCropGridWidget(QWidget):
             self._cells.append(cell)
             grid.addWidget(cell, stretch=1)
 
-            reader = FrameReader(cam["file_path"], self)
-            reader.frame_ready.connect(
-                lambda idx, frame, cid=cam["camera_instance_id"]: self._on_frame_ready(cid, idx, frame)
-            )
+            if self._policy_sources:
+                from app.setup.policy_video_reader import PolicyFrameReader
+                reader = PolicyFrameReader(cam['review_source'], self)
+                reader.frame_ready.connect(self._on_policy_frame_ready)
+                reader.failed.connect(self._on_policy_frame_failed)
+                cell._canvas.on_view_changed = lambda cid=cam['camera_instance_id']: self._request_policy_crop(cid)
+            else:
+                reader = FrameReader(cam["file_path"], self)
+                reader.frame_ready.connect(
+                    lambda idx, frame, cid=cam["camera_instance_id"]: self._on_frame_ready(cid, idx, frame))
             reader.start()
             self._readers.append(reader)
         root.addLayout(grid, stretch=1)
@@ -7689,7 +7698,11 @@ class ObjectCropGridWidget(QWidget):
         self._time_label.setText(f"{t:.2f}s")
         for cam, cell, reader in zip(self._cameras, self._cells, self._readers):
             cid = cam["camera_instance_id"]
-            frame_idx = self._sync_table.lookup(t, cam["shot_video_id"])
+            frame_idx = (cam['review_source'].ordinal_at_time(t) if self._policy_sources
+                         else self._sync_table.lookup(t, cam["shot_video_id"]))
+            if self._policy_sources:
+                self._review_replies.pop(cid,None)
+                cell.show_loading()
             self._current_frame_by_cam[cid] = frame_idx
             if frame_idx is None:
                 cell.show_empty()
@@ -7710,6 +7723,52 @@ class ObjectCropGridWidget(QWidget):
         qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888)
         cell.show_image(QPixmap.fromImage(qimg), 0.0, 0.0, 1.0)
 
+    def _on_policy_frame_ready(self, reply) -> None:
+        cid = reply.owner.camera_id
+        if cid not in self._current_frame_by_cam:
+            return
+        idx = self._cell_index(cid)
+        reader = self._readers[idx]
+        if not reader.is_current(reply) or self._current_frame_by_cam.get(cid) != reply.ordinal:
+            return
+        import cv2
+        rgb = cv2.cvtColor(reply.image,cv2.COLOR_BGR2RGB)
+        h,w = rgb.shape[:2]
+        qimg = QImage(rgb.data,w,h,3*w,QImage.Format.Format_RGB888)
+        x,y = reply.region[:2] if reply.region else (0,0)
+        self._cells[idx].show_image(QPixmap.fromImage(qimg),float(x),float(y),1.0)
+        self._review_replies[cid] = reply
+
+    def _on_policy_frame_failed(self, failure) -> None:
+        if failure.owner.camera_id not in self._current_frame_by_cam:
+            return
+        idx = self._cell_index(failure.owner.camera_id)
+        if not self._readers[idx].is_current(failure):
+            return
+        self._review_replies.pop(failure.owner.camera_id,None)
+        self._cells[idx].show_empty()
+        self._time_label.setText(f"Frame unavailable: {failure.reason}")
+
+    def _request_policy_crop(self, camera_id) -> None:
+        import math
+        idx = self._cell_index(camera_id)
+        ordinal = self._current_frame_by_cam.get(camera_id)
+        if ordinal is None:
+            return
+        canvas = self._cells[idx]._canvas
+        view = self._cameras[idx]['review_source'].indexes[0].view
+        rect = canvas._zoom_rect
+        region = None
+        if rect is not None:
+            x,y,right_edge,bottom_edge = rect
+            left,top = max(0,math.floor(x)),max(0,math.floor(y))
+            right,bottom = min(view.width,math.ceil(right_edge)),min(view.height,math.ceil(bottom_edge))
+            if right <= left or bottom <= top:
+                return
+            region = (left,top,right-left,bottom-top)
+        self._review_replies.pop(camera_id,None)
+        self._readers[idx].request(ordinal,region)
+
     def _on_edit_toggled(self, enabled: bool) -> None:
         for cell in self._cells:
             cell.set_edit_mode(enabled)
@@ -7719,6 +7778,11 @@ class ObjectCropGridWidget(QWidget):
         frame_idx = self._current_frame_by_cam.get(cam_id)
         if frame_idx is None:
             return
+        if self._policy_sources:
+            reply = self._review_replies.get(cam_id)
+            reader = self._readers[self._cell_index(cam_id)]
+            if reply is None or reply.ordinal != frame_idx or not reader.is_current(reply):
+                return
         update_single_keypoint_edit(
             self._conn, self._sequence_id, cam_id, frame_idx, kp_idx, new_x, new_y,
             source="markers",  # object sequences have no 'body' source to infer width from

@@ -132,8 +132,11 @@ source of chapter timing. New recording edge-policy rows select proofs and compo
 flattening/resetting their domains. A recording binding is unique per camera/job;
 relaxing the current uniqueness check into first-file-wins is prohibited.
 
-Migration belongs in the migration owner's transaction after schema 76, with the
-next version reserved there. No helper commits or nested executescript transaction.
+Migration `037_camera_recordings.sql` installs schema 77 on top of migration
+036 (schema 76). These migrations are unpublished; the merge owner may renumber
+or fold them before publication. The migration owner runs individual SQL
+statements inside its own transaction, including the version update and rollback.
+No helper commits or nested executescript transaction.
 The seven tables add capture-to-recording, recording-to-chapter/proof,
 proof-to-evidence, configuration-to-proof-selection and run/sequence-to-recording
 closure edges. Registry camera membership remains an explicit soft dependency.

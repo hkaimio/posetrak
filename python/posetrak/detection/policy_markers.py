@@ -51,6 +51,10 @@ def run_native_markers(
     camera_done=None,
 ):
     decoder_config = require_decoder_configuration(decoder_config)
+    from posetrak.db.recording_policy import RecordingPolicyConfig, RecordingBindingRepository
+    recording = isinstance(job.policy, RecordingPolicyConfig)
+    if recording:
+        job.policy.validate_window(settings.first_time_s,settings.end_time_s)
     repository = DetectionProducerRepository(connection)
     sources = []
     # A completed scan and exact policy comparison precede any canonical row.
@@ -83,13 +87,20 @@ def run_native_markers(
     try:
         for _, _, index in sources:
             repository.register(run, job, index)
+        if recording:
+            RecordingBindingRepository(connection).register(run, job.policy)
         connection.commit()
+        global_first = ({part.source_video_id:part.global_first
+                         for selected in job.policy.selections
+                         for part in selected.index.split_range(0,selected.index.recording.frame_count)}
+                        if recording else {})
+        remaining = {v.camera_id:sum(x.camera_id==v.camera_id for x,_,_ in sources) for v,_,_ in sources}
         for video, source, index in sources:
             writer = MarkerKeypointWriter(
                 connection, run, video.video_id, list(settings.marker_ids)
             )
             try:
-                ordinals = range(0, len(index.identities), settings.frame_step)
+                ordinals = range((-global_first.get(video.video_id,0)) % settings.frame_step, len(index.identities), settings.frame_step)
                 with closing(source.selected(index, ordinals)) as frames:
                     for done, frame in enumerate(frames, 1):
                         if cancelled():
@@ -105,9 +116,11 @@ def run_native_markers(
                             progress(done, len(ordinals), video.camera_id)
             finally:
                 writer.finalise()
-            processed.append(video.camera_id)
-            if camera_done:
-                camera_done(len(processed), len(sources))
+            remaining[video.camera_id] -= 1
+            if remaining[video.camera_id] == 0:
+                processed.append(video.camera_id)
+                if camera_done:
+                    camera_done(len(processed), len(remaining))
     except InterruptedError:
         status = "failed"
     except BaseException:

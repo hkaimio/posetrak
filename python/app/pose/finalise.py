@@ -565,7 +565,10 @@ def finalise_object_to_db(
     sync_config_id = run["sync_config_id"]
     from posetrak.db.sync_repository import SyncConfigRepository
     from posetrak.db.sync_repository import PolicyConfig
-    stored_timing = SyncConfigRepository(session).load(sync_config_id)
+    repository = SyncConfigRepository(session)
+    stored_timing = (repository.load_recording(sync_config_id)
+                     if repository._header(sync_config_id)[1] == "policy-recording-map-v1"
+                     else repository.load(sync_config_id))
     if isinstance(stored_timing, PolicyConfig):
         if dot_mask_seg_run_id is not None:
             raise ValueError("Policy marker finalisation cannot reuse unqualified ordinal-only masks")

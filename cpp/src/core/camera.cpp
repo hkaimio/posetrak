@@ -1,11 +1,11 @@
+#include <posetrak/core/recording_clock.hpp>
 // SPDX-FileCopyrightText: 2026 Harri Kaimio
 //
 // SPDX-License-Identifier: Apache-2.0
 
-#include "posetrak/core/camera.hpp"
-
 #include <fmt/core.h>
 
+#include "posetrak/core/camera.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -126,6 +126,23 @@ void Camera::set_time_map(std::shared_ptr<TimeMap const> map, std::string video_
         throw std::invalid_argument("Missing policy video outcome");
     time_map_ = std::move(map);
     policy_video_id_ = std::move(video_id);
+    recording_selection_.reset();
+}
+
+std::string const& Camera::policy_video_id() const {
+    if (recording_selection_)
+        throw ProducerBindingError("Recording camera requires a recording binding",
+                                   "recording_binding_required");
+    return policy_video_id_;
+}
+
+void Camera::set_recording_time_map(std::shared_ptr<TimeMap const> map,
+                                    std::shared_ptr<RecordingSelectionData const> selection) {
+    if (!map || !selection || !selection->index)
+        throw ProducerBindingError("Missing recording policy selection", "producer_identity");
+    time_map_ = std::move(map);
+    recording_selection_ = std::move(selection);
+    policy_video_id_.clear();
 }
 
 nlohmann::json Camera::time_for_frame(uint32_t frame, std::string const& index_space_id) const {
@@ -136,7 +153,7 @@ TimeEstimate Camera::frame_time(std::int64_t frame, std::string const& index_spa
     if (!time_map_)
         throw std::invalid_argument("Camera has no policy time map");
     return time_map_->estimate_frame(
-        FrameAddress({policy_video_id_, frame, index_space_id, {}, {}, {}}));
+        FrameAddress({policy_video_id(), frame, index_space_id, {}, {}, {}}));
 }
 
 nlohmann::json Camera::time_for_observation(uint32_t frame, std::string const& index_space_id,
@@ -144,7 +161,7 @@ nlohmann::json Camera::time_for_observation(uint32_t frame, std::string const& i
     if (!time_map_)
         throw std::invalid_argument("Camera has no policy time map");
     return time_map_->time_for_observation(
-        {{"video_id", policy_video_id_}, {"ordinal", frame}, {"index_space_id", index_space_id}},
+        {{"video_id", policy_video_id()}, {"ordinal", frame}, {"index_space_id", index_space_id}},
         location);
 }
 
@@ -191,7 +208,7 @@ double Camera::get_timestamp(uint32_t frame_idx) const {
 
 std::optional<uint32_t> Camera::get_frame_at_time(double timestamp) const {
     if (time_map_) {
-        auto estimate = time_map_->frame_at_time(policy_video_id_, timestamp, "at_or_before");
+        auto estimate = time_map_->frame_at_time(policy_video_id(), timestamp, "at_or_before");
         if (!estimate.at("usable").get<bool>())
             return std::nullopt;
         return estimate.at("frame_address").at("ordinal").get<uint32_t>();
@@ -441,6 +458,9 @@ Eigen::Matrix<double, 3, 4> Camera::get_projection_matrix() const {
 }
 
 nlohmann::json Camera::to_json() const {
+    if (recording_selection_)
+        throw ProducerBindingError("Recording cameras require their normalized policy repository",
+                                   "recording_binding_required");
     nlohmann::json j;
     j["id"] = id_;
     j["name"] = name_;

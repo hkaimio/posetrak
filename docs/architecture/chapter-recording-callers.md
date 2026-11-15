@@ -18,7 +18,7 @@ and legacy data retain their semantics.
 
 | Path | Scope and required treatment |
 |---|---|
-| `cpp/include/posetrak/core/camera.hpp` | Adapt: Typed recording owner/clock access; no recording UUID in policy_video_id. |
+| `cpp/include/posetrak/core/camera.hpp` | Implemented: explicit recording selection, separate from policy_video_id; file-only diagnostic access refuses recording cameras. |
 | `cpp/include/posetrak/core/observation.hpp` | Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components. |
 | `cpp/include/posetrak/db/result_writer.hpp` | Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components. |
 | `cpp/include/posetrak/db/session_reader.hpp` | Adapt: Expose typed recording owner and component-aware loading contract. |
@@ -28,11 +28,11 @@ and legacy data retain their semantics.
 | `cpp/include/posetrak/tracking/keypoint_window_choice.hpp` | Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components. |
 | `cpp/include/posetrak/tracking/multi_person_tracker.hpp` | Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components. |
 | `cpp/include/posetrak/tracking/tracker.hpp` | Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components. |
-| `cpp/src/core/camera.cpp` | Adapt: Explicit file/recording clock owner; preserve legacy timestamp refusal. |
+| `cpp/src/core/camera.cpp` | Implemented: explicit file/recording owner; legacy timestamps and file serialization cannot reinterpret a recording. |
 | `cpp/src/core/observation.cpp` | Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components. |
 | `cpp/src/db/result_writer.cpp` | Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components. |
-| `cpp/src/db/session_reader.cpp` | Adapt: Bind recording clock once per camera; all point types use same mapped frame result. |
-| `cpp/src/db/sync_repository.cpp` | Adapt: Load normalized recording policy/proof snapshot and validate closure. |
+| `cpp/src/db/session_reader.cpp` | Implemented: validate parent/child sequence ownership once per job; all point types share the mapped camera-wide frame result and component window gate. |
+| `cpp/src/db/sync_repository.cpp` | Implemented: explicit recording capability admission, immutable normalized manifest and selected proof validation. |
 | `cpp/src/filters/ukf.cpp` | Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components. |
 | `cpp/src/io/observation_loader.cpp` | Adapt: Preserve owner-qualified global frame and mapped-window filtering. |
 | `cpp/src/io/sync_loader.cpp` | Adapt: Admit only explicit supported format and requested component windows. |
@@ -114,7 +114,7 @@ and legacy data retain their semantics.
 | `python/posetrak/detection/hand_refinement.py` | Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation. |
 | `python/posetrak/detection/marker_pipeline.py` | Adapt: Use recording source for marker processing; preserve raw local keys. |
 | `python/posetrak/detection/pipeline.py` | Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation. |
-| `python/posetrak/detection/policy_markers.py` | Adapt: Bind one recording producer per camera; retain child local source proofs. |
+| `python/posetrak/detection/policy_markers.py` | Implemented behind job admission guard: global stride, complete recording parent registration, unchanged chapter-local raw keys. |
 | `python/posetrak/detection/proxy_cache.py` | Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation. |
 | `python/posetrak/detection/stale.py` | Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation. |
 | `python/posetrak/export/bvh.py` | Carry/audit: exported tracking/output sample index is not a source-video seek address; preserve output semantics and reject any unadapted source-image lookup. |
@@ -130,3 +130,13 @@ Implementation review must trace every enabled image reader back to RecordingInd
 including caches and asynchronous replies. A capability guard must be exercised by tests,
 not merely described in a docstring. Shared infrastructure adaptations do not release the
 deferred workflows.
+
+
+Recording binding modules (`db/recording_policy.py`, `sync/recording_clock.py`,
+C++ `core/recording_clock.hpp` and `db/recording_policy.cpp`) own explicit
+recording selection and child composition. The native reader keeps each native
+child estimate, including its source address and unknown uncertainty. Parent
+sequence bindings are validated against the detection run before observation
+reads; unsupported edges reject a window spanning components. Single-chapter
+cameras continue through the existing file binding route. Marker job admission
+remains guarded until media review and database transfer gates are complete.

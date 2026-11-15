@@ -27,7 +27,16 @@ int main(int argc, char** argv) {
                                 {"xy", {o.position.x(), o.position.y()}}});
         std::map<std::string, decltype(job->bind_video(std::string{}))> clocks;
         for (auto const& [name, camera] : cameras)
-            clocks.emplace(camera.policy_video_id(), job->bind_video(camera.policy_video_id()));
+            if (!camera.has_recording_timing())
+                clocks.emplace(camera.policy_video_id(), job->bind_video(camera.policy_video_id()));
+        for (auto const& parent : job->value().recording_producers) {
+            posetrak::TimeMap map(job->value().configuration, job->value().config_id);
+            for (auto const& child : parent->children) {
+                auto child_job = posetrak::SyncJobContext::build(map, {child});
+                clocks.emplace(child.value().video_id,
+                               child_job.bind_video(child.value().video_id));
+            }
+        }
         sqlite3* raw = nullptr;
         if (sqlite3_open_v2(argv[1], &raw, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK)
             throw std::runtime_error("Cannot open marker fixture");

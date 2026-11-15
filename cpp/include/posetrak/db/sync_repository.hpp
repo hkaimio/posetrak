@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include <posetrak/core/camera.hpp>
+#include <posetrak/core/recording_clock.hpp>
 #include <posetrak/core/sync_job.hpp>
 
 #include <sqlite3.h>
@@ -11,7 +12,7 @@ namespace posetrak {
 struct SyncLoadMetrics {
     std::size_t map_loads = 0, ledger_parses = 0, whole_document_comparisons = 0;
 };
-enum class SyncFormat { LegacyAnchors, PolicyTimeMap };
+enum class SyncFormat { LegacyAnchors, PolicyTimeMap, PolicyRecordingMap };
 struct SyncConfigSummary {
     std::string config_id, capture_id;
     SyncFormat format;
@@ -43,7 +44,17 @@ struct PolicyConfigData {
     std::shared_ptr<TimeMap const> clock;
 };
 using PolicyConfig = SyncValue<PolicyConfigData>;
-using SyncConfig = std::variant<LegacyConfig, PolicyConfig>;
+struct RecordingPolicyConfigData {
+    std::string config_id, capture_id;
+    std::shared_ptr<TimeMap const> child_clock;
+    std::vector<std::shared_ptr<RecordingSelectionData const>> selections;
+    std::vector<std::string> file_video_ids;
+};
+using RecordingPolicyConfig = SyncValue<RecordingPolicyConfigData>;
+ConsumerRequirements recording_requirements();
+RecordingPolicyConfig load_recording_policy(sqlite3*, PolicyConfig const&,
+                                            ConsumerRequirements const&);
+using SyncConfig = std::variant<LegacyConfig, PolicyConfig, RecordingPolicyConfig>;
 
 class SyncConfigRepository {
    public:
@@ -53,6 +64,8 @@ class SyncConfigRepository {
     SyncConfigRepository& operator=(SyncConfigRepository const&) = delete;
     SyncConfigSummary inspect(std::string const& config) const;
     SyncConfig load(std::string const&, ConsumerRequirements const& = {});
+    RecordingPolicyConfig load_recording(std::string const&,
+                                         ConsumerRequirements const& = recording_requirements());
     LegacyConfig load_legacy(std::string const&, std::string const& consumer);
     PolicyConfig load_policy(std::string const&, ConsumerRequirements const& = {});
 

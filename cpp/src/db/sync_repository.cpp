@@ -151,6 +151,8 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
 
 namespace {
 std::string format_name(SyncFormat format) {
+    if (format == SyncFormat::PolicyRecordingMap)
+        return "policy-recording-map-v1";
     return format == SyncFormat::LegacyAnchors ? "legacy-anchors" : "policy-time-map-v1";
 }
 }  // namespace
@@ -181,6 +183,8 @@ SyncConfigSummary SyncConfigRepository::inspect(std::string const& config) const
         format = SyncFormat::LegacyAnchors;
     else if (rows[0][1] == "policy-time-map-v1")
         format = SyncFormat::PolicyTimeMap;
+    else if (rows[0][1] == "policy-recording-map-v1")
+        format = SyncFormat::PolicyRecordingMap;
     else
         throw UnsupportedSyncFormat(config, rows[0][1].is_string() ? rows[0][1].get<std::string>()
                                                                    : rows[0][1].dump());
@@ -267,7 +271,21 @@ SyncConfig SyncConfigRepository::load(std::string const& id,
     auto header = inspect(id);
     if (header.format == SyncFormat::LegacyAnchors)
         return legacy(header);
+    if (header.format == SyncFormat::PolicyRecordingMap)
+        return load_recording_policy(db_, policy(header, requirements), requirements);
     return policy(header, requirements);
+}
+RecordingPolicyConfig
+SyncConfigRepository::load_recording(std::string const& id,
+                                     ConsumerRequirements const& requirements) try {
+    auto header = inspect(id);
+    if (header.format != SyncFormat::PolicyRecordingMap)
+        throw UnsupportedSyncFormat(id, format_name(header.format), "policy-recording-map-v1");
+    return load_recording_policy(db_, policy(header, requirements), requirements);
+} catch (SyncLoadError const&) {
+    throw;
+} catch (std::exception const& error) {
+    throw SyncLoadError(error.what(), "invalid_storage");
 }
 LegacyConfig SyncConfigRepository::load_legacy(std::string const& id, std::string const& consumer) {
     if (consumer.empty())

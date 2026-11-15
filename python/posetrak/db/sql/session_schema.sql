@@ -210,7 +210,7 @@ CREATE TABLE IF NOT EXISTS sync_configs (
     shot_id    TEXT NOT NULL REFERENCES captures(id), -- owning captures.id (historical column name)
     created_by TEXT, -- producing tool/method; NULL for unknown legacy provenance
     notes      TEXT, -- human notes; NULL when absent
-    format     TEXT NOT NULL DEFAULT 'legacy-anchors' -- legacy-anchors or policy-time-map-v1; controls mandatory reader policy
+    format     TEXT NOT NULL DEFAULT 'legacy-anchors' -- legacy-anchors, policy-time-map-v1 or policy-recording-map-v1; mandatory reader policy
 );
 
 -- Per-camera sync points within a sync configuration.
@@ -1094,7 +1094,7 @@ CREATE TABLE IF NOT EXISTS sync_index_translations (
 -- Immutable native producer association, admitted before a new marker run writes corners.
 CREATE TABLE IF NOT EXISTS detection_video_spaces (
     detection_run_id TEXT NOT NULL REFERENCES detection_runs(id), -- owning append-only detection_runs.id
-    shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- source capture_videos.id, exactly one file per camera
+    shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- encoded chapter-specific capture_videos.id; a recording parent composes sibling files
     ledger_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id), -- verified policy canonical ledger
     index_space_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id), -- canonical frame index; translated producer spaces are not admitted here
     image_transform_id TEXT NOT NULL, -- native-v1 identity image-view transform, not a database row key

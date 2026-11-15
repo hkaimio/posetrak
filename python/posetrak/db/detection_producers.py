@@ -27,6 +27,10 @@ class MarkerJob:
 
 
 def prepare_marker_job(connection, capture_id, config_id):
+    if SyncConfigRepository(connection)._header(config_id)[1] == "policy-recording-map-v1":
+        raise ProducerBindingError(
+            "Recording marker-job enablement awaits pipeline, review and transfer gates",
+            code="chaptered_marker_job")
     policy = SyncConfigRepository(connection).load(config_id)
     if not isinstance(policy, PolicyConfig):
         return None
@@ -55,6 +59,22 @@ def prepare_marker_job(connection, capture_id, config_id):
             "Marker job has no source videos", code="missing_job_binding"
         )
     return MarkerJob(policy, tuple(sources))
+
+
+def prepare_recording_marker_job(connection, capture_id, config_id):
+    policy = SyncConfigRepository(connection).load_recording(config_id)
+    if policy.capture_id != capture_id:
+        raise ProducerBindingError("Marker job capture/configuration mismatch", code="producer_capture")
+    sources = []
+    for video in policy.configuration.videos:
+        row = connection.execute(
+            "SELECT v.file_path,m.width_px,m.height_px FROM capture_videos v "
+            "LEFT JOIN camera_modes m ON m.id=v.camera_mode_id WHERE v.id=? AND v.shot_id=? AND v.camera_instance_id=?",
+            (video.video_id, capture_id, video.camera_id)).fetchone()
+        if row is None:
+            raise ProducerBindingError("Missing recording chapter source", code="producer_identity")
+        sources.append(MarkerSource(video.video_id,video.camera_id,row[0],row[1],row[2]))
+    return MarkerJob(policy,tuple(sources))
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +252,11 @@ class DetectionProducerRepository:
             raise ProducerBindingError(
                 "Unknown detection owner", code="producer_identity"
             )
-        policy = policy or SyncConfigRepository(self.connection).load_policy(row[1])
+        if policy is None:
+            repository = SyncConfigRepository(self.connection)
+            policy = (repository.load_recording(row[1])
+                      if repository._header(row[1])[1] == "policy-recording-map-v1"
+                      else repository.load_policy(row[1]))
         if not isinstance(policy, PolicyConfig) or (
             policy.capture_id,
             policy.config_id,

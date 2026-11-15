@@ -17,6 +17,7 @@
 #include <vector>
 
 namespace posetrak {
+struct RecordingSelectionData;
 
 /// @brief Camera intrinsic parameters
 struct Intrinsics {
@@ -137,7 +138,13 @@ class Camera {
 
     void set_time_map(std::shared_ptr<TimeMap const> map, std::string video_id);
     bool has_policy_timing() const { return static_cast<bool>(time_map_); }
-    std::string const& policy_video_id() const { return policy_video_id_; }
+    std::string const& policy_video_id() const;
+    void set_recording_time_map(std::shared_ptr<TimeMap const>,
+                                std::shared_ptr<RecordingSelectionData const>);
+    bool has_recording_timing() const { return static_cast<bool>(recording_selection_); }
+    std::shared_ptr<RecordingSelectionData const> const& recording_selection() const {
+        return recording_selection_;
+    }
     std::shared_ptr<TimeMap const> const& policy_time_map() const { return time_map_; }
     nlohmann::json policy_document() const { return time_map_->document(); }
     [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
@@ -279,6 +286,7 @@ class Camera {
     std::vector<SyncPoint> sync_points_;  ///< Synchronization points for timestamp conversion
     std::shared_ptr<TimeMap const> time_map_;
     std::string policy_video_id_;
+    std::shared_ptr<RecordingSelectionData const> recording_selection_;
     /// Original (distorted) camera matrix used to normalise distorted input pixels in undistort().
     /// Defaults to K_new (intrinsics_ matrix) when set_K_original() has not been called.
     Eigen::Matrix3d K_original_;

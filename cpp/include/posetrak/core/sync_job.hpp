@@ -37,12 +37,15 @@ struct FrameSupportRangeData {
 };
 using FrameSupportRange = SyncValue<FrameSupportRangeData>;
 
+struct RecordingBindingData;
+class RecordingClock;
 struct SyncJobData {
     std::string config_id;
     std::shared_ptr<ParsedTimeMap const> configuration;
     std::vector<ProducerBinding> producers;
     EmissionEpoch epoch;
     ConsumerRequirements reference_requirements;
+    std::vector<std::shared_ptr<RecordingBindingData const>> recording_producers{};
 };
 class BoundFrameClock;
 class SyncJobContext : public SyncValue<SyncJobData> {
@@ -50,6 +53,10 @@ class SyncJobContext : public SyncValue<SyncJobData> {
     static SyncJobContext build(TimeMap const&, std::vector<ProducerBinding>,
                                 ConsumerRequirements = {});
     BoundFrameClock bind_video(std::string const&) const;
+    static SyncJobContext build_recordings(TimeMap const&, std::vector<ProducerBinding>,
+                                           std::vector<std::shared_ptr<RecordingBindingData const>>,
+                                           ConsumerRequirements = {});
+    RecordingClock bind_recording(std::string const&) const;
 
    private:
     using SyncValue::SyncValue;

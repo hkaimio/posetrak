@@ -50,6 +50,8 @@ std::vector<std::vector<Json>> policy_rows(sqlite3* db, char const* sql,
                 row.push_back(nullptr);
             else if (sqlite3_column_type(raw, i) == SQLITE_INTEGER)
                 row.push_back(sqlite3_column_int64(raw, i));
+            else if (sqlite3_column_type(raw, i) == SQLITE_FLOAT)
+                row.push_back(sqlite3_column_double(raw, i));
             else
                 row.push_back(
                     std::string(reinterpret_cast<char const*>(sqlite3_column_text(raw, i))));
@@ -61,6 +63,140 @@ std::vector<std::vector<Json>> policy_rows(sqlite3* db, char const* sql,
     return rows;
 }
 
+std::shared_ptr<SyncJobContext const> recording_job(sqlite3* db, std::string const& sequence,
+                                                    std::string const& config,
+                                                    std::map<std::string, Camera> const& cameras,
+                                                    ConsumerRequirements requirements) {
+    auto owner = policy_rows(db,
+                             "SELECT "
+                             "s.detection_run_id,s.shot_id,s.time_start_s,s.time_end_s,d.shot_id,d."
+                             "sync_config_id,d.status,d.detector_type "
+                             "FROM pose_observation_sequences s JOIN detection_runs d ON "
+                             "d.id=s.detection_run_id WHERE s.id=?",
+                             {sequence});
+    if (owner.size() != 1 || owner[0][1] != owner[0][4] || owner[0][5] != config ||
+        owner[0][6] != "complete" || owner[0][7] != "aruco")
+        throw ProducerBindingError(
+            "Recording sequence requires its completed native marker producer",
+            "producer_identity");
+    auto run = owner[0][0].get<std::string>();
+    auto parents = policy_rows(
+        db, "SELECT recording_id,index_space_id FROM sync_recording_spaces WHERE sequence_id=?",
+        {sequence});
+    auto detected = policy_rows(db,
+                                "SELECT recording_id,index_space_id FROM "
+                                "detection_recording_spaces WHERE detection_run_id=?",
+                                {run});
+    auto sorted = [](auto values) {
+        std::sort(values.begin(), values.end());
+        return values;
+    };
+    if (sorted(parents) != sorted(detected))
+        throw ProducerBindingError("Sequence and detection recording parents differ",
+                                   "producer_identity");
+    auto rows = policy_rows(
+        db,
+        "SELECT "
+        "p.shot_video_id,v.camera_instance_id,p.ledger_id,p.index_space_id,p.verification_json,"
+        "d.ledger_id,d.index_space_id,d.image_transform_id,d.coordinate_domain,d.width,d.height,"
+        "d.decoder_version,d.producer_version,d.source_index_digest "
+        "FROM sync_observation_spaces p JOIN capture_videos v ON v.id=p.shot_video_id "
+        "LEFT JOIN detection_video_spaces d ON d.detection_run_id=? AND "
+        "d.shot_video_id=p.shot_video_id "
+        "WHERE p.sequence_id=?",
+        {run, sequence});
+    std::map<std::string, ProducerBinding> children;
+    std::shared_ptr<TimeMap const> map;
+    for (auto const& [label, camera] : cameras) {
+        if (!camera.has_policy_timing() || camera.policy_time_map()->config_id() != config ||
+            (map && map->snapshot() != camera.policy_time_map()->snapshot()))
+            throw ProducerBindingError("Recording camera snapshot mismatch", "producer_config");
+        map = camera.policy_time_map();
+    }
+    if (!map)
+        throw ProducerBindingError("Missing recording camera snapshot", "producer_config");
+    for (auto const& row : rows) {
+        auto id = row[0].get<std::string>();
+        auto video = map->video(id);
+        if (!video || row[1] != video->camera_id || row[2] != row[5] || row[3] != row[6] ||
+            row[2] != video->ledger.value().id || row[3] != row[2] ||
+            row[7] != video->ledger.value().transform_id || row[8] != "native-distorted-pixels")
+            throw ProducerBindingError("Missing or conflicting recording child producer",
+                                       "producer_ledger");
+        auto const& ledger = video->ledger.value();
+        Json native_rows = Json::array();
+        for (auto const& frame : ledger.frames)
+            native_rows.push_back({{"ordinal", frame.ordinal},
+                                   {"pts", frame.pts},
+                                   {"time_base", frame.time_base},
+                                   {"pts_segment", frame.pts_segment}});
+        Json native_ledger{{"id", ledger.id},
+                           {"source_sha256", ledger.source_sha256},
+                           {"decoder", "posetrak.pyav-presentation-order.v1"},
+                           {"stream_index", ledger.stream_index},
+                           {"transform_id", ledger.transform_id},
+                           {"frames", std::move(native_rows)},
+                           {"translations", Json::array()}};
+        if (!ledger.translations.empty() || row[11] != "posetrak.pyav-presentation-order.v1" ||
+            !row[12].is_string() || row[12].get<std::string>().empty() ||
+            row[13] != frame_ledger_id(native_ledger))
+            throw ProducerBindingError("Recording native source index proof mismatch",
+                                       "producer_ledger");
+        ProducerBinding binding({id, row[1].get<std::string>(), row[3].get<std::string>(),
+                                 row[2].get<std::string>(), "sequence", sequence,
+                                 row[7].get<std::string>(), row[4].get<std::string>()});
+        auto proof = Json::parse(row[4].get<std::string>());
+        for (auto const& [key, column] :
+             std::vector<std::pair<std::string, int>>{{"image_transform_id", 7},
+                                                      {"coordinate_domain", 8},
+                                                      {"width", 9},
+                                                      {"height", 10},
+                                                      {"decoder_version", 11},
+                                                      {"producer_version", 12},
+                                                      {"source_index_digest", 13}})
+            if (!proof.contains(key) || proof[key] != row[column])
+                throw ProducerBindingError("Sequence child proof differs from detection producer",
+                                           "producer_ledger");
+        if (proof.value("detection_run_id", std::string{}) != run ||
+            proof.value("validation_method", std::string{}) != "full-native-frame-sequence-match" ||
+            !children.emplace(id, std::move(binding)).second)
+            throw ProducerBindingError("Invalid recording child verification", "producer_identity");
+    }
+    if (children.size() != map->videos().size())
+        throw ProducerBindingError("Complete recording child producer set required",
+                                   "producer_identity");
+    std::vector<ProducerBinding> files;
+    std::vector<std::shared_ptr<RecordingBindingData const>> recordings;
+    std::vector<std::vector<Json>> expected;
+    for (auto const& [label, camera] : cameras) {
+        if (!camera.has_recording_timing()) {
+            files.push_back(children.at(camera.policy_video_id()));
+            continue;
+        }
+        auto binding = std::make_shared<RecordingBindingData>();
+        binding->selection = camera.recording_selection();
+        auto const& index = *binding->selection->index;
+        auto first = index.address(0);
+        expected.push_back({first.recording_id, first.index_space_id});
+        for (auto const& part : index.split_range(0, index.frame_count()))
+            binding->children.push_back(children.at(part.video_id));
+        recordings.push_back(std::move(binding));
+    }
+    if (sorted(expected) != sorted(parents))
+        throw ProducerBindingError("Recording parent selection differs from sequence",
+                                   "producer_identity");
+    for (auto const& capability : recording_requirements().capabilities)
+        if (std::find(requirements.capabilities.begin(), requirements.capabilities.end(),
+                      capability) == requirements.capabilities.end())
+            requirements.capabilities.push_back(capability);
+    auto job = std::make_shared<SyncJobContext const>(SyncJobContext::build_recordings(
+        *map, std::move(files), std::move(recordings), std::move(requirements)));
+    for (auto const& parent : job->value().recording_producers)
+        job->bind_recording(parent->selection->index->address(0).recording_id)
+            .require_window(owner[0][2].get<double>(), owner[0][3].get<double>());
+    return job;
+}
+
 class ReaderTiming {
    public:
     ReaderTiming(ObservationQuery const& query, SyncJobContext const* job, TimingReportData& report,
@@ -68,11 +204,19 @@ class ReaderTiming {
         : window_(query.shared_window), report_(report), sample_limit_(sample_limit) {
         if (window_ && !(window_->start_s < window_->end_s))
             throw std::invalid_argument("Invalid shared-time window");
-        if (job)
+        if (job) {
+            for (auto const& binding : job->value().recording_producers) {
+                auto const& id = binding->selection->index->address(0).recording_id;
+                auto clock = job->bind_recording(id);
+                if (window_)
+                    clock.require_window(window_->start_s, window_->end_s);
+                recording_clocks_.emplace(id, std::move(clock));
+            }
             for (auto const& producer : job->value().producers) {
                 auto const& p = producer.value();
                 clocks_.emplace(p.video_id, job->bind_video(p.video_id));
             }
+        }
     }
 
     std::optional<double> operator()(Camera const& camera, int frame, double legacy) {
@@ -91,20 +235,39 @@ class ReaderTiming {
         ++report_.input_frames;
         double time = legacy;
         if (camera.has_policy_timing()) {
-            auto const& clock = clocks_.at(camera.policy_video_id());
-            auto estimate = frame < 0 ? invalid_index() : clock.time_for_frame(frame);
+            auto estimate = invalid_index();
+            std::string camera_id, video_id;
+            std::int64_t native_ordinal = frame;
+            if (camera.has_recording_timing()) {
+                auto const& selected = *camera.recording_selection();
+                camera_id = selected.camera_id;
+                if (frame >= 0 && frame < selected.index->frame_count()) {
+                    auto address = selected.index->address(frame);
+                    auto local = selected.index->locate(address);
+                    video_id = local.video_id;
+                    native_ordinal = local.local_ordinal;
+                    estimate =
+                        recording_clocks_.at(address.recording_id).time_for_frame(address).native;
+                }
+            } else {
+                auto const& clock = clocks_.at(camera.policy_video_id());
+                camera_id = clock.producer_binding().value().camera_id;
+                video_id = clock.producer_binding().value().video_id;
+                if (frame >= 0)
+                    estimate = clock.time_for_frame(frame);
+            }
             if (!estimate.usable()) {
-                auto const& producer = clock.producer_binding().value();
                 auto& counts = report_.counts;
                 auto it = std::find_if(counts.begin(), counts.end(), [&](auto const& count) {
-                    return count.video_id == producer.video_id && count.reason == estimate.reason();
+                    return count.video_id == video_id && count.reason == estimate.reason();
                 });
                 if (it == counts.end())
-                    counts.push_back({producer.camera_id, producer.video_id, estimate.reason(), 1});
+                    counts.push_back({camera_id, video_id, estimate.reason(), 1});
                 else
                     ++it->input_frames;
                 if (report_.estimate_samples.size() < sample_limit_)
-                    report_.estimate_samples.push_back({producer.video_id, frame, estimate});
+                    report_.estimate_samples.push_back(
+                        {video_id, static_cast<int>(native_ordinal), estimate});
                 else
                     report_.samples_truncated = true;
                 return std::nullopt;
@@ -128,6 +291,7 @@ class ReaderTiming {
     TimingReportData& report_;
     std::size_t sample_limit_;
     std::unordered_map<std::string, BoundFrameClock> clocks_;
+    std::unordered_map<std::string, RecordingClock> recording_clocks_;
     Camera const* previous_camera_ = nullptr;
     int previous_frame_ = 0;
     std::optional<double> previous_time_;
@@ -864,25 +1028,43 @@ std::map<std::string, Camera>
 SessionReader::load_cameras(std::string const& session_id,
                             std::string const& extrinsic_calibration_id,
                             std::string const& sync_config_id) {
+    SyncConfigRepository repository(db_, &sync_metrics_);
+    auto summary = repository.inspect(sync_config_id);
+    bool recording_format = summary.format == SyncFormat::PolicyRecordingMap;
+    SyncConfig timing = recording_format ? SyncConfig(repository.load_recording(sync_config_id))
+                                         : repository.load(sync_config_id);
+    auto policy = std::get_if<PolicyConfig>(&timing);
+    auto recording = std::get_if<RecordingPolicyConfig>(&timing);
+    auto legacy = std::get_if<LegacyConfig>(&timing);
+    auto policy_map = policy      ? policy->value().clock
+                      : recording ? recording->value().child_clock
+                                  : std::shared_ptr<TimeMap const>{};
     // Step 1: Fetch camera rows from capture_videos for the capture referenced by sync_config.
     // Intrinsics are now per capture_video (v11+); mode/dimensions come from camera_modes.
     // Uses sync_config_id to identify the capture so the right mode/intrinsics are loaded.
-    Stmt cam_stmt(db_,
-                  "SELECT ci.id, ci.label,"
-                  "       ic.fx, ic.fy, ic.cx, ic.cy, ic.dist_coeffs, ic.distortion_model,"
-                  // The calibration's own image size, which fx/cx apply to, wins over the
-                  // camera mode's declared size (a mode entered with a wrong width would
-                  // otherwise mis-scale everything that maps native pixels, such as masks).
-                  "       COALESCE(ic.image_width, cm.width_px, 0),"
-                  "       COALESCE(ic.image_height, cm.height_px, 0), ic.matrix_original"
-                  " FROM capture_videos sv"
-                  " JOIN captures sh ON sh.id = sv.shot_id"
-                  " JOIN sync_configs scfg ON scfg.shot_id = sh.id"
-                  " JOIN camera_instances ci ON ci.id = sv.camera_instance_id"
-                  " LEFT JOIN intrinsics_calibrations ic ON ic.id = sv.intrinsics_calibration_id"
-                  " LEFT JOIN camera_modes cm ON cm.id = sv.camera_mode_id"
-                  " WHERE scfg.id = ?"
-                  " ORDER BY ci.label ASC");
+    std::string camera_sql =
+        "SELECT ci.id, ci.label,"
+        "       ic.fx, ic.fy, ic.cx, ic.cy, ic.dist_coeffs, ic.distortion_model,"
+        // The calibration's own image size, which fx/cx apply to, wins over the
+        // camera mode's declared size (a mode entered with a wrong width would
+        // otherwise mis-scale everything that maps native pixels, such as masks).
+        "       COALESCE(ic.image_width, cm.width_px, 0),"
+        "       COALESCE(ic.image_height, cm.height_px, 0), ic.matrix_original"
+        " FROM capture_videos sv"
+        " JOIN captures sh ON sh.id = sv.shot_id"
+        " JOIN sync_configs scfg ON scfg.shot_id = sh.id"
+        " JOIN camera_instances ci ON ci.id = sv.camera_instance_id"
+        " LEFT JOIN intrinsics_calibrations ic ON ic.id = sv.intrinsics_calibration_id"
+        " LEFT JOIN camera_modes cm ON cm.id = sv.camera_mode_id"
+        " WHERE scfg.id = ?"
+        " ORDER BY ci.label ASC";
+    if (recording_format) {
+        auto where = camera_sql.find(" WHERE scfg.id = ?");
+        camera_sql.insert(where,
+                          " JOIN sync_map_videos selected ON selected.sync_config_id=scfg.id AND "
+                          "selected.shot_video_id=sv.id");
+    }
+    Stmt cam_stmt(db_, camera_sql.c_str());
     sqlite3_bind_text(cam_stmt.ptr, 1, sync_config_id.c_str(), -1, SQLITE_STATIC);
 
     // Collect camera rows first so we can iterate with sequential IDs
@@ -944,7 +1126,10 @@ SessionReader::load_cameras(std::string const& session_id,
             }
         }
 
-        rows.push_back(std::move(row));
+        if (!recording_format || std::none_of(rows.begin(), rows.end(), [&](auto const& r) {
+                return r.instance_id == row.instance_id;
+            }))
+            rows.push_back(std::move(row));
     }
 
     if (rows.empty()) {
@@ -956,10 +1141,6 @@ SessionReader::load_cameras(std::string const& session_id,
                   "SELECT R, t FROM extrinsic_entries"
                   " WHERE extrinsic_calibration_id = ? AND camera_instance_id = ?");
 
-    auto timing = SyncConfigRepository(db_, &sync_metrics_).load(sync_config_id);
-    auto policy = std::get_if<PolicyConfig>(&timing);
-    auto legacy = std::get_if<LegacyConfig>(&timing);
-    auto policy_map = policy ? policy->value().clock : std::shared_ptr<TimeMap const>{};
     std::map<std::string, Camera> result;
     int camera_id = 0;
 
@@ -1009,7 +1190,12 @@ SessionReader::load_cameras(std::string const& session_id,
             cam.set_sync_points(sync_pts);
         }
 
-        if (policy_map) {
+        if (recording) {
+            for (auto const& selected : recording->value().selections)
+                if (selected->camera_id == row.instance_id)
+                    cam.set_recording_time_map(policy_map, selected);
+        }
+        if (policy_map && !cam.has_recording_timing()) {
             std::vector<std::string> videos;
             for (auto const& item : policy_map->videos())
                 if (item.camera_id == std::optional<std::string>(row.instance_id))
@@ -1859,6 +2045,8 @@ SessionReader::build_sync_job(std::string const& sequence_id,
     if (configs[0][1] != configs[0][2])
         throw ProducerBindingError("Sequence/capture timing association mismatch",
                                    "producer_capture");
+    if (SyncConfigRepository(db_).inspect(config).format == SyncFormat::PolicyRecordingMap)
+        return recording_job(db_, sequence_id, config, cameras, std::move(requirements));
     auto rows = policy_rows(
         db_,
         "SELECT ci.label,cv.id,ci.id,p.ledger_id,p.index_space_id,p.verification_json "
@@ -1928,7 +2116,9 @@ SessionReader::load_instance_camera_map(std::string const& sequence_id,
                                {sequence_id});
     if (job) {
         auto const& data = job->value();
-        if (data.producers.front().value().owner_id != sequence_id)
+        auto const& owner = data.producers.empty() ? data.recording_producers.at(0)->children.at(0)
+                                                   : data.producers.front();
+        if (owner.value().owner_id != sequence_id)
             throw ProducerBindingError("Timing job belongs to a different sequence",
                                        "owner_mismatch");
         if (configs.size() != 1 || configs[0][0] != data.config_id)
@@ -1937,6 +2127,19 @@ SessionReader::load_instance_camera_map(std::string const& sequence_id,
         std::unordered_map<std::string, Camera const*> result;
         for (auto const& [label, camera] : cameras) {
             auto const& map = camera.policy_time_map();
+            if (camera.has_recording_timing()) {
+                auto const& selection = camera.recording_selection();
+                auto found =
+                    std::find_if(data.recording_producers.begin(), data.recording_producers.end(),
+                                 [&](auto const& p) { return p->selection == selection; });
+                if (!map || map->config_id() != data.config_id ||
+                    map->snapshot() != data.configuration ||
+                    found == data.recording_producers.end() ||
+                    !result.emplace(selection->camera_id, &camera).second)
+                    throw ProducerBindingError("Recording camera does not match timing job",
+                                               "producer_config");
+                continue;
+            }
             auto p = std::find_if(data.producers.begin(), data.producers.end(), [&](auto const& b) {
                 return b.value().video_id == camera.policy_video_id();
             });

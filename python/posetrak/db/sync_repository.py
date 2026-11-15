@@ -145,9 +145,20 @@ class SyncConfigRepository:
                 return self._legacy(config_id, capture)
             if fmt == POLICY:
                 return self._policy(config_id, capture, requirements or ConsumerRequirements())
+            if fmt == "policy-recording-map-v1":
+                from .recording_policy import load_recording_policy
+                base = self._policy(config_id, capture, ConsumerRequirements())
+                return load_recording_policy(self._connection, base, requirements or ConsumerRequirements())
             raise UnsupportedSyncFormat(config_id, fmt)
         except sqlite3.DatabaseError as error:
             raise SyncLoadError(str(error), code="invalid_storage") from error
+
+    def load_recording(self, config_id, requirements=None):
+        from .recording_policy import CAPABILITIES, FORMAT
+        capture, fmt = self._header(config_id)
+        if fmt != FORMAT:
+            raise UnsupportedSyncFormat(config_id, fmt, FORMAT)
+        return self.load(config_id, requirements or ConsumerRequirements(capabilities=CAPABILITIES))
 
     def load_legacy(self, config_id, *, consumer):
         if not isinstance(consumer, str) or not consumer.strip():

@@ -107,19 +107,46 @@ def finalise_policy_markers(connection, run_id, policy, *, notes=""):
             [(sequence, i, name) for i, name in enumerate(names)],
         )
         bindings = repository.bind_sequence(sequence, producers, policy=policy)
-        job = SyncJobContext.build(policy.clock(), bindings, config_id=policy.config_id)
-        clocks = {b.video_id: job.bind_video(b.video_id) for b in bindings}
+        from .recording_policy import RecordingPolicyConfig, RecordingBindingRepository
+        from posetrak.sync.time_map import TimeMap
+        from posetrak.sync.recording import ChapterFrameAddress
+        from fractions import Fraction
+        recording_clocks = {}
+        if isinstance(policy, RecordingPolicyConfig):
+            policy.validate_window(row[2], row[3])
+            parents = RecordingBindingRepository(connection).bind_sequence(sequence, policy, bindings)
+            for clock in parents:
+                for chapter in clock.index.recording.chapters:
+                    recording_clocks[chapter.source_video_id] = (clock, chapter)
+            files = tuple(b for b in bindings if b.video_id in policy.file_video_ids)
+            file_job = (SyncJobContext.build(TimeMap.from_snapshot(policy.configuration), files,
+                                           config_id=policy.config_id) if files else None)
+            clocks = {b.video_id:file_job.bind_video(b.video_id) for b in files}
+        else:
+            job = SyncJobContext.build(policy.clock(), bindings, config_id=policy.config_id)
+            clocks = {b.video_id: job.bind_video(b.video_id) for b in bindings}
         cameras = {p.video_id: p.camera_id for p in producers}
         for vid, frame, blob, noise in connection.execute(
             "SELECT shot_video_id,video_frame,keypoints,noise_scale FROM detection_keypoints WHERE detection_run_id=? AND track_id=0 AND region_type='markers' ORDER BY shot_video_id,video_frame",
             (run_id,),
         ):
-            if vid not in clocks or len(blob) != len(names) * 3 * 4:
+            if (vid not in clocks and vid not in recording_clocks) or len(blob) != len(names) * 3 * 4:
                 raise ProducerBindingError(
                     "Marker row does not match its producer/slot layout",
                     code="producer_identity",
                 )
-            estimate = clocks[vid].time_for_frame(frame)
+            output_frame = frame
+            if vid in recording_clocks:
+                clock, chapter = recording_clocks[vid]
+                if type(frame) is not int or not 0 <= frame < len(chapter.ledger.frames):
+                    raise ProducerBindingError("Raw chapter ordinal outside native ledger", code="producer_identity")
+                native = chapter.ledger.frames[frame]
+                address = clock.index.camera_address(ChapterFrameAddress(vid,chapter.ledger.id,frame,
+                    native.pts,Fraction(native.time_base),native.pts_segment,chapter.ledger.transform_id))
+                output_frame = address.ordinal
+                estimate = clock.time_for_frame(address).native
+            else:
+                estimate = clocks[vid].time_for_frame(frame)
             reason = (
                 str(estimate.reason)
                 if not estimate.usable
@@ -134,7 +161,7 @@ def finalise_policy_markers(connection, run_id, policy, *, notes=""):
                 continue
             connection.execute(
                 "INSERT INTO pose_observations(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,source,detection_run_id,kp_blob,noise_scale) VALUES (?,?,?,?,0,'markers',?,?,?)",
-                (sequence, cameras[vid], frame, estimate.time_s, run_id, blob, noise),
+                (sequence, cameras[vid], output_frame, estimate.time_s, run_id, blob, noise),
             )
         connection.execute("RELEASE finalise_policy_markers")
     except BaseException:

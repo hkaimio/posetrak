@@ -60,6 +60,13 @@ def build_sync_job(session, sequence_id, *, video_ids=None, requirements=None):
             "Sequence/capture configuration mismatch", code="sequence_mismatch"
         )
     config, capture_id = row[0], row[1]
+    from .sync_repository import SyncConfigRepository
+    from .recording_policy import FORMAT, load_recording_job
+    repository = SyncConfigRepository(session)
+    if repository._header(config)[1] == FORMAT:
+        if video_ids is not None:
+            raise ProducerBindingError('Select recording owners rather than child files', code='recording_binding_required')
+        return load_recording_job(session,sequence_id,repository.load_recording(config),requirements=requirements)
     timeline = load_time_map(session, config)
     if timeline is None:
         raise ProducerBindingError(
@@ -109,6 +116,9 @@ def _person(session, query):
 
 
 def read_labelled_observations(session, query, job, *, sample_limit=0):
+    from .recording_policy import RecordingSyncJob
+    if isinstance(job, RecordingSyncJob):
+        raise ProducerBindingError('Body observations do not have a recording producer', code='unsupported_format')
     if query.sources != ("body",):
         raise ValueError("Typed Python reader supports the body source only")
     if type(sample_limit) is not int or sample_limit < 0:

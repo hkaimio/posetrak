@@ -190,7 +190,9 @@ marker_pipeline_reader = executable('marker-pipeline-reader', 'marker_pipeline_r
 if consumer_python.found()
   test('native_marker_pipeline', consumer_python,
     args: ['-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-           meson.project_source_root() / 'python/tests/db/test_native_marker_pipeline.py'],
+           meson.project_source_root() / 'python/tests/db/test_native_marker_pipeline.py',
+           meson.project_source_root() / 'python/tests/db/test_recording_marker_pipeline.py',
+           meson.project_source_root() / 'python/tests/db/test_recording_transfer_gate.py'],
     env: {'PYTHONPATH': meson.project_source_root() / 'python',
           'PYTHONDONTWRITEBYTECODE': '1',
           'POSETRAK_MARKER_READER': marker_pipeline_reader.full_path(),

@@ -35,7 +35,7 @@ def session(root, **kwargs):
 
 def seek(qapp, grid, ordinal):
     grid._slider.setValue(round((ordinal*.04-grid._time_start_s)/
-                               (grid._time_end_s-grid._time_start_s)*1000))
+                               (grid._time_end_s-grid._time_start_s)*grid._slider.maximum()))
     wait_until(qapp,lambda:len(grid._review_replies)==3 and
                all(r.ordinal==ordinal for r in grid._review_replies.values()))
 
@@ -47,6 +47,7 @@ def test_actual_review_seek_crop_edit_reopen(qapp,tmp_path,codec):
     grid.show()
     try:
         assert len(grid._cameras)==3
+        assert grid._slider.maximum()==2390
         assert all('shot_video_id' not in camera for camera in grid._cameras)
         for ordinal in (31,32,33,12,55,32):
             seek(qapp,grid,ordinal)
@@ -122,7 +123,7 @@ def test_actual_review_does_not_show_or_edit_stale_image_after_source_change(qap
         old = grid._review_replies['camera0']
         hidden = path.rename(path.with_suffix('.saved'))
         if change=='replaced':path.write_bytes(b'replaced encoded source')
-        grid._slider.setValue(round(1.28/2.39*1000))
+        grid._slider.setValue(round(1.28/2.39*grid._slider.maximum()))
         wait_until(qapp,lambda:'unavailable' in grid._time_label.text().lower())
         assert 'camera0' not in grid._review_replies
         assert grid._cells[0]._canvas._pixmap is None

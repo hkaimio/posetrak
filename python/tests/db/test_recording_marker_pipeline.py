@@ -31,9 +31,10 @@ def test_encoded_producer_and_finaliser_keep_distinct_index_spaces(tmp_path,mixe
     f=seed_recording_session(tmp_path,mixed=mixed)
     with sqlite3.connect(f.path) as conn:
         conn.row_factory=sqlite3.Row
-        with pytest.raises(ProducerBindingError) as caught:
-            MarkerDetectionPipeline(conn,'capture',f.config_id,0,2.39,marker_ids=['10','11','12'],dictionary='DICT_4X4_1000')
-        assert caught.value.code=='chaptered_marker_job'
+        public = MarkerDetectionPipeline(conn,'capture',f.config_id,0,2.39,
+            marker_ids=['10','11','12'],dictionary='DICT_4X4_1000',
+            capture_object_id=f.object_id,marker_body_definition_id='body')
+        assert public._policy_job.policy.config_id == f.config_id
         assert conn.execute('SELECT count(*) FROM detection_runs').fetchone()[0]==0
         result,job=run(conn,f)
         assert result.status=='complete' and result.frames==39
@@ -149,3 +150,20 @@ def test_native_reader_refuses_window_extended_across_unsupported_edge(tmp_path)
     output=subprocess.run([os.environ['POSETRAK_MARKER_READER'],str(f.path),seq,f.config_id],
                            capture_output=True,text=True,timeout=60)
     assert output.returncode==1 and 'unsupported' in output.stderr.lower()
+
+
+
+def test_public_marker_pipeline_refuses_unsupported_bridge_before_native_scan(tmp_path,monkeypatch):
+    from posetrak.analysis.native_source import NativeSource
+    f=seed_recording_session(tmp_path,supported=False)
+    with sqlite3.connect(f.path) as conn:
+        conn.row_factory=sqlite3.Row
+        pipeline=MarkerDetectionPipeline(conn,'capture',f.config_id,0,2.39,
+            marker_ids=['10','11','12'],dictionary='DICT_4X4_1000',
+            capture_object_id=f.object_id,marker_body_definition_id='body')
+        def unexpected_scan(*args,**kwargs):
+            pytest.fail('Unsupported recording window reached media decoding')
+        monkeypatch.setattr(NativeSource,'scan',unexpected_scan)
+        with pytest.raises(RecordingError) as caught:pipeline.run()
+        assert caught.value.code=='unsupported_boundary'
+        assert conn.execute('SELECT count(*) FROM detection_runs').fetchone()[0]==0

@@ -590,12 +590,12 @@ def _snapshot_rows(src, table, predicate="1", values=(), columns=None):
 def prepare_policy_transfer(src, anchor, scope, *, skip_tables=frozenset(), include_cache=False):
     """Return an owned policy plan, or None for the existing legacy transfer path."""
     from .sync_repository import PolicyConfig, SyncConfigRepository
-    from .transfer_plan import RootSelection, TransferError, build_plan
+    from .transfer_plan import RootSelection, TransferError, build_plan, _load_config
 
     selection = _resolve_plan(src, anchor, scope)
     repository = SyncConfigRepository(src)
     try:
-        policies = [repository.load(key) for key in sorted(selection.sync_config_ids)]
+        policies = [_load_config(repository,key) for key in sorted(selection.sync_config_ids)]
     except (ValueError, sqlite3.DatabaseError) as error:
         raise TransferError(f"Invalid policy transfer dependency: {error}") from error
     if not any(isinstance(value, PolicyConfig) for value in policies):

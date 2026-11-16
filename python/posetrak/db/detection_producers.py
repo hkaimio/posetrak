@@ -28,9 +28,7 @@ class MarkerJob:
 
 def prepare_marker_job(connection, capture_id, config_id):
     if SyncConfigRepository(connection)._header(config_id)[1] == "policy-recording-map-v1":
-        raise ProducerBindingError(
-            "Recording marker-job enablement awaits pipeline, review and transfer gates",
-            code="chaptered_marker_job")
+        return prepare_recording_marker_job(connection,capture_id,config_id)
     policy = SyncConfigRepository(connection).load(config_id)
     if not isinstance(policy, PolicyConfig):
         return None

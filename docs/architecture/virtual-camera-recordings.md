@@ -336,3 +336,29 @@ Expected total: roughly 2.6–4.8k source and 3.3–5.4k test lines across seven
 Split a commit further if review cohesion requires it. Discovery of a wider schema
 or GUI dependency should return to review rather than silently enabling a legacy
 fallback. No implementation is included in this checkpoint.
+
+
+## Marker workflow admission
+
+The marker pipeline accepts `policy-recording-map-v1` only through complete
+normalized recording and boundary selections. It registers native child proofs
+and recording parents before raw writes; finalisation keeps raw chapter-local
+keys and writes camera-wide observation ordinals with a sequence parent binding.
+The native reader resolves those ordinals through their actual child clocks.
+A requested window cannot cross an unsupported boundary. Singleton cameras keep
+the existing file binding route, including in a mixed-camera job.
+
+The existing object marker grid uses exact native reads for seek/crop and saves
+edits under the validated sequence, camera and camera-wide frame. Replies carry
+owner, index space, image transform, request serial, reader generation and crop;
+images are copied before advancing the decoder. Changed or missing sources clear
+the view and prevent editing a stale request. This is an uncached sequential
+native fallback, not a low-latency long-recording seek implementation.
+
+Database-only trial transfer preserves and revalidates the complete recording
+closure before writing. Generated three-camera/two-chapter decode, review and
+tracker-equivalence gates cover the public marker entry point. They do not
+qualify a real join: absent producer identity, epoch or endpoint uncertainty
+still yields unsupported evidence. Body, Cutie, masks, proxies and file-oriented
+imports retain their existing refusal paths; recording segmentation lookup is
+explicitly rejected before choosing any child video.

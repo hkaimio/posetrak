@@ -10,6 +10,13 @@ import struct
 from .sync_repository import PolicyConfig, SyncConfigRepository
 
 
+def _load_config(repository, key):
+    # Transfer explicitly supports recording closure; generic readers remain gated.
+    return (repository.load_recording(key)
+            if repository._header(key)[1] == 'policy-recording-map-v1'
+            else repository.load(key))
+
+
 class TransferError(ValueError):
     """An inadmissible transfer; code/table/key identify the failed dependency."""
 
@@ -249,7 +256,7 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
         repo = SyncConfigRepository(conn)
         policy_captures = set()
         for key in config_ids:
-            config = repo.load(key)
+            config = _load_config(repo,key)
             if isinstance(config, PolicyConfig):
                 policy_captures.add(config.capture_id)
         for key in sequence_ids:
@@ -263,7 +270,7 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                     table="pose_observation_sequences",
                     key=key,
                 )
-            config = repo.load(row[0])
+            config = _load_config(repo,row[0])
             if isinstance(config, PolicyConfig):
                 build_sync_job(conn, key)
                 sources = {
@@ -286,6 +293,10 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
         from .detection_producers import DetectionProducerRepository
         for run, in conn.execute("SELECT DISTINCT p.detection_run_id FROM detection_video_spaces p JOIN detection_runs r ON r.id=p.detection_run_id WHERE r.shot_id IN (" + (",".join("?" for _ in policy_captures) or "NULL") + ")", tuple(policy_captures)):
             DetectionProducerRepository(conn).load(run)
+            config_id = conn.execute('SELECT sync_config_id FROM detection_runs WHERE id=?',(run,)).fetchone()[0]
+            if repo._header(config_id)[1] == 'policy-recording-map-v1':
+                from .recording_policy import RecordingBindingRepository
+                RecordingBindingRepository(conn).load(run,repo.load_recording(config_id))
         for capture in set(capture_ids) & policy_captures:
             cal = conn.execute(
                 "SELECT extrinsic_calibration_id FROM captures WHERE id=?", (capture,)
@@ -386,7 +397,7 @@ def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=Fa
                     graph.values("capture_videos", "id"),
                 )
             for key in graph.values("sync_configs", "id") - loaded.keys():
-                value = SyncConfigRepository(conn).load(key)
+                value = _load_config(SyncConfigRepository(conn),key)
                 loaded[key] = value
                 if isinstance(value, PolicyConfig):
                     for video in value.configuration.videos:

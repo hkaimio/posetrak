@@ -248,8 +248,8 @@ class MarkerDetectionJob(BackgroundJob):
                 self.progress.emit(pct, f"{cam_id}  {done}/{total} frames")
 
             result = pipeline.run(on_progress=on_progress)
-            for i, cam in enumerate(pipeline.cameras, start=1):
-                self.camera_progress.emit(i, len(pipeline.cameras), "Marker detection")
+            for i, _camera in enumerate(result.cameras_processed, start=1):
+                self.camera_progress.emit(i, len(result.cameras_processed), "Marker detection")
         finally:
             # Same close-before-finished ordering as DetectionJob, and for
             # the same reason -- see its own finally block's comment.

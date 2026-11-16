@@ -7655,7 +7655,10 @@ class ObjectCropGridWidget(QWidget):
         root.addLayout(grid, stretch=1)
 
         self._slider = QSlider(Qt.Orientation.Horizontal)
-        self._slider.setRange(0, 1000)
+        # Millisecond slider resolution also permits frame-accurate long-recording review.
+        slider_steps = (max(1,min(2**31-1,round((self._time_end_s-self._time_start_s)*1000)))
+                        if self._policy_sources else 1000)
+        self._slider.setRange(0, slider_steps)
         self._slider.valueChanged.connect(self._on_slider_changed)
         root.addWidget(self._slider)
 

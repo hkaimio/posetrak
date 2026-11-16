@@ -1758,3 +1758,19 @@ TEST_CASE("Timing repository admits legacy data without a format column", "[sess
     CHECK_THROWS_AS(repository.load_policy("sc1"), UnsupportedSyncFormat);
     CHECK_THROWS_AS(repository.load("missing"), SyncLoadError);
 }
+
+TEST_CASE("Recording policies refuse chapter-specific segmentation mapping", "[session_reader]") {
+    auto path = fs::temp_directory_path() / "posetrak_test_recording_seg_refusal.db";
+    fs::remove(path);
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db,
+             "CREATE TABLE sync_configs(id TEXT,shot_id TEXT,format TEXT);"
+             "INSERT INTO sync_configs VALUES ('recording','capture','policy-recording-map-v1');");
+    sqlite3_close(db);
+    {
+        SessionReader reader(path.string());
+        CHECK_THROWS_AS(reader.load_camera_shot_video_ids("recording"), UnsupportedSyncFormat);
+    }
+    fs::remove(path);
+}

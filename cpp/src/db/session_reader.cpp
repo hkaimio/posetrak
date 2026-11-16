@@ -1215,6 +1215,9 @@ SessionReader::load_cameras(std::string const& session_id,
 
 std::unordered_map<int, std::string>
 SessionReader::load_camera_shot_video_ids(std::string const& sync_config_id) {
+    if (SyncConfigRepository(db_).inspect(sync_config_id).format == SyncFormat::PolicyRecordingMap)
+        throw UnsupportedSyncFormat(sync_config_id, "policy-recording-map-v1",
+                                    "chapter-specific file mapping", "Segmentation mask lookup");
     // Same camera set and ORDER BY ci.label ASC / sequential-assignment
     // convention as load_cameras() -- see that function's own query -- so a
     // camera_id here matches the same physical camera as the identical

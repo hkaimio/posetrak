@@ -344,3 +344,77 @@ def test_native_qualified_uncertainty_policy_is_explicitly_unsupported(bundle):
                                text=True, capture_output=True)
     assert completed.returncode != 0
     assert "Unsupported policy option" in completed.stderr
+
+
+@pytest.fixture
+def coverage_bundle(bundle):
+    q, r, args = deepcopy(bundle)
+    q["options"] = dict(coverage_profile="stop-aware-v2", coverage_extra_frames=40)
+    r["options"].update(q["options"])
+    r["request_sha256"] = fingerprint(q)
+    v = r["videos"][0]
+    v["windows"][1].update(coverage_profile="stop-aware-v2", purpose="stop-coverage",
+                             end_s=float(np.nextafter(7.9, np.inf)))
+    v["coverage_selection"] = dict(profile="stop-aware-v2", frame_budget=40,
+                                    base_frames=20, extra_frames=40)
+    return q, r, args
+
+
+def test_stop_coverage_profile_keeps_observed_only_support(coverage_bundle):
+    candidate = compile_bundle(coverage_bundle)
+    timeline = TimeMap(candidate["time_map"])
+    assert not candidate["selectable"]
+    assert timeline.time_for_frame(timeline.address("video", 79)).usable
+    assert not timeline.time_for_frame(timeline.address("video", 80)).usable
+    assert timeline.time_for_frame(timeline.address("video", 55)).reason == "contradiction"
+    assert set(i["support"] for i in candidate["time_map"]["videos"]["video"]["intervals"]) == {
+        "observed-supported", "invalid"}
+
+
+@pytest.mark.parametrize("case", ["profile", "v1", "unknown-option", "missing-profile",
+    "negative-budget", "boolean-budget", "under-budget", "metadata-budget", "metadata-count",
+    "metadata-profile", "metadata-missing", "training", "untagged", "window-profile",
+    "overlap", "exclusive-end", "wrong-native-membership"])
+def test_stop_coverage_profile_refuses_inconsistent_contract(coverage_bundle, case):
+    q, r, args = coverage_bundle
+    v = r["videos"][0]; w = v["windows"][1]
+    if case == "profile": q["options"]["coverage_profile"] = "invented"
+    elif case == "v1": q["options"]["coverage_profile"] = "stop-aware-v1"
+    elif case == "unknown-option": q["options"]["accept_unchecked"] = True
+    elif case == "missing-profile": del q["options"]["coverage_profile"]
+    elif case == "negative-budget": q["options"]["coverage_extra_frames"] = -1
+    elif case == "boolean-budget": q["options"]["coverage_extra_frames"] = True
+    elif case == "under-budget": q["options"]["coverage_extra_frames"] = 39; v["coverage_selection"]["frame_budget"] = 39
+    elif case == "metadata-budget": v["coverage_selection"]["frame_budget"] = 41
+    elif case == "metadata-count": v["coverage_selection"]["extra_frames"] = 39
+    elif case == "metadata-profile": v["coverage_selection"]["profile"] = "invented"
+    elif case == "metadata-missing": del v["coverage_selection"]
+    elif case == "training": w["role"] = "train"
+    elif case == "untagged": del w["coverage_profile"]; del w["purpose"]
+    elif case == "window-profile": w["coverage_profile"] = "stop-aware-v1"
+    elif case == "overlap": v["windows"].append(dict(w))
+    elif case == "exclusive-end": w["end_s"] = 7.9
+    elif case == "wrong-native-membership": w["start_s"] = float(np.nextafter(4., np.inf))
+    r["options"] = dict(r["options"], **q["options"])
+    r["request_sha256"] = fingerprint(q)
+    with pytest.raises(ValueError): compile_bundle((q, r, args))
+
+
+def test_default_profile_refuses_coverage_metadata(bundle):
+    bundle[1]["videos"][0]["coverage_selection"] = dict(profile="stop-aware-v2")
+    with pytest.raises(ValueError, match="requires a profile"): compile_bundle(bundle)
+
+
+def test_default_window_membership_keeps_nextafter_native_endpoint(bundle):
+    bundle[1]["videos"][0]["windows"][0]["end_s"] = float(np.nextafter(1.9, np.inf))
+    timeline = TimeMap(compile_bundle(bundle)["time_map"])
+    assert timeline.time_for_frame(timeline.address("video", 19)).usable
+
+
+@pytest.mark.parametrize("options", [None, [], "stop-aware-v2"])
+def test_decoder_options_require_mapping(bundle, options):
+    q, r, _ = bundle
+    q["options"] = options
+    r["request_sha256"] = fingerprint(q)
+    with pytest.raises(ValueError, match="options must be a mapping"):
+        compile_bundle(bundle)

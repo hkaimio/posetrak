@@ -175,3 +175,25 @@ search paths on Windows). Meson supplies these paths to its registered tests;
 a standalone `pytest python/tests/` invocation does not inherit Meson's per-test
 environment. Missing mandatory native fixtures are failures, not algorithm
 regressions or tests that should be silently skipped.
+
+## Opt-in stop coverage profile
+
+The `rigid-wand-row-clock-v2` checks name `stop-aware-v2` in
+`ALGORITHM_CHECKS.coverage_profiles`. Its request adds `coverage_profile` and a
+nonnegative integer `coverage_extra_frames` (default 960). Unknown profiles and
+option keys are rejected; the original default option contract is unchanged.
+The compiler does not import the decoder or reproduce its discovery heuristic.
+
+Additional windows must identify `coverage_profile: stop-aware-v2`,
+`purpose: stop-coverage` and role `validation`. They pass the same domain,
+non-overlap and exact native-frame membership checks as ordinary windows. Their
+native-frame count must agree with `coverage_selection.extra_frames` and fit the
+request budget; base counts and profile/budget metadata must agree as well.
+Window membership uses canonical native-index timestamps and exact half-open
+bounds, including a last-frame endpoint encoded with `nextafter`.
+
+All extra evidence remains subject to the unchanged raw held-out validation and
+per-frame reliability checks. Compilation still emits observed support only,
+retains unselected/no-phase/contradiction reasons and produces diagnostic,
+non-selectable candidates. Profile admission adds no interpolation, frame-level
+alignment qualification, persistence or selection authority.

@@ -59,6 +59,9 @@ V2_DEFAULT_OPTIONS = MappingProxyType(
         use_roi=True,
     )
 )
+V2_COVERAGE_PROFILES = MappingProxyType(
+    {"stop-aware-v2": MappingProxyType(dict(coverage_extra_frames=960))}
+)
 V2_SCAN_INTERVAL_MAX_S = 1.0
 V2_WINDOW_MIN_S = 4.0
 V2_TRAINING_FRACTION_RANGE = (0.3, 0.75)
@@ -83,6 +86,7 @@ ALGORITHM_CHECKS = MappingProxyType(
                 readout_range_ms=V2_READOUT_RANGE_MS,
                 exposure_range_ms=V2_EXPOSURE_RANGE_MS,
                 default_options=V2_DEFAULT_OPTIONS,
+                coverage_profiles=V2_COVERAGE_PROFILES,
                 scan_interval_max_s=V2_SCAN_INTERVAL_MAX_S,
                 window_min_s=V2_WINDOW_MIN_S,
                 training_fraction_range=V2_TRAINING_FRACTION_RANGE,
@@ -386,20 +390,22 @@ def _read_evidence(domain, values, times, native_domains, banks, checks):
 
 def _check_evidence_windows(domain, video, e, times, native_domains):
     d = domain["pts_segment"]
-    ords, t, train = e["ordinals"], e["times"], e["training"]
+    ords, train = e["ordinals"], e["training"]
+    # Membership uses the canonical native index, including one-ULP half-open ends.
+    t = times[ords]
     n = len(ords)
     selected = np.zeros(n, int)
     roles = np.zeros(n, bool)
     expected = np.zeros(len(times), bool)
     for w in video["windows"]:
         if w["pts_segment"] == d:
-            mask = (t >= w["start_s"] - 1e-10) & (t < w["end_s"] - 1e-10)
+            mask = (t >= w["start_s"]) & (t < w["end_s"])
             selected += mask
             roles[mask] = w["role"] == "train"
             expected |= (
                 (native_domains == d)
-                & (times >= w["start_s"] - 1e-10)
-                & (times < w["end_s"] - 1e-10)
+                & (times >= w["start_s"])
+                & (times < w["end_s"])
             )
     require(
         (selected == 1).all()
@@ -567,8 +573,15 @@ def _check_protocol(request, result):
 
 def _check_options(request, result, checks):
     defaults = dict(checks["default_options"])
-    require(set(request.get("options", {})) <= set(defaults), "Unknown decoder options")
-    defaults.update(request.get("options", {}))
+    supplied = request.get("options", {})
+    require(isinstance(supplied, dict), "Decoder options must be a mapping")
+    profile = supplied.get("coverage_profile")
+    if "coverage_profile" in supplied:
+        require(isinstance(profile, str) and profile in checks["coverage_profiles"], "Unknown coverage profile")
+        defaults.update(checks["coverage_profiles"][profile])
+        defaults["coverage_profile"] = profile
+    require(set(supplied) <= set(defaults), "Unknown decoder options")
+    defaults.update(supplied)
     require(result.get("options") == defaults, "Decoder options mismatch")
     require(
         all(
@@ -590,6 +603,10 @@ def _check_options(request, result, checks):
         and type(defaults["use_roi"]) is bool,
         "Invalid decoder options",
     )
+    if profile is not None:
+        require(type(defaults["coverage_extra_frames"]) is int and defaults["coverage_extra_frames"] >= 0,
+                "Invalid coverage frame budget")
+    return defaults
 
 
 def _check_emission(request, result):
@@ -695,7 +712,9 @@ def _check_camera_model(video):
     )
 
 
-def _check_windows(video, expected_domains):
+def _check_windows(video, expected_domains, times, native_domains, options):
+    extra = np.zeros(len(times), bool)
+    base = np.zeros(len(times), bool)
     for i, w in enumerate(video["windows"]):
         require(
             type(w["pts_segment"]) is int
@@ -706,6 +725,17 @@ def _check_windows(video, expected_domains):
             and w["role"] in ("train", "validation"),
             "Invalid selected window",
         )
+        tagged = "coverage_profile" in w or w.get("purpose") == "stop-coverage"
+        if tagged:
+            require(options.get("coverage_profile") is not None
+                    and w.get("coverage_profile") == options["coverage_profile"]
+                    and w.get("purpose") == "stop-coverage" and w["role"] == "validation",
+                    "Invalid coverage window profile/role")
+        mask = ((native_domains == w["pts_segment"]) & (times >= w["start_s"]) & (times < w["end_s"]))
+        if tagged:
+            extra |= mask
+        else:
+            base |= mask
         require(
             all(
                 w["pts_segment"] != p["pts_segment"]
@@ -715,6 +745,19 @@ def _check_windows(video, expected_domains):
             ),
             "Overlapping training/validation windows",
         )
+
+
+    profile = options.get("coverage_profile")
+    if profile is None:
+        require("coverage_selection" not in video, "Coverage metadata requires a profile")
+    else:
+        meta = video.get("coverage_selection", {})
+        require(meta.get("profile") == profile
+                and type(meta.get("frame_budget")) is int
+                and meta["frame_budget"] == options["coverage_extra_frames"]
+                and type(meta.get("base_frames")) is int and meta["base_frames"] == int(base.sum())
+                and type(meta.get("extra_frames")) is int and meta["extra_frames"] == int(extra.sum())
+                and int(extra.sum()) <= options["coverage_extra_frames"], "Coverage frame budget/metadata mismatch")
 
 
 def _check_domain_clocks(domain, video, banks, checks):
@@ -742,13 +785,13 @@ def _check_domain_clocks(domain, video, banks, checks):
         )
 
 
-def _check_video_domains(video, values, times, domains, banks, checks):
+def _check_video_domains(video, values, times, domains, banks, checks, options):
     expected_domains = sorted(set(map(int, domains)))
     require(
         [d["pts_segment"] for d in video["domains"]] == expected_domains,
         "Missing/duplicate domain outcomes",
     )
-    _check_windows(video, expected_domains)
+    _check_windows(video, expected_domains, times, domains, options)
     allowed = set()
     for domain in video["domains"]:
         _check_domain_clocks(domain, video, banks, checks)
@@ -765,7 +808,7 @@ def _check_video_domains(video, values, times, domains, banks, checks):
 
 def _validate(request, result, sources, indexes, evidence):
     banks, checks = _check_protocol(request, result)
-    _check_options(request, result, checks)
+    options = _check_options(request, result, checks)
     _check_emission(request, result)
     requested = _check_outcomes(request, result, sources, indexes, evidence)
     chapters = {}
@@ -777,7 +820,7 @@ def _validate(request, result, sources, indexes, evidence):
         chapters.setdefault(video["camera_id"], []).append(video["chapter_index"])
         ledger, times, domains = _index(indexes[vid], video)
         ledgers[vid] = ledger
-        _check_video_domains(video, evidence[vid], times, domains, banks, checks)
+        _check_video_domains(video, evidence[vid], times, domains, banks, checks, options)
     for camera in chapters:
         order = [
             v["chapter_index"] for v in request["videos"] if v["camera_id"] == camera

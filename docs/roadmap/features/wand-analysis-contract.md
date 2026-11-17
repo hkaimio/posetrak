@@ -212,7 +212,7 @@ integer PTS, rational time base, native dimensions, presentation ordinals and PT
 domains translated to decoder packets. Images remain borrowed until advance;
 early close and cancellation close the active iterator. The complete scan provides
 the index, without another indexing decode. `DecoderConfiguration` owns codec and
-OpenCV thread limits; a future capture runner must allocate these across workers.
+OpenCV thread limits; the capture runner allocates these across workers.
 
 The worker-owned marker provider preserves duplicate IDs for consumer rejection,
 supports native full-frame/ROI detection and uses the standalone detector policy.
@@ -223,8 +223,43 @@ detector policy, transform and searched region. The independent
 encoded-byte limits, bounded reads, atomic replacement and incompatible-cache
 refusal. It does not read or modify legacy stationary caches.
 
-These are per-video components, not an end-to-end capture job. The caller still
+These per-video components remain independently reusable. The capture runner below
 owns source authentication before/after passes, one worker per video, sibling
 cancellation and all-or-nothing result publication. They do not persist or select
 synchronization configurations. Capture-level failure, killed-run, performance,
 fine-clock equivalence and stationary-video regression gates remain necessary.
+
+## Capture-wide native entry point
+
+`posetrak.analysis.wand_capture.analyze_reusable_wand_capture` accepts a complete
+wand decode request, independently resolved host `sources` (source SHA256,
+camera/chapter, native mode and camera model), capture identity and a new output
+directory. The corresponding offline module CLI accepts `--request`, `--sources`,
+`--capture-id`, `--output`, optional `--cache`, `--workers` and `--resource-cap`.
+It neither opens a session database nor persists or selects synchronization.
+
+Each active video has its own spawned process, native reader and ROI marker
+provider. The aggregate cap is divided across workers; codec/OpenCV limits are
+typed and inherited BLAS/OpenMP pools are bounded to one thread. One complete
+native decode feeds both scan and exact index; selected windows use the second
+pass. Every source is authenticated before/after passes and again before capture
+publication. Cancellation closes borrowed iterators. A failed/exited worker stops
+siblings cooperatively, then forcibly if a synchronous computation does not stop
+within two seconds. Workers also stop when their owning parent disappears.
+
+Only the parent assembles and validates the complete all-camera result. The
+compiler binds `posetrak.pyav-native-order.v1` explicitly, separately from the
+standalone producer; this changes ledger provenance and candidate identities.
+Runtime/cache metrics also belong to the analysis fingerprint. Compare scientific
+content with execution/timing metadata removed, and compare exact candidates only
+after explicitly normalizing those declared provenance fields to the standalone
+inputs. Do not present normalized identities as the actual host candidate IDs.
+
+The compiler candidate remains `diagnostic_only` and `selectable=False`. A sibling
+temporary directory holds incomplete scratch. Only a successful all-camera
+compilation followed by final source checks renames it to the requested output.
+Cancellation/failure leaves no published directory and removes assembled result
+and candidate files from failed scratch; individual worker diagnostics may remain.
+A forcibly killed parent can leave scratch, but never a partially renamed final
+capture. Marker caches are separately atomic, bounded observations, not published
+analysis or selected configurations. Existing destinations are refused.

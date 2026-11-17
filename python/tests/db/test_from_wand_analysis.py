@@ -418,3 +418,18 @@ def test_decoder_options_require_mapping(bundle, options):
     r["request_sha256"] = fingerprint(q)
     with pytest.raises(ValueError, match="options must be a mapping"):
         compile_bundle(bundle)
+
+@pytest.mark.parametrize('producer',["posetrak.pyav-native-order.v1","sync-device.pyav-native-order.v1"])
+def test_native_producer_identity_is_explicit_and_preserved(bundle,producer):
+    request,result,args=bundle
+    result['videos'][0]['file_producer']['name']=producer
+    candidate=compile_bundle(bundle)
+    ledger=candidate['time_map']['videos']['video']['ledger']
+    assert ledger['decoder']==producer+'/pyav-test'
+    assert candidate['selectable'] is False
+
+
+def test_unknown_native_producer_is_refused(bundle):
+    request,result,args=bundle
+    result['videos'][0]['file_producer']['name']='unregistered.decoder'
+    with pytest.raises(ValueError,match='Qualified native producer'):compile_bundle(bundle)

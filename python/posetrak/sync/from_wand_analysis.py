@@ -232,7 +232,7 @@ def _index(index, video):
     ]
     producer = video.get("file_producer", {})
     require(
-        producer.get("name") == "sync-device.pyav-native-order.v1"
+        producer.get("name") in ("sync-device.pyav-native-order.v1", "posetrak.pyav-native-order.v1")
         and producer.get("image_transform") == "native-v1"
         and bool(producer.get("pyav")),
         "Qualified native producer required",

@@ -218,3 +218,8 @@ chapter_boundary_conformance = executable('chapter-boundary-conformance', 'chapt
 test('chapter_boundary_conformance', chapter_boundary_conformance,
   args: [meson.project_source_root() / 'testdata/chapter-boundary-v1.json'],
 )
+
+wand_stored_query = executable('wand-stored-query', 'wand_stored_query.cpp',
+  include_directories: posetrak_inc,
+  dependencies: [posetrak_dep, sqlite3_dep],
+)

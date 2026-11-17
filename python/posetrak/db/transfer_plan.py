@@ -63,6 +63,7 @@ REGISTRY_TABLES = frozenset(
 
 # Child collections are semantic dependencies; declared FKs supply their parents.
 CHILDREN = (
+    ("sync_wand_analyses", "sync_config_id", "sync_configs", "id"),
     ("camera_recordings", "capture_id", "captures", "id"),
     ("recording_chapters", "recording_id", "camera_recordings", "id"),
     ("recording_boundary_verifications", "recording_id", "camera_recordings", "id"),
@@ -257,8 +258,18 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
         policy_captures = set()
         for key in config_ids:
             config = _load_config(repo,key)
+            if conn.execute("SELECT 1 FROM sync_wand_analyses WHERE sync_config_id=?",(key,)).fetchone():
+                from .wand_analysis import load_wand_analysis
+                load_wand_analysis(conn,key)
             if isinstance(config, PolicyConfig):
                 policy_captures.add(config.capture_id)
+        for capture in capture_ids:
+            selected=conn.execute('SELECT sync_config_id FROM capture_sync_selections WHERE capture_id=?',(capture,)).fetchone()
+            if selected:
+                from .wand_analysis import load_wand_analysis
+                record=load_wand_analysis(conn,selected[0])
+                if record['manifest']['capture_id']!=capture or record['qualification']['status']!='ready':
+                    raise ValueError('Invalid transferred wand group selection')
         for key in sequence_ids:
             row = conn.execute(
                 "SELECT sync_config_id FROM pose_observation_sequences WHERE id=?",

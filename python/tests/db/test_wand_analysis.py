@@ -1,0 +1,511 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Wand manifest storage, explicit selection and portable closure on disposable databases."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import numpy as np
+import pytest
+from posetrak.db.db import create_session
+from posetrak.db.wand_analysis import (
+    store_wand_candidate,
+    load_wand_analysis,
+    select_wand_candidate,
+    selected_wand_config_id,
+    delete_wand_analysis,
+)
+from posetrak.db.transfer_plan import build_plan, RootSelection, TransferError
+from posetrak.db.transfer_writer import execute_plan
+from .wand_fixture import make_bundle
+
+
+def insert(conn, table, **values):
+    conn.execute(
+        f"INSERT INTO {table} ({','.join(values)}) VALUES ({','.join('?' for _ in values)})",
+        tuple(values.values()),
+    )
+
+
+def seed(session, candidate, request, result, args):
+    capture = candidate["capture_id"]
+    first = next(iter(args["sources"].values()))
+    model = first["camera_model"]
+    mode = first["mode_id"]
+    cal = model["id"]
+    insert(
+        session,
+        "camera_models",
+        id="model",
+        manufacturer="fixture",
+        model_name="pinhole",
+    )
+    insert(
+        session,
+        "camera_modes",
+        id=mode,
+        camera_model_id="model",
+        width_px=model["width"],
+        height_px=model["height"],
+        nominal_fps=float(__import__("fractions").Fraction(str(first["mode"]["fps"]))),
+        capture_settings=json.dumps(first["mode"]),
+    )
+    K = np.asarray(model["K"], dtype="<f8")
+    dist = np.asarray(model["distortion"], dtype="<f8").reshape(-1)
+    insert(
+        session,
+        "intrinsics_calibrations",
+        id=cal,
+        camera_mode_id=mode,
+        calibrated_at="fixture",
+        fx=K[0, 0],
+        fy=K[1, 1],
+        cx=K[0, 2],
+        cy=K[1, 2],
+        matrix_original=K.tobytes(),
+        dist_coeffs=dist.tobytes(),
+        image_width=model["width"],
+        image_height=model["height"],
+    )
+    insert(session, "mocap_sessions", id="session", recorded_at="fixture")
+    insert(session, "captures", id=capture, session_id="session", capture_number=1)
+    for video, outcome in zip(request["videos"], result["videos"]):
+        src = args["sources"][video["video_id"]]
+        insert(
+            session,
+            "camera_instances",
+            id=video["camera_id"],
+            camera_model_id="model",
+            label=video["camera_id"],
+        )
+        insert(
+            session,
+            "session_cameras",
+            session_id="session",
+            camera_instance_id=video["camera_id"],
+        )
+        insert(
+            session,
+            "capture_videos",
+            id=video["video_id"],
+            shot_id=capture,
+            camera_instance_id=video["camera_id"],
+            file_path=video["path"],
+            first_video_frame=0,
+            last_video_frame=outcome["native_frame_count"] - 1,
+            actual_fps=float(__import__("fractions").Fraction(str(src["mode"]["fps"]))),
+            camera_mode_id=mode,
+            intrinsics_calibration_id=cal,
+            sha256=src["sha256"],
+        )
+    session.commit()
+
+
+def write_bundle(root, candidate, request, result, args):
+    root.mkdir()
+    for name, value in [
+        ("request", request),
+        ("result", result),
+        ("candidate", candidate),
+        ("sources", args["sources"]),
+    ]:
+        (root / (name + ".json")).write_text(json.dumps(value), encoding="utf-8")
+    for i, v in enumerate(result["videos"]):
+        folder = root / f"video-{i:03d}"
+        folder.mkdir()
+        vid = v["video_id"]
+        np.savez_compressed(folder / "index.npz", **args["indexes"][vid])
+        np.savez_compressed(folder / "evidence.npz", **args["evidence"][vid])
+        np.savez_compressed(folder / "traces.npz", fixture=np.zeros(1))
+
+
+@pytest.fixture
+def stored_fixture(tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    c, q, r, args = make_bundle(media)
+    bundle = tmp_path / "bundle"
+    write_bundle(bundle, c, q, r, args)
+    conn = create_session(tmp_path / "session.db")
+    seed(conn, c, q, r, args)
+    try:
+        yield conn, bundle, c, q, r, args
+    finally:
+        conn.close()
+
+
+def test_store_load_and_explicit_selection_preserve_original(stored_fixture):
+    conn, bundle, c, q, r, args = stored_fixture
+    before = deepcopy(c)
+    config = store_wand_candidate(conn, "capture", bundle)
+    assert selected_wand_config_id(conn, "capture") is None
+    loaded = load_wand_analysis(conn, config)
+    assert loaded["config"].clock().document == c["time_map"] and c == before
+    assert loaded["qualification"]["status"] == "ready"
+    with pytest.raises(ValueError, match="unknown uncertainty"):
+        select_wand_candidate(conn, "capture", config, bundle)
+    assert (
+        select_wand_candidate(
+            conn, "capture", config, bundle, accept_unknown_uncertainty=True
+        )
+        == config
+    )
+    second = store_wand_candidate(conn, "capture", bundle)
+    assert second != config and selected_wand_config_id(conn, "capture") == config
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["source", "mode", "calibration", "membership", "artifact", "qualification"],
+)
+def test_failed_group_selection_preserves_previous(stored_fixture, change):
+    conn, bundle, c, q, r, args = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(
+        conn, "capture", config, bundle, accept_unknown_uncertainty=True
+    )
+    target = store_wand_candidate(conn, "capture", bundle)
+    if change == "source":
+        Path(q["videos"][-1]["path"]).write_bytes(b"changed")
+    elif change == "mode":
+        conn.execute("UPDATE camera_modes SET capture_settings='{}' WHERE id='mode'")
+    elif change == "calibration":
+        conn.execute("UPDATE intrinsics_calibrations SET fx=fx+1, matrix_original=NULL")
+    elif change == "membership":
+        conn.execute(
+            "UPDATE capture_videos SET last_video_frame=last_video_frame+1 WHERE id='v2'"
+        )
+    elif change == "artifact":
+        with (bundle / "video-002/traces.npz").open("ab") as f:
+            f.write(b"changed")
+    else:
+        conn.execute(
+            "UPDATE sync_wand_analyses SET qualification_sha256=? WHERE sync_config_id=?",
+            ("0" * 64, target),
+        )
+    with pytest.raises(ValueError):
+        select_wand_candidate(
+            conn, "capture", target, bundle, accept_unknown_uncertainty=True
+        )
+    assert selected_wand_config_id(conn, "capture") == config
+
+
+def test_failed_import_rolls_back_normalized_rows(stored_fixture):
+    conn, bundle, *_ = stored_fixture
+    conn.execute(
+        "CREATE TRIGGER refuse_wand_manifest BEFORE INSERT ON sync_wand_analyses BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+    )
+    before = list(conn.iterdump())
+    with pytest.raises(sqlite3.IntegrityError):
+        store_wand_candidate(conn, "capture", bundle)
+    assert list(conn.iterdump()) == before
+
+
+def test_attention_candidate_is_retained_but_never_selected(stored_fixture, tmp_path):
+    conn, _, *_ = stored_fixture
+    media = tmp_path / "other-media"
+    media.mkdir()
+    c, q, r, args = make_bundle(media, contradictory=True)
+    # Same immutable source bytes/IDs, separately retained contradictory analysis.
+    bundle = tmp_path / "attention"
+    write_bundle(bundle, c, q, r, args)
+    config = store_wand_candidate(conn, "capture", bundle)
+    assert (
+        load_wand_analysis(conn, config)["qualification"]["status"] == "needs-attention"
+    )
+    with pytest.raises(ValueError, match="not ready"):
+        select_wand_candidate(
+            conn, "capture", config, bundle, accept_unknown_uncertainty=True
+        )
+    assert selected_wand_config_id(conn, "capture") is None
+
+
+def test_export_import_load_and_selection_with_relocated_artifacts(
+    stored_fixture, tmp_path
+):
+    conn, bundle, c, q, r, args = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(
+        conn, "capture", config, bundle, accept_unknown_uncertainty=True
+    )
+    conn.commit()
+    plan = build_plan(conn, (RootSelection("captures", ("capture",)),), scope="full")
+    destination = create_session(tmp_path / "export.db")
+    try:
+        execute_plan(destination, plan)
+        assert (
+            load_wand_analysis(destination, config)["config"].clock().document
+            == c["time_map"]
+        )
+        assert selected_wand_config_id(destination, "capture") is None
+        copied = tmp_path / "relocated-bundle"
+        shutil.copytree(bundle, copied)
+        select_wand_candidate(
+            destination, "capture", config, copied, accept_unknown_uncertainty=True
+        )
+        for table in ["sync_wand_analyses"]:
+            assert list(conn.execute("SELECT * FROM " + table)) == list(
+                destination.execute("SELECT * FROM " + table)
+            )
+        assert not destination.execute("PRAGMA foreign_key_check").fetchall()
+    finally:
+        destination.close()
+
+
+@pytest.mark.parametrize("table", ["sync_wand_analyses"])
+def test_qualification_dependencies_cannot_be_skipped(stored_fixture, table):
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(
+        conn, "capture", config, bundle, accept_unknown_uncertainty=True
+    )
+    with pytest.raises(TransferError, match="Cannot skip"):
+        build_plan(
+            conn,
+            (RootSelection("captures", ("capture",)),),
+            scope="full",
+            skip_tables={table},
+        )
+
+
+def test_cleanup_preserves_other_configs_and_external_evidence(stored_fixture):
+    conn, bundle, *_ = stored_fixture
+    first = store_wand_candidate(conn, "capture", bundle)
+    second = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(
+        conn, "capture", second, bundle, accept_unknown_uncertainty=True
+    )
+    delete_wand_analysis(conn, first)
+    assert (
+        load_wand_analysis(conn, second)["qualification"]["status"] == "ready"
+        and (bundle / "candidate.json").exists()
+    )
+    with pytest.raises(ValueError, match="clearing"):
+        delete_wand_analysis(conn, second)
+    delete_wand_analysis(conn, second, clear_selection=True)
+    assert selected_wand_config_id(conn, "capture") is None
+    assert not conn.execute("SELECT 1 FROM sync_wand_analyses").fetchone()
+    assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_migration_installs_only_metadata_without_rewriting_policy(
+    stored_fixture, tmp_path
+):
+    from posetrak.db.db import _migrate_session_v77_to_v78
+
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    before = load_wand_analysis(conn, config)["config"].clock().document
+    conn.execute("DROP TABLE capture_sync_selections")
+    conn.execute("DROP TABLE sync_wand_analyses")
+    conn.execute("PRAGMA user_version=77")
+    conn.commit()
+    _migrate_session_v77_to_v78(conn)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 78
+    assert not conn.execute("SELECT 1 FROM sync_wand_analyses").fetchone()
+    from posetrak.db.sync_repository import SyncConfigRepository
+
+    assert SyncConfigRepository(conn).load_policy(config).clock().document == before
+
+
+def test_public_export_import_preserves_qualified_selection(stored_fixture, tmp_path):
+    from posetrak.db.trial_export import (
+        export_trials,
+        import_trials,
+        AnchorSpec,
+        ExportScope,
+    )
+
+    conn, bundle, c, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(
+        conn, "capture", config, bundle, accept_unknown_uncertainty=True
+    )
+    conn.commit()
+    exported = create_session(tmp_path / "public-export.db")
+    imported = create_session(tmp_path / "public-import.db")
+    try:
+        assert export_trials(
+            conn, exported, AnchorSpec(capture_ids=["capture"]), scope=ExportScope.FULL
+        ).success
+        assert import_trials(
+            exported, imported, anchor=AnchorSpec(capture_ids=["capture"])
+        ).success
+        assert selected_wand_config_id(imported, "capture") is None
+        assert (
+            load_wand_analysis(imported, config)["config"].clock().document
+            == c["time_map"]
+        )
+    finally:
+        exported.close()
+        imported.close()
+
+
+def test_stored_load_and_transfer_do_not_need_original_media(stored_fixture, tmp_path):
+    conn, bundle, c, q, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    for v in q["videos"]:
+        Path(v["path"]).unlink()
+    assert load_wand_analysis(conn, config)["config"].clock().document == c["time_map"]
+    plan = build_plan(conn, (RootSelection("captures", ("capture",)),), scope="full")
+    dst = create_session(tmp_path / "no-media.db")
+    try:
+        execute_plan(dst, plan)
+        assert load_wand_analysis(dst, config)["qualification"]["status"] == "ready"
+    finally:
+        dst.close()
+    with pytest.raises(FileNotFoundError):
+        select_wand_candidate(
+            conn, "capture", config, bundle, accept_unknown_uncertainty=True
+        )
+    assert selected_wand_config_id(conn, "capture") is None
+
+
+def test_migration_failure_is_atomic_and_requires_transaction_ownership(
+    stored_fixture, monkeypatch
+):
+    import posetrak.db.db as db
+
+    conn, *_ = stored_fixture
+    conn.execute("DROP TABLE capture_sync_selections")
+    conn.execute("DROP TABLE sync_wand_analyses")
+    conn.execute("PRAGMA user_version=77")
+    conn.commit()
+    conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('pending','capture')")
+    with pytest.raises(RuntimeError, match="ownership"):
+        db._migrate_session_v77_to_v78(conn)
+    conn.rollback()
+    original = db._set_schema_version
+
+    def fail(*args):
+        raise RuntimeError("injected migration failure")
+
+    monkeypatch.setattr(db, "_set_schema_version", fail)
+    with pytest.raises(RuntimeError, match="injected"):
+        db._migrate_session_v77_to_v78(conn)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 77
+    assert not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='sync_wand_analyses'"
+    ).fetchone()
+    monkeypatch.setattr(db, "_set_schema_version", original)
+
+
+def test_referenced_configuration_cannot_be_cleaned(stored_fixture):
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    conn.execute(
+        "INSERT INTO pose_observation_sequences(id,shot_id,sync_config_id,time_start_s,time_end_s) VALUES ('consumer','capture',?,0,10)",
+        (config,),
+    )
+    before = list(conn.iterdump())
+    with pytest.raises(ValueError, match="consumers"):
+        delete_wand_analysis(conn, config, clear_selection=True)
+    assert list(conn.iterdump()) == before
+
+
+def test_public_open_upgrades_manifest_storage_without_legacy_selection(
+    stored_fixture, tmp_path
+):
+    from posetrak.db.db import open_session
+
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    conn.execute("DROP TABLE capture_sync_selections")
+    conn.execute("DROP TABLE sync_wand_analyses")
+    conn.execute("PRAGMA user_version=77")
+    conn.commit()
+    reopened = open_session(tmp_path / "session.db")
+    try:
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 78
+        assert selected_wand_config_id(reopened, "capture") is None
+        assert reopened.execute(
+            "SELECT 1 FROM sync_configs WHERE id=?", (config,)
+        ).fetchone()
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("change", ["rate", "lens"])
+def test_incompatible_native_mode_is_refused_before_storage(stored_fixture, change):
+    conn, bundle, c, q, r, args = stored_fixture
+    if change == "rate":
+        conn.execute("UPDATE camera_modes SET nominal_fps=25")
+    else:
+        value = json.loads((bundle / "sources.json").read_text())
+        for source in value.values():
+            source["mode"]["lens"] = "linear"
+        from posetrak.sync.from_wand_analysis import compile_wand_candidate
+
+        args["sources"] = value
+        updated = compile_wand_candidate(q, r, **args, capture_id="capture")
+        (bundle / "candidate.json").write_text(json.dumps(updated))
+        (bundle / "sources.json").write_text(json.dumps(value))
+    before = list(conn.iterdump())
+    with pytest.raises(ValueError):
+        store_wand_candidate(conn, "capture", bundle)
+    assert list(conn.iterdump()) == before
+
+
+def test_stored_frame_queries_match_native_repository(stored_fixture, tmp_path):
+    import os, subprocess
+
+    binary = os.environ.get("POSETRAK_WAND_STORED_QUERY")
+    if not binary:
+        pytest.skip("Set POSETRAK_WAND_STORED_QUERY to the stored-query executable")
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    conn.commit()
+    clock = load_wand_analysis(conn, config)["config"].clock()
+    requests = []
+    expected = []
+    for vid, video in clock.document["videos"].items():
+        for ordinal in range(len(video["ledger"]["frames"])):
+            address = clock.address(vid, ordinal)
+            requests.append(dict(address=address.to_dict()))
+            expected.append(clock.time_for_frame(address).to_dict())
+    result = subprocess.run(
+        [binary, str(tmp_path / "session.db"), config],
+        input=json.dumps(requests),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    actual = json.loads(result.stdout)
+    assert len(actual) == len(expected)
+
+    def same(a, b):
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        if isinstance(a, list):
+            return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        if isinstance(a, float):
+            return abs(a - b) <= 1e-12
+        return a == b
+
+    assert same(expected, actual)
+
+
+def test_transfer_never_activates_source_selection(stored_fixture, tmp_path):
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(
+        conn, "capture", config, bundle, accept_unknown_uncertainty=True
+    )
+    plan = build_plan(conn, (RootSelection("captures", ("capture",)),), scope="full")
+    assert "capture_sync_selections" not in {table.table for table in plan.tables}
+    destination = create_session(tmp_path / "unselected-import.db")
+    try:
+        execute_plan(destination, plan)
+        assert selected_wand_config_id(destination, "capture") is None
+        assert (
+            load_wand_analysis(destination, config)["qualification"]["status"]
+            == "ready"
+        )
+        select_wand_candidate(
+            destination, "capture", config, bundle, accept_unknown_uncertainty=True
+        )
+        assert selected_wand_config_id(destination, "capture") == config
+    finally:
+        destination.close()

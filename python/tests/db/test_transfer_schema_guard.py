@@ -21,6 +21,7 @@ SQL_DIR = Path(__file__).resolve().parents[2] / "posetrak/db/sql"
 # Exceptions to automatic table classification: reasons state whether rows are
 # intentionally omitted or selected by an explicit, non-FK production path.
 TABLE_EXCEPTIONS = {
+    "capture_sync_selections": "Active destination selection requires explicit current source/artifact revalidation; imports do not select.",
     "control_endpoints": "Machine-local device transports are not portable trial inputs.",
     "settings": "Local preferences are excluded; capture/trial default configurations are explicit dependencies.",
     "run_progress": "Live worker heartbeats are process-local scratch, not portable run state.",
@@ -29,7 +30,7 @@ TABLE_EXCEPTIONS = {
     "sync_index_translations": "Qualified translations are selected through typed policy ledgers, not SQL FKs.",
 }
 
-OMITTED_TABLES = frozenset({"control_endpoints", "settings", "run_progress"})
+OMITTED_TABLES = frozenset({"control_endpoints", "settings", "run_progress", "capture_sync_selections"})
 
 COLUMN_EXCEPTIONS = {
     ("camera_recordings", "index_space_id"): "Immutable complete-file recording map digest validated by RecordingRepository, not a separate relational owner.",

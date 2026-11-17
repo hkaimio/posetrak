@@ -263,3 +263,84 @@ def test_candidate_identity_binds_raw_evidence(bundle):
     b=compile_bundle(bundle)
     assert a["id"] != b["id"]
     assert a["time_map"]["provenance"]["evidence_sha256"] != b["time_map"]["provenance"]["evidence_sha256"]
+
+def test_shared_wire_helpers_preserve_value_error_compatibility():
+    from posetrak.sync import from_wand_analysis, wire
+    from posetrak.sync.values import SyncLoadError
+
+    assert from_wand_analysis.require is wire.require
+    assert from_wand_analysis.finite is wire.finite
+    with pytest.raises(ValueError) as rejected:
+        from_wand_analysis.require(False, "Rejected wand evidence")
+    assert type(rejected.value) is SyncLoadError
+    assert str(rejected.value) == "$: Rejected wand evidence"
+    assert rejected.value.code == "invalid_time_map"
+    assert rejected.value.path == "$"
+
+
+def _frame_pair_document(bundle):
+    document = compile_bundle(bundle)["time_map"]
+    second = deepcopy(document["videos"]["video"])
+    second["camera_id"] = "camera2"
+    second["models"][0]["offset_s"] += .25
+    document["videos"]["video2"] = second
+    return document
+
+
+def _assert_unknown_uncertainty(value):
+    assert value["usable"] is True
+    assert value["reference_kind"] == "wand-image-row-model"
+    assert value["calibration_status"] == "image-derived-unverified"
+    uncertainty = value["uncertainty"]
+    assert uncertainty["covariance"] is None
+    assert uncertainty["evaluated_clock_variance_s2"] is None
+    assert uncertainty["systematic_status"] == "unknown"
+    assert uncertainty["physical_accuracy_bound_s"] is None
+
+
+def test_frame_pair_inputs_preserve_unknown_uncertainty(bundle):
+    timeline = TimeMap(_frame_pair_document(bundle))
+    left = timeline.time_for_frame(timeline.address("video", 10)).to_dict()
+    right = timeline.time_for_frame(timeline.address("video2", 10)).to_dict()
+    assert right["time_s"] - left["time_s"] == pytest.approx(.25)
+    _assert_unknown_uncertainty(left)
+    _assert_unknown_uncertainty(right)
+
+
+def test_qualified_uncertainty_policy_is_explicitly_unsupported(bundle):
+    from posetrak.sync.values import SyncLoadError
+
+    timeline = TimeMap(_frame_pair_document(bundle))
+    address = timeline.address("video", 10)
+    with pytest.raises(SyncLoadError, match="Unsupported policy option"):
+        timeline.time_for_frame(address, policy={"require_qualified_uncertainty": True})
+
+
+def test_native_frame_pair_inputs_preserve_unknown_uncertainty(bundle):
+    binary = os.environ.get("POSETRAK_TIME_MAP_CONFORMANCE")
+    if not binary:
+        pytest.skip("Set POSETRAK_TIME_MAP_CONFORMANCE to the built conformance executable")
+    document = _frame_pair_document(bundle)
+    timeline = TimeMap(document)
+    queries = [dict(kind="frame", address=timeline.address(vid, 10).to_dict())
+               for vid in ["video", "video2"]]
+    completed = subprocess.run([binary], input=json.dumps([dict(document=document, queries=queries)]),
+                               text=True, capture_output=True, check=True)
+    left, right = json.loads(completed.stdout)
+    assert right["time_s"] - left["time_s"] == pytest.approx(.25)
+    _assert_unknown_uncertainty(left)
+    _assert_unknown_uncertainty(right)
+
+
+def test_native_qualified_uncertainty_policy_is_explicitly_unsupported(bundle):
+    binary = os.environ.get("POSETRAK_TIME_MAP_CONFORMANCE")
+    if not binary:
+        pytest.skip("Set POSETRAK_TIME_MAP_CONFORMANCE to the built conformance executable")
+    document = _frame_pair_document(bundle)
+    timeline = TimeMap(document)
+    query = dict(kind="frame", address=timeline.address("video", 10).to_dict(),
+                 policy={"require_qualified_uncertainty": True})
+    completed = subprocess.run([binary], input=json.dumps([dict(document=document, queries=[query])]),
+                               text=True, capture_output=True)
+    assert completed.returncode != 0
+    assert "Unsupported policy option" in completed.stderr

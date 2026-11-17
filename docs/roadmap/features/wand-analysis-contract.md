@@ -55,13 +55,25 @@ contributors and physical orders remain explicit. The effective response is
 saved as `effective_image_response`, not as a verified `temporal_calibration`.
 Unknown covariance and physical systematic uncertainty remain unknown.
 
+The embedded wire schema is **`posetrak.time-map.v1`**, with existing capabilities
+`frame-ledger-v1`, `support-intervals-v1` and `spatial-reference-v1`. This is the same
+time-map contract used by the existing `sync-device.capture-analysis-result.v3`
+neutral import path: v3 names that envelope, not the embedded time-map wire.
+The new candidate uses its own `posetrak.wand-sync-candidate.v1` diagnostic
+envelope; it is not relabeled as the older neutral result.
+
 Existing wire validation accepts named reference kinds and preserves opaque
 reference/model metadata. Python and C++ frame queries therefore need no new
 reader capability for this representation. The existing capabilities remain
 `frame-ledger-v1`, `support-intervals-v1` and `spatial-reference-v1`. This does not
 authorize pixel integration-centre queries: image-derived row/exposure fits have
-not become calibrated readout metadata. Legacy readers still lack policy timing
-capabilities and must continue to refuse it.
+not become calibrated readout metadata. A policy-aware reader that ignores the
+additional contributor/response metadata still sees the opaque
+`wand-image-row-model` kind, its image-centre location, an
+`image-derived-unverified` calibration status and unknown uncertainty. That is
+enough to report an unverified image-reference time, not a calibrated optical
+exposure time. Legacy readers still lack policy timing capabilities and must
+continue to refuse it.
 
 Only reliable observed ranges get `observed-supported` intervals. Contradictions,
 unusable phases and omitted frames are invalid, with their reasons retained.
@@ -75,6 +87,74 @@ schema. A later admission operation must establish capture connectivity,
 relative-reference qualification, coverage policy and current source identities.
 It must not mutate the original diagnostic result into a physical calibration
 claim.
+
+## Decoder consistency constants
+
+`ALGORITHM_CHECKS["rigid-wand-row-clock-v2"]` selects an immutable group of
+producer-derived checks. These constants and defaults must stay in step with the
+decoder. A future algorithm version adds its own group rather than changing the
+meaning of the existing version's values. They check saved evidence and metadata;
+they do not rerun LED localization, PRBS acquisition, response fitting or image
+decoding, and they do not establish physical synchronization accuracy.
+
+| Module constant | Value | Consistency check |
+|---|---|---|
+| `V2_COARSE_AGREEMENT_MIN` | 0.95 | Minimum declared best coarse-cycle agreement |
+| `V2_COARSE_MARGIN_MIN` | 0.05 | Minimum best/runner-up agreement difference |
+| `V2_COARSE_SYMBOLS_MIN` | 24 | Minimum declared distinct coarse symbols |
+| `V2_COARSE_SHIFTS_MS` | -48, -36, -24, -12, 0, 12, 24, 36, 48 | Complete declared neighboring-cycle search |
+| `V2_COARSE_HYPOTHESIS_COUNT` | 9 | Number of distinct coarse-cycle hypotheses |
+| `V2_HELD_OUT_FRAMES_MIN` | 30 | Minimum shape-qualified held-out frame count |
+| `V2_HELD_OUT_SPAN_MIN_S` | 3.0 s | Minimum span of those held-out frames |
+| `V2_HELD_OUT_P95_MAX_MS` | 1.0 ms | Maximum raw held-out absolute-residual p95 |
+| `V2_PHASE_GATE_MS` | 6.0 ms | Half-period range and circular unwrapping boundary |
+| `V2_PHASE_TOLERANCE_MS` | 0.000001 ms | Floating-point tolerance on the saved phase range |
+| `V2_RING_PERIOD_MS` | 12.0 ms | Period used to summarize saved phase residuals |
+| `V2_OBSERVED_GATE_MS` | 1.0 ms | Reliable-phase limit, bank-disagreement limit and over-limit count |
+| `V2_READOUT_RANGE_MS` | 0.0â€“12.0 ms | Allowed effective image-derived readout metadata |
+| `V2_EXPOSURE_RANGE_MS` | 0.5â€“11.5 ms | Allowed effective image-derived exposure metadata |
+| `V2_DEFAULT_OPTIONS` | Immutable mapping below | Request defaults must equal the producer's resolved result options |
+| `V2_SCAN_INTERVAL_MAX_S` | 1.0 s | Positive scan cadence upper bound |
+| `V2_WINDOW_MIN_S` | 4.0 s | Selected-window option lower bound |
+| `V2_TRAINING_FRACTION_RANGE` | 0.3â€“0.75 | Allowed fitting/held-out split option |
+| `V2_PATCH_SIZE_MIN` | 3 pixels | Minimum odd sampling-patch size |
+
+The defaults in `V2_DEFAULT_OPTIONS` are:
+
+| Option | Value | Meaning |
+|---|---:|---|
+| `scan_interval_s` | 0.25 | Sparse discovery cadence |
+| `window_s` | 6.0 | Selected-window duration |
+| `training_fraction` | 0.6 | Fitting portion of each native PTS domain |
+| `training_windows` | 3 | Maximum fitting-window count |
+| `validation_windows` | 2 | Maximum held-out window count |
+| `min_cores` | 3 | Minimum reliable LED-core count for discovery |
+| `patch_size` | 7 | Odd LED sampling-patch side length |
+| `use_roi` | true | Use native-region extraction |
+
+## Unknown uncertainty and consumer limitations
+
+Frame queries return usable relative image-reference times on observed support,
+but preserve `covariance=null`, `systematic_status="unknown"` and
+`evaluated_clock_variance_s2=null`. Query evaluation must not turn missing
+covariance into zero. Python/C++ tests cover two-camera frame-pair inputs: a
+numerical difference can be computed, while both inputs still explicitly lack
+a qualified uncertainty bound.
+
+There is currently no built-in relative-offset/pair-query API and no policy or
+consumer-requirement field for qualified uncertainty. Both readers reject an
+attempted `require_qualified_uncertainty` policy option as unsupported. This is
+an explicit refusal of a requirement the reader cannot enforce; it is not an
+implemented uncertainty-qualified query policy. A consumer requiring qualified
+uncertainty must not interpret ordinary query usability as that qualification.
+Adding the actual policy/consumer contract requires a separate coordinated
+Python/C++ design and validation. The compiler does not add such wire semantics
+or select the diagnostic candidate.
+
+Shared validation helpers come from `sync.wire`. Their semantic rejections raise
+`SyncLoadError`, a `ValueError` subclass, with the usual `$:` path prefix. Existing
+`ValueError`/message-substring callers remain compatible. Structural exceptions
+wrapped as `Malformed wand bundle: ...` retain the compiler's existing wrapper.
 
 ## Validation
 

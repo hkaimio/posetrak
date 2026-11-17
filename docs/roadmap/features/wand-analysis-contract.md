@@ -197,3 +197,34 @@ per-frame reliability checks. Compilation still emits observed support only,
 retains unselected/no-phase/contradiction reasons and produces diagnostic,
 non-selectable candidates. Profile admission adds no interpolation, frame-level
 alignment qualification, persistence or selection authority.
+
+
+## Native per-video components
+
+`posetrak.analysis.reusable_wand` exposes `NativeWandFrames`,
+`NativeWandMarkers` and `analyze_reusable_wand_video`. Decoder imports occur only
+when these optional components are invoked. Missing or incompatible decoder APIs
+raise an actionable installation error. The accepted API supplies
+`rigid-wand-row-clock-v2` and the `stop-aware-v2` request option.
+
+Frames come from host `VideoFrames` or an injected host-native iterator, with exact
+integer PTS, rational time base, native dimensions, presentation ordinals and PTS
+domains translated to decoder packets. Images remain borrowed until advance;
+early close and cancellation close the active iterator. The complete scan provides
+the index, without another indexing decode. `DecoderConfiguration` owns codec and
+OpenCV thread limits; a future capture runner must allocate these across workers.
+
+The worker-owned marker provider preserves duplicate IDs for consumer rejection,
+supports native full-frame/ROI detection and uses the standalone detector policy.
+Full-frame coverage may serve an ROI request, but a partial ROI cannot masquerade
+as full-frame or a different ROI. Cache keys include source SHA256, native frame,
+detector policy, transform and searched region. The independent
+`posetrak.wand-marker-cache.v2` format has explicit coverage provenance, entry and
+encoded-byte limits, bounded reads, atomic replacement and incompatible-cache
+refusal. It does not read or modify legacy stationary caches.
+
+These are per-video components, not an end-to-end capture job. The caller still
+owns source authentication before/after passes, one worker per video, sibling
+cancellation and all-or-nothing result publication. They do not persist or select
+synchronization configurations. Capture-level failure, killed-run, performance,
+fine-clock equivalence and stationary-video regression gates remain necessary.

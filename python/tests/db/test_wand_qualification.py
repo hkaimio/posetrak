@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Immutable observed-only qualification and comparison-graph refusals."""
+
+from copy import deepcopy
+import pytest
+from posetrak.sync.wand_qualification import qualify_wand_candidate
+from posetrak.sync.from_analysis import fingerprint
+from .wand_fixture import make_bundle
+
+
+def test_connected_chain_is_ready_without_every_pair(tmp_path):
+    c, q, r, args = make_bundle(tmp_path)
+    before = deepcopy(c)
+    record = qualify_wand_candidate(c, q, r, **args)
+    assert (
+        record["status"] == "ready"
+        and c == before
+        and c["admission"] == "diagnostic_only"
+    )
+    assert [p["comparison_edge"] for p in record["pairs"]] == [True, False, True]
+    assert (
+        record["uncertainty"]["covariance"] is None
+        and record["uncertainty"]["physical_systematic"] is None
+    )
+    assert record["relative_reference"]["status"] == "image-derived-unverified"
+    assert record["id"] == fingerprint({k: v for k, v in record.items() if k != "id"})
+    for camera in record["cameras"].values():
+        assert (
+            camera["observed_frames"] + camera["unsupported_frames"]
+            == camera["native_frames"]
+        )
+        assert (
+            sum(camera["unsupported_reasons"].values()) == camera["unsupported_frames"]
+        )
+
+
+def test_contradictory_camera_cannot_be_ready(tmp_path):
+    c, q, r, args = make_bundle(tmp_path, contradictory=True)
+    record = qualify_wand_candidate(c, q, r, **args)
+    assert record["status"] == "needs-attention"
+    assert all(v["contradictory_frames"] == 1 for v in record["cameras"].values())
+
+
+def test_rewritten_candidate_is_refused(tmp_path):
+    c, q, r, args = make_bundle(tmp_path)
+    c["time_map"]["videos"]["v0"]["models"][0]["offset_s"] += 0.001
+    with pytest.raises(ValueError, match="differs"):
+        qualify_wand_candidate(c, q, r, **args)
+
+
+def test_changed_source_binding_is_refused(tmp_path):
+    c, q, r, args = make_bundle(tmp_path)
+    args["sources"]["v0"]["sha256"] = "0" * 64
+    with pytest.raises(ValueError):
+        qualify_wand_candidate(c, q, r, **args)
+
+
+@pytest.mark.parametrize("outcome", ["coarse_only", "ambiguous"])
+def test_nonfine_camera_blocks_group_readiness(tmp_path, outcome):
+    from posetrak.sync.from_wand_analysis import compile_wand_candidate
+
+    c, q, r, args = make_bundle(tmp_path)
+    v = r["videos"][-1]
+    d = v["domains"][0]
+    v["status"] = d["status"] = outcome
+    d["clock"] = None
+    if outcome == "coarse_only":
+        d["candidate_clock"] = None
+    else:
+        d["candidate_clock"]["response"]["optimizer_success"] = False
+    c = compile_wand_candidate(q, r, **args, capture_id="capture")
+    record = qualify_wand_candidate(c, q, r, **args)
+    assert (
+        record["status"] != "ready"
+        and record["cameras"]["camera2"]["observed_frames"] == 0
+    )
+    assert "camera2:not_fine_decoded" in record["reasons"]
+
+
+def test_disconnected_comparison_graph_is_partial(tmp_path):
+    c, q, r, args = make_bundle(tmp_path, disconnected=True)
+    record = qualify_wand_candidate(c, q, r, **args)
+    assert record["status"] == "partial" and not record["connected_comparison_graph"]
+    assert "held_out_comparison_graph_disconnected" in record["reasons"]
+
+
+def test_two_cameras_cannot_be_ready(tmp_path):
+    from posetrak.sync.from_wand_analysis import compile_wand_candidate
+
+    c, q, r, args = make_bundle(tmp_path)
+    q["videos"] = q["videos"][:2]
+    r["videos"] = r["videos"][:2]
+    for mapping in args.values():
+        mapping.pop("v2")
+    r["request_sha256"] = fingerprint(q)
+    c = compile_wand_candidate(q, r, **args, capture_id="capture")
+    record = qualify_wand_candidate(c, q, r, **args)
+    assert (
+        record["status"] == "needs-attention"
+        and "at_least_three_requested_cameras_required" in record["reasons"]
+    )
+
+
+def test_overlapping_domain_spans_are_ambiguous_not_common_support():
+    from posetrak.sync.wand_qualification import _overlapping_spans
+
+    assert _overlapping_spans([[2.0, 6.0], [4.0, 8.0]])
+    assert _overlapping_spans([[2.0, 6.0], [6.0, 8.0]])
+    assert not _overlapping_spans([[2.0, 6.0], [6.1, 8.0]])

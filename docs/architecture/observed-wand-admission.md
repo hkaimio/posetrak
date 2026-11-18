@@ -164,6 +164,6 @@ clearing of selected pointers. It removes unused config/companion rows
 transactionally, retaining externally owned bundle files and shared immutable
 ledgers/translations. Unrelated configurations are preserved.
 
-The [pair-query proposal](../roadmap/features/wand-pair-query-design.md) remains
+The [timing API refinements](../roadmap/features/wand-timing-api-refinements.md) remain
 design-only. Frame-aligned prediction, physical uncertainty qualification and
 production consumer/UI integration are not implemented by this qualification rule.

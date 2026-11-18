@@ -45,7 +45,7 @@ Qualification changes from “observed interval or refused” to whole-take prop
 - a connected camera graph over the trial, with pairwise relative consistency tested separately from per-camera absolute-to-code residuals;
 - no unsupported inference through chapter/PTS resets, unresolved contradictions or incompatible epochs.
 
-The current measurements are diagnostic: 009 reaches about 35-36 s from a training-window edge; 010 reaches about 18-24 s; 011 reaches about 18-24 s. The 95th-percentile fine phase residuals are often below 1 ms, but maxima reach nearly 6 ms in held-out samples, and leave-one-window-out sometimes becomes ambiguous. The paired relative-phase p95 ranges from about 0.22 to 0.75 ms and is not consistently smaller than either camera's individual residual; maxima reach nearly 6 ms. These diagnostics are derived from the same code and fitted clocks, so they do not establish drift cancellation or a relative accuracy bound. No extrapolation distance should be selected from these numbers alone.
+The current measurements are diagnostic: 009 reaches about 35-36 s from a training-window edge; 010 reaches about 18-24 s; 011 reaches about 18-24 s. The 95th-percentile fine phase residuals are often below 1 ms, but maxima reach nearly 6 ms in held-out samples, and leave-one-window-out sometimes becomes ambiguous. The paired relative-phase p95 ranges from about 0.31 to 0.75 ms and is not consistently smaller than either camera's individual residual; maxima reach nearly 6 ms. These diagnostics are derived from the same code and fitted clocks, so they do not establish drift cancellation or a relative accuracy bound. No extrapolation distance should be selected from these numbers alone.
 
 ## Contradictions, occlusion and stationary wand behavior
 

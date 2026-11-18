@@ -78,10 +78,10 @@ def test_nonfine_camera_blocks_group_readiness(tmp_path, outcome):
     assert "camera2:not_fine_decoded" in record["reasons"]
 
 
-def test_disconnected_comparison_graph_is_partial(tmp_path):
+def test_disconnected_comparison_graph_needs_attention(tmp_path):
     c, q, r, args = make_bundle(tmp_path, disconnected=True)
     record = qualify_wand_candidate(c, q, r, **args)
-    assert record["status"] == "partial" and not record["connected_comparison_graph"]
+    assert record["status"] == "needs-attention" and not record["connected_comparison_graph"]
     assert "held_out_comparison_graph_disconnected" in record["reasons"]
 
 

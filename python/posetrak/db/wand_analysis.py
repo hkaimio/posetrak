@@ -15,7 +15,7 @@ from posetrak.sync.wand_qualification import qualify_wand_candidate
 from .time_maps import import_time_map
 from .sync_repository import SyncConfigRepository
 
-MANIFEST_SCHEMA = "posetrak.wand-analysis-manifest.v1"
+MANIFEST_SCHEMA = "posetrak.wand-analysis-manifest.v2"
 MAX_FILE_BYTES = 512 * 1024 * 1024
 
 
@@ -78,6 +78,23 @@ def read_wand_bundle(root):
                 mapping[v["video_id"]] = {k: z[k].copy() for k in z.files}
         if f"video-{i:03d}/traces.npz" not in files:
             raise ValueError("Missing wand LED trace artifact")
+    validation = None
+    if "clock-validation.json" in files:
+        manifest = json.loads(
+            (root / "clock-validation.json").read_text(encoding="utf-8")
+        )
+        alternate = {}
+        trace_hashes = {}
+        for i, v in enumerate(values["result"]["videos"]):
+            key = f"video-{i:03d}/clock-validation-evidence.npz"
+            if key not in files:
+                raise ValueError("Missing clock-validation refit evidence: " + key)
+            with np.load(root / key, allow_pickle=False) as z:
+                alternate[v["video_id"]] = {k: z[k].copy() for k in z.files}
+            trace_hashes[v["video_id"]] = files[f"video-{i:03d}/traces.npz"]["sha256"]
+        validation = dict(
+            manifest=manifest, evidence=alternate, trace_file_sha256=trace_hashes
+        )
     qualification = qualify_wand_candidate(
         values["candidate"],
         values["request"],
@@ -85,6 +102,7 @@ def read_wand_bundle(root):
         sources=values["sources"],
         indexes=indexes,
         evidence=evidence,
+        clock_validation=validation,
     )
     if files != _files(root):
         raise ValueError("Wand artifacts changed during validation")
@@ -208,7 +226,7 @@ def _transaction(session, name):
 def store_wand_candidate(session, capture_id, bundle):
     """Append a validated map and qualification; never select it.
 
-    Partial/attention records are retained for review, never admitted by selection.
+    Partial records require a separate exclusion acknowledgement at selection.
     External bundle files and shared immutable ledgers are not owned by this row.
     """
     values, qualification, files = read_wand_bundle(bundle)
@@ -253,14 +271,21 @@ def load_wand_analysis(session, config_id):
     manifest, qualification = json.loads(row[0]), json.loads(row[2])
     if fingerprint(manifest) != row[1] or fingerprint(qualification) != row[3]:
         raise ValueError("Wand manifest/qualification identity mismatch")
-    if (
-        manifest.get("schema") != MANIFEST_SCHEMA
-        or qualification.get("schema") != "posetrak.wand-qualification.v1"
+    if manifest.get("schema") not in (
+        "posetrak.wand-analysis-manifest.v1",
+        MANIFEST_SCHEMA,
+    ) or qualification.get("schema") not in (
+        "posetrak.wand-qualification.v1",
+        "posetrak.wand-qualification.v2",
     ):
         raise ValueError("Unsupported wand manifest/qualification")
-    if qualification.get("policy") != "observed-only-v1" or qualification.get(
-        "status"
-    ) not in ("ready", "partial", "needs-attention"):
+    policies = {
+        "posetrak.wand-qualification.v1": "observed-only-v1",
+        "posetrak.wand-qualification.v2": "interval-observed-only-v1",
+    }
+    if qualification.get("policy") != policies[
+        qualification["schema"]
+    ] or qualification.get("status") not in ("ready", "partial", "needs-attention"):
         raise ValueError("Unsupported wand qualification policy/outcome")
     if fingerprint(
         {k: v for k, v in qualification.items() if k != "id"}
@@ -294,11 +319,44 @@ def load_wand_analysis(session, config_id):
         covariance=None, physical_systematic=None, status="unknown"
     ):
         raise ValueError("Wand qualification cannot invent uncertainty")
+    if qualification["schema"] == "posetrak.wand-qualification.v2":
+        if qualification.get("selectable") is not (
+            qualification["status"] in ("ready", "partial")
+        ):
+            raise ValueError("Invalid interval qualification selection authority")
+        expected = [
+            dict(camera_id=v["camera_id"], video_id=vid, **interval)
+            for vid, v in config.clock().document["videos"].items()
+            for interval in v["intervals"]
+            if interval["support"] != "observed-supported"
+        ]
+        key = lambda r: (r["video_id"], r["first_frame"], r["end_frame"])
+        if sorted(expected, key=key) != sorted(
+            qualification["excluded_intervals"], key=key
+        ):
+            raise ValueError(
+                "Qualification exclusions differ from immutable timing map"
+            )
+    prior = manifest.get("prior_qualification")
+    if prior is not None:
+        if (
+            fingerprint({k: v for k, v in prior.items() if k != "id"})
+            != prior.get("id")
+            or prior.get("candidate_sha256") != manifest["candidate_sha256"]
+        ):
+            raise ValueError("Invalid prior qualification provenance")
     return dict(config=config, manifest=manifest, qualification=qualification)
 
 
 def select_wand_candidate(
-    session, capture_id, config_id, bundle, *, accept_unknown_uncertainty=False
+    session,
+    capture_id,
+    config_id,
+    bundle,
+    *,
+    accept_unknown_uncertainty=False,
+    accept_excluded_intervals=False,
+    return_details=False,
 ):
     """Explicit group selection; all admission checks precede the atomic pointer write."""
     if accept_unknown_uncertainty is not True:
@@ -308,11 +366,25 @@ def select_wand_candidate(
         if stored["manifest"]["capture_id"] != capture_id:
             raise ValueError("Selection capture mismatch")
         values, qualification, files = read_wand_bundle(bundle)
+        legacy_ready = (
+            stored["qualification"]["schema"] == "posetrak.wand-qualification.v1"
+            and stored["qualification"]["status"] == qualification["status"] == "ready"
+        )
         if (
-            qualification != stored["qualification"]
-            or qualification["status"] != "ready"
+            (qualification != stored["qualification"] and not legacy_ready)
+            or qualification["status"] not in ("ready", "partial")
+            or not qualification.get("selectable")
         ):
-            raise ValueError("Wand qualification is stale or not ready")
+            raise ValueError(
+                "Wand qualification is stale or not ready/partial-selectable"
+            )
+        if (
+            qualification["status"] == "partial"
+            and accept_excluded_intervals is not True
+        ):
+            raise ValueError(
+                "Explicit acknowledgement that excluded intervals stay unsupported is required"
+            )
         if (
             files != stored["manifest"]["artifacts"]
             or fingerprint(values["candidate"])
@@ -328,7 +400,38 @@ def select_wand_candidate(
             "INSERT INTO capture_sync_selections(capture_id,sync_config_id) VALUES (?,?) ON CONFLICT(capture_id) DO UPDATE SET sync_config_id=excluded.sync_config_id",
             (capture_id, config_id),
         )
+    if return_details or qualification["status"] == "partial":
+        return dict(
+            sync_config_id=config_id,
+            qualification_id=stored["qualification"]["id"],
+            status=qualification["status"],
+            excluded_intervals=qualification["excluded_intervals"],
+        )
     return config_id
+
+
+def requalify_wand_candidate(session, config_id, bundle):
+    """Append a new qualification/config; preserve the old record and active pointer."""
+    with _transaction(session, "requalify_wand_candidate"):
+        previous = load_wand_analysis(session, config_id)
+        values, _, _ = read_wand_bundle(bundle)
+        if fingerprint(values["candidate"]) != previous["manifest"]["candidate_sha256"]:
+            raise ValueError("Requalification must retain the immutable candidate")
+        new_id = store_wand_candidate(
+            session, previous["manifest"]["capture_id"], bundle
+        )
+        row = session.execute(
+            "SELECT manifest_json FROM sync_wand_analyses WHERE sync_config_id=?",
+            (new_id,),
+        ).fetchone()
+        manifest = json.loads(row[0])
+        manifest["prior_qualification"] = previous["qualification"]
+        session.execute(
+            "UPDATE sync_wand_analyses SET manifest_json=?,manifest_sha256=? WHERE sync_config_id=?",
+            (json.dumps(manifest, sort_keys=True), fingerprint(manifest), new_id),
+        )
+        load_wand_analysis(session, new_id)
+    return new_id
 
 
 def selected_wand_config_id(session, capture_id):

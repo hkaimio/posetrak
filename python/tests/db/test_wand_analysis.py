@@ -119,6 +119,13 @@ def write_bundle(root, candidate, request, result, args):
         np.savez_compressed(folder / "index.npz", **args["indexes"][vid])
         np.savez_compressed(folder / "evidence.npz", **args["evidence"][vid])
         np.savez_compressed(folder / "traces.npz", fixture=np.zeros(1))
+    if "clock_validation" in args:
+        import hashlib
+        proof=deepcopy(args["clock_validation"])
+        hashes={v["video_id"]:hashlib.sha256((root/f"video-{i:03d}/traces.npz").read_bytes()).hexdigest() for i,v in enumerate(result["videos"])}
+        proof["manifest"]["trace_file_sha256"]=hashes
+        (root/"clock-validation.json").write_text(json.dumps(proof["manifest"]),encoding="utf-8")
+        for i,v in enumerate(result["videos"]):np.savez_compressed(root/f"video-{i:03d}/clock-validation-evidence.npz",**proof["evidence"][v["video_id"]])
 
 
 @pytest.fixture

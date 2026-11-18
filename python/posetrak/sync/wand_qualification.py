@@ -9,8 +9,9 @@ import numpy as np
 from .from_analysis import fingerprint
 from .from_wand_analysis import compile_wand_candidate
 from .time_map import TimeMap
+from .wand_clock_validation import validate_clock_validation
 
-SCHEMA = "posetrak.wand-qualification.v1"
+SCHEMA = "posetrak.wand-qualification.v2"
 
 
 def _intersect(left, right):
@@ -33,11 +34,13 @@ def _overlapping_spans(spans):
     return any(b[0] <= a[1] + 1e-12 for a, b in zip(ordered, ordered[1:]))
 
 
-def qualify_wand_candidate(candidate, request, result, *, sources, indexes, evidence):
+def qualify_wand_candidate(
+    candidate, request, result, *, sources, indexes, evidence, clock_validation=None
+):
     """Recompile evidence before qualification; never promote a support interval.
 
-    A camera with any contradictory evidence cannot be ready. Such analyses may
-    be retained for inspection, but group selection must refuse them. Pair edges
+    Local rejected frames remain unsupported. A producer-computed removal check
+    and independent coarse evidence can qualify the remaining clock. Pair edges
     use held-out observed frames only; the two-millisecond limit follows from
     the existing one-millisecond bound on each side, not a new relaxed fit gate.
     """
@@ -57,11 +60,16 @@ def qualify_wand_candidate(candidate, request, result, *, sources, indexes, evid
         or candidate["selectable"] is not False
     ):
         raise ValueError("Immutable diagnostic candidate required")
+    checked = validate_clock_validation(
+        candidate, request, result, sources, indexes, evidence, clock_validation
+    )
     timeline = TimeMap(candidate["time_map"])
     cameras = {}
     samples = {}
     spans = {}
     issues = []
+    local_rejections = []
+    excluded_intervals = []
     requested = sorted({v["camera_id"] for v in request["videos"]})
     if len(requested) < 3:
         issues.append("at_least_three_requested_cameras_required")
@@ -134,7 +142,58 @@ def qualify_wand_candidate(candidate, request, result, *, sources, indexes, evid
             b = timeline.time_for_frame(timeline.address(vid, last))
             if a.usable and b.usable:
                 camera_spans.append([a.time_s, b.time_s])
+        domain_outcomes = []
         for d in video["domains"]:
+            dom = d["pts_segment"]
+            prefix = f"domain{dom}_"
+            rejected = [
+                dict(r) for r in d["evidence_ranges"] if r["reason"] == "contradiction"
+            ]
+            blocked = []
+            validation_record = None
+            if d["status"] != "fine_decoded" or d["clock"] is None:
+                blocked.append(
+                    "insufficient_calibration"
+                    if d["status"] == "not_found"
+                    else "unresolved_clock_or_coarse_only"
+                )
+            if any(
+                b.get("status") == "epoch_contradiction" for b in d["banks"].values()
+            ):
+                blocked.append("unresolved_epoch_contradiction")
+            if checked is not None:
+                validation_record = checked["records"].get((vid, dom))
+                if validation_record is None:
+                    blocked.append(f"missing:clock-validation.domains.{vid}.{dom}")
+                else:
+                    blocked.extend(validation_record["reasons"])
+            elif rejected:
+                blocked.append(
+                    "missing:clock-validation.json/refit_result,refit_evidence,independent_coarse_checks"
+                )
+            classification = (
+                (
+                    "insufficient_calibration"
+                    if "insufficient_calibration" in blocked
+                    else "unresolved_clock_epoch_contradiction"
+                )
+                if blocked
+                else "local_rejection"
+                if rejected
+                else "clean"
+            )
+            domain_outcomes.append(
+                dict(
+                    pts_segment=dom,
+                    classification=classification,
+                    reasons=blocked,
+                    rejected_intervals=rejected,
+                    validation=validation_record,
+                )
+            )
+            issues.extend(f"{cam}:domain{dom}:{reason}" for reason in blocked)
+            if rejected and not blocked:
+                local_rejections.append(f"{cam}:domain{dom}:local_rejection")
             clock = d["clock"]
             prefix = f"domain{d['pts_segment']}_"
             if clock is None:
@@ -169,13 +228,83 @@ def qualify_wand_candidate(candidate, request, result, *, sources, indexes, evid
             contradictory_frames=contradictions,
             all_domains_fine=fine,
             observed_spans_s=spans[cam],
+            domains=domain_outcomes,
         )
         if not fine:
             issues.append(f"{cam}:not_fine_decoded")
-        if contradictions:
-            issues.append(f"{cam}:contradictory_evidence")
         if not observed:
             issues.append(f"{cam}:no_observed_support")
+        for interval in wire["intervals"]:
+            if interval["support"] != "observed-supported":
+                excluded_intervals.append(dict(camera_id=cam, video_id=vid, **interval))
+    pairs, connected = _comparison_graph(requested, samples)
+    refit_pairs = None
+    refit_connected = None
+    if checked is not None:
+        refit_samples = _refit_samples(clock_validation, indexes, samples, shift)
+        refit_pairs, refit_connected = _comparison_graph(requested, refit_samples)
+        if not refit_connected:
+            issues.append("held_out_refit_comparison_graph_disconnected")
+    if not connected:
+        issues.append("held_out_comparison_graph_disconnected")
+    sets = list(combinations(requested, 2)) + (
+        [tuple(requested)] if len(requested) > 2 else []
+    )
+    common = []
+    for camera_set in sets:
+        intervals = spans[camera_set[0]]
+        for cam in camera_set[1:]:
+            intervals = _intersect(intervals, spans[cam])
+        common.append(
+            dict(
+                cameras=list(camera_set),
+                observed_spans_s=intervals,
+                total_span_s=sum(b - a for a, b in intervals),
+                longest_span_s=max((b - a for a, b in intervals), default=0.0),
+            )
+        )
+    full_common = next(
+        (r["observed_spans_s"] for r in common if r["cameras"] == requested), []
+    )
+    if not full_common:
+        issues.append("no_common_observed_span")
+    if len(epochs) != 1 or len(references) != 1:
+        issues.append("incompatible_emission_epoch_or_reference")
+    status = "needs-attention" if issues else "partial" if local_rejections else "ready"
+    record = dict(
+        schema=SCHEMA,
+        policy="interval-observed-only-v1",
+        selectable=not issues,
+        local_rejections=local_rejections,
+        excluded_intervals=excluded_intervals,
+        validation_evidence_id=checked["id"] if checked else None,
+        candidate_id=candidate["id"],
+        candidate_sha256=fingerprint(candidate),
+        capture_id=candidate["capture_id"],
+        analysis_sha256=fingerprint(result),
+        sources_sha256=fingerprint(sources),
+        requested_cameras=requested,
+        status=status,
+        reasons=issues or local_rejections,
+        cameras=cameras,
+        pairs=pairs,
+        refit_pairs=refit_pairs,
+        refit_connected_comparison_graph=refit_connected,
+        connected_comparison_graph=connected,
+        common_usable_spans=common,
+        relative_reference=dict(
+            status="image-derived-unverified",
+            reference_ids=sorted(references),
+            epoch_ids=sorted(epochs),
+        ),
+        uncertainty=dict(covariance=None, physical_systematic=None, status="unknown"),
+        meaning="Observed-only; partial selection requires acknowledgement of unsupported exclusions and unknown uncertainty. No physical accuracy certification.",
+    )
+    record["id"] = fingerprint(record)
+    return record
+
+
+def _comparison_graph(requested, samples):
     pairs = []
     adj = {c: set() for c in requested}
     for a, b in combinations(requested, 2):
@@ -226,65 +355,43 @@ def qualify_wand_candidate(candidate, request, result, *, sources, indexes, evid
             seen.add(c)
             todo.extend(adj[c] - seen)
     connected = len(seen) == len(requested) and len(requested) >= 3
-    if not connected:
-        issues.append("held_out_comparison_graph_disconnected")
-    sets = list(combinations(requested, 2)) + (
-        [tuple(requested)] if len(requested) > 2 else []
-    )
-    common = []
-    for camera_set in sets:
-        intervals = spans[camera_set[0]]
-        for cam in camera_set[1:]:
-            intervals = _intersect(intervals, spans[cam])
-        common.append(
-            dict(
-                cameras=list(camera_set),
-                observed_spans_s=intervals,
-                total_span_s=sum(b - a for a, b in intervals),
-            )
+    return pairs, connected
+
+
+def _refit_samples(validation, indexes, original_samples, shift):
+    samples = {}
+    for v in validation["manifest"]["refit_result"]["videos"]:
+        vid = v["video_id"]
+        cam = v["camera_id"]
+        held = []
+        ev = validation["evidence"][vid]
+        ix = indexes[vid]
+        times = ix["pts"] * ix["time_base_numerators"] / ix["time_base_denominators"]
+        for d in v["domains"]:
+            if d["clock"] is None:
+                continue
+            clock = d["clock"]
+            prefix = f"domain{d['pts_segment']}_"
+            selected = ~ev[prefix + "training"] & (ev[prefix + "support_code"] == 1)
+            for i in np.flatnonzero(selected):
+                phases = ev[prefix + "phase_residual_ms"][
+                    i, ev[prefix + "shape_accepted"][i]
+                ]
+                if not len(phases):
+                    continue
+                unwrapped = phases[0] + (phases - phases[0] + 6) % 12 - 6
+                residual = float((np.median(unwrapped) + 6) % 12 - 6)
+                ordinal = int(ev[prefix + "ordinals"][i])
+                held.append(
+                    (
+                        float(
+                            times[ordinal] * clock["rate"] + clock["offset_s"] + shift
+                        ),
+                        residual,
+                    )
+                )
+        samples[cam] = (
+            np.asarray(sorted(held), float).reshape(-1, 2),
+            original_samples[cam][1],
         )
-    full_common = next(
-        (r["observed_spans_s"] for r in common if r["cameras"] == requested), []
-    )
-    if not full_common:
-        issues.append("no_common_observed_span")
-    if len(epochs) != 1 or len(references) != 1:
-        issues.append("incompatible_emission_epoch_or_reference")
-    severe = (
-        any("contradictory" in r or "ambiguous_time_domain" in r for r in issues)
-        or "incompatible_emission_epoch_or_reference" in issues
-        or len(requested) < 3
-        or any(v["outcome"] == "ambiguous" for v in cameras.values())
-    )
-    status = (
-        "ready"
-        if not issues
-        else "needs-attention"
-        if severe or not any(c["observed_frames"] for c in cameras.values())
-        else "partial"
-    )
-    record = dict(
-        schema=SCHEMA,
-        policy="observed-only-v1",
-        candidate_id=candidate["id"],
-        candidate_sha256=fingerprint(candidate),
-        capture_id=candidate["capture_id"],
-        analysis_sha256=fingerprint(result),
-        sources_sha256=fingerprint(sources),
-        requested_cameras=requested,
-        status=status,
-        reasons=issues,
-        cameras=cameras,
-        pairs=pairs,
-        connected_comparison_graph=connected,
-        common_usable_spans=common,
-        relative_reference=dict(
-            status="image-derived-unverified",
-            reference_ids=sorted(references),
-            epoch_ids=sorted(epochs),
-        ),
-        uncertainty=dict(covariance=None, physical_systematic=None, status="unknown"),
-        meaning="Observed-only storage; selection requires ready and explicit acceptance of unknown uncertainty. No physical accuracy certification.",
-    )
-    record["id"] = fingerprint(record)
-    return record
+    return samples

@@ -1,95 +1,169 @@
-﻿# Observed-only wand admission and storage
+# Observed-only wand qualification, storage and selection
 
-A wand decoder publishes an immutable diagnostic bundle. Host qualification is a
-separate record referencing that candidate; it does not rewrite `admission`,
-`selectable`, clock references or uncertainty. There is no new wire support class
-and no change to Python/C++ reader semantics.
+The decoder publishes an immutable diagnostic candidate. Qualification is a
+separate, versioned record referencing that candidate. It never rewrites candidate
+admission, clock parameters, observed-support gates or Python/C++ timing semantics.
+Unsupported frames remain unsupported, including locally contradictory frames.
 
-`posetrak.sync.wand_qualification.qualify_wand_candidate` recompiles and validates
-request/result, complete indexes and numeric evidence before computing a record.
-It requires at least three requested cameras. Comparison edges use held-out,
-observed frames with at least thirty matched samples spanning three seconds, and
-raw pair differences within the sum of the existing one-millisecond per-side
-observed gates. The comparison graph must connect the cameras; a complete graph
-is not required. No unobserved frame is promoted.
+## Measurement rejection versus clock rejection
 
-The record reports observed/unsupported counts and reasons for every camera,
-common contiguous observed spans for each pair and the complete camera set,
-relative-reference status and explicitly unknown covariance/systematic uncertainty.
-Common spans are bounded by observed frame centres; they do not extrapolate edges.
+A missing or rejected optical measurement is not, by itself, a claim that a camera
+clock is invalid. Qualification records each camera and native PTS domain:
 
-- `ready`: every requested camera/domain is fine-decoded, has observed support,
-  has no contradictory evidence, has compatible reference/epoch, participates in
-  the connected comparison graph, and has common observed support.
-- `partial`: usable evidence exists but a requested camera, graph edge or common
-  span is missing. Coarse-only evidence never makes the group ready.
-- `needs-attention`: contradiction, ambiguity, incompatible reference/epoch,
-  fewer than three cameras or no usable evidence blocks readiness.
+- **Clean:** an already validated fine clock, with no contradictory observation
+  requiring an exception. Missing/unselected/no-usable-phase frames are still
+  coverage exclusions, not evidence of a different clock.
+- **Local rejection:** contradictory measurements are excluded and a stored
+  removal/refit check supports the remaining clock, independent PRBS acquisitions
+  support its epoch, and the held-out camera comparisons remain connected.
+- **Insufficient calibration:** no recoverable calibration/fine clock. The camera
+  cannot contribute to a selected required-camera group.
+- **Unresolved clock/epoch contradiction:** ambiguous or coarse-only timing,
+  unstable/wrong-cycle recalibration, incompatible epoch/reference, or insufficient
+  validation evidence. Explicit reasons distinguish missing proof from an observed
+  contradiction. The domain remains blocked.
 
-The contradiction rule is intentionally conservative: even an excluded per-frame
-bank contradiction blocks group readiness. It does not mean that the remaining
-observed frame timestamps were deleted or changed. Partial/attention analyses can
-be retained for inspection, but the explicit selection API refuses them.
+All required cameras must be usable. A held-out comparison graph must connect at
+least three requested cameras; a clique is not required. Edges retain the existing
+requirements: at least thirty matched held-out observed frames spanning three
+seconds, with raw pair differences within the sum of the unchanged 1 ms per-side
+observed gates. Overlapping camera time domains, absent common observed support,
+unknown epoch compatibility, coarse-only domains and disconnected graphs refuse.
+The graph must remain connected for both the original evidence and the diagnostic
+removal/refit evidence; per-camera fine summaries alone cannot replace this check.
 
-## Persisting and selecting
+The current qualification has three outcomes:
 
-`posetrak.db.wand_analysis.store_wand_candidate` authenticates the existing bundle,
-pins every file's relative path/content hash, checks current media hashes and
-capture/camera/mode/intrinsics bindings, then calls transactional `import_time_map`.
-The normalized repository remains the sole map representation. No full candidate
-or trace payload is duplicated into a new JSON map column.
+- `ready`: no unresolved issue and no local contradictory-observation exception.
+- `partial`: the required clocks are usable, the comparison graph is connected,
+  common observed support exists, and locally contradictory exclusions were
+  validated. Selection needs an additional acknowledgement of unsupported intervals.
+- `needs-attention`: anything blocking those requirements. It cannot be selected,
+  regardless of acknowledgements.
 
-The existing wizard jobs are in-memory worker lifecycles; run-progress storage
-belongs to detection/tracking runs. Neither is a durable generic analysis-artifact
-manifest. Published capture directories already provide the immutable artifact
-layout. A narrow companion row pins that layout and its qualification instead of
-inventing another job system or treating a wand job as a pose detection run.
+`ready` does not mean every frame in an entire video has a measurement. Ordinary
+coverage gaps already have explicit unsupported semantics. `partial` highlights
+validated local contradictions rather than silently making those observations
+usable. Both outcomes return every unsupported native interval with camera/video,
+first frame, half-open end frame and original reason. Counts and the longest
+contiguous common observed spans are included. Common spans end at observed frame
+centres; they neither bridge a hole nor extrapolate an edge.
 
-Session schema 78 adds migration `038_wand_analyses.sql`:
+## Producer-computed clock validation
 
-- `sync_wand_analyses`: one manifest, manifest digest, qualification and
-  qualification digest per normalized configuration, FK-owned by `sync_configs`.
-- `capture_sync_selections`: an explicit capture-to-wand-configuration pointer.
-  Existing automatic legacy selection and readers do not consult it. A dedicated
-  pointer avoids silently changing their semantics or hiding portable references
-  in machine-local settings.
+A contradictory domain requires an authenticated `clock-validation.json` sidecar
+and `video-NNN/clock-validation-evidence.npz` arrays. If absent, qualification names
+these missing fields and refuses the local exception. It never launches an
+optimizer, PRBS search or video decoder to manufacture missing proof.
 
-Migration creates empty metadata tables only. It does not invent qualifications,
-select configurations or convert timing documents. Every new column is documented
-in the schema, and the schema-documentation ratchet includes both tables.
+The optional `posetrak.analysis.wand_validation` producer can augment a copy of a
+completed bundle from its numeric traces, without reopening videos. It atomically
+publishes a new bundle directory, retains the original candidate/result/index/
+measurement bytes, and refuses existing destinations. The original bundle and
+stored configuration are not modified. The default capture analysis does not yet
+schedule this extra producer automatically.
 
-`select_wand_candidate` is separate and requires
-`accept_unknown_uncertainty=True`. It rechecks qualification from pinned numeric
-artifacts, original candidate identity, all required cameras, source hashes,
-complete capture membership, mode metadata and exact analyzed intrinsics. Mode
-rates allow the nominal value and its standard 1000/1001 counterpart; unspecified
-or incompatible rates/lenses refuse. Artifact or source changes, one bad camera
-or a non-ready outcome leave the previous selection untouched. No physical timing
-accuracy is certified by accepting unknown uncertainty.
+The sidecar schema is `posetrak.wand-clock-validation.v1`. It binds the candidate,
+request, original result, host sources, complete native indexes, original numeric
+evidence and authenticated trace-file digests. It contains the diagnostic refit
+result, separate refit arrays, frozen exclusion addresses and independent coarse
+acquisitions for the original temporal blocks and modeled faces.
 
-Source paths may relocate if bytes and bindings remain identical; manifest
-artifact names are relative to a supplied root. Selection cannot use missing
-sources or missing artifacts. In contrast, normalized loads and transfers are
-media-free after admission, so readers do not reopen source videos per query.
-Stored metadata integrity, referenced candidate identity, current DB mode/calibration
-bindings and normalized map identity are still checked.
+Two explicit producer methods are supported:
+
+- `drop-original-contradictory-training-frames-v1`: remove all original code-2
+  fitting frames across every face.
+- `drop-contradiction-neighborhood-training-frames-v1`: additionally remove fitting
+  observations within 0.25 s of those frames. This is a separately identified
+  stress/validation method, not an observed-support gate change.
+
+The exclusion decision uses original fitting roles and original rejection codes.
+Held-out contradictions cannot decide which fitting samples are removed. Held-out
+addresses, timestamps, roles and source/window identities cannot change. Every
+excluded fitting frame must be absent from the refit's shape/reliability evidence.
+The unchanged compiler validates the diagnostic refit against the same original
+request, sources, indexes, reference and algorithm checks. Its map is not selected
+or substituted for the original map.
+
+For a local exception, the original and diagnostic refit must remain fine-decoded,
+with at least thirty originally observed fitting frames that stay observed after
+refit over at least three seconds. The maximum unwrapped centre-row clock change
+over the native domain, plus half the absolute change in fitted full-image
+readout, must fit within the existing 1 ms observed tier. A 12 ms alias is never
+folded away. Ambiguous/unstable candidates are recorded even when their fine clock
+is refused. This is a model-stability criterion, not physical uncertainty.
+
+Independent cold PRBS acquisitions use original raw traces without selecting faces
+or frames by agreement with the new clock. Confident locks retain the existing
+acquisition thresholds: >=24 symbols, agreement >=0.9 and margin >=0.1. Every
+confident lock must agree with the original clock across its block within the
+existing 8 ms full-code bank-join criterion, without modulo-12 folding. At least
+one confident fitting-block and one held-out-block lock are needed for the domain.
+Unqualified searches remain explicit and cannot be counted as agreement.
+An explicit epoch contradiction in a bank still blocks the domain.
+
+This numerical evidence is producer output, not a cryptographic or independent
+physical verification of the sensor. Sidecar hashes prevent stale/swapped
+artifacts from being reused; they do not turn an image fit into calibrated truth.
+The relative reference remains image-derived/unverified. Covariance and physical
+systematic uncertainty remain unknown, never zero.
+
+## Persistence and selection
+
+`store_wand_candidate` authenticates bundle files, source hashes and current
+capture/camera/mode/intrinsics bindings. It calls validated transactional
+`import_time_map`. The normalized repository remains the only timing-map storage;
+there is no duplicated map JSON column. Store/import never selects.
+
+Session schema remains 78. No SQL migration, wire capability or reader change is
+needed. Existing `sync_wand_analyses` rows hold the versioned manifest and
+qualification, and `capture_sync_selections` remains an opt-in pointer that legacy
+automatic selection/readers do not consult. New records use
+`posetrak.wand-analysis-manifest.v2` and `posetrak.wand-qualification.v2` with policy
+`interval-observed-only-v1`. Loaders continue to accept their v1 counterparts.
+
+`load_wand_analysis` returns qualification and the excluded interval list for
+inspection. `select_wand_candidate` always requires
+`accept_unknown_uncertainty=True`. A `partial` record additionally requires
+`accept_excluded_intervals=True`, explicitly acknowledging that the listed frames
+remain unsupported. A partial selection always returns a receipt containing the
+configuration ID, qualification ID, status and full excluded interval list. Ready
+selection retains its configuration-ID return unless `return_details=True` is
+requested. Needs-attention records always refuse.
+
+Selection re-qualifies from stored proof and rechecks every required source hash,
+complete capture membership, camera/mode metadata, exact analyzed intrinsics and
+all artifact identities. No numeric decoder work is run. A mismatch in any camera
+or a missing acknowledgement leaves the previous selection untouched. Loading a
+normalized configuration or transferring an admitted record is media-free; a new
+selection requires current media and artifacts.
+
+## Requalification and legacy history
+
+An old `needs-attention` record is historical. It is never rewritten or implicitly
+promoted when the policy changes. `requalify_wand_candidate(session, old_id, bundle)`
+requires the exact same immutable candidate. It appends a new normalized config
+and qualification, embedding the prior qualification snapshot in the new manifest
+as portable provenance. The old row, old timing map and active pointer stay
+unchanged. A later explicit selection applies the two-acknowledgement rule.
+
+A legacy ready record remains loadable/selectable if current revalidation is
+still ready; its stored record is not rewritten. Legacy partial/attention records
+cannot acquire selection authority merely because a new policy exists.
 
 ## Transfer and cleanup
 
-The manifest table participates in the schema-driven transfer closure. The active
-selection table has a documented, exact-name nonportable exception. Public
-export/import preserve manifest, qualification, source references,
-contributor metadata and unknown uncertainty. Missing/conflicting rows or skipped
-required tables refuse atomically. Active selection pointers are intentionally
-excluded from transfer: import never selects, and never overwrites a destination selection. An explicit destination
-selection authenticates the supplied current media/artifacts.
+The manifest table participates in the schema-driven transfer closure. Active
+selection pointers are intentionally nonportable: import never selects or
+overwrites a destination selection. Public transfer preserves manifest,
+qualification, prior qualification snapshot, references, contributors and unknown
+uncertainty. Missing/conflicting dependencies refuse atomically.
 
 `delete_wand_analysis` refuses configurations with consumers and requires explicit
-permission to clear a selected pointer. It removes the unused configuration and
-its companion records transactionally. It does not delete externally owned bundle
-files or shared content-addressed frame ledgers/translations; those may be used by
-other configurations. No unrelated selection is changed.
+clearing of selected pointers. It removes unused config/companion rows
+transactionally, retaining externally owned bundle files and shared immutable
+ledgers/translations. Unrelated configurations are preserved.
 
-The separate [pair-query proposal](../roadmap/features/wand-pair-query-design.md)
-covers future relative queries, qualified uncertainty and frame-aligned support.
-None of those contract changes is implemented here.
+The [pair-query proposal](../roadmap/features/wand-pair-query-design.md) remains
+design-only. Frame-aligned prediction, physical uncertainty qualification and
+production consumer/UI integration are not implemented by this qualification rule.

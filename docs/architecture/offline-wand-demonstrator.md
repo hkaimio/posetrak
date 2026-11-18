@@ -1,0 +1,140 @@
+# Offline wand synchronization demonstrator
+
+The `posetrak wand` command analyzes one finalized capture, qualifies its image-derived timing,
+and stores an immutable configuration. Analysis never selects a configuration. This headless
+command lives in `python/posetrak/cli/wand.py`, alongside the other Click capture/session tools;
+its reusable orchestration is `posetrak.analysis.wand_demonstrator`. It changes no reader or wire
+semantics and requires no GUI or capture-control hardware.
+
+## Work on a copy
+
+Every command requires an explicit `--database`; neither the global session option nor its
+environment variable supplies a writable default. Create a directory first, then:
+
+```sh
+posetrak wand scratch-copy --source /data/session.db --database /scratch/session.db
+```
+
+This uses SQLite's read-only backup API, including committed WAL content, without migrating or
+modifying the source. A `.wand-scratch.json` sidecar records the absolute destination and source
+and the initial copy hash. It is provenance, not a security boundary. The database must already
+have the current session schema; use official migrations on a copy when necessary. Existing
+files are refused. Analysis and selection refuse unmarked databases. `--allow-live` explicitly
+bypasses that protection for an operator who intentionally authorizes writes to an existing
+session; it neither changes admission rules nor supplies an implicit path. The recommended
+workflow always uses copies. Summary is read-only and needs no override.
+
+## Analyze
+
+```sh
+posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE \
+  --request request.json --sources sources.json --output /scratch/run \
+  --workers 3 --resource-cap 24
+```
+
+Request and source JSON use the existing capture-wide native adapter contracts, described in
+[Reusable wand integration](../roadmap/features/wand-analysis-contract.md).
+The request specifies the measured target and decode profile plus native camera models and video
+IDs/paths. Relative paths resolve against the request file. Sources bind the same videos to
+camera/chapter IDs, SHA-256, explicit modes and intrinsics. They must agree with the session's
+capture membership and calibration. The command does not guess a target, camera mode or
+calibration from a filename. Native analysis uses the existing bounded camera-worker orchestration,
+then runs numeric exclusion/refit and independent coarse validation in a separate interruptible
+child, followed by pure qualification and the existing validated database importer.
+
+The optional decoder must be a compatible `sync-device` checkout/package providing
+`rigid-wand-row-clock-v2` and `stop-aware-v2`. Install it with
+`pip install /path/to/sync-device` and its dependencies in the Posetrak environment.
+The decoder is imported only when decoding or computing missing validation evidence. Pure
+bundle admission, summary and selection need no decoder. No registry is opened by this command.
+
+For authenticated retained artifacts, replace `--request/--sources` with:
+
+```sh
+posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE \
+  --bundle /data/validated-bundle --output /scratch/retained-run
+```
+
+A bundle with existing validation evidence needs no decoding or optimization. Otherwise numeric
+validation is computed from retained traces without reopening the videos for decoding. Source
+media are still hashed to authenticate their current bytes. Outputs must be outside the immutable
+input bundle. A camera failure publishes no database analysis and changes no selection. Existing
+native diagnostics or failed scratch directories remain for diagnosis; retry failed runs with a
+new output directory. There is no automatic recovery that promotes incomplete camera results.
+
+Unchanged reruns reauthenticate source bytes, host mode/intrinsics, artifacts and qualification.
+They reuse the same analysis row, including when a new output directory is used for the same
+bundle. A successful run writes `run.json`, `summary.json` and `summary.txt`. Reuse of a run directory
+requires the same request, sources, complete host bindings and artifact identities; changes are
+reported as stale. New requests need a new output directory. A new valid candidate appends a new
+configuration; older configurations and any existing selection remain unchanged. No source,
+request or artifact is mutated to repair a stale result.
+
+## Inspect and select
+
+```sh
+posetrak --json wand summary --database /scratch/session.db --config-id CONFIG
+posetrak wand select --database /scratch/session.db --capture-id CAPTURE \
+  --config-id CONFIG --bundle /scratch/run/validated \
+  --accept-unknown-uncertainty --accept-excluded-intervals
+```
+
+Use the exact bundle path in `run.json` (for retained validation it is the original bundle).
+Selection revalidates the group and returns a JSON receipt listing every excluded frame interval,
+with an exclusive end. `partial` requires both flags; `ready` requires the unknown-uncertainty
+acknowledgement. `needs-attention` cannot be selected. No gate is relaxed.
+
+The summaries name cameras/modes, admission reasons, per-camera observed/unsupported counts by
+reason, excluded intervals, separate common observed spans and their longest continuous length,
+image-derived relative reference and epoch, unknown uncertainty, stage costs and explicit limits.
+A sum of separated common spans is not continuous coverage. Numeric residuals demonstrate internal
+image-timing consistency, not independently measured physical accuracy. UTC, covariance and physical
+systematic uncertainty are not established. No prediction through gaps or extrinsics is supplied.
+
+## Progress, cancellation and exit contract
+
+Progress is JSONL on stderr, with `stage`, optional `capture_id` and per-worker scan/window details.
+Stages include authenticate, decode, clock_validation, qualify, store and complete. Final summary
+is JSON with global `--json`, otherwise readable text. Ctrl-C exits 130; programmatic callers can
+supply `cancelled` and `progress` callbacks. Native workers are cooperatively stopped, then bounded
+force-stopped; validation's child is terminated and reaped. The validation stage reports start/end,
+not optimizer-iteration progress. BLAS/OpenMP pools in that child are bounded to one thread.
+
+Exit codes: 0 completed (including stored needs-attention diagnostics), 1 refused/failed,
+2 CLI usage, 3 stale authenticated inputs, 130 cancelled. Completion is not selection authority;
+inspect qualification status. Failed output writes roll back database admission. Selection is its
+own atomic transaction. A process killed between file receipt and database commit can leave a
+receipt without a row; reuse revalidates and reconstructs admission rather than trusting the receipt.
+
+## Existing consumers and export
+
+`capture_sync_selections` records an explicit capture choice. Existing native consumers do **not**
+automatically resolve that pointer. `SessionReader` consumes the `sync_config_id` explicitly bound
+to an observation sequence/job; its labelled-point, dot and keypoint readers call frame timing once
+per frame, drop unsupported frames and report reasons. The OpenPose loader behaves similarly.
+Policy readers refuse unsupported references/capabilities and legacy-only readers reject policy
+maps. There is no fallback interpolation/extrapolation through excluded frames. Reading the selected
+ID explicitly with `SyncConfigRepository` uses the same production clock implementation in Python
+and C++. Existing UI/setup active-sync discovery still excludes policy configurations. The command
+does not rebind existing detections, sequences or tracker jobs and is not yet a fully connected
+production tracking workflow.
+
+Public session export/import retains the normalized time map, image-derived reference, validation
+manifest and qualification but omits the capture selection pointer. An imported result remains
+unselected until explicitly revalidated and selected against its source artifacts.
+
+## Future ingestion hook
+
+After capture finalization has complete files/hashes, membership, exact modes and intrinsics, the
+capture ingestion worker can call `analyze` with its explicit session connection, target request,
+source bindings and unique output directory. Schedule once per capture, independently of pose,
+segmentation and Cutie. Bound concurrent captures as well as the one-to-four camera workers and
+aggregate decoder budget; three camera workers with cap 24 is a measured configuration, not an
+unbounded default across simultaneous captures. Run the operation off the UI/database event loop,
+route cancellation and JSON progress, and serialize the short database admission transaction.
+The validation child is sequential after decoding. Its cost and repeated authentication count
+against the whole-operation budget of 300 seconds per minute of take.
+
+Automatic selection, who may acknowledge partial coverage/unknown uncertainty, handling future
+chapter support, ingestion retry policy, and propagation of the selected ID to downstream jobs
+remain undecided. The hook, pair query, frame-aligned support and consumer changes are not implemented.

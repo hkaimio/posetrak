@@ -108,6 +108,7 @@ class CaptureOffloader:
         concurrency: int = 2,
         on_alert: Callable[[str | None, str, str, bool], None] | None = None,
         registrar: Callable[..., Any] | None = None,
+        on_finalized: Callable[..., Any] | None = None,
     ) -> None:
         self._session = session
         self._session_id = session_id
@@ -118,6 +119,7 @@ class CaptureOffloader:
         self._concurrency = max(1, concurrency)
         self._on_alert = on_alert or (lambda *args: None)
         self._registrar = registrar
+        self._on_finalized = on_finalized
         self._baseline: dict[str, set[str] | None] = {}
         self._progress: dict[str, _Progress] = {}
         self._task: asyncio.Task[None] | None = None
@@ -218,6 +220,21 @@ class CaptureOffloader:
             opened = registry
 
             await asyncio.gather(*(self._one(capture_id, t, root, opened, gate) for t in targets))
+            if self._on_finalized is not None:
+                finalized = bool(targets) and all(
+                    p.state == "done"
+                    and p.videos
+                    and all(v["status"] == "ok" for v in p.videos)
+                    for p in self._progress.values()
+                )
+                try:
+                    self._on_finalized(
+                        capture_id,
+                        {t.camera_instance_id: t.mode_id for t in targets},
+                        finalized=finalized,
+                    )
+                except Exception:
+                    logger.exception("Optional wand ingestion enqueue failed")
         except asyncio.CancelledError:
             for p in self._progress.values():
                 if p.state in ("waiting", "copying", "registering"):

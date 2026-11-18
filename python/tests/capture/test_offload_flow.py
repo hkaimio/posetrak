@@ -266,3 +266,18 @@ def test_a_camera_waiting_for_its_turn_has_already_listed_its_recordings(make) -
 
     states = run(go())
     assert sorted(states.values()) == [("copying", 1), ("waiting", 1)]
+
+
+def test_finalized_hook_runs_after_registration_and_is_nonfatal(make):
+    rig=make();calls=[]
+    def callback(capture,requested,*,finalized):
+        calls.append((capture,requested,finalized))
+        assert rig.session.execute("SELECT count(*) FROM capture_videos WHERE shot_id=?",(capture,)).fetchone()[0]==2
+        raise RuntimeError("optional analysis unavailable")
+    rig.ctl._offloader._on_finalized=callback
+    async def go():
+        await rig.take();await rig.ctl._offloader.wait()
+        assert all(p["state"]=="done" for p in rig.ctl.snapshot()["offload"]["cameras"].values())
+        await rig.ctl.close()
+    run(go())
+    assert len(calls)==1 and calls[0][2] is True

@@ -191,6 +191,10 @@ class CaptureController:
         registry_path: Path | None = None,
         auto_offload: bool = False,
         offload_registrar: Callable[..., Any] | None = None,
+        wand_request: Path | None = None,
+        wand_output_dir: Path | None = None,
+        wand_workers: int = 3,
+        wand_resource_cap: int | None = None,
         checklist: list[ChecklistItem] | None = None,
         command_timeout_s: float = 5.0,
         arm_timeout_s: float = 30.0,
@@ -219,6 +223,28 @@ class CaptureController:
         self.capture_id: str | None = None
         self._busy = False
         self._alerts: dict[tuple[str | None, str], Alert] = {}
+        from pipeline.capture.wand_ingestion import WandIngestion
+
+        database = next(
+            (
+                row[2]
+                for row in session.execute("PRAGMA database_list")
+                if row[1] == "main"
+            ),
+            None,
+        )
+        self._wand = (
+            WandIngestion(
+                database,
+                self.bus,
+                target=wand_request,
+                root=wand_output_dir,
+                workers=wand_workers,
+                resource_cap=wand_resource_cap,
+            )
+            if database
+            else None
+        )
         self._offloader = CaptureOffloader(
             session,
             session_id,
@@ -227,6 +253,7 @@ class CaptureController:
             registry_path=registry_path,
             auto=auto_offload and offload_dir is not None,
             registrar=offload_registrar,
+            on_finalized=self._wand.enqueue if self._wand else None,
             on_alert=lambda camera, kind, message, active: self._toggle_alert(camera, kind, active, message),
         )
 
@@ -234,6 +261,8 @@ class CaptureController:
 
     async def connect(self) -> None:
         """Bring all drivers up. A driver that fails to connect leaves its camera faulted."""
+        if self._wand:
+            self._wand.start()
         for cam in self._cameras.values():
             cam.driver.on_status(self._on_driver_status)
 
@@ -249,6 +278,8 @@ class CaptureController:
     async def close(self) -> None:
         self._offloader.cancel()
         await self._offloader.wait()
+        if self._wand:
+            await self._wand.close()
         await asyncio.gather(
             *(c.driver.close() for c in self._cameras.values()), return_exceptions=True
         )
@@ -458,6 +489,20 @@ class CaptureController:
         except OffloadError as exc:
             raise CaptureStateError(str(exc)) from exc
 
+    def cancel_wand(self, capture_id: str) -> None:
+        if self._wand:
+            try:
+                self._wand.cancel(capture_id)
+            except ValueError as error:
+                raise CaptureStateError(str(error)) from error
+
+    def retry_wand(self, capture_id: str) -> None:
+        if self._wand:
+            try:
+                self._wand.retry(capture_id)
+            except ValueError as error:
+                raise CaptureStateError(str(error)) from error
+
     def cancel_offload(self) -> None:
         self._offloader.cancel()
 
@@ -493,6 +538,12 @@ class CaptureController:
             "alerts": [vars(a) for a in self._alerts.values()],
             "modes": {**self.mode_options(), "selected": self.setup},
             "offload": self._offloader.view(),
+            "wand_analysis": self._wand.view()
+            if self._wand
+            else {
+                "available": False,
+                "reason": "Explicit file-backed session required",
+            },
         }
 
     def mode_options(self) -> dict[str, Any]:

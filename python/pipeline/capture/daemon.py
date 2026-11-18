@@ -214,6 +214,10 @@ def controller_factory(cfg: CaptureConfig, *, demo_cameras: int = 0) -> Callable
             registry_path=cfg.daemon.registry_db,
             auto_offload=cfg.daemon.auto_offload,
             offload_registrar=registrar,
+            wand_request=cfg.daemon.wand_request,
+            wand_output_dir=cfg.daemon.wand_output_dir,
+            wand_workers=cfg.daemon.wand_workers,
+            wand_resource_cap=cfg.daemon.wand_resource_cap,
         )
 
     return factory

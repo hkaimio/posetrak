@@ -123,7 +123,7 @@ Public session export/import retains the normalized time map, image-derived refe
 manifest and qualification but omits the capture selection pointer. An imported result remains
 unselected until explicitly revalidated and selected against its source artifacts.
 
-## Future ingestion hook
+## Capture ingestion integration
 
 After capture finalization has complete files/hashes, membership, exact modes and intrinsics, the
 capture ingestion worker can call `analyze` with its explicit session connection, target request,
@@ -135,6 +135,4 @@ route cancellation and JSON progress, and serialize the short database admission
 The validation child is sequential after decoding. Its cost and repeated authentication count
 against the whole-operation budget of 300 seconds per minute of take.
 
-Automatic selection, who may acknowledge partial coverage/unknown uncertainty, handling future
-chapter support, ingestion retry policy, and propagation of the selected ID to downstream jobs
-remain undecided. The hook, pair query, frame-aligned support and consumer changes are not implemented.
+The automatic, non-selecting hook is documented in [Capture ingestion](wand-capture-ingestion.md), including bounded retry and restart policy. Automatic selection, who may acknowledge partial coverage/unknown uncertainty, future chapter support, and propagation of the selected ID to downstream jobs remain undecided. Pair query, frame-aligned support and consumer changes are not implemented.

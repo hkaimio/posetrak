@@ -218,6 +218,7 @@ def analyze(
     cache=None,
     cancelled=lambda: False,
     progress=lambda e: None,
+    input_guard=lambda session: None,
 ):
     """Authenticate, analyze, qualify and append once. Never changes selection.
 
@@ -331,6 +332,7 @@ def analyze(
     progress(dict(stage="store"))
     stage = time.monotonic()
     with _transaction(session, "wand_offline_admission"):
+        input_guard(session)
         try:
             current = _bindings(session, capture_id, sources)
         except (ValueError, OSError) as error:

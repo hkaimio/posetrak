@@ -1,0 +1,539 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Fake finalized ingestion exercises real qualification/storage without cameras."""
+
+import asyncio
+from copy import deepcopy
+import json
+from pathlib import Path
+import sqlite3
+import time
+import pytest
+from click.testing import CliRunner
+from pipeline.capture import wand_ingestion as hook
+from pipeline.capture.events import EventBus
+from posetrak.cli.main import main
+from posetrak.db.db import create_session
+from posetrak.db.wand_analysis import selected_wand_config_id, select_wand_candidate
+from posetrak.sync.from_analysis import fingerprint
+from posetrak.sync.from_wand_analysis import compile_wand_candidate, camera_model
+from posetrak.sync.wand_clock_validation import binding
+from .wand_fixture import make_interval_bundle
+from .test_wand_analysis import seed, write_bundle
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    media = tmp_path / "media"
+    media.mkdir()
+    c, q, r, a = make_interval_bundle(media)
+    db = tmp_path / "session.db"
+    conn = create_session(db)
+    seed(conn, c, q, r, a)
+    conn.execute(
+        "UPDATE capture_videos SET verify_status='ok',collected_at='fixture',source_path='camera-file'"
+    )
+    conn.commit()
+    conn.close()
+    target = tmp_path / "request.json"
+    target.write_text(json.dumps(q))
+    monkeypatch.setattr(hook.demo, "_decoder_required", lambda: None)
+    requested = {s["camera_id"]: s["mode_id"] for s in a["sources"].values()}
+
+    def bundle(prepared, folder, capture="capture"):
+        result = deepcopy(r)
+        args = deepcopy(a)
+        request = prepared["request"]
+        result["request_sha256"] = fingerprint(request)
+        result["emission_group_id"] = request["emission_group_id"]
+        result["videos"] = [
+            dict(v, camera_model=camera_model(rv["camera_model"]))
+            for v, rv in zip(result["videos"], request["videos"])
+        ]
+        args["sources"] = prepared["sources"]
+        candidate = compile_wand_candidate(
+            request,
+            result,
+            sources=args["sources"],
+            indexes=args["indexes"],
+            evidence=args["evidence"],
+            capture_id=capture,
+        )
+        proof = args["clock_validation"]["manifest"]
+        proof["binding"] = binding(
+            candidate,
+            request,
+            result,
+            sources=args["sources"],
+            indexes=args["indexes"],
+            evidence=args["evidence"],
+        )
+        proof["refit_result"]["request_sha256"] = result["request_sha256"]
+        proof["refit_result"]["emission_group_id"] = result["emission_group_id"]
+        for v, rv in zip(proof["refit_result"]["videos"], request["videos"]):
+            v["camera_model"] = camera_model(rv["camera_model"])
+        output = folder / "bundle"
+        write_bundle(output, candidate, request, result, args)
+        return output
+
+    return db, target, requested, bundle
+
+
+def run(awaitable):
+    return asyncio.run(awaitable)
+
+
+def test_stores_never_selects_and_idempotent(rig, tmp_path):
+    db, target, requested, bundle = rig
+
+    async def go():
+        async def worker(c, p, f, cancel, progress):
+            return bundle(p, f, c)
+
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=worker, settling_s=0
+        )
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        assert job.records["capture"]["state"] == "stored", job.records
+        first = job.records["capture"]["config_id"]
+        with sqlite3.connect(db) as conn:
+            assert selected_wand_config_id(conn, "capture") is None
+            select_wand_candidate(
+                conn,
+                "capture",
+                first,
+                job.records["capture"]["last_success"]["bundle"],
+                accept_unknown_uncertainty=True,
+                accept_excluded_intervals=True,
+            )
+        for _ in range(3):
+            job.enqueue("capture", requested)
+            await job.wait()
+            assert job.records["capture"]["config_id"] == first
+        with sqlite3.connect(db) as conn:
+            assert selected_wand_config_id(conn, "capture") == first
+            assert (
+                conn.execute("SELECT count(*) FROM sync_wand_analyses").fetchone()[0]
+                == 1
+            )
+        await job.close()
+
+    run(go())
+    response = CliRunner().invoke(
+        main,
+        ["--json", "wand", "summary", "--database", str(db), "--capture-id", "capture"],
+    )
+    assert response.exit_code == 0, response.output
+    assert json.loads(response.output)["state"] == "stored"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "target",
+        "decoder",
+        "missing",
+        "growing",
+        "mode",
+        "heterogeneous",
+        "few",
+        "partial",
+    ],
+)
+def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
+    db, target, requested, bundle = rig
+    if case == "target":
+        target = None
+    if case == "decoder":
+
+        def absent():
+            raise RuntimeError("Install the optional sync-device decoder")
+
+        monkeypatch.setattr(hook.demo, "_decoder_required", absent)
+    if case == "few":
+        requested = dict(list(requested.items())[:2])
+    if case in ("missing", "mode", "heterogeneous"):
+        with sqlite3.connect(db) as conn:
+            if case == "missing":
+                Path(
+                    conn.execute(
+                        "SELECT file_path FROM capture_videos LIMIT 1"
+                    ).fetchone()[0]
+                ).unlink()
+            if case == "mode":
+                conn.execute("UPDATE capture_videos SET verify_status='mode_mismatch'")
+            if case == "heterogeneous":
+                conn.execute(
+                    "INSERT INTO camera_models(id,manufacturer,model_name) VALUES ('other','different','camera')"
+                )
+                conn.execute(
+                    "UPDATE camera_instances SET camera_model_id='other' WHERE id='camera2'"
+                )
+    if case == "growing":
+
+        def grow(seconds):
+            with sqlite3.connect(db) as conn:
+                path = Path(
+                    conn.execute(
+                        "SELECT file_path FROM capture_videos LIMIT 1"
+                    ).fetchone()[0]
+                )
+            path.write_bytes(path.read_bytes() + b"growing")
+
+        monkeypatch.setattr(hook.time, "sleep", grow)
+
+    async def go():
+        calls = []
+
+        async def worker(*args):
+            calls.append(1)
+            raise AssertionError("must not run")
+
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=worker, settling_s=0
+        )
+        job.start()
+        job.enqueue("capture", requested, finalized=case != "partial")
+        await job.wait()
+        assert job.records["capture"]["state"] in ("not_analyzed", "stale")
+        assert not calls
+        if case == "heterogeneous":
+            assert "Heterogeneous" in job.records["capture"]["reason"]
+        await job.close()
+
+    run(go())
+    with sqlite3.connect(db) as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM sync_wand_analyses").fetchone()[0] == 0
+        )
+
+
+def test_retry_bound_and_restart_do_not_reset_it(rig):
+    db, target, requested, bundle = rig
+    calls = []
+
+    async def go():
+        async def fail(*args):
+            calls.append(1)
+            raise RuntimeError("one camera failed")
+
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=fail, settling_s=0
+        )
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        assert len(calls) == 2
+        await job.close()
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=fail, settling_s=0
+        )
+        job.start()
+        job.retry("capture")
+        await job.wait()
+        assert len(calls) == 2
+        await job.close()
+
+    run(go())
+
+
+def test_cancel_and_mode_change_during_analysis(rig):
+    db, target, requested, bundle = rig
+
+    async def go(change):
+        async def worker(c, p, f, cancel, progress):
+            output = bundle(p, f, c)
+            if change:
+                with sqlite3.connect(db) as conn:
+                    conn.execute(
+                        "UPDATE capture_videos SET verify_status='mode_mismatch'"
+                    )
+            else:
+                job.cancel(c)
+            return output
+
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=worker, settling_s=0
+        )
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        assert job.records["capture"]["state"] == (
+            "stale" if change else "not_analyzed"
+        ), job.records
+        await job.close()
+
+    run(go(False))
+    run(go(True))
+    with sqlite3.connect(db) as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM sync_wand_analyses").fetchone()[0] == 0
+        )
+
+
+def test_interrupted_attempt_is_not_published_on_restart(rig):
+    db, target, requested, bundle = rig
+    calls = []
+
+    async def go():
+        # An interrupted attempt has diagnostics but no trusted parent admission.
+        prepared = hook.prepare(db, "capture", requested, target, 0)
+        identity = fingerprint(prepared)
+        job = hook.WandIngestion(db, EventBus(), target=target, settling_s=0)
+        job._record(
+            "capture",
+            state="running",
+            requested=requested,
+            input_sha256=identity,
+            attempts=1,
+        )
+        folder = (
+            job.root
+            / (
+                __import__("hashlib").sha256(b"capture").hexdigest()
+                + "-"
+                + identity[:12]
+            )
+            / "attempt-1"
+        )
+        folder.mkdir(parents=True)
+        bundle(prepared, folder)
+
+        async def recover(c, p, f, cancel, progress):
+            calls.append(f.name)
+            return bundle(p, f, c)
+
+        job._runner = recover
+        job.start()
+        await job.wait()
+        assert calls == ["attempt-2"]
+        assert job.records["capture"]["state"] == "stored", job.records
+        await job.close()
+
+    run(go())
+
+
+def test_simultaneous_captures_are_serial_and_loop_stays_responsive(rig, monkeypatch):
+    db, target, requested, bundle = rig
+    original = hook.prepare
+    active = 0
+    peak = 0
+    calls = []
+    ticks = []
+
+    # Three finalized groups exercise the scheduler; intentionally failing workers
+    # avoid inventing additional timing maps solely for this concurrency test.
+    def prepared(database, capture, *args):
+        return original(database, "capture", *args)
+
+    monkeypatch.setattr(hook, "prepare", prepared)
+
+    async def go():
+        async def worker(c, p, f, cancel, progress):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            calls.append(c)
+            await asyncio.sleep(0.02)
+            active -= 1
+            raise RuntimeError("camera failed")
+
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=worker, settling_s=0
+        )
+        job.start()
+        for capture in ("capture", "second", "third"):
+            job.enqueue(capture, requested)
+        while job._queue.qsize() or job._cancel:
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.005)
+        await job.wait()
+        await job.close()
+
+    run(go())
+    assert peak == 1 and len(calls) == 6 and len(ticks) > 10
+
+
+def _killed_daemon(database, target, requested):
+    hook.demo._decoder_required = lambda: None
+
+    async def go():
+        async def wait_forever(*args):
+            await asyncio.sleep(60)
+
+        job = hook.WandIngestion(
+            database, EventBus(), target=target, runner=wait_forever, settling_s=0
+        )
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+
+    asyncio.run(go())
+
+
+def test_real_killed_daemon_leaves_no_admission_and_restart_recovers(rig):
+    import multiprocessing as mp
+
+    db, target, requested, bundle = rig
+    child = mp.get_context("spawn").Process(
+        target=_killed_daemon, args=(db, target, requested)
+    )
+    child.start()
+    deadline = time.monotonic() + 20
+    try:
+        while time.monotonic() < deadline:
+            if hook.read_state(db, "capture")["state"] == "running":
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("fake daemon did not reach running")
+        child.terminate()
+        child.join(10)
+        assert not child.is_alive()
+        with sqlite3.connect(db) as conn:
+            assert (
+                conn.execute("SELECT count(*) FROM sync_wand_analyses").fetchone()[0]
+                == 0
+            )
+            assert selected_wand_config_id(conn, "capture") is None
+
+        async def recover():
+            async def worker(c, p, f, cancel, progress):
+                return bundle(p, f, c)
+
+            job = hook.WandIngestion(
+                db, EventBus(), target=target, runner=worker, settling_s=0
+            )
+            job.start()
+            await job.wait()
+            assert job.records["capture"]["state"] == "stored", job.records
+            assert job.records["capture"]["attempts"] == 2
+            await job.close()
+
+        run(recover())
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join(10)
+
+
+@pytest.mark.parametrize(
+    "change", ["source", "intrinsics", "target", "publication-race"]
+)
+def test_changed_inputs_during_job_or_publication_cannot_store(
+    rig, monkeypatch, change
+):
+    db, target, requested, bundle = rig
+
+    async def go():
+        async def worker(c, p, f, cancel, progress):
+            output = bundle(p, f, c)
+            if change == "source":
+                path = Path(p["request"]["videos"][0]["path"])
+                path.write_bytes(path.read_bytes() + b"changed")
+            elif change == "intrinsics":
+                with sqlite3.connect(db) as conn:
+                    conn.execute("UPDATE intrinsics_calibrations SET fx=fx+1")
+            elif change == "target":
+                value = json.loads(target.read_text())
+                value["target"]["provenance"] += " changed"
+                target.write_text(json.dumps(value))
+            return output
+
+        if change == "publication-race":
+            original = hook.demo.analyze
+
+            def raced(*args, **kwargs):
+                with sqlite3.connect(db) as conn:
+                    conn.execute(
+                        "UPDATE capture_videos SET verify_status='mode_mismatch'"
+                    )
+                return original(*args, **kwargs)
+
+            monkeypatch.setattr(hook.demo, "analyze", raced)
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=worker, settling_s=0
+        )
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        assert job.records["capture"]["state"] == "stale", job.records
+        await job.close()
+
+    run(go())
+    with sqlite3.connect(db) as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM sync_wand_analyses").fetchone()[0] == 0
+        )
+        assert selected_wand_config_id(conn, "capture") is None
+
+
+def _lease_holder(path, ready):
+    with hook._analysis_lease(path, lambda: False):
+        ready.set()
+        time.sleep(60)
+
+
+def test_analysis_lease_survives_restart_until_killed_owner_exits(tmp_path):
+    import multiprocessing as mp
+
+    context = mp.get_context("spawn")
+    first = context.Event()
+    second = context.Event()
+    path = tmp_path / "lease"
+    owner = context.Process(target=_lease_holder, args=(path, first))
+    waiter = context.Process(target=_lease_holder, args=(path, second))
+    owner.start()
+    try:
+        assert first.wait(20)
+        waiter.start()
+        assert not second.wait(0.5)
+        owner.terminate()
+        owner.join(10)
+        assert second.wait(20)
+    finally:
+        for process in (owner, waiter):
+            if process.pid is not None:
+                if process.is_alive():
+                    process.terminate()
+                process.join(10)
+
+
+def test_restart_after_commit_before_state_update_reuses_actual_session_row(rig):
+    db, target, requested, bundle = rig
+
+    async def go():
+        calls = []
+
+        async def worker(c, p, f, cancel, progress):
+            calls.append(1)
+            return bundle(p, f, c)
+
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=worker, settling_s=0
+        )
+        job.start()
+        job.enqueue("capture", requested)
+        await job.wait()
+        key = job.records["capture"]["config_id"]
+        job.records["capture"].pop("last_success")
+        job._record("capture", state="running")
+        await job.close()
+        job = hook.WandIngestion(
+            db, EventBus(), target=target, runner=worker, settling_s=0
+        )
+        job.start()
+        await job.wait()
+        assert job.records["capture"]["state"] == "stored", job.records
+        assert job.records["capture"]["config_id"] == key and calls == [1]
+        with sqlite3.connect(db) as conn:
+            assert (
+                conn.execute("SELECT count(*) FROM sync_wand_analyses").fetchone()[0]
+                == 1
+            )
+            assert selected_wand_config_id(conn, "capture") is None
+        await job.close()
+
+    run(go())

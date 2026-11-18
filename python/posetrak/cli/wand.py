@@ -164,12 +164,33 @@ def select(
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     required=True,
 )
-@click.option("--config-id", required=True)
+@click.option("--config-id")
+@click.option("--capture-id")
+@click.option("--state-root", type=click.Path(path_type=Path))
 @click.pass_context
 @guarded
-def summary(ctx, database, config_id):
+def summary(ctx, database, config_id, capture_id, state_root):
     """Read stored timing coverage without decoding or writing to the database."""
+    if (config_id is None) == (capture_id is None):
+        raise ValueError("Choose either --config-id or --capture-id")
     with service.connect(database, readonly=True) as conn:
+        if capture_id is not None:
+            if (
+                conn.execute(
+                    "SELECT 1 FROM captures WHERE id=?", (capture_id,)
+                ).fetchone()
+                is None
+            ):
+                raise ValueError("Unknown capture")
+            from pipeline.capture.wand_ingestion import read_state
+
+            state = read_state(database, capture_id, state_root)
+            click.echo(
+                json.dumps(state)
+                if ctx.obj.get("json_mode")
+                else f"Capture {capture_id}: {state['state']}; {state.get('reason') or state.get('outcome', '')}"
+            )
+            return
         result = service.summary(conn, config_id)
     click.echo(
         json.dumps(result)

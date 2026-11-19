@@ -1,5 +1,7 @@
 # Optical timing API refinements
 
+> **Scope:** this note remains background for frame-query API details and does not define a pair API. Predicted support, reader compatibility and trial/run binding are authoritative in [wand-predicted-timing-design.md](wand-predicted-timing-design.md). Where this note describes the current observed-only implementation, read it as implementation status rather than the target whole-take design.
+
 This note proposes refinements to the existing single-frame timing queries. It does not propose or define a pair-query API. A consumer that needs to compare cameras composes the current forward and inverse queries. No implementation, wire format, or reader behavior is changed by this design note.
 
 ## Current API and users

@@ -1,5 +1,7 @@
 # Whole-take wand timing and trial-range refinement
 
+> **Current normative design:** predicted support, trial-refined child configs, run pinning and sequence timing provenance are defined in [wand-predicted-timing-design.md](wand-predicted-timing-design.md). It supersedes any earlier recommendations here about observed-only whole-take output, sequence rebinding, or dropping frames without optical evidence. The measurements below remain evidence, not a prediction qualification policy.
+
 ## Goal and evidence boundary
 
 The timing product needs a time estimate for every native video frame throughout a mocap take, including frames where performers hide the wand for many seconds. The estimate carries both a time and a support/reliability description. Direct optical evidence and model prediction are different support kinds; predicted timing through an occlusion is never represented as observed timing. Unknown physical synchronization uncertainty remains explicitly unknown.

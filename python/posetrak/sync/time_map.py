@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Typed native-frame queries; wire serialization is an explicit boundary."""
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import replace
 from fractions import Fraction
 import json
@@ -149,16 +149,16 @@ class TimeMap:
         reason = TimingReason("ok")
         support = interval.support_kind
         anchors = interval.anchor_pts_s
-        distance = min((abs(pts_s - anchor) * model.rate for anchor in anchors), default=None)
+        high_index = bisect_left(anchors, pts_s)
+        high = anchors[high_index] if high_index < len(anchors) else None
+        low = high if high == pts_s else anchors[high_index - 1] if high_index else None
+        distance = min(
+            (abs(pts_s - anchor) * model.rate for anchor in (low, high) if anchor is not None),
+            default=None,
+        )
         if support == SupportKind.OBSERVED and distance is None:
             distance = 0.0
-        before = [anchor for anchor in anchors if anchor <= pts_s]
-        after = [anchor for anchor in anchors if anchor >= pts_s]
-        gap = (
-            (after[0] - before[-1]) * model.rate
-            if before and after and before[-1] < after[0]
-            else None
-        )
+        gap = (high - low) * model.rate if low is not None and high is not None and low < high else None
         tested_distance = interval.tested_distance_limit_s
         tested_gap = interval.tested_bracketing_gap_limit_s
         if support == SupportKind.PREDICTED and (

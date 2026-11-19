@@ -1,7 +1,6 @@
 # Automatic wand analysis after capture ingestion
 
-The capture daemon automatically analyzes finalized captures when a measured wand target request
-is configured. It stores a qualified timing candidate and **never selects it**. This runs independently
+The capture daemon can analyze finalized captures when an explicit measured wand target request is configured. Analysis is off by default when no request is configured. It stores analysis/candidate evidence and **never selects it**. This runs independently
 of person detection, segmentation and Cutie. No new GUI screen or timing consumer behavior is added.
 
 ## Configuration
@@ -13,7 +12,7 @@ Add to the capture daemon TOML, using absolute paths:
 session_db = "D:/captures/session.db"
 auto_offload = true
 wand_request = "D:/captures/measured-wand-request.json"
-wand_workers = 3
+wand_workers = 4
 wand_resource_cap = 24
 # wand_output_dir = "D:/captures/wand-analysis"
 ```
@@ -22,9 +21,11 @@ wand_resource_cap = 24
 optional `options` (existing decoder options, for example the stop-aware profile). A full existing
 wand decode request also works: its `target` and `options` are used; its video list, run and emission
 IDs are not reused. The daemon builds a new capture-specific video list from registered files and
-explicit session intrinsics, and uses `capture:<capture ID>` as the relative emission group. Geometry
-and provenance must be supplied by the operator; presence of a file is not independent physical
-certification of its measurements.
+explicit session intrinsics, and uses `capture:<capture ID>` as the relative emission group. The target
+must match the assembled wand: marker linkage, all four ordered 14-LED banks, strip identity/direction
+and scale provenance must be reviewed. Re-characterize after any mechanical change; a target file
+existing does not prove that it matches the current assembly. Geometry and provenance must be supplied
+by the operator; presence of a file is not independent physical certification of its measurements.
 
 The optional compatible `sync-device` decoder must be installed as described in
 [Offline wand demonstrator](offline-wand-demonstrator.md). A missing decoder or missing target records
@@ -127,14 +128,9 @@ operational failure; it must be repaired before restartable analysis can proceed
 
 Resource bounds apply to wand analysis, not to unrelated pose or Cutie processes. Video decoding,
 ArUco tracking and fitting compete for CPU, memory bandwidth and RAM; pose may additionally need GPU
-resources. Three camera workers with cap 24 can use a substantial fraction of a workstation. Lower
-the cap or schedule the independent jobs sequentially if contention is unacceptable, and measure the
-whole-capture budget again. The scheduler does not reserve global resources for other applications.
+resources. Four workers with aggregate cap 24 map to six allocated slots per worker: five codec threads plus one OpenCV thread. In general, `per_worker = resource_cap // workers`, codec threads are `min(6, max(1, per_worker - 1))`, and OpenCV is limited to one thread. The measured four-camera, roughly 67 s run completed in 280 s and peaked at 11.08 GiB sampled aggregate working set (11.16 GiB private bytes). One camera at cap 7 completed in 168 s and peaked at 2.91 GiB. Use four workers/cap 24 only on a machine with adequate RAM and low competing load; lower the cap or schedule independent jobs sequentially under contention, and measure the whole-capture budget again. The scheduler does not reserve global resources for other applications.
 
-The retained real example completed analysis, validation and actual-session storage in about 246 s
-for a roughly 68 s three-camera take, below the 300 s comparison. Peak sampled parent-plus-child use
-was about 17.7 CPU cores and 8.4 GiB summed RSS (shared pages counted more than once). This was not a
-concurrent real pose/Cutie benchmark and does not establish throughput under such load.
+The earlier three-camera 009 run took 246 s for a roughly 68 s take. The newer four-camera 016 run took 280 s for about 67 s media, with an 11.08 GiB peak. This narrowly meets the five-minute target on the measured workstation; it is not a service guarantee. Neither measurement ran concurrently with real pose/Cutie workloads.
 
 ## Decisions still open
 

@@ -634,7 +634,8 @@ TimeMap::TimeMap(J document, std::string config_id) try
                 for (int i = first; i < stop && !has_bracketed_query; ++i) {
                     auto const pts = typed_ledger.frames[i].seconds;
                     auto const high = std::lower_bound(anchors.begin(), anchors.end(), pts);
-                    has_bracketed_query = high != anchors.begin() && high != anchors.end();
+                    has_bracketed_query =
+                        high != anchors.begin() && high != anchors.end() && *high != pts;
                 }
                 if (has_bracketed_query)
                     require(gap_limit.has_value(),

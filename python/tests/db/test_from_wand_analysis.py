@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Source-qualified multi-bank compilation without importing the decoder."""
 from copy import deepcopy
+from fractions import Fraction
 import json
 import os
 import subprocess
@@ -495,3 +496,34 @@ def test_unknown_native_producer_is_refused(bundle):
     request,result,args=bundle
     result['videos'][0]['file_producer']['name']='unregistered.decoder'
     with pytest.raises(ValueError,match='Qualified native producer'):compile_bundle(bundle)
+
+@pytest.mark.parametrize("exact_anchor", [True, False])
+def test_predicted_gap_requirement_matches_native(bundle, exact_anchor):
+    doc = compile_bundle(bundle)["time_map"]
+    video = doc["videos"]["video"]
+    interval = next(i for i in video["intervals"] if i["support_kind"] == "observed")
+    first = interval["first_frame"]
+    row = video["ledger"]["frames"][first]
+    pts = float(Fraction(row["pts"]) * Fraction(row["time_base"]))
+    interval.update(
+        end_frame=first + 1,
+        support_kind="predicted",
+        tested_distance_limit_s=1.0,
+        anchor_pts_s=[pts - 1, pts if exact_anchor else pts + 1],
+    )
+    video["intervals"] = [interval]
+    if exact_anchor:
+        TimeMap(doc)
+    else:
+        with pytest.raises(ValueError, match="Bracketed predictions require a tested gap limit"):
+            TimeMap(doc)
+    binary = os.environ.get("POSETRAK_TIME_MAP_CONFORMANCE")
+    if binary:
+        native = subprocess.run(
+            [binary], input=json.dumps([dict(document=doc, queries=[])]),
+            text=True, capture_output=True,
+        )
+        if exact_anchor:
+            assert native.returncode == 0, native.stderr
+        else:
+            assert "Bracketed predictions require a tested gap limit" in native.stderr

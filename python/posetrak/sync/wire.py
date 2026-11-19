@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Wire-only validation and ledger/translation serialization helpers."""
 
+from bisect import bisect_left
 from fractions import Fraction
 import hashlib
 import json
@@ -297,6 +298,14 @@ class _WireValidator:
                 if interval["support_kind"] == "predicted":
                     require(bool(anchors) and interval.get("tested_distance_limit_s") is not None,
                             "Predicted intervals require tested anchors and a distance limit")
+                    if interval.get("tested_bracketing_gap_limit_s") is None:
+                        for row in typed_rows[first:stop]:
+                            pts = row.seconds
+                            high = bisect_left(anchors, pts)
+                            require(
+                                high == 0 or high == len(anchors) or anchors[high] == pts,
+                                "Bracketed predictions require a tested gap limit",
+                            )
                 if interval["support_kind"] == "unqualified":
                     require(bool(interval.get("reason")), "Unqualified interval reason required")
                 typed_intervals.append(interval_value(interval))

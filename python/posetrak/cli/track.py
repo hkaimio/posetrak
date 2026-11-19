@@ -340,6 +340,8 @@ def _apply_assignment_options(
 @track_group.command("run")
 @click.option("--sequence", required=True, help="Pose observation sequence ID (prefix accepted).")
 @click.option("--skeleton", required=True, help="Skeleton ID (prefix accepted).")
+@click.option("--sync-config", "sync_config", default=None,
+              help="Immutable timing config for this run (defaults to the sequence's build-time config).")
 @click.option("--config", "base_config_id", default=None, help="Base tracker config ID (prefix accepted). Defaults used when omitted.")
 @click.option("--output-dir", default=None, help="Output directory. Default: <session-dir>/posetrak_results/<capture>/<skeleton>/tracking")
 @click.option("--person-id", default=0, show_default=True, type=int, help="Person index.")
@@ -399,6 +401,7 @@ def cmd_run(
     ctx: click.Context,
     sequence: str,
     skeleton: str,
+    sync_config: str | None,
     base_config_id: str | None,
     output_dir: str | None,
     person_id: int,
@@ -502,6 +505,20 @@ def cmd_run(
     ).fetchone()
     if seq_row is None:
         fail(f"Sequence '{sequence_id}' not found.")
+    run_sync_config_id = seq_row["sync_config_id"]
+    if sync_config is not None:
+        try:
+            run_sync_config_id = resolve_id_prefix(conn, "sync_configs", sync_config)
+        except ValueError as exc:
+            fail(str(exc))
+        selected_capture = conn.execute(
+            "SELECT shot_id FROM sync_configs WHERE id=?", (run_sync_config_id,)
+        ).fetchone()
+        sequence_capture = conn.execute(
+            "SELECT shot_id FROM pose_observation_sequences WHERE id=?", (sequence_id,)
+        ).fetchone()
+        if selected_capture is None or sequence_capture is None or selected_capture[0] != sequence_capture[0]:
+            fail("--sync-config must belong to the sequence's capture.")
     models = missing_pose_models(
         conn, sequence_id, conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone()[0])
     if models:
@@ -509,8 +526,8 @@ def cmd_run(
 
     # Cameras (for velocity-cameras resolution)
     seq_cameras: list[str] = []
-    if seq_row["sync_config_id"]:
-        seq_cameras = _get_sequence_cameras(conn, seq_row["sync_config_id"])
+    if run_sync_config_id:
+        seq_cameras = _get_sequence_cameras(conn, run_sync_config_id)
 
     vel_cam_labels: list[str] | None = None
     if velocity_cameras:
@@ -657,10 +674,13 @@ def cmd_run(
         skeleton_id,
         config_id,
         out_path,
+        sync_config_id=run_sync_config_id,
         binary_path=binary_path,
         person_id=person_id,
-        start_time=start_time if start_time is not None else seq_row["time_start_s"],
-        end_time=end_time if end_time is not None else seq_row["time_end_s"],
+        start_time=(start_time if start_time is not None else
+                    (None if run_sync_config_id != seq_row["sync_config_id"] else seq_row["time_start_s"])),
+        end_time=(end_time if end_time is not None else
+                  (None if run_sync_config_id != seq_row["sync_config_id"] else seq_row["time_end_s"])),
         smooth=not no_smooth,
         seg_run_id=seg_run_id,
         seg_mask_label=seg_label,
@@ -870,6 +890,8 @@ def resolve_trial_objects(
     help="Base tracker config ID (prefix accepted). Defaults to the trial's own "
          "resolved default (see 'Default tracker config' in the trial/capture panels).",
 )
+@click.option("--sync-config", "sync_config", default=None,
+              help="Immutable timing config for this run (defaults to each sequence's build-time config).")
 @click.option("--output-dir", default=None, help="Output directory. Default: <session-dir>/posetrak_results/<capture>/<trial>/tracking")
 @click.option("--no-smooth", is_flag=True, default=False, help="Disable RTS smoothing.")
 @click.option("--binary", default=None, help="Path to posetrak-tracker binary.")
@@ -882,6 +904,7 @@ def cmd_run_persons(
     start_time: float | None,
     end_time: float | None,
     base_config_id: str | None,
+    sync_config: str | None,
     output_dir: str | None,
     no_smooth: bool,
     binary: str | None,
@@ -943,12 +966,6 @@ def cmd_run_persons(
         fail(str(exc))
     names = [r.name for r in resolved]
 
-    # Subjects are stepped together, so they need one common time range.
-    range_start = max(r.time_start_s for r in resolved) if start_time is None else start_time
-    range_end = min(r.time_end_s for r in resolved) if end_time is None else end_time
-    if range_end <= range_start:
-        fail(f"The subjects' sequences do not overlap (start {range_start}, end {range_end}).")
-
     if base_config_id is not None:
         try:
             config_id = resolve_id_prefix(conn, "tracker_configs", base_config_id)
@@ -958,6 +975,33 @@ def cmd_run_persons(
         config_id = resolve_default_tracker_config(
             conn, trial_id=trial_id, skeleton_ids=[r.skeleton_id for r in resolved]
         )
+
+    run_sync_config_id = None
+    if sync_config is not None:
+        try:
+            run_sync_config_id = resolve_id_prefix(conn, "sync_configs", sync_config)
+        except ValueError as exc:
+            fail(str(exc))
+        trial_capture = conn.execute(
+            "SELECT capture_id FROM trials WHERE id=?", (trial_id,)
+        ).fetchone()
+        selected_capture = conn.execute(
+            "SELECT shot_id FROM sync_configs WHERE id=?", (run_sync_config_id,)
+        ).fetchone()
+        if trial_capture is None or selected_capture is None or trial_capture[0] != selected_capture[0]:
+            fail("--sync-config must belong to the trial's capture.")
+
+    # Subjects are stepped together, so they need one common time range. A run-pinned
+    # configuration can move observations relative to the build-time range; in that case
+    # leave defaults unset and let the C++ readers derive their ranges after re-timing.
+    if run_sync_config_id is None:
+        range_start = max(r.time_start_s for r in resolved) if start_time is None else start_time
+        range_end = min(r.time_end_s for r in resolved) if end_time is None else end_time
+        if range_end <= range_start:
+            fail(f"The subjects' sequences do not overlap (start {range_start}, end {range_end}).")
+    else:
+        range_start = start_time
+        range_end = end_time
 
     # Default output dir
     if output_dir:
@@ -1003,6 +1047,7 @@ def cmd_run_persons(
         start_time=range_start,
         end_time=range_end,
         smooth=not no_smooth,
+        sync_config_id=run_sync_config_id,
         on_progress=lambda line: click.echo(line, err=True),
     )
 

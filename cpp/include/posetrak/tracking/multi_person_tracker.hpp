@@ -119,6 +119,8 @@ struct PersonSpec {
 /// (single- or multi-person).
 struct BuildPersonContextOptions {
     std::string db_path;
+    /// Immutable timing config selected for this run; empty uses the sequence's build-time config.
+    std::string sync_config_id;
     double min_confidence = 0.1;
     std::vector<std::string> active_joint_groups;
     double override_start_time = std::numeric_limits<double>::quiet_NaN();

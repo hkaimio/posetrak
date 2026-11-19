@@ -223,12 +223,14 @@ class ReaderTiming {
         // Rows arrive in camera/frame order. Several dot rows can name the same frame.
         if (camera.has_policy_timing() && previous_camera_ == &camera && previous_frame_ == frame)
             return previous_time_;
+        previous_support_kind_.clear();
         auto resolved = resolve(camera, frame, legacy);
         previous_camera_ = &camera;
         previous_frame_ = frame;
         previous_time_ = resolved;
         return resolved;
     }
+    std::string const& last_support_kind() const { return previous_support_kind_; }
 
    private:
     std::optional<double> resolve(Camera const& camera, int frame, double legacy) {
@@ -272,6 +274,19 @@ class ReaderTiming {
                     report_.samples_truncated = true;
                 return std::nullopt;
             }
+            auto const& support = estimate.value().support_kind;
+            if (support) {
+                previous_support_kind_ = support_name(*support);
+                auto& counts = report_.support_counts;
+                auto it = std::find_if(counts.begin(), counts.end(), [&](auto const& count) {
+                    return count.video_id == video_id &&
+                           count.support_kind == support_name(*support);
+                });
+                if (it == counts.end())
+                    counts.push_back({camera_id, video_id, support_name(*support), 1});
+                else
+                    ++it->input_frames;
+            }
             time = *estimate.time_s();
         }
         if (window_ && !window_->contains(time)) {
@@ -295,6 +310,7 @@ class ReaderTiming {
     Camera const* previous_camera_ = nullptr;
     int previous_frame_ = 0;
     std::optional<double> previous_time_;
+    std::string previous_support_kind_;
 };
 
 template <class Payload, class Read>
@@ -995,7 +1011,8 @@ SequenceMetadata SessionReader::load_sequence_metadata(std::string const& sequen
 // ---------------------------------------------------------------------------
 
 std::map<std::string, Camera>
-SessionReader::load_cameras_for_sequence(std::string const& sequence_id) {
+SessionReader::load_cameras_for_sequence(std::string const& sequence_id,
+                                         std::optional<std::string> sync_config_override) {
     Stmt stmt(db_,
               "SELECT s.session_id, s.extrinsic_calibration_id, pos.sync_config_id"
               " FROM pose_observation_sequences pos"
@@ -1017,7 +1034,21 @@ SessionReader::load_cameras_for_sequence(std::string const& sequence_id) {
 
     std::string session_id = col_str(0, "session_id");
     std::string extrinsics_id = col_str(1, "extrinsic_calibration_id");
-    std::string sync_id = col_str(2, "sync_config_id");
+    std::string const sequence_sync_id = col_str(2, "sync_config_id");
+    std::string sync_id = sync_config_override.value_or(sequence_sync_id);
+    if (sync_id != sequence_sync_id) {
+        auto selected = policy_rows(db_, "SELECT shot_id FROM sync_configs WHERE id=?", {sync_id});
+        auto sequence_capture = policy_rows(
+            db_, "SELECT shot_id FROM pose_observation_sequences WHERE id=?", {sequence_id});
+        if (selected.size() != 1 || sequence_capture.size() != 1 ||
+            selected[0][0] != sequence_capture[0][0])
+            throw ProducerBindingError(
+                "Selected timing configuration does not belong to this sequence capture",
+                "producer_capture");
+        if (SyncConfigRepository(db_).inspect(sync_id).format == SyncFormat::LegacyAnchors)
+            throw ProducerBindingError("Legacy timing cannot retime this sequence",
+                                       "unsupported_retiming");
+    }
 
     return load_cameras(session_id, extrinsics_id, sync_id);
 }
@@ -1698,6 +1729,7 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
             return;
         }
         base_timestamp_s = *mapped_time;
+        auto const timing_support_kind = resolve_time.last_support_kind();
         // The windowed choice of keypoint candidates replaces the stored keypoints by its picks.
         if (row_overrides != nullptr) {
             if (auto cam_rows = row_overrides->rows.find(group_inst_id);
@@ -1801,6 +1833,7 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
             obs.marker_id = *marker_idx_opt;
             obs.frame_idx = group_frame;
             obs.timestamp = base_timestamp_s;
+            obs.timing_support_kind = timing_support_kind;
             obs.position_distorted =
                 Eigen::Vector2d(merged[static_cast<size_t>(i)].x, merged[static_cast<size_t>(i)].y);
             // When pixels_are_undistorted, coordinates are already in K_new space;
@@ -2027,29 +2060,45 @@ bool SessionReader::load_pixels_are_undistorted(std::string const& sequence_id) 
     return pixels_are_undistorted;
 }
 
-std::shared_ptr<SyncJobContext const>
-SessionReader::build_sync_job(std::string const& sequence_id,
-                              std::map<std::string, Camera> const& cameras,
-                              ConsumerRequirements requirements) {
+std::shared_ptr<SyncJobContext const> SessionReader::build_sync_job(
+    std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
+    ConsumerRequirements requirements, std::optional<std::string> sync_config_override) {
     auto configs = policy_rows(
         db_,
         "SELECT seq.sync_config_id,seq.shot_id,cfg.shot_id FROM pose_observation_sequences seq "
         "JOIN sync_configs cfg ON cfg.id=seq.sync_config_id WHERE seq.id=?",
         {sequence_id});
-    if (configs.empty() ||
-        SyncConfigRepository(db_).inspect(configs[0][0].get<std::string>()).format ==
-            SyncFormat::LegacyAnchors) {
+    if (configs.empty()) {
+        if (has_policy_cameras(cameras))
+            throw ProducerBindingError("Missing sequence timing configuration", "producer_config");
+        return {};
+    }
+    auto const sequence_config = configs[0][0].get<std::string>();
+    auto const config = sync_config_override.value_or(sequence_config);
+    auto selected = policy_rows(db_, "SELECT shot_id FROM sync_configs WHERE id=?", {config});
+    if (selected.size() != 1 || selected[0][0] != configs[0][1])
+        throw ProducerBindingError(
+            "Selected timing configuration does not belong to this sequence capture",
+            "producer_capture");
+    auto const selected_format = SyncConfigRepository(db_).inspect(config).format;
+    if (selected_format == SyncFormat::LegacyAnchors) {
+        if (config != sequence_config)
+            throw ProducerBindingError("Legacy timing cannot retime this sequence",
+                                       "unsupported_retiming");
         if (has_policy_cameras(cameras))
             throw ProducerBindingError(
                 "Consumer camera map does not match the sequence timing policy", "producer_config");
         return {};
     }
-    auto const config = configs[0][0].get<std::string>();
     if (configs[0][1] != configs[0][2])
         throw ProducerBindingError("Sequence/capture timing association mismatch",
                                    "producer_capture");
-    if (SyncConfigRepository(db_).inspect(config).format == SyncFormat::PolicyRecordingMap)
+    if (selected_format == SyncFormat::PolicyRecordingMap) {
+        if (config != sequence_config)
+            throw ProducerBindingError("Recording-map retiming is not supported",
+                                       "unsupported_retiming");
         return recording_job(db_, sequence_id, config, cameras, std::move(requirements));
+    }
     auto rows = policy_rows(
         db_,
         "SELECT ci.label,cv.id,ci.id,p.ledger_id,p.index_space_id,p.verification_json "
@@ -2114,8 +2163,9 @@ SessionReader::load_instance_camera_map(std::string const& sequence_id,
                                         std::map<std::string, Camera> const& cameras,
                                         SyncJobContext const* job) {
     auto configs = policy_rows(db_,
-                               "SELECT seq.sync_config_id FROM pose_observation_sequences seq "
-                               "JOIN sync_configs cfg ON cfg.id=seq.sync_config_id WHERE seq.id=?",
+                               "SELECT seq.sync_config_id,seq.shot_id "
+                               "FROM pose_observation_sequences seq "
+                               "WHERE seq.id=?",
                                {sequence_id});
     if (job) {
         auto const& data = job->value();
@@ -2124,7 +2174,10 @@ SessionReader::load_instance_camera_map(std::string const& sequence_id,
         if (owner.value().owner_id != sequence_id)
             throw ProducerBindingError("Timing job belongs to a different sequence",
                                        "owner_mismatch");
-        if (configs.size() != 1 || configs[0][0] != data.config_id)
+        auto timing_capture =
+            policy_rows(db_, "SELECT shot_id FROM sync_configs WHERE id=?", {data.config_id});
+        if (configs.size() != 1 || timing_capture.size() != 1 ||
+            configs[0][1] != timing_capture[0][0])
             throw ProducerBindingError("Timing job no longer matches the sequence configuration",
                                        "producer_config");
         std::unordered_map<std::string, Camera const*> result;
@@ -2216,12 +2269,14 @@ SessionReader::read_unlabeled_candidates_impl(ObservationQuery const& query,
         auto mapped_time = resolve_time(*camera, video_frame, timestamp_s);
         if (!mapped_time)
             continue;
+        auto const timing_support_kind = resolve_time.last_support_kind();
         timestamp_s = *mapped_time;
         for (auto const& c : db::decode_dot_candidates(blob_data, blob_bytes)) {
             UnlabeledCandidate cand;
             cand.camera_id = camera->id();
             cand.frame_idx = video_frame;
             cand.timestamp = timestamp_s;
+            cand.timing_support_kind = timing_support_kind;
             cand.position_distorted = Eigen::Vector2d(c.px, c.py);
             cand.position = pixels_are_undistorted ? cand.position_distorted
                                                    : camera->undistort(cand.position_distorted);
@@ -2334,6 +2389,7 @@ KeypointCandidates SessionReader::read_keypoint_candidates_impl(
         auto mapped_time = resolve_time(*camera, video_frame, sqlite3_column_double(stmt.ptr, 2));
         if (!mapped_time)
             continue;
+        auto const timing_support_kind = resolve_time.last_support_kind();
         double const timestamp_s = *mapped_time;
         double const crop_scale = sqlite3_column_double(stmt.ptr, 4);
         for (auto const& c : db::decode_kp_candidates(sqlite3_column_blob(stmt.ptr, 3),
@@ -2345,6 +2401,7 @@ KeypointCandidates SessionReader::read_keypoint_candidates_impl(
             cand.camera_id = camera->id();
             cand.frame_idx = video_frame;
             cand.timestamp = timestamp_s;
+            cand.timing_support_kind = timing_support_kind;
             cand.position_distorted = Eigen::Vector2d(c.x, c.y);
             cand.position = pixels_are_undistorted ? cand.position_distorted
                                                    : camera->undistort(cand.position_distorted);
@@ -2531,6 +2588,12 @@ SessionReader::read_keypoint_choice_data(ObservationQuery const& query, SyncJobC
 void emit_timing_report(TimingReport const& report) noexcept {
     try {
         auto const& r = report.value();
+        for (auto const& count : r.support_counts)
+            fmt::print(stderr,
+                       "Timing support: sequence={} consumer={} camera={} video={} "
+                       "support={} frames={}\n",
+                       r.sequence_id, r.reader, count.camera_id, count.video_id, count.support_kind,
+                       count.input_frames);
         for (auto const& count : r.counts)
             fmt::print(stderr,
                        "Timing rejection: sequence={} consumer={} camera={} video={} "

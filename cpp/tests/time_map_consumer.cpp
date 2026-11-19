@@ -11,10 +11,14 @@ nlohmann::json report_wire(posetrak::TimingReport const& report) {
     auto counts = nlohmann::json::object();
     for (auto const& c : r.counts)
         counts[c.reason.wire_reason] = c.input_frames;
+    auto support = nlohmann::json::object();
+    for (auto const& c : r.support_counts)
+        support[c.support_kind] = c.input_frames;
     return {{"input_frames", r.input_frames},
             {"kept_frames", r.kept_frames},
             {"outside_window_frames", r.outside_window_frames},
             {"counts", counts},
+            {"support_counts", support},
             {"sample_count", r.estimate_samples.size()},
             {"samples_truncated", r.samples_truncated}};
 }
@@ -52,17 +56,18 @@ int main(int argc, char** argv) {
         if (!refused)
             throw std::runtime_error("Repository admitted unsupported capabilities");
         posetrak::SessionReader reader(argv[1]);
-        auto cameras = reader.load_cameras("session", "extrinsics", argv[3]);
+        auto cameras = reader.load_cameras_for_sequence("seq", std::string(argv[3]));
         auto const& camera = cameras.begin()->second;
-        auto job = reader.build_sync_job("seq", cameras);
+        auto job = reader.build_sync_job("seq", cameras, {}, std::string(argv[3]));
         using posetrak::ObservationSource;
         auto clock = job->bind_video("video");
+        bool const retimed = reader.load_sequence_metadata("seq").sync_config_id != argv[3];
         auto support = nlohmann::json::array();
         for (auto const& interval : clock.support_intervals()) {
             auto const& r = interval.value();
             support.push_back({r.first_frame, r.end_frame, r.usable, r.reason.wire_reason});
         }
-        auto selected = clock.frame_at_time(-1.9975);
+        auto selected = clock.frame_at_time(retimed ? -1.9675 : -1.9975);
         posetrak::ObservationQuery labelled_query{"seq", {}, "person", ObservationSource::Body, {}};
         posetrak::ObservationQuery dot_query{"seq", {}, {}, ObservationSource::Dots, {}};
         posetrak::ObservationQuery kp_query{
@@ -89,8 +94,9 @@ int main(int argc, char** argv) {
         auto rows = [](auto const& observations) {
             auto output = nlohmann::json::array();
             for (auto const& observation : observations)
-                output.push_back(
-                    {{"frame", observation.frame_idx}, {"time_s", observation.timestamp}});
+                output.push_back({{"frame", observation.frame_idx},
+                                  {"time_s", observation.timestamp},
+                                  {"support_kind", observation.timing_support_kind}});
             return output;
         };
         auto labelled = reader.read_observations(labelled_query, job.get(), cameras, skeleton,
@@ -101,7 +107,9 @@ int main(int argc, char** argv) {
         for (auto const& observation : sequence->observations) {
             auto& target =
                 observation.mode == posetrak::MeasurementMode::PAIR_DIFF ? pairs : positions;
-            target.push_back({{"frame", observation.frame_idx}, {"time_s", observation.timestamp}});
+            target.push_back({{"frame", observation.frame_idx},
+                              {"time_s", observation.timestamp},
+                              {"support_kind", observation.timing_support_kind}});
         }
         auto const index =
             document.at("videos").at("video").at("ledger").at("id").get<std::string>();
@@ -125,7 +133,18 @@ int main(int argc, char** argv) {
         auto choices = reader.read_keypoint_choice_data(kp_query, job.get(), cameras, skeleton);
         auto dots = reader.read_unlabeled_candidates(dot_query, job.get(), cameras);
         labelled_query.shared_window = dot_query.shared_window = kp_query.shared_window = window;
-        auto windowed = reader.read_observations(labelled_query, job.get(), cameras, skeleton);
+        auto windowed_labelled = nlohmann::json::array();
+        auto retimed_boundary = nlohmann::json::array();
+        if (retimed) {
+            labelled_query.shared_window = posetrak::SharedTimeWindow{-1.90, -1.85};
+            auto result = reader.read_observations(labelled_query, job.get(), cameras, skeleton);
+            retimed_boundary =
+                rows(result.payload.get_sequence(cameras.begin()->first)->observations);
+        } else {
+            auto result = reader.read_observations(labelled_query, job.get(), cameras, skeleton);
+            windowed_labelled =
+                rows(result.payload.get_sequence(cameras.begin()->first)->observations);
+        }
         auto windowed_dots = reader.read_unlabeled_candidates(dot_query, job.get(), cameras);
         auto windowed_kp = reader.read_keypoint_candidates(kp_query, job.get(), cameras, skeleton);
         auto const& metrics = reader.sync_load_metrics();
@@ -157,8 +176,8 @@ int main(int argc, char** argv) {
             {"keypoints", rows(candidates.payload.candidates)},
             {"windowed_keypoints", rows(windowed_kp.payload.candidates)},
             {"openpose", rows(imported.observations)},
-            {"windowed_labelled",
-             rows(windowed.payload.get_sequence(cameras.begin()->first)->observations)},
+            {"windowed_labelled", windowed_labelled},
+            {"retimed_boundary", retimed_boundary},
             {"point_query",
              point}}.dump();
     } catch (posetrak::ObservationReadError const& error) {

@@ -91,6 +91,7 @@ def run_tracker(
     config_id: str,
     output_dir: Path,
     *,
+    sync_config_id: str | None = None,
     binary_path: Path | None = None,
     person_id: int = 0,
     start_time: float | None = None,
@@ -181,6 +182,8 @@ def run_tracker(
         "--person-id", str(person_id),
         "--output-dir", str(output_dir),
     ]
+    if sync_config_id is not None:
+        args += ["--sync-config", sync_config_id]
     if start_time is not None:
         args += ["--start-time", str(start_time)]
     if end_time is not None:
@@ -243,6 +246,7 @@ def _build_multi_person_args(
     end_time: float | None,
     smooth: bool,
     joint_groups: list[str] | None = None,
+    sync_config_id: str | None = None,
 ) -> list[str]:
     """Build the CLI argument list for a ``--person``-mode multi-person run.
 
@@ -256,6 +260,8 @@ def _build_multi_person_args(
         "--session-db", str(session_path),
         "--output-dir", str(output_dir),
     ]
+    if sync_config_id is not None:
+        args += ["--sync-config", sync_config_id]
     for p in persons:
         args += ["--person", p.sequence_id, p.skeleton_id, p.config_id, str(p.person_id)]
     for index, p in enumerate(persons):
@@ -282,6 +288,7 @@ def run_multi_person_tracker(
     end_time: float | None = None,
     smooth: bool = True,
     joint_groups: list[str] | None = None,
+    sync_config_id: str | None = None,
     on_progress: Callable[[str], None] | None = None,
 ) -> MultiPersonResult:
     """Run the posetrak-tracker binary in ``--person`` multi-person mode.
@@ -329,6 +336,7 @@ def run_multi_person_tracker(
         binary, session_path, persons, output_dir,
         start_time=start_time, end_time=end_time, smooth=smooth,
         joint_groups=joint_groups,
+        sync_config_id=sync_config_id,
     )
 
     run_ids: list[str | None] = [None] * len(persons)

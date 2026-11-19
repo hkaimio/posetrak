@@ -34,6 +34,8 @@ struct Observation {
     int marker_id;     ///< Marker identifier
     int frame_idx;     ///< Camera-specific frame number
     double timestamp;  ///< Time in seconds
+    /// Support classification from the run-pinned time map; empty for legacy timestamps.
+    std::string timing_support_kind;
 
     Eigen::Vector2d position;            ///< Undistorted pixel coordinates (for UKF)
     Eigen::Vector2d position_distorted;  ///< Original distorted coordinates (for diagnostics)

@@ -50,7 +50,9 @@ class ObservationReadError(ValueError):
         self.report = report
 
 
-def build_sync_job(session, sequence_id, *, video_ids=None, requirements=None):
+def build_sync_job(
+    session, sequence_id, *, video_ids=None, requirements=None, sync_config_id=None
+):
     row = session.execute(
         "SELECT seq.sync_config_id,seq.shot_id,config.shot_id FROM pose_observation_sequences seq JOIN sync_configs config ON config.id=seq.sync_config_id WHERE seq.id=?",
         (sequence_id,),
@@ -59,11 +61,25 @@ def build_sync_job(session, sequence_id, *, video_ids=None, requirements=None):
         raise ProducerBindingError(
             "Sequence/capture configuration mismatch", code="sequence_mismatch"
         )
-    config, capture_id = row[0], row[1]
+    built_with_config, capture_id = row[0], row[1]
+    config = sync_config_id or built_with_config
+    selected = session.execute(
+        "SELECT shot_id FROM sync_configs WHERE id=?", (config,)
+    ).fetchall()
+    if len(selected) != 1 or selected[0][0] != capture_id:
+        raise ProducerBindingError(
+            "Selected timing configuration does not belong to this sequence capture",
+            code="sequence_mismatch",
+        )
     from .sync_repository import SyncConfigRepository
     from .recording_policy import FORMAT, load_recording_job
     repository = SyncConfigRepository(session)
     if repository._header(config)[1] == FORMAT:
+        if config != built_with_config:
+            raise ProducerBindingError(
+                "A sequence-built recording map cannot be replaced by another config",
+                code="unsupported_retiming",
+            )
         if video_ids is not None:
             raise ProducerBindingError('Select recording owners rather than child files', code='recording_binding_required')
         return load_recording_job(session,sequence_id,repository.load_recording(config),requirements=requirements)
@@ -131,8 +147,21 @@ def read_labelled_observations(session, query, job, *, sample_limit=0):
         "SELECT sync_config_id,pixels_are_undistorted FROM pose_observation_sequences WHERE id=?",
         (query.sequence_id,),
     ).fetchone()
-    if row is None or row[0] != job.config_id:
-        raise ProducerBindingError("Query configuration mismatch", code="configuration_mismatch")
+    if row is None:
+        raise ProducerBindingError("Sequence not found", code="sequence_mismatch")
+    if row[0] != job.config_id:
+        owner = session.execute(
+            "SELECT shot_id FROM pose_observation_sequences WHERE id=?",
+            (query.sequence_id,),
+        ).fetchone()
+        selected = session.execute(
+            "SELECT shot_id FROM sync_configs WHERE id=?", (job.config_id,)
+        ).fetchall()
+        if owner is None or len(selected) != 1 or owner[0] != selected[0][0]:
+            raise ProducerBindingError(
+                "Timing configuration does not belong to the sequence capture",
+                code="configuration_mismatch",
+            )
     person = _person(session, query)
     clocks = {p.camera_id: job.bind_video(p.video_id) for p in job.producers}
     frames = []

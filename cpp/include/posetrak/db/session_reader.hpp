@@ -79,6 +79,9 @@ struct UnlabeledCandidate {
     int camera_id;
     int frame_idx;
     double timestamp;
+    /// Timing support attached to this source frame by the run-pinned time map.
+    /// Empty for legacy timing without a support classification.
+    std::string timing_support_kind;
     Eigen::Vector2d position;            ///< Undistorted pixels, matches Observation::position
     Eigen::Vector2d position_distorted;  ///< Original distorted pixels, for diagnostics
     /// No per-candidate detector confidence exists in the underlying blob (unlike a
@@ -205,6 +208,10 @@ struct TimingCount {
     TimingReason reason;
     std::size_t input_frames;
 };
+struct TimingSupportCount {
+    std::string camera_id, video_id, support_kind;
+    std::size_t input_frames;
+};
 struct TimingSample {
     std::string video_id;
     int producer_ordinal;
@@ -214,6 +221,7 @@ struct TimingReportData {
     std::string sequence_id, reader;
     std::size_t input_frames = 0, kept_frames = 0, outside_window_frames = 0;
     std::vector<TimingCount> counts;
+    std::vector<TimingSupportCount> support_counts;
     std::vector<TimingSample> estimate_samples;
     bool samples_truncated = false;
 };
@@ -310,7 +318,9 @@ class SessionReader {
     ///
     /// @param sequence_id pose_observation_sequences primary key
     /// @return Map from camera label to Camera (ordered by label for deterministic ID assignment)
-    std::map<std::string, Camera> load_cameras_for_sequence(std::string const& sequence_id);
+    std::map<std::string, Camera>
+    load_cameras_for_sequence(std::string const& sequence_id,
+                              std::optional<std::string> sync_config_override = std::nullopt);
 
     /// @brief Load cameras for a session with calibration and sync data applied
     ///
@@ -460,7 +470,8 @@ class SessionReader {
     // Build once from the snapshot loaded during camera setup. Null denotes legacy timing.
     std::shared_ptr<SyncJobContext const>
     build_sync_job(std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
-                   ConsumerRequirements requirements = {});
+                   ConsumerRequirements requirements = {},
+                   std::optional<std::string> sync_config_override = std::nullopt);
     TimedReadResult<ObservationSet>
     read_observations(ObservationQuery const&, SyncJobContext const*,
                       std::map<std::string, Camera> const&, Skeleton const&,

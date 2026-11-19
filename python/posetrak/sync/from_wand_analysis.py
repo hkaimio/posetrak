@@ -883,7 +883,13 @@ def _compile_model(domain, video, result, epoch_shift_s):
 
 
 def _held_out_prediction_limits(domain, domain_rows, evidence):
-    """Return conservative anchor-distance limits from max-error held-out rows."""
+    """Return limits from held-out evidence relative to clock-fit anchors.
+
+    Held-out observations must not serve as their own test anchors, and their
+    eligibility must not depend on the absolute residual being tested. Require
+    two accepted banks that agree with one another; the common residual of
+    those banks is then the independent model-error measurement.
+    """
     if not evidence or domain["clock"] is None:
         return {}
     dom = domain["pts_segment"]
@@ -891,23 +897,32 @@ def _held_out_prediction_limits(domain, domain_rows, evidence):
     keys = ("ordinals", "training", "support_code", "shape_accepted", "phase_residual_ms")
     if any(prefix + key not in evidence for key in keys):
         return {}
-    anchor_ordinals = sorted({n for span in domain["evidence_ranges"]
-                              if span["reason"] == "observed"
-                              for n in (span["first_frame"], span["end_frame"] - 1)})
+    ordinals = np.asarray(evidence[prefix + "ordinals"], dtype=np.int64)
+    training = np.asarray(evidence[prefix + "training"], dtype=bool)
+    support_code = np.asarray(evidence[prefix + "support_code"], dtype=np.int64)
+    # Only observations used by the fitting split are clock anchors here.
+    # Held-out observed spans may later be runtime anchors, but cannot validate
+    # their own distance envelope.
+    anchor_ordinals = sorted(
+        set(int(n) for n in ordinals[training & (support_code == 1)])
+    )
     rows_by_ordinal = {row["ordinal"]: row for row in domain_rows}
     anchor_pts = sorted(float(Fraction(rows_by_ordinal[n]["pts"]) * Fraction(rows_by_ordinal[n]["time_base"]))
                         for n in anchor_ordinals if n in rows_by_ordinal)
     if not anchor_pts:
         return {}
     tested = {"interpolation": [], "before": [], "after": []}
-    for i, ordinal in enumerate(evidence[prefix + "ordinals"]):
-        if evidence[prefix + "training"][i] or evidence[prefix + "support_code"][i] != 1:
+    for i, ordinal in enumerate(ordinals):
+        if training[i]:
             continue
         accepted = evidence[prefix + "shape_accepted"][i]
         q = evidence[prefix + "phase_residual_ms"][i, accepted]
-        if not len(q):
+        if len(q) < 2:
             continue
         unwrapped = q[0] + (q - q[0] + 6) % 12 - 6
+        # Bank-to-bank agreement is invariant to the common clock residual.
+        if float(np.ptp(unwrapped)) > 1.0 + 1e-9:
+            continue
         error = abs(float((np.median(unwrapped) + 6) % 12 - 6))
         row = rows_by_ordinal.get(int(ordinal))
         if row is None:
@@ -951,7 +966,7 @@ def _held_out_prediction_limits(domain, domain_rows, evidence):
         "interpolation_gap_s": min(6.0, gap_limit) if gap_limit is not None else None,
         "extrapolation_before_s": min(18.0, radius(tested["before"]) or 0.0) or None,
         "extrapolation_after_s": min(18.0, radius(tested["after"]) or 0.0) or None,
-        "evidence": "held_out_observed_tier_max_v1",
+        "evidence": "held_out_fit_anchor_bank_coherence_max_v2",
     }
 
 

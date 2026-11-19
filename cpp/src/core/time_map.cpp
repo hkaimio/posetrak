@@ -630,7 +630,13 @@ TimeMap::TimeMap(J document, std::string config_id) try
             if (support == SupportKind::Predicted) {
                 require(!anchors.empty() && distance_limit,
                         "Predicted intervals require tested anchors and a distance limit");
-                if (anchors.size() > 1)
+                bool has_bracketed_query = false;
+                for (int i = first; i < stop && !has_bracketed_query; ++i) {
+                    auto const pts = typed_ledger.frames[i].seconds;
+                    auto const high = std::lower_bound(anchors.begin(), anchors.end(), pts);
+                    has_bracketed_query = high != anchors.begin() && high != anchors.end();
+                }
+                if (has_bracketed_query)
                     require(gap_limit.has_value(),
                             "Bracketed predictions require a tested gap limit");
             }

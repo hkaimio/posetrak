@@ -972,21 +972,19 @@ static void mark_runs_failed(std::string const& db_path, std::vector<std::string
     }
 }
 
-static int run_track_from_db(std::string const& db_path, std::string const& sequence_id,
-                             std::string const& skeleton_id, std::string const& config_id,
-                             std::string const& output_dir, bool verbose, bool quiet,
-                             bool smooth_output, bool debug_output, bool debug_init,
-                             double min_confidence, int person_id,
-                             std::vector<std::string> const& active_joint_groups,
-                             double override_start_time = std::numeric_limits<double>::quiet_NaN(),
-                             double override_end_time = std::numeric_limits<double>::quiet_NaN(),
-                             std::optional<Eigen::Vector3d> const& seed_position = std::nullopt,
-                             int trace_assignment_start = -1, int trace_assignment_end = -1,
-                             std::string const& seg_run_id = "", int seg_mask_label = 0,
-                             std::string const& tracklet_assignments_path = "",
-                             int seg_revision = -1, std::string const& kp_choice_model_path = "",
-                             double kp_confidence_scale = 5.0,
-                             std::string const& kp_choice_dump_path = "") {
+static int run_track_from_db(
+    std::string const& db_path, std::string const& sequence_id, std::string const& skeleton_id,
+    std::string const& config_id, std::string const& output_dir, bool verbose, bool quiet,
+    bool smooth_output, bool debug_output, bool debug_init, double min_confidence, int person_id,
+    std::vector<std::string> const& active_joint_groups,
+    double override_start_time = std::numeric_limits<double>::quiet_NaN(),
+    double override_end_time = std::numeric_limits<double>::quiet_NaN(),
+    std::optional<Eigen::Vector3d> const& seed_position = std::nullopt,
+    int trace_assignment_start = -1, int trace_assignment_end = -1,
+    std::string const& seg_run_id = "", int seg_mask_label = 0,
+    std::string const& tracklet_assignments_path = "", int seg_revision = -1,
+    std::string const& kp_choice_model_path = "", double kp_confidence_scale = 5.0,
+    std::string const& kp_choice_dump_path = "", std::string const& sync_config_id = "") {
     std::vector<std::string> run_ids;  // runs to mark failed when tracking throws
     try {
         // The mask gate reads every mask at one revision, fixed here before anything else so a
@@ -1011,6 +1009,7 @@ static int run_track_from_db(std::string const& db_path, std::string const& sequ
 
         BuildPersonContextOptions opts;
         opts.db_path = db_path;
+        opts.sync_config_id = sync_config_id;
         opts.min_confidence = min_confidence;
         opts.active_joint_groups = active_joint_groups;
         opts.override_start_time = override_start_time;
@@ -1218,12 +1217,13 @@ static int run_multi_person_track_from_db(
     std::string const& db_path, std::vector<PersonSpec> const& specs, std::string const& output_dir,
     bool verbose, bool quiet, bool smooth_output, bool debug_output, bool debug_init,
     double min_confidence, std::vector<std::string> const& active_joint_groups,
-    double override_start_time, double override_end_time,
+    double override_start_time, double override_end_time, std::string const& sync_config_id,
     std::string const& kp_choice_model_path = "", double kp_confidence_scale = 5.0) {
     std::vector<std::string> run_ids;  // runs to mark failed when tracking throws
     try {
         BuildPersonContextOptions opts;
         opts.db_path = db_path;
+        opts.sync_config_id = sync_config_id;
         opts.min_confidence = min_confidence;
         opts.active_joint_groups = active_joint_groups;
         opts.override_start_time = override_start_time;
@@ -1306,6 +1306,7 @@ int main(int argc, char* argv[]) {
     std::string db_sequence_id;
     std::string db_skeleton_id;
     std::string db_config_id;
+    std::string db_sync_config_id;
     std::string db_output_dir = "tracking_output";
     double db_min_confidence = 0.1;
     int db_person_id = 0;
@@ -1353,6 +1354,9 @@ int main(int argc, char* argv[]) {
                           "Pose observation sequence ID (required with --session-db)");
     track_cmd->add_option("--skeleton", db_skeleton_id, "Skeleton ID");
     track_cmd->add_option("--tracker-config", db_config_id, "Tracker config ID");
+    track_cmd->add_option(
+        "--sync-config", db_sync_config_id,
+        "Immutable timing config for this run (defaults to the sequence's build-time config)");
     track_cmd->add_option("--output-dir", db_output_dir,
                           "Output directory for DB mode (default: tracking_output)");
     track_cmd->add_option("--min-confidence", db_min_confidence,
@@ -1498,7 +1502,7 @@ int main(int argc, char* argv[]) {
             return run_multi_person_track_from_db(
                 db_path, specs, db_output_dir, verbose, quiet, smooth_output, debug_output,
                 debug_init, db_min_confidence, db_active_joint_groups, db_start_time, db_end_time,
-                db_kp_choice_model, db_kp_confidence_scale);
+                db_sync_config_id, db_kp_choice_model, db_kp_confidence_scale);
         } else if (!db_path.empty()) {
             // DB mode: validate required DB args
             if (db_sequence_id.empty() || db_skeleton_id.empty() || db_config_id.empty()) {
@@ -1523,7 +1527,7 @@ int main(int argc, char* argv[]) {
                 db_active_joint_groups, db_start_time, db_end_time, seed_position,
                 db_trace_assignment_start, db_trace_assignment_end, db_seg_run_id,
                 db_seg_mask_label, db_tracklet_assignments, db_seg_revision, db_kp_choice_model,
-                db_kp_confidence_scale, db_kp_choice_dump);
+                db_kp_confidence_scale, db_kp_choice_dump, db_sync_config_id);
         } else {
             if (track_config.empty()) {
                 fmt::print(stderr, "Error: config file required when not using --session-db\n");

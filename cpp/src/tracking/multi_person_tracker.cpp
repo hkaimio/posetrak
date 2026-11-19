@@ -278,21 +278,27 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // Load sequence info
     auto seq_info = reader.load_sequence_info(full_sequence_id);
 
-    // Load cameras (derives session/extrinsics/sync from the sequence record)
+    // Keep the sequence's sync_config_id as build-time provenance, while this run may pin a
+    // different immutable configuration for its in-memory frame-time lookup.
+    auto seq_meta = reader.load_sequence_metadata(full_sequence_id);
+    std::string const run_sync_config_id =
+        opts.sync_config_id.empty() ? seq_meta.sync_config_id : opts.sync_config_id;
+
+    // Load cameras and source-frame timing for the immutable config selected by this run.
     if (!quiet) {
         fmt::print("Loading cameras for sequence '{}'\n", full_sequence_id);
     }
-    ctx->cameras_by_name = reader.load_cameras_for_sequence(full_sequence_id);
-    ctx->timing_job = reader.build_sync_job(full_sequence_id, ctx->cameras_by_name);
+    ctx->cameras_by_name = reader.load_cameras_for_sequence(full_sequence_id, run_sync_config_id);
+    ctx->timing_job =
+        reader.build_sync_job(full_sequence_id, ctx->cameras_by_name, {}, run_sync_config_id);
     if (!quiet) {
         fmt::print("  Loaded {} cameras\n", ctx->cameras_by_name.size());
     }
 
-    // Load sequence metadata (session_id, extrinsic_calibration_id, sync_config_id)
-    auto seq_meta = reader.load_sequence_metadata(full_sequence_id);
+    // Load sequence metadata (session_id, extrinsic_calibration_id, build-time sync config)
     ctx->session_id = seq_meta.session_id;
     ctx->extrinsic_calibration_id = seq_meta.extrinsic_calibration_id;
-    ctx->sync_config_id = seq_meta.sync_config_id;
+    ctx->sync_config_id = run_sync_config_id;
 
     // Load observations
     if (!quiet) {
@@ -410,9 +416,27 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
         }
     }
 
+    std::optional<double> retimed_start;
+    std::optional<double> retimed_end;
+    if (run_sync_config_id != seq_meta.sync_config_id) {
+        auto include_time = [&](double time) {
+            retimed_start = retimed_start ? std::min(*retimed_start, time) : time;
+            retimed_end = retimed_end ? std::max(*retimed_end, time) : time;
+        };
+        if (!ctx->observations.empty()) {
+            include_time(ctx->observations.min_time());
+            include_time(ctx->observations.max_time());
+        }
+        for (auto const& candidate : ctx->unlabeled_candidates)
+            include_time(candidate.timestamp);
+        for (auto const& [camera_id, candidates] : ctx->unlabeled_candidates_by_camera)
+            for (auto const& candidate : candidates)
+                include_time(candidate.timestamp);
+    }
+
     // Determine effective end time
-    double end_time =
-        std::isnan(opts.override_end_time) ? seq_info.time_end_s : opts.override_end_time;
+    double end_time = std::isnan(opts.override_end_time) ? retimed_end.value_or(seq_info.time_end_s)
+                                                         : opts.override_end_time;
     if (end_time < 0.0) {
         end_time = ctx->observations.max_time();
     }
@@ -435,7 +459,7 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
         }
         std::sort(cam_starts.begin(), cam_starts.end());
 
-        double seq_start = seq_info.time_start_s;
+        double seq_start = retimed_start.value_or(seq_info.time_start_s);
         if (static_cast<int>(cam_starts.size()) >= n_needed) {
             // Nth smallest start time: earliest point where N cameras have at least one
             // observation.  Find which tracker step window [seq_start + k*dt, seq_start +
@@ -490,7 +514,7 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // Create result writer (writes tracking results to the session DB alongside CSV output)
     ctx->result_writer =
         std::make_unique<ResultWriter>(db_path, full_sequence_id, full_skeleton_id, full_config_id,
-                                       seq_meta.extrinsic_calibration_id, seq_meta.sync_config_id,
+                                       seq_meta.extrinsic_calibration_id, run_sync_config_id,
                                        spec.person_id, ctx->cameras_by_name, ctx->skeleton);
 
     // Create tracker

@@ -230,6 +230,65 @@ def test_mapped_window_and_subject_selector(labelled_session):
         )
 
 
+def test_alternate_config_retimes_before_window_selection_and_preserves_edits(
+    labelled_session,
+):
+    data = document()
+    data["videos"]["video"]["models"][0]["offset_s"] += 0.03
+    selected = import_time_map(labelled_session, "capture", data, verify_sources=False)
+    labelled_session.execute(
+        "INSERT INTO pose_observation_edits(id,sequence_id,camera_instance_id,video_frame,kp_blob,kp_mask) "
+        "VALUES ('edit','seq','camera',30,?,?)",
+        (struct.pack("<6f", 91, 92, 1, 93, 94, 1), b"\x01"),
+    )
+    before = tuple(
+        labelled_session.execute(
+            "SELECT id,video_frame,kp_blob,kp_mask FROM pose_observation_edits WHERE sequence_id='seq'"
+        ).fetchone()
+    )
+    job = build_sync_job(labelled_session, "seq", sync_config_id=selected)
+    result = read_labelled_observations(
+        labelled_session,
+        ObservationQuery("seq", person_id=0, shared_window=(-1.90, -1.85)),
+        job,
+    )
+    assert [frame.producer_ordinal for frame in result.frames] == [30]
+    assert result.frames[0].estimate.time_s == pytest.approx(-1.895)
+    assert labelled_session.execute(
+        "SELECT sync_config_id FROM pose_observation_sequences WHERE id='seq'"
+    ).fetchone()[0] != selected
+    after = tuple(
+        labelled_session.execute(
+            "SELECT id,video_frame,kp_blob,kp_mask FROM pose_observation_edits WHERE sequence_id='seq'"
+        ).fetchone()
+    )
+    assert after == before
+
+
+def test_retiming_refuses_config_from_another_capture(labelled_session):
+    labelled_session.execute(
+        "INSERT INTO captures(id,session_id,capture_number) VALUES ('other','session',2)"
+    )
+    labelled_session.execute(
+        "INSERT INTO capture_videos(id,shot_id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,camera_mode_id) "
+        "VALUES ('other-video','other','camera','other.mp4',0,99,999,'mode')"
+    )
+    data = document()
+    other = import_time_map(
+        labelled_session, "other", data, video_assignments={"video": "other-video"},
+        verify_sources=False
+    )
+    with pytest.raises(ProducerBindingError, match="does not belong"):
+        build_sync_job(labelled_session, "seq", sync_config_id=other)
+
+
+def test_retiming_refuses_missing_or_ambiguous_source_frame_binding(labelled_session):
+    with pytest.raises(ProducerBindingError, match="Missing verified sequence/video binding"):
+        build_sync_job(labelled_session, "seq", video_ids=("missing-video",))
+    with pytest.raises(ProducerBindingError, match="Duplicate selected video"):
+        build_sync_job(labelled_session, "seq", video_ids=("video", "video"))
+
+
 def test_query_binding_and_malformed_blob_report(labelled_session):
     job = build_sync_job(labelled_session, "seq")
     with pytest.raises(ProducerBindingError):

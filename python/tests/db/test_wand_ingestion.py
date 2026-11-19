@@ -537,3 +537,48 @@ def test_restart_after_commit_before_state_update_reuses_actual_session_row(rig)
         await job.close()
 
     run(go())
+
+def test_process_terminates_worker_that_ignores_cancellation(monkeypatch, tmp_path):
+    import threading
+
+    cancel = threading.Event()
+    cancel.set()
+    instance = hook.WandIngestion.__new__(hook.WandIngestion)
+    instance.database = tmp_path / "session.db"
+    instance.workers = 1
+    instance.resource_cap = 1
+    signal = threading.Event()
+
+    class Child:
+        alive = True
+        terminated = False
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return self.alive
+
+        def terminate(self):
+            assert signal.is_set()
+            self.terminated = True
+            self.alive = False
+
+        def join(self, timeout=None):
+            assert self.terminated
+
+    child = Child()
+    import queue
+    from types import SimpleNamespace
+
+    messages = queue.Queue()
+    messages.close = lambda: None
+    context = SimpleNamespace(
+        Event=lambda: signal, Queue=lambda size: messages,
+        Process=lambda **kwargs: child,
+    )
+    monkeypatch.setattr(hook.mp, "get_context", lambda *args: context)
+    monkeypatch.setattr(hook, "CANCEL_GRACE_S", 0.01)
+    with pytest.raises(InterruptedError, match="Cancelled"):
+        asyncio.run(instance._process("capture", {}, tmp_path, cancel, lambda event: None))
+    assert child.terminated

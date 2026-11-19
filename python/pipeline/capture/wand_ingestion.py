@@ -24,6 +24,7 @@ from posetrak.db.wand_analysis import _bindings, _hash, load_wand_analysis
 from posetrak.sync.from_analysis import fingerprint
 
 MAX_ATTEMPTS = 2
+CANCEL_GRACE_S = 2.0
 
 
 def default_root(database):
@@ -421,10 +422,19 @@ class WandIngestion:
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
+        deadline = None
         try:
             while process.is_alive():
                 if cancel.is_set():
                     event.set()
+                    if deadline is None:
+                        deadline = time.monotonic() + CANCEL_GRACE_S
+                    if time.monotonic() >= deadline:
+                        process.terminate()
+                        await asyncio.to_thread(process.join, CANCEL_GRACE_S)
+                        if process.is_alive():
+                            process.kill()
+                        break
                 for _ in range(128):
                     try:
                         progress(messages.get_nowait())

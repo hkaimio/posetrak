@@ -143,3 +143,11 @@ Before an extrinsics consumer, define its supported stop/frame query contract, h
 unsupported intervals, target/body geometry ownership and calibration provenance, and explicit binding
 of its job to the chosen synchronization config. Physical timing accuracy, mixed-camera support,
 multi-chapter support, pair queries and frame-aligned gap support remain separate work.
+
+The parent allows two seconds for cooperative cancellation, then terminates a worker
+that still runs. If the worker survives termination for another two seconds, the parent kills it. Cancellation prevents publication from using the worker result.
+
+The registration guard and candidate import share a SQLite transaction. Publication
+checks registration and source bindings again, including source content hashes.
+The SQLite transaction cannot lock the files against external writers. Keep finalized
+source files and the target unchanged during analysis and publication.

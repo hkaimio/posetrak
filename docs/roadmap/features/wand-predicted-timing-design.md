@@ -16,7 +16,6 @@ For each source-qualified native frame in a camera/video PTS domain, a query ret
 FrameTimeEstimate {
   candidate_time_s,
   support_kind: observed | predicted | unqualified,
-  qualification_status: qualified_within_tested_envelope | unqualified | invalid,
   model_id, config_id, source_id, native_frame_id, pts_domain_id,
   reference_id, epoch_id,
   nearest_anchor_ids[], nearest_anchor_distance_s,
@@ -28,13 +27,13 @@ FrameTimeEstimate {
 
 `candidate_time_s` is required whenever the selected config has a finite candidate affine mapping for that video domain. Lack of optical observations alone does not drop a frame. Frames get predicted or unqualified estimates. If no source-bound clock candidate exists, the configuration is unusable for that camera and run admission fails; do not invent time from nominal FPS or another camera.
 
-`observed` means the frame's own accepted optical evidence supports the model under existing observed qualification. `predicted` means a clock model supplies a candidate without direct frame evidence, within tested conditions for that camera mode/reference. `unqualified` means a candidate exists but the distance/gap or evidence conditions exceed the envelope, or a non-fatal ambiguity prevents qualified prediction. A hard source/domain/epoch contradiction that invalidates the model remains `invalid` and refuses the config/run; it is not an ordinary occlusion.
+`observed` means the frame's own accepted optical evidence supports the model under existing observed qualification. `predicted` means a clock model supplies a candidate without direct frame evidence, within tested conditions for that camera mode/reference. `unqualified` means a candidate exists but the distance/gap or evidence conditions exceed the envelope, or a non-fatal ambiguity prevents qualified prediction. Qualification is derived from `support_kind`; do not duplicate it in a `qualification_status` field. Hard source/domain/epoch contradictions refuse the config/run via a refusal result; `invalid` is not a per-frame state. This is not an ordinary occlusion.
 
 Qualification is condition-specific:
 
 - For interpolation gaps, record both nearest-anchor distance and full bracketing gap. A gap qualifies only when gap length, anchor placement and camera/reference/profile conditions have passed held-out tests at least as difficult. Bracketing evidence is required; one-sided tests do not imply interior validity.
 - Extrapolation beyond the first/last anchor is separate and needs endpoint holdout tests. Do not reuse an interpolation limit as an extrapolation limit.
-- Per-camera envelopes key camera mode, decoder/detector profile, model/reference, epoch and validation set. Per-camera-pair relative envelopes are qualified independently; two individually qualified cameras do not imply a qualified relative offset.
+- Per-camera envelopes key camera mode, decoder/detector profile, model/reference, epoch and validation set. Per-camera-pair relative envelopes are qualified independently; two individually qualified cameras do not imply a qualified relative offset. Pair qualification requires joint-overlap anchors bracketing the pair query and a separately held-out maximum full bracketing gap, inclusive at the tested limit. This pair limit is independent of each camera's envelope; fixture coverage includes cameras whose individual limits pass while the pair joint-gap limit fails.
 - Publish empirical p50/p95/max held-out consistency residuals and sample counts as validation summaries, not per-frame error bars or probabilistic confidence intervals. Physical accuracy stays `unknown` without independent timing truth and a covariance/systematics model.
 - Up to 18 s currently has endpoint-refit evidence in some samples. That is not yet a shipped prediction allowance. The camera-02 13 s no-signal span and 30–60 s occlusions remain unqualified until directly tested.
 
@@ -58,7 +57,7 @@ The clock is affine and anchored by coarse/fine observations. On wand reacquisit
 
 The current `posetrak.time-map.v1` / `policy-time-map-v1` is observed-support oriented; normalized intervals use values such as `observed-supported`, `interpolated`, `extrapolated`, and `invalid`. Predicted support must be a versioned extension, not an implicit reinterpretation.
 
-- Add a versioned support representation and required capability `predicted-time-support-v1`. Wire intervals carry candidate model linkage, support kind, qualification state, anchor refs, distance/gap and tested-envelope identity. Detailed validation/evidence refs belong in immutable qualification/manifest data, not duplicated per interval.
+- Add a versioned support representation and required capability `predicted-time-support-v1`. Wire intervals carry candidate model linkage, support kind, anchor refs, distance/gap and tested-envelope identity. Hard validation failures refuse the config/run rather than becoming a frame state. Detailed validation/evidence refs belong in immutable qualification/manifest data, not duplicated per interval.
 - Version the wire schema with the new support semantics. Update JSON schema, Python and C++ typed values/validators, normalized SQL IO, and CLI inspection together. Capability negotiation must happen before intervals are interpreted. Readers lacking the capability refuse the whole config with an actionable error, including review/import paths that interpret timing.
 - Keep current observed-only candidates immutable with unchanged IDs and meaning. A predicted config is new and immutable, with parent ID/content digest. Refinements are child configs. Do not convert old candidates in place.
 - Extend schema-driven transfer and cleanup closure for support-evidence/lineage tables. Transfer must retain parent/child configs, qualification, validation manifests, ledgers, acknowledgement and trial-effective binding. Add export/import round trips and delete-closure fixtures. External media stays referenced by content hash under existing lifecycle rules.

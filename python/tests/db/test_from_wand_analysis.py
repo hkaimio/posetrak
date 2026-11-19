@@ -14,6 +14,7 @@ from posetrak.db.sync_storage import encode_model, decode_model, encode_interval
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.from_wand_analysis import (
     _held_out_prediction_limits,
+    _compile_domain_intervals,
     compile_wand_candidate,
     validate_wand_bundle,
 )
@@ -110,8 +111,8 @@ def test_joint_reference_and_native_support(bundle, monkeypatch):
         if reason == "contradiction":
             assert estimate.support_kind == "unqualified"
         elif ordinal == 25:
-            # Held-out evidence does not create its own interpolation envelope.
-            assert estimate.support_kind == "unqualified"
+            # Frame 25 lies within the extrapolation distance tested from the fit.
+            assert estimate.support_kind == "predicted"
         else:
             assert estimate.support_kind in {"predicted", "unqualified"}
     model = candidate["time_map"]["videos"]["video"]["models"][0]
@@ -311,6 +312,18 @@ def test_held_out_envelope_uses_fit_anchors_and_non_circular_bank_quality():
     assert limits["interpolation_distance_s"] == pytest.approx(4.0)
     assert limits["interpolation_gap_s"] == pytest.approx(12.0)
     assert limits["evidence"] == "held_out_fit_anchor_bank_coherence_max_v2"
+    # Held-out observed frames at ordinals 1 and 5 cannot serve as anchors.
+    domain["evidence_ranges"] = [
+        {"reason": "observed", "first_frame": 0, "end_frame": 2},
+        {"reason": "observed", "first_frame": 5, "end_frame": 7},
+    ]
+    spans = _compile_domain_intervals(
+        domain, [dict(row, pts_segment=0) for row in rows], evidence
+    )
+    interior = next(span for span in spans if span["first_frame"] == 2)
+    assert interior["support_kind"] == "predicted"
+    assert interior["anchor_pts_s"] == limits["anchors"]
+    assert interior["tested_bracketing_gap_limit_s"] == 12.0
 
 def test_shared_wire_helpers_preserve_value_error_compatibility():
     from posetrak.sync import from_wand_analysis, wire
@@ -413,9 +426,8 @@ def test_stop_coverage_profile_uses_fit_anchor_extrapolation_evidence(coverage_b
     timeline = TimeMap(candidate["time_map"])
     assert not candidate["selectable"]
     assert timeline.time_for_frame(timeline.address("video", 79)).usable
-    # The held-out window independently validates the model through frame 79;
-    # frame 80 remains close to that accepted optical anchor.
-    assert timeline.time_for_frame(timeline.address("video", 80)).support_kind == "predicted"
+    # Frame 80 is farther from the training anchor than the last held-out frame.
+    assert timeline.time_for_frame(timeline.address("video", 80)).support_kind == "unqualified"
     assert timeline.time_for_frame(timeline.address("video", 55)).support_kind == "unqualified"
     assert set(i["support_kind"] for i in candidate["time_map"]["videos"]["video"]["intervals"]) == {
         "observed", "predicted", "unqualified"}

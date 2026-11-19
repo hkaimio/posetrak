@@ -882,7 +882,7 @@ def _compile_model(domain, video, result, epoch_shift_s):
     )
 
 
-def _held_out_prediction_limits(domain, domain_rows, evidence):
+def _held_out_prediction_limits(domain, domain_rows, evidence, *, minimum_banks=2):
     """Return limits from held-out evidence relative to clock-fit anchors.
 
     Held-out observations must not serve as their own test anchors, and their
@@ -906,6 +906,14 @@ def _held_out_prediction_limits(domain, domain_rows, evidence):
     anchor_ordinals = sorted(
         set(int(n) for n in ordinals[training & (support_code == 1)])
     )
+    # Only run endpoints can bracket a held-out or non-observed frame.
+    # Keep the wire anchor list compact without changing either distance.
+    anchor_ordinals = [
+        ordinal for i, ordinal in enumerate(anchor_ordinals)
+        if i == 0 or i == len(anchor_ordinals) - 1
+        or ordinal != anchor_ordinals[i - 1] + 1
+        or ordinal != anchor_ordinals[i + 1] - 1
+    ]
     rows_by_ordinal = {row["ordinal"]: row for row in domain_rows}
     anchor_pts = sorted(float(Fraction(rows_by_ordinal[n]["pts"]) * Fraction(rows_by_ordinal[n]["time_base"]))
                         for n in anchor_ordinals if n in rows_by_ordinal)
@@ -917,11 +925,11 @@ def _held_out_prediction_limits(domain, domain_rows, evidence):
             continue
         accepted = evidence[prefix + "shape_accepted"][i]
         q = evidence[prefix + "phase_residual_ms"][i, accepted]
-        if len(q) < 2:
+        if len(q) < minimum_banks:
             continue
         unwrapped = q[0] + (q - q[0] + 6) % 12 - 6
         # Bank-to-bank agreement is invariant to the common clock residual.
-        if float(np.ptp(unwrapped)) > 1.0 + 1e-9:
+        if minimum_banks > 1 and float(np.ptp(unwrapped)) > 1.0 + 1e-9:
             continue
         error = abs(float((np.median(unwrapped) + 6) % 12 - 6))
         row = rows_by_ordinal.get(int(ordinal))
@@ -961,8 +969,8 @@ def _held_out_prediction_limits(domain, domain_rows, evidence):
         "anchors": anchor_pts,
         "interpolation_distance_s": interpolation_distance,
         "interpolation_gap_s": gap_limit,
-        "extrapolation_before_s": min(18.0, radius(tested["before"]) or 0.0) or None,
-        "extrapolation_after_s": min(18.0, radius(tested["after"]) or 0.0) or None,
+        "extrapolation_before_s": radius(tested["before"]),
+        "extrapolation_after_s": radius(tested["after"]),
         "evidence": "held_out_fit_anchor_bank_coherence_max_v2",
     }
 
@@ -982,15 +990,8 @@ def _compile_domain_intervals(domain, frames, prediction_evidence=None):
     if not domain_rows:
         return spans
     first, end = domain_rows[0]["ordinal"], domain_rows[-1]["ordinal"] + 1
-    anchors = sorted(
-        {
-            float(Fraction(frames[ordinal]["pts"]) * Fraction(frames[ordinal]["time_base"]))
-            for lo, hi in observed
-            for ordinal in (lo, hi - 1)
-            if first <= ordinal < end
-        }
-    )
     limits = _held_out_prediction_limits(domain, domain_rows, prediction_evidence)
+    anchors = limits.get("anchors", [])
     contradictions = [(span["first_frame"], span["end_frame"])
                      for span in domain["evidence_ranges"] if span["reason"] == "contradiction"]
     labels = []

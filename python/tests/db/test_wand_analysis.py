@@ -580,3 +580,134 @@ def test_older_qualification_summary_is_read_and_never_rewritten(stored_fixture)
     select_wand_candidate(conn, "capture", config, bundle, accept_unknown_uncertainty=True)
     assert conn.execute("SELECT qualification_json FROM sync_wand_analyses WHERE sync_config_id=?",
                         (config,)).fetchone()[0] == raw
+
+def test_trial_sync_commands_guard_writes_and_show_history(stored_fixture):
+    from click.testing import CliRunner
+    from posetrak.cli.main import main
+
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(conn, "capture", config, bundle, accept_unknown_uncertainty=True)
+    conn.execute("INSERT INTO trials(id,capture_id) VALUES ('trial','capture')")
+    conn.commit()
+    database = conn.execute("PRAGMA database_list").fetchone()[2]
+    runner = CliRunner()
+    args = ["--session", database, "trial", "sync"]
+    result = runner.invoke(main, args + ["show", "trial"])
+    assert result.exit_code == 0, result.output
+    assert "No effective sync configuration" in result.output
+    result = runner.invoke(main, args + ["set", "trial", config])
+    assert result.exit_code != 0
+    assert "Refuse unmarked/live database" in result.output
+    result = runner.invoke(main, args + ["set", "trial", config, "--reason", "operator", "--allow-live"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(main, args + ["show", "trial"])
+    assert result.exit_code == 0 and config in result.output, result.output
+    result = runner.invoke(main, args + ["history", "trial"])
+    assert result.exit_code == 0 and config in result.output and "operator" in result.output
+
+def test_refinement_range_uses_selected_parent_and_native_ordinals(stored_fixture):
+    from posetrak.analysis.wand_refinement import refinement_input
+
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    with pytest.raises(ValueError, match="selected capture"):
+        refinement_input(conn, "capture", config, 0, 1)
+    select_wand_candidate(conn, "capture", config, bundle, accept_unknown_uncertainty=True)
+    with pytest.raises(ValueError, match="belong"):
+        refinement_input(conn, "other", config, 0, 1)
+    parent = load_wand_analysis(conn, config)["config"].clock()
+    video_id = next(iter(parent.videos))
+    video = parent.videos[video_id]
+    timed = [(r.ordinal, parent.time_for_frame(parent.address(video_id, r.ordinal)).time_s)
+             for r in video.ledger.frames]
+    timed = [(ordinal, stamp) for ordinal, stamp in timed if stamp is not None]
+    first, start = timed[2]
+    end, stop = timed[6]
+    _, ranges = refinement_input(conn, "capture", config, start, stop)
+    assert [(r.first_frame, r.end_frame) for r in ranges[video_id]] == [(first, end)]
+    with pytest.raises(ValueError, match="outside"):
+        refinement_input(conn, "capture", config, -1e6, 1e6)
+
+def test_refinement_overlay_keeps_parent_clock_and_inherits_outside_range(stored_fixture, tmp_path):
+    import os
+    import subprocess
+    from posetrak.analysis.wand_refinement import NativeRange, build_refinement_overlay
+    from posetrak.db.time_maps import _apply_refinement, import_time_map, load_time_map
+    from posetrak.db.trial_sync import set_trial_effective_config, trial_effective_config
+    from posetrak.sync.time_map import TimeMap
+
+    conn, bundle, *_ = stored_fixture
+    parent_id = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(conn, "capture", parent_id, bundle, accept_unknown_uncertainty=True)
+    parent = load_time_map(conn, parent_id)
+    before = parent.document
+    vid, base = next(
+        (vid, v) for vid, v in before["videos"].items()
+        if any(i["support_kind"] != "observed" for i in v["intervals"])
+    )
+    source = next(i for i in base["intervals"] if i["support_kind"] != "observed")
+    first, end = source["first_frame"], source["first_frame"] + 1
+    domain = next(m["pts_segment"] for m in base["models"] if m["id"] == source["model_id"])
+    replacement = dict(first_frame=first, end_frame=end, model_id=source["model_id"],
+                       evidence="optical_fine", support_kind="observed")
+    scratch = {"videos": {vid: {**deepcopy(base), "intervals": [replacement]}},
+               "provenance": before["provenance"]}
+    measurement = _apply_refinement(deepcopy(before), scratch)
+    ranges = {vid: (NativeRange(domain, first, end),)}
+    directory = tmp_path / "measured" / "video-000"
+    directory.mkdir(parents=True)
+    prefix = f"domain{domain}_"
+    np.savez_compressed(directory / "evidence.npz", **{
+        prefix + "ordinals": np.array([first]),
+        prefix + "support_code": np.array([1]),
+        prefix + "phase_residual_ms": np.array([[0.1]]),
+        prefix + "reliable": np.array([[True]]),
+    })
+    result = {"videos": [{"video_id": vid, "domains": [{"pts_segment": domain}]}]}
+    shifted = deepcopy(measurement)
+    for model in shifted["videos"][vid]["models"]:
+        model["offset_s"] += .002
+    with pytest.raises(ValueError, match="disagrees with parent"):
+        build_refinement_overlay(parent, TimeMap(shifted), ranges, parent_id, result, directory.parent)
+    overlay, counts = build_refinement_overlay(
+        parent, TimeMap(measurement), ranges, parent_id, result, directory.parent,
+    )
+    assert counts[vid]["after"]["observed"] == 1
+    child = import_time_map(conn, "capture", overlay, verify_sources=False)
+    assert conn.execute("SELECT count(*) FROM sync_time_intervals WHERE sync_config_id=?",
+                        (child,)).fetchone()[0] == 1
+    assert load_time_map(conn, parent_id).document == before
+    conn.execute("INSERT INTO trials(id,capture_id) VALUES ('trial','capture')")
+    set_trial_effective_config(conn, "trial", child)
+    assert trial_effective_config(conn, "trial") == child
+    with pytest.raises(ValueError, match="dependent refinement"):
+        delete_wand_analysis(conn, parent_id, clear_selection=True)
+    conn.commit()
+    clock = load_time_map(conn, child)
+    queries = [clock.address(vid, i) for i in range(len(base["ledger"]["frames"]))]
+    values = [clock.time_for_frame(a).to_dict() for a in queries]
+    for i, value in enumerate(values):
+        old = parent.time_for_frame(parent.address(vid, i)).to_dict()
+        assert value["time_s"] == old["time_s"]
+        if i == first:
+            assert value["support_kind"] == "observed"
+        else:
+            assert value == old
+    plan = build_plan(conn, (RootSelection("sync_configs", (child,)),), scope="full")
+    destination = create_session(tmp_path / "portable-child.db")
+    try:
+        execute_plan(destination, plan)
+        assert load_time_map(destination, child).document == clock.document
+        assert trial_effective_config(destination, "trial") is None
+    finally:
+        destination.close()
+    binary = os.environ.get("POSETRAK_WAND_STORED_QUERY")
+    if binary:
+        database = conn.execute("PRAGMA database_list").fetchone()[2]
+        native = subprocess.run(
+            [binary, database, child], input=json.dumps([dict(address=a.to_dict()) for a in queries]),
+            text=True, capture_output=True,
+        )
+        assert native.returncode == 0, native.stderr
+        assert json.loads(native.stdout) == values

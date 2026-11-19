@@ -242,4 +242,5 @@ def analyze_reusable_wand_video(video, target, frames, markers, *, options=None,
                             models.CameraModel.from_dict(video["camera_model"]), video.get("chapter_index", 0))
     return decoder.analyze_video(spec, models.WandTarget.from_dict(target), frames, markers,
         options=models.DecodeOptions(**(options or {})), detector_fingerprint=markers.fingerprint,
-        cancelled=cancelled, progress=progress, observation_sink=observation_sink)
+        cancelled=cancelled, progress=progress, observation_sink=observation_sink,
+        native_ranges=video.get("refinement_native_ranges"))

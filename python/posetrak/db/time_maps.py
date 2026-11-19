@@ -109,7 +109,7 @@ def load_time_map(session, config_id):
     return config.clock() if isinstance(config, PolicyConfig) else None
 
 
-def _load_policy_payload(session, config_id, *, _legacy_bodies=False):
+def _load_policy_payload(session, config_id, *, _legacy_bodies=False, _base_only=False):
     """Decode normalized policy storage after repository format admission."""
     header = session.execute("SELECT schema_id,policy_json,metadata_json FROM sync_map_policies WHERE sync_config_id=?", (config_id,)).fetchone()
     if header is None:
@@ -138,7 +138,46 @@ def _load_policy_payload(session, config_id, *, _legacy_bodies=False):
             interval = decode_interval(data, first, stop, model_id, support, legacy=_legacy_bodies)
             video["intervals"].append(interval)
         payload["videos"][video_id] = video
+    if payload.get("provenance", {}).get("refinement_overlay") is True:
+        if _base_only:
+            raise ValueError("A refinement parent must be a base time map")
+        parent_id = payload["provenance"].get("parent_sync_config_id")
+        owners = session.execute(
+            "SELECT id,shot_id,format FROM sync_configs WHERE id IN (?,?)",
+            (config_id, parent_id),
+        ).fetchall()
+        if len(owners) != 2 or owners[0][1:] != owners[1][1:] or owners[0][2] != FORMAT:
+            raise ValueError("Refinement parent must belong to the same capture")
+        parent = _load_policy_payload(session, parent_id, _base_only=True).document
+        payload = _apply_refinement(parent, payload)
     return TimeMap(payload)
+
+
+def _apply_refinement(parent, child):
+    """Assemble the effective view from parent intervals and observed replacements."""
+    for video_id, overlay in child["videos"].items():
+        base = parent["videos"][video_id]
+        if overlay["ledger"] != base["ledger"] or overlay["models"] != base["models"]:
+            raise ValueError("Refinement changes the native ledger or parent clock")
+        intervals = base["intervals"]
+        for replacement in overlay["intervals"]:
+            first, end = replacement["first_frame"], replacement["end_frame"]
+            container = next((row for row in intervals
+                              if row["first_frame"] <= first < end <= row["end_frame"]), None)
+            if (container is None or replacement["support_kind"] != "observed"
+                    or container["support_kind"] == "observed"
+                    or container.get("model_id") != replacement.get("model_id")):
+                raise ValueError("Refinement must replace only unsupported parent evidence")
+            index = intervals.index(container)
+            segments = []
+            if container["first_frame"] < first:
+                segments.append(dict(container, end_frame=first))
+            segments.append(replacement)
+            if end < container["end_frame"]:
+                segments.append(dict(container, first_frame=end))
+            intervals[index:index + 1] = segments
+    parent["provenance"] = child["provenance"]
+    return parent
 
 
 def register_observation_space(session, sequence_id, video_id, index_space_id, verification):

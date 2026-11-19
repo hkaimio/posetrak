@@ -136,3 +136,39 @@ The validation child is sequential after decoding. Its cost and repeated authent
 against the whole-operation budget of 300 seconds per minute of take.
 
 The automatic, non-selecting hook is documented in [Capture ingestion](wand-capture-ingestion.md), including bounded retry and restart policy. Automatic selection, who may acknowledge partial coverage/unknown uncertainty, future chapter support, and propagation of the selected ID to downstream jobs remain undecided. Pair query, frame-aligned support and consumer changes are not implemented.
+
+## Trial refinement
+
+Select the capture wand config before refining a trial. Make a scratch copy if
+working with a test session. Then run the dedicated optical pass:
+
+```text
+posetrak wand refine --database scratch.db --trial TRIAL --parent PARENT \
+    --request request.json --sources sources.json --output refinement-bundle \
+    --workers 4 --resource-cap 24
+posetrak --session scratch.db trial sync set TRIAL CHILD --reason "Trial optical pass"
+posetrak --session scratch.db trial sync show TRIAL
+posetrak --session scratch.db trial sync history TRIAL
+```
+
+For a capture time range, replace the trial flag with capture ID, start and end.
+The range is expressed on the parent shared timeline. Selection uses native
+presentation timestamps and separates clock domains. The second pass samples
+every requested ordinal. Container decoding may read outside the selected
+range to enumerate source identities or reach the optical samples.
+
+The analyser validates its clock and epoch from the measured data. Publication
+compares the fit with the parent at native frames and checks relative offsets
+over common time. The parent clock supplies the issued timestamps. A new
+observation qualifies only when the measured residual and parent displacement
+fit inside the existing observed timing gate. The child stores replacement
+observed spans and inherits the parent's remaining intervals and tested limits.
+Parent and sequence rows stay immutable. The artifact bundle records the
+independent fit.
+
+Refine returns the child ID. Add the set-effective flag to move the trial
+pointer atomically at publication, or use the separate set command above.
+Writes to an unmarked session require explicit live-write authorization.
+Tracking uses the trial pointer unless the run supplies an explicit sync
+configuration. Transfer copies the sparse child and its parent but leaves the
+destination pointer unset.

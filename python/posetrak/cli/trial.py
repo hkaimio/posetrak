@@ -44,6 +44,70 @@ def trial_group() -> None:
     """Manage trials."""
 
 
+@trial_group.group("sync")
+def trial_sync_group():
+    """Inspect or explicitly change a trial's effective synchronization."""
+
+
+def _trial_sync_session(ctx, *, readonly=False, allow_live=False):
+    from posetrak.analysis.wand_demonstrator import connect
+
+    session_path = ctx.obj.get("session")
+    if not session_path:
+        fail("--session / POSETRAK_SESSION_DB is required for trial sync.")
+    return connect(Path(session_path), readonly=readonly, allow_live=allow_live)
+
+
+@trial_sync_group.command("set")
+@click.argument("trial")
+@click.argument("config")
+@click.option("--reason")
+@click.option("--allow-live", is_flag=True, help="Authorize writes to an unmarked session.")
+@click.pass_context
+def cmd_sync_set(ctx, trial, config, reason, allow_live):
+    from posetrak.db.trial_sync import set_trial_effective_config
+
+    try:
+        with _trial_sync_session(ctx, allow_live=allow_live) as conn:
+            trial = resolve_id_prefix(conn, "trials", trial)
+            config = resolve_id_prefix(conn, "sync_configs", config)
+            entry = set_trial_effective_config(conn, trial, config, reason)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    click.echo(f"{trial} uses {config} (history {entry})")
+
+
+@trial_sync_group.command("show")
+@click.argument("trial")
+@click.pass_context
+def cmd_sync_show(ctx, trial):
+    from posetrak.db.trial_sync import trial_effective_config
+
+    try:
+        with _trial_sync_session(ctx, readonly=True) as conn:
+            trial = resolve_id_prefix(conn, "trials", trial)
+            config = trial_effective_config(conn, trial)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    click.echo(config if config else "No effective sync configuration")
+
+
+@trial_sync_group.command("history")
+@click.argument("trial")
+@click.pass_context
+def cmd_sync_history(ctx, trial):
+    from posetrak.db.trial_sync import trial_config_history
+
+    try:
+        with _trial_sync_session(ctx, readonly=True) as conn:
+            trial = resolve_id_prefix(conn, "trials", trial)
+            entries = trial_config_history(conn, trial)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    for entry, _, config, when, reason in entries:
+        click.echo(f"{entry}\t{config}\t{when}\t{reason or ''}")
+
+
 @trial_group.command("list")
 @click.pass_context
 def cmd_list(ctx: click.Context) -> None:

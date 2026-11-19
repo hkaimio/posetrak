@@ -72,7 +72,7 @@ Json timing_body(Json const& envelope, char const* schema,
 }
 
 std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& config,
-                                               SyncLoadMetrics& metrics) {
+                                               SyncLoadMetrics& metrics, bool base_only = false) {
     auto header = policy_rows(
         db,
         "SELECT schema_id,policy_json,metadata_json FROM sync_map_policies WHERE sync_config_id=?",
@@ -144,6 +144,52 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
             video["intervals"].push_back(interval);
         }
         doc["videos"][id] = video;
+    }
+    auto provenance = doc.value("provenance", Json::object());
+    if (provenance.value("refinement_overlay", false)) {
+        if (base_only)
+            throw std::runtime_error("A refinement parent must be a base time map");
+        auto parent_id = provenance.at("parent_sync_config_id").get<std::string>();
+        auto owners = policy_rows(db, "SELECT shot_id,format FROM sync_configs WHERE id IN (?,?)",
+                                  {config, parent_id});
+        if (owners.size() != 2 || owners[0] != owners[1] || owners[0][1] != "policy-time-map-v2")
+            throw std::runtime_error("Refinement parent must belong to the same capture");
+        auto base = load_policy_map(db, parent_id, metrics, true)->document();
+        for (auto const& [id, overlay] : doc["videos"].items()) {
+            auto& video = base.at("videos").at(id);
+            if (overlay["ledger"] != video["ledger"] || overlay["models"] != video["models"])
+                throw std::runtime_error("Refinement changes the native ledger or parent clock");
+            auto& intervals = video["intervals"];
+            for (auto const& replacement : overlay["intervals"]) {
+                auto first = replacement["first_frame"].get<int>();
+                auto end = replacement["end_frame"].get<int>();
+                auto container =
+                    std::find_if(intervals.begin(), intervals.end(), [&](auto const& row) {
+                        return row["first_frame"] <= first && first < end &&
+                               row["end_frame"] >= end;
+                    });
+                if (container == intervals.end() || replacement["support_kind"] != "observed" ||
+                    (*container)["support_kind"] == "observed" ||
+                    (*container)["model_id"] != replacement["model_id"])
+                    throw std::runtime_error(
+                        "Refinement must replace only unsupported parent evidence");
+                auto old = *container;
+                auto offset = std::distance(intervals.begin(), container);
+                intervals.erase(container);
+                if (old["first_frame"] < first) {
+                    auto left = old;
+                    left["end_frame"] = first;
+                    intervals.insert(intervals.begin() + offset++, left);
+                }
+                intervals.insert(intervals.begin() + offset++, replacement);
+                if (old["end_frame"] > end) {
+                    old["first_frame"] = end;
+                    intervals.insert(intervals.begin() + offset, old);
+                }
+            }
+        }
+        base["provenance"] = std::move(provenance);
+        doc = std::move(base);
     }
     return std::make_shared<TimeMap>(std::move(doc), config);
 }

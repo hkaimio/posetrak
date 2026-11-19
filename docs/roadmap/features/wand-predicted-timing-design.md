@@ -1,6 +1,6 @@
 # Predicted wand timing
 
-**Status:** `posetrak.time-map.v2`, predicted compilation, and run-pinned sequence re-timing are implemented on the feature branch. The sync/time-map stack is feature-branch-only, so its wire format evolves directly to v2. This note is normative for frame-time support and the staged implementation.
+**Status:** `posetrak.time-map.v2`, predicted compilation, run-pinned sequence re-timing, and dedicated trial-range refinement are implemented on the feature branch. The sync/time-map stack is feature-branch-only, so its wire format evolves directly to v2. This note is normative for frame-time support and the staged implementation.
 
 ## Goal and evidence
 
@@ -40,7 +40,7 @@ These rules keep earlier sequences and runs reproducible while allowing later ev
 
 ## Deferred
 
-- Trial pointer history, refinement during tracking decode, and atomic publication.
+- Sharing the tracking decode with trial refinement.
 - Per-frame reliability display.
 - User identity, acknowledgement principal, audit log, re-acknowledgement inheritance, opt-in rollout, and a second compatibility reader: not needed and not planned.
 - Physical timing uncertainty/covariance: no independent measurement supports it.

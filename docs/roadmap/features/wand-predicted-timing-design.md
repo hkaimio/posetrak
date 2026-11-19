@@ -22,19 +22,9 @@ Interpolation uses both nearest-anchor distance and full bracketing gap. Extrapo
 
 The top-level wire schema is `posetrak.time-map.v2`. Observed-only timing is represented by v2 with `observed` intervals; there is one reader. Predicted and unqualified times are used by the tracker by default with their labels. Strict consumers such as extrinsics calibration filter by support kind.
 
-## Implementation plan
+## Validation
 
-| Increment | Work | Why it is needed |
-|---|---|---|
-| 0: contract | Vocabulary, reference evaluator, language-neutral golden cases | Fixes shared Python/C++ meaning before changing readers. |
-| 1: v2 readers and storage | Python/C++ validation and queries, stored observed maps, normalized IO, transfer/cleanup | Makes every existing sync path use one explicit, versioned contract. |
-| 2: predicted compilation | Fit clocks and produce whole-take candidate times with support labels | Adds time through occlusions without claiming unsupported accuracy. |
-| 3: run-pinned retiming | Resolve source frame identity, pin the selected config on each run, retime before sorting/filter windows | Applies the chosen timeline consistently without rewriting old observations. |
-| 4: trial refinement | Add trial-effective config history and refine across the full trial, preferably during tracking decode | Adds evidence where a trial needs it and preserves reproducibility. |
-| 5: status display | Show observed/predicted/unqualified spans and exclusions | Lets operators and strict consumers understand the evidence used. |
-| 6: extend the envelope | Run controlled held-out occlusion tests, including pair-overlap tests | Extends support where harder controlled tests pass. |
-
-Every stage preserves manual/clapper sync already present on `main`. Every-stage validation includes source and PTS-domain identity because a clock applied to the wrong frame stream is unusable. Transfer/cleanup tests are required at increment 1 because sync configs are stored and copied as database data. Pair envelopes are independent because two individually supported cameras can still lack joint evidence.
+Source and PTS-domain identity are verified before applying a clock. Storage validation covers transfer and cleanup because sync configs are copied as database data. Pair envelopes need joint evidence even when each camera has individual support. Controlled occlusion captures can extend the tested prediction envelope.
 
 ## Storage and run behavior
 
@@ -50,9 +40,8 @@ These rules keep earlier sequences and runs reproducible while allowing later ev
 
 ## Deferred
 
-- Predicted-time compiler, whole-take qualification, and controlled long-gap captures: increment 2 and 6.
-- Trial pointer/history, shared-decode refinement and atomic publication: increments 3 and 4.
-- Per-frame reliability UI: increment 5; the format still carries the labels now.
+- Trial pointer history, refinement during tracking decode, and atomic publication.
+- Per-frame reliability display.
 - User identity, acknowledgement principal, audit log, re-acknowledgement inheritance, opt-in rollout, and a second compatibility reader: not needed and not planned.
 - Physical timing uncertainty/covariance: no independent measurement supports it.
 

@@ -32,7 +32,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 23
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 78
+SESSION_SCHEMA_VERSION: Final[int] = 79
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -2344,6 +2344,19 @@ def _migrate_session_v68_to_v69(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_session_v78_to_v79(conn: sqlite3.Connection) -> None:
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    sql = (_DB_DIR / "migrations" / "039_trial_sync_config.sql").read_text(encoding="utf-8")
+    try:
+        conn.executescript("BEGIN IMMEDIATE; " + sql)
+        _set_schema_version(conn, 79)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate_session_v77_to_v78(conn: sqlite3.Connection) -> None:
     """Install wand manifests and explicit capture selections under one migration-owned transaction."""
     if conn.in_transaction:
@@ -2941,6 +2954,9 @@ def open_session(path: Path) -> sqlite3.Connection:
         actual = 77
     if actual == 77:
         _migrate_session_v77_to_v78(conn)
+        actual = 78
+    if actual == 78:
+        _migrate_session_v78_to_v79(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

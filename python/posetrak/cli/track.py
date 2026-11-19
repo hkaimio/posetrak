@@ -505,7 +505,15 @@ def cmd_run(
     ).fetchone()
     if seq_row is None:
         fail(f"Sequence '{sequence_id}' not found.")
-    run_sync_config_id = seq_row["sync_config_id"]
+    from posetrak.db.trial_sync import trial_effective_config
+
+    sequence_trial = conn.execute(
+        "SELECT dr.trial_id FROM pose_observation_sequences pos "
+        "JOIN detection_runs dr ON dr.id=pos.detection_run_id WHERE pos.id=?",
+        (sequence_id,),
+    ).fetchone()
+    effective = trial_effective_config(conn, sequence_trial[0]) if sequence_trial else None
+    run_sync_config_id = effective or seq_row["sync_config_id"]
     if sync_config is not None:
         try:
             run_sync_config_id = resolve_id_prefix(conn, "sync_configs", sync_config)
@@ -519,6 +527,8 @@ def cmd_run(
         ).fetchone()
         if selected_capture is None or sequence_capture is None or selected_capture[0] != sequence_capture[0]:
             fail("--sync-config must belong to the sequence's capture.")
+    if run_sync_config_id:
+        click.echo(f"Sync configuration: {run_sync_config_id}", err=True)
     models = missing_pose_models(
         conn, sequence_id, conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone()[0])
     if models:
@@ -976,7 +986,9 @@ def cmd_run_persons(
             conn, trial_id=trial_id, skeleton_ids=[r.skeleton_id for r in resolved]
         )
 
-    run_sync_config_id = None
+    from posetrak.db.trial_sync import trial_effective_config
+
+    run_sync_config_id = trial_effective_config(conn, trial_id)
     if sync_config is not None:
         try:
             run_sync_config_id = resolve_id_prefix(conn, "sync_configs", sync_config)
@@ -991,6 +1003,15 @@ def cmd_run_persons(
         if trial_capture is None or selected_capture is None or trial_capture[0] != selected_capture[0]:
             fail("--sync-config must belong to the trial's capture.")
 
+    if run_sync_config_id:
+        click.echo(f"Sync configuration: {run_sync_config_id}", err=True)
+    else:
+        for subject in resolved:
+            built = conn.execute(
+                "SELECT sync_config_id FROM pose_observation_sequences WHERE id=?",
+                (subject.sequence_id,),
+            ).fetchone()[0]
+            click.echo(f"{subject.name} sync configuration: {built}", err=True)
     # Subjects are stepped together, so they need one common time range. A run-pinned
     # configuration can move observations relative to the build-time range; in that case
     # leave defaults unset and let the C++ readers derive their ranges after re-timing.

@@ -54,7 +54,7 @@ def qualify_wand_candidate(
         epoch_shift_s=candidate["time_map"]["provenance"]["epoch_shift_s"],
     )
     if rebuilt != candidate:
-        raise ValueError("Diagnostic candidate differs from validated evidence")
+        raise ValueError("Diagnostic candidate differs from validated evidence. Rebuild a new candidate from the original inputs.")
     if (
         candidate["admission"] != "diagnostic_only"
         or candidate["selectable"] is not False
@@ -265,7 +265,7 @@ def qualify_wand_candidate(
         ))
         limit_rows = {}
         for interval in wire["intervals"]:
-            if interval.get("evidence") == "held_out_observed_tier_max_v1":
+            if interval.get("tested_distance_limit_s") is not None or interval.get("tested_bracketing_gap_limit_s") is not None:
                 row = dict(
                     support_kind=interval["support_kind"],
                     tested_distance_limit_s=interval.get("tested_distance_limit_s"),

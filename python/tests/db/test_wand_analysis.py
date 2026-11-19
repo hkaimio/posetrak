@@ -425,7 +425,8 @@ def test_public_open_upgrades_manifest_storage_without_legacy_selection(
     conn.commit()
     reopened = open_session(tmp_path / "session.db")
     try:
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 78
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 79
+        assert reopened.execute("SELECT count(*) FROM trial_sync_config_pointers").fetchone()[0] == 0
         assert selected_wand_config_id(reopened, "capture") is None
         assert reopened.execute(
             "SELECT 1 FROM sync_configs WHERE id=?", (config,)
@@ -516,3 +517,66 @@ def test_transfer_never_activates_source_selection(stored_fixture, tmp_path):
         assert selected_wand_config_id(destination, "capture") == config
     finally:
         destination.close()
+
+def test_trial_sync_pointer_history_and_transfer(stored_fixture, tmp_path):
+    from posetrak.db.trial_sync import (
+        set_trial_effective_config, trial_config_history, trial_effective_config,
+    )
+    from posetrak.db.time_maps import import_time_map
+
+    conn, bundle, *_ = stored_fixture
+    parent = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(conn, "capture", parent, bundle, accept_unknown_uncertainty=True)
+    conn.execute("INSERT INTO trials(id,capture_id) VALUES ('trial','capture')")
+    assert trial_effective_config(conn, "trial") is None
+    set_trial_effective_config(conn, "trial", parent, "initial")
+    assert trial_effective_config(conn, "trial") == parent
+    parent_doc = load_wand_analysis(conn, parent)["config"].clock().document
+    parent_doc["provenance"]["parent_sync_config_id"] = parent
+    child = import_time_map(conn, "capture", parent_doc, verify_sources=False)
+    conn.execute(
+        "INSERT INTO sync_configs(id,shot_id) VALUES ('unrelated','capture')"
+    )
+    with pytest.raises(ValueError, match="descend"):
+        set_trial_effective_config(conn, "trial", "unrelated")
+    with pytest.raises(ValueError, match="belong"):
+        set_trial_effective_config(conn, "trial", "unknown")
+
+    conn.execute("CREATE TRIGGER reject_pointer BEFORE UPDATE ON trial_sync_config_pointers "
+                 "BEGIN SELECT RAISE(ABORT, 'pointer rejected'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="pointer rejected"):
+        set_trial_effective_config(conn, "trial", child)
+    assert trial_effective_config(conn, "trial") == parent
+    assert len(trial_config_history(conn, "trial")) == 1
+    conn.execute("DROP TRIGGER reject_pointer")
+
+    set_trial_effective_config(conn, "trial", child, "refined")
+    assert trial_effective_config(conn, "trial") == child
+    assert [row[2] for row in trial_config_history(conn, "trial")] == [parent, child]
+    with pytest.raises(ValueError, match="has consumers"):
+        delete_wand_analysis(conn, parent, clear_selection=True)
+    plan = build_plan(conn, (RootSelection("trials", ("trial",)),), scope="full")
+    destination = create_session(tmp_path / "trial-import.db")
+    try:
+        execute_plan(destination, plan)
+        assert trial_effective_config(destination, "trial") is None
+        assert [row[2] for row in trial_config_history(destination, "trial")] == [parent, child]
+    finally:
+        destination.close()
+
+def test_older_qualification_summary_is_read_and_never_rewritten(stored_fixture):
+    from posetrak.sync.from_analysis import fingerprint
+
+    conn, bundle, *_ = stored_fixture
+    config = store_wand_candidate(conn, "capture", bundle)
+    stored = load_wand_analysis(conn, config)["qualification"]
+    camera = next(iter(stored["cameras"].values()))
+    camera["tested_limits"] = [{"evidence": "held_out_observed_tier_max_v1"}]
+    stored["id"] = fingerprint({key: value for key, value in stored.items() if key != "id"})
+    raw = json.dumps(stored)
+    conn.execute("UPDATE sync_wand_analyses SET qualification_json=?,qualification_sha256=? "
+                 "WHERE sync_config_id=?", (raw, fingerprint(stored), config))
+    assert load_wand_analysis(conn, config)["qualification"] == stored
+    select_wand_candidate(conn, "capture", config, bundle, accept_unknown_uncertainty=True)
+    assert conn.execute("SELECT qualification_json FROM sync_wand_analyses WHERE sync_config_id=?",
+                        (config,)).fetchone()[0] == raw

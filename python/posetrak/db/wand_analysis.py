@@ -348,6 +348,20 @@ def load_wand_analysis(session, config_id):
     return dict(config=config, manifest=manifest, qualification=qualification)
 
 
+def _same_qualification(left, right):
+    """Compare admission evidence without the derived limit summary."""
+    def admission_fields(record):
+        return {
+            **{key: value for key, value in record.items() if key not in {"id", "cameras"}},
+            "cameras": {
+                camera: {key: value for key, value in row.items() if key != "tested_limits"}
+                for camera, row in record["cameras"].items()
+            },
+        }
+
+    return admission_fields(left) == admission_fields(right)
+
+
 def select_wand_candidate(
     session,
     capture_id,
@@ -371,7 +385,7 @@ def select_wand_candidate(
             and stored["qualification"]["status"] == qualification["status"] == "ready"
         )
         if (
-            (qualification != stored["qualification"] and not legacy_ready)
+            (not _same_qualification(qualification, stored["qualification"]) and not legacy_ready)
             or qualification["status"] not in ("ready", "partial")
             or not qualification.get("selectable")
         ):
@@ -445,11 +459,17 @@ def selected_wand_config_id(session, capture_id):
 def delete_wand_analysis(session, config_id, *, clear_selection=False):
     """Remove an unused configuration; retain externally owned artifacts/shared indexes."""
     load_wand_analysis(session, config_id)
-    for table in ["pose_observation_sequences", "detection_runs"]:
+    for table in ["pose_observation_sequences", "detection_runs", "trial_sync_config_history"]:
         if session.execute(
             f"SELECT 1 FROM {table} WHERE sync_config_id=?", (config_id,)
         ).fetchone():
             raise ValueError("Wand configuration has consumers")
+    if session.execute(
+        "SELECT 1 FROM sync_map_policies WHERE "
+        "json_extract(metadata_json, '$.provenance.parent_sync_config_id')=?",
+        (config_id,),
+    ).fetchone():
+        raise ValueError("Wand configuration has dependent refinement maps")
     selected = session.execute(
         "SELECT 1 FROM capture_sync_selections WHERE sync_config_id=?", (config_id,)
     ).fetchone()

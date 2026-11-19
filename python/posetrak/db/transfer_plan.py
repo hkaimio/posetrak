@@ -63,6 +63,7 @@ REGISTRY_TABLES = frozenset(
 
 # Child collections are semantic dependencies; declared FKs supply their parents.
 CHILDREN = (
+    ("trial_sync_config_history", "trial_id", "trials", "id"),
     ("sync_wand_analyses", "sync_config_id", "sync_configs", "id"),
     ("camera_recordings", "capture_id", "captures", "id"),
     ("recording_chapters", "recording_id", "camera_recordings", "id"),

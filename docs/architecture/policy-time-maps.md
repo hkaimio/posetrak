@@ -188,3 +188,11 @@ or missing checked function fails instead of silently dropping coverage.
 Mutation checks inject wire operations into otherwise typed code and verify that
 the detector rejects them. This test runs with the unfiltered native suite through
 Meson; it complements the Python query test that disables JSON operations.
+
+Trial timing history and the current trial pointer live in separate tables.
+The schema migration adds both tables without making a selection for existing trials.
+A refined map identifies its parent in provenance using parent_sync_config_id.
+Setting a trial configuration requires a same-capture path to the capture selection.
+The API appends a history entry and moves the pointer within one transaction.
+A portable trial transfer carries history and its referenced configurations.
+The destination makes its own effective selection.

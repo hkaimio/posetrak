@@ -1115,3 +1115,44 @@ def test_window_choice_settings_land_in_the_config_row(tmp_path):
                                choice={"kp_candidate_choice": "window", "kp_choice_gamma": 0.1})
     assert (row["kp_candidates_enabled"], row["kp_candidate_choice"], row["kp_choice_gamma"]) == (1, "window", 0.1)
     assert row["kp_choice_beta"] is None  # not given: the tracker's default (0.3) applies
+
+@pytest.mark.parametrize("group,explicit", [("run", False), ("run", True),
+                                              ("run-persons", False), ("run-persons", True)])
+@patch("posetrak.cli.track.run_tracker")
+@patch("posetrak.cli.track.run_multi_person_tracker")
+@patch("posetrak.cli.track.default_binary_path")
+def test_trial_sync_default_and_explicit_override(mock_bin, mock_multi, mock_single,
+                                                 seeded_session_db_path, tmp_path,
+                                                 group, explicit):
+    from posetrak.tracker.runner import MultiPersonResult, TrackerResult
+
+    mock_bin.return_value = tmp_path / "fake"
+    mock_bin.return_value.touch()
+    mock_single.return_value = TrackerResult(exit_code=0, run_id=generate_id())
+    mock_multi.return_value = MultiPersonResult(exit_code=0, run_ids=[generate_id()])
+    info = _seed_trial_with_person(seeded_session_db_path)
+    trial, sequence = info["trial_id"], info["seq_ids"][0]
+    with sqlite3.connect(seeded_session_db_path) as conn:
+        capture, built = conn.execute(
+            "SELECT shot_id,sync_config_id FROM pose_observation_sequences WHERE id=?",
+            (sequence,),
+        ).fetchone()
+        conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('effective',?)", (capture,))
+        conn.execute(
+            "INSERT INTO trial_sync_config_history VALUES ('history',?,'effective','test',NULL)",
+            (trial,),
+        )
+        conn.execute("INSERT INTO trial_sync_config_pointers VALUES (?,'history')", (trial,))
+    args = ["track", group, "--output-dir", str(tmp_path / "out")]
+    if group == "run":
+        args += ["--sequence", sequence, "--skeleton", info["skel_id"]]
+    else:
+        args += ["--trial", trial, "--persons", "Alice"]
+    if explicit:
+        args += ["--sync-config", built]
+    result = _invoke(args, seeded_session_db_path)
+    assert result.exit_code == 0, result.output
+    launch = mock_single if group == "run" else mock_multi
+    expected = built if explicit else "effective"
+    assert launch.call_args.kwargs["sync_config_id"] == expected
+    assert f"Sync configuration: {expected}" in result.output

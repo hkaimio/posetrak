@@ -527,3 +527,54 @@ def test_predicted_gap_requirement_matches_native(bundle, exact_anchor):
             assert native.returncode == 0, native.stderr
         else:
             assert "Bracketed predictions require a tested gap limit" in native.stderr
+
+@pytest.mark.parametrize("case", [
+    "fractional", "huge", "nan", "infinite", "negative", "reversed",
+    "duplicate", "overlap", "unknown_support", "wrong_limits", "capability",
+])
+def test_malformed_interval_documents_rejected_by_both_readers(bundle, case):
+    doc = compile_bundle(bundle)["time_map"]
+    video = doc["videos"]["video"]
+    interval = next(row for row in video["intervals"] if row["support_kind"] == "observed")
+    video["intervals"] = [interval]
+    if case == "fractional":
+        interval["first_frame"] += .5
+    elif case == "huge":
+        interval["end_frame"] = 2**32 + interval["end_frame"]
+    elif case in {"nan", "infinite"}:
+        interval["anchor_pts_s"] = [float("nan" if case == "nan" else "inf")]
+    elif case == "negative":
+        interval["first_frame"] = -1
+    elif case == "reversed":
+        interval["end_frame"] = interval["first_frame"]
+    elif case == "duplicate":
+        video["intervals"].append(dict(interval))
+    elif case == "overlap":
+        video["intervals"].append(dict(interval, first_frame=interval["end_frame"] - 1))
+    elif case == "unknown_support":
+        interval["support_kind"] = "future"
+    elif case == "wrong_limits":
+        interval.update(support_kind="predicted", anchor_pts_s=[1.0])
+    elif case == "capability":
+        doc.setdefault("required_capabilities", []).append("unknown-required-capability")
+    with pytest.raises(ValueError):
+        TimeMap(doc)
+    binary = os.environ.get("POSETRAK_TIME_MAP_CONFORMANCE")
+    if binary:
+        native = subprocess.run(
+            [binary], input=json.dumps([dict(document=doc, queries=[])]),
+            text=True, capture_output=True,
+        )
+        assert native.returncode != 0
+
+def test_wire_extensions_remain_readable_in_both_readers(bundle):
+    doc = compile_bundle(bundle)["time_map"]
+    doc["videos"]["video"]["intervals"][0]["future_metadata"] = {"extension": True}
+    TimeMap(doc)
+    binary = os.environ.get("POSETRAK_TIME_MAP_CONFORMANCE")
+    if binary:
+        native = subprocess.run(
+            [binary], input=json.dumps([dict(document=doc, queries=[])]),
+            text=True, capture_output=True,
+        )
+        assert native.returncode == 0, native.stderr

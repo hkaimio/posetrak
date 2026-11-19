@@ -586,7 +586,14 @@ TimeMap::TimeMap(J document, std::string config_id) try
         std::vector<SupportInterval> typed_intervals;
         int end = 0;
         for (auto const& interval : video.at("intervals")) {
-            int first = interval.at("first_frame"), stop = interval.at("end_frame");
+            auto const& first_field = interval.at("first_frame");
+            auto const& stop_field = interval.at("end_frame");
+            require(first_field.is_number_integer() && stop_field.is_number_integer() &&
+                        first_field.get<double>() >= 0 && stop_field.get<double>() >= 0 &&
+                        first_field.get<double>() <= static_cast<double>(frames.size()) &&
+                        stop_field.get<double>() <= static_cast<double>(frames.size()),
+                    "Overlapping/invalid support interval");
+            int first = first_field, stop = stop_field;
             require(end <= first && first < stop && stop <= static_cast<int>(frames.size()),
                     "Overlapping/invalid support interval");
             end = stop;

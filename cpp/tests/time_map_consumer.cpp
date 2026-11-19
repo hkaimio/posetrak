@@ -134,6 +134,8 @@ int main(int argc, char** argv) {
         auto dots = reader.read_unlabeled_candidates(dot_query, job.get(), cameras);
         labelled_query.shared_window = dot_query.shared_window = kp_query.shared_window = window;
         auto windowed_labelled = nlohmann::json::array();
+        auto const filter_step_before = rows(sequence->get_in_range(-1.94, -1.90));
+        auto const filter_step_after = rows(sequence->get_in_range(-1.90, -1.85));
         auto retimed_boundary = nlohmann::json::array();
         if (retimed) {
             labelled_query.shared_window = posetrak::SharedTimeWindow{-1.90, -1.85};
@@ -177,6 +179,8 @@ int main(int argc, char** argv) {
             {"windowed_keypoints", rows(windowed_kp.payload.candidates)},
             {"openpose", rows(imported.observations)},
             {"windowed_labelled", windowed_labelled},
+            {"filter_step_before", filter_step_before},
+            {"filter_step_after", filter_step_after},
             {"retimed_boundary", retimed_boundary},
             {"point_query",
              point}}.dump();

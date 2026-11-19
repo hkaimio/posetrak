@@ -1,4 +1,4 @@
-﻿# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
 """Source-qualified multi-bank compilation without importing the decoder."""
 from copy import deepcopy
@@ -293,7 +293,7 @@ def test_held_out_envelope_uses_fit_anchors_and_non_circular_bank_quality():
         "domain0_phase_residual_ms": phase,
     }
     rows = [
-        {"ordinal": int(i), "pts": int(i), "time_base": "1/1"}
+        {"ordinal": int(i), "pts": 2 * int(i), "time_base": "1/1"}
         for i in ordinals
     ]
     domain = {
@@ -307,9 +307,9 @@ def test_held_out_envelope_uses_fit_anchors_and_non_circular_bank_quality():
     }
 
     limits = _held_out_prediction_limits(domain, rows, evidence)
-    assert limits["anchors"] == [0.0, 6.0]
-    assert limits["interpolation_distance_s"] == pytest.approx(2.0)
-    assert limits["interpolation_gap_s"] == pytest.approx(6.0)
+    assert limits["anchors"] == [0.0, 12.0]
+    assert limits["interpolation_distance_s"] == pytest.approx(4.0)
+    assert limits["interpolation_gap_s"] == pytest.approx(12.0)
     assert limits["evidence"] == "held_out_fit_anchor_bank_coherence_max_v2"
 
 def test_shared_wire_helpers_preserve_value_error_compatibility():

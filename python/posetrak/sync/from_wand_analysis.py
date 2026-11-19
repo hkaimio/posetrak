@@ -933,11 +933,8 @@ def _held_out_prediction_limits(domain, domain_rows, evidence):
         rate = domain["clock"]["rate"]
         if before and after and before[-1] < after[0]:
             gap = (after[0] - before[-1]) * rate
-            # Held-out windows are at most six seconds; wider selected-window
-            # gaps are not blind-gap evidence.
-            if gap <= 6.0 + 1e-9:
-                distance = min(pts - before[-1], after[0] - pts) * rate
-                tested["interpolation"].append((distance, gap, error))
+            distance = min(pts - before[-1], after[0] - pts) * rate
+            tested["interpolation"].append((distance, gap, error))
         elif pts < anchor_pts[0]:
             tested["before"].append(((anchor_pts[0] - pts) * rate, error))
         elif pts > anchor_pts[-1]:
@@ -963,7 +960,7 @@ def _held_out_prediction_limits(domain, domain_rows, evidence):
     return {
         "anchors": anchor_pts,
         "interpolation_distance_s": interpolation_distance,
-        "interpolation_gap_s": min(6.0, gap_limit) if gap_limit is not None else None,
+        "interpolation_gap_s": gap_limit,
         "extrapolation_before_s": min(18.0, radius(tested["before"]) or 0.0) or None,
         "extrapolation_after_s": min(18.0, radius(tested["after"]) or 0.0) or None,
         "evidence": "held_out_fit_anchor_bank_coherence_max_v2",

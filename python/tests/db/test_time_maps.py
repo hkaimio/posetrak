@@ -13,20 +13,19 @@ from posetrak.db.time_maps import import_time_map, load_time_map, register_obser
 def document():
     ledger = make_ledger("source", [{"ordinal": i, "pts": i*10, "time_base": "1/1000", "pts_segment": 0}
                                     for i in range(100)], decoder="native-test")
-    return {"schema": "posetrak.time-map.v1", "required_capabilities": ["frame-ledger-v1", "support-intervals-v1", "spatial-reference-v1"],
-            "policy": {"id": "qualified", "allow_interpolation": True, "allow_extrapolation": False},
+    return {"schema": "posetrak.time-map.v2", "required_capabilities": ["frame-ledger-v1", "support-intervals-v2", "spatial-reference-v1"],
+            "policy": {"id": "qualified"},
             "videos": {"video": {"camera_id": "camera", "source_sha256": "source", "mode_id": "mode", "ledger": ledger,
                 "models": [{"id": "clock", "pts_segment": 0, "rate": .25, "offset_s": -2., "source_kind": "manual",
                             "reference": {"id": "beacon", "kind": "beacon_effective", "location": [100., 100.]},
                             "uncertainty": {"covariance": None, "systematic_status": "unknown"}}],
                 "intervals": [
-                    {"first_frame": 0, "end_frame": 20, "model_id": "clock", "support": "observed-supported", "evidence": "manual_anchor"},
-                    {"first_frame": 20, "end_frame": 40, "model_id": "clock", "support": "interpolated", "evidence": "none",
-                     "qualification": {"id": "gap-profile", "status": "qualified", "max_gap_s": .1}},
-                    {"first_frame": 40, "end_frame": 60, "support": "invalid", "reason": "clock_reset"},
-                    {"first_frame": 60, "end_frame": 80, "model_id": "clock", "support": "extrapolated", "evidence": "none",
-                     "qualification": {"id": "prediction", "status": "qualified", "max_prediction_age_s": .05, "anchor_pts_s": .6}},
-                    {"first_frame": 80, "end_frame": 100, "model_id": "clock", "support": "observed-supported", "evidence": "conflicting"}]}}}
+                    {"first_frame": 0, "end_frame": 20, "model_id": "clock", "support_kind": "observed", "evidence": "manual_anchor"},
+                    {"first_frame": 20, "end_frame": 40, "model_id": "clock", "support_kind": "predicted", "evidence": "none",
+                     "anchor_pts_s": [.1, .5], "tested_distance_limit_s": .05, "tested_bracketing_gap_limit_s": .1},
+                    {"first_frame": 60, "end_frame": 80, "model_id": "clock", "support_kind": "predicted", "evidence": "none",
+                     "anchor_pts_s": [.6], "tested_distance_limit_s": .05},
+                    {"first_frame": 80, "end_frame": 100, "model_id": "clock", "support_kind": "unqualified", "evidence": "none", "reason": "outside_tested_envelope"}]}}}
 
 
 def test_native_scale_policy_and_unknown_uncertainty():
@@ -34,12 +33,11 @@ def test_native_scale_policy_and_unknown_uncertainty():
     estimate = timeline.time_for_frame(timeline.address("video", 10))
     assert estimate.time_s == pytest.approx(-1.975)
     assert estimate.uncertainty["evaluated_clock_variance_s2"] is None
-    assert timeline.time_for_frame(timeline.address("video", 30)).support == "interpolated"
-    assert not timeline.time_for_frame(timeline.address("video", 30), policy={"allow_interpolation": False}).usable
-    assert timeline.time_for_frame(timeline.address("video", 50)).reason == "clock_reset"
-    assert not timeline.time_for_frame(timeline.address("video", 70)).usable
-    assert timeline.time_for_frame(timeline.address("video", 70), policy={"allow_extrapolation": True}).usable
-    assert timeline.time_for_frame(timeline.address("video", 90)).reason == "contradictory_evidence"
+    assert timeline.time_for_frame(timeline.address("video", 30)).support_kind == "predicted"
+    assert not timeline.time_for_frame(timeline.address("video", 50)).usable
+    assert timeline.time_for_frame(timeline.address("video", 70)).support_kind == "predicted"
+    conflicting = timeline.time_for_frame(timeline.address("video", 90))
+    assert conflicting.usable and conflicting.support_kind == "unqualified"
     assert timeline.time_for_frame(FrameAddress("video", 10, "opencv-guessed")).reason == "frame_address_mismatch"
     snapshot = timeline.document
     snapshot["videos"]["video"]["models"][0]["rate"] = 100.
@@ -54,7 +52,8 @@ def test_inverse_selection_boundaries_and_holes():
     assert timeline.frame_at_time("video", -1.95125).frame_address["ordinal"] == 19
     assert not timeline.frame_at_time("video", -2.001).usable
     assert not timeline.frame_at_time("video", -1.875).usable
-    assert not timeline.frame_at_time("video", -1.95, policy={"allow_interpolation": False}).usable
+    with pytest.raises(ValueError, match="Unsupported policy option"):
+        timeline.frame_at_time("video", -1.95, policy={"allow_interpolation": False})
 
 
 def test_translation_is_per_row_and_source_bound():
@@ -172,7 +171,7 @@ def test_legacy_adapter_keeps_anchor_slope_but_unknown_quality():
     adapter = LegacyTimeMapAdapter(table)
     estimate = adapter.time_for_frame(FrameAddress("video", 20, "legacy-unverified"))
     assert estimate.time_s == pytest.approx(1.)
-    assert estimate.support == "legacy" and estimate.reason == "legacy_unqualified"
+    assert estimate.support_kind is None and estimate.reason == "legacy_unqualified"
     assert estimate.uncertainty["evaluated_clock_variance_s2"] is None
     assert not adapter.time_for_observation(FrameAddress("video", 20, "legacy-unverified"), ImageLocation(10,20)).usable
 

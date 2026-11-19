@@ -53,7 +53,7 @@ def _refuse_policy_reassignment(conn: sqlite3.Connection, capture_id: str) -> No
         return
     policy = conn.execute(
         "SELECT id FROM sync_configs WHERE shot_id = ? AND format = ? ORDER BY id LIMIT 1",
-        (capture_id, "policy-time-map-v1"),
+        (capture_id, "policy-time-map-v2"),
     ).fetchone()
     if policy is None and conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_map_videos'"
@@ -64,7 +64,7 @@ def _refuse_policy_reassignment(conn: sqlite3.Connection, capture_id: str) -> No
             "JOIN sync_map_videos mv ON mv.sync_config_id = sc.id "
             "JOIN capture_videos cv ON cv.id = mv.shot_video_id "
             "WHERE cv.shot_id = ? AND sc.format = ? ORDER BY sc.id LIMIT 1",
-            (capture_id, "policy-time-map-v1"),
+            (capture_id, "policy-time-map-v2"),
         ).fetchone()
     if policy is not None:
         raise PolicyCameraReassignError(capture_id, policy[0])

@@ -145,9 +145,7 @@ def test_actual_marker_pipeline_three_cameras_and_gap(fixture, tmp_path):
         )
         assert result.status == "complete" and result.frames_processed == 186
         assert set(result.cameras_processed) == {"camera0", "camera1", "camera2"}
-        assert (
-            sum(c.frames for c in reports[0].counts if c.reason == "clock_reset") == 17
-        )
+        assert sum(c.frames for c in reports[0].counts if c.reason == "unsupported_interval") == 0
         assert {c.video_id for c in reports[0].counts if c.reason == "accepted"} == {
             "video0",
             "video1",
@@ -166,10 +164,13 @@ def test_actual_marker_pipeline_three_cameras_and_gap(fixture, tmp_path):
             "SELECT camera_instance_id,video_frame,kp_blob FROM pose_observations WHERE sequence_id=? ORDER BY camera_instance_id,video_frame",
             (sequence,),
         ).fetchall()
+        clock = SyncConfigRepository(conn).load_policy(fixture.config_id).clock()
         for camera, n, blob in observations:
             v = fixture.videos[int(camera[-1])]
             physical = (v.ticks[n] - v.origin) / 1000
-            assert 0 <= physical < 2.39 and not 0.8 <= physical < 1.12
+            assert 0 <= physical < 2.39
+            expected_support = "unqualified" if 0.8 <= physical < 1.12 else "observed"
+            assert clock.time_for_frame(clock.address("video" + camera[-1], n)).support_kind == expected_support
             original = conn.execute(
                 "SELECT keypoints FROM detection_keypoints WHERE detection_run_id=? AND shot_video_id=? AND video_frame=?",
                 (result.detection_run_id, "video" + camera[-1], n),
@@ -187,7 +188,8 @@ def test_actual_marker_pipeline_three_cameras_and_gap(fixture, tmp_path):
     assert {(r["camera"], r["frame"]) for r in native["observations"]} == {
         (r[0], r[1]) for r in observations
     }
-    assert sum(not r[2]["usable"] for r in native["estimates"]) == 17
+    assert sum(not r[2]["usable"] for r in native["estimates"]) == 0
+    assert sum(r[2]["support_kind"] == "unqualified" for r in native["estimates"]) == 17
     assert all(
         r[2]["uncertainty"]["evaluated_clock_variance_s2"] is None
         for r in native["estimates"]
@@ -208,8 +210,8 @@ def test_actual_marker_pipeline_three_cameras_and_gap(fixture, tmp_path):
         per_camera = np.array(blob).reshape(3, 12, 8)
         used += np.count_nonzero(per_camera[:, :, 5] == 1, axis=1)
     assert np.all(used > 0), used
-    assert all(
-        (row[3] or 0) == 0 for row in tracked["states"] if 0.88 <= row[2] <= 1.04
+    assert any(
+        (row[3] or 0) > 0 for row in tracked["states"] if 0.88 <= row[2] <= 1.04
     )
 
 
@@ -295,14 +297,7 @@ def test_unusable_clock_preserves_local_detections_without_fps_filling(fixture):
         conn.row_factory = sqlite3.Row
         doc = SyncConfigRepository(conn).load_policy(fixture.config_id).clock().document
         for video in doc["videos"].values():
-            video["intervals"] = [
-                dict(
-                    first_frame=0,
-                    end_frame=len(video["ledger"]["frames"]),
-                    support="invalid",
-                    reason="clock_reset",
-                )
-            ]
+            video["intervals"] = []
         key = import_time_map(conn, "capture", doc, verify_sources=False)
         from dataclasses import replace
 
@@ -325,7 +320,7 @@ def test_unusable_clock_preserves_local_detections_without_fps_filling(fixture):
             ).fetchone()[0]
             == 0
         )
-        assert {c.reason for c in reports[0].counts} == {"clock_reset"}
+        assert {c.reason for c in reports[0].counts} == {"unsupported_interval"}
         assert sum(c.frames for c in reports[0].counts) == 186
 
 
@@ -409,25 +404,20 @@ def test_replaced_media_refuses_before_creating_run(fixture):
         assert conn.execute("SELECT count(*) FROM detection_runs").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("allow", [False, True])
-def test_interpolation_is_explicit_and_not_observed_support(fixture, allow):
+def test_unqualified_candidate_times_are_used_by_default_with_support_metadata(fixture):
     from dataclasses import replace
 
     with sqlite3.connect(fixture.path) as conn:
         conn.row_factory = sqlite3.Row
         doc = SyncConfigRepository(conn).load_policy(fixture.config_id).clock().document
-        doc["policy"]["allow_interpolation"] = allow
         for video in doc["videos"].values():
             gap = video["intervals"][1]
             gap.update(
-                support="interpolated",
+                support_kind="unqualified",
                 model_id="clock",
                 evidence="none",
-                qualification=dict(
-                    id="synthetic-gap", status="qualified", max_gap_s=0.5
-                ),
+                reason="outside_tested_envelope",
             )
-            gap.pop("reason", None)
         key = import_time_map(conn, "capture", doc, verify_sources=False)
         f = replace(fixture, config_id=key)
         result = detect(conn, f)
@@ -438,25 +428,15 @@ def test_interpolation_is_explicit_and_not_observed_support(fixture, allow):
         count = conn.execute(
             "SELECT count(*) FROM pose_observations WHERE sequence_id=?", (seq,)
         ).fetchone()[0]
-        assert count == (154 if allow else 137)
-        if not allow:
-            assert (
-                sum(
-                    c.frames
-                    for c in reports[0].counts
-                    if c.reason != "accepted" and c.reason != "outside_window"
-                )
-                == 17
-            )
-        else:
-            clock = SyncConfigRepository(conn).load_policy(key).clock()
-            assert all(
-                clock.time_for_frame(
-                    clock.address(v.video_id, v.intervals[1].first_frame)
-                ).support
-                == "interpolated"
-                for v in clock.snapshot.videos
-            )
+        assert count == 154
+        clock = SyncConfigRepository(conn).load_policy(key).clock()
+        assert all(
+            clock.time_for_frame(
+                clock.address(v.video_id, v.intervals[1].first_frame)
+            ).support_kind
+            == "unqualified"
+            for v in clock.snapshot.videos
+        )
 
 
 def test_public_marker_cli_produces_and_finalises_policy_run(fixture):
@@ -500,4 +480,4 @@ def test_public_marker_cli_produces_and_finalises_policy_run(fixture):
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "clock_reset=7 frames" in result.output and "sequence_id:" in result.output
+    assert "sequence_id:" in result.output

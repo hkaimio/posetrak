@@ -83,7 +83,7 @@ def seed_recording_session(root,*,supported=True,codec='ffv1',mixed=False):
                 v.update(ledger=native.ledger.to_dict(),source_sha256=native.ledger.source_sha256)
                 v['models'][0].update(offset_s=offset,rate=1.)
                 v['models'][0]['reference'].update(id='fixture-reference',epoch_id='fixture-epoch')
-                v['intervals']=[dict(first_frame=0,end_frame=len(native.identities),model_id='clock',support='observed-supported',evidence='manual_anchor')]
+                v['intervals']=[dict(first_frame=0,end_frame=len(native.identities),model_id='clock',support_kind='observed',evidence='manual_anchor')]
                 data['videos'][source_id]=v
                 chapters.append(RecordingChapter(source_id,native.ledger,960,720))
             if len(chapters)==1:continue

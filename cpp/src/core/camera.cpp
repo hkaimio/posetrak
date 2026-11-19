@@ -471,7 +471,7 @@ nlohmann::json Camera::to_json() const {
     if (time_map_) {
         j["time_map"] = time_map_->document();
         j["policy_video_id"] = policy_video_id_;
-        j["required_capabilities"] = {"policy-time-map-v1"};
+        j["required_capabilities"] = {"support-intervals-v2"};
     }
 
     if (!sync_points_.empty()) {

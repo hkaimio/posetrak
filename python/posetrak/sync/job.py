@@ -68,7 +68,7 @@ class FrameSupportRange:
     first_frame: int
     end_frame: int
     pts_segment: int
-    support: SupportKind
+    support_kind: SupportKind | None
     usable: bool
     reason: TimingReason
     shared_bounds_s: tuple[float, float] | None
@@ -134,7 +134,7 @@ class SyncJobContext:
             if (binding.verification_source != ledger.source_sha256 or not binding.verification_method):
                 raise ProducerBindingError("Producer source verification mismatch", code="unverified_source")
             for interval in video.intervals:
-                if interval.model_id is None or interval.support == SupportKind.INVALID:
+                if interval.model_id is None:
                     continue
                 if not any(
                     timeline.time_for_frame(timeline.address(binding.video_id, n)).usable
@@ -232,7 +232,7 @@ class BoundFrameClock:
             )
             signature = (
                 row.pts_segment,
-                estimate.support,
+                estimate.support_kind,
                 estimate.usable,
                 estimate.reason,
                 estimate.reference_id,
@@ -242,7 +242,7 @@ class BoundFrameClock:
                 ranges
                 and (
                     ranges[-1].pts_segment,
-                    ranges[-1].support,
+                    ranges[-1].support_kind,
                     ranges[-1].usable,
                     ranges[-1].reason,
                     ranges[-1].reference_id,
@@ -259,7 +259,7 @@ class BoundFrameClock:
                         row.ordinal,
                         row.ordinal + 1,
                         row.pts_segment,
-                        estimate.support,
+                        estimate.support_kind,
                         estimate.usable,
                         estimate.reason,
                         bounds,

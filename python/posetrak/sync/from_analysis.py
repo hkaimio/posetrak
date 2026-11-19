@@ -11,7 +11,7 @@ from .time_map import TimeMap, SCHEMA
 from .identity import frame_ledger_id
 
 TIME_MAP_SCHEMA = SCHEMA
-REQUIRED_CAPABILITIES = ["frame-ledger-v1", "support-intervals-v1", "spatial-reference-v1"]
+REQUIRED_CAPABILITIES = ["frame-ledger-v1", "support-intervals-v2", "spatial-reference-v1"]
 RESULT_SCHEMA_V2 = "sync-device.capture-analysis-result.v2"
 NEUTRAL_SCHEMA = "sync-device.capture-analysis-result.v3"
 
@@ -195,8 +195,7 @@ def _compile_policy_result(request, result, indexes, *, bridges=None):
                            if v["camera_id"] in selected for s in v["segments"] if s["identity_chain_bank"] == bank)
             common_bank = max(common, key=lambda bank: (coverage(bank), -bank))
     timeline = {"schema": TIME_MAP_SCHEMA, "required_capabilities": REQUIRED_CAPABILITIES,
-                "policy": {"id": "optical-bracketed-v1", "allow_interpolation": True,
-                           "allow_extrapolation": False, "allow_reference_approximation": False},
+                "policy": {"id": "optical-bracketed-v2", "allow_reference_approximation": False},
                 "provenance": {"capture_id": result["capture_id"], "request_sha256": result["request_sha256"],
                                "analysis_version": result["algorithm_version"], "epoch_shift_s": epoch_shift,
                                "bank_policy": request["policy"]["bank_policy"], "common_bank_reference": common_bank,
@@ -226,9 +225,9 @@ def _compile_policy_result(request, result, indexes, *, bridges=None):
                         and start-1e-12 <= float(Fraction(r["pts"])*Fraction(r["time_base"])) <= end+1e-12]
             if ordinals:
                 span = {"first_frame": ordinals[0], "end_frame": ordinals[-1]+1, "model_id": model_id,
-                        "support": "observed-supported", "evidence": "optical_fine"}
+                        "support_kind": "observed", "evidence": "optical_fine"}
                 if strict_banks and bank != common_bank:
-                    span.update(support="invalid", reason="uncalibrated_reference" if common_bank is not None else "no_selected_reference")
+                    continue
                 spans.append(span)
         for number, bridge in enumerate(bridges.get(video_id, [])):
             if bridge.get("status") != "qualified":
@@ -255,20 +254,16 @@ def _compile_policy_result(request, result, indexes, *, bridges=None):
             ordinals = [r["ordinal"] for r in ledger["frames"] if r["pts_segment"] == bridge["pts_segment"]
                         and a <= float(Fraction(r["pts"])*Fraction(r["time_base"])) < b]
             if ordinals:
-                spans.append({"first_frame": ordinals[0], "end_frame": ordinals[-1]+1, "model_id": model_id,
-                              "support": "interpolated", "evidence": "none", "qualification": bridge})
+                spans.append({"first_frame": ordinals[0], "end_frame": ordinals[-1]+1,
+                              "model_id": model_id, "support_kind": "unqualified", "evidence": "none",
+                              "anchor_pts_s": [float(a), float(b)],
+                              "reason": "outside_tested_envelope"})
         spans.sort(key=lambda interval: interval["first_frame"])
         intervals, last = [], 0
         for span in spans:
             if span["first_frame"] < last:
                 raise ValueError("Overlapping policy support")
-            if last < span["first_frame"]:
-                intervals.append({"first_frame": last, "end_frame": span["first_frame"], "support": "invalid",
-                                  "reason": "outside_qualified_support"})
             intervals.append(span); last = span["end_frame"]
-        if last < len(ledger["frames"]):
-            intervals.append({"first_frame": last, "end_frame": len(ledger["frames"]), "support": "invalid",
-                              "reason": "coarse_only" if outcome["status"] == "coarse_only" else "outside_qualified_support"})
         timeline["videos"][video_id] = {"camera_id": outcome["camera_id"], "source_sha256": outcome["source_sha256"],
             "mode_id": source["mode_id"], "mode_fingerprint": fingerprint(source["mode"]), "outcome": outcome["status"],
             "ledger": ledger, "models": models, "intervals": intervals}

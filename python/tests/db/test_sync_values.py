@@ -73,16 +73,18 @@ def test_structural_load_errors_are_typed():
         TimeMap(data)
 
 
-def test_unknown_uncertainty_and_reasons_survive_rejection():
+def test_unknown_uncertainty_and_predicted_support_survive_query():
     timeline = TimeMap(document())
     estimate = timeline.time_for_frame(timeline.address("video", 70))
-    assert not estimate.usable and estimate.reason.code == ReasonCode.UNQUALIFIED_EXTRAPOLATION
+    assert estimate.usable and estimate.support_kind == "predicted"
     assert isinstance(estimate.uncertainty, TimingUncertainty)
     assert estimate.uncertainty.evaluated_clock_variance_s2 is None
-    assert estimate.candidate_time_s is not None
+    assert estimate.time_s is not None and estimate.candidate_time_s is None
     data = document()
-    data["videos"]["video"]["intervals"][2]["reason"] = "producer-specific-gap"
-    result = TimeMap(data).time_for_frame(timeline.address("video", 50))
+    data["videos"]["video"]["intervals"][2].update(
+        support_kind="unqualified", reason="producer-specific-gap"
+    )
+    result = TimeMap(data).time_for_frame(timeline.address("video", 70))
     assert result.reason.code == ReasonCode.OTHER_UNSUPPORTED
     assert result.to_dict()["reason"] == "producer-specific-gap"
 
@@ -157,7 +159,7 @@ def test_published_native_identity_ranges_are_validated(change):
         for row in ledger["frames"]:
             row["pts_segment"] = -1
         data["videos"]["video"]["intervals"] = [
-            dict(first_frame=0, end_frame=100, support="invalid")
+            dict(first_frame=0, end_frame=100, support_kind="observed")
         ]
     elif change == "unsigned_overflow":
         ledger["frames"][0]["pts"] = 2**64 - 1

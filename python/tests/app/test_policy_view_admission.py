@@ -24,8 +24,8 @@ def policy_view_session(tmp_path):
         for i in range(3)
     ], decoder="native-test")
     document = {
-        "schema": "posetrak.time-map.v1",
-        "required_capabilities": ["frame-ledger-v1", "support-intervals-v1", "spatial-reference-v1"],
+        "schema": "posetrak.time-map.v2",
+        "required_capabilities": ["frame-ledger-v1", "support-intervals-v2", "spatial-reference-v1"],
         "policy": {"id": "qualified"},
         "videos": {"video": {
             "camera_id": "camera", "source_sha256": "source", "ledger": ledger,
@@ -34,7 +34,7 @@ def policy_view_session(tmp_path):
                             "id": "beacon", "kind": "beacon_effective", "location": [0., 0.]},
                         "uncertainty": {"covariance": None, "systematic_status": "unknown"}}],
             "intervals": [{"first_frame": 0, "end_frame": 3, "model_id": "clock",
-                           "support": "observed-supported", "evidence": "manual_anchor"}],
+                           "support_kind": "observed", "evidence": "manual_anchor"}],
         }},
     }
     config = import_time_map(conn, "capture", document, verify_sources=False)

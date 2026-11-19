@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://posetrak.org/schemas/time-map-v1.schema.json",
-  "title": "Posetrak native-frame policy time map",
+  "$id": "https://posetrak.org/schemas/time-map-v2.schema.json",
+  "title": "Posetrak native-frame policy time map v2",
   "description": "Structural production-wire contract. Native identity, domain, support, covariance and binding semantics also require the documented semantic validation.",
   "type": "object",
   "properties": {
     "schema": {
-      "const": "posetrak.time-map.v1"
+      "const": "posetrak.time-map.v2"
     },
     "required_capabilities": {
       "type": "array",
@@ -14,7 +14,7 @@
       "items": {
         "enum": [
           "frame-ledger-v1",
-          "support-intervals-v1",
+          "support-intervals-v2",
           "spatial-reference-v1"
         ]
       }
@@ -186,15 +186,6 @@
         "id": {
           "type": "string",
           "minLength": 1
-        },
-        "allow_interpolation": {
-          "type": "boolean"
-        },
-        "allow_extrapolation": {
-          "type": "boolean"
-        },
-        "allow_coarse": {
-          "type": "boolean"
         },
         "allow_reference_approximation": {
           "type": "boolean"
@@ -396,23 +387,8 @@
           "minimum": 1
         },
         "model_id": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "support": {
-          "enum": [
-            "observed-supported",
-            "interpolated",
-            "extrapolated",
-            "invalid"
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "evidence": {
           "type": "string"
@@ -421,16 +397,71 @@
           "type": "string",
           "minLength": 1
         },
-        "qualification": {
-          "type": "object"
+        "support_kind": {
+          "enum": [
+            "observed",
+            "predicted",
+            "unqualified"
+          ]
+        },
+        "anchor_pts_s": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "tested_distance_limit_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tested_bracketing_gap_limit_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
         }
       },
       "required": [
         "first_frame",
         "end_frame",
-        "support"
+        "support_kind",
+        "model_id"
       ],
-      "additionalProperties": true
+        "additionalProperties": true,
+        "allOf": [
+          {
+            "if": {"properties": {"support_kind": {"const": "unqualified"}}},
+            "then": {"required": ["reason"]}
+          },
+          {
+            "if": {"properties": {"support_kind": {"const": "predicted"}}},
+            "then": {
+              "required": ["anchor_pts_s", "tested_distance_limit_s"],
+              "properties": {
+                "tested_distance_limit_s": {"type": "number"},
+                "anchor_pts_s": {"minItems": 1}
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "support_kind": {"const": "predicted"},
+                "anchor_pts_s": {"minItems": 2}
+              }
+            },
+            "then": {
+              "required": ["tested_bracketing_gap_limit_s"],
+              "properties": {
+                "tested_bracketing_gap_limit_s": {"type": "number"}
+              }
+            }
+          }
+        ]
     },
     "video": {
       "type": "object",

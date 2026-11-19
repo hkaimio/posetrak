@@ -9,6 +9,7 @@ import pytest
 from posetrak.sync.wand_qualification import qualify_wand_candidate
 from posetrak.sync.from_wand_analysis import compile_wand_candidate
 from posetrak.sync.time_map import TimeMap
+from posetrak.sync.values import SupportKind
 from posetrak.sync.wand_clock_validation import (
     binding,
     fitting_exclusions,
@@ -39,11 +40,11 @@ def test_local_rejections_are_partial_with_exact_original_support(
         ]
         for n in range(len(v["ledger"]["frames"])):
             estimate = clock.time_for_frame(clock.address(vid, n))
-            assert (not estimate.usable) == any(
-                row["first_frame"] <= n < row["end_frame"] for row in excluded
-            )
-        assert not clock.time_for_frame(clock.address(vid, 15)).usable
-        assert not clock.time_for_frame(clock.address(vid, 75)).usable
+            assert estimate.usable
+            if any(row["first_frame"] <= n < row["end_frame"] for row in excluded):
+                assert estimate.support_kind == SupportKind.UNQUALIFIED
+        assert clock.time_for_frame(clock.address(vid, 15)).support_kind == SupportKind.UNQUALIFIED
+        assert clock.time_for_frame(clock.address(vid, 75)).support_kind == SupportKind.UNQUALIFIED
 
 
 def test_missing_removal_evidence_remains_attention(tmp_path):

@@ -23,8 +23,7 @@ class ReasonCode(StrEnum):
     CLOCK_RESET = "clock_reset"
     COARSE_ONLY = "coarse_only"
     CONTRADICTORY_EVIDENCE = "contradictory_evidence"
-    UNQUALIFIED_INTERPOLATION = "unqualified_interpolation"
-    UNQUALIFIED_EXTRAPOLATION = "unqualified_extrapolation"
+    OUTSIDE_TESTED_ENVELOPE = "outside_tested_envelope"
     TEMPORAL_CALIBRATION_REQUIRED = "temporal_calibration_required"
     TEMPORAL_CALIBRATION_MISMATCH = "temporal_calibration_mismatch"
     TEMPORAL_REFERENCE_UNKNOWN = "temporal_reference_unknown"
@@ -60,11 +59,9 @@ class TimingReason:
 
 
 class SupportKind(StrEnum):
-    OBSERVED = "observed-supported"
-    INTERPOLATED = "interpolated"
-    EXTRAPOLATED = "extrapolated"
-    INVALID = "invalid"
-    LEGACY = "legacy"
+    OBSERVED = "observed"
+    PREDICTED = "predicted"
+    UNQUALIFIED = "unqualified"
 
 
 class SourceKind(StrEnum):
@@ -318,23 +315,16 @@ class ClockModel:
 
 
 @dataclass(frozen=True, slots=True)
-class Qualification:
-    id: str | None
-    status: str | None
-    max_gap_s: float | None
-    anchor_pts_s: float | None
-    max_prediction_age_s: float | None
-
-
-@dataclass(frozen=True, slots=True)
 class SupportInterval(Fields):
     first_frame: int
     end_frame: int
     model_id: str | None
-    support: SupportKind
+    support_kind: SupportKind
     evidence: str
     reason: TimingReason
-    qualification: Qualification | None
+    anchor_pts_s: tuple[float, ...]
+    tested_distance_limit_s: float | None
+    tested_bracketing_gap_limit_s: float | None
     wire_json: str = field(repr=False)
 
     def to_dict(self):
@@ -344,9 +334,6 @@ class SupportInterval(Fields):
 @dataclass(frozen=True, slots=True)
 class Policy:
     id: str
-    allow_interpolation: bool = True
-    allow_extrapolation: bool = False
-    allow_coarse: bool = False
     allow_reference_approximation: bool = False
     require_integration_interval: bool = False
     wire_json: str = field(default="{}", repr=False)
@@ -392,21 +379,24 @@ class TimeEstimate:
     reference_location: tuple[float, float] | None = None
     reference_approximation: bool = False
     evidence: str = "none"
-    support: SupportKind | str = SupportKind.INVALID
+    support_kind: SupportKind | str | None = None
     calibration_status: str = "unknown"
     model_id: str | None = None
     reference_id: str | None = None
     policy_id: str | None = None
-    qualification_id: str | None = None
     uncertainty: TimingUncertainty | None = None
     selection_offset_s: float | None = None
     producer_ordinal: int | None = None
+    nearest_anchor_distance_s: float | None = None
+    bracketing_gap_s: float | None = None
+    tested_distance_limit_s: float | None = None
+    tested_bracketing_gap_limit_s: float | None = None
 
     def __post_init__(self):
         if not isinstance(self.reason, TimingReason):
             object.__setattr__(self, "reason", TimingReason(self.reason))
-        if not isinstance(self.support, SupportKind):
-            object.__setattr__(self, "support", SupportKind(self.support))
+        if self.support_kind is not None and not isinstance(self.support_kind, SupportKind):
+            object.__setattr__(self, "support_kind", SupportKind(self.support_kind))
         # Compatibility constructors are boundary adapters; core queries pass typed values.
         if isinstance(self.frame_address, dict):
             object.__setattr__(self, "frame_address", FrameAddress(**self.frame_address))
@@ -443,16 +433,18 @@ class TimeEstimate:
             reference_location=list(self.reference_location) if self.reference_location else None,
             reference_approximation=self.reference_approximation,
             evidence=self.evidence,
-            support=str(self.support),
+            support_kind=str(self.support_kind) if self.support_kind is not None else None,
             calibration_status=self.calibration_status,
             model_id=self.model_id,
             reference_id=self.reference_id,
             policy_id=self.policy_id,
-            qualification_id=self.qualification_id,
             uncertainty=self.uncertainty.to_dict() if self.uncertainty else None,
             selection_offset_s=self.selection_offset_s,
+            nearest_anchor_distance_s=self.nearest_anchor_distance_s,
+            bracketing_gap_s=self.bracketing_gap_s,
+            tested_distance_limit_s=self.tested_distance_limit_s,
+            tested_bracketing_gap_limit_s=self.tested_bracketing_gap_limit_s,
         )
-
 
 @dataclass(frozen=True, slots=True)
 class ParsedTimeMap:
@@ -466,9 +458,6 @@ class ParsedTimeMap:
 def policy_value(value):
     return Policy(
         value["id"],
-        value.get("allow_interpolation", True),
-        value.get("allow_extrapolation", False),
-        value.get("allow_coarse", False),
         value.get("allow_reference_approximation", False),
         value.get("require_integration_interval", False),
         opaque(value),
@@ -514,23 +503,15 @@ def model_value(model, provenance=None):
 
 
 def interval_value(interval):
-    q = interval.get("qualification")
-    qualification = None
-    if q is not None:
-        qualification = Qualification(
-            q.get("id"),
-            q.get("status"),
-            q.get("max_gap_s"),
-            q.get("anchor_pts_s"),
-            q.get("max_prediction_age_s"),
-        )
     return SupportInterval(
         interval["first_frame"],
         interval["end_frame"],
         interval.get("model_id"),
-        SupportKind(interval["support"]),
+        SupportKind(interval["support_kind"]),
         interval.get("evidence", "none"),
-        TimingReason(interval.get("reason", "unsupported_interval")),
-        qualification,
+        TimingReason(interval.get("reason", "ok")),
+        tuple(interval.get("anchor_pts_s", ())),
+        interval.get("tested_distance_limit_s"),
+        interval.get("tested_bracketing_gap_limit_s"),
         opaque(interval),
     )

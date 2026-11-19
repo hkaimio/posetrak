@@ -23,9 +23,9 @@ from .values import (
     opaque,
 )
 
-SCHEMA = "posetrak.time-map.v1"
-CAPABILITIES = {"frame-ledger-v1", "support-intervals-v1", "spatial-reference-v1"}
-SUPPORTS = {"observed-supported", "interpolated", "extrapolated", "invalid"}
+SCHEMA = "posetrak.time-map.v2"
+CAPABILITIES = {"frame-ledger-v1", "support-intervals-v2", "spatial-reference-v1"}
+SUPPORTS = {"observed", "predicted", "unqualified"}
 SOURCES = {"optical", "manual", "audio", "external-clock", "legacy"}
 
 
@@ -260,35 +260,48 @@ class _WireValidator:
                     "Overlapping/invalid support interval",
                 )
                 end = stop
-                require(interval["support"] in SUPPORTS, "Unknown support state")
-                if interval.get("model_id") is not None:
-                    model = models[interval["model_id"]]
-                    previous_mapped = None
-                    for row in typed_rows[first:stop]:
-                        require(
-                            row.pts_segment == model["pts_segment"],
-                            "Clock interval crosses native PTS domains",
-                        )
-                        if interval["support"] != "invalid":
-                            try:
-                                mapped = model["rate"] * row.seconds + model["offset_s"]
-                            except OverflowError as error:
-                                raise SyncLoadError(
-                                    "Mapped time is not representable",
-                                    code="numeric_precision",
-                                    path=f"$.videos.{video_id}.models.{model['id']}",
-                                ) from error
-                            if not math.isfinite(mapped) or (
-                                previous_mapped is not None and mapped <= previous_mapped
-                            ):
-                                raise SyncLoadError(
-                                    "Nonmonotonic mapped frame times: precision loss",
-                                    code="numeric_precision",
-                                    path=f"$.videos.{video_id}.models.{model['id']}",
-                                )
-                            previous_mapped = mapped
-                else:
-                    require(interval["support"] == "invalid", "Supported interval has no model")
+                require(interval["support_kind"] in SUPPORTS, "Unknown support kind")
+                if interval.get("evidence") in ("conflicting", "optical_coarse"):
+                    require(
+                        interval["support_kind"] == "unqualified",
+                        "Contradictory or coarse evidence cannot claim qualified support",
+                    )
+                model_id = interval.get("model_id")
+                require(isinstance(model_id, str) and model_id in models,
+                        "A candidate-time interval requires a clock model")
+                model = models[model_id]
+                previous_mapped = None
+                for row in typed_rows[first:stop]:
+                    require(row.pts_segment == model["pts_segment"],
+                            "Clock interval crosses native PTS domains")
+                    try:
+                        mapped = model["rate"] * row.seconds + model["offset_s"]
+                    except OverflowError as error:
+                        raise SyncLoadError("Mapped time is not representable",
+                            code="numeric_precision", path=f"$.videos.{video_id}.models.{model['id']}") from error
+                    if not math.isfinite(mapped) or (previous_mapped is not None and mapped <= previous_mapped):
+                        raise SyncLoadError("Nonmonotonic mapped frame times: precision loss",
+                            code="numeric_precision", path=f"$.videos.{video_id}.models.{model['id']}")
+                    previous_mapped = mapped
+                anchors = interval.get("anchor_pts_s", [])
+                require(isinstance(anchors, list) and all(finite(t) for t in anchors),
+                        "Invalid support anchor times")
+                require(
+                    all(left < right for left, right in zip(anchors, anchors[1:])),
+                    "Support anchors must be strictly increasing",
+                )
+                for key in ("tested_distance_limit_s", "tested_bracketing_gap_limit_s"):
+                    value = interval.get(key)
+                    require(value is None or (finite(value) and value >= 0),
+                            f"Invalid {key}")
+                if interval["support_kind"] == "predicted":
+                    require(bool(anchors) and interval.get("tested_distance_limit_s") is not None,
+                            "Predicted intervals require tested anchors and a distance limit")
+                    if len(anchors) > 1:
+                        require(interval.get("tested_bracketing_gap_limit_s") is not None,
+                                "Bracketed predictions require a tested gap limit")
+                if interval["support_kind"] == "unqualified":
+                    require(bool(interval.get("reason")), "Unqualified interval reason required")
                 typed_intervals.append(interval_value(interval))
             typed_spaces = tuple(
                 IndexSpace(
@@ -346,18 +359,12 @@ class _WireValidator:
             set(policy)
             <= {
                 "id",
-                "allow_interpolation",
-                "allow_extrapolation",
-                "allow_coarse",
                 "allow_reference_approximation",
                 "require_integration_interval",
             },
             "Unsupported policy option",
         )
         for key in (
-            "allow_interpolation",
-            "allow_extrapolation",
-            "allow_coarse",
             "allow_reference_approximation",
             "require_integration_interval",
         ):

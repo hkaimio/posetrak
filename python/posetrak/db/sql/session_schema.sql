@@ -210,7 +210,7 @@ CREATE TABLE IF NOT EXISTS sync_configs (
     shot_id    TEXT NOT NULL REFERENCES captures(id), -- owning captures.id (historical column name)
     created_by TEXT, -- producing tool/method; NULL for unknown legacy provenance
     notes      TEXT, -- human notes; NULL when absent
-    format     TEXT NOT NULL DEFAULT 'legacy-anchors' -- legacy-anchors, policy-time-map-v1 or policy-recording-map-v1; mandatory reader policy
+    format     TEXT NOT NULL DEFAULT 'legacy-anchors' -- legacy-anchors, policy-time-map-v2 or policy-recording-map-v1; mandatory reader policy
 );
 
 -- Per-camera sync points within a sync configuration.
@@ -1063,7 +1063,7 @@ CREATE TABLE IF NOT EXISTS sync_clock_models (
     payload_json TEXT NOT NULL, -- posetrak.sync-model-body.v1 envelope; body excludes SQL id/pts_segment; null uncertainty stays unknown
     PRIMARY KEY (sync_config_id, shot_video_id, model_id)
 );
--- Half-open canonical frame intervals; invalid holes are stored explicitly.
+-- Half-open canonical frame intervals with a candidate clock and observed, predicted or unqualified support.
 CREATE TABLE IF NOT EXISTS sync_time_intervals (
     sync_config_id TEXT NOT NULL REFERENCES sync_configs(id), -- owning sync configuration
     shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- native video domain
@@ -1071,8 +1071,8 @@ CREATE TABLE IF NOT EXISTS sync_time_intervals (
     first_frame INTEGER NOT NULL, -- inclusive canonical native ordinal
     end_frame INTEGER NOT NULL, -- exclusive canonical native ordinal
     model_id TEXT, -- sync_clock_models.model_id; NULL for an interval with no candidate model
-    support TEXT NOT NULL, -- observed-supported, interpolated, extrapolated or invalid
-    payload_json TEXT NOT NULL, -- posetrak.sync-interval-body.v1 envelope; body excludes SQL bounds/model/support; model_reference_present preserves absent vs NULL
+    support TEXT NOT NULL, -- observed, predicted or unqualified support kind
+    payload_json TEXT NOT NULL, -- interval distances, tested limits, anchors, evidence and reason; SQL columns hold bounds/model/support kind
     PRIMARY KEY (sync_config_id, shot_video_id, ordinal)
 );
 -- Explicit producer-index identity for an observation sequence and source video.

@@ -23,7 +23,7 @@ def clock(*, supported=True, right_offset=1.0):
         ledger = make_ledger(str(n+1)*64, base['ledger']['frames'], decoder='fixture-native')
         value.update(ledger=ledger, source_sha256=ledger['source_sha256'])
         value['models'][0].update(rate=1.0, offset_s=right_offset if n else 0.0)
-        value['intervals'] = [dict(first_frame=0,end_frame=100,model_id='clock',support='observed-supported',evidence='manual_anchor')]
+        value['intervals'] = [dict(first_frame=0,end_frame=100,model_id='clock',support_kind='observed',evidence='manual_anchor')]
         data['videos'][f'v{n}'] = value
     timeline = TimeMap(data)
     children = tuple(SyncJobContext.build(timeline,(producer(data,f'v{n}'),),config_id='config').bind_video(f'v{n}') for n in range(2))

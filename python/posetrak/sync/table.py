@@ -68,7 +68,6 @@ class LegacyTimeMapAdapter:
             frame_address=address,
             time_s=time,
             reference_kind="legacy-unspecified",
-            support="legacy",
             evidence="legacy_anchor",
             uncertainty=TimingUncertainty(
                 wire_json='{"systematic_status":"unknown"}', evaluated=True

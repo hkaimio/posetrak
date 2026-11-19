@@ -881,50 +881,68 @@ def _compile_model(domain, video, result, epoch_shift_s):
     )
 
 
-def _compile_domain_intervals(domain):
+def _compile_domain_intervals(domain, frames):
     clock = domain["clock"]
     mid = f"wand-domain-{domain['pts_segment']}"
     spans = []
+    observed = []
     for span in domain["evidence_ranges"]:
-        item = dict(first_frame=span["first_frame"], end_frame=span["end_frame"])
-        if clock is not None and span["reason"] == "observed":
-            item.update(
-                model_id=mid, support="observed-supported", evidence="optical_fine"
-            )
-        else:
-            item.update(
-                support="invalid",
-                reason=span["reason"] if clock is not None else domain["status"],
-            )
-        spans.append(item)
+        if span["reason"] == "observed":
+            observed.append((span["first_frame"], span["end_frame"]))
+    if clock is None:
+        return spans
+
+    domain_rows = [row for row in frames if row["pts_segment"] == domain["pts_segment"]]
+    if not domain_rows:
+        return spans
+    first, end = domain_rows[0]["ordinal"], domain_rows[-1]["ordinal"] + 1
+    anchors = sorted(
+        {
+            float(Fraction(frames[ordinal]["pts"]) * Fraction(frames[ordinal]["time_base"]))
+            for lo, hi in observed
+            for ordinal in (lo, hi - 1)
+            if first <= ordinal < end
+        }
+    )
+    cursor = first
+    for lo, hi in sorted(observed):
+        if cursor < lo:
+            spans.append(dict(
+                first_frame=cursor,
+                end_frame=lo,
+                model_id=mid,
+                support_kind="unqualified",
+                evidence="none",
+                anchor_pts_s=anchors,
+                reason="outside_tested_envelope",
+            ))
+        spans.append(dict(
+            first_frame=lo,
+            end_frame=hi,
+            model_id=mid,
+            support_kind="observed",
+            evidence="optical_fine",
+        ))
+        cursor = hi
+    if cursor < end:
+        spans.append(dict(
+            first_frame=cursor,
+            end_frame=end,
+            model_id=mid,
+            support_kind="unqualified",
+            evidence="none",
+            anchor_pts_s=anchors,
+            reason="outside_tested_envelope",
+        ))
     return spans
 
 
 def _complete_intervals(spans, frame_count):
-    intervals = []
+    intervals = sorted(spans, key=lambda s: s["first_frame"])
     last = 0
-    for span in sorted(spans, key=lambda s: s["first_frame"]):
+    for span in intervals:
         require(last <= span["first_frame"], "Overlapping domain evidence")
-        if last < span["first_frame"]:
-            intervals.append(
-                dict(
-                    first_frame=last,
-                    end_frame=span["first_frame"],
-                    support="invalid",
-                    reason="unselected",
-                )
-            )
-        intervals.append(span)
         last = span["end_frame"]
-    if last < frame_count:
-        intervals.append(
-            dict(
-                first_frame=last,
-                end_frame=frame_count,
-                support="invalid",
-                reason="unselected",
-            )
-        )
     return intervals
 
 
@@ -934,7 +952,7 @@ def _compile_video(video, result, source, ledger, epoch_shift_s):
     for domain in video["domains"]:
         if domain["clock"] is not None:
             models.append(_compile_model(domain, video, result, epoch_shift_s))
-        spans.extend(_compile_domain_intervals(domain))
+        spans.extend(_compile_domain_intervals(domain, ledger["frames"]))
     intervals = _complete_intervals(spans, video["native_frame_count"])
     return dict(
         camera_id=video["camera_id"],
@@ -952,14 +970,11 @@ def _compile_video(video, result, source, ledger, epoch_shift_s):
 
 def _compile_document(result, sources, ledgers, provenance, epoch_shift_s):
     document = dict(
-        schema="posetrak.time-map.v1",
+        schema="posetrak.time-map.v2",
         required_capabilities=list(REQUIRED_CAPABILITIES),
         policy=dict(
-            id="wand-observed-only-v1",
-            allow_interpolation=False,
-            allow_extrapolation=False,
+            id="wand-observed-only-v2",
             allow_reference_approximation=False,
-            allow_coarse=False,
         ),
         provenance=provenance,
         videos={},
@@ -995,7 +1010,7 @@ def compile_wand_candidate(
             sources=sources,
             capture_id=capture_id,
             epoch_shift_s=epoch_shift_s,
-            compiler="wand-observed-only-v1",
+            compiler="wand-observed-only-v2",
             **payloads,
         )
     )

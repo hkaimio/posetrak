@@ -290,20 +290,23 @@ def seed_session(root, videos):
                 first_frame=0,
                 end_frame=bad[0],
                 model_id="clock",
-                support="observed-supported",
+                support_kind="observed",
                 evidence="manual_anchor",
             ),
             dict(
                 first_frame=bad[0],
                 end_frame=bad[-1] + 1,
-                support="invalid",
-                reason="clock_reset",
+                model_id="clock",
+                support_kind="unqualified",
+                evidence="none",
+                anchor_pts_s=[video.ticks[bad[0] - 1] / 1000, video.ticks[bad[-1] + 1] / 1000],
+                reason="outside_tested_envelope",
             ),
             dict(
                 first_frame=bad[-1] + 1,
                 end_frame=len(video.samples),
                 model_id="clock",
-                support="observed-supported",
+                support_kind="observed",
                 evidence="manual_anchor",
             ),
         ]
@@ -330,15 +333,13 @@ def seed_session(root, videos):
             intervals=intervals,
         )
     document = dict(
-        schema="posetrak.time-map.v1",
+        schema="posetrak.time-map.v2",
         required_capabilities=[
             "frame-ledger-v1",
-            "support-intervals-v1",
+            "support-intervals-v2",
             "spatial-reference-v1",
         ],
-        policy=dict(
-            id="qualified", allow_interpolation=False, allow_extrapolation=False
-        ),
+        policy=dict(id="qualified"),
         videos=outcomes,
     )
     config = import_time_map(conn, "capture", document, verify_sources=True)

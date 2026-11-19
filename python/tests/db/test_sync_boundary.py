@@ -18,7 +18,7 @@ from posetrak.sync.time_map import TimeMap
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "testdata/optical-neutral-v3.json"
-SCHEMA = ROOT / "python/posetrak/sync/schemas/time-map-v1.schema.json"
+SCHEMA = ROOT / "python/posetrak/sync/schemas/time-map-v2.schema.json"
 
 
 def test_literal_ledger_bytes_and_hashes():
@@ -37,8 +37,9 @@ def test_compiler_preserves_recorded_policy_results_and_schema():
     jsonschema.Draft202012Validator(schema).validate(document)
     timeline = TimeMap(document)
     assert timeline.time_for_frame(timeline.address("a", 0)).usable
-    assert timeline.time_for_frame(timeline.address("d", 0)).reason == "uncalibrated_reference"
-    assert timeline.time_for_frame(timeline.address("e", 0)).reason == "coarse_only"
+    assert timeline.time_for_frame(timeline.address("d", 0)).reason == "unsupported_interval"
+    coarse = timeline.time_for_frame(timeline.address("e", 0))
+    assert not coarse.usable and coarse.reason == "unsupported_interval"
 
 
 @pytest.mark.parametrize("field", ["capture", "request", "source", "epoch", "bank"])
@@ -147,7 +148,7 @@ def test_wire_schema_rejects_invalid_contract_values(mutation):
     if mutation == "capability":
         document["required_capabilities"].append("unknown")
     elif mutation == "support":
-        document["videos"]["a"]["intervals"][0]["support"] = "guessed"
+        document["videos"]["a"]["intervals"][0]["support_kind"] = "guessed"
     elif mutation == "source":
         document["videos"]["a"]["source_sha256"] = "not-a-sha256"
     else:

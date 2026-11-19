@@ -328,7 +328,7 @@ def load_wand_analysis(session, config_id):
             dict(camera_id=v["camera_id"], video_id=vid, **interval)
             for vid, v in config.clock().document["videos"].items()
             for interval in v["intervals"]
-            if interval["support"] != "observed-supported"
+            if interval["support_kind"] != "observed"
         ]
         key = lambda r: (r["video_id"], r["first_frame"], r["end_frame"])
         if sorted(expected, key=key) != sorted(

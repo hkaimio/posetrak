@@ -19,6 +19,7 @@ from posetrak.db.trial_export import (
     ExportScope,
 )
 from posetrak.sync.from_analysis import fingerprint
+from posetrak.sync.values import SupportKind
 from .test_wand_analysis import seed, write_bundle
 from .wand_fixture import make_interval_bundle, make_bundle
 
@@ -68,8 +69,8 @@ def test_partial_requires_both_acknowledgements_and_returns_exclusions(
     )
     clock = load_wand_analysis(conn, key)["config"].clock()
     for vid in c["time_map"]["videos"]:
-        assert not clock.time_for_frame(clock.address(vid, 15)).usable
-        assert not clock.time_for_frame(clock.address(vid, 75)).usable
+        assert clock.time_for_frame(clock.address(vid, 15)).support_kind == SupportKind.UNQUALIFIED
+        assert clock.time_for_frame(clock.address(vid, 75)).support_kind == SupportKind.UNQUALIFIED
 
 
 def legacy_record(conn, key, status):

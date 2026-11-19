@@ -7,9 +7,9 @@ import json
 from posetrak.sync.values import SyncLoadError
 
 MODEL_BODY = "posetrak.sync-model-body.v1"
-INTERVAL_BODY = "posetrak.sync-interval-body.v1"
+INTERVAL_BODY = "posetrak.sync-interval-body.v2"
 MODEL_COLUMNS = ("id", "pts_segment")
-INTERVAL_COLUMNS = ("first_frame", "end_frame", "model_id", "support")
+INTERVAL_COLUMNS = ("first_frame", "end_frame", "model_id", "support_kind")
 
 
 def _error(message):

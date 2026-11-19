@@ -250,35 +250,27 @@ def make_fixture(path):
                     first_frame=0,
                     end_frame=10,
                     model_id="clock",
-                    support="observed-supported",
+                    support_kind="observed",
                     evidence="manual_anchor",
-                ),
-                dict(
-                    first_frame=10,
-                    end_frame=15,
-                    support="invalid",
-                    reason="clock_reset",
                 ),
                 dict(
                     first_frame=15,
                     end_frame=30,
                     model_id="clock",
-                    support="observed-supported",
+                    support_kind="observed",
                     evidence="manual_anchor",
                 ),
             ],
         )
         frames_by_video[video] = tuple(zip(producer_frames, native_frames))
     document = dict(
-        schema="posetrak.time-map.v1",
+        schema="posetrak.time-map.v2",
         required_capabilities=[
             "frame-ledger-v1",
-            "support-intervals-v1",
+            "support-intervals-v2",
             "spatial-reference-v1",
         ],
-        policy=dict(
-            id="qualified", allow_interpolation=True, allow_extrapolation=False
-        ),
+        policy=dict(id="qualified"),
         videos=videos,
     )
     config = import_time_map(conn, "capture", document, verify_sources=False)

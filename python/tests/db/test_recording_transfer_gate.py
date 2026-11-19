@@ -83,7 +83,7 @@ def single_file(root):
         doc=load_time_map(conn,f.config_id).document
         for video in doc['videos'].values():
             video['intervals']=[dict(first_frame=0,end_frame=64,model_id='clock',
-                                     support='observed-supported',evidence='manual_anchor')]
+                                     support_kind='observed',evidence='manual_anchor')]
         config=import_time_map(conn,'capture',doc,verify_sources=False)
         f=replace(f,config_id=config)
         result=detect(conn,f)

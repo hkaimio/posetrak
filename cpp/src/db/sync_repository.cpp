@@ -130,11 +130,12 @@ std::shared_ptr<TimeMap const> load_policy_map(sqlite3* db, std::string const& c
                  "sync_time_intervals WHERE sync_config_id=? AND shot_video_id=? ORDER BY ordinal",
                  {config, id})) {
             auto envelope = parse_timing_body(i[4].get<std::string>());
-            auto interval = timing_body(envelope, "posetrak.sync-interval-body.v1",
-                                        {"first_frame", "end_frame", "model_id", "support"}, true);
+            auto interval =
+                timing_body(envelope, "posetrak.sync-interval-body.v2",
+                            {"first_frame", "end_frame", "model_id", "support_kind"}, true);
             interval["first_frame"] = i[0];
             interval["end_frame"] = i[1];
-            interval["support"] = i[3];
+            interval["support_kind"] = i[3];
             if (envelope.at("model_reference_present").get<bool>())
                 interval["model_id"] = i[2];
             else if (!i[2].is_null())
@@ -153,7 +154,7 @@ namespace {
 std::string format_name(SyncFormat format) {
     if (format == SyncFormat::PolicyRecordingMap)
         return "policy-recording-map-v1";
-    return format == SyncFormat::LegacyAnchors ? "legacy-anchors" : "policy-time-map-v1";
+    return format == SyncFormat::LegacyAnchors ? "legacy-anchors" : "policy-time-map-v2";
 }
 }  // namespace
 UnsupportedSyncFormat::UnsupportedSyncFormat(std::string const& config, std::string const& actual,
@@ -181,7 +182,7 @@ SyncConfigSummary SyncConfigRepository::inspect(std::string const& config) const
     SyncFormat format;
     if (rows[0][1] == "legacy-anchors")
         format = SyncFormat::LegacyAnchors;
-    else if (rows[0][1] == "policy-time-map-v1")
+    else if (rows[0][1] == "policy-time-map-v2")
         format = SyncFormat::PolicyTimeMap;
     else if (rows[0][1] == "policy-recording-map-v1")
         format = SyncFormat::PolicyRecordingMap;
@@ -299,7 +300,7 @@ PolicyConfig SyncConfigRepository::load_policy(std::string const& id,
                                                ConsumerRequirements const& requirements) {
     auto header = inspect(id);
     if (header.format != SyncFormat::PolicyTimeMap)
-        throw UnsupportedSyncFormat(id, format_name(header.format), "policy-time-map-v1");
+        throw UnsupportedSyncFormat(id, format_name(header.format), "policy-time-map-v2");
     return policy(header, requirements);
 }
 }  // namespace posetrak

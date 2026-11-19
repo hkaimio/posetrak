@@ -87,7 +87,7 @@ def test_database_backup_control_proves_native_and_tracker_comparison(
             report["input"] == 75 and report["kept"] == 62 and not report["truncated"]
         )
         assert sorted(r[3] for r in report["counts"]) == [3, 5, 5]
-        assert {r[2] for r in report["counts"]} == {"clock_reset"}
+        assert {r[2] for r in report["counts"]} == {"unsupported_interval"}
         assert len(report["samples"]) == 13
     assert {row["camera_id"] for row in first["labelled"]} == {0, 1, 2}
     assert any(row["force_inlier"] for row in first["labelled"])

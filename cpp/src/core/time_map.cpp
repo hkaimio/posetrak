@@ -210,12 +210,15 @@ J result(bool usable, std::string const& reason) {
             {"reference_location", nullptr},
             {"reference_approximation", false},
             {"evidence", "none"},
-            {"support", "invalid"},
+            {"support_kind", nullptr},
             {"calibration_status", "unknown"},
             {"model_id", nullptr},
             {"reference_id", nullptr},
             {"policy_id", nullptr},
-            {"qualification_id", nullptr},
+            {"nearest_anchor_distance_s", nullptr},
+            {"bracketing_gap_s", nullptr},
+            {"tested_distance_limit_s", nullptr},
+            {"tested_bracketing_gap_limit_s", nullptr},
             {"uncertainty", nullptr},
             {"selection_offset_s", nullptr}};
 }
@@ -223,15 +226,13 @@ J policy_for(J const& base, J const& extra) {
     J p = base;
     p.update(extra);
     J overrides = J::object();
-    std::set<std::string> allowed{
-        "id",           "allow_interpolation",           "allow_extrapolation",
-        "allow_coarse", "allow_reference_approximation", "require_integration_interval"};
+    std::set<std::string> allowed{"id", "allow_reference_approximation",
+                                  "require_integration_interval"};
     for (auto const& item : p.items())
         require(allowed.count(item.key()) != 0, "Unsupported policy option");
     require(p.at("id").is_string() && !p.at("id").get<std::string>().empty(),
             "Policy identity required");
-    for (auto key : {"allow_interpolation", "allow_extrapolation", "allow_coarse",
-                     "allow_reference_approximation", "require_integration_interval"}) {
+    for (auto key : {"allow_reference_approximation", "require_integration_interval"}) {
         require(!p.contains(key) || p[key].is_boolean(), "Policy flags must be booleans");
         if (extra.contains(key) && base.value(key, J()) != p[key])
             overrides[key] = p[key];
@@ -265,8 +266,7 @@ NativeFrame parse_native_frame(J const& r) {
             d};
 }
 TimingPolicy parse_policy(J const& p) {
-    return TimingPolicy({p.at("id").get<std::string>(), p.value("allow_interpolation", true),
-                         p.value("allow_extrapolation", false), p.value("allow_coarse", false),
+    return TimingPolicy({p.at("id").get<std::string>(),
                          p.value("allow_reference_approximation", false),
                          p.value("require_integration_interval", false), p.dump()});
 }
@@ -331,22 +331,14 @@ ClockModel parse_clock_model(J const& model, J const& provenance) {
                        model.dump()});
 }
 SupportInterval parse_interval(J const& value) {
-    std::optional<Qualification> q;
-    if (value.contains("qualification") && !value["qualification"].is_null()) {
-        auto const& item = value["qualification"];
-        auto number = [&](char const* key) -> std::optional<double> {
-            return item.contains(key) && finite(item[key]) ? std::optional(item[key].get<double>())
-                                                           : std::nullopt;
-        };
-        q = Qualification{optional_field<std::string>(item, "id"),
-                          optional_field<std::string>(item, "status"), number("max_gap_s"),
-                          number("anchor_pts_s"), number("max_prediction_age_s")};
-    }
+    std::vector<double> anchors = value.value("anchor_pts_s", std::vector<double>{});
     return SupportInterval(
         {value.at("first_frame").get<int>(), value.at("end_frame").get<int>(),
          optional_field<std::string>(value, "model_id"),
-         support_kind(value.at("support").get<std::string>()), value.value("evidence", "none"),
-         TimingReason(value.value("reason", "unsupported_interval")), std::move(q), value.dump()});
+         support_kind(value.at("support_kind").get<std::string>()), value.value("evidence", "none"),
+         TimingReason(value.value("reason", "ok")), std::move(anchors),
+         optional_field<double>(value, "tested_distance_limit_s"),
+         optional_field<double>(value, "tested_bracketing_gap_limit_s"), value.dump()});
 }
 IndexSpace parse_index_space(J const& value) {
     IndexSpaceData data{value.at("id").get<std::string>(),
@@ -368,6 +360,7 @@ TimeEstimate typed_reject(TimeEstimateData data, std::string const& reason) {
     data.reason = TimingReason(reason);
     data.candidate_time_s = data.time_s;
     data.time_s.reset();
+    data.support_kind.reset();
     return TimeEstimate(std::move(data));
 }
 FrameAddress parse_address(J const& a) {
@@ -443,8 +436,8 @@ TimeMap::TimeMap(J document, std::string config_id) try
     : config_id_(std::move(config_id)), worker_id_(std::this_thread::get_id()) {
     auto const& document_ = document;
     std::vector<VideoTiming> typed_videos;
-    require(document_.at("schema") == "posetrak.time-map.v1", "Unsupported time-map schema");
-    std::set<std::string> capabilities{"frame-ledger-v1", "support-intervals-v1",
+    require(document_.at("schema") == "posetrak.time-map.v2", "Unsupported time-map schema");
+    std::set<std::string> capabilities{"frame-ledger-v1", "support-intervals-v2",
                                        "spatial-reference-v1"};
     for (auto const& c : document_.value("required_capabilities", J::array()))
         require(capabilities.count(c.get<std::string>()) != 0, "Unsupported time-map capability");
@@ -597,31 +590,54 @@ TimeMap::TimeMap(J document, std::string config_id) try
             require(end <= first && first < stop && stop <= static_cast<int>(frames.size()),
                     "Overlapping/invalid support interval");
             end = stop;
-            std::set<std::string> supports{"observed-supported", "interpolated", "extrapolated",
-                                           "invalid"};
-            require(supports.count(interval.at("support").get<std::string>()) != 0,
-                    "Unknown support state");
-            if (interval.contains("model_id") && !interval["model_id"].is_null()) {
-                auto const& model = model_for(video, interval["model_id"]);
-                std::optional<double> previous_mapped;
-                for (int i = first; i < stop; ++i) {
-                    auto const& row = typed_ledger.frames[i];
-                    require(row.pts_segment == model.at("pts_segment"),
-                            "Clock interval crosses PTS domains");
-                    if (interval.at("support") != "invalid") {
-                        double mapped = model.at("rate").get<double>() * row.seconds +
-                                        model.at("offset_s").get<double>();
-                        if (!std::isfinite(mapped) ||
-                            (previous_mapped && mapped <= *previous_mapped))
-                            throw SyncLoadError("Nonmonotonic mapped frame times: precision loss",
-                                                "numeric_precision",
-                                                "$.videos." + video_item.key() + ".models." +
-                                                    model.at("id").get<std::string>());
-                        previous_mapped = mapped;
-                    }
-                }
-            } else
-                require(interval.at("support") == "invalid", "Supported interval has no model");
+            auto support = support_kind(interval.at("support_kind").get<std::string>());
+            auto evidence = interval.value("evidence", std::string("none"));
+            if (evidence == "conflicting" || evidence == "optical_coarse")
+                require(support == SupportKind::Unqualified,
+                        "Contradictory or coarse evidence cannot claim qualified support");
+            require(interval.contains("model_id") && interval["model_id"].is_string() &&
+                        !interval["model_id"].get<std::string>().empty(),
+                    "A candidate-time interval requires a clock model");
+            auto const& model = model_for(video, interval["model_id"]);
+            std::optional<double> previous_mapped;
+            for (int i = first; i < stop; ++i) {
+                auto const& row = typed_ledger.frames[i];
+                require(row.pts_segment == model.at("pts_segment"),
+                        "Clock interval crosses PTS domains");
+                double mapped = model.at("rate").get<double>() * row.seconds +
+                                model.at("offset_s").get<double>();
+                if (!std::isfinite(mapped) || (previous_mapped && mapped <= *previous_mapped))
+                    throw SyncLoadError("Nonmonotonic mapped frame times: precision loss",
+                                        "numeric_precision",
+                                        "$.videos." + video_item.key() + ".models." +
+                                            model.at("id").get<std::string>());
+                previous_mapped = mapped;
+            }
+            std::vector<double> anchors = interval.value("anchor_pts_s", std::vector<double>{});
+            require(std::all_of(anchors.begin(), anchors.end(),
+                                [](double x) { return std::isfinite(x); }),
+                    "Invalid support anchor times");
+            require(std::adjacent_find(anchors.begin(), anchors.end(),
+                                       [](double left, double right) { return left >= right; }) ==
+                        anchors.end(),
+                    "Support anchors must be strictly increasing");
+            auto distance_limit = optional_field<double>(interval, "tested_distance_limit_s");
+            auto gap_limit = optional_field<double>(interval, "tested_bracketing_gap_limit_s");
+            require(!distance_limit || (*distance_limit >= 0 && std::isfinite(*distance_limit)),
+                    "Invalid tested distance limit");
+            require(!gap_limit || (*gap_limit >= 0 && std::isfinite(*gap_limit)),
+                    "Invalid tested bracketing-gap limit");
+            if (support == SupportKind::Predicted) {
+                require(!anchors.empty() && distance_limit,
+                        "Predicted intervals require tested anchors and a distance limit");
+                if (anchors.size() > 1)
+                    require(gap_limit.has_value(),
+                            "Bracketed predictions require a tested gap limit");
+            }
+            if (support == SupportKind::Unqualified)
+                require(interval.contains("reason") && interval["reason"].is_string() &&
+                            !interval["reason"].get<std::string>().empty(),
+                        "Unqualified interval reason required");
             typed_intervals.push_back(parse_interval(interval));
         }
         std::vector<CoordinateTransform> transforms;
@@ -665,8 +681,7 @@ TimingReason::TimingReason(std::string value)
         {"clock_reset", ReasonCode::ClockReset},
         {"coarse_only", ReasonCode::CoarseOnly},
         {"contradictory_evidence", ReasonCode::ContradictoryEvidence},
-        {"unqualified_interpolation", ReasonCode::UnqualifiedInterpolation},
-        {"unqualified_extrapolation", ReasonCode::UnqualifiedExtrapolation},
+        {"outside_tested_envelope", ReasonCode::OutsideTestedEnvelope},
         {"temporal_calibration_required", ReasonCode::TemporalCalibrationRequired},
         {"temporal_calibration_mismatch", ReasonCode::TemporalCalibrationMismatch},
         {"temporal_reference_unknown", ReasonCode::TemporalReferenceUnknown},
@@ -684,25 +699,21 @@ TimingReason::TimingReason(std::string value)
 std::string support_name(SupportKind kind) {
     switch (kind) {
         case SupportKind::Observed:
-            return "observed-supported";
-        case SupportKind::Interpolated:
-            return "interpolated";
-        case SupportKind::Extrapolated:
-            return "extrapolated";
-        case SupportKind::Invalid:
-            return "invalid";
+            return "observed";
+        case SupportKind::Predicted:
+            return "predicted";
+        case SupportKind::Unqualified:
+            return "unqualified";
     }
     throw SyncLoadError("Unknown support state");
 }
 SupportKind support_kind(std::string const& value) {
-    if (value == "observed-supported")
+    if (value == "observed")
         return SupportKind::Observed;
-    if (value == "interpolated")
-        return SupportKind::Interpolated;
-    if (value == "extrapolated")
-        return SupportKind::Extrapolated;
-    if (value == "invalid")
-        return SupportKind::Invalid;
+    if (value == "predicted")
+        return SupportKind::Predicted;
+    if (value == "unqualified")
+        return SupportKind::Unqualified;
     throw SyncLoadError("Unknown support state");
 }
 SourceKind source_kind(std::string const& value) {
@@ -738,12 +749,15 @@ J to_wire(TimeEstimate const& value) {
     out["reference_location"] = optional_wire(r.reference_location);
     out["reference_approximation"] = r.reference_approximation;
     out["evidence"] = r.evidence;
-    out["support"] = support_name(r.support);
+    out["support_kind"] = r.support_kind ? J(support_name(*r.support_kind)) : J();
     out["calibration_status"] = r.calibration_status;
     out["model_id"] = optional_wire(r.model_id);
     out["reference_id"] = optional_wire(r.reference_id);
     out["policy_id"] = optional_wire(r.policy_id);
-    out["qualification_id"] = optional_wire(r.qualification_id);
+    out["nearest_anchor_distance_s"] = optional_wire(r.nearest_anchor_distance_s);
+    out["bracketing_gap_s"] = optional_wire(r.bracketing_gap_s);
+    out["tested_distance_limit_s"] = optional_wire(r.tested_distance_limit_s);
+    out["tested_bracketing_gap_limit_s"] = optional_wire(r.tested_bracketing_gap_limit_s);
     out["selection_offset_s"] = optional_wire(r.selection_offset_s);
     if (r.uncertainty) {
         auto const& u = r.uncertainty->value();
@@ -870,47 +884,52 @@ TimeEstimate TimeMap::estimate_frame(FrameAddress const& address, TimingPolicy c
     }
     auto const& model = typed_model(*v, *interval->model_id);
     double pts = row.seconds, time = model.rate * pts + model.offset_s;
-    std::string reason = "ok";
-    auto const& q = interval->qualification;
-    if (interval->support == SupportKind::Invalid)
-        reason = interval->reason.wire_reason;
-    else if (interval->support == SupportKind::Interpolated ||
-             interval->support == SupportKind::Extrapolated) {
-        bool interpolation = interval->support == SupportKind::Interpolated;
-        auto bad = interpolation ? "unqualified_interpolation" : "unqualified_extrapolation";
-        if (!(interpolation ? p.allow_interpolation : p.allow_extrapolation) || !q || !q->id ||
-            q->id->empty() || q->status != std::optional<std::string>("qualified"))
-            reason = bad;
-        else if (interpolation) {
-            double span = (ledger.frames[interval->end_frame - 1].seconds -
-                           ledger.frames[interval->first_frame].seconds) *
-                          model.rate;
-            if (!q->max_gap_s || !std::isfinite(*q->max_gap_s) || span > *q->max_gap_s + 1e-12)
-                reason = bad;
-        } else if (!q->anchor_pts_s || !q->max_prediction_age_s ||
-                   !std::isfinite(*q->anchor_pts_s) || !std::isfinite(*q->max_prediction_age_s) ||
-                   std::abs(pts - *q->anchor_pts_s) * model.rate > *q->max_prediction_age_s)
-            reason = bad;
+    std::string reason = interval->reason.wire_reason;
+    double distance = std::numeric_limits<double>::infinity();
+    std::optional<double> gap;
+    double previous = -std::numeric_limits<double>::infinity();
+    std::optional<double> low, high;
+    for (double anchor : interval->anchor_pts_s) {
+        distance = std::min(distance, std::abs(pts - anchor) * model.rate);
+        if (anchor <= pts && anchor > previous) {
+            previous = anchor;
+            low = anchor;
+        }
+        if (anchor >= pts && (!high || anchor < *high))
+            high = anchor;
     }
-    if (interval->evidence == "conflicting")
-        reason = "contradictory_evidence";
-    else if (interval->evidence == "optical_coarse" && !p.allow_coarse)
-        reason = "coarse_only";
-    r.usable = reason == "ok";
+    if (interval->support == SupportKind::Observed && interval->anchor_pts_s.empty())
+        distance = 0.;
+    if (low && high && *low < *high)
+        gap = (*high - *low) * model.rate;
+    auto support = interval->support;
+    if (support == SupportKind::Predicted &&
+        (interval->anchor_pts_s.empty() || !interval->tested_distance_limit_s ||
+         distance > *interval->tested_distance_limit_s ||
+         (!gap && interval->anchor_pts_s.size() > 1) ||
+         (gap && (!interval->tested_bracketing_gap_limit_s ||
+                  *gap > *interval->tested_bracketing_gap_limit_s)))) {
+        support = SupportKind::Unqualified;
+        reason = "outside_tested_envelope";
+    }
+    if (support == SupportKind::Unqualified && reason == "ok")
+        reason = "outside_tested_envelope";
+    r.usable = true;
     r.reason = TimingReason(reason);
-    if (r.usable)
-        r.time_s = time;
-    else
-        r.candidate_time_s = time;
+    r.time_s = time;
     auto const& reference = model.reference.value();
-    r.support = interval->support;
+    r.support_kind = support;
     r.evidence = interval->evidence;
     r.reference_kind = reference.kind;
     r.reference_location = reference.location;
     r.calibration_status = reference.calibration_status;
     r.model_id = model.id;
     r.reference_id = reference.id;
-    r.qualification_id = q ? q->id : std::nullopt;
+    if (std::isfinite(distance))
+        r.nearest_anchor_distance_s = distance;
+    r.bracketing_gap_s = gap;
+    r.tested_distance_limit_s = interval->tested_distance_limit_s;
+    r.tested_bracketing_gap_limit_s = interval->tested_bracketing_gap_limit_s;
     auto uncertainty = model.uncertainty.value();
     uncertainty.evaluated = true;
     uncertainty.evaluated_clock_variance_s2.reset();

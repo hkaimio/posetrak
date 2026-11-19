@@ -26,14 +26,14 @@ def selected(session_db):
     wire['left_endpoint']['interval_s']=[.119999,.120001]
     wire['right_endpoint']['interval_s']=[.159999,.160001]
     proof=BoundaryRepository(session_db).put(recording,wire,expected_sha256=digest(wire),expected_profile='fixture-cadence-v1',expected_verifier='fixture-verifier-v1')
-    data=dict(schema='posetrak.time-map.v1',required_capabilities=['frame-ledger-v1','support-intervals-v1','spatial-reference-v1'],
-        policy=dict(id='qualified',allow_interpolation=False,allow_extrapolation=False),videos={})
+    data=dict(schema='posetrak.time-map.v2',required_capabilities=['frame-ledger-v1','support-intervals-v2','spatial-reference-v1'],
+        policy=dict(id='qualified'),videos={})
     for n,c in enumerate(chapters):
         data['videos'][c.source_video_id]=dict(camera_id='camera',mode_id=None,source_sha256=c.ledger.source_sha256,ledger=c.ledger.to_dict(),
             models=[dict(id='clock',pts_segment=0,rate=1.,offset_s=n*.16,source_kind='manual',
                 reference=dict(id='fixture-reference',kind='integration_center',location=[0.,0.],epoch_id='fixture-epoch'),
                 uncertainty=dict(covariance=None,systematic_status='unknown'))],
-            intervals=[dict(first_frame=0,end_frame=4,model_id='clock',support='observed-supported',evidence='manual_anchor')])
+            intervals=[dict(first_frame=0,end_frame=4,model_id='clock',support_kind='observed',evidence='manual_anchor')])
     return recording,proof,data
 
 

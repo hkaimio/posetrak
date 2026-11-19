@@ -81,9 +81,6 @@ class TimeMap:
 
         _WireValidator._policy(merged)
         flags = (
-            "allow_interpolation",
-            "allow_extrapolation",
-            "allow_coarse",
             "allow_reference_approximation",
             "require_integration_interval",
         )
@@ -150,65 +147,49 @@ class TimeMap:
         pts_s = row.seconds
         time_s = model.time(row)
         reason = TimingReason("ok")
-        support = interval.support
-        qualification = interval.qualification
-        if support == SupportKind.INVALID:
-            reason = interval.reason
-        elif support in (SupportKind.INTERPOLATED, SupportKind.EXTRAPOLATED):
-            enabled = (
-                policy.allow_interpolation
-                if support == SupportKind.INTERPOLATED
-                else policy.allow_extrapolation
-            )
-            if (
-                not enabled
-                or qualification is None
-                or not qualification.id
-                or qualification.status != "qualified"
-            ):
-                reason = TimingReason(
-                    "unqualified_interpolation"
-                    if support == SupportKind.INTERPOLATED
-                    else "unqualified_extrapolation"
-                )
-            elif support == SupportKind.INTERPOLATED:
-                first, last = (
-                    video.ledger.frames[interval.first_frame],
-                    video.ledger.frames[interval.end_frame - 1],
-                )
-                span = float(last.exact_seconds - first.exact_seconds) * model.rate
-                if not finite(qualification.max_gap_s) or span > qualification.max_gap_s + 1e-12:
-                    reason = TimingReason("unqualified_interpolation")
-            else:
-                anchor = qualification.anchor_pts_s
-                maximum = qualification.max_prediction_age_s
-                if (
-                    not finite(anchor)
-                    or not finite(maximum)
-                    or abs(pts_s - anchor) * model.rate > maximum
-                ):
-                    reason = TimingReason("unqualified_extrapolation")
-        if interval.evidence == "conflicting":
-            reason = TimingReason("contradictory_evidence")
-        elif interval.evidence == "optical_coarse" and not policy.allow_coarse:
-            reason = TimingReason("coarse_only")
+        support = interval.support_kind
+        anchors = interval.anchor_pts_s
+        distance = min((abs(pts_s - anchor) * model.rate for anchor in anchors), default=None)
+        if support == SupportKind.OBSERVED and distance is None:
+            distance = 0.0
+        before = [anchor for anchor in anchors if anchor <= pts_s]
+        after = [anchor for anchor in anchors if anchor >= pts_s]
+        gap = (
+            (after[0] - before[-1]) * model.rate
+            if before and after and before[-1] < after[0]
+            else None
+        )
+        tested_distance = interval.tested_distance_limit_s
+        tested_gap = interval.tested_bracketing_gap_limit_s
+        if support == SupportKind.PREDICTED and (
+            distance is None or tested_distance is None or distance > tested_distance
+            or (gap is None and len(anchors) > 1)
+            or (gap is not None and (tested_gap is None or gap > tested_gap))
+        ):
+            support = SupportKind.UNQUALIFIED
+        if support == SupportKind.UNQUALIFIED:
+            reason = TimingReason(interval.reason.wire_reason if interval.reason.wire_reason != "ok"
+                                  else "outside_tested_envelope")
         reference = model.reference
         return TimeEstimate(
-            reason == "ok",
+            True,
             reason,
             canonical,
-            time_s if reason == "ok" else None,
-            None if reason == "ok" else time_s,
+            time_s,
+            None,
             reference_kind=reference.kind,
             reference_location=reference.location,
             evidence=interval.evidence,
-            support=support,
+            support_kind=support,
             calibration_status=reference.calibration_status,
             model_id=model.id,
             reference_id=reference.id,
             policy_id=policy.id,
-            qualification_id=qualification.id if qualification else None,
             uncertainty=model.uncertainty.at_time(pts_s),
+            nearest_anchor_distance_s=distance,
+            bracketing_gap_s=gap,
+            tested_distance_limit_s=tested_distance,
+            tested_bracketing_gap_limit_s=tested_gap,
         )
 
     def time_for_observation(self, address, location, *, policy=None):
@@ -228,6 +209,7 @@ class TimeMap:
                 reason=TimingReason(reason),
                 time_s=None,
                 candidate_time_s=result.time_s if candidate is None else candidate,
+                support_kind=None,
             )
 
         if cal is None or cal.status != "calibrated":

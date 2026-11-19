@@ -14,7 +14,7 @@ class SyncReferenceError : public SyncLoadError {
 
 struct ConsumerRequirements {
     std::vector<std::string> capabilities{"frame-ledger-v1", "spatial-reference-v1",
-                                          "support-intervals-v1"};
+                                          "support-intervals-v2"};
     std::optional<std::string> reference_kind, reference_id, epoch_id;
 };
 struct ProducerBindingData {
@@ -29,7 +29,7 @@ class ProducerBinding : public SyncValue<ProducerBindingData> {
 
 struct FrameSupportRangeData {
     int first_frame, end_frame, pts_segment;
-    SupportKind support;
+    std::optional<SupportKind> support_kind;
     bool usable;
     TimingReason reason;
     std::optional<std::array<double, 2>> shared_bounds_s;

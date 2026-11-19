@@ -82,11 +82,9 @@ TEST_CASE("Typed unusable estimates preserve custom reasons and unknown uncertai
     TimeMap map(doc);
     auto result = map.estimate_frame(map.canonical_address("d", 0));
     CHECK_FALSE(result.usable());
-    CHECK(result.reason().code == ReasonCode::OtherUnsupported);
-    CHECK(result.reason().wire_reason == "uncalibrated_reference");
-    REQUIRE(result.value().uncertainty);
-    CHECK_FALSE(result.value().uncertainty->value().evaluated_clock_variance_s2);
-    CHECK(to_wire(result)["reason"] == "uncalibrated_reference");
+    CHECK(result.reason().code == ReasonCode::UnsupportedInterval);
+    CHECK(result.reason().wire_reason == "unsupported_interval");
+    CHECK(to_wire(result)["reason"] == "unsupported_interval");
 }
 
 TEST_CASE("Native typed parse rejects identity coercion and malformed uncertainty", "[time_map]") {
@@ -97,7 +95,7 @@ TEST_CASE("Native typed parse rejects identity coercion and malformed uncertaint
         if (kind == 0) {
             for (auto& row : ledger["frames"])
                 row["pts_segment"] = -1;
-            video["intervals"] = {{{"first_frame", 0}, {"end_frame", 241}, {"support", "invalid"}}};
+            video["intervals"] = nlohmann::json::array();
         }
         if (kind == 1)
             ledger["frames"][0]["pts"] = std::numeric_limits<std::uint64_t>::max();
@@ -118,7 +116,9 @@ TEST_CASE("Native timing jobs reject incompatible references and epochs at build
     first["intervals"] = nlohmann::json::array({first["intervals"][0]});
     first["intervals"].push_back({{"first_frame", first["intervals"][0]["end_frame"]},
                                   {"end_frame", first["ledger"]["frames"].size()},
-                                  {"support", "invalid"}});
+                                  {"model_id", first["models"][0]["id"]},
+                                  {"support_kind", "unqualified"},
+                                  {"reason", "outside_tested_envelope"}});
     document["videos"]["copy"] = first;
     document["videos"]["copy"]["camera_id"] = "camera-copy";
     auto binding = [&](std::string const& id) {

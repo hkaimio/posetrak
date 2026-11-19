@@ -10,7 +10,7 @@ from posetrak.sync.time_map import TimeMap
 from .db import generate_id
 from .sync_storage import encode_model, encode_interval, decode_model, decode_interval
 
-FORMAT = "policy-time-map-v1"
+FORMAT = "policy-time-map-v2"
 
 
 def import_analysis_time_map(session, capture_id, result, *, consumer_capabilities, **kwargs):
@@ -93,7 +93,7 @@ def import_time_map(session, capture_id, document, *, video_assignments=None, ve
                 session.execute("INSERT INTO sync_clock_models VALUES (?,?,?,?,?)", (config_id, video_id, model["id"], model["pts_segment"], encoded(encode_model(model))))
             for ordinal, interval in enumerate(video.get("intervals", [])):
                 session.execute("INSERT INTO sync_time_intervals VALUES (?,?,?,?,?,?,?,?)", (config_id, video_id, ordinal,
-                    interval["first_frame"], interval["end_frame"], interval.get("model_id"), interval["support"], encoded(encode_interval(interval))))
+                    interval["first_frame"], interval["end_frame"], interval.get("model_id"), interval["support_kind"], encoded(encode_interval(interval))))
         session.execute("RELEASE import_time_map")
     except BaseException:
         session.execute("ROLLBACK TO import_time_map")

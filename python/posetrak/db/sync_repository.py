@@ -11,7 +11,7 @@ from posetrak.sync.time_map import TimeMap
 from posetrak.sync.values import ParsedTimeMap, SyncLoadError
 
 LEGACY = "legacy-anchors"
-POLICY = "policy-time-map-v1"
+POLICY = "policy-time-map-v2"
 
 
 class UnsupportedSyncFormat(SyncLoadError):

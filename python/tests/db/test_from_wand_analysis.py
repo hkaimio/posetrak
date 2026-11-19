@@ -102,7 +102,8 @@ def test_joint_reference_and_native_support(bundle, monkeypatch):
     assert estimate.uncertainty.systematic_status == "unknown"
     for ordinal, reason in [(4,"no_usable_phase"),(25,"unselected"),(55,"contradiction"),(90,"unselected")]:
         estimate = timeline.time_for_frame(timeline.address("video", ordinal))
-        assert not estimate.usable and estimate.reason == reason
+        assert estimate.usable and estimate.support_kind == "unqualified"
+        assert estimate.reason == "outside_tested_envelope"
     model = candidate["time_map"]["videos"]["video"]["models"][0]
     assert len(model["reference"]["contributors"]) == 2
     assert "temporal_calibration" not in model
@@ -119,7 +120,7 @@ def test_normalized_storage_preserves_joint_reference(bundle):
         assert decoded == model
     for interval in v["intervals"]:
         decoded = decode_interval(json.dumps(encode_interval(interval)), interval["first_frame"],
-                                  interval["end_frame"],interval.get("model_id"),interval["support"])
+                                  interval["end_frame"],interval.get("model_id"),interval["support_kind"])
         assert decoded == interval
 
 
@@ -181,7 +182,7 @@ def test_coarse_only_cannot_create_fine_support(bundle):
     v["status"] = d["status"] = "coarse_only"; d["clock"] = d["candidate_clock"] = None
     candidate = compile_bundle(bundle)
     assert candidate["time_map"]["videos"]["video"]["models"] == []
-    assert all(s["support"] == "invalid" for s in candidate["time_map"]["videos"]["video"]["intervals"])
+    assert candidate["time_map"]["videos"]["video"]["intervals"] == []
 
 
 def test_distortion_shape_normalization(bundle):
@@ -365,10 +366,10 @@ def test_stop_coverage_profile_keeps_observed_only_support(coverage_bundle):
     timeline = TimeMap(candidate["time_map"])
     assert not candidate["selectable"]
     assert timeline.time_for_frame(timeline.address("video", 79)).usable
-    assert not timeline.time_for_frame(timeline.address("video", 80)).usable
-    assert timeline.time_for_frame(timeline.address("video", 55)).reason == "contradiction"
-    assert set(i["support"] for i in candidate["time_map"]["videos"]["video"]["intervals"]) == {
-        "observed-supported", "invalid"}
+    assert timeline.time_for_frame(timeline.address("video", 80)).support_kind == "unqualified"
+    assert timeline.time_for_frame(timeline.address("video", 55)).support_kind == "unqualified"
+    assert set(i["support_kind"] for i in candidate["time_map"]["videos"]["video"]["intervals"]) == {
+        "observed", "unqualified"}
 
 
 @pytest.mark.parametrize("case", ["profile", "v1", "unknown-option", "missing-profile",

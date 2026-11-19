@@ -47,8 +47,7 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
             "id": "readout", "status": "calibrated", "mode_id": "mode", "transform_id": "native-v1",
             "row_s_per_pixel": 1e-5, "column_s_per_pixel": 0.}
     if mode == "all-invalid":
-        doc["videos"]["video"]["intervals"] = [
-            {"first_frame": 0, "end_frame": 100, "support": "invalid", "reason": "clock_reset"}]
+        doc["videos"]["video"]["intervals"] = []
     config = import_time_map(conn, "capture", doc, verify_sources=False)
     conn.execute("INSERT INTO pose_observation_sequences(id,shot_id,sync_config_id,time_start_s,time_end_s,pixels_are_undistorted) "
                  "VALUES ('seq','capture',?,-2,0,0)", (config,))
@@ -86,33 +85,36 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
     if mode == "all-invalid":
         assert process.returncode != 0
         report = json.loads(process.stdout)
-        assert report["counts"] == {"clock_reset": 5}
+        assert report["counts"] == {"unsupported_interval": 5}
         assert report["kept_frames"] == 0
         return
     assert process.returncode == 0, process.stderr
-    assert "consumer=openpose camera=test video=video reason=clock_reset input_frames=1" in process.stderr
+    assert "consumer=openpose camera=test video=video reason=unsupported_interval input_frames=1" in process.stderr
     assert "consumer=labelled" not in process.stderr
     actual = json.loads(process.stdout)
     for name, report in actual["reports"].items():
         assert report["input_frames"] == 5
-        assert report["kept_frames"] == (1 if name == "windowed_dots" else 2)
-        assert report["outside_window_frames"] == (1 if name == "windowed_dots" else 0)
-        assert report["counts"] == {
-            "clock_reset": 1,
-            "unqualified_extrapolation": 1,
-            "contradictory_evidence": 1,
-        }
+        assert report["kept_frames"] == (1 if name == "windowed_dots" else 4)
+        assert report["outside_window_frames"] == (3 if name == "windowed_dots" else 0)
+        assert report["counts"] == {"unsupported_interval": 1}
         assert report["sample_count"] == (1 if name == "labelled" else 0)
-        assert report["samples_truncated"] is True
+        assert report["samples_truncated"] is (name != "labelled")
     assert actual["support"][2:] == [
-        [40, 60, False, "clock_reset"],
-        [60, 80, False, "unqualified_extrapolation"],
-        [80, 100, False, "contradictory_evidence"],
+        [40, 60, False, "unsupported_interval"],
+        [60, 80, True, "ok"],
+        [80, 100, True, "outside_tested_envelope"],
     ]
     assert actual["selected_canonical"] == 1
     assert actual["selected_producer"] == (None if mode == "foreign-decoder" else 1)
-    expected_frames = [0, 0, 1, 1] if mode == "foreign-decoder" else [10, 10, 30, 30]
-    expected_times = [-1.975, -1.975, -1.925, -1.925]
+    expected_frames = (
+        [0, 0, 1, 1, 3, 3, 4, 4]
+        if mode == "foreign-decoder"
+        else [10, 10, 30, 30, 70, 70, 90, 90]
+    )
+    expected_times = [
+        -1.975, -1.975, -1.925, -1.925,
+        -1.825, -1.825, -1.775, -1.775,
+    ]
     for key in ["dots", "labelled", "keypoints"]:
         assert [v["frame"] for v in actual[key]] == expected_frames
         assert [v["time_s"] for v in actual[key]] == pytest.approx(expected_times)
@@ -120,13 +122,13 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
     assert [v["time_s"] for v in actual["choice_frames"]] == pytest.approx(expected_times[::2])
     assert [v["frame"] for v in actual["pairs"]] == expected_frames[::2]
     assert [v["time_s"] for v in actual["pairs"]] == pytest.approx(expected_times[::2])
-    assert [v["frame"] for v in actual["windowed_dots"]] == expected_frames[2:]
-    assert [v["time_s"] for v in actual["windowed_dots"]] == pytest.approx(expected_times[2:])
-    assert [v["frame"] for v in actual["windowed_keypoints"]] == expected_frames[2:]
-    assert [v["time_s"] for v in actual["windowed_keypoints"]] == pytest.approx(expected_times[2:])
+    assert [v["frame"] for v in actual["windowed_dots"]] == expected_frames[2:4]
+    assert [v["time_s"] for v in actual["windowed_dots"]] == pytest.approx(expected_times[2:4])
+    assert [v["frame"] for v in actual["windowed_keypoints"]] == expected_frames[2:4]
+    assert [v["time_s"] for v in actual["windowed_keypoints"]] == pytest.approx(expected_times[2:4])
     assert [v["time_s"] for v in actual["openpose"]] == pytest.approx(expected_times[:2])
-    assert [v["frame"] for v in actual["windowed_labelled"]] == expected_frames[2:]
-    assert [v["time_s"] for v in actual["windowed_labelled"]] == pytest.approx(expected_times[2:])
+    assert [v["frame"] for v in actual["windowed_labelled"]] == expected_frames[2:4]
+    assert [v["time_s"] for v in actual["windowed_labelled"]] == pytest.approx(expected_times[2:4])
     if mode in ("strict", "foreign-decoder"):
         assert actual["point_query"]["reason"] == "temporal_calibration_required"
         assert actual["point_query"]["uncertainty"]["evaluated_clock_variance_s2"] is None

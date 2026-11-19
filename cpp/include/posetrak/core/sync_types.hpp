@@ -33,8 +33,7 @@ enum class ReasonCode {
     ClockReset,
     CoarseOnly,
     ContradictoryEvidence,
-    UnqualifiedInterpolation,
-    UnqualifiedExtrapolation,
+    OutsideTestedEnvelope,
     TemporalCalibrationRequired,
     TemporalCalibrationMismatch,
     TemporalReferenceUnknown,
@@ -45,7 +44,7 @@ enum class ReasonCode {
     InvalidFrameIndex,
     OtherUnsupported
 };
-enum class SupportKind { Observed, Interpolated, Extrapolated, Invalid };
+enum class SupportKind { Observed, Predicted, Unqualified };
 enum class SourceKind { Optical, Manual, Audio, ExternalClock, Legacy };
 enum class SelectionMode { Nearest, AtOrBefore };
 struct TimingReason {
@@ -155,23 +154,20 @@ struct ClockModelData {
     std::string wire_json;
 };
 using ClockModel = SyncValue<ClockModelData>;
-struct Qualification {
-    std::optional<std::string> id, status;
-    std::optional<double> max_gap_s, anchor_pts_s, max_prediction_age_s;
-};
 struct SupportIntervalData {
     int first_frame, end_frame;
     std::optional<std::string> model_id;
     SupportKind support;
     std::string evidence = "none";
     TimingReason reason;
-    std::optional<Qualification> qualification;
+    std::vector<double> anchor_pts_s;
+    std::optional<double> tested_distance_limit_s;
+    std::optional<double> tested_bracketing_gap_limit_s;
     std::string wire_json;
 };
 using SupportInterval = SyncValue<SupportIntervalData>;
 struct PolicyData {
     std::string id;
-    bool allow_interpolation = true, allow_extrapolation = false, allow_coarse = false;
     bool allow_reference_approximation = false, require_integration_interval = false;
     std::string wire_json;
     auto operator<=>(PolicyData const&) const = default;
@@ -208,11 +204,13 @@ struct TimeEstimateData {
     std::optional<std::array<double, 2>> reference_location;
     bool reference_approximation = false;
     std::string evidence = "none";
-    SupportKind support = SupportKind::Invalid;
+    std::optional<SupportKind> support_kind;
     std::string calibration_status = "unknown";
-    std::optional<std::string> model_id, reference_id, policy_id, qualification_id;
+    std::optional<std::string> model_id, reference_id, policy_id;
     std::optional<TimingUncertainty> uncertainty;
     std::optional<double> selection_offset_s;
+    std::optional<double> nearest_anchor_distance_s, bracketing_gap_s;
+    std::optional<double> tested_distance_limit_s, tested_bracketing_gap_limit_s;
 };
 class TimeEstimate : public SyncValue<TimeEstimateData> {
    public:

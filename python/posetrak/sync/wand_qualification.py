@@ -133,7 +133,7 @@ def qualify_wand_candidate(
             )
             references.add(model["reference"]["id"])
         for interval in wire["intervals"]:
-            if interval["support"] != "observed-supported":
+            if interval["support_kind"] != "observed":
                 continue
             first, last = interval["first_frame"], interval["end_frame"] - 1
             if last <= first:
@@ -235,7 +235,7 @@ def qualify_wand_candidate(
         if not observed:
             issues.append(f"{cam}:no_observed_support")
         for interval in wire["intervals"]:
-            if interval["support"] != "observed-supported":
+            if interval["support_kind"] != "observed":
                 excluded_intervals.append(dict(camera_id=cam, video_id=vid, **interval))
     pairs, connected = _comparison_graph(requested, samples)
     refit_pairs = None

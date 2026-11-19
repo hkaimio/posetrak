@@ -62,7 +62,7 @@ def test_body_encoding_has_no_duplicate_fields_and_roundtrips(stored):
                 "first_frame",
                 "end_frame",
                 "model_id",
-                "support",
+                "support_kind",
             }
         assert SyncConfigRepository(conn).load_policy(config).clock().document == wire
         restore_complete_payloads(conn, config, wire)
@@ -89,7 +89,7 @@ def test_body_encoding_has_no_duplicate_fields_and_roundtrips(stored):
         ("sync_time_intervals", "first_frame", 999),
         ("sync_time_intervals", "end_frame", 999),
         ("sync_time_intervals", "model_id", "wrong"),
-        ("sync_time_intervals", "support", "invalid"),
+        ("sync_time_intervals", "support", "unqualified"),
     ],
 )
 def test_column_disagreement_refuses_without_changes(stored, table, column, value):
@@ -175,12 +175,12 @@ def test_optional_model_reference_presence_is_preserved():
 
     for present in (False, True):
         interval = dict(
-            first_frame=0, end_frame=1, support="invalid", reason="clock_reset"
+            first_frame=0, end_frame=1, support_kind="unqualified", reason="clock_reset"
         )
         if present:
             interval["model_id"] = None
         encoded = encode_interval(interval)
-        assert decode_interval(json.dumps(encoded), 0, 1, None, "invalid") == interval
+        assert decode_interval(json.dumps(encoded), 0, 1, None, "unqualified") == interval
 
 
 def test_old_native_storage_refuses_then_converted_readers_agree(stored):

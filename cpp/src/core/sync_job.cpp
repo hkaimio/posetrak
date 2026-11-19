@@ -54,7 +54,7 @@ SyncJobContext SyncJobContext::build(TimeMap const& timeline,
 
         for (auto const& interval : video->intervals) {
             auto const& span = interval.value();
-            if (!span.model_id || span.support == SupportKind::Invalid)
+            if (!span.model_id)
                 continue;
             bool usable = false;
             for (int frame = span.first_frame; frame < span.end_frame && !usable; ++frame)
@@ -139,9 +139,9 @@ std::vector<FrameSupportRange> BoundFrameClock::support_intervals() const {
         int n = static_cast<int>(row.ordinal);
         auto estimate = evaluator_.estimate_frame(evaluator_.canonical_address(id, n));
         auto const& e = estimate.value();
-        if (pending && pending->pts_segment == row.pts_segment && pending->support == e.support &&
-            pending->usable == e.usable && pending->reason == e.reason &&
-            pending->reference_id == e.reference_id) {
+        if (pending && pending->pts_segment == row.pts_segment &&
+            pending->support_kind == e.support_kind && pending->usable == e.usable &&
+            pending->reason == e.reason && pending->reference_id == e.reference_id) {
             pending->end_frame = n + 1;
             if (e.usable)
                 (*pending->shared_bounds_s)[1] = *e.time_s;
@@ -151,7 +151,7 @@ std::vector<FrameSupportRange> BoundFrameClock::support_intervals() const {
             std::optional<std::array<double, 2>> bounds;
             if (e.usable)
                 bounds = std::array{*e.time_s, *e.time_s};
-            pending = FrameSupportRangeData{n,        n + 1,    row.pts_segment, e.support,
+            pending = FrameSupportRangeData{n,        n + 1,    row.pts_segment, e.support_kind,
                                             e.usable, e.reason, bounds,          e.reference_id};
         }
     }

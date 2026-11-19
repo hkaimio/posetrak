@@ -119,7 +119,7 @@ def test_inverse_producer_ordinal_is_absent_for_an_omitted_native_frame():
     assert clock.time_for_frame(1).producer_ordinal == 1
 
 
-def test_support_intervals_include_invalid_and_unqualified_ranges():
+def test_support_intervals_report_supported_ranges_and_model_gaps():
     data = document()
     clock = SyncJobContext.build(TimeMap(data), (producer(data),), config_id="config").bind_video(
         "video"
@@ -129,15 +129,13 @@ def test_support_intervals_include_invalid_and_unqualified_ranges():
         (0, 20, True),
         (20, 40, True),
         (40, 60, False),
-        (60, 80, False),
-        (80, 100, False),
+        (60, 80, True),
+        (80, 100, True),
     ]
-    assert [str(r.reason) for r in ranges[2:]] == [
-        "clock_reset",
-        "unqualified_extrapolation",
-        "contradictory_evidence",
-    ]
-    assert all(r.shared_bounds_s is None for r in ranges[2:])
+    assert str(ranges[2].reason) == "unsupported_interval"
+    assert ranges[3].support_kind == "predicted"
+    assert ranges[4].support_kind == "unqualified"
+    assert ranges[2].shared_bounds_s is None
     assert_immutable(ranges)
 
 
@@ -201,16 +199,14 @@ def test_real_db_reader_loads_one_map_and_reuses_it_without_json(
     result = read_labelled_observations(labelled_session, query, job, sample_limit=1)
     again = read_labelled_observations(labelled_session, query, job)
     assert len(calls) == 1
-    assert [f.producer_ordinal for f in result.frames] == [10, 30]
-    assert [f.estimate.time_s for f in result.frames] == pytest.approx([-1.975, -1.925])
-    assert result.report.input_frames == 5 and result.report.kept_frames == 2
-    assert sorted(str(c.reason) for c in result.report.counts) == [
-        "clock_reset",
-        "contradictory_evidence",
-        "unqualified_extrapolation",
-    ]
+    assert [f.producer_ordinal for f in result.frames] == [10, 30, 70, 90]
+    assert [f.estimate.time_s for f in result.frames] == pytest.approx(
+        [-1.975, -1.925, -1.825, -1.775]
+    )
+    assert result.report.input_frames == 5 and result.report.kept_frames == 4
+    assert [str(c.reason) for c in result.report.counts] == ["unsupported_interval"]
     assert all(c.input_frames == 1 for c in result.report.counts)
-    assert len(result.report.estimate_samples) == 1 and result.report.samples_truncated
+    assert len(result.report.estimate_samples) == 1 and not result.report.samples_truncated
     assert again.frames == result.frames
     assert_immutable(result)
     assert not capsys.readouterr().err
@@ -224,8 +220,8 @@ def test_mapped_window_and_subject_selector(labelled_session):
         job,
     )
     assert [f.producer_ordinal for f in result.frames] == [30]
-    assert result.report.kept_frames == 1 and result.report.outside_window_frames == 1
-    assert sum(c.input_frames for c in result.report.counts) == 3
+    assert result.report.kept_frames == 1 and result.report.outside_window_frames == 3
+    assert sum(c.input_frames for c in result.report.counts) == 1
     with pytest.raises(ValueError):
         ObservationQuery("seq", person_id=0, subject_id="person")
     with pytest.raises(ValueError):
@@ -246,9 +242,7 @@ def test_query_binding_and_malformed_blob_report(labelled_session):
 
 def test_all_rejected_frames_return_a_report(labelled_session):
     data = document()
-    data["videos"]["video"]["intervals"] = [
-        dict(first_frame=0, end_frame=100, support="invalid", reason="clock_reset")
-    ]
+    data["videos"]["video"]["intervals"] = []
     config = import_time_map(labelled_session, "capture", data, verify_sources=False)
     labelled_session.execute(
         "UPDATE pose_observation_sequences SET sync_config_id=? WHERE id='seq'", (config,)
@@ -259,7 +253,7 @@ def test_all_rejected_frames_return_a_report(labelled_session):
     )
     assert result.frames == ()
     assert result.report.input_frames == 5 and result.report.kept_frames == 0
-    assert result.report.counts[0].reason.code == ReasonCode.CLOCK_RESET
+    assert result.report.counts[0].reason.code == ReasonCode.UNSUPPORTED_INTERVAL
     assert result.report.counts[0].input_frames == 5
     assert len(result.report.estimate_samples) == 2 and result.report.samples_truncated
 
@@ -284,7 +278,7 @@ from posetrak.sync.job import ObservationQuery
 conn=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
 job=build_sync_job(conn,'seq')
 result=read_labelled_observations(conn,ObservationQuery('seq',person_id=0),job)
-assert len(result.frames)==2
+assert len(result.frames)==4
 conn.close()
 assert job.bind_video('video').time_for_frame(10).usable
 """

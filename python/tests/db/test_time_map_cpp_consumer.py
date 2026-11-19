@@ -163,7 +163,12 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
     assert [v["frame"] for v in actual["windowed_keypoints"]] == expected_window_frames
     assert [v["time_s"] for v in actual["windowed_keypoints"]] == pytest.approx(expected_window_times)
     assert [v["time_s"] for v in actual["openpose"]] == pytest.approx(expected_times[:2])
+    if mode == "strict":
+        assert [row["frame"] for row in actual["filter_step_before"]] == [30, 30, 30]
+        assert actual["filter_step_after"] == []
     if mode == "retimed":
+        assert actual["filter_step_before"] == []
+        assert [row["frame"] for row in actual["filter_step_after"]] == [30, 30, 30]
         assert actual["windowed_labelled"] == []
         assert [v["frame"] for v in actual["retimed_boundary"]] == [30, 30]
         assert [v["time_s"] for v in actual["retimed_boundary"]] == pytest.approx([-1.895, -1.895])

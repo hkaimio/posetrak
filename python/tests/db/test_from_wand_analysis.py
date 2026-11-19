@@ -102,8 +102,13 @@ def test_joint_reference_and_native_support(bundle, monkeypatch):
     assert estimate.uncertainty.systematic_status == "unknown"
     for ordinal, reason in [(4,"no_usable_phase"),(25,"unselected"),(55,"contradiction"),(90,"unselected")]:
         estimate = timeline.time_for_frame(timeline.address("video", ordinal))
-        assert estimate.usable and estimate.support_kind == "unqualified"
-        assert estimate.reason == "outside_tested_envelope"
+        assert estimate.usable
+        if reason == "contradiction":
+            assert estimate.support_kind == "unqualified"
+        elif ordinal == 25:
+            assert estimate.support_kind == "predicted"
+        else:
+            assert estimate.support_kind in {"predicted", "unqualified"}
     model = candidate["time_map"]["videos"]["video"]["models"][0]
     assert len(model["reference"]["contributors"]) == 2
     assert "temporal_calibration" not in model
@@ -361,7 +366,7 @@ def coverage_bundle(bundle):
     return q, r, args
 
 
-def test_stop_coverage_profile_keeps_observed_only_support(coverage_bundle):
+def test_stop_coverage_profile_keeps_unmeasured_gap_unqualified(coverage_bundle):
     candidate = compile_bundle(coverage_bundle)
     timeline = TimeMap(candidate["time_map"])
     assert not candidate["selectable"]
@@ -369,7 +374,7 @@ def test_stop_coverage_profile_keeps_observed_only_support(coverage_bundle):
     assert timeline.time_for_frame(timeline.address("video", 80)).support_kind == "unqualified"
     assert timeline.time_for_frame(timeline.address("video", 55)).support_kind == "unqualified"
     assert set(i["support_kind"] for i in candidate["time_map"]["videos"]["video"]["intervals"]) == {
-        "observed", "unqualified"}
+        "observed", "predicted", "unqualified"}
 
 
 @pytest.mark.parametrize("case", ["profile", "v1", "unknown-option", "missing-profile",

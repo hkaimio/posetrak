@@ -906,11 +906,12 @@ TimeEstimate TimeMap::estimate_frame(FrameAddress const& address, TimingPolicy c
     if (support == SupportKind::Predicted &&
         (interval->anchor_pts_s.empty() || !interval->tested_distance_limit_s ||
          distance > *interval->tested_distance_limit_s ||
-         (!gap && interval->anchor_pts_s.size() > 1) ||
          (gap && (!interval->tested_bracketing_gap_limit_s ||
                   *gap > *interval->tested_bracketing_gap_limit_s)))) {
         support = SupportKind::Unqualified;
         reason = "outside_tested_envelope";
+    } else if (support == SupportKind::Predicted) {
+        reason = "ok";
     }
     if (support == SupportKind::Unqualified && reason == "ok")
         reason = "outside_tested_envelope";

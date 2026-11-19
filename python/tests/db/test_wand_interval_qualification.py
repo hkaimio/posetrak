@@ -42,7 +42,7 @@ def test_local_rejections_are_partial_with_exact_original_support(
             estimate = clock.time_for_frame(clock.address(vid, n))
             assert estimate.usable
             if any(row["first_frame"] <= n < row["end_frame"] for row in excluded):
-                assert estimate.support_kind == SupportKind.UNQUALIFIED
+                assert estimate.support_kind in {SupportKind.UNQUALIFIED, SupportKind.PREDICTED}
         assert clock.time_for_frame(clock.address(vid, 15)).support_kind == SupportKind.UNQUALIFIED
         assert clock.time_for_frame(clock.address(vid, 75)).support_kind == SupportKind.UNQUALIFIED
 

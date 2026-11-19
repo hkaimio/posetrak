@@ -268,7 +268,7 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
             if selected:
                 from .wand_analysis import load_wand_analysis
                 record=load_wand_analysis(conn,selected[0])
-                if record['manifest']['capture_id']!=capture or not (record['qualification']['status']=='ready' or (record['qualification'].get('policy')=='interval-observed-only-v1' and record['qualification'].get('selectable') is True and record['qualification']['status']=='partial')):
+                if record['manifest']['capture_id']!=capture or not (record['qualification']['status']=='ready' or (record['qualification'].get('policy') in ('interval-observed-only-v1','interval-tested-prediction-v2') and record['qualification'].get('selectable') is True and record['qualification']['status']=='partial')):
                     raise ValueError('Invalid transferred wand group selection')
         for key in sequence_ids:
             row = conn.execute(

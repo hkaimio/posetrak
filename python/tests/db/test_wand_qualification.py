@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Immutable observed-only qualification and comparison-graph refusals."""
+"""Immutable support qualification and comparison-graph refusals."""
 
 from copy import deepcopy
 import pytest
@@ -27,11 +27,11 @@ def test_connected_chain_is_ready_without_every_pair(tmp_path):
     assert record["id"] == fingerprint({k: v for k, v in record.items() if k != "id"})
     for camera in record["cameras"].values():
         assert (
-            camera["observed_frames"] + camera["unsupported_frames"]
+            camera["observed_frames"] + camera["predicted_frames"] + camera["unqualified_frames"]
             == camera["native_frames"]
         )
         assert (
-            sum(camera["unsupported_reasons"].values()) == camera["unsupported_frames"]
+            sum(camera["unsupported_reasons"].values()) == camera["unqualified_frames"]
         )
 
 

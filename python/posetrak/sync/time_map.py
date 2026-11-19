@@ -163,7 +163,6 @@ class TimeMap:
         tested_gap = interval.tested_bracketing_gap_limit_s
         if support == SupportKind.PREDICTED and (
             distance is None or tested_distance is None or distance > tested_distance
-            or (gap is None and len(anchors) > 1)
             or (gap is not None and (tested_gap is None or gap > tested_gap))
         ):
             support = SupportKind.UNQUALIFIED

@@ -7,6 +7,7 @@ media reader, database or capture daemon is imported at this boundary.
 """
 
 from copy import deepcopy
+from bisect import bisect_left, bisect_right
 from fractions import Fraction
 import hashlib
 import math
@@ -881,7 +882,80 @@ def _compile_model(domain, video, result, epoch_shift_s):
     )
 
 
-def _compile_domain_intervals(domain, frames):
+def _held_out_prediction_limits(domain, domain_rows, evidence):
+    """Return conservative anchor-distance limits from max-error held-out rows."""
+    if not evidence or domain["clock"] is None:
+        return {}
+    dom = domain["pts_segment"]
+    prefix = f"domain{dom}_"
+    keys = ("ordinals", "training", "support_code", "shape_accepted", "phase_residual_ms")
+    if any(prefix + key not in evidence for key in keys):
+        return {}
+    anchor_ordinals = sorted({n for span in domain["evidence_ranges"]
+                              if span["reason"] == "observed"
+                              for n in (span["first_frame"], span["end_frame"] - 1)})
+    rows_by_ordinal = {row["ordinal"]: row for row in domain_rows}
+    anchor_pts = sorted(float(Fraction(rows_by_ordinal[n]["pts"]) * Fraction(rows_by_ordinal[n]["time_base"]))
+                        for n in anchor_ordinals if n in rows_by_ordinal)
+    if not anchor_pts:
+        return {}
+    tested = {"interpolation": [], "before": [], "after": []}
+    for i, ordinal in enumerate(evidence[prefix + "ordinals"]):
+        if evidence[prefix + "training"][i] or evidence[prefix + "support_code"][i] != 1:
+            continue
+        accepted = evidence[prefix + "shape_accepted"][i]
+        q = evidence[prefix + "phase_residual_ms"][i, accepted]
+        if not len(q):
+            continue
+        unwrapped = q[0] + (q - q[0] + 6) % 12 - 6
+        error = abs(float((np.median(unwrapped) + 6) % 12 - 6))
+        row = rows_by_ordinal.get(int(ordinal))
+        if row is None:
+            continue
+        pts = float(Fraction(row["pts"]) * Fraction(row["time_base"]))
+        before = [a for a in anchor_pts if a <= pts]
+        after = [a for a in anchor_pts if a >= pts]
+        rate = domain["clock"]["rate"]
+        if before and after and before[-1] < after[0]:
+            gap = (after[0] - before[-1]) * rate
+            # Held-out windows are at most six seconds; wider selected-window
+            # gaps are not blind-gap evidence.
+            if gap <= 6.0 + 1e-9:
+                distance = min(pts - before[-1], after[0] - pts) * rate
+                tested["interpolation"].append((distance, gap, error))
+        elif pts < anchor_pts[0]:
+            tested["before"].append(((anchor_pts[0] - pts) * rate, error))
+        elif pts > anchor_pts[-1]:
+            tested["after"].append(((pts - anchor_pts[-1]) * rate, error))
+
+    def radius(rows, distance_index=0):
+        if not rows:
+            return None
+        passed = [row[distance_index] for row in rows if row[-1] <= 1.0 + 1e-9]
+        failed = [row[distance_index] for row in rows if row[-1] > 1.0 + 1e-9]
+        if not passed:
+            return None
+        if failed:
+            passed_before_failure = [value for value in passed if value < min(failed)]
+            return max(passed_before_failure) if passed_before_failure else None
+        return max(passed)
+
+    interpolation_distance = radius(tested["interpolation"])
+    gap_rows = [(gap, error) for distance, gap, error in tested["interpolation"]
+                if interpolation_distance is not None
+                and distance <= interpolation_distance + 1e-9]
+    gap_limit = radius(gap_rows)
+    return {
+        "anchors": anchor_pts,
+        "interpolation_distance_s": interpolation_distance,
+        "interpolation_gap_s": min(6.0, gap_limit) if gap_limit is not None else None,
+        "extrapolation_before_s": min(18.0, radius(tested["before"]) or 0.0) or None,
+        "extrapolation_after_s": min(18.0, radius(tested["after"]) or 0.0) or None,
+        "evidence": "held_out_observed_tier_max_v1",
+    }
+
+
+def _compile_domain_intervals(domain, frames, prediction_evidence=None):
     clock = domain["clock"]
     mid = f"wand-domain-{domain['pts_segment']}"
     spans = []
@@ -904,36 +978,68 @@ def _compile_domain_intervals(domain, frames):
             if first <= ordinal < end
         }
     )
-    cursor = first
-    for lo, hi in sorted(observed):
-        if cursor < lo:
-            spans.append(dict(
-                first_frame=cursor,
-                end_frame=lo,
-                model_id=mid,
-                support_kind="unqualified",
-                evidence="none",
-                anchor_pts_s=anchors,
-                reason="outside_tested_envelope",
-            ))
-        spans.append(dict(
-            first_frame=lo,
-            end_frame=hi,
-            model_id=mid,
-            support_kind="observed",
-            evidence="optical_fine",
-        ))
-        cursor = hi
-    if cursor < end:
-        spans.append(dict(
-            first_frame=cursor,
-            end_frame=end,
-            model_id=mid,
-            support_kind="unqualified",
-            evidence="none",
-            anchor_pts_s=anchors,
-            reason="outside_tested_envelope",
-        ))
+    limits = _held_out_prediction_limits(domain, domain_rows, prediction_evidence)
+    contradictions = [(span["first_frame"], span["end_frame"])
+                     for span in domain["evidence_ranges"] if span["reason"] == "contradiction"]
+    labels = []
+    observed_index = 0
+    contradiction_index = 0
+    for ordinal in range(first, end):
+        while observed_index < len(observed) and observed[observed_index][1] <= ordinal:
+            observed_index += 1
+        if (observed_index < len(observed)
+                and observed[observed_index][0] <= ordinal < observed[observed_index][1]):
+            labels.append(("observed", "optical_fine", None, None))
+            continue
+        while (contradiction_index < len(contradictions)
+               and contradictions[contradiction_index][1] <= ordinal):
+            contradiction_index += 1
+        if (contradiction_index < len(contradictions)
+                and contradictions[contradiction_index][0] <= ordinal < contradictions[contradiction_index][1]):
+            labels.append(("unqualified", "none", None, None))
+            continue
+        pts = float(Fraction(frames[ordinal]["pts"]) * Fraction(frames[ordinal]["time_base"]))
+        high_index = bisect_left(anchors, pts)
+        low_index = bisect_right(anchors, pts) - 1
+        low = anchors[low_index] if low_index >= 0 else None
+        high = anchors[high_index] if high_index < len(anchors) else None
+        nearest = (min(abs(pts - anchors[i]) for i in {low_index, high_index} if 0 <= i < len(anchors))
+                   * clock["rate"] if anchors else None)
+        if low is not None and high is not None and low < high:
+            gap = (high - low) * clock["rate"]
+            distance_limit = limits.get("interpolation_distance_s")
+            gap_limit = limits.get("interpolation_gap_s")
+            ok = (distance_limit is not None and gap_limit is not None
+                  and nearest <= distance_limit + 1e-9
+                  and gap <= gap_limit + 1e-9)
+            mode = "interpolation"
+        else:
+            mode = "before" if low is None else "after"
+            limit = limits.get(f"extrapolation_{mode}_s")
+            ok = limit is not None and nearest is not None and nearest <= limit + 1e-9
+            distance_limit, gap_limit = limit, None
+        if ok:
+            labels.append(("predicted", limits["evidence"], distance_limit, gap_limit))
+        else:
+            has_test = distance_limit is not None or gap_limit is not None
+            labels.append(("unqualified", limits["evidence"] if has_test else "none",
+                           distance_limit, gap_limit))
+    start = first
+    while start < end:
+        kind, evidence_name, distance_limit, gap_limit = labels[start-first]
+        stop = start + 1
+        while stop < end and labels[stop-first] == labels[start-first]:
+            stop += 1
+        span = dict(first_frame=start, end_frame=stop, model_id=mid,
+                    support_kind=kind, evidence=evidence_name)
+        if kind != "observed":
+            span.update(anchor_pts_s=anchors, reason="outside_tested_envelope")
+        if kind in ("predicted", "unqualified") and distance_limit is not None:
+            span["tested_distance_limit_s"] = distance_limit
+        if kind in ("predicted", "unqualified") and gap_limit is not None:
+            span["tested_bracketing_gap_limit_s"] = gap_limit
+        spans.append(span)
+        start = stop
     return spans
 
 
@@ -946,13 +1052,13 @@ def _complete_intervals(spans, frame_count):
     return intervals
 
 
-def _compile_video(video, result, source, ledger, epoch_shift_s):
+def _compile_video(video, result, source, ledger, epoch_shift_s, evidence):
     models = []
     spans = []
     for domain in video["domains"]:
         if domain["clock"] is not None:
             models.append(_compile_model(domain, video, result, epoch_shift_s))
-        spans.extend(_compile_domain_intervals(domain, ledger["frames"]))
+        spans.extend(_compile_domain_intervals(domain, ledger["frames"], evidence[video["video_id"]]))
     intervals = _complete_intervals(spans, video["native_frame_count"])
     return dict(
         camera_id=video["camera_id"],
@@ -968,12 +1074,12 @@ def _compile_video(video, result, source, ledger, epoch_shift_s):
     )
 
 
-def _compile_document(result, sources, ledgers, provenance, epoch_shift_s):
+def _compile_document(result, sources, ledgers, provenance, epoch_shift_s, evidence):
     document = dict(
         schema="posetrak.time-map.v2",
         required_capabilities=list(REQUIRED_CAPABILITIES),
         policy=dict(
-            id="wand-observed-only-v2",
+            id="wand-tested-prediction-v3",
             allow_reference_approximation=False,
         ),
         provenance=provenance,
@@ -983,7 +1089,7 @@ def _compile_document(result, sources, ledgers, provenance, epoch_shift_s):
     for video in result["videos"]:
         vid = video["video_id"]
         document["videos"][vid] = _compile_video(
-            video, result, sources[vid], ledgers[vid], epoch_shift_s
+            video, result, sources[vid], ledgers[vid], epoch_shift_s, evidence
         )
     TimeMap(document)
     return document
@@ -992,7 +1098,7 @@ def _compile_document(result, sources, ledgers, provenance, epoch_shift_s):
 def compile_wand_candidate(
     request, result, *, sources, indexes, evidence, capture_id, epoch_shift_s=0.0
 ):
-    """Compile observed support only, with no persistence or selection authority."""
+    """Compile evidence-labelled frame times, with no persistence or selection authority."""
     require(
         isinstance(capture_id, str) and capture_id and finite(epoch_shift_s),
         "Capture and finite epoch shift required",
@@ -1010,7 +1116,7 @@ def compile_wand_candidate(
             sources=sources,
             capture_id=capture_id,
             epoch_shift_s=epoch_shift_s,
-            compiler="wand-observed-only-v2",
+            compiler="wand-tested-prediction-v3",
             **payloads,
         )
     )
@@ -1028,7 +1134,7 @@ def compile_wand_candidate(
         physical_accuracy_verified=False,
         **payloads,
     )
-    document = _compile_document(result, sources, ledgers, provenance, epoch_shift_s)
+    document = _compile_document(result, sources, ledgers, provenance, epoch_shift_s, evidence)
     return dict(
         schema=CANDIDATE_SCHEMA,
         id=identity,

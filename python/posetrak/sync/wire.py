@@ -297,9 +297,6 @@ class _WireValidator:
                 if interval["support_kind"] == "predicted":
                     require(bool(anchors) and interval.get("tested_distance_limit_s") is not None,
                             "Predicted intervals require tested anchors and a distance limit")
-                    if len(anchors) > 1:
-                        require(interval.get("tested_bracketing_gap_limit_s") is not None,
-                                "Bracketed predictions require a tested gap limit")
                 if interval["support_kind"] == "unqualified":
                     require(bool(interval.get("reason")), "Unqualified interval reason required")
                 typed_intervals.append(interval_value(interval))

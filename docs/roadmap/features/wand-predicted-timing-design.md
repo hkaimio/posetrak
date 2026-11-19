@@ -1,12 +1,12 @@
 # Predicted wand timing
 
-**Status:** implementation plan. The sync/time-map stack is feature-branch-only, so its wire format evolves directly to `posetrak.time-map.v2`. This note is normative for frame-time support and the staged implementation.
+**Status:** implementation underway on the feature branch. The sync/time-map stack is feature-branch-only, so its wire format evolves directly to `posetrak.time-map.v2`. This note is normative for frame-time support and the staged implementation.
 
 ## Goal and evidence
 
 Every source frame with a valid clock model gets a shared-timeline candidate time, a support label, and distance to the nearest observed anchor. Missing wand observations do not erase time. A hard config/run problem (unresolvable source, epoch, PTS domain, or contradictory clock) refuses that config/run; it is not a frame support state.
 
-The available tests show optical consistency out to about 18 s from an anchor in some cases. This is not an independent measurement of physical exposure timing. Use 18 s as the current evidence envelope; greater anchor distances still get a candidate time but are labelled `unqualified`. Do not present optical residuals as physical uncertainty. Physical and systematic uncertainty remain `unknown`.
+The compiler derives limits per camera and PTS domain from held-out frame residuals, using the maximum absolute residual and the existing 1 ms observed-tier criterion. Interpolation and endpoint extrapolation use separate limits. A gap wider than the six-second held-out analysis window is not accepted as blind-gap evidence. Endpoint distance is capped at the approximately 18 s extent of current endpoint-refit evidence; larger distances remain `unqualified`. These checks measure image-model consistency, not physical exposure timing. Physical and systematic uncertainty remain `unknown`.
 
 ## Frame-time contract
 

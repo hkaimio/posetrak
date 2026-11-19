@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Pure observed-only admission records for immutable diagnostic wand candidates."""
+"""Qualification records for immutable diagnostic wand candidates."""
 
 from itertools import combinations
 from dataclasses import asdict
@@ -39,7 +39,7 @@ def qualify_wand_candidate(
 ):
     """Recompile evidence before qualification; never promote a support interval.
 
-    Local rejected frames remain unsupported. A producer-computed removal check
+    Local rejected frames remain unqualified. A producer-computed removal check
     and independent coarse evidence can qualify the remaining clock. Pair edges
     use held-out observed frames only; the two-millisecond limit follows from
     the existing one-millisecond bound on each side, not a new relaxed fit gate.
@@ -85,13 +85,43 @@ def qualify_wand_candidate(
         cam = video["camera_id"]
         n = video["native_frame_count"]
         reasons = {}
-        observed = 0
+        counts = {"observed": 0, "predicted": 0, "unqualified": 0}
+        runs = {kind: {"count": 0, "longest_frames": 0, "longest_s": 0.0}
+                for kind in counts}
+        previous_kind = None
+        run_start = 0
         for ordinal in range(n):
             estimate = timeline.time_for_frame(timeline.address(vid, ordinal))
-            observed += int(estimate.usable)
+            kind = estimate.support_kind.value if estimate.usable else "unqualified"
+            counts[kind] += 1
             if not estimate.usable:
                 reason = estimate.to_dict()["reason"]
                 reasons[reason] = reasons.get(reason, 0) + 1
+            elif kind == "unqualified":
+                reason = estimate.to_dict()["reason"]
+                reasons[reason] = reasons.get(reason, 0) + 1
+            if kind != previous_kind:
+                if previous_kind is not None:
+                    length = ordinal - run_start
+                    runs[previous_kind]["count"] += 1
+                    runs[previous_kind]["longest_frames"] = max(
+                        runs[previous_kind]["longest_frames"], length
+                    )
+                    a = timeline.time_for_frame(timeline.address(vid, run_start))
+                    b = timeline.time_for_frame(timeline.address(vid, ordinal - 1))
+                    if a.time_s is not None and b.time_s is not None:
+                        runs[previous_kind]["longest_s"] = max(
+                            runs[previous_kind]["longest_s"], b.time_s - a.time_s
+                        )
+                previous_kind, run_start = kind, ordinal
+        if previous_kind is not None:
+            length = n - run_start
+            runs[previous_kind]["count"] += 1
+            runs[previous_kind]["longest_frames"] = max(runs[previous_kind]["longest_frames"], length)
+            a = timeline.time_for_frame(timeline.address(vid, run_start))
+            b = timeline.time_for_frame(timeline.address(vid, n - 1))
+            if a.time_s is not None and b.time_s is not None:
+                runs[previous_kind]["longest_s"] = max(runs[previous_kind]["longest_s"], b.time_s - a.time_s)
         contradictions = sum(
             int(
                 np.count_nonzero(
@@ -218,12 +248,43 @@ def qualify_wand_candidate(
         fine = video["status"] == "fine_decoded" and all(
             d["status"] == "fine_decoded" for d in video["domains"]
         )
+        mapped_times = [timeline.time_for_frame(timeline.address(vid, i)).time_s for i in range(n)]
+        observed_spans = sorted(spans[cam])
+        spans_unanchored = []
+        if observed_spans and mapped_times and mapped_times[0] is not None and mapped_times[-1] is not None:
+            spans_unanchored.append(max(0.0, observed_spans[0][0] - mapped_times[0]))
+            spans_unanchored.extend(
+                max(0.0, right[0] - left[1])
+                for left, right in zip(observed_spans, observed_spans[1:])
+            )
+            spans_unanchored.append(max(0.0, mapped_times[-1] - observed_spans[-1][1]))
+        largest_unanchored = max(spans_unanchored, default=(
+            mapped_times[-1] - mapped_times[0]
+            if mapped_times and mapped_times[0] is not None and mapped_times[-1] is not None
+            else None
+        ))
+        limit_rows = {}
+        for interval in wire["intervals"]:
+            if interval.get("evidence") == "held_out_observed_tier_max_v1":
+                row = dict(
+                    support_kind=interval["support_kind"],
+                    tested_distance_limit_s=interval.get("tested_distance_limit_s"),
+                    tested_bracketing_gap_limit_s=interval.get("tested_bracketing_gap_limit_s"),
+                    evidence=interval.get("evidence"),
+                )
+                limit_rows[tuple(sorted(row.items()))] = row
+        limits = list(limit_rows.values())
         cameras[cam] = dict(
             video_id=vid,
             outcome=video["status"],
             native_frames=n,
-            observed_frames=observed,
-            unsupported_frames=n - observed,
+            observed_frames=counts["observed"],
+            predicted_frames=counts["predicted"],
+            unqualified_frames=counts["unqualified"],
+            unsupported_frames=counts["unqualified"],
+            support_runs=runs,
+            largest_unanchored_span_s=largest_unanchored,
+            tested_limits=limits,
             unsupported_reasons=reasons,
             contradictory_frames=contradictions,
             all_domains_fine=fine,
@@ -232,10 +293,10 @@ def qualify_wand_candidate(
         )
         if not fine:
             issues.append(f"{cam}:not_fine_decoded")
-        if not observed:
+        if not counts["observed"]:
             issues.append(f"{cam}:no_observed_support")
         for interval in wire["intervals"]:
-            if interval["support_kind"] != "observed":
+            if interval["support_kind"] == "unqualified":
                 excluded_intervals.append(dict(camera_id=cam, video_id=vid, **interval))
     pairs, connected = _comparison_graph(requested, samples)
     refit_pairs = None
@@ -273,7 +334,7 @@ def qualify_wand_candidate(
     status = "needs-attention" if issues else "partial" if local_rejections else "ready"
     record = dict(
         schema=SCHEMA,
-        policy="interval-observed-only-v1",
+        policy="interval-tested-prediction-v2",
         selectable=not issues,
         local_rejections=local_rejections,
         excluded_intervals=excluded_intervals,
@@ -298,7 +359,7 @@ def qualify_wand_candidate(
             epoch_ids=sorted(epochs),
         ),
         uncertainty=dict(covariance=None, physical_systematic=None, status="unknown"),
-        meaning="Observed-only; partial selection requires acknowledgement of unsupported exclusions and unknown uncertainty. No physical accuracy certification.",
+        meaning="Observed and tested predicted frame times are usable; unqualified times remain candidate-only. Physical uncertainty stays unknown and is not certified.",
     )
     record["id"] = fingerprint(record)
     return record

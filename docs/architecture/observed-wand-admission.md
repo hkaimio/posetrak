@@ -1,9 +1,10 @@
-# Observed-only wand qualification, storage and selection
+# Wand timing qualification, storage and selection
 
 The decoder publishes an immutable diagnostic candidate. Qualification is a
 separate, versioned record referencing that candidate. It never rewrites candidate
 admission, clock parameters, observed-support gates or Python/C++ timing semantics.
-Unsupported frames remain unsupported, including locally contradictory frames.
+Every candidate frame carries a time and one of three support labels: `observed`,
+`predicted` or `unqualified`. Locally contradictory frames remain unqualified.
 
 ## Measurement rejection versus clock rejection
 
@@ -11,8 +12,9 @@ A missing or rejected optical measurement is not, by itself, a claim that a came
 clock is invalid. Qualification records each camera and native PTS domain:
 
 - **Clean:** an already validated fine clock, with no contradictory observation
-  requiring an exception. Missing/unselected/no-usable-phase frames are still
-  coverage exclusions, not evidence of a different clock.
+  requiring an exception. Missing/unselected/no-usable-phase frames can receive
+  predicted support only inside the measured held-out envelope; otherwise their
+  candidate time remains unqualified.
 - **Local rejection:** contradictory measurements are excluded and a stored
   removal/refit check supports the remaining clock, independent PRBS acquisitions
   support its epoch, and the held-out camera comparisons remain connected.
@@ -41,13 +43,24 @@ The current qualification has three outcomes:
 - `needs-attention`: anything blocking those requirements. It cannot be selected,
   regardless of acknowledgements.
 
-`ready` does not mean every frame in an entire video has a measurement. Ordinary
-coverage gaps already have explicit unsupported semantics. `partial` highlights
-validated local contradictions rather than silently making those observations
-usable. Both outcomes return every unsupported native interval with camera/video,
-first frame, half-open end frame and original reason. Counts and the longest
-contiguous common observed spans are included. Common spans end at observed frame
-centres; they neither bridge a hole nor extrapolate an edge.
+`ready` does not mean every frame in an entire video has a direct measurement.
+Coverage gaps can carry a predicted candidate time inside explicit per-camera
+limits. `partial` highlights validated local contradictions rather than silently
+making those observations usable. Qualification reports counts and longest runs
+for each support kind, the largest span without an observed anchor, and each
+predicted interval's distance/gap limits and evidence label. Only unqualified
+intervals are listed as exclusions. Common comparison spans still use held-out
+observed frames and end at observed frame centres; prediction does not create
+graph edges or extend those spans.
+
+Prediction limits use the maximum absolute held-out optical residual against the
+existing 1 ms observed-tier criterion. Interpolation requires both nearest-anchor
+distance and bracket-gap limits; a held-out gap wider than the six-second analysis
+window is not used as blind-gap evidence. Before/after extrapolation is tested
+separately from held-out endpoint samples and is capped at the largest distance
+actually supported, never beyond the approximately 18-second endpoint-refit
+evidence. Missing endpoint evidence means no extrapolation support. These are
+image-model consistency limits, not physical timing uncertainty.
 
 ## Producer-computed clock validation
 
@@ -120,7 +133,7 @@ needed. Existing `sync_wand_analyses` rows hold the versioned manifest and
 qualification, and `capture_sync_selections` remains an opt-in pointer that legacy
 automatic selection/readers do not consult. New records use
 `posetrak.wand-analysis-manifest.v2` and `posetrak.wand-qualification.v2` with policy
-`interval-observed-only-v1`. Loaders continue to accept their v1 counterparts.
+`interval-tested-prediction-v2`. Loaders continue to accept legacy records.
 
 `load_wand_analysis` returns qualification and the excluded interval list for
 inspection. `select_wand_candidate` always requires

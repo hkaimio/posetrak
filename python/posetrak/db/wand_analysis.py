@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Immutable wand manifests and explicit observed-only selection over normalized maps."""
+"""Immutable wand manifests and explicit selection over normalized timing maps."""
 
 from contextlib import contextmanager
 import hashlib
@@ -281,7 +281,7 @@ def load_wand_analysis(session, config_id):
         raise ValueError("Unsupported wand manifest/qualification")
     policies = {
         "posetrak.wand-qualification.v1": "observed-only-v1",
-        "posetrak.wand-qualification.v2": "interval-observed-only-v1",
+        "posetrak.wand-qualification.v2": "interval-tested-prediction-v2",
     }
     if qualification.get("policy") != policies[
         qualification["schema"]
@@ -328,7 +328,7 @@ def load_wand_analysis(session, config_id):
             dict(camera_id=v["camera_id"], video_id=vid, **interval)
             for vid, v in config.clock().document["videos"].items()
             for interval in v["intervals"]
-            if interval["support_kind"] != "observed"
+            if interval["support_kind"] == "unqualified"
         ]
         key = lambda r: (r["video_id"], r["first_frame"], r["end_frame"])
         if sorted(expected, key=key) != sorted(

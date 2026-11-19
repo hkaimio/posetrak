@@ -1,7 +1,7 @@
 # Time-map wire contract
 
-The packaged [JSON Schema](../../python/posetrak/sync/schemas/time-map-v1.schema.json)
-is the structural production-wire contract for `posetrak.time-map.v1`. Its local
+The packaged [JSON Schema](../../python/posetrak/sync/schemas/time-map-v2.schema.json)
+is the structural production-wire contract for `posetrak.time-map.v2`. Its local
 references work offline. JSON Schema validation is necessary for exported documents
 but cannot establish the semantic rules below. `TimeMap` and the database importer
 validate those rules; schema-only acceptance is insufficient. In-memory diagnostic
@@ -10,8 +10,8 @@ fixtures can use opaque source labels; production source identities are lowercas
 
 ## Capabilities and coordinates
 
-`frame-ledger-v1` requires native frame identity, `support-intervals-v1` requires
-qualified support decisions, and `spatial-reference-v1` requires explicit temporal
+`frame-ledger-v1` requires native frame identity, `support-intervals-v2` requires
+observed/predicted/unqualified support decisions and their tested limits, and `spatial-reference-v1` requires explicit temporal
 reference and image-coordinate semantics. A consumer must explicitly support every
 required capability; unknown capabilities or formats are errors, not legacy timing.
 
@@ -42,12 +42,16 @@ Empirical gap-error budgets are bounds, not covariance or total synchronization 
 ## Support and import semantics
 
 Frame support intervals are half-open `[first_frame, end_frame)`, nonempty,
-nonoverlapping and bounded by the canonical ledger. Missing coverage is unsupported.
-Observed, interpolated and extrapolated support retain evidence and qualification;
-invalid intervals retain a reason. Accepted intervals must resolve exactly one model
-in the same PTS domain. Policy flags cannot manufacture missing qualification or
-repair contradictory evidence. Inverse selection searches qualified native frames;
-it does not round a nominal frame-rate calculation across a hole or reset.
+nonoverlapping and bounded by the canonical ledger. Each interval resolves one
+clock model in the same PTS domain and has one support kind: `observed`, `predicted`
+or `unqualified`. Predicted intervals carry ordered observed-anchor PTS and inclusive
+tested distance/gap limits. Unqualified intervals still return the model's candidate
+time and nearest-anchor distance; ordinary tracking uses that value with its label.
+Strict consumers filter by support kind. A missing interval means there is no
+candidate model for that frame. Contradictory models, source/epoch mismatches and
+unresolvable PTS domains refuse the config/run; there is no per-frame `invalid`
+support state. Inverse selection searches all usable model-backed intervals and does
+not round a nominal frame-rate calculation across a true coverage gap or reset.
 
 The neutral analysis importer checks capture, camera/video association, request
 fingerprint, source hash, mode, waveform, emission group/run, segment/domain and
@@ -71,14 +75,13 @@ raises `ProducerBindingError` for unverified or incorrect producers and
 Both are typed subclasses of `SyncLoadError`. A valid map with unusable frame
 support returns an unusable estimate instead of throwing.
 
-Query reasons include `ok`, `reference_approximation`, `frame_address_mismatch`,
-`unsupported_interval`, `ambiguous_time_domain`, `clock_reset`, `coarse_only`,
-`contradictory_evidence`, `unqualified_interpolation`, `unqualified_extrapolation`,
-`temporal_calibration_required`, `temporal_calibration_mismatch`,
+Query reasons include `ok`, `outside_tested_envelope`, `reference_approximation`,
+`frame_address_mismatch`, `unsupported_interval`, `ambiguous_time_domain`,
+`clock_reset`, `temporal_calibration_required`, `temporal_calibration_mismatch`,
 `temporal_reference_unknown`, `exposure_calibration_required`, and
-`coordinate_transform_required`. Invalid intervals can preserve a producer-specific
-reason such as `outside_qualified_support` or `uncalibrated_reference`. Consumers
-must display unknown reasons as unsupported, not reinterpret them as usable.
+`coordinate_transform_required`. Unqualified intervals preserve a candidate time
+and may carry a reason such as `outside_tested_envelope`; consumers display their
+support label rather than treating them as timing failures.
 
 ## Native-ledger digest bytes
 

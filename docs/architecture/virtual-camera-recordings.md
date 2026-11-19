@@ -123,7 +123,7 @@ resolves local addresses into camera ordinals for pose_observations/edits and
 binds the sequence through sync_recording_spaces. Child sync_observation_spaces
 retain source proofs but are not mistaken for independent camera bindings. Old
 file-bound runs keep their old integer semantics. New recording formats must be
-explicitly discriminated from policy-time-map-v1; proposed format is
+explicitly discriminated from policy-time-map-v2; recording format is
 policy-recording-map-v1 with required camera-recordings-v1/boundary-support-v1
 capabilities. Older readers and deferred workflows fail closed.
 

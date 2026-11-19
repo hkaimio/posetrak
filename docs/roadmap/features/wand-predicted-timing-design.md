@@ -10,7 +10,7 @@ The available tests show optical consistency out to about 18 s from an anchor in
 
 ## Frame-time contract
 
-The wire carries a candidate affine clock mapping plus half-open support intervals. Each interval carries one support kind (`observed`, `predicted`, `unqualified`), its model, nearest-anchor distance, bracketing gap where applicable, and the tested distance/gap limits. Limits are inclusive. Physical and systematic uncertainty remain unknown.
+The wire carries a candidate affine clock mapping plus half-open support intervals. Each interval carries one support kind (`observed`, `predicted`, `unqualified`), its model, ordered observed-anchor PTS, and the tested distance/gap limits. Queries derive nearest-anchor distance and bracketing gap from those anchors. Limits are inclusive. Physical and systematic uncertainty remain unknown.
 
 - `observed`: accepted optical evidence supports the frame.
 - `predicted`: no direct observation exists, and the frame is inside the tested camera/mode/reference envelope.
@@ -39,7 +39,7 @@ Every stage preserves manual/clapper sync already present on `main`. Every-stage
 ## Storage and run behavior
 
 - v2 maps are immutable; the currently branch-only observed maps are rewritten to v2 rather than supported by a second reader.
-- Hard invalidity refuses config/run selection; ordinary frame gaps remain predicted or unqualified estimates.
+- Hard source/epoch/domain contradictions refuse config/run selection. Frames in a domain with a clock model can be unqualified estimates; frames with no candidate clock have no time.
 - A tracking run records the config it used. A future trial-effective pointer selects a config for new runs; changing it never changes completed runs.
 - Sequence timestamps and their build-time sync config remain provenance. A different run config can retime a row only through an exact, verified source-frame mapping, before time sorting and filter-step partitioning.
 - Predicted timing is on by default. Selection may retain the existing acknowledgement flags, timestamp and optional note; no user identity or audit log is needed.

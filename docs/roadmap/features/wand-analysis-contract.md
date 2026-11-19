@@ -55,8 +55,8 @@ contributors and physical orders remain explicit. The effective response is
 saved as `effective_image_response`, not as a verified `temporal_calibration`.
 Unknown covariance and physical systematic uncertainty remain unknown.
 
-The embedded wire schema is **`posetrak.time-map.v1`**, with existing capabilities
-`frame-ledger-v1`, `support-intervals-v1` and `spatial-reference-v1`. This is the same
+The embedded wire schema is **`posetrak.time-map.v2`**, with capabilities
+`frame-ledger-v1`, `support-intervals-v2` and `spatial-reference-v1`. This is the same
 time-map contract used by the existing `sync-device.capture-analysis-result.v3`
 neutral import path: v3 names that envelope, not the embedded time-map wire.
 The new candidate uses its own `posetrak.wand-sync-candidate.v1` diagnostic
@@ -65,7 +65,7 @@ envelope; it is not relabeled as the older neutral result.
 Existing wire validation accepts named reference kinds and preserves opaque
 reference/model metadata. Python and C++ frame queries therefore need no new
 reader capability for this representation. The existing capabilities remain
-`frame-ledger-v1`, `support-intervals-v1` and `spatial-reference-v1`. This does not
+`frame-ledger-v1`, `support-intervals-v2` and `spatial-reference-v1`. This does not
 authorize pixel integration-centre queries: image-derived row/exposure fits have
 not become calibrated readout metadata. A policy-aware reader that ignores the
 additional contributor/response metadata still sees the opaque
@@ -75,11 +75,13 @@ enough to report an unverified image-reference time, not a calibrated optical
 exposure time. Legacy readers still lack policy timing capabilities and must
 continue to refuse it.
 
-Only reliable observed ranges get `observed-supported` intervals. Contradictions,
-unusable phases and omitted frames are invalid, with their reasons retained.
-Coarse-only, ambiguous and missing outcomes cannot contribute usable clock models.
-No clock or time continuity is fabricated across a native reset or chapter gap.
-One optional epoch shift applies to every camera, preserving relative offsets.
+Reliable observed ranges get `observed` intervals. Other frames in a domain with a
+usable clock model get `unqualified` candidate times, preserving the distinction
+between time availability and evidence strength. Strict consumers can filter those
+intervals. A domain without a usable clock model has no timing intervals; source,
+epoch and PTS contradictions refuse the config rather than creating an invalid frame
+state. No clock continuity is fabricated across a native reset or chapter gap. One
+optional epoch shift applies to every camera, preserving relative offsets.
 
 The embedded `time_map` is valid wire data for testing, not an approved sync
 configuration. No database importer or selection API is wired to this candidate

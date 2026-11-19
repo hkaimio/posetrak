@@ -1,7 +1,7 @@
 # Policy time maps
 
 `posetrak.sync.time_map.TimeMap` is the source-independent clock-query API.
-`posetrak.time-map.v1` maps native presentation timestamps to shared seconds;
+`posetrak.time-map.v2` maps native presentation timestamps to shared seconds;
 an evidence-derived positive rate need not be close to one. Reported FPS is
 never used by this reader. The optical acquisition fitter currently has a
 near-unit-rate envelope; a reader supporting slow-motion scales does not
@@ -48,9 +48,10 @@ pixel_time = timeline.time_for_observation(address, ImageLocation(u, v))
 selection = timeline.frame_at_time(video_id, shared_seconds, selection="nearest")
 ```
 
-Results include usability/reason, canonical address, accepted or candidate time,
-evidence, observed/interpolated/extrapolated/invalid support, model/reference/
-policy/qualification identities and uncertainty. Policy overrides get a distinct
+Results include usability/reason, canonical address, candidate time, support kind,
+nearest-anchor distance, bracketing gap and tested limits, model/reference/policy
+identities and uncertainty. Unqualified candidates remain usable by default; strict
+consumers filter them by support kind. Policy overrides get a distinct
 query identity unless the caller supplies one. Unknown options/capabilities fail
 closed. Unknown covariance stays null; evaluated clock variance is not total
 physical synchronization variance.
@@ -58,7 +59,7 @@ physical synchronization variance.
 Inverse queries support nearest (ties earlier) and at-or-before. They search
 mapped native frames, merge adjacent usable support with the same reference and
 PTS domain, and reject holes, out-of-range times and overlapping clock epochs.
-They never round an inverse affine map into an unqualified frame.
+They never round an inverse affine map across a true coverage gap.
 
 An optical frame time currently refers to the beacon's effective response. Pixel
 queries require compatible temporal calibration and native coordinates, or an
@@ -71,7 +72,7 @@ physical calibration.
 
 ## Storage and producer provenance
 
-Session schema 75 distinguishes `legacy-anchors` from `policy-time-map-v1`.
+Session schema 78 distinguishes `legacy-anchors` from `policy-time-map-v2`.
 `posetrak.db.time_maps.import_time_map` creates a new configuration transactionally;
 `import_analysis_time_map` compiles neutral analysis-result v3 through
 `posetrak.sync.from_analysis`; it also accepts existing capability-bearing v2
@@ -95,9 +96,9 @@ The C++ `TimeMap` uses the same JSON contract and structured queries. `Camera`
 requires explicit index-space provenance for policy frame-to-time queries. New consumers use bound clocks; ordinal-only camera timing methods are legacy compatibility APIs.
 `SessionReader` loads normalized policy storage during camera setup. A single
 `SyncJobContext` verifies the selected producers and common reference, and all
-four readers reuse its snapshot. They replace stored observation timestamps
-and filter unsupported frames before
-creating tracker measurements. Window filtering follows mapped times, not stale
+four readers reuse its snapshot. They replace stored observation timestamps,
+retain modeled predicted and unqualified times with their labels, and filter frames
+with no candidate clock before creating tracker measurements. Window filtering follows mapped times, not stale
 database timestamps. All labelled points, anonymous candidates and relative pairs
 from a frame use the same qualified beacon-effective frame reference. This is a
 deliberate convention: the current tracker propagates and updates one state per

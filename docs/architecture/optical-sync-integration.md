@@ -81,7 +81,7 @@ path. New detection attempts are new runs; edits have their own stored overlays.
 | Ledger | Immutable enumeration of a video's decoded presentation frames, with native timestamp, continuity domain and source identity. | Ordinal 12 has PTS 1250 with time base 1/1000, in segment 0. |
 | Index space | A producer's rule for numbering frames, identified independently of image coordinates. | The canonical ledger digest, or a qualified foreign-decoder translation ID. |
 | PTS segment | A continuity domain for presentation timestamps; resets separate domains. | Frames before a timestamp reset are segment 0; frames after it are segment 1. |
-| Support | Whether a mapping is observed, interpolated, extrapolated or invalid, distinct from the evidence that justifies it. | A bracketed occlusion can be qualified interpolation; an unqualified prediction is unusable extrapolation. |
+| Support | Whether a model-backed frame time is observed, predicted or unqualified. Unqualified still has a candidate time; no interval means no candidate clock. | Ordinary tracking retains an unqualified time with its label; strict consumers filter it. |
 | Frame reference | The physical or operational event the reported frame time estimates. | Beacon-effective response at a specified image location, rather than every pixel's exposure centre. |
 | Qualification | Evidence and limits allowing a particular timing claim or operation. | An identified gap profile allows interpolation up to a specified duration. |
 | Clock model | A mapping from native PTS seconds to shared seconds within a continuity domain, with parameter uncertainty. | `shared_s = rate * native_pts_s + offset_s`. |
@@ -420,7 +420,7 @@ their original meaning; no canonical identity is inferred from equal frame count
 
 ## Consumer compatibility
 
-The table describes valid `legacy-anchors` and `policy-time-map-v1` configurations
+The table describes valid `legacy-anchors` and `policy-time-map-v2` configurations
 in the current implementation. Corrupt/missing policy storage can fail earlier
 with the policy loader's validation error. Python paths below are relative to
 `python/`; native paths are relative to the repository root. Repeated functions
@@ -621,7 +621,7 @@ loading, 221.2 MiB after, and peak working set was **276.8 MiB** during that sin
 load. This measures the timing-only path and its transient JSON/deep-copy/hash
 allocations, not a full tracker peak, native memory or an optimized reader benchmark.
 The fixture is reproducible with ordinal/PTS `0..71999`, time base `1/120`, domain
-zero, and one invalid support interval per video. Source hashes distinguish videos.
+zero, and one unsupported coverage gap per video. Source hashes distinguish videos.
 
 The new design retains one timing snapshot. A simple C++ frame value with inline
 rational and original time-base spelling is roughly 72-80 bytes before allocator
@@ -800,7 +800,7 @@ dependencies plus producer registrations. Transfer includes the existing
 | `sync_frame_ledgers` | Every referenced immutable canonical ledger |
 | `sync_index_translations` | Every translation named by a transferred ledger/video outcome or producer registration |
 | `sync_clock_models` | All models of transferred outcomes, including uncertainty and physical references |
-| `sync_time_intervals` | All ordered supported and invalid intervals |
+| `sync_time_intervals` | All ordered model-backed intervals and their support metadata |
 | `sync_observation_spaces` | Every registration of each transferred observation sequence/video |
 
 Closure is computed to a fixed point: a selected sequence selects its config and
@@ -947,8 +947,8 @@ process library path; on Windows this includes the configured Pinocchio runtime.
 Create a disposable session using the real schema and current import/registration
 APIs. Include three cameras with consistent intrinsics/extrinsics, an explicit
 manual tracker configuration and a small deterministic rigid skeleton/trajectory.
-Provide a usable common-reference policy with known accepted frames, explicit
-invalid support and null uncertainty; register canonical and qualified translated
+Provide a usable common-reference policy with known accepted frames, an explicit
+unqualified candidate span and a true coverage gap, plus null uncertainty; register canonical and qualified translated
 producer spaces; populate labelled points, dots, keypoint manifests/candidates and
 required subject assignments/edits. Use missing media locators from the beginning
 and create no analysis caches or GUI state.

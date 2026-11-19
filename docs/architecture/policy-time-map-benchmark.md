@@ -3,7 +3,7 @@
 The fixture generator is `scripts/benchmark_time_map.py`. It creates a disposable
 session containing five cameras, 72,000 frames per camera at 120 fps, and two points
 per frame for each of `body`, `dots` and `kp_candidates`. Native timestamps use
-integer PTS and time base `1/120`; one observed-supported manual clock spans each
+integer PTS and time base `1/120`; one observed manual clock spans each
 video, all on the same reference. Sources have distinct hashes. All media locators
 are intentionally missing; numerical reads require only the database.
 
@@ -85,7 +85,7 @@ observations.
 
 
 The earlier Python figure used the same camera/frame counts and distinct ledgers,
-but no models and entirely invalid support. It is a historical comparison, not
+but no models and no model-backed intervals. It is a historical comparison, not
 a byte-identical before measurement of the current fixture. These figures are
 Windows process peak working sets, including transient wire graphs, validation,
 hashing, allocator overhead and the snapshot; they are not the retained object

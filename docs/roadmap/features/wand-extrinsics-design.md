@@ -1,0 +1,57 @@
+# Wand extrinsics calibration
+
+Wand extrinsics establishes camera poses from stationary stops in a synchronized capture. It is the first required use of wand timing. A typical stop lasts about 0.7 s. A frame of relative timing tolerance is sufficient when every chosen image still falls within that stop.
+
+## Entry point and reuse
+
+Add a service in the calibration layer with no setup-app dependencies. Expose it as `posetrak extrinsics wand-video` alongside the existing `box-video` command. The setup app can call the same service.
+
+Generalize the stationary scan in `python/app/setup/box_video.py` so it returns runs, native frame identities, and detections as well as the representative frames needed by its box caller. Reuse the detector, camera projection, `run_calibration` solver, and free marker groups. Each stop contributes one free group of identified wand corners. Use the existing world gauge and scale conventions. A known marker length or trusted body geometry establishes metric scale. Optional tape checks remain independent of the fit. Keep a surveyed or otherwise explicit world-frame input separate from the choice of camera gauge.
+
+Reuse the marker-body format and the linked wand target revision. The marker body supplies corner identity, order, length and position, and orientation where available. The target supplies timing LED identities and evidence provenance. Add a stop intersection helper, a job adapter that assembles corner groups at verified frame identities, and candidate diagnostics and persistence. The existing box path keeps its own selection behavior.
+
+## Inputs and preflight
+
+- Capture and explicitly selected wand timing config. Pin its ID once per solve. Use the selected capture config for the first release. A separately requested trial refinement is unnecessary for stationary-stop calibration.
+- Source videos or stored native marker corner observations. Both must bind to the same camera, source fingerprint, native frame ledger, coordinate transform and image mode. Skip an unavailable camera only when the requested subset and its resulting connectivity are explicit.
+- Current, immutable marker body and linked wand target revision, with provenance covering dictionary, corner order, measured side lengths, geometry units, coordinate frame and source characterization. Reject identity or geometry revision mismatches. Prefer marker corners for the solve. LED detections support timing.
+- Intrinsics for each physical camera and recorded mode, including resolution, crop and distortion convention. A compatible per-mode provisional calibration can support an exploratory candidate. Label that camera and the overall candidate provisional. Missing or incompatible intrinsics refuse that camera.
+- Optional tape baselines with camera pair, measurement reference, distance and uncertainty. Record whether the references are optical center estimates or external camera body points.
+
+## Stop selection
+
+1. Scan each camera independently using the box-method starting settings of stride six and at least three successive samples. At 120 fps that is roughly 0.15 s of samples. Use native times to check duration if cadence varies. Compare consistently identified corners and reject motion within the run as well as jumps between samples. Start with the existing six-pixel motion setting and validate it against the wand, including rotation with little centroid movement. Missing detections, identity changes, PTS resets and exposure intervals with unreliable observations break runs. Keep the first and last confirmed sample, with no extension over an unobserved edge.
+2. Bind the native observations through the typed clock. For the initial product path use only observed timing at the contributing run edges and representative frame. A camera with no such timing at a stop can be omitted. Report predicted and unqualified candidates as excluded and distinguish missing timing from missing marker observations. Split intervals at clock domain boundaries.
+3. Shrink each camera interval on both sides by its timing guard. Derive an empirical guard from the maximum coherent held-out residual over applicable evidence for the same camera, mode and clock domain. Include frame sampling or nearest-frame selection tolerance where it is not already measured explicitly. Tested anchor distances and bracketing gaps qualify where evidence applies. They are durations of support and cannot be used as error magnitudes. Include independently measured physical or systematic uncertainty if available. With no physical bound, retain the prototype 15 ms guard as an explicitly provisional engineering allowance, increasing it if empirical or frame selection bounds require it. Keep unknown uncertainty visible. Do not treat the empirical residual as a physical guarantee.
+4. Intersect trimmed intervals across contributing cameras. Choose the midpoint of the surviving overlap, then select each camera's nearest eligible native frame. Require the actual mapped frame timestamps to be inside their trimmed runs and within one local native frame period of the representative instant. Record the maximum pair spread and verify that selected images are stationary and have the required identified corners. If the midpoint cannot be realized, try another common instant in the same overlap before dropping the stop. Count a physical stop once, even when multiple camera subsets overlap.
+5. Require at least three cameras per used stop. Permit a changing three-camera subset in a four-camera solve. As a proposed initial floor, require six distinct usable poses, at least four fit poses and two held-out poses, with each calibrated camera present in at least three fit poses and at least one held-out pose. Validate the floor on reference and production captures before making it a release threshold. Require a connected overlap graph, adequate shared noncollinear points, and variation in depth, image position and orientation. A stop count alone cannot establish conditioning.
+
+Refuse with the missing camera, time range and reason when the geometry or timing is insufficient. Distinguish an empty guarded intersection, too few observable cameras, unsupported timing, too little overlap or pose diversity, an incompatible source or intrinsics binding, and a failed numerical solve. Show eligible poses and exclusion counts even when refusing.
+
+## Candidate and review checks
+
+Store a new candidate in the existing extrinsics calibration and entry tables. Keep candidate diagnostics and pinned input identities attached through the existing provenance mechanism or a small companion metadata record if the existing fields are insufficient. Applying the candidate to the capture is a separate explicit action.
+
+- Report held-out reprojection per camera in native pixels with per-camera counts, median and 95th percentile. Hold out whole stops. For each held-out camera test, estimate pose or triangulate using other cameras before projecting into that camera. Report held-out rigid-body edge or shape errors in millimeters with no target dimensions fitted on the held-out observations.
+- Refit on two disjoint pose halves and compare baselines and rotations after aligning their gauge. Report sensitivity to shifting a camera timeline by plus and minus one native frame and by half a second. Show both the change in eligible stops and the residual change on comparable poses. One-frame stability must be established without silently replacing the evaluated pose set. A half-second shift should often break stop intersections or worsen agreement. A long stationary interval can mask a shift and should be reported.
+- Compare against tape baselines when supplied, with signed differences and measurement uncertainty. Include the camera subset, shared time, per-camera native ordinal and PTS, timing support and guard, marker IDs, usage or exclusion reason, and fit or holdout role for each stop.
+- Record timing config, target and body identities, intrinsics IDs, provisional flags, coverage, and the solved coordinate gauge. Keep internal image consistency, tape agreement, and independently measured calibration accuracy distinguishable. Refuse failed inputs or insufficient geometry. Leave a provisional candidate explicitly labelled when a valid solve uses provisional inputs.
+
+The four-camera reference capture 013 and its 01/03/04 subset are useful replay fixtures. The prototype found approximate tape agreement of 1–5%, held-out rigid shape error around 3 mm and held-out reprojection p95 of 4.5–10 px with provisional intrinsics. These are baseline measurements for regression and investigation. They do not define production acceptance thresholds.
+
+## Delivery and gates
+
+| Work | Verification before proceeding |
+|---|---|
+| Extract stationary-run and stop-intersection logic | Keep the box regression unchanged. Test exact timing boundaries, dropped frames, PTS resets, unknown bounds, wrong source identity, motion and occlusion, and a changing three-camera subset. Verify one-frame perturbations on short stops. |
+| Assemble and solve a wand calibration job | Replay 013 on scratch database copies with read-only media, compare four-camera and 01/03/04 variants, and report every stop. Confirm the world gauge, scale and corner conventions. Compare the held-out and tape checks with the prototype and explain changes. Test disconnected and poorly conditioned sets. |
+| Store and review candidates | Test atomic persistence, provenance, provisional labelling, refusal without partial rows, and explicit application. Exercise both videos and stored marker inputs and compare their outputs from identical corner data. |
+| Validate with operator data | Calibrate intrinsics for each camera unit and record roughly 12–20 deliberately varied stops of at least 0.7 s, aiming for all cameras in most stops and three or more in every useful stop. Include near and far positions, image-edge coverage, varied orientation and interleaved occlusions. Measure several tape baselines with stated references. Set release thresholds from repeat captures. |
+
+## Operator decisions
+
+- Confirm the minimum accepted pose count, camera participation, and required geometry diversity after reviewing 013 and a repeat capture.
+- Decide whether provisional intrinsics candidates may be explicitly applied or remain review-only.
+- Agree on the world-frame convention for the first release and whether known room anchors are needed to place it.
+- Decide what independent timing or survey measurement is needed to retire the provisional 15 ms guard and define production accuracy thresholds.
+- Confirm the minimal setup-app step. It should select the capture, timing config and wand body, show eligible stops and exclusions per camera, display the candidate quality and provisional flags, then offer an explicit apply action after review.

@@ -1,6 +1,6 @@
 # Whole-take wand timing and trial-range refinement
 
-> **Current normative design:** predicted support, trial-refined child configs, run pinning and sequence timing provenance are defined in [wand-predicted-timing-design.md](wand-predicted-timing-design.md). It supersedes any earlier recommendations here about observed-only whole-take output, sequence rebinding, or dropping frames without optical evidence. The measurements below remain evidence, not a prediction qualification policy.
+> **Current normative design:** [wand-predicted-timing-design.md](wand-predicted-timing-design.md) defines the `posetrak.time-map.v2` contract, predicted/unqualified timing by default, and staged run refinement. This note is measurement background; its findings do not certify physical timing accuracy. Frame distances beyond the current ~18 s evidence envelope remain unqualified.
 
 ## Goal and evidence boundary
 

@@ -1,6 +1,6 @@
 ﻿# Wand timing configuration binding to sequences, trials and runs
 
-**Status:** approved design direction. The complete support, refinement and implementation plan is [Predicted-time support and trial-refined wand timing](wand-predicted-timing-design.md). This concise note replaces the earlier alternative recommendations below; no code/schema change is made here.
+**Status:** binding background. The normative plan is [Predicted wand timing](wand-predicted-timing-design.md): v2, predicted/unqualified timing on by default, immutable run-pinned config use, and exact source-frame retiming. Trial-effective history and shared-decode refinement remain deferred to their implementation increments.
 
 ## Existing schema facts
 
@@ -12,7 +12,7 @@
 ## Binding policy
 
 1. Build sequences after a capture sync config exists. Never mutate the sequence config, stored timestamps or time bounds when a later config is used.
-2. The operator acknowledges a capture config once at capture-use selection. Store actor/time, config, qualification identity and the coverage/uncertainty scope acknowledged.
+2. Capture selection may retain the existing acknowledgement flags, timestamp and optional note. Posetrak has no user identity; do not add actor or audit machinery.
 3. At tracking launch, refine the entire requested trial range from the coarse parent, including long occlusions. Prefer to share the exact native decode feeding tracking, tapping full-resolution frames/LED ROIs before resizing. Use a separately measured bounded decode only if no shared frame producer is available.
 4. Refinement creates a new immutable child, not an in-place config version. It records parent, trial/range, source/mode/ledger, evidence and qualification. It may narrow unqualified support or add observed evidence, but does not widen the validated prediction envelope without separate qualification/review.
 5. Publish a complete child and update a per-trial effective-config pointer/history atomically. Then resolve that pointer and create the tracking run, pinning the exact config ID before tracking begins. A failed/cancelled refinement leaves the prior pointer and configs unchanged. A rerun is the upgrade path.

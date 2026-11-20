@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QMessageBox, QPushButton
 from app.setup.wand_extrinsics_dialog import (
     WandApplyConfirmationDialog,
     WandExtrinsicsDialog,
+    _floor_stop_confirmation_text,
 )
 from app.setup.page_extrinsics import ExtrinsicsStatusDialog
 from posetrak.db.db import create_mocap_session, create_session
@@ -96,7 +97,7 @@ def _analysis():
                 "cameras": ["camera-1", "camera-2"], "support_mix": {"observed": 12},
                 "used": True,
             }],
-            "exclusion_counts": {"used": 1},
+            "exclusion_counts": {"unsupported_timing": 1},
             "camera_run_exclusions": [{
                 "camera": "camera-3", "frame_range": [30, 60],
                 "reason": "unsupported_timing",
@@ -123,6 +124,13 @@ def test_missing_capture_keeps_run_disabled(qapp, dialog_inputs):
     dialog = WandExtrinsicsDialog(session, registry, session_id, [])
     assert not dialog._capture.currentData()
     assert not dialog._run_button.isEnabled()
+    dialog.close()
+
+
+def test_sync_selection_uses_readable_name_and_short_id(qapp, dialog_inputs):
+    dialog = _dialog(qapp, dialog_inputs)
+    assert dialog._sync.currentText() == "Optical sync (sync1)"
+    assert "policy-time-map-v2" not in dialog._sync.currentText()
     dialog.close()
 
 
@@ -173,17 +181,32 @@ def test_candidate_review_requires_floor_stop_confirmation(qapp, dialog_inputs, 
     assert dialog._store_button.isEnabled()
     assert not dialog._apply_button.isEnabled()
     assert dialog._confirm_ground_button.isEnabled()
-    assert "camera-origin" in dialog._status.text()
+    assert "Camera-origin coordinates" in dialog._status.text()
     assert "camera-1" in dialog._summary.toPlainText()
     assert dialog._stops.rowCount() == 2
-    assert "unsupported_timing" in dialog._stops.item(1, 5).text()
+    assert "timing is unsupported" in dialog._stops.item(1, 5).text().lower()
+    assert "12 observed frames" in dialog._proposal_note.text()
+    summary = dialog._summary.toPlainText()
+    assert "0.80 px" in summary
+    assert "2.00 mm" in summary
+    assert "1.250 m" in summary
+    assert "1 camera run - Timing is unsupported" in summary
+    assert "{'observed': 12}" not in summary
+    assert "intrinsics=True" not in summary
+    assert "policy-time-map-v2" not in summary
+    assert dialog._confirm_ground_button.toolTip()
+    assert "level floor" in dialog._confirm_ground_button.toolTip()
+    assert "join-to-floor" in dialog._confirm_ground_button.toolTip()
 
     asked = []
     monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: (
         asked.append(args[2]) or QMessageBox.StandardButton.Cancel
     ))
     dialog._confirm_ground_stop()
-    assert asked and "2.00–3.00 s" in asked[0]
+    assert asked and "2.00-3.00 s" in asked[0]
+    assert "level floor" in asked[0]
+    assert "attest" in asked[0]
+    assert "–" not in asked[0]
     assert dialog._ground_stop is None
     dialog.close()
 
@@ -221,9 +244,20 @@ def test_apply_confirmation_names_provisional_inputs(qapp):
     apply = dialog._buttons.button(dialog._buttons.StandardButton.Apply)
     assert not apply.isEnabled()
     assert "provisional" in dialog._status.text().lower()
+    assert "15 ms" in dialog._status.text()
+    assert dialog._status.toolTip()
+    assert dialog._accept_provisional.toolTip()
     dialog._accept_provisional.setChecked(True)
     assert apply.isEnabled()
     dialog._accept()
     assert dialog.result() == dialog.DialogCode.Accepted
     assert dialog.allow_provisional
     dialog.close()
+
+
+def test_floor_stop_confirmation_uses_ascii_range_and_explains_attestation():
+    text = _floor_stop_confirmation_text({"start_s": 2.0, "end_s": 3.0})
+    assert "2.00-3.00 s" in text
+    assert "level floor" in text
+    assert "attest" in text
+    assert "–" not in text

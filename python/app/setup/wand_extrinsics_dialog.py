@@ -41,6 +41,74 @@ from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candida
 from posetrak.db.db import resolve_path
 
 
+_SYNC_FORMAT_LABELS = {
+    "legacy-anchors": "Anchor-based sync",
+    "policy-time-map-v2": "Optical sync",
+    "policy-recording-map-v1": "Recording sync",
+}
+
+_EXCLUSION_LABELS = {
+    "unsupported_timing": "Timing is unsupported",
+    "run_too_short_after_guard": "Run is too short after the timing guard",
+    "selected_frame_missing_target_marker": "Selected frame is missing target markers",
+    "operator_excluded_stop": "Stop excluded by operator",
+    "wrong_source_identity": "Source video identity does not match",
+    "wrong_camera_identity": "Camera identity does not match",
+    "invalid_frame_period": "Camera frame rate is unavailable",
+    "representative_outside_stationary_run": "Selected time is outside the stationary run",
+    "frame_selection_outside_guard": "Selected frame is outside the timing guard",
+    "pts_reset_or_nonmonotonic_time": "Video timestamps reset or are non-monotonic",
+}
+
+
+def _sync_display_name(sync_format: str) -> str:
+    return _SYNC_FORMAT_LABELS.get(sync_format, "Synchronization")
+
+
+def _support_summary(support_mix) -> str:
+    if not isinstance(support_mix, dict):
+        support_mix = dict(support_mix)
+    labels = {"observed": "observed", "predicted": "predicted", "unqualified": "unqualified"}
+    parts = [f"{int(count)} {labels.get(kind, str(kind).replace('_', ' '))} frames"
+             for kind, count in sorted(support_mix.items()) if int(count) > 0]
+    return ", ".join(parts) if parts else "no supported frames"
+
+
+def _exclusion_label(reason: str) -> str:
+    return _EXCLUSION_LABELS.get(reason, reason.replace("_", " "))
+
+
+def _format_exclusion_counts(counts) -> str:
+    if not counts:
+        return "none"
+    run_reasons = {
+        "unsupported_timing", "run_too_short_after_guard", "wrong_source_identity",
+        "wrong_camera_identity", "invalid_frame_period", "representative_outside_stationary_run",
+        "frame_selection_outside_guard", "pts_reset_or_nonmonotonic_time",
+    }
+    parts = []
+    for reason, raw_count in sorted(counts.items()):
+        count = int(raw_count)
+        if count <= 0:
+            continue
+        unit = "camera run" if reason in run_reasons else "stop"
+        if count != 1:
+            unit += "s"
+        parts.append(f"{count} {unit} - {_exclusion_label(reason)}")
+    return "; ".join(parts) or "none"
+
+
+def _floor_stop_confirmation_text(proposal: dict) -> str:
+    return (
+        f"Was the wand placed flat on a level floor for "
+        f"{proposal['start_s']:.2f}-{proposal['end_s']:.2f} s? "
+        "The T-shaped body axes must lie horizontal.\n\n"
+        "Confirming means you attest that this physical placement and the selected body's "
+        "measured join-to-floor offset apply. The video cannot determine a rigid whole-wand "
+        "tilt relative to gravity."
+    )
+
+
 def _db_path(conn: sqlite3.Connection) -> str:
     return next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
 
@@ -171,7 +239,14 @@ class WandApplyConfirmationDialog(QDialog):
         self._provisional_intrinsics = provisional_intrinsics
         self._status = QLabel("\n".join(flags))
         self._status.setWordWrap(True)
+        self._status.setToolTip(
+            "Provisional intrinsics have not passed final calibration review. The provisional "
+            "15 ms timing guard is an engineering assumption, not an independently measured bound."
+        )
         self._accept_provisional = QCheckBox("I accept applying with provisional intrinsics")
+        self._accept_provisional.setToolTip(
+            "Checking this permits applying even though the selected camera intrinsics are marked provisional."
+        )
         self._accept_provisional.setVisible(provisional_intrinsics)
         self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Cancel
@@ -249,6 +324,11 @@ class WandExtrinsicsDialog(QDialog):
         self._proposals = QComboBox()
         self._proposals.currentIndexChanged.connect(self._proposal_changed)
         self._confirm_ground_button = QPushButton("Confirm this floor stop and re-solve")
+        self._confirm_ground_button.setToolTip(
+            "Confirm only if the wand was placed flat on a level floor for the full interval, "
+            "the T-shaped body axes were horizontal, and the selected body's measured "
+            "join-to-floor offset applies. Video cannot verify the wand's absolute tilt."
+        )
         self._confirm_ground_button.clicked.connect(self._confirm_ground_stop)
         self._confirm_ground_button.setEnabled(False)
         self._proposal_note = QLabel("No floor-reference proposal has been reviewed.")
@@ -263,7 +343,7 @@ class WandExtrinsicsDialog(QDialog):
 
         self._stops = QTableWidget(0, 6)
         self._stops.setHorizontalHeaderLabels(
-            ["Stop", "Time (s)", "Cameras", "Support", "Residual", "Status / reason"]
+            ["Stop", "Time (s)", "Cameras", "Support", "Residual (px)", "Status / reason"]
         )
         self._stops.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._stops.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -341,12 +421,12 @@ class WandExtrinsicsDialog(QDialog):
         capture_id = self._capture.currentData()
         if capture_id:
             row = self._conn.execute(
-                "SELECT s.sync_config_id,c.created_by,c.format FROM capture_sync_selections s "
+                "SELECT s.sync_config_id,c.format FROM capture_sync_selections s "
                 "JOIN sync_configs c ON c.id=s.sync_config_id WHERE s.capture_id=?",
                 (capture_id,),
             ).fetchone()
             if row:
-                display = f"{row[0][:12]} — {row[1] or 'selected'} ({row[2]})"
+                display = f"{_sync_display_name(row[1])} ({row[0][:8]})"
                 self._sync.addItem(display, row[0])
         self._source_videos = {}
         if capture_id:
@@ -461,7 +541,8 @@ class WandExtrinsicsDialog(QDialog):
         self._analysis = None
         self._status.setText(f"Refused: {message}")
         self._summary.setPlainText(
-            f"Eligible stops before refusal: {len(eligible)}\nExclusions: {dict(exclusions)}"
+            f"Eligible stops before refusal: {len(eligible)} stops\n"
+            f"Exclusions: {_format_exclusion_counts(exclusions)}"
         )
 
     def _on_failed(self, message):
@@ -483,9 +564,9 @@ class WandExtrinsicsDialog(QDialog):
             self._clear_previews()
             return
         self._proposal_note.setText(
-            f"{proposal['start_s']:.3f}–{proposal['end_s']:.3f} s; "
-            f"{len(proposal['cameras'])} cameras; support {proposal['support_mix']}; "
-            f"pair spread {proposal['pair_spread_ms']:.2f} ms. Confirm only if the wand was flat on the floor."
+            f"Interval: {proposal['start_s']:.3f}-{proposal['end_s']:.3f} s; "
+            f"{len(proposal['cameras'])} cameras; support: {_support_summary(proposal['support_mix'])}; "
+            f"pair spread: {proposal['pair_spread_ms']:.2f} ms."
         )
         if self._preview_worker is not None and self._preview_worker.isRunning():
             return
@@ -498,9 +579,7 @@ class WandExtrinsicsDialog(QDialog):
         if not proposal:
             return
         answer = QMessageBox.question(
-            self, "Confirm floor-reference stop",
-            f"Was the wand flat on the floor for {proposal['start_s']:.2f}–{proposal['end_s']:.2f} s?\n\n"
-            "Video cannot determine a rigid whole-wand tilt relative to gravity.",
+            self, "Confirm floor-reference stop", _floor_stop_confirmation_text(proposal),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -536,26 +615,38 @@ class WandExtrinsicsDialog(QDialog):
         self._proposals.clear()
         for row in proposal.get("proposals", []):
             self._proposals.addItem(
-                f"{row['index']}: {row['start_s']:.2f}–{row['end_s']:.2f} s — "
+                f"Proposal {row['index']}: {row['start_s']:.2f}-{row['end_s']:.2f} s - "
                 f"{len(row['cameras'])} cameras", row,
             )
         self._proposals.blockSignals(False)
         if proposal.get("proposals"):
             self._proposal_changed()
         else:
-            self._proposal_note.setText(f"No floor stop proposed: {proposal.get('refusal_reason')}")
+            self._proposal_note.setText(
+                f"No floor stop proposed: {_exclusion_label(str(proposal.get('refusal_reason', 'unknown reason')))}"
+            )
             self._confirm_ground_button.setEnabled(False)
             self._clear_previews()
         self._fill_stop_table(analysis)
         self._summary.setPlainText(self._format_summary(analysis))
         frame = diagnostics.get("coordinate_frame", "camera-origin")
         ground = diagnostics.get("ground_frame", {})
-        suffix = f" — {ground.get('status')}: {ground.get('message', ground.get('reason', ''))}" \
-            if frame != "wand-ground" else ""
-        provisional = "provisional intrinsics" if analysis.selected.provisional else "intrinsics not provisional"
+        coordinate_label = "Ground-aligned coordinates" if frame == "wand-ground" else "Camera-origin coordinates"
+        ground_reason = ground.get("message", ground.get("reason", ""))
+        suffix = f" Floor alignment is unavailable: {_exclusion_label(str(ground_reason))}." \
+            if frame != "wand-ground" and ground_reason else ""
+        provisional = "provisional" if analysis.selected.provisional else "not provisional"
+        guard_source = str(diagnostics.get("guard_source", "timing bound unavailable"))
+        timing = "provisional 15 ms guard; no independent physical timing bound was measured" \
+            if "provisional" in guard_source.lower() else "timing guard available"
         self._status.setText(
-            f"Candidate review: {frame}{suffix}. {provisional}; "
-            f"{diagnostics.get('guard_source', 'timing-guard status unavailable')}. Nothing written."
+            f"Candidate review: {coordinate_label}.{suffix} Intrinsics: {provisional}; "
+            f"timing: {timing}. Nothing written."
+        )
+        self._status.setToolTip(
+            "Provisional intrinsics have not passed final camera calibration review. "
+            "The timing guard is a 15 ms engineering assumption; its physical accuracy "
+            "has not been independently measured."
         )
 
     def _fill_stop_table(self, analysis):
@@ -576,8 +667,9 @@ class WandExtrinsicsDialog(QDialog):
             finite = [m["p95_px"] for m in camera_residuals.values() if m.get("p95_px") is not None]
             residual_text = "—" if not finite else f"{max(finite):.2f} px p95"
             values = [str(idx), f"{time_s:.3f}", ", ".join(record.get("cameras", [])),
-                      str(record.get("support_mix", {})), residual_text,
-                      record.get("excluded_reason") or ("used" if record.get("used") else "not used")]
+                      _support_summary(record.get("support_mix", {})), residual_text,
+                      _exclusion_label(record.get("excluded_reason")) if record.get("excluded_reason")
+                      else ("Used" if record.get("used") else "Not used")]
             for column, value in enumerate(values):
                 self._stops.setItem(row_index, column, QTableWidgetItem(value))
             if record.get("operator_excluded"):
@@ -585,9 +677,9 @@ class WandExtrinsicsDialog(QDialog):
                     self._stops.item(row_index, column).setForeground(Qt.GlobalColor.darkRed)
         for offset, item in enumerate(run_exclusions, len(records)):
             frame_range = item.get("frame_range", [])
-            range_text = "–".join(str(value) for value in frame_range) if len(frame_range) == 2 else "unknown"
+            range_text = "-".join(str(value) for value in frame_range) if len(frame_range) == 2 else "unknown"
             values = ["—", "—", item.get("camera", "unknown"), "—", "—",
-                      f"Excluded frames {range_text}: {item.get('reason', 'unspecified')}"]
+                      f"Excluded frames {range_text}: {_exclusion_label(item.get('reason', 'unspecified'))}"]
             for column, value in enumerate(values):
                 self._stops.setItem(offset, column, QTableWidgetItem(value))
                 self._stops.item(offset, column).setForeground(Qt.GlobalColor.darkRed)
@@ -600,8 +692,13 @@ class WandExtrinsicsDialog(QDialog):
         lines = ["Held-out reprojection p95:"]
         for label, metrics in sorted(held.get("reprojection_px", {}).items()):
             p95 = metrics.get("p95")
-            lines.append(f"  {label}: {'n/a' if p95 is None else f'{p95:.2f} px'} (n={metrics.get('n', 0)})")
-        lines.append(f"Rigid-shape p95: {held.get('rigid_shape_rms_m', {}).get('p95')}")
+            lines.append(
+                f"  {label}: {'n/a' if p95 is None else f'{p95:.2f} px'} "
+                f"({metrics.get('n', 0)} observations)"
+            )
+        rigid_p95_m = held.get("rigid_shape_rms_m", {}).get("p95")
+        rigid_text = "n/a" if rigid_p95_m is None else f"{rigid_p95_m * 1000:.2f} mm"
+        lines.append(f"Rigid-shape p95: {rigid_text}")
         lines.append("Pair baselines:")
         for pair, distance in sorted(primary.get("baselines_m", {}).items()):
             tape = diag.get("tape_comparison", {}).get(pair)
@@ -610,18 +707,22 @@ class WandExtrinsicsDialog(QDialog):
                              f"difference {tape['difference_m']:+.3f} m")
             else:
                 lines.append(f"  {pair}: {distance:.3f} m")
-        lines.append(f"Stop exclusions: {analysis.diagnostics.get('exclusion_counts', {})}")
-        lines.append(f"Provisional flags: intrinsics={analysis.selected.provisional}; "
-                     f"timing guard={analysis.diagnostics.get('guard_source', 'unknown')}")
+        lines.append(f"Stop exclusions: {_format_exclusion_counts(analysis.diagnostics.get('exclusion_counts', {}))}")
+        intrinsics_status = "provisional" if analysis.selected.provisional else "not provisional"
+        lines.append(f"Intrinsics: {intrinsics_status}")
+        lines.append("Timing: provisional 15 ms guard; no independent physical timing bound was measured")
         ground = analysis.diagnostics.get("ground_frame", {})
-        lines.append(f"Coordinate frame: {analysis.diagnostics.get('coordinate_frame', 'camera-origin')}")
+        lines.append("Coordinate frame: ground-aligned" if analysis.diagnostics.get("coordinate_frame") == "wand-ground"
+                     else "Coordinate frame: camera-origin")
         if ground.get("status") == "ready":
             lines.append("Camera heights / optical-axis tilts:")
             for camera in ground.get("cameras", []):
                 lines.append(f"  {camera['camera']}: {camera['height_m']:.3f} m / "
                              f"{camera['optical_axis_tilt_deg']:.2f} deg")
         else:
-            lines.append(f"Ground frame: {ground.get('status')}: {ground.get('message', ground.get('reason'))}")
+            reason = ground.get("message", ground.get("reason"))
+            lines.append(f"Ground alignment: unavailable ({_exclusion_label(str(reason))})" if reason
+                         else "Ground alignment: unavailable")
         if self._candidate_id:
             lines.append(f"Stored candidate: {self._candidate_id}")
         return "\n".join(lines)

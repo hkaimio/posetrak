@@ -154,12 +154,41 @@ class _Cam:
     intrinsics_calibration_id: str | None
 
 
+@dataclass(frozen=True)
+class StationarySample:
+    """One native decoded frame sampled by the stationary scan."""
+
+    frame_idx: int
+    detections: tuple[FiducialDetection, ...]
+    centroid: tuple[float, float]
+
+
+@dataclass(frozen=True)
+class StationaryRun:
+    """A contiguous stationary run, retaining every sampled detection and frame identity."""
+
+    samples: tuple[StationarySample, ...]
+
+    @property
+    def first_frame(self) -> int:
+        return self.samples[0].frame_idx
+
+    @property
+    def last_frame(self) -> int:
+        return self.samples[-1].frame_idx
+
+    @property
+    def representative_frame(self) -> int:
+        # The historical box scan selects the lower middle of an even-length run.
+        return self.samples[(len(self.samples) - 1) // 2].frame_idx
+
+
 # ---------------------------------------------------------------------------
 # Stationary windows
 # ---------------------------------------------------------------------------
 
 
-def find_stationary_windows(
+def scan_stationary_runs(
     video_path: str,
     make_detector: Callable[[], MarkerRigDetector],
     start_frame: int,
@@ -169,8 +198,8 @@ def find_stationary_windows(
     min_run_samples: int = 3,
     progress: Callable[[str], None] = lambda _msg: None,
     workers: int | None = None,
-) -> list[int]:
-    """Frames in the middle of each run where the box's detected corners barely move.
+) -> list[StationaryRun]:
+    """Return stationary runs with native frame identities and their detections.
 
     Motion is measured on the detected marker corners themselves rather than a
     generic blur proxy: the detector whose output is needed anyway decides. A
@@ -190,15 +219,16 @@ def find_stationary_windows(
     done = 0
     lock = threading.Lock()
 
-    def scan_chunk(i: int) -> list[tuple[int, np.ndarray]]:
+    def scan_chunk(i: int) -> list[StationarySample]:
         nonlocal done
         detector = make_detector()
-        found: list[tuple[int, np.ndarray]] = []
+        found: list[StationarySample] = []
         for frame_idx, img in iter_frames(video_path, bounds[i], bounds[i + 1], step=sample_stride):
             dets = detector.detect(img, video_id="__scan__", frame_idx=frame_idx)
             if dets:
                 pts = np.array([[c.px, c.py] for d in dets for c in d.corners], dtype=np.float64)
-                found.append((frame_idx, pts.mean(axis=0)))
+                centre = pts.mean(axis=0)
+                found.append(StationarySample(frame_idx, tuple(dets), (float(centre[0]), float(centre[1]))))
         with lock:
             done += 1
             progress(f"Scanning for stationary windows: {100 * done // n_chunks}%")
@@ -207,21 +237,39 @@ def find_stationary_windows(
     with ThreadPoolExecutor(max_workers=n_chunks) as pool:
         samples = [s for chunk in pool.map(scan_chunk, range(n_chunks)) for s in chunk]
 
-    runs: list[int] = []
+    runs: list[StationaryRun] = []
     run_start = None
     for i in range(1, len(samples)):
-        gap = (samples[i][0] - samples[i - 1][0]) > sample_stride * 1.5
-        moved = np.inf if gap else np.linalg.norm(samples[i][1] - samples[i - 1][1])
+        gap = (samples[i].frame_idx - samples[i - 1].frame_idx) > sample_stride * 1.5
+        moved = np.inf if gap else np.linalg.norm(np.asarray(samples[i].centroid) - samples[i - 1].centroid)
         if moved <= max_centroid_move_px:
             if run_start is None:
                 run_start = i - 1
         else:
             if run_start is not None and (i - run_start) >= min_run_samples:
-                runs.append(samples[(run_start + i - 1) // 2][0])
+                runs.append(StationaryRun(tuple(samples[run_start:i])))
             run_start = None
     if run_start is not None and (len(samples) - run_start) >= min_run_samples:
-        runs.append(samples[(run_start + len(samples) - 1) // 2][0])
+        runs.append(StationaryRun(tuple(samples[run_start:])))
     return runs
+
+
+def find_stationary_windows(
+    video_path: str,
+    make_detector: Callable[[], MarkerRigDetector],
+    start_frame: int,
+    end_frame: int,
+    sample_stride: int = 6,
+    max_centroid_move_px: float = 6.0,
+    min_run_samples: int = 3,
+    progress: Callable[[str], None] = lambda _msg: None,
+    workers: int | None = None,
+) -> list[int]:
+    """Compatibility view used by box calibration: midpoint frame of each run."""
+    return [run.representative_frame for run in scan_stationary_runs(
+        video_path, make_detector, start_frame, end_frame, sample_stride,
+        max_centroid_move_px, min_run_samples, progress, workers,
+    )]
 
 
 def _detect_windows(

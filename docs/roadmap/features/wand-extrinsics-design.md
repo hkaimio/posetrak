@@ -41,9 +41,35 @@ The four-camera reference capture 013 and its 01/03/04 subset are useful replay 
 
 ## Delivery and gates
 
+### Implemented: stationary scan and stop selection
+
+The scan now retains each sampled native frame ordinal and its marker detections in
+stationary runs. The box-video caller continues to consume the midpoint frame through
+its compatibility API, preserving its selection behavior. The wand stop selector
+maps run boundaries and representative instants with the typed capture clock and
+accepts only `observed` estimates at run edges and selected native frames. Intermediate
+scan samples establish visual stationarity. Predicted, unqualified, unsupported and
+mismatched source intervals are excluded with a reason. A per-camera empirical timing guard is
+used when supplied; otherwise the selector labels and applies the provisional 15 ms
+guard. The intersection result includes the chosen native frame address and pairwise
+time spread. Stops shared by multiple camera subsets count once in the summary.
+
+The selector is a tested service, not yet connected to a wand calibration command.
+On the retained 013 G2/I1 scan, the affine prototype reported 47 all-camera and 55
+01/03/04 candidate intersections. The observed-only selector admitted one candidate
+in each subset; 157 / 116 camera runs were excluded for unsupported timing and 28 /
+23 were too short after guard erosion (all-camera / three-camera). The candidate
+interval was 520.445–520.566 s; the nearest prototype interval was 520.646–520.766 s,
+about 0.20 s later. The prototype extends each final sample by 50 ms, which does not
+explain that full difference. This unmatched interval is an open discrepancy for
+the next increment to investigate before stop selection is used to assemble a solve.
+The comparison uses the retained v1 timing candidate through a read-only adapter to
+typed frame addresses and estimates; it does not promote invalid spans to observed.
+The provisional guard is not a physical timing guarantee.
+
 | Work | Verification before proceeding |
 |---|---|
-| Extract stationary-run and stop-intersection logic | Keep the box regression unchanged. Test exact timing boundaries, dropped frames, PTS resets, unknown bounds, wrong source identity, motion and occlusion, and a changing three-camera subset. Verify one-frame perturbations on short stops. |
+| Extract stationary-run and stop-intersection logic | Implemented and tested: box midpoint selection remains unchanged; typed observed-only edge/frame timing, guard erosion, native representative frames and changing camera subsets are covered. The 013 replay compares against the original 47/55 candidate intersections; its lower observed-only admission is reported with exclusions. |
 | Assemble and solve a wand calibration job | Replay 013 on scratch database copies with read-only media, compare four-camera and 01/03/04 variants, and report every stop. Confirm the world gauge, scale and corner conventions. Compare the held-out and tape checks with the prototype and explain changes. Test disconnected and poorly conditioned sets. |
 | Store and review candidates | Test atomic persistence, provenance, provisional labelling, refusal without partial rows, and explicit application. Exercise both videos and stored marker inputs and compare their outputs from identical corner data. |
 | Validate with operator data | Calibrate intrinsics for each camera unit and record roughly 12–20 deliberately varied stops of at least 0.7 s, aiming for all cameras in most stops and three or more in every useful stop. Include near and far positions, image-edge coverage, varied orientation and interleaved occlusions. Measure several tape baselines with stated references. Set release thresholds from repeat captures. |

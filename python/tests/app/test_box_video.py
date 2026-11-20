@@ -143,6 +143,8 @@ def _world_camera_centres():
 def test_anchor_is_a_window_every_camera_sees_and_world_is_the_final_rest_position(scenario):
     res = scenario()
     assert res.ok, format_report(res)
+    assert [w.timestamp_s for w in res.windows] == [10.0, 11.0, 12.0, 13.0]
+    assert [w.n_corners for w in res.windows] == [48, 48, 48, 24]
     assert res.anchor_ts != res.final_ts  # the final rest position is seen by 2 of 4 cameras only
     assert res.aligned_to_final
     truth = _world_camera_centres()

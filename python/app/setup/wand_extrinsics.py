@@ -34,6 +34,7 @@ class StopFrame:
     camera: str
     address: FrameAddress
     time_s: float
+    support_kind: SupportKind
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,7 @@ class StopIntersection:
     pair_spread_s: float
     cameras: tuple[str, ...]
     guard_sources: tuple[str, ...]
+    support_mix: tuple[tuple[str, int], ...]
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,15 @@ class StopSelection:
     unique_stop_count: int
     refusal_reasons: tuple[str, ...] = ()
 
+    @property
+    def support_mix_by_subset(self) -> tuple[tuple[tuple[str, ...], tuple[tuple[str, int], ...]], ...]:
+        mixes: dict[tuple[str, ...], dict[str, int]] = {}
+        for stop in self.intersections:
+            counts = mixes.setdefault(stop.cameras, {})
+            for support, count in stop.support_mix:
+                counts[support] = counts.get(support, 0) + count
+        return tuple((subset, tuple(sorted(counts.items()))) for subset, counts in sorted(mixes.items()))
+
 
 def select_stationary_stop_intersections(
     camera_runs: Mapping[str, Sequence[CameraRunBinding]],
@@ -70,16 +81,21 @@ def select_stationary_stop_intersections(
     provisional_guard_s: float = 0.015,
     minimum_run_s: float = 0.10,
     minimum_cameras: int = 3,
+    accepted_support_kinds: Sequence[SupportKind | str] = tuple(SupportKind),
 ) -> StopSelection:
-    """Intersect observed-only stationary runs and select nearest verified frames.
+    """Intersect stationary runs and select nearest native frames on permitted clocks.
 
     Run endpoints and candidate frames are mapped by their native ordinal via the
-    immutable typed time map. Predicted/unqualified support is excluded. A missing
-    per-camera bound uses the explicitly provisional 15 ms engineering guard.
+    immutable typed time map. The caller explicitly chooses eligible support classes;
+    all clock-model-backed classes are accepted by default. Unsupported frames with
+    no model remain ineligible. A missing per-camera bound uses the provisional guard.
     """
     if minimum_cameras < 2 or provisional_guard_s < 0 or minimum_run_s < 0:
         raise ValueError("invalid stop-selection limits")
     guards = guards or {}
+    accepted_support = frozenset(SupportKind(kind) for kind in accepted_support_kinds)
+    if not accepted_support:
+        raise ValueError("at least one timing support class must be accepted")
     exclusions: list[StopExclusion] = []
     eligible: dict[str, list[tuple]] = {}
     for camera, runs in camera_runs.items():
@@ -108,7 +124,7 @@ def select_stationary_stop_intersections(
             if reason is None:
                 edge_estimates = [clock.time_for_frame(points[0][1]), clock.time_for_frame(points[-1][1])]
                 for estimate in edge_estimates:
-                    if not estimate.usable or estimate.support_kind is not SupportKind.OBSERVED:
+                    if not estimate.usable or estimate.support_kind not in accepted_support:
                         reason = "unsupported_timing" if not estimate.usable else f"{estimate.support_kind.value}_timing_excluded"
                         break
                 if reason is None:
@@ -160,7 +176,7 @@ def select_stationary_stop_intersections(
                         exclusions.append(StopExclusion(camera, (binding.run.first_frame, binding.run.last_frame), "unsupported_timing"))
                         return
                     address = nearest.frame_address
-                    if not nearest.usable or nearest.support_kind is not SupportKind.OBSERVED:
+                    if not nearest.usable or nearest.support_kind not in accepted_support:
                         reason = ("unsupported_timing" if not nearest.usable else
                                   f"{nearest.support_kind.value}_timing_excluded")
                         exclusions.append(StopExclusion(camera, (binding.run.first_frame, binding.run.last_frame), reason))
@@ -172,7 +188,7 @@ def select_stationary_stop_intersections(
                         exclusions.append(StopExclusion(camera, (binding.run.first_frame, binding.run.last_frame), "representative_outside_stationary_run"))
                         return
                     verified = clock.time_for_frame(address)
-                    if not verified.usable or verified.support_kind is not SupportKind.OBSERVED:
+                    if not verified.usable or verified.support_kind not in accepted_support:
                         reason = ("unsupported_timing" if not verified.usable else
                                   f"{verified.support_kind.value}_timing_excluded")
                         exclusions.append(StopExclusion(camera, (binding.run.first_frame, binding.run.last_frame), reason))
@@ -182,13 +198,16 @@ def select_stationary_stop_intersections(
                             or abs(verified.time_s - representative) > period):
                         exclusions.append(StopExclusion(camera, (binding.run.first_frame, binding.run.last_frame), "frame_selection_outside_guard"))
                         return
-                    selected.append(StopFrame(camera, address, verified.time_s))
+                    selected.append(StopFrame(camera, address, verified.time_s, verified.support_kind))
                 times = [frame.time_s for frame in selected]
                 spread = max(times) - min(times)
                 if spread > max(row[2].frame_period_s for row in chosen):
                     return
+                support_counts = {}
+                for frame in selected:
+                    support_counts[frame.support_kind.value] = support_counts.get(frame.support_kind.value, 0) + 1
                 intersections.append(StopIntersection(start, end, representative, tuple(selected), spread,
-                    tuple(subset), tuple(row[4] for row in chosen)))
+                    tuple(subset), tuple(row[4] for row in chosen), tuple(sorted(support_counts.items()))))
             visit(0, [])
 
     intersections.sort(key=lambda x: (x.start_s, x.end_s, x.cameras))

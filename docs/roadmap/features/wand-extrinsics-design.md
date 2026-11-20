@@ -21,7 +21,7 @@ Reuse the marker-body format and the linked wand target revision. The marker bod
 ## Stop selection
 
 1. Scan each camera independently using the box-method starting settings of stride six and at least three successive samples. At 120 fps that is roughly 0.15 s of samples. Use native times to check duration if cadence varies. Compare consistently identified corners and reject motion within the run as well as jumps between samples. Start with the existing six-pixel motion setting and validate it against the wand, including rotation with little centroid movement. Missing detections, identity changes, PTS resets and exposure intervals with unreliable observations break runs. Keep the first and last confirmed sample, with no extension over an unobserved edge.
-2. Bind the native observations through the typed clock. For the initial product path use only observed timing at the contributing run edges and representative frame. A camera with no such timing at a stop can be omitted. Report predicted and unqualified candidates as excluded and distinguish missing timing from missing marker observations. Split intervals at clock domain boundaries.
+2. Bind native observations through the typed clock. Accept `observed`, `predicted`, and `unqualified` estimates only when the frame has a usable clock model; callers choose accepted support classes explicitly, with all three accepted by default for this consumer. A camera with no usable model at a stop can be omitted. Invalid/contradicted clock domains, PTS resets and non-monotonic mappings still refuse. Report support class per selected frame and distinguish missing timing from missing marker observations. Split intervals at clock-domain boundaries.
 3. Shrink each camera interval on both sides by its timing guard. Derive an empirical guard from the maximum coherent held-out residual over applicable evidence for the same camera, mode and clock domain. Include frame sampling or nearest-frame selection tolerance where it is not already measured explicitly. Tested anchor distances and bracketing gaps qualify where evidence applies. They are durations of support and cannot be used as error magnitudes. Include independently measured physical or systematic uncertainty if available. With no physical bound, retain the prototype 15 ms guard as an explicitly provisional engineering allowance, increasing it if empirical or frame selection bounds require it. Keep unknown uncertainty visible. Do not treat the empirical residual as a physical guarantee.
 4. Intersect trimmed intervals across contributing cameras. Choose the midpoint of the surviving overlap, then select each camera's nearest eligible native frame. Require the actual mapped frame timestamps to be inside their trimmed runs and within one local native frame period of the representative instant. Record the maximum pair spread and verify that selected images are stationary and have the required identified corners. If the midpoint cannot be realized, try another common instant in the same overlap before dropping the stop. Count a physical stop once, even when multiple camera subsets overlap.
 5. Require at least three cameras per used stop. Permit a changing three-camera subset in a four-camera solve. As a proposed initial floor, require six distinct usable poses, at least four fit poses and two held-out poses, with each calibrated camera present in at least three fit poses and at least one held-out pose. Validate the floor on reference and production captures before making it a release threshold. Require a connected overlap graph, adequate shared noncollinear points, and variation in depth, image position and orientation. A stop count alone cannot establish conditioning.
@@ -45,32 +45,77 @@ The four-camera reference capture 013 and its 01/03/04 subset are useful replay 
 
 The scan now retains each sampled native frame ordinal and its marker detections in
 stationary runs. The box-video caller continues to consume the midpoint frame through
-its compatibility API, preserving its selection behavior. The wand stop selector
-maps run boundaries and representative instants with the typed capture clock and
-accepts only `observed` estimates at run edges and selected native frames. Intermediate
-scan samples establish visual stationarity. Predicted, unqualified, unsupported and
-mismatched source intervals are excluded with a reason. A per-camera empirical timing guard is
-used when supplied; otherwise the selector labels and applies the provisional 15 ms
-guard. The intersection result includes the chosen native frame address and pairwise
-time spread. Stops shared by multiple camera subsets count once in the summary.
+its compatibility API, preserving its selection behavior. The wand stop selector maps run boundaries and representative instants with the typed
+capture clock. It accepts `observed`, `predicted` and `unqualified` estimates by
+default when the typed clock supplies a usable model; the caller can restrict this set
+explicitly. Intermediate scan samples establish visual stationarity. Unsupported
+intervals, invalid domains, PTS resets and mismatched source intervals are excluded
+with a reason. A per-camera empirical timing guard is used when supplied; otherwise
+the selector labels and applies the provisional 15 ms guard. The intersection result
+includes the chosen native frame address, pairwise time spread and per-stop support
+mix. Summary support counts are reported per camera subset.
 
 The selector is a tested service, not yet connected to a wand calibration command.
-On the retained 013 G2/I1 scan, the affine prototype reported 47 all-camera and 55
-01/03/04 candidate intersections. The observed-only selector admitted one candidate
-in each subset; 157 / 116 camera runs were excluded for unsupported timing and 28 /
-23 were too short after guard erosion (all-camera / three-camera). The candidate
-interval was 520.445–520.566 s; the nearest prototype interval was 520.646–520.766 s,
-about 0.20 s later. The prototype extends each final sample by 50 ms, which does not
-explain that full difference. This unmatched interval is an open discrepancy for
-the next increment to investigate before stop selection is used to assemble a solve.
-The comparison uses the retained v1 timing candidate through a read-only adapter to
-typed frame addresses and estimates; it does not promote invalid spans to observed.
-The provisional guard is not a physical timing guarantee.
+On the retained 013 G2/I1 scan, the current v2 candidate was recompiled from the
+unchanged request, result, source, frame-index and evidence artifacts. Comparing the
+prototype beacon-time coordinate with typed clock estimates on the same native frame
+edges yields a median offset of 0 ms for every camera (maximum absolute difference
+below 1.2e-10 ms). Thus the apparent 0.20 s mismatch was not a camera-specific clock
+offset: at 520.445 s the selector interval matches the raw prototype intersection
+520.445-520.616 s, while the old prototype merge incorrectly discarded that interval
+and reported the next one at 520.646-520.766 s.
+
+| Camera subset | Legacy prototype output | Raw prototype intersections | Typed selector stops | Support counts (obs / pred / unqualified) | Raw intersections not selected |
+|---|---:|---:|---:|---|---:|
+| 01/02/03/04 | 47 | 50 | 28 | 44 / 13 / 55 (112 selected camera frames) | 22 |
+| 01/03/04 | 55 | 59 | 35 | 48 / 16 / 41 (105 selected camera frames) | 24 |
+
+All selected intervals match raw prototype intersections after accounting for the
+prototype's 50 ms extension at the last sample; none are selector-only. The 22 / 24
+prototype intersections not selected fall below the selector's 100 ms minimum when
+that unsupported extension is removed. This resolves the apparent 0.20 s discrepancy:
+it came from the prototype merge dropping an interval, not a clock offset. The typed
+selector's 28-stop four-camera and 35-stop 01/03/04 sets were then assembled and
+solved in scratch using exact selected native PTS. No live database was opened or
+modified.
+
+The solve fixes the camera-1 world gauge and scale from the characterized 0.141 m
+anchor marker; every other marker corner is a free per-stop marker group in the
+existing `run_calibration` bundle adjustment. Timing class is reported per selected
+frame. Four-camera selected frames comprise observed 44, predicted 13 and unqualified
+55. The three-camera subset comprises observed 48, predicted 16 and unqualified 41.
+The 3-camera selector returned 35 stops; exact-image detection admitted 34 and rejected
+one stop because its representative image did not contain the target marker.
+
+| Solve | Stops used | Camera baselines (m) | Held-out reprojection p95 (px, camera order) | Held-out rigid-shape p95 |
+|---|---:|---|---|---:|
+| Four-camera primary | 28 | 01/02 2.639; 01/03 3.644; 01/04 1.360; 02/03 4.628; 02/04 1.846; 03/04 4.699 | 3.98 / 4.01 / 4.43 / 2.33 | 6.27 mm |
+| Four-camera alternate split | 28 | 01/02 2.638; 01/03 3.617; 01/04 1.355; 02/03 4.614; 02/04 1.854; 03/04 4.677 | 2.55 / 2.13 / 1.58 / 2.18 | 6.19 mm |
+| Four-camera half-train | 28 | 01/02 2.637; 01/03 3.621; 01/04 1.356; 02/03 4.615; 02/04 1.852; 03/04 4.679 | 3.79 / 2.40 / 2.49 / 2.36 | 6.67 mm |
+| 01/03/04 primary | 34 | 01/03 3.650; 01/04 1.360; 03/04 4.705 | 1.76 / 12.24 / 5.39 | 4.59 mm |
+| 01/03/04 alternate split | 34 | 01/03 3.646; 01/04 1.367; 03/04 4.704 | 2.20 / 2.50 / 2.17 | 5.84 mm |
+| 01/03/04 half-train | 34 | 01/03 3.617; 01/04 1.329; 03/04 4.655 | 3.07 / 18.05 / 7.56 | 5.92 mm |
+
+The primary four-camera baselines are within +1.52%, -4.74%, +2.84%, +1.42% and
++4.42% of the available tape references for 01/04, 01/02, 02/03, 02/04 and 03/04
+respectively. In the three-camera primary split, one held-out stop (pose 21) dominates
+the high camera-03 residual: 12.29 px on camera 03 and 6.54 px on camera 04; the
+alternate split trains on this pose and its held-out p95 values are 2.20 / 2.50 / 2.17
+px. The available data identifies this as a stop-specific outlier, but cannot separate
+image detection error, residual wand motion/flex, or model uncertainty. With all four
+cameras, the same three splits remain much closer (held-out p95 at most 4.43 px) and
+the baselines vary by less than 0.7% across splits. The older prototype's held-out
+rigid-shape p95 was 3.81 mm in four-camera and 3.60 mm in three-camera results; the
+new one-frame-per-stop selection gives 6.19–6.67 mm and 4.59–5.92 mm respectively.
+These are consistency checks, not independent physical accuracy: the camera intrinsics
+remain provisional model-level Hero13 Linear values, and tape references are
+approximate. The 15 ms timing guard remains provisional, not a physical timing
+guarantee.
 
 | Work | Verification before proceeding |
 |---|---|
-| Extract stationary-run and stop-intersection logic | Implemented and tested: box midpoint selection remains unchanged; typed observed-only edge/frame timing, guard erosion, native representative frames and changing camera subsets are covered. The 013 replay compares against the original 47/55 candidate intersections; its lower observed-only admission is reported with exclusions. |
-| Assemble and solve a wand calibration job | Replay 013 on scratch database copies with read-only media, compare four-camera and 01/03/04 variants, and report every stop. Confirm the world gauge, scale and corner conventions. Compare the held-out and tape checks with the prototype and explain changes. Test disconnected and poorly conditioned sets. |
+| Extract stationary-run and stop-intersection logic | Implemented and tested: box midpoint selection remains unchanged; typed model-backed observed/predicted/unqualified timing, explicit support filtering, guard erosion, native representative frames and changing camera subsets are covered. The 013 replay explains the earlier apparent offset and documents the short-stop difference caused by the prototype's 50 ms endpoint extension. |
+| Assemble and solve a wand calibration job | Scratch-only 013 four-camera and 01/03/04 solves completed with exact native PTS, explicit camera-1 gauge and characterized target scale. Split sensitivity, held-out reprojection/shape checks and tape comparisons are recorded above. Production admission, persistence, disconnected-set refusal and poor-conditioning refusal remain future work. |
 | Store and review candidates | Test atomic persistence, provenance, provisional labelling, refusal without partial rows, and explicit application. Exercise both videos and stored marker inputs and compare their outputs from identical corner data. |
 | Validate with operator data | Calibrate intrinsics for each camera unit and record roughly 12–20 deliberately varied stops of at least 0.7 s, aiming for all cameras in most stops and three or more in every useful stop. Include near and far positions, image-edge coverage, varied orientation and interleaved occlusions. Measure several tape baselines with stated references. Set release thresholds from repeat captures. |
 

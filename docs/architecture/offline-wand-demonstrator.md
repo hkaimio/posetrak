@@ -147,29 +147,54 @@ compatibility view and returns the same midpoint ordinals as before.
 `app.setup.wand_extrinsics.select_stationary_stop_intersections()` takes camera run
 bindings (camera/video/index-space identity, scan run, and native frame period), a
 typed `TimeMap`, optional per-camera clock guards, a provisional guard (15 ms by
-default), a minimum guarded duration (0.10 s by default), and a minimum camera count
-(three by default). It requires observed clock support at both sampled run edges,
-shrinks each interval by its guard on both sides, and intersects candidate camera
-subsets. Intermediate scan samples establish visual stationarity; they need not each
-have a timestamp. For each overlap midpoint it asks the typed clock for the nearest native
-frame, then verifies source identity, observed support, run membership, guarded
+default), a minimum guarded duration (0.10 s by default), a minimum camera count
+(three by default), and an explicit set of accepted timing support classes. The
+consumer accepts `observed`, `predicted` and `unqualified` estimates by default when
+they have a usable clock model. Callers may restrict the set. Invalid/unusable clock
+domains, PTS resets/non-monotonic mappings and mismatched video/index-space identities
+remain excluded. It shrinks each interval by its guard and intersects camera subsets.
+Intermediate scan samples establish visual stationarity; they need not each have a
+timestamp. For each overlap midpoint it asks the typed clock for the nearest native
+frame, then verifies source identity, permitted support, run membership, guarded
 membership and the one-local-frame-period selection tolerance. The result records
-the selected `FrameAddress` per camera, pair spread, guard provenance, excluded
-runs and a deduplicated physical-stop count. Unknown tested bounds use the labelled
-provisional guard; they are not represented as measured physical accuracy.
+the selected `FrameAddress` per camera, pair spread, guard provenance, support-class
+mix per stop, excluded runs and a deduplicated physical-stop count. Support totals are
+available by camera subset. Unknown tested bounds use the labelled provisional guard;
+they are not represented as measured physical accuracy.
 
-Only observed timing is eligible at run edges and selected frames in this first
-service. Predicted and unqualified support at those points, unsupported endpoints,
-PTS resets/non-monotonic mappings and mismatched video/index-space identities are
-excluded with explicit reasons and refusal reasons follow the design vocabulary.
-Motion and occlusion split the sparse scan into separate runs; downstream stop
-intersection cannot bridge a missing detection. The service does not solve or store
-extrinsics and is not yet exposed as a CLI or setup-app workflow.
+The 013 v2 replay compared same-native-frame clock estimates against prototype frame
+edges and measured a 0 ms median offset for all four cameras (maximum absolute
+floating-point difference below 1.2e-10 ms). The apparent 0.20 s mismatch was a legacy
+prototype merge defect: selector interval 520.445-520.566 s matches raw prototype
+intersection 520.445-520.616 s, but that old merge dropped it and reported the next
+interval at 520.646-520.766 s. With all three model-backed support classes accepted,
+the typed selector returns 28 four-camera and 35 01/03/04 stops, versus 47 / 55 legacy
+prototype results (50 / 59 raw intersections). Every selected stop matches a raw
+prototype intersection after accounting for the 50 ms endpoint extension; none are
+selector-only. The 22 / 24 raw intersections not selected fall below the selector's
+100 ms minimum when that unobserved extension is removed. The apparent 0.20 s
+mismatch came from the old prototype merge dropping a valid interval. The current
+selector's four-camera and 01/03/04 stop sets were assembled and solved in scratch from
+exact native PTS. The camera-1 frame is the world gauge and the characterized 0.141 m
+anchor marker fixes scale; other marker corners are free per-stop groups in
+`run_calibration`.
 
-The 013 replay compares both all-camera and 01/03/04 subset candidate stops with the
-retained scan, while synthetic tests cover boundary erosion, unsupported frames,
-source identity, resets, changing three-camera subsets and one-frame offsets.
+The 28-stop four-camera solve admitted all selected stops; the 35-stop 01/03/04
+selection admitted 34 exact images and rejected one image without the target marker.
+The primary four-camera baselines were 2.639, 3.644, 1.360, 4.628, 1.846 and 4.699 m
+for pairs 01/02, 01/03, 01/04, 02/03, 02/04 and 03/04. Across primary, alternate and
+half-train splits, four-camera baseline changes stayed below 0.7%; held-out
+reprojection p95 stayed at or below 4.43 px. The three-camera primary split had a
+single held-out outlier at stop 21 (12.29 px in camera 03 and 6.54 px in camera 04);
+the alternate split trains on it and its held-out p95 values are 2.20 / 2.50 / 2.17 px.
+The evidence localizes the issue to that stop but cannot distinguish corner detection,
+wand motion/flex or model uncertainty. Tape comparisons are within -4.74% to +4.42%
+for measured pairs. Camera intrinsics remain provisional model-level Hero13 Linear
+values, and the 15 ms guard is not an independently measured timing bound. These
+scratch results do not add a production solve or persistence workflow.
 
+Synthetic tests cover support-class acceptance/refusal, boundary erosion, unsupported
+frames, source identity, resets, changing camera subsets and one-frame offsets.
 ## Trial refinement
 
 Select the capture wand config before refining a trial. Make a scratch copy if

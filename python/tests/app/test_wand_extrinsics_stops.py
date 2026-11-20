@@ -11,12 +11,13 @@ from posetrak.sync.values import FrameAddress, SupportKind, TimeEstimate
 
 
 class _Clock:
-    def __init__(self, camera_offsets=None, unsupported=None, predicted=None, segments=None):
+    def __init__(self, camera_offsets=None, unsupported=None, predicted=None, unqualified=None, segments=None):
         self.ids = {f"v{i}": f"space{i}" for i in range(4)}
         self.videos = {video: SimpleNamespace(ledger=SimpleNamespace(id=index)) for video, index in self.ids.items()}
         self.offsets = camera_offsets or {}
         self.unsupported = unsupported or set()
         self.predicted = predicted or set()
+        self.unqualified = unqualified or set()
         self.segments = segments or {}
 
     def address(self, video_id, ordinal):
@@ -27,10 +28,14 @@ class _Clock:
     def time_for_frame(self, address):
         if address.ordinal in self.unsupported:
             return TimeEstimate(False, "outside_tested_envelope", frame_address=address)
-        if address.ordinal in self.predicted:
+        if address.ordinal in self.predicted or (address.video_id, address.ordinal) in self.predicted:
             return TimeEstimate(True, "ok", frame_address=address,
                 time_s=address.ordinal / 120 + self.offsets.get(address.video_id, 0),
                 support_kind=SupportKind.PREDICTED)
+        if address.ordinal in self.unqualified or (address.video_id, address.ordinal) in self.unqualified:
+            return TimeEstimate(True, "outside_tested_envelope", frame_address=address,
+                time_s=address.ordinal / 120 + self.offsets.get(address.video_id, 0),
+                support_kind=SupportKind.UNQUALIFIED)
         return TimeEstimate(True, "ok", frame_address=address,
             time_s=address.ordinal / 120 + self.offsets.get(address.video_id, 0),
             support_kind=SupportKind.OBSERVED)
@@ -85,11 +90,37 @@ def test_unsupported_representative_frame_is_excluded():
     assert not result.intersections
 
 
-def test_predicted_representative_frame_is_excluded_with_reason():
-    result = select_stationary_stop_intersections(_runs(3), _Clock(predicted={24}))
+def test_predicted_representative_frame_is_accepted_and_reported_by_default():
+    result = select_stationary_stop_intersections(_runs(3), _Clock(predicted={("v0", 24)}))
+    assert result.intersections
+    assert result.intersections[0].support_mix == (("observed", 2), ("predicted", 1))
+    assert result.support_mix_by_subset == ((("cam0", "cam1", "cam2"), (("observed", 2), ("predicted", 1))),)
+
+
+def test_predicted_representative_frame_can_be_refused_explicitly():
+    result = select_stationary_stop_intersections(_runs(3), _Clock(predicted={("v0", 24)}),
+        accepted_support_kinds=(SupportKind.OBSERVED,))
     assert not result.intersections
     assert any(row.reason == "predicted_timing_excluded" for row in result.exclusions)
     assert "unsupported_timing" in result.refusal_reasons
+
+
+def test_unqualified_clock_model_is_accepted_by_default_and_labelled():
+    result = select_stationary_stop_intersections(_runs(3), _Clock(unqualified={("v0", 24)}))
+    assert result.intersections
+    assert result.intersections[0].support_mix == (("observed", 2), ("unqualified", 1))
+
+
+def test_unqualified_frame_can_be_refused_explicitly():
+    result = select_stationary_stop_intersections(_runs(3), _Clock(unqualified={("v0", 24)}),
+        accepted_support_kinds=(SupportKind.OBSERVED, SupportKind.PREDICTED))
+    assert not result.intersections
+    assert any(row.reason == "unqualified_timing_excluded" for row in result.exclusions)
+
+
+def test_empty_support_policy_is_rejected():
+    with pytest.raises(ValueError, match="at least one timing support class"):
+        select_stationary_stop_intersections(_runs(3), _Clock(), accepted_support_kinds=())
 
 
 def test_wrong_source_identity_is_reported():

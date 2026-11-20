@@ -4661,11 +4661,14 @@ class ExtrinsicsStatusDialog(QDialog):
         session_id: str,
         shot_ids: list[str] | None = None,
         parent=None,
+        *,
+        registry_conn: sqlite3.Connection | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Extrinsics")
         self.setMinimumSize(520, 360)
         self._conn = conn
+        self._registry_conn = registry_conn
         self._session_id = session_id
         self._shot_ids = shot_ids or []
 
@@ -4694,6 +4697,13 @@ class ExtrinsicsStatusDialog(QDialog):
             "through the scene and set down."
         )
         box_btn.clicked.connect(self._on_box_video)
+        wand_btn = QPushButton("Calibrate from wand video…")
+        wand_btn.setToolTip(
+            "Review a wand-video extrinsics candidate, confirm a measured floor stop, "
+            "then store or explicitly apply it."
+        )
+        wand_btn.setEnabled(registry_conn is not None)
+        wand_btn.clicked.connect(self._on_wand_video)
         import_btn = QPushButton("Import TOML…")
         import_btn.setToolTip("Import a Pose2Sim calibration TOML file.")
         import_btn.clicked.connect(self._on_import_toml)
@@ -4703,6 +4713,7 @@ class ExtrinsicsStatusDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.addWidget(calibrate_btn)
         btn_row.addWidget(box_btn)
+        btn_row.addWidget(wand_btn)
         btn_row.addWidget(import_btn)
         btn_row.addStretch()
         btn_row.addWidget(close_btn)
@@ -4814,6 +4825,19 @@ class ExtrinsicsStatusDialog(QDialog):
             return
         from app.setup.box_video_dialog import BoxVideoDialog
         BoxVideoDialog(self._conn, self._session_id, self._shot_ids[0], parent=self).exec()
+        self._refresh()
+
+    def _on_wand_video(self) -> None:
+        if not self._shot_ids:
+            QMessageBox.warning(self, "No capture", "No capture available to calibrate.")
+            return
+        if self._registry_conn is None:
+            QMessageBox.warning(self, "Registry unavailable", "Open the session through the setup application.")
+            return
+        from app.setup.wand_extrinsics_dialog import WandExtrinsicsDialog
+        WandExtrinsicsDialog(
+            self._conn, self._registry_conn, self._session_id, self._shot_ids, parent=self,
+        ).exec()
         self._refresh()
 
     def _on_import_toml(self) -> None:

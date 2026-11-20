@@ -403,7 +403,10 @@ class MainWindow(QMainWindow):
 
     def _show_capture(self, capture_id: str) -> None:
         from app.ui.content_panels import CapturePanel
-        panel = CapturePanel(self._session_conn, capture_id, self._session_path)
+        panel = CapturePanel(
+            self._session_conn, capture_id, self._session_path,
+            registry_conn=self._registry_conn,
+        )
         panel.data_changed.connect(self.reload_tree)
         self._swap_content(panel)
 

@@ -109,7 +109,9 @@ Select the capture, then click its **Extrinsics…** button. This opens a
 status dialog — per-camera solved/not-solved summary — with
 **Calibrate…** (the native workflow this guide covers),
 **Calibrate from box video…** (solve all cameras from one video of a
-handheld box, see [Calibrating from a box video](#calibrating-from-a-box-video))
+handheld box, see [Calibrating from a box video](#calibrating-from-a-box-video)),
+**Calibrate from wand video…** (review a detached candidate from a synchronized
+wand capture, see [Calibrating from a wand video](#calibrating-from-a-wand-video)),
 and **Import TOML…** (import an externally-produced calibration instead).
 
 > 📷 **Screenshot 2:** the Extrinsics status dialog, showing a mix of
@@ -336,6 +338,30 @@ to the capture. Other options: `--world-z-offset METRES`,
 dictionary for box markers whose definition names none) and
 `--residuals FILE.csv` (every box-corner observation's error, to find the
 window or corner that drags a camera's error up).
+
+## Calibrating from a wand video
+
+Open a capture's **Extrinsics…** dialog and choose **Calibrate from wand
+video…**. The dialog uses the capture's selected synchronization config and
+an immutable wand body revision. A revision with measured join-to-floor
+metadata is labelled; without it, the result stays in the camera-origin
+frame. Add optional tape-measured camera baselines as
+`camera-a/camera-b=distance` in metres, separated by semicolons.
+
+Run analysis to review per-camera reprojection, pair baselines and tape
+differences, rigid-shape error, stop support/exclusions, camera heights and
+tilts when a ground frame is available, and the provisional intrinsics and
+timing-guard flags. Ranked floor-stop proposals include their time range,
+camera coverage and frame thumbnails. Confirm one only if the wand was flat
+on the floor; video cannot reveal a rigid whole-wand tilt relative to gravity.
+Excluding a stop requires a reason and runs the analysis again. That clears
+the previous floor-stop confirmation, so confirm a proposal again afterward.
+
+Analysis is read-only. **Store detached candidate** writes a reviewable
+candidate without changing the capture's active extrinsics. **Apply stored
+candidate** is a separate action and repeats the provisional-input warning;
+provisional intrinsics require explicit acceptance. Closing the dialog before
+storing or applying leaves the database unchanged.
 
 ## Calibration rig definition format
 

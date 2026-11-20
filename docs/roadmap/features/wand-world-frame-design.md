@@ -103,4 +103,41 @@ Suggested sequence:
 4. Add camera height/tilt and uncertainty presentation in the calibration setup area, with safe explicit apply.
 5. Only after the ground-frame workflow is validated, design a separate rigid-target joint-intrinsics experiment.
 
-The remaining setup UI and independent physical validation are later increments.
+The first setup UI is implemented in the extrinsics status dialog. Independent
+physical validation remains before ground-frame measurements should be used as
+survey-grade room coordinates.
+
+## Minimal setup-app panel
+
+The wand workflow belongs in the Posetrak setup application, in
+`ExtrinsicsStatusDialog` beside the existing “Calibrate from box video” action.
+It does not belong in the pose extraction window or the main tracker viewer.
+The dialog is capture-scoped (and shows a capture selector only when its caller
+provides multiple captures); its sync selector is the capture's explicit
+`capture_sync_selections` value. The body selector lists immutable marker-body
+revisions and labels whether each has a validated measured floor-reference
+record.
+
+The implemented panel uses the existing Qt form, table, progress label and `QThread` worker
+patterns. Before a run, missing capture, selected sync config, or body revision
+is shown inline and the Run button stays disabled. Run uses a worker-owned
+read-only database connection and calls `analyze_wand_capture`; it streams stage
+progress, supports cooperative cancellation at scan/decode/solver checkpoints,
+and does not write to the database. Service refusal text is shown verbatim.
+
+The result area shows per-camera held-out reprojection, pair baselines and
+optional entered tape baselines, the rigid-shape statistic, per-stop residuals,
+support classes, per-camera excluded frame ranges/reasons, provisional
+intrinsics/guard flags and the ground-frame status. A stop may be excluded only with a non-empty reason;
+the panel reruns the service with that exclusion and requires the floor stop to
+be confirmed again. Ranked ground-stop proposals show their interval, camera
+coverage, support and decoded-frame thumbnails. The operator explicitly confirms
+one proposal before rerunning the solve with that stop as an ordinary pose.
+
+Only the Store action writes a detached candidate through
+`store_wand_candidate`. Apply is enabled only for a stored candidate and opens a
+confirmation showing the provisional flags; applying calls
+`apply_wand_candidate` and preserves its `allow_provisional` refusal rule. Closing
+the dialog does not store or apply anything. Synthetic offscreen screenshots
+cover the empty, running, refused, proposal, reviewed, excluded/re-solved and
+apply-confirmation states; UI state transitions are covered by widget tests.

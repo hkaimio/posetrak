@@ -818,11 +818,13 @@ class CapturePanel(QWidget):
     data_changed = Signal()  # emitted after a new trial+detection run is created
 
     def __init__(self, conn: sqlite3.Connection, capture_id: str,
-                 session_path: Path, parent=None) -> None:
+                 session_path: Path, parent=None, *,
+                 registry_conn: sqlite3.Connection | None = None) -> None:
         super().__init__(parent)
         self._conn = conn
         self._capture_id = capture_id
         self._session_path = session_path
+        self._registry_conn = registry_conn
         self._scrubber = None
         self._start_s: float = 0.0
         self._end_s: float = 0.0
@@ -1050,6 +1052,7 @@ class CapturePanel(QWidget):
         dlg = ExtrinsicsStatusDialog(
             self._conn, session_row["id"],
             shot_ids=[self._capture_id],
+            registry_conn=self._registry_conn,
             parent=self,
         )
         dlg.exec()

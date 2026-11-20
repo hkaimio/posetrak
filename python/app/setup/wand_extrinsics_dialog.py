@@ -1,0 +1,698 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Qt review dialog for detached wand-extrinsics candidates."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QThread, Signal, Qt
+from PySide6.QtGui import QImage, QPixmap, QFontDatabase
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from posetrak.calibration.wand_extrinsics import (
+    WandAnalysisCancelled,
+    WandCalibrationRefusal,
+    analyze_wand_capture,
+)
+from posetrak.calibration.wand_ground_frame import validate_ground_reference
+from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
+from posetrak.db.db import resolve_path
+
+
+def _db_path(conn: sqlite3.Connection) -> str:
+    return next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
+
+
+def _read_only(path: str) -> sqlite3.Connection:
+    return sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+
+
+class WandExtrinsicsWorker(QThread):
+    """Owns read-only SQLite connections while the video service runs."""
+
+    progress = Signal(str)
+    completed = Signal(object)
+    refused = Signal(str, object, object)
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, session_path, registry_path, capture_id, sync_config_id,
+                 body_id, tape_baselines, excluded_stops, ground_stop, parent=None):
+        super().__init__(parent)
+        self._args = (session_path, registry_path, capture_id, sync_config_id,
+                      body_id, tape_baselines, excluded_stops, ground_stop)
+        self._cancel_event = threading.Event()
+
+    def cancel(self):
+        self._cancel_event.set()
+
+    def run(self):
+        session_path, registry_path, capture_id, sync_id, body_id, tape, excluded, ground_stop = self._args
+        session = registry = None
+        try:
+            session, registry = _read_only(session_path), _read_only(registry_path)
+
+            def report(message):
+                self.progress.emit(message)
+                if self._cancel_event.is_set():
+                    raise WandAnalysisCancelled("Wand analysis was cancelled.")
+
+            analysis = analyze_wand_capture(
+                session, registry, capture_id=capture_id, sync_config_id=sync_id,
+                marker_body_definition_id=body_id, tape_baselines_m=tape,
+                excluded_stops=excluded, ground_stop=ground_stop,
+                cancel_event=self._cancel_event, progress=report,
+            )
+            self.completed.emit(analysis)
+        except WandAnalysisCancelled:
+            self.cancelled.emit()
+        except WandCalibrationRefusal as exc:
+            if self._cancel_event.is_set():
+                self.cancelled.emit()
+            else:
+                self.refused.emit(str(exc), exc.eligible_poses, exc.exclusions)
+        except Exception as exc:  # noqa: BLE001 -- the UI displays actionable diagnostics
+            if self._cancel_event.is_set():
+                self.cancelled.emit()
+            else:
+                self.failed.emit(f"{type(exc).__name__}: {exc}")
+        finally:
+            if session is not None:
+                session.close()
+            if registry is not None:
+                registry.close()
+
+
+class _PreviewWorker(QThread):
+    ready = Signal(object)
+
+    def __init__(self, proposal, source_videos, parent=None):
+        super().__init__(parent)
+        self._proposal = proposal
+        self._source_videos = source_videos
+
+    def run(self):
+        import av
+        import cv2
+
+        from posetrak.detection.frame_source import _apply_rotation, _stream_rotation
+
+        previews = {}
+        for label, frame in self._proposal.get("per_camera", {}).items():
+            source = self._source_videos.get(label)
+            if source is None or "native_pts" not in frame:
+                continue
+            try:
+                with av.open(source["path"]) as container:
+                    stream = container.streams.video[0]
+                    stream.thread_type = "NONE"
+                    rotation = _stream_rotation(stream)
+                    container.seek(int(frame["native_pts"]), stream=stream, backward=True, any_frame=False)
+                    image = None
+                    for decoded in container.decode(stream):
+                        if decoded.pts == int(frame["native_pts"]):
+                            image = decoded.to_ndarray(format="rgb24")
+                            break
+                        if decoded.pts is not None and decoded.pts > int(frame["native_pts"]):
+                            break
+                    if image is None:
+                        continue
+                    if rotation:
+                        image = cv2.cvtColor(_apply_rotation(cv2.cvtColor(image, cv2.COLOR_RGB2BGR), rotation),
+                                             cv2.COLOR_BGR2RGB)
+                    height, width = image.shape[:2]
+                    scale = min(1.0, 360 / max(width, height))
+                    if scale < 1.0:
+                        image = cv2.resize(image, (round(width * scale), round(height * scale)))
+                    previews[label] = image.copy()
+            except (OSError, ValueError, RuntimeError):
+                continue
+        self.ready.emit(previews)
+
+
+class WandApplyConfirmationDialog(QDialog):
+    """Explicit apply confirmation that names the candidate's provisional inputs."""
+
+    def __init__(self, *, provisional_intrinsics: bool, provisional_timing: bool, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Apply wand extrinsics candidate")
+        self.allow_provisional = False
+        flags = []
+        if provisional_intrinsics:
+            flags.append("Intrinsics are provisional (apply requires explicit acceptance).")
+        else:
+            flags.append("Intrinsics are not marked provisional.")
+        if provisional_timing:
+            flags.append("The 15 ms timing guard is provisional; no independent timing bound was measured.")
+        else:
+            flags.append("The timing guard is not marked provisional.")
+        self._provisional_intrinsics = provisional_intrinsics
+        self._status = QLabel("\n".join(flags))
+        self._status.setWordWrap(True)
+        self._accept_provisional = QCheckBox("I accept applying with provisional intrinsics")
+        self._accept_provisional.setVisible(provisional_intrinsics)
+        self._buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Cancel
+        )
+        apply_button = self._buttons.button(QDialogButtonBox.StandardButton.Apply)
+        apply_button.setEnabled(not provisional_intrinsics)
+        self._accept_provisional.toggled.connect(apply_button.setEnabled)
+        self._buttons.accepted.connect(self._accept)
+        self._buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self._status)
+        layout.addWidget(self._accept_provisional)
+        layout.addWidget(self._buttons)
+
+    def _accept(self):
+        self.allow_provisional = self._provisional_intrinsics and self._accept_provisional.isChecked()
+        self.accept()
+
+
+class WandExtrinsicsDialog(QDialog):
+    """Run, review, store and explicitly apply a wand extrinsics candidate."""
+
+    def __init__(self, conn: sqlite3.Connection, registry_conn: sqlite3.Connection | None,
+                 session_id: str, capture_ids: list[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Calibrate from wand video")
+        self.setMinimumSize(900, 760)
+        self._conn, self._registry_conn = conn, registry_conn
+        self._session_id = session_id
+        self._capture_ids = list(capture_ids)
+        self._worker: WandExtrinsicsWorker | None = None
+        self._preview_worker: _PreviewWorker | None = None
+        self._analysis = None
+        self._candidate_id: str | None = None
+        self._excluded_stops: dict[int, str] = {}
+        self._ground_stop: str | None = None
+        self._source_videos = {}
+
+        self._capture = QComboBox()
+        self._sync = QComboBox()
+        self._body = QComboBox()
+        self._run_button = QPushButton("Run wand analysis")
+        self._body_status = QLabel("Choose a marker-body revision.")
+        self._body_status.setWordWrap(True)
+        self._tape = QLineEdit()
+        self._tape.setPlaceholderText("Optional: camera-a/camera-b=2.50; camera-a/camera-c=3.10")
+
+        for capture_id in self._capture_ids:
+            row = conn.execute("SELECT label FROM captures WHERE id=?", (capture_id,)).fetchone()
+            label = (row[0] if row and row[0] else capture_id[:12])
+            self._capture.addItem(f"{label} ({capture_id[:8]})", capture_id)
+        self._capture.currentIndexChanged.connect(self._refresh_capture_inputs)
+        self._sync.currentIndexChanged.connect(self._update_run_enabled)
+        self._body.currentIndexChanged.connect(self._refresh_body_status)
+
+        form = QFormLayout()
+        form.addRow("Capture", self._capture)
+        form.addRow("Selected sync config", self._sync)
+        form.addRow("Wand body revision", self._body)
+        form.addRow("Floor reference", self._body_status)
+        form.addRow("Tape baselines", self._tape)
+
+        self._run_button.clicked.connect(self._run_analysis)
+        self._cancel_button = QPushButton("Cancel")
+        self._cancel_button.clicked.connect(self._cancel_analysis)
+        self._cancel_button.setEnabled(False)
+        self._status = QLabel("Select the capture’s chosen sync config and a wand body revision.")
+        self._status.setWordWrap(True)
+        self._load_bodies()
+        self._refresh_capture_inputs()
+        self._busy = QProgressBar()
+        self._busy.setRange(0, 1)
+        self._busy.setVisible(False)
+
+        self._proposals = QComboBox()
+        self._proposals.currentIndexChanged.connect(self._proposal_changed)
+        self._confirm_ground_button = QPushButton("Confirm this floor stop and re-solve")
+        self._confirm_ground_button.clicked.connect(self._confirm_ground_stop)
+        self._confirm_ground_button.setEnabled(False)
+        self._proposal_note = QLabel("No floor-reference proposal has been reviewed.")
+        self._proposal_note.setWordWrap(True)
+        self._previews = QWidget()
+        self._preview_layout = QHBoxLayout(self._previews)
+        self._preview_layout.setContentsMargins(0, 0, 0, 0)
+        self._preview_area = QScrollArea()
+        self._preview_area.setWidgetResizable(True)
+        self._preview_area.setWidget(self._previews)
+        self._preview_area.setMinimumHeight(180)
+
+        self._stops = QTableWidget(0, 6)
+        self._stops.setHorizontalHeaderLabels(
+            ["Stop", "Time (s)", "Cameras", "Support", "Residual", "Status / reason"]
+        )
+        self._stops.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._stops.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._stops.horizontalHeader().setStretchLastSection(True)
+        self._exclusion_reason = QLineEdit()
+        self._exclusion_reason.setPlaceholderText("Reason required, e.g. marker 53 was occluded")
+        self._exclude_button = QPushButton("Exclude selected stop and re-solve")
+        self._exclude_button.clicked.connect(self._exclude_selected_stop)
+        self._exclude_button.setEnabled(False)
+        self._summary = QPlainTextEdit()
+        self._summary.setReadOnly(True)
+        self._summary.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self._summary.setMinimumHeight(150)
+
+        self._store_button = QPushButton("Store detached candidate")
+        self._store_button.clicked.connect(self._store_candidate)
+        self._store_button.setEnabled(False)
+        self._apply_button = QPushButton("Apply stored candidate…")
+        self._apply_button.clicked.connect(self._apply_candidate)
+        self._apply_button.setEnabled(False)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(self.reject)
+
+        action_row = QHBoxLayout()
+        action_row.addWidget(self._run_button)
+        action_row.addWidget(self._cancel_button)
+        action_row.addStretch()
+        action_row.addWidget(self._store_button)
+        action_row.addWidget(self._apply_button)
+        action_row.addWidget(close_button)
+        proposal_row = QHBoxLayout()
+        proposal_row.addWidget(self._proposals, 1)
+        proposal_row.addWidget(self._confirm_ground_button)
+        exclusion_row = QHBoxLayout()
+        exclusion_row.addWidget(self._exclusion_reason, 1)
+        exclusion_row.addWidget(self._exclude_button)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addLayout(action_row)
+        layout.addWidget(self._busy)
+        layout.addWidget(self._status)
+        layout.addWidget(QLabel("Ranked floor-reference proposals (confirmation is required)"))
+        layout.addLayout(proposal_row)
+        layout.addWidget(self._proposal_note)
+        layout.addWidget(self._preview_area)
+        layout.addWidget(QLabel("Stops and residual review"))
+        layout.addWidget(self._stops, 1)
+        layout.addLayout(exclusion_row)
+        layout.addWidget(self._summary)
+
+    def _load_bodies(self):
+        old_factory = self._conn.row_factory
+        self._conn.row_factory = sqlite3.Row
+        try:
+            rows = self._conn.execute(
+                "SELECT id,name,yaml_content FROM marker_body_definitions ORDER BY name,id"
+            ).fetchall()
+        finally:
+            self._conn.row_factory = old_factory
+        for row in rows:
+            try:
+                import yaml
+                payload = yaml.safe_load(row["yaml_content"]) or {}
+                validate_ground_reference(payload.get("ground_reference"))
+                floor_label = "measured floor offset"
+            except Exception:  # display revisions with missing or incomplete metadata too
+                floor_label = "no validated floor offset"
+            self._body.addItem(f"{row['name'] or row['id'][:12]} — {floor_label}", row["id"])
+            self._body.setItemData(self._body.count() - 1, row["yaml_content"], Qt.ItemDataRole.UserRole + 1)
+        self._refresh_body_status()
+
+    def _refresh_capture_inputs(self, *_):
+        self._sync.clear()
+        capture_id = self._capture.currentData()
+        if capture_id:
+            row = self._conn.execute(
+                "SELECT s.sync_config_id,c.created_by,c.format FROM capture_sync_selections s "
+                "JOIN sync_configs c ON c.id=s.sync_config_id WHERE s.capture_id=?",
+                (capture_id,),
+            ).fetchone()
+            if row:
+                display = f"{row[0][:12]} — {row[1] or 'selected'} ({row[2]})"
+                self._sync.addItem(display, row[0])
+        self._source_videos = {}
+        if capture_id:
+            for row in self._conn.execute(
+                "SELECT ci.label,cv.id,cv.file_path FROM capture_videos cv "
+                "JOIN camera_instances ci ON ci.id=cv.camera_instance_id "
+                "WHERE cv.shot_id=?", (capture_id,),
+            ).fetchall():
+                video_path = row[2]
+                if self._registry_conn is not None:
+                    try:
+                        video_path = str(resolve_path(video_path, self._registry_conn))
+                    except (OSError, ValueError, sqlite3.Error):
+                        pass
+                self._source_videos[row[0]] = {"video_id": row[1], "path": video_path}
+        if not capture_id:
+            self._status.setText("Choose a capture to load its selected sync config.")
+        elif not self._sync.count():
+            self._status.setText("This capture has no selected sync config. Select one in the sync page first.")
+        elif self._registry_conn is None:
+            self._status.setText("The registry connection is unavailable; reopen this capture in the setup app.")
+        self._update_run_enabled()
+
+    def _refresh_body_status(self, *_):
+        payload_text = self._body.currentData(Qt.ItemDataRole.UserRole + 1)
+        if not payload_text:
+            self._body_status.setText("Choose a marker-body revision.")
+            return
+        try:
+            import yaml
+            payload = yaml.safe_load(payload_text) or {}
+            reference = validate_ground_reference(payload.get("ground_reference"))
+            self._body_status.setText(
+                f"Measured floor offset: {reference.join_to_floor_m:.4f} m "
+                f"± {reference.uncertainty_m:.4f} m ({reference.method})"
+            )
+        except Exception as exc:
+            self._body_status.setText(f"Ground output unavailable: {exc}")
+
+    def _update_run_enabled(self, *_):
+        self._run_button.setEnabled(bool(
+            self._capture.currentData() and self._sync.currentData() and self._body.currentData()
+            and self._registry_conn is not None
+        ) and not (self._worker and self._worker.isRunning()))
+
+    def _parse_tape_baselines(self):
+        values = {}
+        for item in self._tape.text().split(";"):
+            item = item.strip()
+            if not item:
+                continue
+            try:
+                pair, value_text = item.split("=", 1)
+                labels = pair.split("/")
+                value = float(value_text)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Use camera-a/camera-b=distance in metres, separated by semicolons.") from exc
+            if len(labels) != 2 or labels[0] == labels[1] or not np.isfinite(value) or value <= 0:
+                raise ValueError("Tape baselines need two different cameras and a positive finite distance.")
+            values["/".join(sorted(labels))] = value
+        return values
+
+    def _run_analysis(self, *, ground_stop=None):
+        if self._worker is not None and self._worker.isRunning():
+            return
+        capture_id, sync_id, body_id = self._capture.currentData(), self._sync.currentData(), self._body.currentData()
+        if not (capture_id and sync_id and body_id and self._registry_conn is not None):
+            self._status.setText("Capture, selected sync config, marker-body revision, and registry are required.")
+            return
+        try:
+            tape = self._parse_tape_baselines()
+        except ValueError as exc:
+            self._status.setText(str(exc))
+            return
+        self._analysis = None
+        self._candidate_id = None
+        self._ground_stop = ground_stop
+        self._store_button.setEnabled(False)
+        self._apply_button.setEnabled(False)
+        self._run_button.setEnabled(False)
+        self._cancel_button.setEnabled(True)
+        self._busy.setRange(0, 0)
+        self._busy.setVisible(True)
+        self._status.setText("Starting wand analysis…")
+        self._summary.clear()
+        self._worker = WandExtrinsicsWorker(
+            _db_path(self._conn), _db_path(self._registry_conn), capture_id, sync_id,
+            body_id, tape, dict(self._excluded_stops), ground_stop, self,
+        )
+        self._worker.progress.connect(self._status.setText)
+        self._worker.completed.connect(self._on_analysis)
+        self._worker.refused.connect(self._on_refused)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.cancelled.connect(self._on_cancelled)
+        self._worker.finished.connect(self._worker_finished)
+        self._worker.start()
+
+    def _cancel_analysis(self):
+        if self._worker is not None:
+            self._worker.cancel()
+            self._status.setText("Cancelling at the next service checkpoint…")
+
+    def _worker_finished(self):
+        self._busy.setVisible(False)
+        self._cancel_button.setEnabled(False)
+        self._update_run_enabled()
+
+    def _on_cancelled(self):
+        self._status.setText("Wand analysis cancelled. Nothing was written.")
+
+    def _on_refused(self, message, eligible, exclusions):
+        self._analysis = None
+        self._status.setText(f"Refused: {message}")
+        self._summary.setPlainText(
+            f"Eligible stops before refusal: {len(eligible)}\nExclusions: {dict(exclusions)}"
+        )
+
+    def _on_failed(self, message):
+        self._analysis = None
+        self._status.setText(f"Could not run wand analysis: {message}")
+
+    def _on_analysis(self, analysis):
+        self._analysis = analysis
+        self._candidate_id = None
+        self._render_analysis(analysis)
+        self._store_button.setEnabled(True)
+        self._apply_button.setEnabled(False)
+
+    def _proposal_changed(self, *_):
+        index = self._proposals.currentIndex()
+        proposal = self._proposals.itemData(index) if index >= 0 else None
+        self._confirm_ground_button.setEnabled(bool(proposal) and self._analysis is not None)
+        if proposal is None:
+            self._clear_previews()
+            return
+        self._proposal_note.setText(
+            f"{proposal['start_s']:.3f}–{proposal['end_s']:.3f} s; "
+            f"{len(proposal['cameras'])} cameras; support {proposal['support_mix']}; "
+            f"pair spread {proposal['pair_spread_ms']:.2f} ms. Confirm only if the wand was flat on the floor."
+        )
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            return
+        self._preview_worker = _PreviewWorker(proposal, self._source_videos, self)
+        self._preview_worker.ready.connect(self._show_previews)
+        self._preview_worker.start()
+
+    def _confirm_ground_stop(self):
+        proposal = self._proposals.currentData()
+        if not proposal:
+            return
+        answer = QMessageBox.question(
+            self, "Confirm floor-reference stop",
+            f"Was the wand flat on the floor for {proposal['start_s']:.2f}–{proposal['end_s']:.2f} s?\n\n"
+            "Video cannot determine a rigid whole-wand tilt relative to gravity.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._run_analysis(ground_stop=str(proposal["index"]))
+
+    def _clear_previews(self):
+        while self._preview_layout.count():
+            item = self._preview_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    def _show_previews(self, previews):
+        self._clear_previews()
+        for label, image in sorted(previews.items()):
+            h, w = image.shape[:2]
+            qimage = QImage(image.data, w, h, image.strides[0], QImage.Format.Format_RGB888).copy()
+            panel = QWidget()
+            box = QVBoxLayout(panel)
+            box.addWidget(QLabel(label))
+            view = QLabel()
+            view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            view.setPixmap(QPixmap.fromImage(qimage))
+            box.addWidget(view)
+            self._preview_layout.addWidget(panel)
+        self._preview_layout.addStretch(1)
+
+    def _render_analysis(self, analysis):
+        diagnostics = analysis.diagnostics
+        proposal = diagnostics.get("ground_stop_proposal", {})
+        self._proposals.blockSignals(True)
+        self._proposals.clear()
+        for row in proposal.get("proposals", []):
+            self._proposals.addItem(
+                f"{row['index']}: {row['start_s']:.2f}–{row['end_s']:.2f} s — "
+                f"{len(row['cameras'])} cameras", row,
+            )
+        self._proposals.blockSignals(False)
+        if proposal.get("proposals"):
+            self._proposal_changed()
+        else:
+            self._proposal_note.setText(f"No floor stop proposed: {proposal.get('refusal_reason')}")
+            self._confirm_ground_button.setEnabled(False)
+            self._clear_previews()
+        self._fill_stop_table(analysis)
+        self._summary.setPlainText(self._format_summary(analysis))
+        frame = diagnostics.get("coordinate_frame", "camera-origin")
+        ground = diagnostics.get("ground_frame", {})
+        suffix = f" — {ground.get('status')}: {ground.get('message', ground.get('reason', ''))}" \
+            if frame != "wand-ground" else ""
+        provisional = "provisional intrinsics" if analysis.selected.provisional else "intrinsics not provisional"
+        self._status.setText(
+            f"Candidate review: {frame}{suffix}. {provisional}; "
+            f"{diagnostics.get('guard_source', 'timing-guard status unavailable')}. Nothing written."
+        )
+
+    def _fill_stop_table(self, analysis):
+        diag = analysis.selected.diagnostics
+        residuals = {}
+        primary = diag.get("splits", [{}])[0]
+        for row in primary.get("fit_observation_diagnostics", []):
+            residuals[row["pose_id"]] = row
+        for row in primary.get("held_out", {}).get("per_pose", []):
+            residuals[row["pose_id"]] = row
+        records = analysis.diagnostics.get("stop_records", [])
+        run_exclusions = analysis.diagnostics.get("camera_run_exclusions", [])
+        self._stops.setRowCount(len(records) + len(run_exclusions))
+        for row_index, record in enumerate(records):
+            idx = int(record["stop_index"])
+            time_s = record.get("representative_s", 0.0)
+            camera_residuals = residuals.get(idx, {}).get("corner_errors_by_camera", {})
+            finite = [m["p95_px"] for m in camera_residuals.values() if m.get("p95_px") is not None]
+            residual_text = "—" if not finite else f"{max(finite):.2f} px p95"
+            values = [str(idx), f"{time_s:.3f}", ", ".join(record.get("cameras", [])),
+                      str(record.get("support_mix", {})), residual_text,
+                      record.get("excluded_reason") or ("used" if record.get("used") else "not used")]
+            for column, value in enumerate(values):
+                self._stops.setItem(row_index, column, QTableWidgetItem(value))
+            if record.get("operator_excluded"):
+                for column in range(self._stops.columnCount()):
+                    self._stops.item(row_index, column).setForeground(Qt.GlobalColor.darkRed)
+        for offset, item in enumerate(run_exclusions, len(records)):
+            frame_range = item.get("frame_range", [])
+            range_text = "–".join(str(value) for value in frame_range) if len(frame_range) == 2 else "unknown"
+            values = ["—", "—", item.get("camera", "unknown"), "—", "—",
+                      f"Excluded frames {range_text}: {item.get('reason', 'unspecified')}"]
+            for column, value in enumerate(values):
+                self._stops.setItem(offset, column, QTableWidgetItem(value))
+                self._stops.item(offset, column).setForeground(Qt.GlobalColor.darkRed)
+        self._exclude_button.setEnabled(bool(records))
+
+    def _format_summary(self, analysis):
+        diag = analysis.selected.diagnostics
+        primary = diag.get("splits", [{}])[0]
+        held = primary.get("held_out", {})
+        lines = ["Held-out reprojection p95:"]
+        for label, metrics in sorted(held.get("reprojection_px", {}).items()):
+            p95 = metrics.get("p95")
+            lines.append(f"  {label}: {'n/a' if p95 is None else f'{p95:.2f} px'} (n={metrics.get('n', 0)})")
+        lines.append(f"Rigid-shape p95: {held.get('rigid_shape_rms_m', {}).get('p95')}")
+        lines.append("Pair baselines:")
+        for pair, distance in sorted(primary.get("baselines_m", {}).items()):
+            tape = diag.get("tape_comparison", {}).get(pair)
+            if tape:
+                lines.append(f"  {pair}: {distance:.3f} m; tape {tape['tape_m']:.3f} m; "
+                             f"difference {tape['difference_m']:+.3f} m")
+            else:
+                lines.append(f"  {pair}: {distance:.3f} m")
+        lines.append(f"Stop exclusions: {analysis.diagnostics.get('exclusion_counts', {})}")
+        lines.append(f"Provisional flags: intrinsics={analysis.selected.provisional}; "
+                     f"timing guard={analysis.diagnostics.get('guard_source', 'unknown')}")
+        ground = analysis.diagnostics.get("ground_frame", {})
+        lines.append(f"Coordinate frame: {analysis.diagnostics.get('coordinate_frame', 'camera-origin')}")
+        if ground.get("status") == "ready":
+            lines.append("Camera heights / optical-axis tilts:")
+            for camera in ground.get("cameras", []):
+                lines.append(f"  {camera['camera']}: {camera['height_m']:.3f} m / "
+                             f"{camera['optical_axis_tilt_deg']:.2f} deg")
+        else:
+            lines.append(f"Ground frame: {ground.get('status')}: {ground.get('message', ground.get('reason'))}")
+        if self._candidate_id:
+            lines.append(f"Stored candidate: {self._candidate_id}")
+        return "\n".join(lines)
+
+    def _exclude_selected_stop(self):
+        row = self._stops.currentRow()
+        if row < 0:
+            self._status.setText("Select a stop to exclude.")
+            return
+        reason = self._exclusion_reason.text().strip()
+        if not reason:
+            self._status.setText("Enter a reason before excluding a stop.")
+            return
+        stop_index = int(self._stops.item(row, 0).text())
+        self._excluded_stops[stop_index] = reason
+        self._ground_stop = None
+        self._store_button.setEnabled(False)
+        self._run_analysis(ground_stop=None)
+
+    def _store_candidate(self):
+        if self._analysis is None:
+            return
+        capture_id = self._analysis.capture_id
+        row = self._conn.execute("SELECT session_id FROM captures WHERE id=?", (capture_id,)).fetchone()
+        if row is None:
+            self._status.setText("Capture disappeared; candidate was not stored.")
+            return
+        diagnostics = dict(self._analysis.diagnostics)
+        diagnostics["solver"] = self._analysis.selected.diagnostics
+        diagnostics["stops"] = self._analysis.selected.diagnostics["stops"]
+        try:
+            self._candidate_id = store_wand_candidate(
+                self._conn, session_id=row[0], capture_id=capture_id,
+                sync_config_id=self._analysis.sync_config_id,
+                marker_body_definition_id=self._analysis.marker_body_id,
+                calibration=self._analysis.candidate_calibration or self._analysis.selected.calibration,
+                camera_instance_ids=self._analysis.camera_instance_ids,
+                diagnostics=diagnostics, provisional=self._analysis.selected.provisional,
+            )
+        except (ValueError, sqlite3.Error) as exc:
+            self._status.setText(f"Candidate storage failed atomically: {exc}")
+            return
+        self._status.setText(f"Stored detached candidate {self._candidate_id}; not applied.")
+        self._store_button.setEnabled(False)
+        self._apply_button.setEnabled(True)
+        self._summary.setPlainText(self._format_summary(self._analysis))
+
+    def _apply_candidate(self):
+        if self._candidate_id is None or self._analysis is None:
+            return
+        guard = self._analysis.diagnostics.get("guard_source", "unknown")
+        dialog = WandApplyConfirmationDialog(
+            provisional_intrinsics=self._analysis.selected.provisional,
+            provisional_timing="provisional" in guard.lower(), parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            capture_id = apply_wand_candidate(
+                self._conn, self._candidate_id, allow_provisional=dialog.allow_provisional,
+            )
+        except (ValueError, sqlite3.Error) as exc:
+            self._status.setText(str(exc))
+            return
+        self._status.setText(f"Applied candidate {self._candidate_id} to capture {capture_id}.")
+        self._apply_button.setEnabled(False)
+
+    def closeEvent(self, event):  # noqa: N802
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.cancel()
+            self._worker.wait()
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            self._preview_worker.wait()
+        super().closeEvent(event)

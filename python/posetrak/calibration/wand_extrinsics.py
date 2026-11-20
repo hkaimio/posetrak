@@ -45,6 +45,10 @@ class WandCalibrationRefusal(ValueError):
         self.exclusions = dict(exclusions or {})
 
 
+class WandAnalysisCancelled(RuntimeError):
+    """A cooperative stop request interrupted a video analysis stage."""
+
+
 @dataclass(frozen=True, slots=True)
 class WandCameraInput:
     label: str
@@ -275,7 +279,7 @@ def _pose_marker_groups(train, body, body_dictionaries, anchor):
     return groups
 
 
-def _solve_split(name, train, held, cameras, body, body_dictionaries, gauge):
+def _solve_split(name, train, held, cameras, body, body_dictionaries, gauge, cancel_event=None):
     if len(train) < 4 or not held:
         raise WandCalibrationRefusal(f"{name} split needs at least four fit and one held-out pose")
     gauge_camera = gauge["camera"]
@@ -306,7 +310,7 @@ def _solve_split(name, train, held, cameras, body, body_dictionaries, gauge):
     # Match the deterministic calibration path used by the validated prototype.
     cv2.setRNGSeed(0)
     result = run_calibration(states, control_points=list(fixed.values()), marker_groups=groups,
-                             cp_only=True)
+                             cp_only=True, cancel_event=cancel_event)
     if result.unsolved:
         raise WandCalibrationRefusal(f"solver left cameras unsolved: {', '.join(result.unsolved)}")
     if any(state.R is None or state.t is None for state in states):
@@ -339,6 +343,7 @@ def solve_wand_observations(
     tape_baselines_m: Mapping[str, float] | None = None,
     minimum_poses: int = 10,
     body_dictionaries: Mapping[str, str] | None = None,
+    cancel_event=None,
 ) -> WandSolve:
     """Solve a held-out-checked candidate from exact-identity stationary observations.
 
@@ -412,7 +417,7 @@ def solve_wand_observations(
     solves = []
     for name, train, held in splits:
         solves.append(_solve_split(name, train, held, {c.label: c for c in cameras}, body,
-                                   body_dictionaries or {}, gauge))
+                                   body_dictionaries or {}, gauge, cancel_event=cancel_event))
     primary = solves[0]
     baselines = primary["baselines_m"]
     tape = {}
@@ -465,6 +470,8 @@ def analyze_wand_capture(
     ground_stop: str | None = None,
     ground_minimum_hold_s: float = DEFAULT_GROUND_MINIMUM_HOLD_S,
     ground_minimum_cameras: int = DEFAULT_GROUND_MINIMUM_CAMERAS,
+    excluded_stops: Mapping[int, str] | None = None,
+    cancel_event=None,
     progress=lambda _message: None,
 ) -> WandCaptureAnalysis:
     """Select, decode and solve stationary wand stops from a pinned typed clock.
@@ -473,6 +480,24 @@ def analyze_wand_capture(
     to its immutable time-map ledger entry before its marker detections are used.
     """
     import av
+
+    operator_exclusions = {}
+    for index, reason in (excluded_stops or {}).items():
+        try:
+            index = int(index)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("excluded stop indices must be integers") from exc
+        reason = str(reason).strip()
+        if index < 1 or not reason:
+            raise ValueError("each excluded stop needs a positive index and a reason")
+        operator_exclusions[index] = reason
+
+    def report(message):
+        progress(message)
+        if cancel_event is not None and cancel_event.is_set():
+            raise WandAnalysisCancelled("Wand analysis was cancelled.")
+
+    report("Preparing wand analysis")
 
     from app.setup.box_video import _load_intrinsics, scan_stationary_runs
     from app.setup.fiducial_markers import MarkerRigDetector, load_marker_body_yaml
@@ -566,10 +591,10 @@ def analyze_wand_capture(
         if fps <= 0:
             raise WandCalibrationRefusal(f"no frame rate is available for {label}")
         period = 1.0 / fps
-        progress(f"Scanning stationary wand runs: {label}")
+        report(f"Scanning stationary wand runs: {label}")
         runs = scan_stationary_runs(str(path), lambda d=detector: d, first, end,
             sample_stride=6, max_centroid_move_px=6.0, min_run_samples=3,
-            progress=lambda message: progress(f"{label}: {message}"), workers=max(1, min(4, workers)))
+            progress=lambda message: report(f"{label}: {message}"), workers=max(1, min(4, workers)))
         scan_runs[label] = runs
         ledger_id = clock.videos[video_id].ledger.id
         bindings[label] = [CameraRunBinding(label, video_id, ledger_id, run, period) for run in runs]
@@ -594,6 +619,12 @@ def analyze_wand_capture(
         ground_selection, selected_runs, minimum_hold_s=ground_minimum_hold_s,
         minimum_cameras=ground_minimum_cameras,
     )
+    for proposal in ground_proposal["proposals"]:
+        for label, frame in proposal["per_camera"].items():
+            video_id = by_label[label]["video_id"]
+            frame["native_pts"] = int(clock.videos[video_id].ledger.frames[
+                int(frame["frame_ordinal"])
+            ].pts)
     ground_selection_error = None
     try:
         chosen_ground_stop = choose_ground_stop(ground_proposal["proposals"], ground_stop)
@@ -610,7 +641,11 @@ def analyze_wand_capture(
 
     # Decode selected native PTS exactly, rather than trusting frame-number seeks.
     wanted = {label: set() for label in labels}
-    for stop in selection.intersections:
+    included_intersections = [
+        (index, stop) for index, stop in enumerate(selection.intersections, 1)
+        if index not in operator_exclusions
+    ]
+    for _, stop in included_intersections:
         for frame in stop.frames:
             wanted[frame.camera].add(frame.address.ordinal)
     if chosen_ground_stop is not None:
@@ -623,12 +658,14 @@ def analyze_wand_capture(
         ledger = clock.videos[video_id].ledger.frames
         path = video_paths[label]
         stream = None
-        progress(f"Decoding exact wand frames: {label} ({len(wanted[label])})")
+        report(f"Decoding exact wand frames: {label} ({len(wanted[label])})")
         with av.open(str(path)) as container:
             stream = container.streams.video[0]
             stream.thread_type = "NONE"
             rotation = _stream_rotation(stream)
             for ordinal in sorted(wanted[label]):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise WandAnalysisCancelled("Wand analysis was cancelled.")
                 if ordinal < 0 or ordinal >= len(ledger):
                     raise WandCalibrationRefusal(f"selected frame {ordinal} is outside {label}'s native ledger")
                 expected_pts = int(ledger[ordinal].pts)
@@ -662,6 +699,16 @@ def analyze_wand_capture(
     stop_records = []
     used = 0
     for stop_index, stop in enumerate(selection.intersections, 1):
+        if stop_index in operator_exclusions:
+            stop_records.append({
+                "stop_index": stop_index, "interval_s": [stop.start_s, stop.end_s],
+                "representative_s": stop.representative_s, "cameras": list(stop.cameras),
+                "support_mix": dict(stop.support_mix), "used": False,
+                "excluded_reason": operator_exclusions[stop_index], "operator_excluded": True,
+                "missing_cameras": [], "average_frame_counts": {},
+            })
+            exclusions["operator_excluded_stop"] += 1
+            continue
         frame_by_camera = {frame.camera: frame for frame in stop.frames}
         single_obs, average_obs, ordinals, supports, average_frame_counts = {}, {}, {}, {}, {}
         camera_missing = []
@@ -744,7 +791,8 @@ def analyze_wand_capture(
     body_dictionaries = dict(target.marker_dictionaries)
     common_args = dict(body_dictionaries=body_dictionaries, tape_baselines_m=tape_baselines_m,
                        minimum_poses=minimum_poses,
-                       gauge={"kind": "camera-origin", "camera": labels[0]})
+                       gauge={"kind": "camera-origin", "camera": labels[0]},
+                       cancel_event=cancel_event)
     eligible = [{"stop_index": record["stop_index"], "interval_s": record["interval_s"],
                  "support_mix": record["support_mix"]} for record in stop_records if record["used"]]
     try:
@@ -797,6 +845,12 @@ def analyze_wand_capture(
         "selected_camera_labels": list(labels),
         "selected_stop_count": len(selection.intersections),
         "used_stop_count": used,
+        "operator_exclusions": {str(index): reason for index, reason in sorted(operator_exclusions.items())},
+        "stop_exclusion_counts": dict(sorted(exclusions.items())),
+        "camera_run_exclusions": [
+            {"camera": item.camera, "frame_range": list(item.frame_range), "reason": item.reason}
+            for item in selection.exclusions
+        ],
         "stop_records": stop_records,
         "exclusion_counts": dict(sorted(exclusions.items())),
         "support_mix": dict(sorted(aggregate.items())),

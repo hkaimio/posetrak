@@ -57,11 +57,29 @@ def _store(conn, *, provisional=True):
 
 def test_candidate_storage_writes_pose_entries_and_metadata_atomically():
     conn = _database()
-    candidate = _store(conn)
+    candidate = store_wand_candidate(
+        conn, session_id="session", capture_id="capture", sync_config_id="clock",
+        marker_body_definition_id="body", calibration=_calibration(),
+        camera_instance_ids={"A": "cam-a", "B": "cam-b"},
+        diagnostics={"stops": [{"id": 1}], "support_mix": {"observed": 1},
+                     "coordinate_frame": "wand-ground", "ground_frame": {
+                         "status": "ready", "reference_stop": {"index": 2},
+                         "join_to_floor_m": 0.42, "offset_uncertainty_m": 0.002,
+                         "measurement_method": "synthetic caliper test",
+                         "T_ground_from_gauge": {"R": np.eye(3).tolist(), "t": [1, 2, 3]},
+                     }},
+        provisional=True,
+    )
     assert conn.execute("SELECT method FROM extrinsic_calibrations WHERE id=?", (candidate,)).fetchone() == ("wand-video-candidate",)
     assert conn.execute("SELECT count(*) FROM extrinsic_entries WHERE extrinsic_calibration_id=?", (candidate,)).fetchone()[0] == 2
     row = conn.execute("SELECT capture_id,provisional,applied_at FROM wand_extrinsic_candidates WHERE extrinsic_calibration_id=?", (candidate,)).fetchone()
     assert row == ("capture", 1, None)
+    diagnostics = conn.execute(
+        "SELECT diagnostics_json FROM wand_extrinsic_candidates WHERE extrinsic_calibration_id=?",
+        (candidate,),
+    ).fetchone()[0]
+    assert '"coordinate_frame":"wand-ground"' in diagnostics
+    assert '"join_to_floor_m":0.42' in diagnostics
     assert conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id='capture'").fetchone()[0] is None
 
 

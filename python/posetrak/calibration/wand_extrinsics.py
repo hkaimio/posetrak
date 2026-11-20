@@ -13,6 +13,7 @@ from typing import Mapping, Sequence
 
 import cv2
 import numpy as np
+import yaml
 
 from app.setup.extrinsics_solver import (
     CamCalibState,
@@ -21,6 +22,18 @@ from app.setup.extrinsics_solver import (
     triangulate_dlt,
 )
 from posetrak.calibration.marker_domain import ControlPoint, MarkerGroup, ObsPoint
+from posetrak.calibration.wand_ground_frame import (
+    DEFAULT_MINIMUM_CAMERAS as DEFAULT_GROUND_MINIMUM_CAMERAS,
+    DEFAULT_MINIMUM_HOLD_S as DEFAULT_GROUND_MINIMUM_HOLD_S,
+    GroundFrameRefusal,
+    build_ground_stop_proposals,
+    camera_ground_diagnostics,
+    choose_ground_stop,
+    compose_camera_poses,
+    compute_ground_from_gauge,
+    fit_body_pose,
+    validate_ground_reference,
+)
 
 
 class WandCalibrationRefusal(ValueError):
@@ -73,6 +86,7 @@ class WandCaptureAnalysis:
     marker_body_id: str
     capture_id: str
     sync_config_id: str
+    candidate_calibration: object | None = None
 
 
 def _matrix(value, shape, name):
@@ -448,6 +462,9 @@ def analyze_wand_capture(
     workers: int = 4,
     provisional_guard_s: float = 0.015,
     minimum_poses: int = 10,
+    ground_stop: str | None = None,
+    ground_minimum_hold_s: float = DEFAULT_GROUND_MINIMUM_HOLD_S,
+    ground_minimum_cameras: int = DEFAULT_GROUND_MINIMUM_CAMERAS,
     progress=lambda _message: None,
 ) -> WandCaptureAnalysis:
     """Select, decode and solve stationary wand stops from a pinned typed clock.
@@ -482,7 +499,9 @@ def analyze_wand_capture(
         ).fetchone()
         if body_row is None:
             raise WandCalibrationRefusal("unknown marker body definition")
-        target = load_marker_body_yaml(body_row["yaml_content"], rig_id=marker_body_definition_id)
+        body_yaml = body_row["yaml_content"]
+        body_payload = yaml.safe_load(body_yaml) or {}
+        target = load_marker_body_yaml(body_yaml, rig_id=marker_body_definition_id)
         rows = session.execute(
             "SELECT cv.id AS video_id,cv.camera_instance_id,ci.label,cv.file_path,"
             "cv.first_video_frame,cv.last_video_frame,cv.actual_fps,cv.camera_mode_id,"
@@ -563,6 +582,25 @@ def analyze_wand_capture(
         minimum_run_s=0.10, minimum_cameras=len(labels),
     )
     exclusions = Counter(item.reason for item in selection.exclusions)
+
+    # Ground proposals use the same guarded native-time intersections but require
+    # a multi-second common hold and at least three cameras. Nothing is selected
+    # implicitly; --ground-stop is the operator confirmation.
+    ground_selection = select_stationary_stop_intersections(
+        selected_runs, clock, guards=guards, provisional_guard_s=provisional_guard_s,
+        minimum_run_s=ground_minimum_hold_s, minimum_cameras=ground_minimum_cameras,
+    )
+    ground_proposal = build_ground_stop_proposals(
+        ground_selection, selected_runs, minimum_hold_s=ground_minimum_hold_s,
+        minimum_cameras=ground_minimum_cameras,
+    )
+    ground_selection_error = None
+    try:
+        chosen_ground_stop = choose_ground_stop(ground_proposal["proposals"], ground_stop)
+    except GroundFrameRefusal as exc:
+        chosen_ground_stop = None
+        ground_selection_error = str(exc)
+
     if not selection.intersections:
         raise WandCalibrationRefusal(
             "no stationary interval is supported across the selected cameras: "
@@ -575,6 +613,9 @@ def analyze_wand_capture(
     for stop in selection.intersections:
         for frame in stop.frames:
             wanted[frame.camera].add(frame.address.ordinal)
+    if chosen_ground_stop is not None:
+        for label, frame in chosen_ground_stop["per_camera"].items():
+            wanted[label].add(int(frame["frame_ordinal"]))
     exact = {label: {} for label in labels}
     for label in labels:
         row = by_label[label]
@@ -673,6 +714,33 @@ def analyze_wand_capture(
         one_frame_poses.append(WandPoseInput(stop_index, stop.representative_s, single_obs, ordinals, supports))
         averaged_poses.append(WandPoseInput(stop_index, stop.representative_s, average_obs, ordinals, supports))
 
+    ground_pose = None
+    if chosen_ground_stop is not None:
+        observations, ordinals, supports = {}, {}, {}
+        for label, frame in chosen_ground_stop["per_camera"].items():
+            ordinal = int(frame["frame_ordinal"])
+            detections = exact[label][ordinal]
+            if detections:
+                observations[label] = detections
+                ordinals[label] = ordinal
+                supports[label] = frame["support"]
+        if len(observations) >= ground_minimum_cameras:
+            ground_pose = WandPoseInput(
+                max((pose.pose_id for pose in one_frame_poses), default=0) + 1,
+                float(chosen_ground_stop["representative_s"]), observations, ordinals, supports,
+            )
+            # The confirmed pose is an ordinary observation in bundle adjustment.
+            # If the normal full-camera scan already selected this time, do not add
+            # the same physical pose a second time.
+            duplicate = any(
+                abs(pose.time_s - ground_pose.time_s) < 1e-6
+                and set(pose.observations) == set(ground_pose.observations)
+                for pose in one_frame_poses
+            )
+            if not duplicate:
+                one_frame_poses.append(ground_pose)
+                averaged_poses.append(ground_pose)
+
     body_dictionaries = dict(target.marker_dictionaries)
     common_args = dict(body_dictionaries=body_dictionaries, tape_baselines_m=tape_baselines_m,
                        minimum_poses=minimum_poses,
@@ -745,6 +813,129 @@ def analyze_wand_capture(
                            "index_space_id": clock.videos[by_label[label]["video_id"]].ledger.id}
                           for label in labels],
     }
+    diagnostics["ground_stop_proposal"] = ground_proposal
+    diagnostics["coordinate_frame"] = "camera-origin"
+    diagnostics["ground_frame"] = {"status": "not-produced", "reason": "no-ground-stop-confirmed"}
+    candidate_calibration = chosen.calibration
+
+    if ground_stop is None:
+        diagnostics["ground_frame"] = {
+            "status": "not-produced", "reason": "no-ground-stop-confirmed",
+            "message": "Pass --ground-stop with a proposal index or time to confirm the wand was flat on the floor.",
+        }
+    elif chosen_ground_stop is None:
+        diagnostics["ground_frame"] = {
+            "status": "refused",
+            "reason": "invalid_confirmation" if ground_selection_error else (ground_proposal["refusal_reason"] or "no-proposal"),
+            "message": ground_selection_error or "No qualifying multi-camera stationary floor-reference interval was proposed.",
+        }
+    else:
+        try:
+            measured_reference = validate_ground_reference(body_payload.get("ground_reference"))
+        except GroundFrameRefusal as exc:
+            diagnostics["ground_frame"] = {
+                "status": "refused", "reason": "missing_or_invalid_measured_floor_offset",
+                "message": str(exc), "body_revision_id": marker_body_definition_id,
+                "reference_stop": chosen_ground_stop,
+            }
+        else:
+            if ground_pose is None:
+                diagnostics["ground_frame"] = {
+                    "status": "refused", "reason": "too_few_reference_corners",
+                    "message": "The confirmed reference stop has too few camera detections.",
+                    "reference_stop": chosen_ground_stop,
+                }
+            else:
+                try:
+                    body_points, gauge_points, point_marker_ids = _triangulated_reference_points(
+                        ground_pose, chosen.calibration, body_corners,
+                    )
+                    r_gb, t_gb, residual_vectors = fit_body_pose(body_points, gauge_points)
+                    ground_diagnostics = compute_ground_from_gauge(
+                        measured_reference, r_gb, t_gb,
+                        fit_residuals_m=np.linalg.norm(residual_vectors, axis=1),
+                    )
+                except GroundFrameRefusal as exc:
+                    diagnostics["ground_frame"] = {
+                        "status": "refused", "reason": "reference_pose_quality",
+                        "message": str(exc), "reference_stop": chosen_ground_stop,
+                    }
+                else:
+                    ground_diagnostics.update({
+                        "status": "ready", "operator_confirmed_flat": True,
+                        "reference_stop": chosen_ground_stop,
+                        "body_revision_id": marker_body_definition_id,
+                        "marker_ids": sorted(set(point_marker_ids)),
+                        "per_marker_quality": _reference_marker_quality(
+                            body_points, gauge_points, point_marker_ids, r_gb, t_gb,
+                        ),
+                    })
+                    candidate_calibration = compose_camera_poses(chosen.calibration, ground_diagnostics)
+                    camera_rows = camera_ground_diagnostics(candidate_calibration)
+                    for row in camera_rows:
+                        row["height_uncertainty_m"] = ground_diagnostics["height_uncertainty_m"]
+                    ground_diagnostics["cameras"] = camera_rows
+                    diagnostics["ground_frame"] = ground_diagnostics
+                    diagnostics["coordinate_frame"] = "wand-ground"
     return WandCaptureAnalysis(chosen, one_frame, averaged, diagnostics, tuple(cameras),
         {camera.label: camera.camera_instance_id for camera in cameras}, marker_body_definition_id,
-        capture_id, sync_config_id)
+        capture_id, sync_config_id, candidate_calibration)
+
+
+def _triangulated_reference_points(pose, calibration, body_corners):
+    """Reconstruct rigid-body corners at a confirmed stop in the solved gauge."""
+    states = calibration.cameras
+    body_points, gauge_points, markers = [], [], []
+    for marker_id, corners in body_corners.items():
+        for corner_index in range(4):
+            observations = {}
+            for camera_label, marker_observations in pose.observations.items():
+                pixels = marker_observations.get(marker_id)
+                if pixels is None or camera_label not in states:
+                    continue
+                state = states[camera_label]
+                undistorted = _undistort_pts(
+                    np.asarray(pixels, dtype=np.float32), state
+                )
+                observations[camera_label] = undistorted[corner_index]
+            if len(observations) < 2:
+                continue
+            point = triangulate_dlt(observations, states)
+            if point is None:
+                continue
+            if any((states[label].R @ point + states[label].t.reshape(3))[2] <= 0
+                   for label in observations):
+                continue
+            body_points.append(np.asarray(corners[corner_index], dtype=np.float64))
+            gauge_points.append(np.asarray(point, dtype=np.float64))
+            markers.append(str(marker_id))
+    if len(set(markers)) < 2:
+        raise GroundFrameRefusal("reference stop must triangulate corners from at least two wand markers")
+    return np.asarray(body_points), np.asarray(gauge_points), markers
+
+
+def _reference_marker_quality(body_points, gauge_points, marker_ids, rotation, translation):
+    """Report rigid corner residuals and observed marker-plane normal deviations."""
+    body_points = np.asarray(body_points)
+    gauge_points = np.asarray(gauge_points)
+    rows = {}
+    for marker_id in sorted(set(marker_ids)):
+        selection = [i for i, value in enumerate(marker_ids) if value == marker_id]
+        if not selection:
+            continue
+        fitted = body_points[selection] @ rotation.T + translation
+        residuals = np.linalg.norm(fitted - gauge_points[selection], axis=1)
+        rows[marker_id] = {"corner_count": len(selection),
+                           "corner_rms_m": float(np.sqrt(np.mean(residuals ** 2))),
+                           "corner_max_m": float(np.max(residuals))}
+        if len(selection) >= 3:
+            observed_centered = gauge_points[selection] - gauge_points[selection].mean(axis=0)
+            body_centered = body_points[selection] - body_points[selection].mean(axis=0)
+            _, _, observed_vh = np.linalg.svd(observed_centered, full_matrices=False)
+            _, _, body_vh = np.linalg.svd(body_centered, full_matrices=False)
+            observed_normal = observed_vh[-1]
+            expected_normal = rotation @ body_vh[-1]
+            cosine = float(np.clip(abs(np.dot(observed_normal, expected_normal)), -1.0, 1.0))
+            rows[marker_id]["plane_normal_gauge"] = observed_normal.tolist()
+            rows[marker_id]["plane_normal_deviation_deg"] = float(np.degrees(np.arccos(cosine)))
+    return rows

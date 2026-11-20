@@ -95,6 +95,37 @@ transaction. Candidate creation does not set `captures.extrinsic_calibration_id`
 cleanup closure includes the companion table so candidate metadata travels with
 the pose rows.
 
+## Ground-aligned candidates
+
+`extrinsics wand-video` also reports shared stationary intervals that last at
+least three seconds and cover at least three cameras. Proposals are ranked by
+duration, coverage, then time and include clock-support mix, pair spread, and the
+nearest stationary-run sample and marker IDs per camera. The operator must pass
+`--ground-stop <index-or-time>` to confirm that a proposal was the floor stop. A
+tie is reported; no proposal is implicitly selected. The selected frames are
+added as an ordinary observation pose in the bundle adjustment.
+
+The solved reference-stop pose is composed into a ground frame after the camera
+solve. Ground geometry is read from an immutable marker-body YAML revision's
+`ground_reference` record. `extrinsics set-floor-offset` creates such a
+revision with the measured T-junction
+point and axes in body coordinates, the join-to-floor distance, uncertainty, and
+method. It never edits the old body
+revision. Without a confirmed stop or valid measured reference, the stored
+candidate remains explicitly in the camera-origin gauge.
+
+Ground diagnostics preserve the selected stop, body revision, transform, floor
+offset and uncertainty, rigid corner residuals, per-marker reconstructed plane
+normal deviations, camera center heights, optical-axis tilt and propagated
+height uncertainty. That initial uncertainty combines only the measured floor
+offset and reference-stop rigid-fit residual; it excludes camera-solve,
+intrinsics, and body-survey uncertainty, so it is not a complete camera-height
+uncertainty. `--ground-stop` is an operator attestation that the whole
+wand was flat on the floor: video can detect non-rigid deformation or inconsistent
+marker planes, but cannot distinguish a rigid wand tilted as a whole from a level
+wand without an independent gravity or floor-plane reference. The camera-origin
+candidate and the existing `--allow-provisional` application guard remain intact.
+
 ## Current limits
 
 The initial gate has no operator-approved numerical reprojection or tape threshold.

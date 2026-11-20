@@ -29,6 +29,7 @@ from posetrak.cli.extrinsics_rig import (
     _label_to_instance_id,
     _parse_camera_spec,
     _parse_wand_tape_baselines,
+    _parse_body_vector,
     _resolve_intrinsics,
 )
 from posetrak.cli.main import main
@@ -54,6 +55,13 @@ def test_parse_wand_tape_baselines_and_reject_invalid_values():
     for value in ("cam-a/cam-b", "cam-a/cam-a=2", "cam-a/cam-b=0", "cam-a/cam-b=nan"):
         with pytest.raises(click.BadParameter):
             _parse_wand_tape_baselines([value])
+
+
+def test_parse_ground_reference_vectors_requires_three_finite_components():
+    assert _parse_body_vector("1, 2.5, -3", "--join-body") == [1.0, 2.5, -3.0]
+    for value in ("1,2", "1,2,nan", "1,2,3,4"):
+        with pytest.raises(click.BadParameter):
+            _parse_body_vector(value, "--join-body")
 
 
 def test_parse_camera_spec_windows_drive_letter_path():
@@ -87,6 +95,19 @@ def test_wand_candidate_apply_requires_a_session_database():
     result = CliRunner().invoke(main, ["extrinsics", "apply", "candidate-prefix"])
     assert result.exit_code == 2
     assert "session DB path is required" in result.output
+
+
+def test_wand_ground_cli_options_are_explicit_and_measured():
+    runner = CliRunner()
+    solve = runner.invoke(main, ["extrinsics", "wand-video", "--help"])
+    assert solve.exit_code == 0
+    assert "--ground-stop" in solve.output
+    assert "--ground-minimum-hold" in solve.output
+    offset = runner.invoke(main, ["extrinsics", "set-floor-offset", "--help"])
+    assert offset.exit_code == 0
+    assert "--join-to-floor-m" in offset.output
+    assert "--uncertainty-m" in offset.output
+    assert "--method" in offset.output
 
 
 def test_parse_camera_spec_non_integer_frame_raises():

@@ -29,6 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import click
+import yaml
 
 from posetrak.detection.frame_source import iter_frames
 
@@ -53,7 +54,9 @@ from app.setup.fiducial_markers import (
 )
 
 from posetrak.db.manage_marker_body import (
+    copy_marker_body_to_session,
     delete_scene_marker_body,
+    import_marker_body_str,
     list_scene_marker_bodies,
     list_scene_marker_group_names,
     upsert_scene_marker_body,
@@ -708,13 +711,18 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
 @click.option("--workers", type=click.IntRange(1, 24), default=4, show_default=True,
               help="Maximum concurrent marker-scan workers per video.")
 @click.option("--minimum-poses", type=click.IntRange(10), default=10, show_default=True)
+@click.option("--ground-stop", metavar="INDEX_OR_TIME",
+              help="Explicitly confirm a proposed stationary interval was flat on the floor; use proposal index or time:<seconds>.")
+@click.option("--ground-minimum-hold", type=click.FloatRange(min=0.1), default=3.0, show_default=True)
+@click.option("--ground-minimum-cameras", type=click.IntRange(3), default=3, show_default=True)
 @click.option("--tape-baseline", "tape_baselines", multiple=True, metavar="A/B=METRES",
               help="Optional independent tape baseline (repeatable; labels are sorted for matching).")
 @click.option("--store", is_flag=True,
               help="Store the result as an unapplied candidate. Without this, run a dry analysis.")
 @click.pass_obj
 def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
-                          workers, minimum_poses, tape_baselines, store):
+                          workers, minimum_poses, ground_stop, ground_minimum_hold,
+                          ground_minimum_cameras, tape_baselines, store):
     """Solve a detached wand-video extrinsics candidate from stationary stops."""
     session = _open_session_required(obj)
     registry = _open_registry(obj)
@@ -734,7 +742,9 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
                 session, registry, capture_id=capture_id, sync_config_id=config_id,
                 marker_body_definition_id=body_id, camera_labels=camera_labels or None,
                 tape_baselines_m=parsed_baselines,
-                workers=workers, minimum_poses=minimum_poses, progress=click.echo,
+                workers=workers, minimum_poses=minimum_poses, ground_stop=ground_stop,
+                ground_minimum_hold_s=ground_minimum_hold,
+                ground_minimum_cameras=ground_minimum_cameras, progress=click.echo,
             )
         except WandCalibrationRefusal as exc:
             click.echo(f"Refused: {exc}", err=True)
@@ -747,6 +757,28 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
             raise click.ClickException("no candidate was stored") from exc
 
         summary = analysis.diagnostics
+        proposal = summary.get("ground_stop_proposal", {})
+        for row in proposal.get("proposals", []):
+            click.echo(
+                f"Ground stop {row['index']}: {row['start_s']:.3f}..{row['end_s']:.3f}s "
+                f"({row['duration_s']:.2f}s; {len(row['cameras'])} cameras; "
+                f"support={row['support_mix']}; pair spread={row['pair_spread_ms']:.2f}ms)"
+            )
+        if proposal.get("top_rank_ambiguous") and ground_stop is None:
+            click.echo("Top ground-stop proposals are tied; none is selected without --ground-stop.")
+        if not proposal.get("proposals"):
+            click.echo(f"No ground-stop proposal: {proposal.get('refusal_reason')}")
+        ground = summary.get("ground_frame", {})
+        click.echo(f"Coordinate frame: {summary.get('coordinate_frame', 'camera-origin')}")
+        if ground.get("status") != "ready":
+            click.echo(f"Ground frame {ground.get('status')}: {ground.get('message', ground.get('reason'))}")
+        else:
+            for camera_row in ground.get("cameras", []):
+                click.echo(
+                    f"Ground camera {camera_row['camera']}: height={camera_row['height_m']:.3f}m "
+                    f"uncertainty={camera_row['height_uncertainty_m']:.3f}m "
+                    f"axis tilt={camera_row['optical_axis_tilt_deg']:.2f}deg"
+                )
         click.echo(
             f"Selected {summary['used_stop_count']}/{summary['selected_stop_count']} stops; "
             f"support={summary['support_mix']}; averaging={summary['averaging_comparison']['selected']}"
@@ -784,7 +816,7 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
             candidate_id = store_wand_candidate(
                 session, session_id=session_row[0], capture_id=capture_id,
                 sync_config_id=config_id, marker_body_definition_id=body_id,
-                calibration=analysis.selected.calibration,
+                calibration=analysis.candidate_calibration or analysis.selected.calibration,
                 camera_instance_ids=analysis.camera_instance_ids,
                 diagnostics=candidate_diagnostics,
                 provisional=analysis.selected.provisional,
@@ -792,6 +824,68 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
         except (ValueError, sqlite3.Error) as exc:
             raise click.ClickException(f"candidate storage failed atomically: {exc}") from exc
         click.echo(f"Unapplied candidate: {candidate_id}")
+    finally:
+        session.close()
+        registry.close()
+
+
+def _parse_body_vector(value, option):
+    try:
+        result = [float(component.strip()) for component in value.split(",")]
+    except (AttributeError, ValueError) as exc:
+        raise click.BadParameter("expected three comma-separated numbers", param_hint=option) from exc
+    if len(result) != 3 or not np.isfinite(result).all():
+        raise click.BadParameter("expected three finite comma-separated numbers", param_hint=option)
+    return result
+
+
+@extrinsics_group.command("set-floor-offset")
+@click.option("--marker-body", required=True, metavar="ID_OR_PREFIX")
+@click.option("--join-body", required=True, metavar="X,Y,Z",
+              help="Measured T-junction point in wand-body metres.")
+@click.option("--leg-axis-body", required=True, metavar="X,Y,Z",
+              help="Measured unit direction along the T leg.")
+@click.option("--hat-axis-body", required=True, metavar="X,Y,Z",
+              help="Measured unit direction along the T crossbar.")
+@click.option("--join-to-floor-m", required=True, type=click.FloatRange(min=0.0),
+              help="Measured perpendicular distance from junction to the floor contact plane.")
+@click.option("--uncertainty-m", required=True, type=click.FloatRange(min=0.0),
+              help="Measurement uncertainty for the floor offset, in metres.")
+@click.option("--method", required=True, help="Measurement method and provenance.")
+@click.pass_obj
+def extrinsics_wand_set_floor_offset(obj, marker_body, join_body, leg_axis_body,
+                                     hat_axis_body, join_to_floor_m, uncertainty_m, method):
+    """Create an immutable marker-body revision with measured floor geometry."""
+    session = _open_session_required(obj)
+    registry = _open_registry(obj)
+    try:
+        body_id = _resolve(session, "marker_body_definitions", marker_body)
+        row = session.execute(
+            "SELECT name,yaml_content FROM marker_body_definitions WHERE id=?", (body_id,)
+        ).fetchone()
+        if row is None:
+            raise click.ClickException(f"Marker body not found: {marker_body}")
+        payload = yaml.safe_load(row["yaml_content"]) or {}
+        if not isinstance(payload, dict):
+            raise click.ClickException("Marker-body YAML root must be a mapping")
+        payload["ground_reference"] = {
+            "schema": "posetrak.wand-ground-reference.v1",
+            "join_definition": "closest-point intersection of the fitted centerlines of the four LED banks",
+            "join_body_xyz_m": _parse_body_vector(join_body, "--join-body"),
+            "leg_axis_body": _parse_body_vector(leg_axis_body, "--leg-axis-body"),
+            "hat_axis_body": _parse_body_vector(hat_axis_body, "--hat-axis-body"),
+            "join_to_floor_m": float(join_to_floor_m),
+            "uncertainty_m": float(uncertainty_m),
+            "method": method,
+        }
+        content = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
+        new_id = import_marker_body_str(
+            registry, content, name=f"{row['name']} floor-measured revision",
+            source=f"measured floor geometry added to marker body {body_id}",
+        )
+        copy_marker_body_to_session(registry, session, new_id)
+        click.echo(f"Created marker-body revision: {new_id}")
+        click.echo("The original revision is unchanged; use the new ID for a grounded candidate.")
     finally:
         session.close()
         registry.close()

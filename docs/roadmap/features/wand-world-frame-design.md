@@ -69,6 +69,24 @@ The current ArUco squares provide only four detected corners per face. Larger pl
 
 ## Decisions and staged implementation
 
+Implementation status (increment 4, November 2026): a first CLI/service path now
+scans and ranks common stationary intervals with a 3 s minimum and 3-camera
+coverage, requires `--ground-stop` to confirm the floor interval, uses the
+confirmed frame as an ordinary solve pose, and composes a ground transform only
+when the marker-body revision contains measured join/axis/floor-offset metadata.
+That metadata is stored in a new immutable marker-body YAML revision using
+`extrinsics wand-set-floor-offset`; the original revision is unchanged. Ground
+candidate diagnostics include the transform, measurement provenance, per-marker
+corner residuals and plane-normal deviations, plus camera height and tilt. If the
+offset or confirmation is missing, candidates remain camera-origin and say so.
+The candidate table and apply workflow do not change.
+
+The first implementation still needs a real measured floor offset and an
+independent level/height comparison before it can be used as a physical ground
+reference. The operator confirmation is required because video cannot determine
+whether a rigid wand is globally tilted relative to gravity. The first capture
+protocol is in `doc/capture-protocol-wand-extrinsics.md`.
+
 Operator decisions still needed:
 
 - Which physical point is the T join and how will its floor offset be measured and uncertainty recorded?
@@ -85,4 +103,4 @@ Suggested sequence:
 4. Add camera height/tilt and uncertainty presentation in the calibration setup area, with safe explicit apply.
 5. Only after the ground-frame workflow is validated, design a separate rigid-target joint-intrinsics experiment.
 
-This is a design proposal. It does not change the solver, candidate schema, setup UI, or calibration application behavior.
+The remaining setup UI and independent physical validation are later increments.

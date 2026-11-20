@@ -79,6 +79,7 @@ CHILDREN = (
     ("sync_points", "sync_config_id", "sync_configs", "id"),
     ("sync_anchor_observations", "sync_anchor_id", "sync_anchors", "id"),
     ("extrinsic_entries", "extrinsic_calibration_id", "extrinsic_calibrations", "id"),
+    ("wand_extrinsic_candidates", "extrinsic_calibration_id", "extrinsic_calibrations", "id"),
     ("scene_marker_bodies", "session_id", "mocap_sessions", "id"),
     ("capture_persons", "capture_id", "captures", "id"),
     ("capture_objects", "capture_id", "captures", "id"),

@@ -399,6 +399,7 @@ def _execute_plan(
     by_parent("session_cameras",          "session_id",                plan.session_ids)
     by_ids("extrinsic_calibrations",   plan.extrinsic_cal_ids)
     by_parent("extrinsic_entries",        "extrinsic_calibration_id",  plan.extrinsic_cal_ids)
+    by_parent("wand_extrinsic_candidates", "extrinsic_calibration_id", plan.extrinsic_cal_ids)
     by_ids("captures",                 plan.capture_ids)
     by_parent("capture_videos",           "shot_id",                   plan.capture_ids)
     by_ids("sync_configs",             plan.sync_config_ids)
@@ -559,6 +560,7 @@ def import_trials(
                 # Only registry tables are meaningful here; skip session-only tables
                 "mocap_sessions", "session_cameras", "extrinsic_calibrations",
                 "extrinsic_entries", "captures", "capture_videos",
+                "wand_extrinsic_candidates",
                 "sync_configs", "sync_points", "sync_anchors", "sync_anchor_observations",
                 "trials", "detection_runs", "detection_keypoints", "person_detections",
                 "person_tracks", "detection_track_assignments",

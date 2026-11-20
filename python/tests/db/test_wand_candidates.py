@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+
+import sqlite3
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
+
+
+def _database():
+    conn = sqlite3.connect(":memory:")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.executescript("""
+        CREATE TABLE mocap_sessions(id TEXT PRIMARY KEY);
+        CREATE TABLE captures(id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+            extrinsic_calibration_id TEXT);
+        CREATE TABLE sync_configs(id TEXT PRIMARY KEY, shot_id TEXT NOT NULL);
+        CREATE TABLE marker_body_definitions(id TEXT PRIMARY KEY);
+        CREATE TABLE extrinsic_calibrations(id TEXT PRIMARY KEY, session_id TEXT,
+            calibrated_at TEXT, method TEXT);
+        CREATE TABLE extrinsic_entries(extrinsic_calibration_id TEXT, camera_instance_id TEXT,
+            R BLOB, t BLOB, PRIMARY KEY(extrinsic_calibration_id,camera_instance_id));
+        CREATE TABLE camera_instances(id TEXT PRIMARY KEY);
+    """)
+    from pathlib import Path
+    from posetrak.db.db import _DB_DIR
+
+    conn.executescript((_DB_DIR / "migrations" / "040_wand_extrinsic_candidates.sql").read_text())
+    conn.execute("INSERT INTO mocap_sessions VALUES ('session')")
+    conn.execute("INSERT INTO captures VALUES ('capture','session',NULL)")
+    conn.execute("INSERT INTO sync_configs VALUES ('clock','capture')")
+    conn.execute("INSERT INTO marker_body_definitions VALUES ('body')")
+    conn.executemany("INSERT INTO camera_instances VALUES (?)", [("cam-a",), ("cam-b",)])
+    conn.commit()
+    return conn
+
+
+def _calibration():
+    return SimpleNamespace(cameras={
+        label: SimpleNamespace(R=np.eye(3), t=np.array([index, 0.0, 0.0]))
+        for index, label in enumerate(("A", "B"))
+    })
+
+
+def _store(conn, *, provisional=True):
+    return store_wand_candidate(
+        conn, session_id="session", capture_id="capture", sync_config_id="clock",
+        marker_body_definition_id="body", calibration=_calibration(),
+        camera_instance_ids={"A": "cam-a", "B": "cam-b"},
+        diagnostics={"stops": [{"id": 1}], "support_mix": {"observed": 1}},
+        provisional=provisional,
+    )
+
+
+def test_candidate_storage_writes_pose_entries_and_metadata_atomically():
+    conn = _database()
+    candidate = _store(conn)
+    assert conn.execute("SELECT method FROM extrinsic_calibrations WHERE id=?", (candidate,)).fetchone() == ("wand-video-candidate",)
+    assert conn.execute("SELECT count(*) FROM extrinsic_entries WHERE extrinsic_calibration_id=?", (candidate,)).fetchone()[0] == 2
+    row = conn.execute("SELECT capture_id,provisional,applied_at FROM wand_extrinsic_candidates WHERE extrinsic_calibration_id=?", (candidate,)).fetchone()
+    assert row == ("capture", 1, None)
+    assert conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id='capture'").fetchone()[0] is None
+
+
+def test_failed_metadata_insert_rolls_back_pose_set_and_entries():
+    conn = _database()
+    conn.execute("CREATE TRIGGER reject_candidate BEFORE INSERT ON wand_extrinsic_candidates "
+                 "BEGIN SELECT RAISE(ABORT,'injected candidate failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="injected candidate failure"):
+        _store(conn)
+    assert conn.execute("SELECT count(*) FROM extrinsic_calibrations").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM extrinsic_entries").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM wand_extrinsic_candidates").fetchone()[0] == 0
+
+
+def test_provisional_apply_requires_flag_and_records_confirmation():
+    conn = _database()
+    candidate = _store(conn)
+    with pytest.raises(ValueError, match="--allow-provisional"):
+        apply_wand_candidate(conn, candidate)
+    assert conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id='capture'").fetchone()[0] is None
+    assert apply_wand_candidate(conn, candidate, allow_provisional=True) == "capture"
+    row = conn.execute(
+        "SELECT applied_at,provisional_confirmation FROM wand_extrinsic_candidates "
+        "WHERE extrinsic_calibration_id=?", (candidate,),
+    ).fetchone()
+    assert row[0] and row[1] == 1
+    assert conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id='capture'").fetchone()[0] == candidate
+
+
+def test_candidate_apply_refuses_to_overwrite_existing_capture_calibration():
+    conn = _database()
+    candidate = _store(conn, provisional=False)
+    conn.execute("UPDATE captures SET extrinsic_calibration_id='other' WHERE id='capture'")
+    with pytest.raises(ValueError, match="different extrinsics calibration"):
+        apply_wand_candidate(conn, candidate)

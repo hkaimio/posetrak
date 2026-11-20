@@ -1379,6 +1379,7 @@ _SESSION_TABLES = {
     "session_cameras",
     "extrinsic_calibrations",
     "extrinsic_entries",
+    "wand_extrinsic_candidates",
     "captures",
     "trials",
     "capture_videos",

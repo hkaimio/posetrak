@@ -134,8 +134,11 @@ def _held_out_metrics(poses, states, body):
     by_id = {state.video_id: state for state in states}
     errors = {camera: [] for camera in by_id}
     rigid = []
+    per_pose = []
     for pose in poses:
         points = {}
+        pose_errors = {camera: [] for camera in by_id}
+        worst_by_camera = {camera: [] for camera in by_id}
         for marker_id, corners in body.items():
             for corner in range(4):
                 obs = {}
@@ -169,17 +172,40 @@ def _held_out_metrics(poses, states, body):
                             point.reshape(1, 3), rvec, state.t,
                             state.K_orig, state.dist,
                         )[0].reshape(2)
-                    errors[camera].append(float(np.linalg.norm(projected - pose.observations[camera][marker_id][corner])))
+                    error = float(np.linalg.norm(projected - pose.observations[camera][marker_id][corner]))
+                    errors[camera].append(error)
+                    pose_errors[camera].append(error)
+                    worst_by_camera[camera].append({"marker_id": marker_id, "corner": corner,
+                                                    "error_px": error})
         shape_error = _rigid_rms(points, body)
         if shape_error is not None:
             rigid.append(shape_error)
+        camera_errors = {}
+        for camera, values in pose_errors.items():
+            camera_errors[camera] = {
+                "n": len(values),
+                "rms_px": float(np.sqrt(np.mean(np.square(values)))) if values else None,
+                "p95_px": float(np.quantile(values, 0.95)) if values else None,
+                "maximum_px": float(max(values)) if values else None,
+                "worst_corners": sorted(worst_by_camera[camera], key=lambda row: row["error_px"],
+                                         reverse=True)[:4],
+            }
+        per_pose.append({
+            "pose_id": pose.pose_id,
+            "support_kinds": dict(pose.support_kinds),
+            "marker_counts_by_camera": {
+                camera: len(markers) for camera, markers in pose.observations.items()
+            },
+            "corner_errors_by_camera": camera_errors,
+            "rigid_shape_rms_m": shape_error,
+        })
     summarize = lambda values: {
         "n": len(values), "median": float(np.median(values)) if values else None,
         "p95": float(np.quantile(values, 0.95)) if values else None,
         "maximum": float(max(values)) if values else None,
     }
     return {"reprojection_px": {camera: summarize(values) for camera, values in errors.items()},
-            "rigid_shape_rms_m": summarize(rigid)}
+            "rigid_shape_rms_m": summarize(rigid), "per_pose": per_pose}
 
 
 def _anchor_pose(train, camera_labels, body):
@@ -279,12 +305,15 @@ def _solve_split(name, train, held, cameras, body, body_dictionaries, gauge):
     camera_centres = {state.label: (-state.R.T @ state.t.reshape(3)).tolist() for state in states}
     baselines = {f"{a}/{b}": float(np.linalg.norm(np.asarray(camera_centres[a]) - camera_centres[b]))
                  for a, b in combinations(cameras, 2)}
+    fit_metrics = _held_out_metrics(train, states, body)
+    held_metrics = _held_out_metrics(held, states, body)
     return {"name": name, "training_pose_ids": [p.pose_id for p in train],
             "held_out_pose_ids": [p.pose_id for p in held], "anchor_pose_id": anchor.pose_id,
             "anchor_geometry_by_camera": anchor_geometry,
             "fixed_anchor_corners": len(fixed), "free_marker_groups": len(groups),
             "camera_centres": camera_centres, "baselines_m": baselines,
-            "held_out": _held_out_metrics(held, states, body), "calibration": result}
+            "fit_observation_diagnostics": fit_metrics["per_pose"],
+            "held_out": held_metrics, "calibration": result}
 
 
 def solve_wand_observations(

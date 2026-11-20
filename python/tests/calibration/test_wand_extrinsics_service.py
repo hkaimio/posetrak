@@ -69,6 +69,8 @@ def test_service_recovers_camera_poses_and_reports_held_out_quality():
     primary = result.diagnostics["splits"][0]
     assert len(primary["held_out_pose_ids"]) == 3
     assert all(primary["held_out"]["reprojection_px"][camera.label]["n"] > 0 for camera in cameras)
+    assert [row["pose_id"] for row in primary["held_out"]["per_pose"]] == primary["held_out_pose_ids"]
+    assert [row["pose_id"] for row in primary["fit_observation_diagnostics"]] == primary["training_pose_ids"]
     assert primary["held_out"]["rigid_shape_rms_m"]["p95"] < 1e-5
     assert result.calibration.cameras["cam-0"].R == pytest.approx(np.eye(3), abs=1e-6)
     assert result.calibration.cameras["cam-0"].t.reshape(3) == pytest.approx(np.zeros(3), abs=1e-6)

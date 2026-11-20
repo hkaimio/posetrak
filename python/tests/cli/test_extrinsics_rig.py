@@ -28,6 +28,7 @@ from posetrak.cli.extrinsics_rig import (
     _CameraSpec,
     _label_to_instance_id,
     _parse_camera_spec,
+    _parse_wand_tape_baselines,
     _resolve_intrinsics,
 )
 from posetrak.cli.main import main
@@ -48,6 +49,13 @@ def test_parse_camera_spec_basic():
     )
 
 
+def test_parse_wand_tape_baselines_and_reject_invalid_values():
+    assert _parse_wand_tape_baselines(["cam-b/cam-a=2.5"]) == {"cam-a/cam-b": 2.5}
+    for value in ("cam-a/cam-b", "cam-a/cam-a=2", "cam-a/cam-b=0", "cam-a/cam-b=nan"):
+        with pytest.raises(click.BadParameter):
+            _parse_wand_tape_baselines([value])
+
+
 def test_parse_camera_spec_windows_drive_letter_path():
     """A literal ':' in a Windows path must not break the '|'-delimited parse."""
     spec = _parse_camera_spec("cam1||D:/mocap/videos/test-1.mp4|100")
@@ -62,6 +70,23 @@ def test_parse_camera_spec_empty_mode_is_none():
 def test_parse_camera_spec_wrong_field_count_raises():
     with pytest.raises(click.UsageError):
         _parse_camera_spec("cam1|mode|video.mp4")
+
+
+def test_wand_video_requires_capture_clock_and_body_before_opening_database():
+    runner = CliRunner()
+    missing_clock = runner.invoke(main, ["extrinsics", "wand-video", "--capture", "capture"])
+    assert missing_clock.exit_code == 2
+    assert "--sync-config" in missing_clock.output
+    missing_body = runner.invoke(main, ["extrinsics", "wand-video", "--capture", "capture",
+                                        "--sync-config", "clock"])
+    assert missing_body.exit_code == 2
+    assert "--marker-body" in missing_body.output
+
+
+def test_wand_candidate_apply_requires_a_session_database():
+    result = CliRunner().invoke(main, ["extrinsics", "apply", "candidate-prefix"])
+    assert result.exit_code == 2
+    assert "session DB path is required" in result.output
 
 
 def test_parse_camera_spec_non_integer_frame_raises():

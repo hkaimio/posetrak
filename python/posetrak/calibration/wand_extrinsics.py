@@ -1,0 +1,721 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Service for solving and qualifying marker-wand extrinsics candidates."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from collections import Counter
+from pathlib import Path
+import sqlite3
+from itertools import combinations
+from typing import Mapping, Sequence
+
+import cv2
+import numpy as np
+
+from app.setup.extrinsics_solver import (
+    CamCalibState,
+    _undistort_pts,
+    run_calibration,
+    triangulate_dlt,
+)
+from posetrak.calibration.marker_domain import ControlPoint, MarkerGroup, ObsPoint
+
+
+class WandCalibrationRefusal(ValueError):
+    """Raised when observations cannot produce an admissible wand candidate."""
+
+    def __init__(self, message, *, eligible_poses=(), exclusions=None):
+        super().__init__(message)
+        self.eligible_poses = tuple(eligible_poses)
+        self.exclusions = dict(exclusions or {})
+
+
+@dataclass(frozen=True, slots=True)
+class WandCameraInput:
+    label: str
+    camera_instance_id: str
+    K: np.ndarray
+    K_orig: np.ndarray
+    distortion: np.ndarray
+    intrinsics_id: str
+    provisional: bool = False
+    fisheye: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class WandPoseInput:
+    """One selected stationary instant; observations map marker ID to 4 image corners."""
+
+    pose_id: int
+    time_s: float
+    observations: Mapping[str, Mapping[str, np.ndarray]]
+    frame_ordinals: Mapping[str, int]
+    support_kinds: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class WandSolve:
+    calibration: object
+    diagnostics: dict
+    provisional: bool
+
+
+@dataclass(frozen=True, slots=True)
+class WandCaptureAnalysis:
+    selected: WandSolve
+    one_frame: WandSolve
+    averaged: WandSolve
+    diagnostics: dict
+    cameras: tuple[WandCameraInput, ...]
+    camera_instance_ids: dict[str, str]
+    marker_body_id: str
+    capture_id: str
+    sync_config_id: str
+
+
+def _matrix(value, shape, name):
+    array = np.asarray(value, dtype=np.float64)
+    if array.shape != shape or not np.isfinite(array).all():
+        raise WandCalibrationRefusal(f"invalid {name} shape or values")
+    return array
+
+
+def _camera_graph(poses: Sequence[WandPoseInput], camera_labels: Sequence[str]):
+    adjacency = {camera: set() for camera in camera_labels}
+    counts = {camera: 0 for camera in camera_labels}
+    for pose in poses:
+        visible = [camera for camera in camera_labels if camera in pose.observations]
+        if len(visible) >= 3:
+            for camera in visible:
+                counts[camera] += 1
+            for a, b in combinations(visible, 2):
+                adjacency[a].add(b)
+                adjacency[b].add(a)
+    reached = set()
+    if camera_labels:
+        stack = [camera_labels[0]]
+        while stack:
+            current = stack.pop()
+            if current in reached:
+                continue
+            reached.add(current)
+            stack.extend(adjacency[current] - reached)
+    return adjacency, counts, reached
+
+
+def _split(poses):
+    primary = [p for i, p in enumerate(poses) if i % 4 != 3]
+    held = [p for i, p in enumerate(poses) if i % 4 == 3]
+    alternate_train = [p for i, p in enumerate(poses) if i % 4 != 1]
+    alternate_held = [p for i, p in enumerate(poses) if i % 4 == 1]
+    half_train = primary[::2]
+    return (("primary", primary, held), ("alternate", alternate_train, alternate_held),
+            ("half", half_train, held))
+
+
+def _rigid_rms(points, body):
+    keys = sorted(points)
+    if len(keys) < 3:
+        return None
+    source = np.asarray([body[marker][corner] for marker, corner in keys])
+    target = np.asarray([points[key] for key in keys])
+    a, b = source.mean(axis=0), target.mean(axis=0)
+    u, _, vt = np.linalg.svd((source - a).T @ (target - b))
+    correction = np.eye(3)
+    correction[-1, -1] = np.linalg.det(vt.T @ u.T)
+    rotation = vt.T @ correction @ u.T
+    residuals = (source - a) @ rotation.T - (target - b)
+    return float(np.sqrt(np.mean(np.sum(residuals * residuals, axis=1))))
+
+
+def _held_out_metrics(poses, states, body):
+    by_id = {state.video_id: state for state in states}
+    errors = {camera: [] for camera in by_id}
+    rigid = []
+    for pose in poses:
+        points = {}
+        for marker_id, corners in body.items():
+            for corner in range(4):
+                obs = {}
+                for camera, markers in pose.observations.items():
+                    pixels = markers.get(marker_id)
+                    if pixels is None:
+                        continue
+                    state = by_id[camera]
+                    obs[camera] = _undistort_pts(
+                        np.asarray(pixels[corner:corner + 1], dtype=np.float32), state
+                    )[0]
+                if len(obs) < 2:
+                    continue
+                point = triangulate_dlt(obs, by_id)
+                if point is None:
+                    continue
+                if any((by_id[camera].R @ point + by_id[camera].t.reshape(3))[2] <= 0 for camera in obs):
+                    continue
+                points[(marker_id, corner)] = point
+                for camera in obs:
+                    state = by_id[camera]
+                    rvec = cv2.Rodrigues(state.R)[0]
+                    if state.fisheye:
+                        normalized = (state.R @ point.reshape(3) + state.t.reshape(3))
+                        normalized = normalized[:2] / normalized[2]
+                        projected = cv2.fisheye.distortPoints(
+                            normalized.reshape(1, 1, 2), state.K_orig, state.dist
+                        ).reshape(2)
+                    else:
+                        projected = cv2.projectPoints(
+                            point.reshape(1, 3), rvec, state.t,
+                            state.K_orig, state.dist,
+                        )[0].reshape(2)
+                    errors[camera].append(float(np.linalg.norm(projected - pose.observations[camera][marker_id][corner])))
+        shape_error = _rigid_rms(points, body)
+        if shape_error is not None:
+            rigid.append(shape_error)
+    summarize = lambda values: {
+        "n": len(values), "median": float(np.median(values)) if values else None,
+        "p95": float(np.quantile(values, 0.95)) if values else None,
+        "maximum": float(max(values)) if values else None,
+    }
+    return {"reprojection_px": {camera: summarize(values) for camera, values in errors.items()},
+            "rigid_shape_rms_m": summarize(rigid)}
+
+
+def _anchor_pose(train, camera_labels, body):
+    """Choose a fixed stop that gives every camera non-planar known corners for PnP."""
+    scored = []
+    for pose in train:
+        per_camera = {}
+        for camera in camera_labels:
+            marker_ids = sorted(set(body) & set(pose.observations.get(camera, {})))
+            if len(marker_ids) < 2:
+                per_camera[camera] = (False, 0.0, len(marker_ids))
+                continue
+            corners = np.concatenate([body[marker] for marker in marker_ids], axis=0)
+            singular = np.linalg.svd(corners - corners.mean(axis=0), compute_uv=False)
+            ratio = float(singular[-1] / singular[0]) if singular[0] > 0 else 0.0
+            conditioned = singular[-1] >= 0.01 and ratio >= 0.02
+            per_camera[camera] = (conditioned, ratio, len(marker_ids))
+        conditioned_count = sum(value[0] for value in per_camera.values())
+        quality = min((value[1] for value in per_camera.values()), default=0.0)
+        detections = sum(value[2] for value in per_camera.values())
+        scored.append(((conditioned_count, quality, detections, -pose.pose_id), pose, per_camera))
+    if not scored:
+        raise WandCalibrationRefusal("no fit pose is available for a fixed geometric anchor")
+    _, pose, quality = max(scored, key=lambda row: row[0])
+    missing = [camera for camera in camera_labels if not quality[camera][0]]
+    if missing:
+        raise WandCalibrationRefusal(
+            "no fit stop has non-planar known marker corners in every camera; "
+            "anchor PnP is ambiguous for: " + ", ".join(missing)
+        )
+    return pose, {camera: {"marker_count": value[2], "third_axis_ratio": value[1]}
+                  for camera, value in quality.items()}
+
+
+def _pose_marker_groups(train, body, body_dictionaries, anchor):
+    """Build independent free-point groups for each physical marker at each stop."""
+    groups = []
+    for pose in train:
+        if pose.pose_id == anchor.pose_id:
+            continue
+        for marker_id in body:
+            group = MarkerGroup(f"pose{pose.pose_id}_{marker_id}", size=None,
+                                dictionary=body_dictionaries.get(marker_id, "DICT_4X4_50"))
+            for camera, markers in pose.observations.items():
+                if marker_id not in markers:
+                    continue
+                group.obs[camera] = {
+                    corner: ObsPoint(pose.frame_ordinals[camera], float(x), float(y))
+                    for corner, (x, y) in enumerate(markers[marker_id])
+                }
+            if group.obs:
+                groups.append(group)
+    return groups
+
+
+def _solve_split(name, train, held, cameras, body, body_dictionaries, gauge):
+    if len(train) < 4 or not held:
+        raise WandCalibrationRefusal(f"{name} split needs at least four fit and one held-out pose")
+    gauge_camera = gauge["camera"]
+    ordered = [cameras[gauge_camera], *(c for label, c in cameras.items() if label != gauge_camera)]
+    states = [CamCalibState(c.label, c.label, np.asarray(c.K), np.asarray(c.K_orig),
+                            np.asarray(c.distortion), c.fisheye, calib_id=c.intrinsics_id)
+              for c in ordered]
+    anchor, anchor_geometry = _anchor_pose(train, list(cameras), body)
+    fixed = {}
+    # Keep the characterized body above the solver's implicit ground plane. The
+    # generic calibration solver has a floor-side preference during PnP/BA;
+    # this arbitrary translation is removed when the solution is canonicalized
+    # into the selected camera-origin gauge below.
+    gauge_translation = np.asarray(gauge.get("world_offset_m", [0.0, 0.0, 10.0]), dtype=np.float64)
+    for camera, markers in anchor.observations.items():
+        for marker_id, pixels in markers.items():
+            for corner, (x, y) in enumerate(pixels):
+                key = (marker_id, corner)
+                cp = fixed.setdefault(key, ControlPoint(
+                    f"wand_anchor_{marker_id}_{corner}",
+                    world_xyz=np.asarray(body[marker_id][corner]) + gauge_translation,
+                ))
+                cp.obs[camera] = ObsPoint(anchor.frame_ordinals[camera], float(x), float(y))
+    # MarkerGroup corners become free ControlPoints keyed by name in bundle
+    # adjustment. Each stop needs distinct point names: the wand moves between
+    # stops, so reusing a marker ID would collapse multiple 3D positions.
+    groups = _pose_marker_groups(train, body, body_dictionaries, anchor)
+    # Match the deterministic calibration path used by the validated prototype.
+    cv2.setRNGSeed(0)
+    result = run_calibration(states, control_points=list(fixed.values()), marker_groups=groups,
+                             cp_only=True)
+    if result.unsolved:
+        raise WandCalibrationRefusal(f"solver left cameras unsolved: {', '.join(result.unsolved)}")
+    if any(state.R is None or state.t is None for state in states):
+        raise WandCalibrationRefusal("solver returned a camera without a pose")
+    root = states[0]
+    root_rotation, root_translation = root.R.copy(), root.t.reshape(3).copy()
+    for state in states:
+        state.R = state.R @ root_rotation.T
+        state.t = (state.t.reshape(3) - state.R @ root_translation).reshape(3, 1)
+    camera_centres = {state.label: (-state.R.T @ state.t.reshape(3)).tolist() for state in states}
+    baselines = {f"{a}/{b}": float(np.linalg.norm(np.asarray(camera_centres[a]) - camera_centres[b]))
+                 for a, b in combinations(cameras, 2)}
+    return {"name": name, "training_pose_ids": [p.pose_id for p in train],
+            "held_out_pose_ids": [p.pose_id for p in held], "anchor_pose_id": anchor.pose_id,
+            "anchor_geometry_by_camera": anchor_geometry,
+            "fixed_anchor_corners": len(fixed), "free_marker_groups": len(groups),
+            "camera_centres": camera_centres, "baselines_m": baselines,
+            "held_out": _held_out_metrics(held, states, body), "calibration": result}
+
+
+def solve_wand_observations(
+    cameras: Sequence[WandCameraInput],
+    body_corners: Mapping[str, np.ndarray],
+    poses: Sequence[WandPoseInput],
+    *,
+    gauge: dict | None = None,
+    tape_baselines_m: Mapping[str, float] | None = None,
+    minimum_poses: int = 10,
+    body_dictionaries: Mapping[str, str] | None = None,
+) -> WandSolve:
+    """Solve a held-out-checked candidate from exact-identity stationary observations.
+
+    This is the image-independent calibration service boundary. Video scanning,
+    time-map selection and native PTS verification belong to the caller and must
+    supply the corresponding frame ordinals on every pose.
+    """
+    if len(cameras) < 3:
+        raise WandCalibrationRefusal("at least three cameras are required")
+    labels = [camera.label for camera in cameras]
+    if len(set(labels)) != len(labels):
+        raise WandCalibrationRefusal("camera labels must be unique")
+    gauge = dict(gauge or {"kind": "camera-origin", "camera": labels[0]})
+    if gauge.get("kind") != "camera-origin" or gauge.get("camera") not in labels:
+        raise WandCalibrationRefusal("unsupported gauge; this service currently supports camera-origin")
+    body = {str(marker): _matrix(corners, (4, 3), f"body marker {marker}")
+            for marker, corners in body_corners.items()}
+    if len(body) < 2:
+        raise WandCalibrationRefusal("wand body must contain at least two marker squares")
+    body_points = np.concatenate(tuple(body.values()), axis=0)
+    body_spread = np.linalg.svd(body_points - body_points.mean(axis=0), compute_uv=False)
+    if body_spread[-1] < 0.01 or body_spread[-1] / body_spread[0] < 0.02:
+        raise WandCalibrationRefusal(
+            "marker-body geometry is nearly planar; use markers with shared 3-D spread"
+        )
+    normalized = []
+    for pose in poses:
+        obs = {}
+        for camera, marker_map in pose.observations.items():
+            if camera not in labels:
+                raise WandCalibrationRefusal(f"pose {pose.pose_id} names unknown camera {camera!r}")
+            selected = {}
+            for marker, pixels in marker_map.items():
+                if marker in body:
+                    selected[str(marker)] = _matrix(pixels, (4, 2), f"pose {pose.pose_id} marker {marker}")
+            if selected:
+                obs[camera] = selected
+        if len(obs) < 3:
+            raise WandCalibrationRefusal(f"pose {pose.pose_id} has fewer than three contributing cameras")
+        if any(camera not in pose.frame_ordinals or camera not in pose.support_kinds for camera in obs):
+            raise WandCalibrationRefusal(f"pose {pose.pose_id} lacks frame/support identity for an observation")
+        normalized.append(WandPoseInput(pose.pose_id, pose.time_s, obs, pose.frame_ordinals, pose.support_kinds))
+    normalized.sort(key=lambda p: (p.time_s, p.pose_id))
+    if len(normalized) < max(minimum_poses, 10):
+        raise WandCalibrationRefusal(
+            f"only {len(normalized)} usable poses; need at least {max(minimum_poses, 10)} "
+            "to keep four fit stops in the half-train check"
+        )
+
+    splits = _split(normalized)
+    fit_poses = splits[0][1]
+    _, fit_counts, connected = _camera_graph(fit_poses, labels)
+    if connected != set(labels):
+        missing = sorted(set(labels) - connected)
+        raise WandCalibrationRefusal(f"camera overlap graph is disconnected: {', '.join(missing)}")
+    if any(count < 3 for count in fit_counts.values()):
+        raise WandCalibrationRefusal("each camera needs at least three fit poses")
+
+    # Reject weak image-space geometry before bundle adjustment. Each camera must
+    # observe at least two target markers with centers spanning both image axes.
+    for camera in labels:
+        centres = [pixels.mean(axis=0) for pose in fit_poses
+                   for marker_map in [pose.observations.get(camera, {})]
+                   for pixels in marker_map.values()]
+        if len(centres) < 6 or np.ptp(np.asarray(centres), axis=0).min() < 2.0:
+            raise WandCalibrationRefusal(f"camera {camera} lacks image-space position/orientation variation")
+    for name, train, held in splits:
+        if len(train) < 4 or not held:
+            raise WandCalibrationRefusal(f"not enough poses for {name} fit/hold-out")
+
+    solves = []
+    for name, train, held in splits:
+        solves.append(_solve_split(name, train, held, {c.label: c for c in cameras}, body,
+                                   body_dictionaries or {}, gauge))
+    primary = solves[0]
+    baselines = primary["baselines_m"]
+    tape = {}
+    for requested_pair, value in (tape_baselines_m or {}).items():
+        requested_labels = tuple(sorted(requested_pair.split("/")))
+        matching_pair = next((pair for pair in baselines
+                              if tuple(sorted(pair.split("/"))) == requested_labels), None)
+        if matching_pair is not None and value > 0:
+            tape[matching_pair] = {
+                "estimated_m": baselines[matching_pair], "tape_m": value,
+                "difference_m": baselines[matching_pair] - value,
+                "difference_percent": 100.0 * (baselines[matching_pair] - value) / value,
+            }
+    support_mix = {}
+    for pose in normalized:
+        for support in pose.support_kinds.values():
+            support_mix[support] = support_mix.get(support, 0) + 1
+    diagnostics = {
+        "gauge": gauge,
+        "camera_labels": labels,
+        "pose_count": len(normalized),
+        "camera_pose_counts": fit_counts,
+        "support_mix": dict(sorted(support_mix.items())),
+        "stops": [{"pose_id": p.pose_id, "time_s": p.time_s,
+                   "cameras": sorted(p.observations),
+                   "support_mix": dict(sorted((kind, sum(v == kind for v in p.support_kinds.values()))
+                                               for kind in set(p.support_kinds.values())))}
+                  for p in normalized],
+        "splits": [{k: v for k, v in solve.items() if k != "calibration"}
+                   for solve in solves],
+        "tape_comparison": tape,
+        "provisional": any(camera.provisional for camera in cameras),
+        "fit_geometry_proxy": "connected shared-camera graph, >=3 fit poses/camera, >=6 target detections/camera spanning both image axes",
+    }
+    return WandSolve(primary["calibration"], diagnostics, diagnostics["provisional"])
+
+
+def analyze_wand_capture(
+    session: sqlite3.Connection,
+    registry: sqlite3.Connection,
+    *,
+    capture_id: str,
+    sync_config_id: str,
+    marker_body_definition_id: str,
+    camera_labels: Sequence[str] | None = None,
+    tape_baselines_m: Mapping[str, float] | None = None,
+    workers: int = 4,
+    provisional_guard_s: float = 0.015,
+    minimum_poses: int = 10,
+    progress=lambda _message: None,
+) -> WandCaptureAnalysis:
+    """Select, decode and solve stationary wand stops from a pinned typed clock.
+
+    Video access is read-only. Every selected image is matched by exact native PTS
+    to its immutable time-map ledger entry before its marker detections are used.
+    """
+    import av
+
+    from app.setup.box_video import _load_intrinsics, scan_stationary_runs
+    from app.setup.fiducial_markers import MarkerRigDetector, load_marker_body_yaml
+    from app.setup.wand_extrinsics import (
+        CameraRunBinding,
+        ClockGuard,
+        select_stationary_stop_intersections,
+    )
+    from posetrak.db.db import resolve_path
+    from posetrak.db.sync_repository import SyncConfigRepository
+    from posetrak.detection.frame_source import _apply_rotation, _stream_rotation
+
+    policy = SyncConfigRepository(session).load_policy(sync_config_id)
+    if policy.capture_id != capture_id:
+        raise WandCalibrationRefusal("selected sync configuration belongs to a different capture")
+    clock = policy.clock()
+
+    old_factory = session.row_factory
+    session.row_factory = sqlite3.Row
+    try:
+        body_row = session.execute(
+            "SELECT yaml_content FROM marker_body_definitions WHERE id=?",
+            (marker_body_definition_id,),
+        ).fetchone()
+        if body_row is None:
+            raise WandCalibrationRefusal("unknown marker body definition")
+        target = load_marker_body_yaml(body_row["yaml_content"], rig_id=marker_body_definition_id)
+        rows = session.execute(
+            "SELECT cv.id AS video_id,cv.camera_instance_id,ci.label,cv.file_path,"
+            "cv.first_video_frame,cv.last_video_frame,cv.actual_fps,cv.camera_mode_id,"
+            "cv.intrinsics_calibration_id,cm.nominal_fps,cm.default_intrinsics_calibration_id "
+            "FROM capture_videos cv JOIN camera_instances ci ON ci.id=cv.camera_instance_id "
+            "LEFT JOIN camera_modes cm ON cm.id=cv.camera_mode_id "
+            "WHERE cv.shot_id=? ORDER BY ci.label", (capture_id,),
+        ).fetchall()
+    finally:
+        session.row_factory = old_factory
+    if not rows:
+        raise WandCalibrationRefusal("capture has no videos")
+    by_label = {}
+    for row in rows:
+        if row["label"] in by_label:
+            raise WandCalibrationRefusal(
+                f"capture has multiple video chapters for camera {row['label']!r}; use one chapter per camera"
+            )
+        by_label[row["label"]] = row
+    labels = tuple(camera_labels or sorted(by_label))
+    missing = sorted(set(labels) - set(by_label))
+    if missing:
+        raise WandCalibrationRefusal(f"capture has no requested camera videos: {', '.join(missing)}")
+    if len(labels) < 3:
+        raise WandCalibrationRefusal("at least three camera videos are required")
+
+    cameras = []
+    video_paths = {}
+    scan_runs = {}
+    bindings = {}
+    body_corners = {marker: np.asarray(corners, dtype=np.float64)
+                    for marker, corners in target.marker_corners.items()}
+    detectors = {}
+    for label in labels:
+        row = by_label[label]
+        video_id = row["video_id"]
+        if video_id not in clock.videos:
+            raise WandCalibrationRefusal(f"pinned clock has no native ledger for camera {label}")
+        intrinsics_id = row["intrinsics_calibration_id"] or row["default_intrinsics_calibration_id"]
+        if not intrinsics_id:
+            raise WandCalibrationRefusal(f"camera {label} has no intrinsics calibration for this mode")
+        intrinsics = _load_intrinsics(session, intrinsics_id)
+        if intrinsics["fisheye"]:
+            raise WandCalibrationRefusal(
+                f"camera {label} uses fisheye intrinsics; wand extrinsics currently requires pinhole distortion"
+            )
+        camera = WandCameraInput(label, row["camera_instance_id"], intrinsics["K"],
+            intrinsics["K_orig"], intrinsics["dist"], intrinsics_id,
+            provisional=True, fisheye=False)
+        cameras.append(camera)
+        path = resolve_path(row["file_path"], registry)
+        if not path.is_file():
+            raise WandCalibrationRefusal(f"video file is missing for {label}: {path}")
+        video_paths[label] = path
+        detector = MarkerRigDetector(target, min_marker_perimeter_rate=0.01)
+        detectors[label] = detector
+        first = int(row["first_video_frame"])
+        end = int(row["last_video_frame"]) + 1
+        if end <= first:
+            raise WandCalibrationRefusal(f"invalid capture frame range for {label}")
+        fps = float(row["actual_fps"] or row["nominal_fps"] or 0)
+        if fps <= 0:
+            raise WandCalibrationRefusal(f"no frame rate is available for {label}")
+        period = 1.0 / fps
+        progress(f"Scanning stationary wand runs: {label}")
+        runs = scan_stationary_runs(str(path), lambda d=detector: d, first, end,
+            sample_stride=6, max_centroid_move_px=6.0, min_run_samples=3,
+            progress=lambda message: progress(f"{label}: {message}"), workers=max(1, min(4, workers)))
+        scan_runs[label] = runs
+        ledger_id = clock.videos[video_id].ledger.id
+        bindings[label] = [CameraRunBinding(label, video_id, ledger_id, run, period) for run in runs]
+
+    selected_runs = {label: bindings[label] for label in labels}
+    guards = {label: ClockGuard(None, "provisional 15 ms engineering guard; independent bound unknown")
+              for label in labels}
+    selection = select_stationary_stop_intersections(
+        selected_runs, clock, guards=guards, provisional_guard_s=provisional_guard_s,
+        minimum_run_s=0.10, minimum_cameras=len(labels),
+    )
+    exclusions = Counter(item.reason for item in selection.exclusions)
+    if not selection.intersections:
+        raise WandCalibrationRefusal(
+            "no stationary interval is supported across the selected cameras: "
+            + ", ".join(selection.refusal_reasons or ("empty_guarded_intersection",)),
+            exclusions=exclusions,
+        )
+
+    # Decode selected native PTS exactly, rather than trusting frame-number seeks.
+    wanted = {label: set() for label in labels}
+    for stop in selection.intersections:
+        for frame in stop.frames:
+            wanted[frame.camera].add(frame.address.ordinal)
+    exact = {label: {} for label in labels}
+    for label in labels:
+        row = by_label[label]
+        video_id = row["video_id"]
+        ledger = clock.videos[video_id].ledger.frames
+        path = video_paths[label]
+        stream = None
+        progress(f"Decoding exact wand frames: {label} ({len(wanted[label])})")
+        with av.open(str(path)) as container:
+            stream = container.streams.video[0]
+            stream.thread_type = "NONE"
+            rotation = _stream_rotation(stream)
+            for ordinal in sorted(wanted[label]):
+                if ordinal < 0 or ordinal >= len(ledger):
+                    raise WandCalibrationRefusal(f"selected frame {ordinal} is outside {label}'s native ledger")
+                expected_pts = int(ledger[ordinal].pts)
+                container.seek(expected_pts, stream=stream, backward=True, any_frame=False)
+                match = None
+                for frame in container.decode(stream):
+                    if frame.pts == expected_pts:
+                        match = frame
+                        break
+                    if frame.pts is not None and frame.pts > expected_pts:
+                        break
+                if match is None:
+                    raise WandCalibrationRefusal(f"could not decode exact PTS for {label} frame {ordinal}")
+                image = match.to_ndarray(format="bgr24")
+                if rotation:
+                    image = _apply_rotation(image, rotation)
+                detected = detectors[label].detect(image, video_id=video_id, frame_idx=ordinal)
+                markers = {}
+                for detection in detected:
+                    if detection.marker_id in markers:
+                        raise WandCalibrationRefusal(
+                            f"duplicate wand marker {detection.marker_id} in {label} frame {ordinal}"
+                        )
+                    markers[detection.marker_id] = np.asarray(
+                        [[corner.px, corner.py] for corner in detection.corners], dtype=np.float64)
+                exact[label][ordinal] = markers
+                del image, match
+
+    one_frame_poses = []
+    averaged_poses = []
+    stop_records = []
+    used = 0
+    for stop_index, stop in enumerate(selection.intersections, 1):
+        frame_by_camera = {frame.camera: frame for frame in stop.frames}
+        single_obs, average_obs, ordinals, supports, average_frame_counts = {}, {}, {}, {}, {}
+        camera_missing = []
+        for label in labels:
+            frame = frame_by_camera[label]
+            frame_obs = exact[label][frame.address.ordinal]
+            if not frame_obs:
+                camera_missing.append(label)
+                continue
+            single_obs[label] = frame_obs
+            ordinals[label] = frame.address.ordinal
+            supports[label] = frame.support_kind.value
+            run = next((run for run in scan_runs[label]
+                        if run.first_frame <= frame.address.ordinal <= run.last_frame), None)
+            samples_by_marker = {marker: [] for marker in body_corners}
+            if run is not None:
+                for sample in run.samples:
+                    try:
+                        estimate = clock.time_for_frame(clock.address(frame.address.video_id, sample.frame_idx))
+                    except (KeyError, ValueError, IndexError):
+                        continue
+                    if not estimate.usable or estimate.time_s is None or not stop.start_s <= estimate.time_s <= stop.end_s:
+                        continue
+                    for detection in sample.detections:
+                        if detection.marker_id in samples_by_marker:
+                            samples_by_marker[detection.marker_id].append(
+                                np.asarray([[corner.px, corner.py] for corner in detection.corners], dtype=np.float64))
+            averaged_markers = {}
+            frame_counts = {}
+            for marker, frame_corners in samples_by_marker.items():
+                if len(frame_corners) >= 2:
+                    averaged_markers[marker] = np.mean(frame_corners, axis=0)
+                    frame_counts[marker] = len(frame_corners)
+                elif marker in frame_obs:
+                    averaged_markers[marker] = frame_obs[marker]
+                    frame_counts[marker] = 1
+            if averaged_markers:
+                average_obs[label] = averaged_markers
+            average_frame_counts[label] = frame_counts
+        record = {"stop_index": stop_index, "interval_s": [stop.start_s, stop.end_s],
+            "representative_s": stop.representative_s, "cameras": list(stop.cameras),
+            "support_mix": dict(stop.support_mix), "used": not camera_missing,
+            "excluded_reason": "selected_frame_missing_target_marker" if camera_missing else None,
+            "missing_cameras": camera_missing, "average_frame_counts": average_frame_counts}
+        stop_records.append(record)
+        if camera_missing:
+            exclusions["selected_frame_missing_target_marker"] += 1
+            continue
+        used += 1
+        one_frame_poses.append(WandPoseInput(stop_index, stop.representative_s, single_obs, ordinals, supports))
+        averaged_poses.append(WandPoseInput(stop_index, stop.representative_s, average_obs, ordinals, supports))
+
+    body_dictionaries = dict(target.marker_dictionaries)
+    common_args = dict(body_dictionaries=body_dictionaries, tape_baselines_m=tape_baselines_m,
+                       minimum_poses=minimum_poses,
+                       gauge={"kind": "camera-origin", "camera": labels[0]})
+    eligible = [{"stop_index": record["stop_index"], "interval_s": record["interval_s"],
+                 "support_mix": record["support_mix"]} for record in stop_records if record["used"]]
+    try:
+        one_frame = solve_wand_observations(cameras, body_corners, one_frame_poses, **common_args)
+        averaged = solve_wand_observations(cameras, body_corners, averaged_poses, **common_args)
+    except WandCalibrationRefusal as exc:
+        raise WandCalibrationRefusal(str(exc), eligible_poses=eligible,
+                                     exclusions={**exclusions, **exc.exclusions}) from exc
+    single_p95 = one_frame.diagnostics["splits"][0]["held_out"]["rigid_shape_rms_m"]["p95"]
+    average_p95 = averaged.diagnostics["splits"][0]["held_out"]["rigid_shape_rms_m"]["p95"]
+    chosen = averaged if average_p95 is not None and (single_p95 is None or average_p95 <= single_p95) else one_frame
+
+    class ShiftedClock:
+        def __init__(self, camera, shift_s):
+            self.camera, self.shift_s, self.videos = camera, shift_s, clock.videos
+        def address(self, video_id, ordinal):
+            return clock.address(video_id, ordinal)
+        def time_for_frame(self, address):
+            estimate = clock.time_for_frame(address)
+            if estimate.usable and clock.videos[address.video_id].camera_id == by_label[self.camera]["camera_instance_id"]:
+                return replace(estimate, time_s=estimate.time_s + self.shift_s)
+            return estimate
+        def frame_at_time(self, video_id, time_s, *, selection="nearest"):
+            if clock.videos[video_id].camera_id == by_label[self.camera]["camera_instance_id"]:
+                time_s -= self.shift_s
+            return clock.frame_at_time(video_id, time_s, selection=selection)
+
+    sensitivity = []
+    for label in labels:
+        fps = float(by_label[label]["actual_fps"] or by_label[label]["nominal_fps"])
+        for shift in (-1.0 / fps, 1.0 / fps, -0.5, 0.5):
+            shifted = select_stationary_stop_intersections(
+                selected_runs, ShiftedClock(label, shift), guards=guards,
+                provisional_guard_s=provisional_guard_s, minimum_run_s=0.10,
+                minimum_cameras=len(labels),
+            )
+            sensitivity.append({"camera": label, "shift_ms": shift * 1000,
+                "intersections": len(shifted.intersections), "unique_physical_stops": shifted.unique_stop_count,
+                "refusal_reasons": list(shifted.refusal_reasons)})
+
+    aggregate = Counter()
+    for stop in selection.intersections:
+        aggregate.update(dict(stop.support_mix))
+    diagnostics = {
+        "capture_id": capture_id,
+        "sync_config_id": sync_config_id,
+        "marker_body_definition_id": marker_body_definition_id,
+        "provisional_guard_s": provisional_guard_s,
+        "guard_source": "provisional engineering value; no independent physical timing bound",
+        "selected_camera_labels": list(labels),
+        "selected_stop_count": len(selection.intersections),
+        "used_stop_count": used,
+        "stop_records": stop_records,
+        "exclusion_counts": dict(sorted(exclusions.items())),
+        "support_mix": dict(sorted(aggregate.items())),
+        "support_mix_by_subset": selection.support_mix_by_subset,
+        "timeline_shift_sensitivity": sensitivity,
+        "averaging_comparison": {"single_frame_rigid_p95_m": single_p95,
+                                 "averaged_rigid_p95_m": average_p95,
+                                 "selected": "averaged" if chosen is averaged else "single-frame"},
+        "intrinsics": [{"camera_label": camera.label, "intrinsics_id": camera.intrinsics_id,
+                        "provisional": camera.provisional} for camera in cameras],
+        "source_videos": [{"camera_label": label, "path": str(video_paths[label]),
+                           "frame_range": [int(by_label[label]["first_video_frame"]),
+                                           int(by_label[label]["last_video_frame"])],
+                           "index_space_id": clock.videos[by_label[label]["video_id"]].ledger.id}
+                          for label in labels],
+    }
+    return WandCaptureAnalysis(chosen, one_frame, averaged, diagnostics, tuple(cameras),
+        {camera.label: camera.camera_instance_id for camera in cameras}, marker_body_definition_id,
+        capture_id, sync_config_id)

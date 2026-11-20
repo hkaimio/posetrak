@@ -115,9 +115,43 @@ guarantee.
 | Work | Verification before proceeding |
 |---|---|
 | Extract stationary-run and stop-intersection logic | Implemented and tested: box midpoint selection remains unchanged; typed model-backed observed/predicted/unqualified timing, explicit support filtering, guard erosion, native representative frames and changing camera subsets are covered. The 013 replay explains the earlier apparent offset and documents the short-stop difference caused by the prototype's 50 ms endpoint extension. |
-| Assemble and solve a wand calibration job | Scratch-only 013 four-camera and 01/03/04 solves completed with exact native PTS, explicit camera-1 gauge and characterized target scale. Split sensitivity, held-out reprojection/shape checks and tape comparisons are recorded above. Production admission, persistence, disconnected-set refusal and poor-conditioning refusal remain future work. |
-| Store and review candidates | Test atomic persistence, provenance, provisional labelling, refusal without partial rows, and explicit application. Exercise both videos and stored marker inputs and compare their outputs from identical corner data. |
+| Assemble and solve a wand calibration job | Implemented as a capture-level service and `extrinsics wand-video` CLI, including exact native PTS, stop-unique free points, explicit camera-origin gauge, structural refusal gates, whole-stop split checks, optional tape references and detached storage. Four-camera and 01/03/04 013 replays run through the CLI; see `docs/architecture/wand-extrinsics-candidates.md` for current results and limits. |
+| Store and review candidates | Implemented with atomic pose/provenance storage, transfer closure, provisional labelling, refusal without partial rows, and explicit `extrinsics apply`; apply tests cover provisional confirmation and existing-link safety. Stored marker observations remain outside this increment. |
 | Validate with operator data | Calibrate intrinsics for each camera unit and record roughly 12–20 deliberately varied stops of at least 0.7 s, aiming for all cameras in most stops and three or more in every useful stop. Include near and far positions, image-edge coverage, varied orientation and interleaved occlusions. Measure several tape baselines with stated references. Set release thresholds from repeat captures. |
+
+## Implemented service and candidate workflow
+
+The calibration service is `posetrak.calibration.wand_extrinsics`. It accepts a
+capture, a pinned policy time map, a marker-body revision, and an optional camera
+subset. The video adapter scans stationary runs, intersects them through the typed
+clock, fetches selected frames by native PTS, verifies exact PTS, detects identified
+marker corners, and solves both single-frame and within-stop averaged corner inputs.
+The averaged or single-frame result with the lower primary held-out rigid-shape p95
+is selected. Whole-stop primary, alternate, and half-train splits report held-out
+reprojection and rigid-shape metrics, baselines, support mix, tape deltas, and
+timeline-shift stop sensitivity.
+
+The first implementation uses a camera-origin gauge at the first selected camera;
+the characterized wand body supplies metric scale. Structural refusal gates cover
+minimum camera and stop counts, at least three cameras per stop, overlap-graph
+connectivity, per-camera fit-stop counts, image-space span, non-planar marker-body
+geometry, exact source/frame identity, and solver completion. Numerical quality
+values are reported for review; this version does not invent release thresholds
+for reprojection or tape agreement.
+
+`posetrak extrinsics wand-video` is dry by default. `--store` appends an unapplied
+candidate with camera transforms and provenance in one transaction.
+`posetrak extrinsics apply <candidate>` links it to the source capture in a
+separate explicit transaction. A provisional candidate requires
+`--allow-provisional`, and the confirmation is persisted. The candidate metadata
+companion table is documented, versioned, included in transfer closure, and does
+not cause imported candidates to be applied.
+
+The detailed command syntax, gates, diagnostic meanings, provisional limits, and
+storage behavior are documented in
+[`docs/architecture/wand-extrinsics-candidates.md`](../../architecture/wand-extrinsics-candidates.md).
+The 013 replay and its scratch timing-map preparation are recorded in the
+implementation report; they are not physical-accuracy qualification.
 
 ## Operator decisions
 

@@ -20,6 +20,7 @@ Adds commands to the existing ``extrinsics`` group (defined in
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import struct
 from dataclasses import dataclass
@@ -57,9 +58,30 @@ from posetrak.db.manage_marker_body import (
     list_scene_marker_group_names,
     upsert_scene_marker_body,
 )
-from posetrak.cli.session import extrinsics_group, _open_session_required, _resolve
+from posetrak.cli.session import extrinsics_group, _open_session_required, _open_registry, _resolve
 from posetrak.cli._output import print_table
 from posetrak.db.db import set_capture_extrinsics
+from posetrak.calibration.wand_extrinsics import WandCalibrationRefusal, analyze_wand_capture
+from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
+
+
+def _parse_wand_tape_baselines(values):
+    baselines = {}
+    for raw in values:
+        try:
+            pair, distance_text = raw.split("=", 1)
+            labels = pair.split("/")
+            distance = float(distance_text)
+        except (ValueError, TypeError):
+            raise click.BadParameter("expected CAMERA_A/CAMERA_B=METRES") from None
+        if (len(labels) != 2 or not all(labels) or labels[0] == labels[1]
+                or not math.isfinite(distance) or distance <= 0):
+            raise click.BadParameter("expected distinct camera labels and a positive finite distance")
+        key = "/".join(sorted(labels))
+        if key in baselines:
+            raise click.BadParameter(f"duplicate baseline for {key}")
+        baselines[key] = distance
+    return baselines
 
 
 # ---------------------------------------------------------------------------
@@ -673,3 +695,129 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
             f"No scene marker found with label {label!r}{group_str} for this session."
         )
     click.echo(f"Deleted scene marker {label!r}.")
+
+
+@extrinsics_group.command("wand-video")
+@click.option("--capture", required=True, metavar="UUID", help="captures.id (or prefix).")
+@click.option("--sync-config", required=True, metavar="ID_OR_PREFIX",
+              help="Pinned sync_configs.id used to select stationary instants.")
+@click.option("--marker-body", required=True, metavar="ID_OR_PREFIX",
+              help="marker_body_definitions.id (or prefix) for the calibrated wand model.")
+@click.option("--camera", "camera_labels", multiple=True, metavar="LABEL",
+              help="Camera label to include (repeatable); default is every capture camera.")
+@click.option("--workers", type=click.IntRange(1, 24), default=4, show_default=True,
+              help="Maximum concurrent marker-scan workers per video.")
+@click.option("--minimum-poses", type=click.IntRange(10), default=10, show_default=True)
+@click.option("--tape-baseline", "tape_baselines", multiple=True, metavar="A/B=METRES",
+              help="Optional independent tape baseline (repeatable; labels are sorted for matching).")
+@click.option("--store", is_flag=True,
+              help="Store the result as an unapplied candidate. Without this, run a dry analysis.")
+@click.pass_obj
+def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
+                          workers, minimum_poses, tape_baselines, store):
+    """Solve a detached wand-video extrinsics candidate from stationary stops."""
+    session = _open_session_required(obj)
+    registry = _open_registry(obj)
+    try:
+        capture_id = _resolve(session, "captures", capture)
+        config_id = _resolve(session, "sync_configs", sync_config)
+        body_id = _resolve(session, "marker_body_definitions", marker_body)
+        session_row = session.execute(
+            "SELECT session_id FROM captures WHERE id=?", (capture_id,)
+        ).fetchone()
+        if session_row is None:
+            raise click.ClickException(f"Capture not found: {capture}")
+        click.echo("Scanning and solving wand stops; source videos are read-only.")
+        parsed_baselines = _parse_wand_tape_baselines(tape_baselines)
+        try:
+            analysis = analyze_wand_capture(
+                session, registry, capture_id=capture_id, sync_config_id=config_id,
+                marker_body_definition_id=body_id, camera_labels=camera_labels or None,
+                tape_baselines_m=parsed_baselines,
+                workers=workers, minimum_poses=minimum_poses, progress=click.echo,
+            )
+        except WandCalibrationRefusal as exc:
+            click.echo(f"Refused: {exc}", err=True)
+            if exc.exclusions:
+                click.echo("Exclusions: " + ", ".join(
+                    f"{reason}={count}" for reason, count in sorted(exc.exclusions.items())
+                ), err=True)
+            if exc.eligible_poses:
+                click.echo(f"Eligible stop intervals before solve refusal: {len(exc.eligible_poses)}", err=True)
+            raise click.ClickException("no candidate was stored") from exc
+
+        summary = analysis.diagnostics
+        click.echo(
+            f"Selected {summary['used_stop_count']}/{summary['selected_stop_count']} stops; "
+            f"support={summary['support_mix']}; averaging={summary['averaging_comparison']['selected']}"
+        )
+        primary = analysis.selected.diagnostics["splits"][0]["held_out"]
+        reprojection = ", ".join(
+            f"{label}={metrics['p95']:.2f}px (n={metrics['n']})"
+            for label, metrics in sorted(primary["reprojection_px"].items())
+            if metrics["p95"] is not None
+        )
+        rigid_p95 = primary["rigid_shape_rms_m"]["p95"]
+        click.echo(
+            f"Held-out reprojection p95: {reprojection}; rigid-shape p95="
+            f"{rigid_p95 * 1000:.2f} mm" if rigid_p95 is not None
+            else f"Held-out reprojection p95: {reprojection}; rigid-shape p95 unavailable"
+        )
+        for split in analysis.selected.diagnostics["splits"]:
+            baseline_text = "; ".join(
+                f"{pair}={distance:.3f}m" for pair, distance in split["baselines_m"].items()
+            )
+            rigid = split["held_out"]["rigid_shape_rms_m"]["p95"]
+            rigid_text = "n/a" if rigid is None else f"{rigid * 1000:.2f}mm"
+            click.echo(f"{split['name']} baselines: {baseline_text}; rigid-shape p95={rigid_text}")
+        for pair, values in analysis.selected.diagnostics["tape_comparison"].items():
+            click.echo(f"{pair}: estimated={values['estimated_m']:.3f} m "
+                       f"tape={values['tape_m']:.3f} m delta={values['difference_m']:+.3f} m "
+                       f"({values['difference_percent']:+.1f}%)")
+        if not store:
+            click.echo("Dry analysis only; pass --store to create an unapplied candidate.")
+            return
+        candidate_diagnostics = dict(summary)
+        candidate_diagnostics["solver"] = analysis.selected.diagnostics
+        candidate_diagnostics["stops"] = analysis.selected.diagnostics["stops"]
+        try:
+            candidate_id = store_wand_candidate(
+                session, session_id=session_row[0], capture_id=capture_id,
+                sync_config_id=config_id, marker_body_definition_id=body_id,
+                calibration=analysis.selected.calibration,
+                camera_instance_ids=analysis.camera_instance_ids,
+                diagnostics=candidate_diagnostics,
+                provisional=analysis.selected.provisional,
+            )
+        except (ValueError, sqlite3.Error) as exc:
+            raise click.ClickException(f"candidate storage failed atomically: {exc}") from exc
+        click.echo(f"Unapplied candidate: {candidate_id}")
+    finally:
+        session.close()
+        registry.close()
+
+
+@extrinsics_group.command("apply")
+@click.argument("candidate", metavar="ID_OR_PREFIX")
+@click.option("--allow-provisional", is_flag=True,
+              help="Confirm that a candidate based on provisional intrinsics may be linked.")
+@click.pass_obj
+def extrinsics_apply_wand_candidate(obj, candidate, allow_provisional):
+    """Link a reviewed wand candidate to its source capture."""
+    conn = _open_session_required(obj)
+    try:
+        candidate_id = _resolve(conn, "extrinsic_calibrations", candidate)
+        row = conn.execute(
+            "SELECT provisional FROM wand_extrinsic_candidates WHERE extrinsic_calibration_id=?",
+            (candidate_id,),
+        ).fetchone()
+        if row is None:
+            raise click.ClickException(f"Extrinsics calibration {candidate!r} is not a wand candidate")
+        try:
+            capture_id = apply_wand_candidate(conn, candidate_id, allow_provisional=allow_provisional)
+        except (ValueError, sqlite3.Error) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"Linked candidate {candidate_id} to capture {capture_id}; "
+                   f"provisional={bool(row[0])}, confirmation={bool(row[0] and allow_provisional)}")
+    finally:
+        conn.close()

@@ -237,20 +237,61 @@ def scan_stationary_runs(
     with ThreadPoolExecutor(max_workers=n_chunks) as pool:
         samples = [s for chunk in pool.map(scan_chunk, range(n_chunks)) for s in chunk]
 
+    def common_marker_corner_motion(previous: StationarySample, current: StationarySample) -> float | None:
+        """Median pixel displacement for marker corners seen in both samples."""
+        def corners_by_marker(sample: StationarySample) -> dict[tuple[str, str], dict[int, np.ndarray]]:
+            result: dict[tuple[str, str], dict[int, np.ndarray]] = {}
+            for detection in sample.detections:
+                marker_id = str(getattr(detection, "marker_id", ""))
+                marker_type = str(getattr(detection, "marker_type", "aruco"))
+                if not marker_id:
+                    continue
+                points: dict[int, np.ndarray] = {}
+                for corner in detection.corners:
+                    corner_index = getattr(corner, "corner_index", None)
+                    if corner_index is not None:
+                        points[int(corner_index)] = np.asarray([corner.px, corner.py], dtype=np.float64)
+                if len(points) == 4:
+                    result[(marker_type, marker_id)] = points
+            return result
+
+        before = corners_by_marker(previous)
+        after = corners_by_marker(current)
+        displacements = [
+            float(np.linalg.norm(before[key][corner] - after[key][corner]))
+            for key in before.keys() & after.keys()
+            for corner in before[key].keys() & after[key].keys()
+        ]
+        return float(np.median(displacements)) if displacements else None
+
     runs: list[StationaryRun] = []
     run_start = None
+    stationary_edges = 0
+
+    def finish_run(end: int) -> None:
+        nonlocal run_start, stationary_edges
+        if run_start is not None and stationary_edges >= min_run_samples - 1:
+            runs.append(StationaryRun(tuple(samples[run_start:end])))
+        run_start = None
+        stationary_edges = 0
+
     for i in range(1, len(samples)):
         gap = (samples[i].frame_idx - samples[i - 1].frame_idx) > sample_stride * 1.5
-        moved = np.inf if gap else np.linalg.norm(np.asarray(samples[i].centroid) - samples[i - 1].centroid)
+        if gap:
+            finish_run(i)
+            continue
+        moved = common_marker_corner_motion(samples[i - 1], samples[i])
+        if moved is None:
+            # Keep the candidate span intact, but don't count incomparable samples
+            # as evidence of stillness.
+            continue
         if moved <= max_centroid_move_px:
             if run_start is None:
                 run_start = i - 1
+            stationary_edges += 1
         else:
-            if run_start is not None and (i - run_start) >= min_run_samples:
-                runs.append(StationaryRun(tuple(samples[run_start:i])))
-            run_start = None
-    if run_start is not None and (len(samples) - run_start) >= min_run_samples:
-        runs.append(StationaryRun(tuple(samples[run_start:])))
+            finish_run(i)
+    finish_run(len(samples))
     return runs
 
 

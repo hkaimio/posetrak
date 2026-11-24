@@ -154,13 +154,18 @@ def test_unknown_clock_bound_uses_labelled_provisional_guard():
 
 
 def test_scan_retains_detection_samples_and_breaks_on_motion_and_occlusion(monkeypatch):
+    def detections(marker_ids, *, x=0.0, y=0.0):
+        return [SimpleNamespace(marker_id=str(marker_id), corners=[
+            SimpleNamespace(marker_id=str(marker_id), corner_index=corner, px=x + dx, py=y + dy)
+            for corner, (dx, dy) in enumerate(((0, 0), (10, 0), (10, 10), (0, 10)))
+        ]) for marker_id in marker_ids]
+
     class Detector:
         def detect(self, _image, *, video_id, frame_idx):
             if frame_idx == 30:  # one missed sample is an occlusion boundary
                 return []
             x = 18.0 if frame_idx >= 18 else 0.0
-            corner = SimpleNamespace(px=x, py=0.0)
-            return [SimpleNamespace(corners=[corner])]
+            return detections((1,), x=x)
 
     monkeypatch.setattr(box_video, "iter_frames", lambda *_a, **_k: ((n, None) for n in range(0, 60, 6)))
     runs = box_video.scan_stationary_runs("unused", Detector, 0, 60, sample_stride=6,
@@ -170,3 +175,73 @@ def test_scan_retains_detection_samples_and_breaks_on_motion_and_occlusion(monke
     assert [sample.frame_idx for sample in runs[1].samples] == [36, 42, 48, 54]
     assert len(runs[0].samples[0].detections) == 1
     assert [run.representative_frame for run in runs] == [6, 42]
+
+
+def test_scan_keeps_stationary_rig_when_visible_marker_subset_alternates(monkeypatch):
+    # The shared tag corners are stationary; the whole-detection centroid is not.
+    fixed = {
+        1: (0.0, 0.0),
+        2: (100.0, 0.0),
+        3: (200.0, 0.0),
+    }
+
+    class Detector:
+        def detect(self, _image, *, video_id, frame_idx):
+            ids = (1, 2) if (frame_idx // 6) % 2 == 0 else (2, 3)
+            return [detection(marker_id, *fixed[marker_id]) for marker_id in ids]
+
+    def detection(marker_id, x, y):
+        return SimpleNamespace(marker_id=str(marker_id), corners=[
+            SimpleNamespace(marker_id=str(marker_id), corner_index=corner, px=x + dx, py=y + dy)
+            for corner, (dx, dy) in enumerate(((0, 0), (10, 0), (10, 10), (0, 10)))
+        ])
+
+    monkeypatch.setattr(box_video, "iter_frames", lambda *_a, **_k: ((n, None) for n in range(0, 36, 6)))
+    runs = box_video.scan_stationary_runs("unused", Detector, 0, 36, sample_stride=6,
+        max_centroid_move_px=6, min_run_samples=3, workers=1)
+    assert len(runs) == 1
+    assert [sample.frame_idx for sample in runs[0].samples] == [0, 6, 12, 18, 24, 30]
+
+
+def test_scan_does_not_infer_stillness_from_disjoint_marker_ids(monkeypatch):
+    class Detector:
+        def detect(self, _image, *, video_id, frame_idx):
+            marker_id = 1 if (frame_idx // 6) % 2 == 0 else 2
+            return [SimpleNamespace(marker_id=str(marker_id), corners=[
+                SimpleNamespace(marker_id=str(marker_id), corner_index=i, px=x, py=y)
+                for i, (x, y) in enumerate(((0, 0), (10, 0), (10, 10), (0, 10)))
+            ])]
+
+    monkeypatch.setattr(box_video, "iter_frames", lambda *_a, **_k: ((n, None) for n in range(0, 36, 6)))
+    runs = box_video.scan_stationary_runs("unused", Detector, 0, 36, sample_stride=6,
+        max_centroid_move_px=6, min_run_samples=3, workers=1)
+    assert runs == []
+
+
+@pytest.mark.parametrize("transform", ["translation", "rotation"])
+def test_scan_splits_real_translation_and_rotation(monkeypatch, transform):
+    import math
+
+    def detection(moved):
+        base = ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0))
+        if transform == "translation":
+            angle, tx, ty = 0.0, (18.0 if moved else 0.0), 0.0
+        else:
+            angle, tx, ty = (math.pi / 2 if moved else 0.0), 0.0, 0.0
+        corners = []
+        for corner_index, (px, py) in enumerate(base):
+            rx = math.cos(angle) * px - math.sin(angle) * py + tx
+            ry = math.sin(angle) * px + math.cos(angle) * py + ty
+            corners.append(SimpleNamespace(marker_id="1", corner_index=corner_index, px=rx, py=ry))
+        return SimpleNamespace(marker_id="1", corners=corners)
+
+    class Detector:
+        def detect(self, _image, *, video_id, frame_idx):
+            return [detection(frame_idx >= 18)]
+
+    monkeypatch.setattr(box_video, "iter_frames", lambda *_a, **_k: ((n, None) for n in range(0, 60, 6)))
+    runs = box_video.scan_stationary_runs("unused", Detector, 0, 60, sample_stride=6,
+        max_centroid_move_px=6, min_run_samples=3, workers=1)
+    assert len(runs) == 2
+    assert [s.frame_idx for s in runs[0].samples] == [0, 6, 12]
+    assert [s.frame_idx for s in runs[1].samples] == [18, 24, 30, 36, 42, 48, 54]

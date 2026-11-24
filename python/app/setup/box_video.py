@@ -282,8 +282,10 @@ def scan_stationary_runs(
             continue
         moved = common_marker_corner_motion(samples[i - 1], samples[i])
         if moved is None:
-            # Keep the candidate span intact, but don't count incomparable samples
-            # as evidence of stillness.
+            # Without shared marker identity, movement cannot be ruled out.
+            # Close the run conservatively; the next comparable edge may start
+            # a new one at the current sample.
+            finish_run(i)
             continue
         if moved <= max_centroid_move_px:
             if run_start is None:

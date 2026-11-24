@@ -203,19 +203,41 @@ def test_scan_keeps_stationary_rig_when_visible_marker_subset_alternates(monkeyp
     assert [sample.frame_idx for sample in runs[0].samples] == [0, 6, 12, 18, 24, 30]
 
 
-def test_scan_does_not_infer_stillness_from_disjoint_marker_ids(monkeypatch):
+def test_scan_splits_spans_at_disjoint_marker_ids(monkeypatch):
     class Detector:
         def detect(self, _image, *, video_id, frame_idx):
-            marker_id = 1 if (frame_idx // 6) % 2 == 0 else 2
+            marker_id = 1 if frame_idx <= 12 else 2
             return [SimpleNamespace(marker_id=str(marker_id), corners=[
-                SimpleNamespace(marker_id=str(marker_id), corner_index=i, px=x, py=y)
+                SimpleNamespace(marker_id=str(marker_id), corner_index=i, px=x + (100 if marker_id == 2 else 0), py=y)
                 for i, (x, y) in enumerate(((0, 0), (10, 0), (10, 10), (0, 10)))
             ])]
 
-    monkeypatch.setattr(box_video, "iter_frames", lambda *_a, **_k: ((n, None) for n in range(0, 36, 6)))
-    runs = box_video.scan_stationary_runs("unused", Detector, 0, 36, sample_stride=6,
+    monkeypatch.setattr(box_video, "iter_frames", lambda *_a, **_k: ((n, None) for n in range(0, 42, 6)))
+    runs = box_video.scan_stationary_runs("unused", Detector, 0, 42, sample_stride=6,
         max_centroid_move_px=6, min_run_samples=3, workers=1)
-    assert runs == []
+    assert [[sample.frame_idx for sample in run.samples] for run in runs] == [
+        [0, 6, 12], [18, 24, 30, 36]
+    ]
+
+
+def test_scan_does_not_bridge_movement_between_disjoint_marker_samples(monkeypatch):
+    class Detector:
+        def detect(self, _image, *, video_id, frame_idx):
+            marker_id = 1 if frame_idx <= 12 else 2
+            # Tag 2 is seen only after the wand moved to a different image area.
+            x = 0 if marker_id == 1 else 240
+            return [SimpleNamespace(marker_id=str(marker_id), corners=[
+                SimpleNamespace(marker_id=str(marker_id), corner_index=i, px=x + dx, py=y)
+                for i, (dx, y) in enumerate(((0, 0), (10, 0), (10, 10), (0, 10)))
+            ])]
+
+    monkeypatch.setattr(box_video, "iter_frames", lambda *_a, **_k: ((n, None) for n in range(0, 42, 6)))
+    runs = box_video.scan_stationary_runs("unused", Detector, 0, 42, sample_stride=6,
+        max_centroid_move_px=6, min_run_samples=3, workers=1)
+    assert [[sample.frame_idx for sample in run.samples] for run in runs] == [
+        [0, 6, 12], [18, 24, 30, 36]
+    ]
+    assert not any(run.first_frame < 18 <= run.last_frame for run in runs)
 
 
 @pytest.mark.parametrize("transform", ["translation", "rotation"])

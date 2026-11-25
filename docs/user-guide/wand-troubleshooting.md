@@ -1,0 +1,19 @@
+# Wand synchronization — troubleshooting
+
+> **Status: outline.** Entries are added as real failures are met; each entry states the
+> symptom, the likely cause and what to do.
+
+| Symptom | Likely cause | What to do |
+|---|---|---|
+| Most or all cameras fail to decode | Wand model out of date after a mechanical change | Repeat the model recalibration |
+| A marker is missing from the calibrated body | It was never seen together with a linked marker | Repeat the orbit take; the check must show all markers linked |
+| A marker is only found with special detector settings | Marker too small, oblique or blurred in the orbit | Re-record with larger views; do not use special settings in production |
+| One camera gets no accepted clock | Wand seen edge-on or too small from that camera | Move the camera or the wand; see the capture protocol |
+| Result marked "partial" or "needs attention" | Gaps in decoded stretches, or an excluded camera | Review the stretches; select with acknowledgements or re-capture |
+| Predicted stretches shown for a long gap | Gap is beyond tested evidence | Treat the labelled stretch as unqualified |
+| Extrinsics solve refused | Too few usable stops or poor geometry | See the refusal text; record more stops |
+| Ground frame not built | No floor-reference stop, or no measured floor offset | Record the reference stop; store the floor offset |
+| Video file refuses to open | Incomplete copy (`.part`) | Copy the whole file again |
+| Readout of a phone or action camera looks implausible | Software processing (stabilization, lens correction) changes what an image row means | Turn stabilization off; treat the value as diagnostic only |
+
+See also: [Optical synchronization](wand-sync.md).

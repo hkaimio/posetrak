@@ -11,6 +11,8 @@ import sqlite3
 from itertools import combinations
 from typing import Mapping, Sequence
 
+from math import isfinite
+
 import cv2
 import numpy as np
 import yaml
@@ -91,6 +93,8 @@ class WandCaptureAnalysis:
     capture_id: str
     sync_config_id: str
     candidate_calibration: object | None = None
+    start_s: float | None = None
+    end_s: float | None = None
 
 
 def _matrix(value, shape, name):
@@ -455,6 +459,67 @@ def solve_wand_observations(
     return WandSolve(primary["calibration"], diagnostics, diagnostics["provisional"])
 
 
+def _validate_solve_range(start_s, end_s):
+    if start_s is None and end_s is None:
+        return
+    if (start_s is None or end_s is None or not isfinite(start_s)
+            or not isfinite(end_s) or start_s >= end_s):
+        raise WandCalibrationRefusal("wand solve range requires finite shared times with start before end")
+
+
+def _scan_ranges(clock, rows, start_s, end_s):
+    from posetrak.sync.values import SupportKind
+
+    bounds = {}
+    spans = {}
+    for label, row in rows.items():
+        video_id = row["video_id"]
+        if video_id not in clock.videos:
+            raise WandCalibrationRefusal(f"pinned clock has no native ledger for camera {label}")
+        first, end = int(row["first_video_frame"]), int(row["last_video_frame"]) + 1
+        if start_s is None:
+            spans[label] = [(first, end)]
+            continue
+        times = []
+        selected = []
+        qualified = False
+        end = min(end, len(clock.videos[video_id].ledger.frames))
+        for ordinal in range(first, end):
+            estimate = clock.time_for_frame(clock.address(video_id, ordinal))
+            if not estimate.usable or estimate.time_s is None:
+                continue
+            time_s = estimate.time_s
+            times.append(time_s)
+            if start_s <= time_s < end_s:
+                if selected and selected[-1][1] == ordinal:
+                    selected[-1] = (selected[-1][0], ordinal + 1)
+                else:
+                    selected.append((ordinal, ordinal + 1))
+                qualified |= estimate.support_kind in (SupportKind.OBSERVED, SupportKind.PREDICTED)
+        fps = float(row["actual_fps"] or row["nominal_fps"] or 0)
+        if times and fps > 0:
+            bounds[label] = (min(times), max(times) + 1 / fps)
+        spans[label] = selected if qualified else []
+    if start_s is not None:
+        if (not bounds or start_s < min(x[0] for x in bounds.values()) - 1e-9
+                or end_s > max(x[1] for x in bounds.values()) + 1e-9):
+            raise WandCalibrationRefusal("wand solve range is outside the take")
+        for label, ranges in spans.items():
+            if not ranges:
+                raise WandCalibrationRefusal(f"wand solve range has no qualified frames for {label}")
+    return spans
+
+
+def _scan_selected_runs(scan, path, detector, ranges, workers, progress):
+    return [
+        run
+        for lo, hi in ranges
+        for run in scan(path, lambda: detector, lo, hi, sample_stride=6,
+                        max_centroid_move_px=6.0, min_run_samples=3,
+                        progress=progress, workers=max(1, min(4, workers)))
+    ]
+
+
 def analyze_wand_capture(
     session: sqlite3.Connection,
     registry: sqlite3.Connection,
@@ -471,6 +536,8 @@ def analyze_wand_capture(
     ground_minimum_hold_s: float = DEFAULT_GROUND_MINIMUM_HOLD_S,
     ground_minimum_cameras: int = DEFAULT_GROUND_MINIMUM_CAMERAS,
     excluded_stops: Mapping[int, str] | None = None,
+    start_s: float | None = None,
+    end_s: float | None = None,
     cancel_event=None,
     progress=lambda _message: None,
 ) -> WandCaptureAnalysis:
@@ -481,6 +548,7 @@ def analyze_wand_capture(
     """
     import av
 
+    _validate_solve_range(start_s, end_s)
     operator_exclusions = {}
     for index, reason in (excluded_stops or {}).items():
         try:
@@ -553,6 +621,7 @@ def analyze_wand_capture(
     if len(labels) < 3:
         raise WandCalibrationRefusal("at least three camera videos are required")
 
+    scan_ranges = _scan_ranges(clock, {label: by_label[label] for label in labels}, start_s, end_s)
     cameras = []
     video_paths = {}
     scan_runs = {}
@@ -592,9 +661,8 @@ def analyze_wand_capture(
             raise WandCalibrationRefusal(f"no frame rate is available for {label}")
         period = 1.0 / fps
         report(f"Scanning stationary wand runs: {label}")
-        runs = scan_stationary_runs(str(path), lambda d=detector: d, first, end,
-            sample_stride=6, max_centroid_move_px=6.0, min_run_samples=3,
-            progress=lambda message: report(f"{label}: {message}"), workers=max(1, min(4, workers)))
+        runs = _scan_selected_runs(scan_stationary_runs, str(path), detector, scan_ranges[label],
+                                   workers, lambda message: report(f"{label}: {message}"))
         scan_runs[label] = runs
         ledger_id = clock.videos[video_id].ledger.id
         bindings[label] = [CameraRunBinding(label, video_id, ledger_id, run, period) for run in runs]
@@ -933,7 +1001,7 @@ def analyze_wand_capture(
                     diagnostics["coordinate_frame"] = "wand-ground"
     return WandCaptureAnalysis(chosen, one_frame, averaged, diagnostics, tuple(cameras),
         {camera.label: camera.camera_instance_id for camera in cameras}, marker_body_definition_id,
-        capture_id, sync_config_id, candidate_calibration)
+        capture_id, sync_config_id, candidate_calibration, start_s, end_s)
 
 
 def _triangulated_reference_points(pose, calibration, body_corners):

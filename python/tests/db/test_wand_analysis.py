@@ -421,11 +421,12 @@ def test_public_open_upgrades_manifest_storage_without_legacy_selection(
     config = store_wand_candidate(conn, "capture", bundle)
     conn.execute("DROP TABLE capture_sync_selections")
     conn.execute("DROP TABLE sync_wand_analyses")
+    conn.execute("DROP TABLE wand_extrinsic_candidates")
     conn.execute("PRAGMA user_version=77")
     conn.commit()
     reopened = open_session(tmp_path / "session.db")
     try:
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 80
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 81
         assert reopened.execute("SELECT count(*) FROM trial_sync_config_pointers").fetchone()[0] == 0
         assert selected_wand_config_id(reopened, "capture") is None
         assert reopened.execute(
@@ -654,6 +655,10 @@ def test_refinement_overlay_keeps_parent_clock_and_inherits_outside_range(stored
     scratch = {"videos": {vid: {**deepcopy(base), "intervals": [replacement]}},
                "provenance": before["provenance"]}
     measurement = _apply_refinement(deepcopy(before), scratch)
+    from posetrak.sync.identity import frame_ledger_id
+    ledger = measurement["videos"][vid]["ledger"]
+    ledger["decoder"] += "-alternate"
+    ledger["id"] = frame_ledger_id(ledger)
     ranges = {vid: (NativeRange(domain, first, end),)}
     directory = tmp_path / "measured" / "video-000"
     directory.mkdir(parents=True)
@@ -674,6 +679,7 @@ def test_refinement_overlay_keeps_parent_clock_and_inherits_outside_range(stored
         parent, TimeMap(measurement), ranges, parent_id, result, directory.parent,
     )
     assert counts[vid]["after"]["observed"] == 1
+    assert overlay["videos"][vid]["ledger"] == base["ledger"]
     child = import_time_map(conn, "capture", overlay, verify_sources=False)
     assert conn.execute("SELECT count(*) FROM sync_time_intervals WHERE sync_config_id=?",
                         (child,)).fetchone()[0] == 1
@@ -711,3 +717,34 @@ def test_refinement_overlay_keeps_parent_clock_and_inherits_outside_range(stored
         )
         assert native.returncode == 0, native.stderr
         assert json.loads(native.stdout) == values
+
+
+
+@pytest.mark.parametrize("field,expected", [
+    ("pts", r"frames\[1\]\.pts"),
+    ("source_sha256", "source_sha256"),
+    ("transform_id", "transform_id"),
+    ("id", "measurement.id"),
+    ("translations", "translations"),
+])
+def test_refinement_refuses_changed_ledger_identity(field, expected):
+    from copy import deepcopy
+    from posetrak.analysis.wand_refinement import _require_equivalent_ledgers
+    from posetrak.sync.identity import frame_ledger_id
+    from posetrak.sync.time_map import make_ledger
+
+    first = make_ledger("source", [
+        {"ordinal": i, "pts": i, "time_base": "1/120", "pts_segment": 0}
+        for i in range(3)
+    ], decoder="original")
+    second = deepcopy(first)
+    if field == "pts":
+        second["frames"][1]["pts"] = 30
+    elif field == "translations":
+        second[field] = [{"id": "different-space"}]
+    else:
+        second[field] = "changed"
+    if field != "id":
+        second["id"] = frame_ledger_id(second)
+    with pytest.raises(ValueError, match=expected):
+        _require_equivalent_ledgers(first, second, "video")

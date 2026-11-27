@@ -83,6 +83,14 @@ Query reasons include `ok`, `outside_tested_envelope`, `reference_approximation`
 and may carry a reason such as `outside_tested_envelope`; consumers display their
 support label rather than treating them as timing failures.
 
+## Refinement ledger equivalence
+
+Refinement validates each ledger's declared digest against its own serialized
+identity. It then compares the source hash, stream, transform, ordered native
+frame rows (including time base and PTS segment), and translations exactly.
+Decoder labels remain provenance. Once the content matches, the child retains
+the parent's ledger and ID.
+
 ## Native-ledger digest bytes
 
 `native-frame-ledger-digest-v1` preserves existing ledger identities. Its exact

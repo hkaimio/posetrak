@@ -32,7 +32,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 23
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 80
+SESSION_SCHEMA_VERSION: Final[int] = 81
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -2982,6 +2982,10 @@ def open_session(path: Path) -> sqlite3.Connection:
         actual = 79
     if actual == 79:
         _migrate_session_v79_to_v80(conn)
+        actual = 80
+    if actual == 80:
+        sql = (_DB_DIR / "migrations" / "041_wand_extrinsic_range.sql").read_text(encoding="utf-8")
+        conn.executescript("BEGIN IMMEDIATE;\n" + sql + "\nPRAGMA user_version=81;\nCOMMIT;")
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

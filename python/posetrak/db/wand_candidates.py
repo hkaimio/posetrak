@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime
 import json
+from math import isfinite
 import sqlite3
 import struct
 
@@ -23,8 +24,14 @@ def store_wand_candidate(
     camera_instance_ids: dict[str, str],
     diagnostics: dict,
     provisional: bool,
+    start_s: float | None = None,
+    end_s: float | None = None,
 ) -> str:
     """Atomically store an unapplied pose set, camera entries and provenance."""
+    if start_s is not None or end_s is not None:
+        if (start_s is None or end_s is None or not isfinite(start_s)
+                or not isfinite(end_s) or start_s >= end_s):
+            raise ValueError("wand candidate range requires finite shared times with start before end")
     capture = conn.execute(
         "SELECT session_id FROM captures WHERE id = ?", (capture_id,)
     ).fetchone()
@@ -67,9 +74,9 @@ def store_wand_candidate(
         conn.execute(
             "INSERT INTO wand_extrinsic_candidates "
             "(extrinsic_calibration_id,capture_id,sync_config_id,marker_body_definition_id,"
-            "diagnostics_json,provisional) VALUES (?,?,?,?,?,?)",
+            "diagnostics_json,provisional,start_s,end_s) VALUES (?,?,?,?,?,?,?,?)",
             (candidate_id, capture_id, sync_config_id, marker_body_definition_id,
-             metadata, int(provisional)),
+             metadata, int(provisional), start_s, end_s),
         )
     return candidate_id
 

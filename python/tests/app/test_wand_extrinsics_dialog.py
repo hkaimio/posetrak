@@ -86,6 +86,7 @@ def _analysis():
     return SimpleNamespace(
         capture_id="cap1", sync_config_id="sync1", marker_body_id="body1",
         camera_instance_ids=["cam1"], selected=selected, candidate_calibration=None,
+        start_s=2.0, end_s=3.5,
         diagnostics={
             "ground_stop_proposal": {"proposals": [{
                 "index": 4, "start_s": 2.0, "end_s": 3.0,
@@ -261,3 +262,12 @@ def test_floor_stop_confirmation_uses_ascii_range_and_explains_attestation():
     assert "level floor" in text
     assert "attest" in text
     assert "–" not in text
+
+
+
+def test_candidate_review_labels_solve_range(qapp, dialog_inputs):
+    dialog = _dialog(qapp, dialog_inputs)
+    analysis = _analysis()
+    assert "Solve range: [2, 3.5) s" in dialog._format_summary(analysis)
+    analysis.start_s = analysis.end_s = None
+    assert "Solve range: whole take" in dialog._format_summary(analysis)

@@ -107,6 +107,29 @@ def refine(session, capture_id, parent_id, start_s, end_s, *, request, sources, 
                 trial_id=trial_id, effective=set_effective, cameras=diagnostics)
 
 
+def _require_equivalent_ledgers(parent, measured, video_id):
+    from posetrak.sync.identity import frame_ledger_id
+
+    def refuse(field):
+        raise ValueError(f"Refinement native ledger differs from parent for {video_id}: {field}")
+
+    for label, ledger in (("parent", parent), ("measurement", measured)):
+        if ledger["id"] != frame_ledger_id(ledger):
+            refuse(f"{label}.id")
+    for field in ("source_sha256", "stream_index", "transform_id"):
+        if parent[field] != measured[field]:
+            refuse(field)
+    first, second = parent["frames"], measured["frames"]
+    if len(first) != len(second):
+        refuse("frames.length")
+    for index, (a, b) in enumerate(zip(first, second)):
+        for field in ("time_base", "ordinal", "pts", "pts_segment"):
+            if a[field] != b[field]:
+                refuse(f"frames[{index}].{field}")
+    if parent["translations"] != measured["translations"]:
+        refuse("translations")
+
+
 def build_refinement_overlay(parent, measurement, ranges, parent_id, result, bundle):
     """Only promote measured frames that agree with the unchanged parent clock."""
     import numpy as np
@@ -134,8 +157,7 @@ def build_refinement_overlay(parent, measurement, ranges, parent_id, result, bun
     for vid, spans in ranges.items():
         base = base_doc["videos"][vid]
         measured = measured_doc["videos"][vid]
-        if measured["ledger"] != base["ledger"]:
-            raise ValueError(f"Refinement native ledger differs from parent for {vid}")
+        _require_equivalent_ledgers(base["ledger"], measured["ledger"], vid)
         index, video_result = results[vid]
         before = dict.fromkeys(labels, 0)
         after = dict.fromkeys(labels, 0)

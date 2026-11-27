@@ -710,6 +710,8 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
               help="Camera label to include (repeatable); default is every capture camera.")
 @click.option("--workers", type=click.IntRange(1, 24), default=4, show_default=True,
               help="Maximum concurrent marker-scan workers per video.")
+@click.option("--from-time", "start_s", type=float, help="Inclusive start on the pinned shared clock, in seconds.")
+@click.option("--to-time", "end_s", type=float, help="Exclusive end on the pinned shared clock, in seconds.")
 @click.option("--minimum-poses", type=click.IntRange(10), default=10, show_default=True)
 @click.option("--ground-stop", metavar="INDEX_OR_TIME",
               help="Explicitly confirm a proposed stationary interval was flat on the floor; use proposal index or time:<seconds>.")
@@ -722,7 +724,7 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
 @click.pass_obj
 def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
                           workers, minimum_poses, ground_stop, ground_minimum_hold,
-                          ground_minimum_cameras, tape_baselines, store):
+                          ground_minimum_cameras, tape_baselines, store, start_s, end_s):
     """Solve a detached wand-video extrinsics candidate from stationary stops."""
     session = _open_session_required(obj)
     registry = _open_registry(obj)
@@ -745,6 +747,7 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
                 workers=workers, minimum_poses=minimum_poses, ground_stop=ground_stop,
                 ground_minimum_hold_s=ground_minimum_hold,
                 ground_minimum_cameras=ground_minimum_cameras, progress=click.echo,
+                start_s=start_s, end_s=end_s,
             )
         except WandCalibrationRefusal as exc:
             click.echo(f"Refused: {exc}", err=True)
@@ -757,6 +760,8 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
             raise click.ClickException("no candidate was stored") from exc
 
         summary = analysis.diagnostics
+        click.echo(f"Solve range: [{start_s:g}, {end_s:g}) s" if start_s is not None
+                   else "Solve range: whole take")
         proposal = summary.get("ground_stop_proposal", {})
         for row in proposal.get("proposals", []):
             click.echo(
@@ -820,6 +825,7 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
                 camera_instance_ids=analysis.camera_instance_ids,
                 diagnostics=candidate_diagnostics,
                 provisional=analysis.selected.provisional,
+                start_s=start_s, end_s=end_s,
             )
         except (ValueError, sqlite3.Error) as exc:
             raise click.ClickException(f"candidate storage failed atomically: {exc}") from exc

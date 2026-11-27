@@ -689,7 +689,9 @@ class WandExtrinsicsDialog(QDialog):
         diag = analysis.selected.diagnostics
         primary = diag.get("splits", [{}])[0]
         held = primary.get("held_out", {})
-        lines = ["Held-out reprojection p95:"]
+        start_s, end_s = analysis.start_s, analysis.end_s
+        range_text = "whole take" if start_s is None else f"[{start_s:g}, {end_s:g}) s"
+        lines = [f"Solve range: {range_text}", "Held-out reprojection p95:"]
         for label, metrics in sorted(held.get("reprojection_px", {}).items()):
             p95 = metrics.get("p95")
             lines.append(
@@ -761,6 +763,7 @@ class WandExtrinsicsDialog(QDialog):
                 calibration=self._analysis.candidate_calibration or self._analysis.selected.calibration,
                 camera_instance_ids=self._analysis.camera_instance_ids,
                 diagnostics=diagnostics, provisional=self._analysis.selected.provisional,
+                start_s=self._analysis.start_s, end_s=self._analysis.end_s,
             )
         except (ValueError, sqlite3.Error) as exc:
             self._status.setText(f"Candidate storage failed atomically: {exc}")

@@ -166,6 +166,14 @@ _RIG_MARKER_COLOR = QColor(230, 60, 220)
 _RIG_CORNER_NAME_RE = re.compile(r"^rig_(.+)_c(\d+)$")
 
 
+_EXTRINSIC_SOLVE_RANGE_SQL = (
+    "(SELECT printf(' [%g, %g) s', w.start_s, w.end_s) "
+    "FROM wand_extrinsic_candidates w "
+    "WHERE w.extrinsic_calibration_id=extrinsic_calibrations.id "
+    "AND w.start_s IS NOT NULL) AS solve_range"
+)
+
+
 def _parse_rig_corner_name(name: str) -> tuple[str, int] | None:
     m = _RIG_CORNER_NAME_RE.match(name)
     if m is None:
@@ -4354,7 +4362,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
     def _on_load_from_db(self) -> None:
         """Pick an existing calibration from the DB and load it into the current states."""
         rows = self._conn.execute(
-            "SELECT id, calibrated_at, method, rms_error"
+            f"SELECT id, calibrated_at, method, rms_error, {_EXTRINSIC_SOLVE_RANGE_SQL}"
             " FROM extrinsic_calibrations"
             " WHERE session_id = ?"
             " ORDER BY calibrated_at DESC",
@@ -4372,7 +4380,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         for r in rows:
             rms = f"  rms={r['rms_error']:.3f}" if r["rms_error"] is not None else ""
             combo.addItem(
-                f"{r['calibrated_at']}  [{r['method'] or '?'}]{rms}  ({r['id'][:8]}…)",
+                f"{r['calibrated_at']}  [{r['method'] or '?'}]{r['solve_range'] or ''}{rms}  ({r['id'][:8]}…)",
                 r["id"],
             )
         btn_ok = QPushButton("Load")
@@ -4757,7 +4765,7 @@ class ExtrinsicsStatusDialog(QDialog):
                     # calibrations, showing any one of them is a reasonable
                     # fallback for a status display.
                     calib = self._conn.execute(
-                        "SELECT id, calibrated_at, method FROM extrinsic_calibrations "
+                        f"SELECT id, calibrated_at, method, {_EXTRINSIC_SOLVE_RANGE_SQL} FROM extrinsic_calibrations "
                         "WHERE id = ?",
                         (next(iter(calib_ids)),),
                     ).fetchone()
@@ -4792,7 +4800,7 @@ class ExtrinsicsStatusDialog(QDialog):
             self._summary_label.setText("No extrinsics calibration linked to this capture yet.")
         else:
             date = (calib["calibrated_at"] or "")[:10]
-            method = calib["method"] or "?"
+            method = (calib["method"] or "?") + (calib["solve_range"] or "")
             self._summary_label.setText(
                 f"{n_solved} / {n_total} camera(s) solved  ·  {method}  ·  {date}"
             )
@@ -5020,13 +5028,13 @@ class ExtrinsicsImportWidget(QWidget):
             self._existing_label.setVisible(False)
             return
         rows = self._conn.execute(
-            "SELECT id, calibrated_at, method FROM extrinsic_calibrations"
+            f"SELECT id, calibrated_at, method, {_EXTRINSIC_SOLVE_RANGE_SQL} FROM extrinsic_calibrations"
             " ORDER BY calibrated_at DESC"
         ).fetchall()
         if not rows:
             self._existing_label.setVisible(False)
             return
-        parts = [f"{r['calibrated_at']}  [{r['method'] or '?'}]  {r['id'][:8]}…" for r in rows]
+        parts = [f"{r['calibrated_at']}  [{r['method'] or '?'}]{r['solve_range'] or ''}  {r['id'][:8]}…" for r in rows]
         self._existing_label.setText("Existing calibrations: " + " | ".join(parts))
         self._existing_label.setVisible(True)
 

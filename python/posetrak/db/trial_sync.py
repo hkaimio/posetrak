@@ -23,6 +23,14 @@ def capture_camera_labels(session, capture_id):
     return {row[0]: row[1] for row in rows}
 
 
+def cameras_with_extrinsics(session, capture_id):
+    """Ids of the camera instances placed by the extrinsics calibration applied to a capture."""
+    rows = session.execute(
+        "SELECT e.camera_instance_id FROM captures c JOIN extrinsic_entries e "
+        "ON e.extrinsic_calibration_id = c.extrinsic_calibration_id WHERE c.id = ?", (capture_id,))
+    return {row[0] for row in rows}
+
+
 def trial_config_choices(session, capture_id):
     """The configurations a new trial can use: the capture selection and its descendants.
 

@@ -6,8 +6,9 @@ import pytest
 
 from app.setup.multi_video_scrubber import MultiVideoScrubber
 from app.setup.policy_scrub import PolicyScrubber, capture_sync_config
-from app.ui.content_panels import CapturePanel
+from app.ui.content_panels import CapturePanel, _NewTrialDialog
 from posetrak.db.db import create_session
+from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.time_maps import import_time_map
 from tests.app.conftest import REVIEW_VIDEO_FRAMES as _FRAMES
 from tests.app.conftest import REVIEW_VIDEO_RATE as _RATE
@@ -231,12 +232,122 @@ def test_refresh_follows_the_selected_configuration(qapp, tmp_path, videos):
         shown = panel._scrubber
         panel._refresh_sync()
         assert panel._scrubber is shown  # unchanged timing is not reloaded
-        assert panel.layout().itemAt(0).widget() is shown
+        assert panel.layout().itemAt(1).widget() is shown
         conn.execute("UPDATE capture_sync_selections SET sync_config_id='legacy'")
         panel._refresh_sync()
         assert type(panel._scrubber) is MultiVideoScrubber
         assert panel._scrubber.sync_table is not None
-        assert panel.layout().itemAt(0).widget() is panel._scrubber
+        assert panel.layout().itemAt(1).widget() is panel._scrubber
+    finally:
+        panel.shutdown()
+        conn.close()
+
+
+# -- timing config box --------------------------------------------------
+
+
+def _select(conn, config_id):
+    conn.execute(
+        "INSERT INTO capture_sync_selections VALUES ('capture',?) "
+        "ON CONFLICT(capture_id) DO UPDATE SET sync_config_id=excluded.sync_config_id",
+        (config_id,))
+
+
+def _refinement_of(conn, videos, parent_id):
+    """A child of *parent_id* that qualifies every frame of both cameras."""
+    document = SyncConfigRepository(conn).load_policy(parent_id).clock().document
+    return import_time_map(conn, "capture", {
+        **document,
+        "videos": {
+            video_id: {**document["videos"][video_id],
+                       "intervals": [_interval(0, _FRAMES, "observed")]}
+            for video_id in videos
+        },
+        "provenance": {"parent_sync_config_id": parent_id},
+    }, verify_sources=False)
+
+
+def _box_items(panel):
+    box = panel._config_box
+    return [box.itemData(i) for i in range(box.count())]
+
+
+@pytest.fixture
+def refined_panel(qapp, tmp_path, videos):
+    conn = _session(tmp_path, videos)
+    parent = _import_policy(conn, videos)
+    _select(conn, parent)
+    child = _refinement_of(conn, videos, parent)
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    panel._scrubber.load_timing()
+    yield panel, conn, parent, child
+    panel.shutdown()
+    conn.close()
+
+
+def test_config_box_defaults_to_the_selection(refined_panel):
+    panel, _, parent, child = refined_panel
+
+    assert not panel._config_row.isHidden()
+    assert _box_items(panel) == [parent, child]
+    assert panel._config_box.currentData() == panel._scrubber.config_id == parent
+    assert panel._config_box.currentText() == f"{parent[:8]} · policy map · selected"
+
+
+def test_choosing_a_config_reloads_the_scrubber_and_keeps_the_marks(
+        qapp, refined_panel, monkeypatch):
+    panel, _, parent, child = refined_panel
+    scrubber = panel._scrubber
+    scrubber.seek_synced(scrubber.time_range_s[1])
+    panel._mark_start()
+    start, parent_end = panel._start_s, scrubber.time_range_s[1]
+
+    panel._config_box.setCurrentIndex(1)
+    shown = panel._scrubber
+    shown.load_timing()
+    _wait_frames(qapp, shown)
+
+    assert shown is not scrubber and shown.config_id == child
+    assert panel.layout().itemAt(1).widget() is shown
+    assert shown.time_range_s[1] > parent_end
+    assert panel._start_s == start
+    shown.seek_synced(shown.time_range_s[1])
+    panel._mark_end()
+    assert panel._end_s == shown.time_range_s[1]
+
+    opened = []
+    monkeypatch.setattr(_NewTrialDialog, "exec", lambda self: opened.append(
+        (self._config.currentData(), self._start.value(), self._end.value())))
+    panel._open_new_trial_dialog()
+    assert opened == [(child, pytest.approx(start, abs=1e-3),
+                       pytest.approx(panel._end_s, abs=1e-3))]
+
+
+def test_refresh_keeps_the_chosen_config_until_the_selection_changes(refined_panel):
+    panel, conn, parent, child = refined_panel
+    panel._config_box.setCurrentIndex(1)
+    shown = panel._scrubber
+
+    newer = _refinement_of(conn, ("video-a", "video-b"), child)
+    panel._refresh_sync()
+
+    assert panel._scrubber is shown
+    assert _box_items(panel) == [parent, child, newer]
+    assert panel._config_box.currentData() == child
+
+    _select(conn, newer)
+    panel._refresh_sync()
+
+    assert panel._scrubber.config_id == panel._config_box.currentData() == newer
+    assert _box_items(panel) == [newer]
+
+
+def test_legacy_capture_has_no_config_box(qapp, tmp_path, videos):
+    conn = _session(tmp_path, videos)
+    _legacy_config(conn, videos)
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    try:
+        assert panel._config_row.isHidden()
     finally:
         panel.shutdown()
         conn.close()

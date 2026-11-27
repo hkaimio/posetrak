@@ -20,6 +20,10 @@ import pytest
 from posetrak.detection.backends import construct_with_corrupt_checkpoint_retry
 
 
+class InvalidProtobuf(RuntimeError):
+    pass
+
+
 def test_returns_factory_result_on_success() -> None:
     assert construct_with_corrupt_checkpoint_retry(lambda: 42, "https://example/x.onnx") == 42
 
@@ -39,7 +43,7 @@ def test_retries_once_after_clearing_stale_cache_files(
     def factory() -> str:
         calls["n"] += 1
         if calls["n"] == 1:
-            raise RuntimeError("simulated onnxruntime InvalidProtobuf")
+            raise InvalidProtobuf("invalid model bytes")
         return "ok"
 
     result = construct_with_corrupt_checkpoint_retry(factory, "https://example/model.onnx")
@@ -49,22 +53,25 @@ def test_retries_once_after_clearing_stale_cache_files(
     assert not stale.exists()
 
 
-def test_reraises_original_error_when_nothing_to_clean_up(
-    monkeypatch: pytest.MonkeyPatch,
+def test_preserves_cache_on_import_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    cached = tmp_path / "model.onnx"
+    cached.write_bytes(b"valid")
     monkeypatch.setattr(
         "posetrak.detection.backends._rtmlib_checkpoint_cache_paths",
-        lambda url: [],
+        lambda url: [cached],
     )
     calls = {"n": 0}
 
     def factory() -> None:
         calls["n"] += 1
-        raise RuntimeError("real failure, not a corrupt-cache one")
+        raise ImportError("native runtime unavailable")
 
-    with pytest.raises(RuntimeError, match="real failure"):
+    with pytest.raises(ImportError, match="native runtime unavailable"):
         construct_with_corrupt_checkpoint_retry(factory, "https://example/model.onnx")
-    assert calls["n"] == 1  # not retried -- there was nothing to clean up
+    assert calls["n"] == 1
+    assert cached.read_bytes() == b"valid"
 
 
 def test_reraises_if_retry_also_fails(
@@ -78,6 +85,8 @@ def test_reraises_if_retry_also_fails(
     )
 
     def factory() -> None:
+        if stale.exists():
+            raise InvalidProtobuf("invalid model bytes")
         raise RuntimeError("still broken after retry")
 
     with pytest.raises(RuntimeError, match="still broken after retry"):

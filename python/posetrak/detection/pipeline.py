@@ -353,7 +353,19 @@ class DetectionPipeline:
         self._trial_id = trial_id
         self._batch_frames = batch_frames
         self._stop_event = stop_event or threading.Event()
-        self._cameras, self._sync_table = self._load_cameras()
+        from posetrak.db.detection_producers import prepare_marker_job
+        from posetrak.db.recording_policy import RecordingPolicyConfig
+
+        self._native_job = prepare_marker_job(session, shot_id, sync_config_id)
+        if self._native_job is None:
+            self._cameras, self._sync_table = self._load_cameras()
+        else:
+            if isinstance(self._native_job.policy, RecordingPolicyConfig):
+                raise ValueError("Policy pose detection currently requires single-file camera sources")
+            if decode_mode not in (None, "thread"):
+                raise ValueError("Policy pose detection requires the native threaded reader")
+            self._cameras = self._load_native_cameras()
+            self._sync_table = None
 
     # ------------------------------------------------------------------
     # Public
@@ -373,6 +385,7 @@ class DetectionPipeline:
         on_camera_done: Callable[[int, int], None] | None = None,
     ) -> PipelineResult:
         box_source, estimator = self._box_source, self._estimator
+        native = self._prepare_native_sources() if self._native_job is not None else None
         run_id = create_detection_run(
             self._session,
             shot_id=self._shot_id,
@@ -394,16 +407,28 @@ class DetectionPipeline:
 
         result = PipelineResult(detection_run_id=run_id)
         try:
+            if native is not None:
+                from posetrak.db.detection_producers import DetectionProducerRepository
+                repository = DetectionProducerRepository(self._session)
+                with self._session:
+                    for _, index, _ in native.values():
+                        repository.register(run_id, self._native_job, index)
+
             jobs = []
             for cam in self._cameras:
-                first, last = self._frame_range(cam)
+                if native is None:
+                    first, last = self._frame_range(cam)
+                else:
+                    _, _, ordinals = native[cam.file_path]
+                    first, last = ordinals[0], ordinals[-1] + 1
                 _log.info("run: %s (%s)  file=%s  frames %d–%d  fps=%.2f",
                           cam.label or cam.camera_instance_id, cam.camera_instance_id, cam.file_path,
                           first, last, cam.actual_fps)
                 jobs.append(CameraJob(cam, first, last))
             loop = DetectionLoop(
                 self._session, run_id, box_source, estimator, hand_pass=self._hand_pass,
-                reader=get_reader(self._decode_mode), batch_frames=self._batch_frames, stop_event=self._stop_event,
+                reader=get_reader(self._decode_mode) if native is None else self._native_reader(native),
+                batch_frames=self._batch_frames, stop_event=self._stop_event,
             )
             result.frames_processed = loop.run(jobs, on_progress, on_camera_done)
             result.cameras_processed = [j.cam.camera_instance_id for j in jobs]
@@ -417,6 +442,55 @@ class DetectionPipeline:
     # ------------------------------------------------------------------
     # Private
     # ------------------------------------------------------------------
+
+    def _load_native_cameras(self):
+        cameras = []
+        for source in self._native_job.sources:
+            row = self._session.execute(
+                "SELECT v.actual_fps, c.label FROM capture_videos v "
+                "JOIN camera_instances c ON c.id = v.camera_instance_id WHERE v.id = ?",
+                (source.video_id,),
+            ).fetchone()
+            cameras.append(CameraInfo(source.video_id, source.camera_id, source.path,
+                                      float(row[0] or 30), 0, 0.0, row[1]))
+        return cameras
+
+    def _prepare_native_sources(self):
+        from posetrak.analysis.native_source import NativeSource
+        from posetrak.db.detection_producers import DetectionProducerRepository
+        from posetrak.sync.values import SupportKind
+
+        repository = DetectionProducerRepository(self._session)
+        clock = self._native_job.policy.clock()
+        sources = {}
+        for camera in self._cameras:
+            if camera.file_path in sources:
+                raise ValueError("Policy pose detection requires distinct camera source paths")
+            video_id = camera.shot_video_id
+            ordinals = []
+            for ordinal in range(len(clock.videos[video_id].ledger.frames)):
+                estimate = clock.time_for_frame(clock.address(video_id, ordinal))
+                if (estimate.usable and estimate.support_kind in (SupportKind.OBSERVED, SupportKind.PREDICTED)
+                        and self._time_start_s <= estimate.time_s < self._time_end_s):
+                    ordinals.append(ordinal)
+            if not ordinals:
+                raise ValueError(f"No qualified policy frames in interval for {camera.label}")
+            source = NativeSource(camera.file_path, video_id, cancelled=self._stop_event.is_set)
+            index = source.scan()
+            repository.verify_index(self._native_job, index)
+            sources[camera.file_path] = (source, index, tuple(ordinals))
+        return sources
+
+    @staticmethod
+    def _native_reader(sources):
+        from contextlib import closing
+
+        def read(path, first, end):
+            source, index, ordinals = sources[path]
+            with closing(source.selected(index, ordinals)) as frames:
+                for frame in frames:
+                    yield frame.reference.ordinal, frame.image.bgr()
+        return read
 
     def _load_cameras(self) -> tuple[list[CameraInfo], SyncTable]:
         """Load shot videos and build a SyncTable from all sync points."""

@@ -3,10 +3,79 @@
 """Effective sync selection for a trial."""
 
 from datetime import datetime, timezone
+from math import isfinite
 from uuid import uuid4
 
-from .sync_repository import SyncConfigRepository
-from .wand_analysis import _transaction
+from posetrak.sync.policy_frames import shared_range
+
+from .db import generate_id
+from .sync_repository import POLICY, SyncConfigRepository
+from .wand_analysis import _transaction, selected_wand_config_id
+
+
+def capture_camera_labels(session, capture_id):
+    """{capture_videos.id: camera label} of a capture, in label order."""
+    rows = session.execute(
+        "SELECT cv.id, COALESCE(ci.label, cv.id) AS label FROM capture_videos cv "
+        "LEFT JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
+        "WHERE cv.shot_id = ? ORDER BY label", (capture_id,)
+    ).fetchall()
+    return {row[0]: row[1] for row in rows}
+
+
+def trial_config_choices(session, capture_id):
+    """The configurations a new trial can use: the capture selection and its descendants.
+
+    Empty when the capture has no selection.
+    """
+    selected = selected_wand_config_id(session, capture_id)
+    choices, accepted = [], set()
+    # Oldest first, so a parent is seen before the maps derived from it.
+    for config in SyncConfigRepository(session).list_capture_configs(capture_id):
+        if config.config_id == selected or (
+                config.format == POLICY and config.parent_config_id in accepted):
+            accepted.add(config.config_id)
+            choices.append(config)
+    return choices
+
+
+def check_trial_range(timing, start_s, end_s):
+    """Return (start, end) if a configuration can serve the range, else raise ValueError.
+
+    *timing* maps video ids to the ``CameraTiming`` of that configuration. A
+    range reaching outside its shared time range is refused, never clipped.
+    """
+    if not (isfinite(start_s) and isfinite(end_s)) or start_s >= end_s:
+        raise ValueError("Trial start must be earlier than its end")
+    span = shared_range(timing)
+    if span is None:
+        raise ValueError("The synchronization config has no shared time range")
+    if start_s < span[0] or end_s > span[1]:
+        raise ValueError(
+            f"Trial range {start_s:.3f} – {end_s:.3f} s is outside the shared time range "
+            f"{span[0]:.6f} – {span[1]:.6f} s of the synchronization config")
+    return start_s, end_s
+
+
+def create_pinned_trial(session, capture_id, name, start_s, end_s, sync_config_id, reason,
+                        timing):
+    """Insert a trial together with its effective sync config; return the trial id.
+
+    *timing* is the per-camera timing of *sync_config_id*. Nothing is stored if
+    the reason is blank or the range or configuration is refused.
+    """
+    reason = reason.strip()
+    if not reason:
+        raise ValueError("Give a reason for the synchronization choice")
+    check_trial_range(timing, start_s, end_s)
+    trial_id = generate_id()
+    with _transaction(session, "create_pinned_trial"):
+        session.execute(
+            "INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s) "
+            "VALUES (?, ?, ?, ?, ?)", (trial_id, capture_id, name, start_s, end_s))
+        set_trial_effective_config(session, trial_id, sync_config_id, reason)
+    session.commit()
+    return trial_id
 
 
 def trial_effective_config(session, trial_id):

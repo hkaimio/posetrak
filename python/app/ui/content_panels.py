@@ -13,6 +13,14 @@ import sqlite3
 from posetrak.db.db import _connect
 from posetrak.db.run_status import display_status
 from posetrak.db.seg_revisions import mask_at
+from posetrak.db.sync_repository import POLICY
+from posetrak.db.trial_sync import (
+    capture_camera_labels,
+    check_trial_range,
+    create_pinned_trial,
+    trial_config_choices,
+    trial_effective_config,
+)
 import sys
 import threading
 from pathlib import Path
@@ -64,6 +72,8 @@ _USD_TOOLTIP = (
     "USD export requires the 'usd-core' package.\n"
     "Install with:  uv pip install usd-core"
 )
+
+_SUPPORT_LOAD_DELAY_MS = 50  # lets a panel paint before the UI thread is busy
 
 # Target pixel width per camera cell — used to auto-compute column count on resize.
 # Portrait-aspect ROIs need narrower cells; 220 gives 3 cols on ~700 px panels.
@@ -1202,7 +1212,11 @@ class CapturePanel(QWidget):
 
 
 class _NewTrialDialog(QDialog):
-    """Collect trial name and time range; insert a trials row.  No detection."""
+    """Collect trial name and time range; insert a trials row.  No detection.
+
+    On a capture timed by a policy time map the range is in shared seconds of a
+    chosen sync config, which is stored as the trial's effective one.
+    """
 
     trial_created = Signal(str)  # trial_id
 
@@ -1219,6 +1233,10 @@ class _NewTrialDialog(QDialog):
         self.setMinimumWidth(360)
         self._conn = conn
         self._capture_id = capture_id
+        from app.setup.policy_scrub import capture_sync_config
+
+        timing = capture_sync_config(conn, capture_id)
+        self._pins_config = timing is not None and timing[1] == POLICY
         self._build_ui(time_start_s, time_end_s)
 
     def _build_ui(self, time_start_s: float | None, time_end_s: float | None) -> None:
@@ -1256,11 +1274,79 @@ class _NewTrialDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         btns.addWidget(create_btn)
         btns.addWidget(cancel_btn)
+        if self._pins_config:
+            self._build_sync_ui(layout, form, time_start_s, time_end_s)
+            # Return in a field must not create the trial.
+            create_btn.setDefault(False)
+            for button in (create_btn, cancel_btn):
+                button.setAutoDefault(False)
+            create_btn.setEnabled(self._config.count() > 0)
         layout.addLayout(btns)
+
+    def _build_sync_ui(
+        self, layout: QVBoxLayout, form: QFormLayout,
+        time_start_s: float | None, time_end_s: float | None,
+    ) -> None:
+        from app.setup.solutions_dialog import SupportView, config_title
+
+        self.resize(1000, 650)
+        self._config = QComboBox()
+        for config in trial_config_choices(self._conn, self._capture_id):
+            self._config.addItem(config_title(config), config.config_id)
+            if config.selected:
+                self._config.setCurrentIndex(self._config.count() - 1)
+        form.insertRow(1, "Sync config:", self._config)
+        for spin, value in ((self._start, time_start_s), (self._end, time_end_s)):
+            # The spin box must not clip a value: the range check refuses it.
+            spin.setRange(-100_000.0, 100_000.0)
+            spin.setValue(value if value is not None else 0.0)
+            spin.setKeyboardTracking(False)
+            spin.valueChanged.connect(self._show_support)
+        self._reason = QLineEdit()
+        self._reason.setPlaceholderText("required: why this sync config")
+        form.addRow("Reason:", self._reason)
+        self._support = SupportView(
+            self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)
+        layout.addWidget(self._support)
+        self._status = QLabel()
+        self._status.setWordWrap(True)
+        layout.addWidget(self._status)
+        self._config.currentIndexChanged.connect(self._show_support)
+        if self._config.count():
+            self._show_support()
+        else:
+            self._status.setText(
+                "Trial capture has no selected synchronization config. "
+                "Select one with Solutions… on the capture page.")
+
+    def _show_support(self) -> None:
+        self._status.clear()
+        self._support.show_config(
+            self._config.currentData(),
+            lambda timing: check_trial_range(timing, self._start.value(), self._end.value()))
+
+    def _create_pinned(self, name: str) -> None:
+        config_id = self._config.currentData()
+        timing = self._support.timing(config_id)
+        if isinstance(timing, str):
+            self._status.setText(timing)
+            return
+        try:
+            trial_id = create_pinned_trial(
+                self._conn, self._capture_id, name, self._start.value(), self._end.value(),
+                config_id, self._reason.text(), timing)
+        except (ValueError, sqlite3.Error) as error:
+            self._status.setText(str(error))
+            return
+        self.trial_created.emit(trial_id)
+        self.accept()
 
     def _on_create(self) -> None:
         from posetrak.db.db import generate_id
         name = self._name.text().strip() or "Trial"
+        if self._pins_config:
+            self._create_pinned(name)
+            return
         trial_id = generate_id()
         start = self._start.value() if self._start.value() > 0 else None
         end = self._end.value() if self._end.value() > 0 else None
@@ -1355,7 +1441,15 @@ class TrialPanel(QWidget):
         vbox.addWidget(QLabel(f"<h2>{title}</h2>"))
         info_form = QFormLayout()
         info_form.addRow("Time range:", QLabel(time_str))
+        config_id = trial_effective_config(self._conn, self._trial_id)
+        config_label = QLabel(config_id[:8] if config_id else "no config pinned")
+        if config_id:
+            config_label.setToolTip(config_id)
+            config_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        info_form.addRow("Sync config:", config_label)
         vbox.addLayout(info_form)
+        if config_id:
+            vbox.addWidget(self._make_support_section(config_id, start_s, end_s))
 
         # Default tracker config (config-improvements design doc, phase 3)
         from app.pose.run_tracker import build_default_config_row
@@ -1473,6 +1567,30 @@ class TrialPanel(QWidget):
         self.setLayout(QVBoxLayout())
         self.layout().setContentsMargins(0, 0, 0, 0)
         self.layout().addWidget(_scrollable(inner))
+
+    def _make_support_section(
+        self, config_id: str, start_s: float | None, end_s: float | None
+    ) -> QWidget:
+        """Per-camera support of the trial range on its pinned sync config."""
+        from app.setup.solutions_dialog import SupportView
+
+        box = _section("Timing support in the trial range")
+        view = SupportView(
+            self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)
+        view.detail_label.setText("Loading timing…")
+        box.inner_layout().addWidget(view)
+
+        def selection(timing):
+            if start_s is None or end_s is None:
+                return None
+            return check_trial_range(timing, start_s, end_s)
+
+        # Loading takes seconds on long captures, so the panel is painted first.
+        timer = QTimer(view)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: view.show_config(config_id, selection))
+        timer.start(_SUPPORT_LOAD_DELAY_MS)
+        return box
 
     def _on_open_seg_init(self) -> None:
         # Capture-scoped now (see docs/roadmap/features/segmentation-reuse/

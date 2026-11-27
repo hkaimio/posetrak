@@ -58,6 +58,18 @@ class CameraTiming:
         return tuple(int((kinds == i).sum()) for i in range(len(SUPPORT_ORDER))), untimed
 
 
+def shared_range(timings):
+    """(earliest, latest) shared time of any timed frame of any camera, or None.
+
+    *timings* maps video ids to ``CameraTiming``.
+    """
+    finite = [t.times_s[np.isfinite(t.times_s)] for t in timings.values()]
+    finite = [t for t in finite if t.size]
+    if not finite:
+        return None
+    return float(min(t.min() for t in finite)), float(max(t.max() for t in finite))
+
+
 def camera_timing(clock, video_id) -> CameraTiming:
     video = clock.videos[video_id]
     times = np.full(len(video.ledger.frames), np.nan)

@@ -844,6 +844,7 @@ class CapturePanel(QWidget):
         self._end_label: QLabel | None = None
         self._detect_btn: QPushButton | None = None
         self._ext_btn: QPushButton | None = None
+        self._listed_config: str | None = None  # capture timing the config box lists
         self._build()
 
     def shutdown(self) -> None:
@@ -889,7 +890,10 @@ class CapturePanel(QWidget):
                 ))
             self._video_cells = cells
 
+        root.addWidget(self._make_config_row())
+
         if videos and has_sync and timing[1] != LEGACY:
+            self._list_scrubber_configs(timing)
             root.addWidget(self._make_policy_view(timing), 1)
         elif videos:
             cache = FrameCache(conn=None)
@@ -1000,6 +1004,53 @@ class CapturePanel(QWidget):
         self._video_view = view
         return view
 
+    def _make_config_row(self) -> QWidget:
+        """The box choosing which timing configuration the videos are shown on."""
+        self._config_row = QWidget()
+        row = QHBoxLayout(self._config_row)
+        row.setContentsMargins(6, 4, 6, 0)
+        row.addWidget(QLabel("Timing config:"))
+        self._config_box = QComboBox()
+        self._config_box.currentIndexChanged.connect(self._on_config_chosen)
+        row.addWidget(self._config_box)
+        row.addStretch()
+        self._config_row.hide()
+        return self._config_row
+
+    def _list_scrubber_configs(
+        self, timing: tuple[str, str], wanted: str | None = None
+    ) -> str:
+        """Fill the timing config box and return the configuration to show.
+
+        *timing* is the capture's own (config id, format); the box is visible
+        only for a policy time map. *wanted* is kept if it is still a choice.
+        """
+        from app.setup.solutions_dialog import config_title
+
+        config_id, fmt = timing
+        self._listed_config = config_id
+        self._config_row.setVisible(fmt == POLICY)
+        if fmt != POLICY:
+            return config_id
+        box = self._config_box
+        box.blockSignals(True)
+        box.clear()
+        for config in trial_config_choices(self._conn, self._capture_id):
+            box.addItem(config_title(config), config.config_id)
+        if not box.count():
+            box.addItem(f"{config_id[:8]} · no capture selection", config_id)
+        index = box.findData(wanted)
+        box.setCurrentIndex(index if index >= 0 else box.findData(config_id))
+        box.setEnabled(box.count() > 1)
+        box.blockSignals(False)
+        return box.currentData()
+
+    def _on_config_chosen(self) -> None:
+        config_id = self._config_box.currentData()
+        self._replace_video_view(lambda: self._make_policy_view((config_id, POLICY)))
+        # Arrow keys must step frames, not move through the box.
+        self._video_view.setFocus()
+
     def _replace_video_view(self, make_view) -> None:
         old = self._video_view
         if self._scrubber is not None:
@@ -1045,9 +1096,14 @@ class CapturePanel(QWidget):
         timing = capture_sync_config(self._conn, self._capture_id)
         has_sync = timing is not None
         if has_sync and self._video_view is not None:
+            # A chosen configuration stays while the capture's own is unchanged.
+            wanted = (self._config_box.currentData()
+                      if timing[0] == self._listed_config else None)
+            shown = self._list_scrubber_configs(timing, wanted)
             if timing[1] != LEGACY:
-                if getattr(self._scrubber, "config_id", None) != timing[0]:
-                    self._replace_video_view(lambda: self._make_policy_view(timing))
+                if getattr(self._scrubber, "config_id", None) != shown:
+                    self._replace_video_view(
+                        lambda: self._make_policy_view((shown, timing[1])))
             elif type(self._scrubber) is not MultiVideoScrubber:
                 def make_legacy_view():
                     self._scrubber = MultiVideoScrubber(self._video_cells, FrameCache(conn=None))
@@ -1201,6 +1257,7 @@ class CapturePanel(QWidget):
             time_start_s=self._start_s if self._start_s > 0 else None,
             time_end_s=self._end_s if self._end_s > 0 else None,
             parent=self,
+            sync_config_id=getattr(self._scrubber, "config_id", None),
         )
         dlg.trial_created.connect(lambda _tid: self.data_changed.emit())
         dlg.exec()
@@ -1227,12 +1284,16 @@ class _NewTrialDialog(QDialog):
         time_start_s: float | None = None,
         time_end_s: float | None = None,
         parent=None,
+        *,
+        sync_config_id: str | None = None,
     ) -> None:
+        """*sync_config_id* is preselected if the trial can use it."""
         super().__init__(parent)
         self.setWindowTitle("New Trial")
         self.setMinimumWidth(360)
         self._conn = conn
         self._capture_id = capture_id
+        self._preselected_config = sync_config_id
         from app.setup.policy_scrub import capture_sync_config
 
         timing = capture_sync_config(conn, capture_id)
@@ -1295,6 +1356,9 @@ class _NewTrialDialog(QDialog):
             self._config.addItem(config_title(config), config.config_id)
             if config.selected:
                 self._config.setCurrentIndex(self._config.count() - 1)
+        preselected = self._config.findData(self._preselected_config)
+        if preselected >= 0:
+            self._config.setCurrentIndex(preselected)
         form.insertRow(1, "Sync config:", self._config)
         for spin, value in ((self._start, time_start_s), (self._end, time_end_s)):
             # The spin box must not clip a value: the range check refuses it.

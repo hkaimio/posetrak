@@ -10,6 +10,7 @@ inside a QThread so the event loop stays responsive.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -84,6 +85,25 @@ def default_binary_path() -> Path:
     return _DEVBUILD_BINARY
 
 
+def binary_build_type(binary: Path) -> tuple[str, str] | None:
+    """(meson buildtype, optimization level) of the build directory holding *binary*, or None
+    when no meson information is found above it (an installed or copied binary)."""
+    for folder in binary.resolve().parents:
+        options = folder / "meson-info" / "intro-buildoptions.json"
+        if options.is_file():
+            try:
+                values = {o["name"]: o["value"] for o in json.loads(options.read_text(encoding="utf-8"))}
+                return str(values["buildtype"]), str(values["optimization"])
+            except (OSError, ValueError, KeyError, TypeError):
+                return None
+    return None
+
+
+def is_debug_build(build: tuple[str, str] | None) -> bool:
+    """Whether a ``binary_build_type`` result is known to be unoptimized."""
+    return build is not None and build[1] in ("0", "g", "plain")
+
+
 def run_tracker(
     session_path: Path,
     sequence_id: str,
@@ -106,6 +126,7 @@ def run_tracker(
     kp_choice_dump_path: Path | None = None,
     trace_assignment_steps: tuple[int, int] | None = None,
     on_progress: Callable[[str], None] | None = None,
+    on_start: Callable[[subprocess.Popen], None] | None = None,
 ) -> TrackerResult:
     """Run the posetrak-tracker binary as a subprocess.
 
@@ -164,6 +185,8 @@ def run_tracker(
     on_progress:
         Callback invoked for each non-empty output line. Called from whichever
         thread calls ``run_tracker()``.
+    on_start:
+        Callback given the started process, so that a caller can kill it.
 
     Returns
     -------
@@ -218,6 +241,8 @@ def run_tracker(
         bufsize=1,  # line-buffered
     )
     assert proc.stdout is not None
+    if on_start is not None:
+        on_start(proc)
 
     for raw_line in proc.stdout:
         # The binary uses \r for in-place progress updates; split on both so
@@ -290,6 +315,7 @@ def run_multi_person_tracker(
     joint_groups: list[str] | None = None,
     sync_config_id: str | None = None,
     on_progress: Callable[[str], None] | None = None,
+    on_start: Callable[[subprocess.Popen], None] | None = None,
 ) -> MultiPersonResult:
     """Run the posetrak-tracker binary in ``--person`` multi-person mode.
 
@@ -325,6 +351,8 @@ def run_multi_person_tracker(
         keep their own groups. None leaves the groups to the tracker configuration.
     on_progress:
         Callback invoked for each non-empty output line.
+    on_start:
+        Callback given the started process, so that a caller can kill it.
 
     Returns
     -------
@@ -350,6 +378,8 @@ def run_multi_person_tracker(
         bufsize=1,  # line-buffered
     )
     assert proc.stdout is not None
+    if on_start is not None:
+        on_start(proc)
 
     for raw_line in proc.stdout:
         for line in raw_line.split("\r"):

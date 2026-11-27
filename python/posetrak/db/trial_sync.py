@@ -31,6 +31,15 @@ def cameras_with_extrinsics(session, capture_id):
     return {row[0] for row in rows}
 
 
+def labels_with_extrinsics(session, capture_id):
+    """(applied extrinsics calibration id or None, labels of the cameras it places) of a capture."""
+    row = session.execute(
+        "SELECT extrinsic_calibration_id FROM captures WHERE id = ?", (capture_id,)).fetchone()
+    placed = cameras_with_extrinsics(session, capture_id)
+    labels = session.execute("SELECT id, label FROM camera_instances")
+    return row[0] if row else None, {label for camera_id, label in labels if camera_id in placed}
+
+
 def trial_config_choices(session, capture_id):
     """The configurations a new trial can use: the capture selection and its descendants.
 

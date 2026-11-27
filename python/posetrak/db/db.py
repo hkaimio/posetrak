@@ -2379,6 +2379,35 @@ def _migrate_session_v79_to_v80(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _migrate_session_v80_to_v81(conn: sqlite3.Connection) -> None:
+    """Install wand extrinsics solve bounds if absent."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(wand_extrinsic_candidates)")}
+        sql = (_DB_DIR / "migrations" / "041_wand_extrinsic_range.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            if not statement and (not line.strip() or line.lstrip().startswith("--")):
+                continue
+            statement += line
+            if sqlite3.complete_statement(statement):
+                parts = statement.split()
+                if parts[:5] != ["ALTER", "TABLE", "wand_extrinsic_candidates", "ADD", "COLUMN"]:
+                    raise RuntimeError("Unexpected wand extrinsics range migration statement")
+                if parts[5] not in columns:
+                    conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("Incomplete wand extrinsics range migration")
+        _set_schema_version(conn, 81)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate_session_v77_to_v78(conn: sqlite3.Connection) -> None:
     """Install wand manifests and explicit capture selections under one migration-owned transaction."""
     if conn.in_transaction:
@@ -2984,8 +3013,7 @@ def open_session(path: Path) -> sqlite3.Connection:
         _migrate_session_v79_to_v80(conn)
         actual = 80
     if actual == 80:
-        sql = (_DB_DIR / "migrations" / "041_wand_extrinsic_range.sql").read_text(encoding="utf-8")
-        conn.executescript("BEGIN IMMEDIATE;\n" + sql + "\nPRAGMA user_version=81;\nCOMMIT;")
+        _migrate_session_v80_to_v81(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

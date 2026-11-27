@@ -133,16 +133,33 @@ def test_candidate_solving_range_round_trips():
 
 
 
-def test_v80_session_migration_adds_nullable_range(tmp_path):
+@pytest.mark.parametrize("existing_columns", [0, 1, 2])
+def test_v80_session_migration_adds_nullable_range(tmp_path, existing_columns):
     from posetrak.db.db import create_session, open_session
 
     path = tmp_path / "candidate.db"
     db = create_session(path)
-    db.execute("ALTER TABLE wand_extrinsic_candidates DROP COLUMN end_s")
-    db.execute("ALTER TABLE wand_extrinsic_candidates DROP COLUMN start_s")
+    if existing_columns < 2:
+        db.execute("ALTER TABLE wand_extrinsic_candidates DROP COLUMN end_s")
+    if existing_columns == 0:
+        db.execute("ALTER TABLE wand_extrinsic_candidates DROP COLUMN start_s")
     db.execute("PRAGMA user_version=80")
     db.close()
     with open_session(path) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 81
         columns = {row[1]: row[2] for row in db.execute("PRAGMA table_info(wand_extrinsic_candidates)")}
         assert columns["start_s"] == columns["end_s"] == "REAL"
+        # Isolate the range CHECK from the unrelated fixture foreign keys.
+        db.execute("PRAGMA foreign_keys=OFF")
+        insert = (
+            "INSERT INTO wand_extrinsic_candidates "
+            "(extrinsic_calibration_id,capture_id,sync_config_id,marker_body_definition_id,"
+            "diagnostics_json,provisional,start_s,end_s) "
+            "VALUES ('calibration','capture','sync','body','{}',0,?,?)"
+        )
+        db.execute(insert, (None, None))
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+            db.execute("UPDATE wand_extrinsic_candidates SET start_s=2")
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+            db.execute("UPDATE wand_extrinsic_candidates SET start_s=3, end_s=2")
+        db.execute("UPDATE wand_extrinsic_candidates SET start_s=2, end_s=3")

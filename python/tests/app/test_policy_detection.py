@@ -219,12 +219,13 @@ def test_job_records_the_trial_and_reports_each_camera(policy_run):
     assert tuple(row) == ("trial", config, "complete")
     assert seen["preparing"] == [(label, done) for label in _LABELS for done in (False, True)]
     final = {label: (done, total) for label, done, total in seen["frames"]}
-    # 40 frames in range; camera b has ten unqualified ones, which are not processed.
-    assert final == {"gopro_a": (39, 39), "gopro_b": (29, 29)}
+    # Every frame in range is processed, including camera b's ten unqualified ones.
+    assert final == {"gopro_a": (39, 39), "gopro_b": (39, 39)}
     assert seen["cameras"][-1] == (2, 2)
-    assert not conn.execute(
-        "SELECT 1 FROM detection_keypoints WHERE shot_video_id='video-b' AND video_frame BETWEEN ? AND ?",
-        (_GAP.start, _GAP.stop - 1)).fetchone()
+    assert conn.execute(
+        "SELECT COUNT(DISTINCT video_frame) FROM detection_keypoints "
+        "WHERE shot_video_id='video-b' AND video_frame BETWEEN ? AND ?",
+        (_GAP.start, _GAP.stop - 1)).fetchone()[0] == len(_GAP)
 
 
 # -- view ---------------------------------------------------------------
@@ -254,16 +255,15 @@ def test_view_draws_each_frames_own_keypoints(qapp, view_panel, review_videos):
     assert view._frame_labels[0].text() == f"gopro_a · 45 / {_FRAMES - 1} · observed · keypoints: 1 track"
 
 
-def test_view_shows_unqualified_frames_without_keypoints(qapp, view_panel):
+def test_view_shows_unqualified_frames_with_their_keypoints(qapp, view_panel, review_videos):
     view = view_panel._policy_view
-    # Stored rows for an unqualified frame are not drawn either.
-    view._found[1][55] = view._found[1][45]
     view.seek_synced(55 / _RATE)
     _settle(qapp, view)
-    assert view._frame_labels[1].text() == f"gopro_b · 55 / {_FRAMES - 1} · unqualified · no keypoints"
-    assert view._cells[1]._frame is not None
-    assert view._keypoint_overlays[1]._keypoints == {}
-    assert view._keypoint_overlays[0]._keypoints
+    assert view._frame_labels[1].text() == (
+        f"gopro_b · 55 / {_FRAMES - 1} · unqualified timing estimate (outside tested envelope) · keypoints: 1 track")
+    frame = view._cells[1]._frame
+    assert np.array_equal(frame, review_videos["video-b"][2][55])
+    assert view._keypoint_overlays[1]._keypoints[1][0, 0] == pytest.approx(np.median(frame[:, :, 0]))
 
 
 def test_view_slider_covers_the_run_range(view_panel):

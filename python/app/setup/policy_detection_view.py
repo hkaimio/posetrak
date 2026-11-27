@@ -3,8 +3,8 @@
 """Read-only view of a pose detection run on a policy time map.
 
 Each camera shows its native frame nearest to one shared time with the keypoints
-the run stored for that frame ordinal. A frame whose time the map does not
-qualify is shown without keypoints.
+the run stored for that frame ordinal. The map's support kind is shown in the
+frame label as information; it does not decide what is drawn.
 """
 
 import math
@@ -87,10 +87,7 @@ class PolicyDetectionView(PolicyScrubber):
                 found.setdefault(ordinal, ([], {}))[1][track_id] = blob
 
     def keypoints_at(self, cell_idx, ordinal):
-        """(detection rows, {track id: keypoints}) to draw; empty for an unqualified frame."""
-        video_id = self._cells_info[cell_idx].shot_video_id
-        if self.sync_table.frame_to_global_time(ordinal, video_id) is None:
-            return [], {}
+        """(detection rows, {track id: keypoints}) stored for a frame ordinal."""
         return self._found[cell_idx].get(ordinal, ([], {}))
 
     def _describe(self, cell_idx, ordinal, state=None):

@@ -85,15 +85,9 @@ def resolve_run_timing(
 
     Raises ValueError if the sequence is unknown or *sync_config* does not belong to its capture.
     """
-    from posetrak.db.trial_sync import trial_effective_config
+    from posetrak.db.trial_sync import sequence_run_info, trial_effective_config
 
-    sequence = conn.execute(
-        "SELECT pos.sync_config_id, pos.shot_id, pos.time_start_s, pos.time_end_s, dr.trial_id"
-        " FROM pose_observation_sequences pos"
-        " LEFT JOIN detection_runs dr ON dr.id = pos.detection_run_id"
-        " WHERE pos.id = ?",
-        (sequence_id,),
-    ).fetchone()
+    sequence = sequence_run_info(conn, sequence_id)
     if sequence is None:
         raise ValueError(f"Sequence '{sequence_id}' not found.")
     effective = trial_effective_config(conn, sequence["trial_id"]) if sequence["trial_id"] else None

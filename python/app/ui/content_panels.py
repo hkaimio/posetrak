@@ -8230,10 +8230,10 @@ class ObjectPanel(QWidget):
 
 def _runs_on_time_map(conn: sqlite3.Connection, sequence_id: str) -> bool:
     from posetrak.db.sync_repository import SyncConfigRepository
+    from posetrak.db.trial_sync import sequence_run_info
 
-    row = conn.execute(
-        "SELECT sync_config_id FROM pose_observation_sequences WHERE id = ?", (sequence_id,)).fetchone()
-    return row is not None and not SyncConfigRepository(conn).is_legacy(row[0])
+    row = sequence_run_info(conn, sequence_id)
+    return row is not None and not SyncConfigRepository(conn).is_legacy(row["sync_config_id"])
 
 
 def _no_video_review() -> QLabel:

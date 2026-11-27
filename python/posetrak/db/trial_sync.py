@@ -40,6 +40,25 @@ def labels_with_extrinsics(session, capture_id):
     return row[0] if row else None, {label for camera_id, label in labels if camera_id in placed}
 
 
+def sequence_run_info(session, sequence_id):
+    """What a tracker run on a person sequence reads about it, as one row, or None if unknown.
+
+    The capture (shot_id, capture_label, capture_number), the sequence's timing (sync_config_id,
+    time_start_s, time_end_s), its detection run (detection_run_id, trial_id, created_at,
+    detector_model, pose_model, status) and the person's default_skeleton_id.
+    """
+    return session.execute(
+        "SELECT pos.shot_id, cap.label AS capture_label, cap.capture_number, pos.sync_config_id,"
+        " pos.time_start_s, pos.time_end_s, pos.detection_run_id, dr.trial_id, dr.created_at,"
+        " dr.detector_model, dr.pose_model, dr.status, cp.default_skeleton_id"
+        " FROM pose_observation_sequences pos"
+        " LEFT JOIN captures cap ON cap.id = pos.shot_id"
+        " LEFT JOIN detection_runs dr ON dr.id = pos.detection_run_id"
+        " LEFT JOIN sequence_persons sp ON sp.sequence_id = pos.id AND sp.person_id = 0"
+        " LEFT JOIN capture_persons cp ON cp.id = sp.capture_person_id"
+        " WHERE pos.id = ?", (sequence_id,)).fetchone()
+
+
 def trial_config_choices(session, capture_id):
     """The configurations a new trial can use: the capture selection and its descendants.
 

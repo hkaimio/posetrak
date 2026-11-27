@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 from posetrak.cli.track import (
     RunTiming,
     _get_sequence_cameras,
+    _uses_window_choice,
     prepare_window_choice,
     resolve_run_timing,
     window_choice_problem,
@@ -63,9 +64,10 @@ from posetrak.db.manage_config import (
     set_default_tracker_config,
 )
 from posetrak.db.manage_person import list_persons
+from posetrak.db.manage_skeleton import skeleton_yaml
 from posetrak.db.run_status import fail_cancelled_runs, tracking_run_ids
 from posetrak.db.sync_repository import SyncConfigRepository
-from posetrak.db.trial_sync import labels_with_extrinsics
+from posetrak.db.trial_sync import labels_with_extrinsics, sequence_run_info
 from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
 from posetrak.tracker.runner import MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
 from posetrak.tracker.runner import binary_build_type, is_debug_build
@@ -1211,8 +1213,7 @@ def policy_run_plan(conn: sqlite3.Connection, sequence_id: str, skeleton_id: str
         return None
     if SyncConfigRepository(conn).is_legacy(timing.sync_config_id):
         return None
-    capture_id = conn.execute(
-        "SELECT shot_id FROM pose_observation_sequences WHERE id = ?", (sequence_id,)).fetchone()[0]
+    capture_id = sequence_run_info(conn, sequence_id)["shot_id"]
     cameras = tuple(_get_sequence_cameras(conn, timing.sync_config_id, sequence_id))
     calibration, placed = labels_with_extrinsics(conn, capture_id)
     # The wording of the tracker's own camera loader.
@@ -1221,8 +1222,8 @@ def policy_run_plan(conn: sqlite3.Connection, sequence_id: str, skeleton_id: str
     if not cameras:
         refusals.append(f"No contributing cameras found for sequence: {sequence_id}")
     if skeleton_id is not None:
-        row = conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone()
-        models = missing_pose_models(conn, sequence_id, row[0]) if row else []
+        content = skeleton_yaml(conn, skeleton_id)
+        models = missing_pose_models(conn, sequence_id, content) if content else []
         if models:
             refusals.append(missing_pose_model_message(models))
     span = ("chosen by the tracker (the sequence was built on another configuration)"
@@ -1610,7 +1611,7 @@ class RunTrackerWidget(QWidget):
         back.
         """
         row = self._conn.execute(
-            "SELECT dr.trial_id, dr.id AS detection_run_id, sp.person_name, pos.shot_id"
+            "SELECT dr.trial_id, dr.id AS detection_run_id, sp.person_name"
             " FROM pose_observation_sequences pos"
             " JOIN detection_runs dr ON dr.id = pos.detection_run_id"
             " LEFT JOIN sequence_persons sp"
@@ -1621,7 +1622,7 @@ class RunTrackerWidget(QWidget):
         if row is None or row["person_name"] is None:
             return
         if row["trial_id"] is None:
-            self._select_sequence_without_trial(seq_id, row)
+            self._select_sequence_without_trial(seq_id, row["person_name"])
             return
 
         for i in range(self._trial_combo.count()):
@@ -1678,27 +1679,19 @@ class RunTrackerWidget(QWidget):
 
         self._update_run_btn()
 
-    def _select_sequence_without_trial(self, seq_id: str, row: sqlite3.Row) -> None:
+    def _select_sequence_without_trial(self, seq_id: str, person_name: str) -> None:
         """Offer the one sequence of a detection run that belongs to no trial, locked."""
-        capture = self._conn.execute(
-            "SELECT label, capture_number FROM captures WHERE id = ?", (row["shot_id"],)).fetchone()
-        label = capture["label"] or f"capture{capture['capture_number']:03d}"
+        info = sequence_run_info(self._conn, seq_id)
+        label = info["capture_label"] or f"capture{info['capture_number']:03d}"
         self._trial_combo.addItem(
-            f"{label} — no trial: {row['person_name']}",
-            {"trial_id": None, "sequence_id": seq_id, "person_name": row["person_name"],
-             "detection_run_id": row["detection_run_id"], "capture_id": row["shot_id"]})
+            f"{label} — no trial: {person_name}",
+            {"trial_id": None, "sequence_id": seq_id, "person_name": person_name,
+             "capture_id": info["shot_id"]})
         self._trial_combo.setCurrentIndex(self._trial_combo.count() - 1)
         self._trial_combo.setEnabled(False)
 
     def _insert_sequence_row(self, data: dict) -> None:
-        sequence = self._conn.execute(
-            "SELECT pos.time_start_s, pos.time_end_s, dr.created_at, dr.detector_model,"
-            "       dr.pose_model, dr.status, cp.default_skeleton_id"
-            " FROM pose_observation_sequences pos"
-            " JOIN detection_runs dr ON dr.id = pos.detection_run_id"
-            " LEFT JOIN sequence_persons sp ON sp.sequence_id = pos.id AND sp.person_id = 0"
-            " LEFT JOIN capture_persons cp ON cp.id = sp.capture_person_id"
-            " WHERE pos.id = ?", (data["sequence_id"],)).fetchone()
+        sequence = sequence_run_info(self._conn, data["sequence_id"])
         self._people_table.insertRow(0)
         include = QCheckBox(data["person_name"])
         include.setChecked(True)
@@ -1707,7 +1700,7 @@ class RunTrackerWidget(QWidget):
         runs = QComboBox()
         runs.addItem(self._detection_run_label(sequence),
                      (data["sequence_id"], sequence["time_start_s"], sequence["time_end_s"],
-                      data["detection_run_id"]))
+                      sequence["detection_run_id"]))
         runs.setEnabled(False)
         self._people_table.setCellWidget(0, 1, runs)
         skeletons = self._make_skeleton_combo()
@@ -2224,10 +2217,7 @@ class RunTrackerWidget(QWidget):
 
         choice_model_path, confidence_scale = None, None
         if plan is not None and len(people) == 1:
-            row = self._conn.execute(
-                "SELECT kp_candidates_enabled, kp_candidate_choice FROM tracker_configs WHERE id = ?",
-                (config_id,)).fetchone()
-            if row["kp_candidates_enabled"] and row["kp_candidate_choice"] == "window":
+            if _uses_window_choice(self._conn, config_id):
                 problem = window_choice_problem(self._conn, config_id, seg_run=None)
                 if problem:
                     QMessageBox.critical(self, "Cannot run tracker", problem)

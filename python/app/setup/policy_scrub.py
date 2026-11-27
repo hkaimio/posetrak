@@ -127,7 +127,7 @@ class PolicyScrubber(MultiVideoScrubber):
 
     @property
     def time_range_s(self):
-        """Shared-time span of the cameras' qualified frames."""
+        """Shared-time span of the cameras' timed frames."""
         return self._range_s
 
     def load_timing(self) -> None:
@@ -152,8 +152,8 @@ class PolicyScrubber(MultiVideoScrubber):
             self._lengths[i] = len(ledger.frames)
             self._sliders[i].setMaximum(self._lengths[i] - 1)
             self._decoder.add(i, ReviewDecoder(info.file_path, ledger))
-            # Mapped time increases with the ordinal, so the first qualified
-            # frame from each end bounds the camera's qualified span.
+            # Mapped time increases with the ordinal, so the first timed
+            # frame from each end bounds the camera's span.
             for ordinals in (range(self._lengths[i]), reversed(range(self._lengths[i]))):
                 for ordinal in ordinals:
                     time_s = timing.frame_to_global_time(ordinal, info.shot_video_id)
@@ -161,7 +161,7 @@ class PolicyScrubber(MultiVideoScrubber):
                         times.append(time_s)
                         break
         if not times:
-            self._status.setText("This timing configuration has no qualified frames.")
+            self._status.setText("This timing configuration has no frames with a shared-time estimate.")
             return
         self._sync_table = timing
         low = math.ceil(min(times) * _GLOBAL_SLIDER_TICKS_PER_S)
@@ -241,7 +241,12 @@ class PolicyScrubber(MultiVideoScrubber):
     def _describe(self, cell_idx, ordinal, state=None):
         estimate = self._sync_table.time_of_ordinal(
             self._cells_info[cell_idx].shot_video_id, ordinal)
-        support = str(estimate.support_kind) if estimate.usable else f"no time: {estimate.reason}"
+        if not estimate.usable:
+            support = f"no time: {estimate.reason}"
+        elif estimate.support_kind == "unqualified":
+            support = f"unqualified timing estimate ({str(estimate.reason).replace('_', ' ')})"
+        else:
+            support = str(estimate.support_kind)
         text = f"{ordinal} / {self._lengths[cell_idx] - 1} · {support}"
         return f"{text} · {state}" if state else text
 

@@ -107,12 +107,12 @@ def test_policy_capture_opens_without_legacy_anchors(policy_panel):
     assert not any("FROM SYNC_POINTS" in sql.upper() for sql in queries)
 
 
-def test_slider_spans_qualified_frames(policy_panel):
+def test_slider_includes_unqualified_frames_at_both_ends(policy_panel):
     scrubber = policy_panel[0]._scrubber
-    # camera a: first qualified frame 10; camera b: last qualified frame 99
+    # Camera a starts first and camera b ends last.
     low, high = scrubber.time_range_s
-    assert low == pytest.approx(10 / _RATE, abs=1e-3)
-    assert high == pytest.approx(max(_OFFSET_B + 99 / _RATE, (_FRAMES - 1) / _RATE), abs=1e-3)
+    assert low == 0.0
+    assert high == pytest.approx(_OFFSET_B + (_FRAMES - 1) / _RATE, abs=1e-3)
     assert scrubber.current_timestamp == low
 
 
@@ -132,7 +132,7 @@ def test_unqualified_frames_are_shown_and_labelled(qapp, policy_panel):
     scrubber.seek_synced(_OFFSET_B + 110 / _RATE)
     _wait_frames(qapp, scrubber)
     assert scrubber.current_frames == [140, 110]
-    assert _labels(scrubber)[1].endswith("unqualified")
+    assert _labels(scrubber)[1].endswith("unqualified timing estimate (outside tested envelope)")
     assert scrubber._cells[1]._frame is not None
 
 
@@ -157,7 +157,7 @@ def test_stepping_moves_native_ordinals(qapp, policy_panel):
     scrubber._on_cell_slider_moved(0, 5)  # unqualified frame, before camera b
     _wait_frames(qapp, scrubber)
     assert scrubber.current_frames == [5, None]
-    assert _labels(scrubber)[0].endswith("unqualified")
+    assert _labels(scrubber)[0].endswith("unqualified timing estimate (outside tested envelope)")
 
 
 def test_changed_video_is_refused_in_the_cell(qapp, tmp_path, videos):
@@ -298,7 +298,7 @@ def test_choosing_a_config_reloads_the_scrubber_and_keeps_the_marks(
         qapp, refined_panel, monkeypatch):
     panel, _, parent, child = refined_panel
     scrubber = panel._scrubber
-    scrubber.seek_synced(scrubber.time_range_s[1])
+    scrubber.seek_synced(scrubber.time_range_s[1] - 0.05)
     panel._mark_start()
     start, parent_end = panel._start_s, scrubber.time_range_s[1]
 
@@ -309,7 +309,7 @@ def test_choosing_a_config_reloads_the_scrubber_and_keeps_the_marks(
 
     assert shown is not scrubber and shown.config_id == child
     assert panel.layout().itemAt(1).widget() is shown
-    assert shown.time_range_s[1] > parent_end
+    assert shown.time_range_s[1] == parent_end
     assert panel._start_s == start
     shown.seek_synced(shown.time_range_s[1])
     panel._mark_end()

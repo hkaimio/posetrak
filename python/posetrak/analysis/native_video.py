@@ -111,7 +111,7 @@ class VideoFrames:
                 if self.cancelled():
                     raise InterruptedError("Video analysis cancelled")
                 if frame.pts is None or frame.time_base is None:
-                    raise ValueError("Video frame has no native PTS/time base")
+                    raise ValueError(f"Native ordinal range [{ordinal}, {ordinal + 1}) has no PTS/time base")
                 if int(stream.metadata.get("rotate", "0")) % 360:
                     raise ValueError("Rotation requires an explicit analysis image transform")
                 # Preserve raw native pixels; do not silently apply display matrices.

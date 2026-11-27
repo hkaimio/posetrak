@@ -419,6 +419,8 @@ class DetectionPipeline:
                 if native is None:
                     first, last = self._frame_range(cam)
                 else:
+                    if cam.file_path not in native:
+                        continue
                     _, _, ordinals = native[cam.file_path]
                     first, last = ordinals[0], ordinals[-1] + 1
                 _log.info("run: %s (%s)  file=%s  frames %d–%d  fps=%.2f",
@@ -456,29 +458,34 @@ class DetectionPipeline:
         return cameras
 
     def _prepare_native_sources(self):
-        from posetrak.analysis.native_source import NativeSource
+        from posetrak.analysis.native_source import NativeSource, NativeSourceError
         from posetrak.db.detection_producers import DetectionProducerRepository
-        from posetrak.sync.values import SupportKind
+        from posetrak.sync.policy_frames import camera_timing, detection_ordinals
 
         repository = DetectionProducerRepository(self._session)
         clock = self._native_job.policy.clock()
-        sources = {}
+        planned = {}
         for camera in self._cameras:
-            if camera.file_path in sources:
+            if camera.file_path in planned:
                 raise ValueError("Policy pose detection requires distinct camera source paths")
-            video_id = camera.shot_video_id
-            ordinals = []
-            for ordinal in range(len(clock.videos[video_id].ledger.frames)):
-                estimate = clock.time_for_frame(clock.address(video_id, ordinal))
-                if (estimate.usable and estimate.support_kind in (SupportKind.OBSERVED, SupportKind.PREDICTED)
-                        and self._time_start_s <= estimate.time_s < self._time_end_s):
-                    ordinals.append(ordinal)
+            label = camera.label or camera.camera_instance_id
+            ordinals = detection_ordinals(camera_timing(clock, camera.shot_video_id), label,
+                                          self._time_start_s, self._time_end_s)
+            planned[camera.file_path] = (camera, ordinals)
+
+        sources = {}
+        for path, (camera, ordinals) in planned.items():
             if not ordinals:
-                raise ValueError(f"No qualified policy frames in interval for {camera.label}")
-            source = NativeSource(camera.file_path, video_id, cancelled=self._stop_event.is_set)
-            index = source.scan()
-            repository.verify_index(self._native_job, index)
-            sources[camera.file_path] = (source, index, tuple(ordinals))
+                continue
+            source = NativeSource(path, camera.shot_video_id, cancelled=self._stop_event.is_set)
+            try:
+                index = source.scan()
+                repository.verify_index(self._native_job, index)
+            except NativeSourceError as exc:
+                raise ValueError(f"Camera {camera.label or camera.camera_instance_id}: {exc}") from exc
+            sources[path] = (source, index, ordinals)
+        if not sources:
+            raise ValueError("No policy frames in the requested shared-time interval")
         return sources
 
     @staticmethod

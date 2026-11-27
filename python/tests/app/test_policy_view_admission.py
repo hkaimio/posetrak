@@ -95,3 +95,66 @@ def test_policy_finalisation_requires_verified_detection_source(policy_view_sess
     with pytest.raises(ProducerBindingError, match="Missing native producer metadata"):
         finalise_to_db(conn, "run", "capture", config, [], "rtmpose-l-133kp")
     assert tuple(conn.iterdump()) == before
+
+
+
+def _holdover_clock(policy_view_session):
+    from posetrak.db.sync_repository import SyncConfigRepository
+    from posetrak.sync.time_map import TimeMap
+
+    conn, config, _ = policy_view_session
+    document = SyncConfigRepository(conn).load_policy(config).clock().document
+    video = document["videos"]["video"]
+    video["ledger"] = make_ledger("source", [
+        {"ordinal": i, "pts": i, "time_base": "1/120", "pts_segment": 0}
+        for i in range(6)
+    ], decoder="native-test")
+    observed = video["intervals"][0]
+    anchors = [1 / 120, 4 / 120]
+    video["intervals"] = [
+        {**observed, "first_frame": i, "end_frame": i + 1,
+         "support_kind": "observed" if i in (1, 4) else "unqualified",
+         "evidence": "manual_anchor" if i in (1, 4) else "conflicting" if i == 2 else "none",
+         "anchor_pts_s": anchors,
+         **({"reason": "outside_tested_envelope"} if i not in (1, 4) else {})}
+        for i in range(6)
+    ]
+    return document, video, TimeMap(document)
+
+
+def test_assignment_and_detection_keep_unqualified_candidate_times(policy_view_session):
+    from posetrak.sync.policy_frames import PolicyFrames, camera_timing, detection_ordinals
+    from posetrak.sync.values import SupportKind
+
+    _, _, clock = _holdover_clock(policy_view_session)
+    frames = PolicyFrames(SimpleNamespace(clock=lambda: clock))
+    for i in (0, 2, 3, 5):
+        result = frames.time_of_ordinal("video", i)
+        assert result.support_kind is SupportKind.UNQUALIFIED
+        assert result.uncertainty.systematic_status == "unknown"
+        assert frames.frame_to_global_time(i, "video") == pytest.approx(i / 120)
+        assert frames.ordinal_at_time("video", i / 120).frame_address.ordinal == i
+    assert detection_ordinals(camera_timing(clock, "video"), "camera", 0, 6 / 120) == tuple(range(6))
+
+
+def test_detection_preflights_untimed_ordinal_even_outside_requested_window(policy_view_session, monkeypatch):
+    from posetrak.analysis import native_source
+    from posetrak.detection.pipeline import DetectionPipeline
+    from posetrak.sync.time_map import TimeMap
+
+    conn, _, _ = policy_view_session
+    document, video, _ = _holdover_clock(policy_view_session)
+    video["intervals"] = video["intervals"][1:4]
+    clock = TimeMap(document)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Source scan must not begin before validating all camera timing")
+
+    monkeypatch.setattr(native_source.NativeSource, "scan", forbidden)
+    pipeline = SimpleNamespace(
+        _session=conn, _native_job=SimpleNamespace(policy=SimpleNamespace(clock=lambda: clock)),
+        _cameras=[SimpleNamespace(shot_video_id="video", label="camera-A", file_path="video.mp4")],
+        _time_start_s=1 / 120, _time_end_s=3 / 120,
+    )
+    with pytest.raises(ValueError, match=r"Camera camera-A.*\[0, 1\), \[4, 6\)"):
+        DetectionPipeline._prepare_native_sources(pipeline)

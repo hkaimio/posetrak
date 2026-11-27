@@ -28,7 +28,7 @@ class PolicyFrames:
 
     def frame_to_global_time(self, ordinal: int, video_id: str) -> float | None:
         estimate = self.time_of_ordinal(video_id, ordinal)
-        if estimate.usable and estimate.support_kind in (SupportKind.OBSERVED, SupportKind.PREDICTED):
+        if estimate.usable:
             return estimate.time_s
         return None
 
@@ -56,6 +56,17 @@ class CameraTiming:
             kinds = kinds[(self.times_s >= range_s[0]) & (self.times_s < range_s[1])]
             untimed = None
         return tuple(int((kinds == i).sum()) for i in range(len(SUPPORT_ORDER))), untimed
+
+
+def detection_ordinals(timing: CameraTiming, camera_label: str, start_s: float,
+                       end_s: float) -> tuple[int, ...]:
+    """Select a half-open range after validating the entire camera timeline."""
+    missing = np.flatnonzero(~np.isfinite(timing.times_s))
+    if missing.size:
+        ranges = np.split(missing, np.flatnonzero(np.diff(missing) != 1) + 1)
+        labels = ", ".join(f"[{r[0]}, {r[-1] + 1})" for r in ranges)
+        raise ValueError(f"Camera {camera_label} has no shared time for native ordinal ranges {labels}")
+    return tuple(map(int, np.flatnonzero((timing.times_s >= start_s) & (timing.times_s < end_s))))
 
 
 def shared_range(timings):

@@ -883,7 +883,11 @@ void replace_fixture_skeleton_with_dots(fs::path const& db_path, int n_dots) {
     }
     sqlite3* db = nullptr;
     REQUIRE(sqlite3_open(db_path.string().c_str(), &db) == SQLITE_OK);
-    exec_sql(db, "DELETE FROM pose_observations");  // no labeled observations
+    exec_sql(db, "DELETE FROM pose_observations WHERE person_id <> 0");
+    // One anonymous candidate per camera/frame, with no labelled observations.
+    exec_sql(db,
+             "UPDATE pose_observations SET source='dots', "
+             "kp_blob=CAST(X'010000000000804300004843' || zeroblob(28) AS BLOB)");
     // Sequences of marker bodies carry a keypoint manifest; the subject has none here.
     exec_sql(db, R"(CREATE TABLE IF NOT EXISTS pose_sequence_keypoints (
         sequence_id TEXT NOT NULL, keypoint_idx INTEGER NOT NULL, name TEXT NOT NULL,

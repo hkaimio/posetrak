@@ -1039,8 +1039,8 @@ static int run_track_from_db(
             seg_mask_subject_config.seg_run_id = seg_run_id;
             seg_mask_subject_config.mask_label = seg_mask_label;
             seg_mask_reader = std::make_unique<SessionReader>(db_path);
-            camera_shot_video_ids =
-                seg_mask_reader->load_camera_shot_video_ids(ctx->sync_config_id);
+            camera_shot_video_ids = seg_mask_reader->load_camera_shot_video_ids(
+                ctx->sync_config_id, ctx->full_sequence_id);
             ctx->result_writer->record_segmentation(seg_run_id, seg_mask_label, seg_revision);
             if (!quiet) {
                 fmt::print("Segmentation: {} label {} revision {}\n", seg_run_id, seg_mask_label,

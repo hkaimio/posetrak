@@ -1050,15 +1050,14 @@ SessionReader::load_cameras_for_sequence(std::string const& sequence_id,
                                        "unsupported_retiming");
     }
 
-    return load_cameras(session_id, extrinsics_id, sync_id);
+    return load_cameras(session_id, extrinsics_id, sync_id, sequence_id);
 }
 
 // ---------------------------------------------------------------------------
 
-std::map<std::string, Camera>
-SessionReader::load_cameras(std::string const& session_id,
-                            std::string const& extrinsic_calibration_id,
-                            std::string const& sync_config_id) {
+std::map<std::string, Camera> SessionReader::load_cameras(
+    std::string const& session_id, std::string const& extrinsic_calibration_id,
+    std::string const& sync_config_id, std::optional<std::string> sequence_id) {
     SyncConfigRepository repository(db_, &sync_metrics_);
     auto summary = repository.inspect(sync_config_id);
     bool recording_format = summary.format == SyncFormat::PolicyRecordingMap;
@@ -1095,8 +1094,15 @@ SessionReader::load_cameras(std::string const& session_id,
                           " JOIN sync_map_videos selected ON selected.sync_config_id=scfg.id AND "
                           "selected.shot_video_id=sv.id");
     }
+    if (sequence_id) {
+        camera_sql.insert(camera_sql.find(" ORDER BY"),
+                          " AND EXISTS (SELECT 1 FROM pose_observations po"
+                          " WHERE po.sequence_id = ? AND po.camera_instance_id = ci.id)");
+    }
     Stmt cam_stmt(db_, camera_sql.c_str());
     sqlite3_bind_text(cam_stmt.ptr, 1, sync_config_id.c_str(), -1, SQLITE_STATIC);
+    if (sequence_id)
+        sqlite3_bind_text(cam_stmt.ptr, 2, sequence_id->c_str(), -1, SQLITE_STATIC);
 
     // Collect camera rows first so we can iterate with sequential IDs
     struct CamRow {
@@ -1164,6 +1170,8 @@ SessionReader::load_cameras(std::string const& session_id,
     }
 
     if (rows.empty()) {
+        if (sequence_id)
+            throw std::runtime_error("No contributing cameras found for sequence: " + *sequence_id);
         throw std::runtime_error("No cameras found for session: " + session_id);
     }
 
@@ -1245,7 +1253,8 @@ SessionReader::load_cameras(std::string const& session_id,
 // ---------------------------------------------------------------------------
 
 std::unordered_map<int, std::string>
-SessionReader::load_camera_shot_video_ids(std::string const& sync_config_id) {
+SessionReader::load_camera_shot_video_ids(std::string const& sync_config_id,
+                                          std::optional<std::string> sequence_id) {
     if (SyncConfigRepository(db_).inspect(sync_config_id).format == SyncFormat::PolicyRecordingMap)
         throw UnsupportedSyncFormat(sync_config_id, "policy-recording-map-v1",
                                     "chapter-specific file mapping", "Segmentation mask lookup");
@@ -1253,15 +1262,22 @@ SessionReader::load_camera_shot_video_ids(std::string const& sync_config_id) {
     // convention as load_cameras() -- see that function's own query -- so a
     // camera_id here matches the same physical camera as the identical
     // camera_id in a Camera map built from this sync_config_id.
-    Stmt stmt(db_,
-              "SELECT sv.id"
-              " FROM capture_videos sv"
-              " JOIN captures sh ON sh.id = sv.shot_id"
-              " JOIN sync_configs scfg ON scfg.shot_id = sh.id"
-              " JOIN camera_instances ci ON ci.id = sv.camera_instance_id"
-              " WHERE scfg.id = ?"
-              " ORDER BY ci.label ASC");
+    std::string sql =
+        "SELECT sv.id"
+        " FROM capture_videos sv"
+        " JOIN captures sh ON sh.id = sv.shot_id"
+        " JOIN sync_configs scfg ON scfg.shot_id = sh.id"
+        " JOIN camera_instances ci ON ci.id = sv.camera_instance_id"
+        " WHERE scfg.id = ?";
+    if (sequence_id)
+        sql +=
+            " AND EXISTS (SELECT 1 FROM pose_observations po"
+            " WHERE po.sequence_id = ? AND po.camera_instance_id = ci.id)";
+    sql += " ORDER BY ci.label ASC";
+    Stmt stmt(db_, sql.c_str());
     sqlite3_bind_text(stmt.ptr, 1, sync_config_id.c_str(), -1, SQLITE_STATIC);
+    if (sequence_id)
+        sqlite3_bind_text(stmt.ptr, 2, sequence_id->c_str(), -1, SQLITE_STATIC);
 
     std::unordered_map<int, std::string> result;
     int camera_id = 0;

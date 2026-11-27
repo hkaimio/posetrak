@@ -1156,3 +1156,25 @@ def test_trial_sync_default_and_explicit_override(mock_bin, mock_multi, mock_sin
     expected = built if explicit else "effective"
     assert launch.call_args.kwargs["sync_config_id"] == expected
     assert f"Sync configuration: {expected}" in result.output
+
+
+
+def test_sequence_camera_indices_skip_noncontributing_capture_cameras():
+    import sqlite3
+    from posetrak.cli.track import _get_sequence_cameras
+
+    with sqlite3.connect(":memory:") as conn:
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            CREATE TABLE captures(id TEXT);
+            CREATE TABLE sync_configs(id TEXT, shot_id TEXT);
+            CREATE TABLE capture_videos(shot_id TEXT, camera_instance_id TEXT);
+            CREATE TABLE camera_instances(id TEXT, label TEXT);
+            CREATE TABLE pose_observations(sequence_id TEXT, camera_instance_id TEXT);
+            INSERT INTO captures VALUES ('cap');
+            INSERT INTO sync_configs VALUES ('clock','cap');
+            INSERT INTO camera_instances VALUES ('a','A'),('b','B'),('c','C');
+            INSERT INTO capture_videos VALUES ('cap','a'),('cap','b'),('cap','c');
+            INSERT INTO pose_observations VALUES ('seq','c'),('seq','b'),('other','a'),('seq','b');
+        """)
+        assert _get_sequence_cameras(conn, "clock", "seq") == ["B", "C"]

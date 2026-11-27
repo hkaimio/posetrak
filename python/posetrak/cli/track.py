@@ -62,17 +62,19 @@ _CONFIG_DEFAULTS: dict = {
 }
 
 
-def _get_sequence_cameras(conn: sqlite3.Connection, sync_config_id: str) -> list[str]:
-    """Return ordered camera labels for a sync config."""
+def _get_sequence_cameras(conn: sqlite3.Connection, sync_config_id: str, sequence_id: str) -> list[str]:
+    """Return contributing camera labels in tracker index order."""
     rows = conn.execute(
-        "SELECT ci.label"
+        "SELECT DISTINCT ci.label"
         " FROM capture_videos sv"
         " JOIN captures sh ON sh.id = sv.shot_id"
         " JOIN sync_configs scfg ON scfg.shot_id = sh.id"
         " JOIN camera_instances ci ON ci.id = sv.camera_instance_id"
         " WHERE scfg.id = ?"
+        " AND EXISTS (SELECT 1 FROM pose_observations po"
+        " WHERE po.sequence_id = ? AND po.camera_instance_id = ci.id)"
         " ORDER BY ci.label ASC",
-        (sync_config_id,),
+        (sync_config_id, sequence_id),
     ).fetchall()
     return [r["label"] for r in rows]
 
@@ -537,7 +539,7 @@ def cmd_run(
     # Cameras (for velocity-cameras resolution)
     seq_cameras: list[str] = []
     if run_sync_config_id:
-        seq_cameras = _get_sequence_cameras(conn, run_sync_config_id)
+        seq_cameras = _get_sequence_cameras(conn, run_sync_config_id, sequence_id)
 
     vel_cam_labels: list[str] | None = None
     if velocity_cameras:

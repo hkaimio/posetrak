@@ -1127,6 +1127,36 @@ TEST_CASE("SessionReader load_cameras_for_sequence", "[session_reader]") {
     REQUIRE_THROWS_AS(reader.load_cameras_for_sequence("nonexistent"), std::runtime_error);
 }
 
+TEST_CASE("Sequence camera selection requires only contributing calibrations", "[session_reader]") {
+    auto path = ensure_fixture().parent_path() / "posetrak_test_sequence_camera_subset.db";
+    fs::copy_file(ensure_fixture(), path, fs::copy_options::overwrite_existing);
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db, "INSERT INTO camera_instances VALUES ('extra','model1',NULL,'cam0');");
+    exec_sql(
+        db,
+        "INSERT INTO capture_videos "
+        "(id,shot_id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,"
+        "camera_mode_id,intrinsics_calibration_id)"
+        " VALUES ('extra-video','shot1','extra','cam0.mp4',0,1000,120.0,'mode1','ic1');");
+    {
+        SessionReader reader(path.string());
+        auto cameras = reader.load_cameras_for_sequence("seq1");
+        REQUIRE(cameras.size() == 1);
+        CHECK(cameras.at("cam1").id() == 0);
+        CHECK(reader.load_camera_shot_video_ids("sc1", "seq1").at(0) == "sv1");
+        exec_sql(db,
+                 "INSERT INTO pose_observations "
+                 "(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,kp_blob)"
+                 " SELECT sequence_id,'extra',video_frame,timestamp_s,person_id,kp_blob"
+                 " FROM pose_observations WHERE sequence_id='seq1' LIMIT 1");
+        REQUIRE_THROWS_WITH(reader.load_cameras_for_sequence("seq1"),
+                            "No extrinsic entry for camera 'cam0' in calibration 'ec1'");
+    }
+    sqlite3_close(db);
+    fs::remove(path);
+}
+
 TEST_CASE("SessionReader error on missing record", "[session_reader]") {
     auto db_path = ensure_fixture();
     SessionReader reader(db_path.string());

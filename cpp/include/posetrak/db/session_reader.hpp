@@ -330,9 +330,10 @@ class SessionReader {
     /// @param extrinsic_calibration_id extrinsic_calibrations primary key
     /// @param sync_config_id sync_configs primary key
     /// @return Map from camera label to Camera (ordered by label for deterministic ID assignment)
-    std::map<std::string, Camera> load_cameras(std::string const& session_id,
-                                               std::string const& extrinsic_calibration_id,
-                                               std::string const& sync_config_id);
+    std::map<std::string, Camera>
+    load_cameras(std::string const& session_id, std::string const& extrinsic_calibration_id,
+                 std::string const& sync_config_id,
+                 std::optional<std::string> sequence_id = std::nullopt);
 
     /// @brief Camera integer ID -> capture_videos.id ("shot_video_id" in table
     /// comments) for every camera in *sync_config_id*'s capture, in the same
@@ -344,7 +345,8 @@ class SessionReader {
     /// (segmentation-mask-dot-assignment-design.md Â§5).
     /// @param sync_config_id sync_configs primary key
     std::unordered_map<int, std::string>
-    load_camera_shot_video_ids(std::string const& sync_config_id);
+    load_camera_shot_video_ids(std::string const& sync_config_id,
+                               std::optional<std::string> sequence_id = std::nullopt);
 
     /// @brief Highest closed revision of a segmentation run's masks, or
     /// std::nullopt if the run has none. A job resolves this once at its start

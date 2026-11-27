@@ -25,6 +25,7 @@ from app.pose.filmstrip_bar import FilmstripBarItem, decode_jpeg_to_pixmap, LABE
 from app.pose.db_cache import read_track_spans
 from app.pose.segment_ops import split as _ops_split, merge as _ops_merge
 from app.setup.db_context import SyncTable
+from posetrak.sync.policy_frames import PolicyFrames
 
 
 # ---------------------------------------------------------------------------
@@ -420,7 +421,9 @@ class FilmstripStitcherWidget(QGraphicsView):
         ).fetchall()
         svids = [r["id"] for r in rows]
 
-        self._anchors = _build_frame_to_time(session, sync_config_id, svids)
+        # A policy time map has no sync anchors; the sync table gives every frame's time.
+        self._anchors = ({} if isinstance(self._sync_table, PolicyFrames)
+                         else _build_frame_to_time(session, sync_config_id, svids))
 
         cam_labels: dict[str, str] = {}
         for svid in svids:

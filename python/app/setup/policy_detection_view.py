@@ -19,7 +19,7 @@ from posetrak.detection.pose_models import spec_for_pose_model
 from posetrak.sync.policy_frames import require_detection_sources
 
 
-def _skeleton_edges(pose_model):
+def skeleton_edges(pose_model):
     spec = spec_for_pose_model(pose_model)
     if spec is not None and spec.parents:
         return [(child, parent) for child, parent in enumerate(spec.parents) if parent >= 0]
@@ -44,7 +44,7 @@ class PolicyDetectionView(PolicyScrubber):
         # per cell: {ordinal: (detection rows, {track id: keypoints})}
         self._found = [{} for _ in cells]
         super().__init__(cells, conn, span.config_id, parent)
-        edges = _skeleton_edges(span.pose_model)
+        edges = skeleton_edges(span.pose_model)
         self._keypoint_overlays = [SkeletonDetectionOverlay(edges) for _ in cells]
         for cell, overlay in zip(self._cells, self._keypoint_overlays):
             cell.set_overlays([overlay])

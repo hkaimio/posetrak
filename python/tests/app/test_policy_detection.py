@@ -7,6 +7,7 @@ from stand-ins whose keypoint x coordinate is the native frame ordinal.
 """
 import numpy as np
 import pytest
+from PySide6.QtWidgets import QTabWidget
 
 from app.pose.main import DetectionJob
 from app.pose.run_detection_dialog import RunDetectionDialog
@@ -231,11 +232,17 @@ def test_job_records_the_trial_and_reports_each_camera(policy_run):
 # -- view ---------------------------------------------------------------
 
 
+def _open_view(panel):
+    assert panel._policy_view is None  # opened only when its tab is shown
+    panel.findChild(QTabWidget).setCurrentIndex(1)
+    return panel._policy_view
+
+
 @pytest.fixture
 def view_panel(qapp, policy_run):
     conn, _, run_id, _ = policy_run
     panel = StandaloneRunPanel(conn, run_id)
-    panel._policy_view.load_timing()
+    _open_view(panel).load_timing()
     yield panel
     panel.shutdown()
 
@@ -283,7 +290,7 @@ def test_view_draws_nothing_for_a_run_without_native_producers(qapp, policy_run)
     conn.execute("DELETE FROM detection_video_spaces")
     panel = StandaloneRunPanel(conn, run_id)
     try:
-        panel._policy_view.load_timing()
+        _open_view(panel).load_timing()
         assert "Cannot show this run's keypoints" in panel._policy_view._status.text()
         assert not any(panel._policy_view._found)
     finally:

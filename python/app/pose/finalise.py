@@ -109,32 +109,18 @@ def finalise_to_db(
 
     Returns the list of new sequence IDs (one per person).
     """
-    from posetrak.db.sync_repository import SyncConfigRepository
-    legacy_timing = SyncConfigRepository(session).load_legacy(
-        sync_config_id,
-        consumer='Detection finalisation',
-    )
-    # Build SyncTable from DB
-    rows = legacy_timing.records(
-        (
-            ('shot_video_id', 'shot_video_id'),
-            ('video_frame', 'video_frame'),
-            ('timestamp_s', 'timestamp_s'),
-            ('actual_fps', 'actual_fps'),
-        ),
-    )
+    from posetrak.db.detection_producers import DetectionProducerRepository
+    from posetrak.sync.policy_frames import PolicyFrames, load_frame_timing, require_detection_sources
 
-    points = [
-        SyncPoint(
-            camera_instance_id="",
-            shot_video_id=r["shot_video_id"],
-            video_frame=r["video_frame"],
-            timestamp_s=r["timestamp_s"],
-        )
-        for r in rows
-    ]
-    fps_by_video = {r["shot_video_id"]: float(r["actual_fps"]) for r in rows}
-    sync_table = SyncTable(points, fps_by_video)
+    sync_table = load_frame_timing(session, sync_config_id, consumer="Detection finalisation")
+    producer_repository = DetectionProducerRepository(session)
+    producers = ()
+    if isinstance(sync_table, PolicyFrames):
+        if sync_table.policy.capture_id != shot_id:
+            raise ValueError("Detection capture differs from the selected policy capture")
+        producers = require_detection_sources(session, detection_run_id, sync_table)
+        if not {a.shot_video_id for a in assignments} <= {p.video_id for p in producers}:
+            raise ValueError("Assignment has no verified native producer")
 
     # Get camera_instance_id per shot_video_id
     sv_rows = session.execute(
@@ -227,6 +213,9 @@ def finalise_to_db(
             (seq_id, shot_id, sync_config_id, time_start_s, time_end_s,
              pose_model, notes, detection_run_id),
         )
+
+        if producers:
+            producer_repository.bind_sequence(seq_id, producers, policy=sync_table.policy)
 
         # One person per sequence — person_id is always 0 within the sequence
         session.execute(

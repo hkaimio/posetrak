@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from posetrak.sync.legacy import SyncPoint, SyncTable
+from posetrak.sync.policy_frames import PolicyFrames, load_frame_timing, require_detection_sources
 from app.setup.extrinsics_solver import _proj_matrix, _undistort_pts
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.db.manage_person import find_or_create_person, list_persons
@@ -95,15 +95,9 @@ def _subtract(first: int, last: int, taken: list[tuple[int, int]]) -> list[tuple
     return out
 
 
-def load_sync(conn: sqlite3.Connection, sync_id: str) -> SyncTable:
-    """The sync table of one sync configuration."""
-    from posetrak.db.sync_repository import SyncConfigRepository
-    legacy_timing = SyncConfigRepository(conn).load_legacy(
-        sync_id,
-        consumer='Detection assignment frame producer',
-    )
-    return legacy_timing.table()
-
+def load_sync(conn: sqlite3.Connection, sync_id: str):
+    """Load timing for the assignment frame producer."""
+    return load_frame_timing(conn, sync_id, consumer="Detection assignment frame producer")
 
 
 def _load_observations(conn, run, spec, states, prm):
@@ -186,6 +180,8 @@ def assign_run(
     except ValueError as exc:
         raise AssignError(str(exc)) from exc
     sync = load_sync(conn, run["sync_config_id"])
+    if isinstance(sync, PolicyFrames):
+        require_detection_sources(conn, run_id, sync)
     obs_by_cam, cam_of, tid_of, piece_frames = _load_observations(conn, run, spec, states, prm)
     if len(obs_by_cam) < 2:
         raise AssignError("fewer than two calibrated cameras have trunk keypoints in the run")

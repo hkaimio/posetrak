@@ -63,3 +63,35 @@ def test_object_crop_view_rejects_policy_before_anchor_or_image_access(qapp, pol
     with pytest.raises(UnsupportedSyncFormat, match="Object sequence view OpenCV decoder requires a validated native"):
         ObjectCropGridWidget(conn, "sequence")
     assert not any("FROM SYNC_POINTS" in sql.upper() for sql in queries)
+
+
+
+def test_assignment_queries_native_policy_without_legacy_anchors(policy_view_session):
+    from posetrak.detection.assign_run import load_sync
+    from posetrak.sync.values import SupportKind
+
+    conn, config, queries = policy_view_session
+    timing = load_sync(conn, config)
+    estimate = timing.time_of_ordinal("video", 1)
+    assert estimate.support_kind is SupportKind.OBSERVED
+    assert estimate.time_s == pytest.approx(1 / 120)
+    assert timing.ordinal_at_time("video", estimate.time_s).frame_address.ordinal == 1
+    assert not timing.ordinal_at_time("video", 3 / 120).usable
+    assert not timing.time_of_ordinal("video", 3).usable
+    assert not any("FROM SYNC_POINTS" in sql.upper() for sql in queries)
+
+
+def test_policy_finalisation_requires_verified_detection_source(policy_view_session):
+    from app.pose.finalise import finalise_to_db
+    from posetrak.sync.job import ProducerBindingError
+
+    conn, config, _ = policy_view_session
+    conn.execute(
+        "INSERT INTO detection_runs(id,shot_id,sync_config_id,time_start_s,time_end_s,"
+        "detector_model,pose_model,status,created_at) VALUES ('run','capture',?,0,1,"
+        "'yolox','rtmpose-l-133kp','complete','test')", (config,)
+    )
+    before = tuple(conn.iterdump())
+    with pytest.raises(ProducerBindingError, match="Missing native producer metadata"):
+        finalise_to_db(conn, "run", "capture", config, [], "rtmpose-l-133kp")
+    assert tuple(conn.iterdump()) == before

@@ -7,7 +7,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
+from posetrak.db.wand_candidates import (
+    apply_wand_candidate,
+    list_wand_candidates,
+    store_wand_candidate,
+)
 
 
 def _database():
@@ -146,3 +150,53 @@ def test_v80_session_migration_adds_nullable_range(tmp_path):
         assert db.execute("PRAGMA user_version").fetchone()[0] == 81
         columns = {row[1]: row[2] for row in db.execute("PRAGMA table_info(wand_extrinsic_candidates)")}
         assert columns["start_s"] == columns["end_s"] == "REAL"
+
+
+def store_listable_candidate(conn, session_id, capture_id, sync_config_id, *, diagnostics=None):
+    """Store a provisional two-camera candidate of cameras camera0 and camera1."""
+    conn.execute("PRAGMA foreign_keys=OFF")
+    if diagnostics is None:
+        diagnostics = {
+            "stops": [1], "coordinate_frame": "camera-origin",
+            "guard_source": "provisional engineering value",
+            "solver": {
+                "gauge": {"camera": "camera0", "kind": "camera-origin"},
+                "splits": [{"held_out": {
+                    "reprojection_px": {"camera1": {"p95": None}, "camera0": {"p95": 1.25}},
+                    "rigid_shape_rms_m": {"p95": 0.005},
+                }}],
+            },
+        }
+    candidate = store_wand_candidate(
+        conn, session_id=session_id, capture_id=capture_id, sync_config_id=sync_config_id,
+        marker_body_definition_id="body", calibration=_calibration(),
+        camera_instance_ids={"A": "camera0", "B": "camera1"},
+        diagnostics=diagnostics, provisional=True, start_s=1.0, end_s=2.5,
+    )
+    conn.execute("PRAGMA foreign_keys=ON")
+    return candidate
+
+
+def test_candidates_are_listed_with_unknowns_left_unknown():
+    conn = _database()
+    conn.execute("ALTER TABLE camera_instances ADD COLUMN label TEXT")
+    conn.executemany("INSERT INTO camera_instances VALUES (?,?)",
+                     [("camera0", "front"), ("camera1", None)])
+    full = store_listable_candidate(conn, "session", "capture", "clock")
+    sparse = store_listable_candidate(
+        conn, "session", "capture", "clock", diagnostics={"stops": [1]})
+    apply_wand_candidate(conn, full, allow_provisional=True)
+
+    first, second = list_wand_candidates(conn, "capture")
+
+    assert (first.candidate_id, first.in_use, bool(first.applied_at)) == (full, True, True)
+    assert first.cameras == ("camera1", "front")
+    assert (first.coordinate_frame, first.gauge_camera) == ("camera-origin", "camera0")
+    assert (first.start_s, first.end_s) == (1.0, 2.5)
+    assert first.reprojection_p95_px == (("camera0", 1.25), ("camera1", None))
+    assert first.rigid_p95_m == 0.005 and first.provisional and first.provisional_timing
+    assert second.candidate_id == sparse and not second.in_use and second.applied_at is None
+    assert (second.coordinate_frame, second.gauge_camera, second.rigid_p95_m,
+            second.reprojection_p95_px, second.provisional_timing) == (
+        None, None, None, (), None)
+    assert list_wand_candidates(conn, "other") == []

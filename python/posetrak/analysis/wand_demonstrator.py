@@ -33,6 +33,14 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def read_request(path):
+    """Read a decode request; its video paths are relative to the request file."""
+    request = read_json(path)
+    for video in request["videos"]:
+        video["path"] = str((Path(path).parent / video["path"]).resolve())
+    return request
+
+
 def write_json(path, value):
     Path(path).write_text(
         json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8"

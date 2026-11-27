@@ -953,7 +953,7 @@ class CapturePanel(QWidget):
         self._ext_btn.clicked.connect(self._open_extrinsics)
 
         solutions_btn = QPushButton("Solutions…")
-        solutions_btn.setToolTip("Review and select this capture's sync configurations")
+        solutions_btn.setToolTip("Review, select and refine this capture's sync and extrinsics")
         solutions_btn.clicked.connect(self._open_solutions)
 
         cameras_btn = QPushButton("Cameras…")

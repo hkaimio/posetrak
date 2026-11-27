@@ -1,14 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""A capture's timing solutions: review and select.
+"""A capture's timing and extrinsics solutions: review, select, refine, apply.
 
 Everything shown comes from the session database; no video frame is decoded for
-display. Writes go through the same services as the command line. Selection
-authenticates source videos, so it runs as a background job on its own database
-connection.
+display. Writes go through the same services as the command line. Selection and
+refinement authenticate source videos, so they run as background jobs on their
+own database connection.
 """
 
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -17,19 +18,21 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from app.setup.job_runner import BackgroundJob
-from posetrak.analysis import wand_demonstrator
+from posetrak.analysis import wand_demonstrator, wand_refinement
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
+from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
 from posetrak.sync.policy_frames import camera_timing
 
 _SUPPORT_COLORS = (QColor(60, 160, 80), QColor(230, 170, 40), QColor(210, 50, 50))
 _NO_FRAME_COLOR = QColor(128, 128, 128, 60)
 _LABEL_WIDTH = 120
 _ROW_HEIGHT = 22
+_REFINE_WORKERS = 4
 _ERRORS = (ValueError, OSError, RuntimeError, sqlite3.Error, KeyError, TypeError)
 
 
@@ -39,6 +42,10 @@ def _kind(config):
     if config.format == POLICY:
         return "refined child" if config.refinement else "policy map"
     return config.format
+
+
+def _number(value, scale=1.0, digits=2):
+    return "unknown" if value is None else f"{value * scale:.{digits}f}"
 
 
 def _table(headers):
@@ -143,7 +150,7 @@ class SupportTimeline(QWidget):
 
 
 class _ServiceJob(BackgroundJob):
-    """Run ``work(conn)`` on a connection owned by the thread."""
+    """Run ``work(conn, cancelled, progress)`` on a connection owned by the thread."""
 
     def __init__(self, session_path, work, parent=None):
         super().__init__(parent)
@@ -153,7 +160,10 @@ class _ServiceJob(BackgroundJob):
     def run(self):
         # The user opened this session and asked for the write.
         with wand_demonstrator.connect(self._session_path, allow_live=True) as conn:
-            result = self._work(conn)
+            result = self._work(
+                conn, self.isInterruptionRequested,
+                lambda event: self.progress.emit(
+                    0, ", ".join(f"{key}={value}" for key, value in event.items())))
         self.finished.emit(result)
 
 
@@ -161,26 +171,31 @@ class SolutionsDialog(QDialog):
     def __init__(self, conn, session_path, capture_id, camera_labels, parent=None):
         """*camera_labels* maps capture_videos.id to the camera's display label."""
         super().__init__(parent)
-        self.setWindowTitle("Sync solutions")
+        self.setWindowTitle("Sync and extrinsics solutions")
         self.resize(1100, 850)
         self._conn = conn
         self._session_path = Path(session_path)
         self._capture_id = capture_id
         self._labels = camera_labels
         self._configs = []
+        self._candidates = []
         self._timings = {}  # config id -> {video id: CameraTiming}, or the refusal text
         self._qualifications = {}  # config id -> (WandQualification | None, refusal | None)
         self._job = None
 
+        tabs = QTabWidget()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setWidget(self._build_timing_view())
-        QVBoxLayout(self).addWidget(scroll)
+        scroll.setWidget(self._build_timing_tab())
+        tabs.addTab(scroll, "Timing")
+        tabs.addTab(self._build_extrinsics_tab(), "Extrinsics")
+        QVBoxLayout(self).addWidget(tabs)
         self._reload_configs()
+        self._reload_candidates()
 
     # -- construction ----------------------------------------------------
 
-    def _build_timing_view(self):
+    def _build_timing_tab(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.config_table = _table(
@@ -211,7 +226,7 @@ class SolutionsDialog(QDialog):
 
         select_box = QGroupBox("Select for the capture")
         box = QVBoxLayout(select_box)
-        self.bundle_edit = self._path_row(box, "Analysis bundle")
+        self.bundle_edit = self._path_row(box, "Analysis bundle", directory=True)
         self.accept_uncertainty = QCheckBox("I accept that the timing uncertainty is unknown")
         self.accept_excluded = QCheckBox(
             "I accept that the excluded intervals stay unsupported")
@@ -222,6 +237,19 @@ class SolutionsDialog(QDialog):
         box.addWidget(self.select_button)
         layout.addWidget(select_box)
 
+        refine_box = QGroupBox("Refine the From–To range against this configuration")
+        box = QVBoxLayout(refine_box)
+        self.request_edit = self._path_row(box, "Decode request")
+        self.sources_edit = self._path_row(box, "Sources")
+        self.output_edit = self._path_row(box, "New output directory", browse=False)
+        buttons = QHBoxLayout()
+        self.refine_button = _button("Refine", self._refine)
+        self.cancel_button = _button("Cancel", self._cancel)
+        buttons.addWidget(self.refine_button)
+        buttons.addWidget(self.cancel_button)
+        box.addLayout(buttons)
+        layout.addWidget(refine_box)
+
         self.busy = QProgressBar()
         self.busy.setRange(0, 0)
         self.busy.hide()
@@ -230,17 +258,34 @@ class SolutionsDialog(QDialog):
         layout.addWidget(self.status)
         return page
 
-    def _path_row(self, layout, title):
+    def _build_extrinsics_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.candidate_table = _table([
+            "Candidate", "Cameras", "Gauge", "Time range", "Held-out reprojection p95 (px)",
+            "Rigid p95 (mm)", "Provisional", "Applied", "Sync config"])
+        self.candidate_table.itemSelectionChanged.connect(self._update_buttons)
+        layout.addWidget(self.candidate_table)
+        self.apply_button = _button("Apply to capture…", self._apply)
+        layout.addWidget(self.apply_button)
+        self.extrinsics_status = _label()
+        layout.addWidget(self.extrinsics_status)
+        return page
+
+    def _path_row(self, layout, title, *, directory=False, browse=True):
         row = QHBoxLayout()
         edit = QLineEdit()
         row.addWidget(QLabel(title))
         row.addWidget(edit, 1)
-
-        def choose():
-            path = QFileDialog.getExistingDirectory(self, title, edit.text())
-            if path:
-                edit.setText(path)
-        row.addWidget(_button("Browse…", choose))
+        if browse:
+            def choose():
+                if directory:
+                    path = QFileDialog.getExistingDirectory(self, title, edit.text())
+                else:
+                    path = QFileDialog.getOpenFileName(self, title, edit.text(), "JSON (*.json)")[0]
+                if path:
+                    edit.setText(path)
+            row.addWidget(_button("Browse…", choose))
         layout.addLayout(row)
         return edit
 
@@ -297,7 +342,13 @@ class SolutionsDialog(QDialog):
             text = (f"Qualification: {record.status}; excluded intervals: {excluded}; "
                     f"reasons: {', '.join(record.reasons) or 'none recorded'}")
         self.qualification_label.setText(text)
-        self.bundle_edit.setText((record.bundle if record else None) or "")
+        bundle = record.bundle if record and record.bundle else ""
+        self.bundle_edit.setText(bundle)
+        self.request_edit.setText(str(Path(bundle) / "request.json") if bundle else "")
+        self.sources_edit.setText(str(Path(bundle) / "sources.json") if bundle else "")
+        self.output_edit.setText(str(
+            self._session_path.parent / f"{self._session_path.stem}.refinements"
+            / f"{config.config_id[:8]}-{datetime.now():%Y%m%d-%H%M%S}") if config else "")
         self._show_support()
         self._update_buttons()
 
@@ -383,22 +434,53 @@ class SolutionsDialog(QDialog):
         acks = dict(accept_unknown_uncertainty=self.accept_uncertainty.isChecked(),
                     accept_excluded_intervals=self.accept_excluded.isChecked())
 
-        def work(conn):
+        def work(conn, cancelled, progress):
             if not bundle:
                 raise ValueError("Choose the analysis bundle of this configuration")
             wand_demonstrator.select(conn, capture_id, config_id, bundle, **acks)
             return config_id, f"Selected {config_id[:8]} for the capture."
 
-        self._start(work, "Checking the bundle and source videos…")
+        self._start(work, "Checking the bundle and source videos…", cancellable=False)
 
-    def _start(self, work, message):
+    def _refine(self):
+        config = self.current_config()
+        capture_id, parent_id = self._capture_id, config.config_id
+        try:
+            start, end = self._range() or (None, None)
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        request, sources, output = (e.text().strip() for e in (
+            self.request_edit, self.sources_edit, self.output_edit))
+
+        def work(conn, cancelled, progress):
+            if not (request and sources and output):
+                raise ValueError("Refinement needs a decode request, sources and an output")
+            result = wand_refinement.refine(
+                conn, capture_id, parent_id, start, end,
+                request=wand_demonstrator.read_request(request),
+                sources=wand_demonstrator.read_json(sources), output=Path(output),
+                workers=_REFINE_WORKERS, resource_cap=None,
+                progress=progress, cancelled=cancelled)
+            child = result["sync_config_id"]
+            return child, f"Stored refinement {child[:8]} of {parent_id[:8]}."
+
+        self._start(work, "Refining…", cancellable=True)
+
+    def _start(self, work, message, *, cancellable):
         self._job = _ServiceJob(self._session_path, work, self)
+        self._cancellable = cancellable
+        self._job.progress.connect(self._on_progress)
         self._job.finished.connect(self._on_job_done)
         self._job.error.connect(self._on_job_failed)
         self.status.setText(message)
         self.busy.show()
         self._update_buttons()
         self._job.start()
+
+    def _on_progress(self, _percent, message):
+        if self._job is not None and not self._job.isInterruptionRequested():
+            self.status.setText(message)
 
     def _end_job(self):
         self._job.wait()
@@ -416,16 +498,71 @@ class SolutionsDialog(QDialog):
         self._end_job()
         self.status.setText(message)
 
+    def _cancel(self):
+        if self._job is not None:
+            self._job.requestInterruption()
+            self.status.setText("Cancelling…")
+
     def _update_buttons(self):
         idle = self._job is None
         config = self.current_config()
         acknowledged = self.accept_uncertainty.isChecked() and (
             self.accept_excluded.isHidden() or self.accept_excluded.isChecked())
         self.select_button.setEnabled(bool(idle and config and acknowledged))
+        self.refine_button.setEnabled(bool(idle and config))
+        self.cancel_button.setEnabled(not idle and self._cancellable)
         self.config_table.setEnabled(idle)
+        self.apply_button.setEnabled(idle and self.candidate_table.currentRow() >= 0)
 
     def done(self, result):
-        """Closing waits for the running job to end."""
+        """Closing cancels a refinement and waits for the running job to end."""
         if self._job is not None:
+            self._job.requestInterruption()
             self._job.wait()
         super().done(result)
+
+    # -- extrinsics ------------------------------------------------------
+
+    def _reload_candidates(self):
+        try:
+            self._candidates = list_wand_candidates(self._conn, self._capture_id)
+        except _ERRORS as error:
+            self._candidates = []
+            self.extrinsics_status.setText(str(error))
+        rows = []
+        for c in self._candidates:
+            gauge = (f"{c.coordinate_frame or 'unknown frame'}; "
+                     f"gauge camera {c.gauge_camera or 'unknown'}")
+            span = ("whole capture" if c.start_s is None
+                    else f"[{c.start_s:.3f}, {c.end_s:.3f}) s")
+            reprojection = ", ".join(
+                f"{label} {_number(p95)}" for label, p95 in c.reprojection_p95_px) or "unknown"
+            timing = {True: "timing guard", False: None, None: "timing guard unknown"}
+            provisional = [x for x in (
+                "intrinsics" if c.provisional else None, timing[c.provisional_timing]) if x]
+            applied = f"applied {c.applied_at}" if c.applied_at else "not applied"
+            rows.append((
+                c.candidate_id[:8], ", ".join(c.cameras), gauge, span, reprojection,
+                _number(c.rigid_p95_m, 1000.0), ", ".join(provisional) or "no",
+                applied + (" (in use)" if c.in_use else ""), c.sync_config_id[:8]))
+        _fill(self.candidate_table, rows)
+        self._update_buttons()
+
+    def _apply(self):
+        from app.setup.wand_extrinsics_dialog import WandApplyConfirmationDialog
+
+        candidate = self._candidates[self.candidate_table.currentRow()]
+        confirm = WandApplyConfirmationDialog(
+            provisional_intrinsics=candidate.provisional,
+            provisional_timing=bool(candidate.provisional_timing), parent=self)
+        if confirm.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            apply_wand_candidate(self._conn, candidate.candidate_id,
+                                 allow_provisional=confirm.allow_provisional)
+        except _ERRORS as error:
+            self.extrinsics_status.setText(str(error))
+            return
+        self.extrinsics_status.setText(
+            f"Applied candidate {candidate.candidate_id[:8]} to the capture.")
+        self._reload_candidates()

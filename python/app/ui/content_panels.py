@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QStackedWidget,
+    QTabWidget,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -1810,7 +1811,7 @@ class StandaloneRunPanel(QWidget):
     Reached by clicking a detection run row in TrialPanel or a detection run
     node in the session tree.  Shows a compact breadcrumb header above the
     full-width StitcherPanel (person runs) or the object summary (object runs).
-    A person run on a policy time map is shown read-only instead, as each
+    A person run on a policy time map has two tabs: the StitcherPanel, and each
     camera's native frames with their keypoints (PolicyDetectionView).
     """
 
@@ -1875,9 +1876,12 @@ class StandaloneRunPanel(QWidget):
 
         span = policy_run_span(self._conn, self._run_id)
         if span is not None:
-            self._build_policy_view(vbox, span)
+            self._build_policy_run(vbox, span)
             return
 
+        self._add_stitcher(vbox)
+
+    def _add_stitcher(self, vbox: QVBoxLayout) -> None:
         from app.pose.stitcher_panel import StitcherPanel
 
         panel = StitcherPanel(self._conn, self._run_id, parent=self)
@@ -1885,26 +1889,54 @@ class StandaloneRunPanel(QWidget):
         self._stitcher_panel = panel
         vbox.addWidget(panel, 1)
 
-    def _build_policy_view(self, vbox: QVBoxLayout, span) -> None:
-        from app.setup.policy_detection_view import PolicyDetectionView
-
+    def _build_policy_run(self, vbox: QVBoxLayout, span) -> None:
         note = QLabel()
         note.setWordWrap(True)
         vbox.addWidget(note)
         if span.status != "complete":
-            note.setText(f"Detection run status is “{span.status}”. Only a completed run can be viewed.")
-            vbox.addStretch()
-            return
-        try:
-            self._policy_view = PolicyDetectionView(self._conn, span)
-        except ValueError as error:
-            note.setText(f"Cannot show this run. {error}")
+            note.setText(f"Detection run status is “{span.status}”. Only a completed run can be used.")
             vbox.addStretch()
             return
         note.setText(
-            f"Read-only view of {span.start_s:.3f} – {span.end_s:.3f} s on sync config "
-            f"{span.config_id[:8]}. Assigning persons and finalising are not available here on wand timing. "
-            "Click a camera, then ← / → step its native frames (Shift: ten).")
+            f"{span.start_s:.3f} – {span.end_s:.3f} s on sync config {span.config_id[:8]}. "
+            "Times are the time map's estimates; observed, predicted and unqualified describe their support.")
+
+        assign_page, view_page = QWidget(), QWidget()
+        assign_box, view_box = QVBoxLayout(assign_page), QVBoxLayout(view_page)
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                self._add_stitcher(assign_box)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except ValueError as error:
+            refusal = QLabel(f"Cannot assign persons on this run. {error}")
+            refusal.setWordWrap(True)
+            assign_box.addWidget(refusal)
+            assign_box.addStretch()
+
+        tabs = QTabWidget()
+        tabs.addTab(assign_page, "Assign persons")
+        tabs.addTab(view_page, "Camera views")
+        # The view opens its videos only when first shown.
+        tabs.currentChanged.connect(lambda index: index == 1 and self._open_policy_view(view_box, span))
+        vbox.addWidget(tabs, 1)
+
+    def _open_policy_view(self, vbox: QVBoxLayout, span) -> None:
+        if vbox.count():
+            return
+        from app.setup.policy_detection_view import PolicyDetectionView
+
+        try:
+            self._policy_view = PolicyDetectionView(self._conn, span)
+        except ValueError as error:
+            refusal = QLabel(f"Cannot show this run. {error}")
+            refusal.setWordWrap(True)
+            vbox.addWidget(refusal)
+            vbox.addStretch()
+            return
+        hint = QLabel("Click a camera, then ← / → step its native frames (Shift: ten).")
+        vbox.addWidget(hint)
         vbox.addWidget(self._policy_view, 1)
 
     def _build_object_summary(self, vbox: QVBoxLayout, run: sqlite3.Row) -> None:

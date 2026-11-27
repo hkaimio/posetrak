@@ -32,6 +32,11 @@ class PolicyFrames:
             return estimate.time_s
         return None
 
+    def lookup(self, shared_time_s: float, video_id: str) -> int | None:
+        """Native ordinal at a shared time, in the argument order of ``SyncTable.lookup``."""
+        estimate = self.ordinal_at_time(video_id, shared_time_s)
+        return estimate.frame_address.ordinal if estimate.usable else None
+
 
 SUPPORT_ORDER = (SupportKind.OBSERVED, SupportKind.PREDICTED, SupportKind.UNQUALIFIED)
 

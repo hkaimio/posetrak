@@ -142,6 +142,32 @@ def policy_run_span(connection, run_id):
     return DetectionRunSpan(run_id, *row) if row else None
 
 
+@dataclass(frozen=True)
+class SequenceCamera:
+    """The frames one camera contributes to a person sequence."""
+
+    sequence_id: str
+    person_name: str
+    video_id: str
+    camera_id: str
+    ordinals: tuple[int, ...]  # video frames with a body observation
+
+
+def run_sequence_cameras(connection, run_id):
+    """Per person sequence of a detection run and per camera, in person then camera order."""
+    grouped = {}
+    for *key, ordinal in connection.execute(
+        "SELECT s.id,p.person_name,v.id,o.camera_instance_id,o.video_frame "
+        "FROM pose_observation_sequences s "
+        "JOIN sequence_persons p ON p.sequence_id=s.id "
+        "JOIN pose_observations o ON o.sequence_id=s.id AND o.person_id=p.person_id AND o.source='body' "
+        "JOIN capture_videos v ON v.shot_id=s.shot_id AND v.camera_instance_id=o.camera_instance_id "
+        "WHERE s.detection_run_id=? ORDER BY p.person_name,s.id,v.id,o.video_frame", (run_id,)
+    ):
+        grouped.setdefault(tuple(key), []).append(ordinal)
+    return tuple(SequenceCamera(*key, tuple(ordinals)) for key, ordinals in grouped.items())
+
+
 class DetectionProducerRepository:
     def __init__(self, connection):
         self.connection = connection

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import datetime
 import json
 from math import isfinite
@@ -79,6 +80,72 @@ def store_wand_candidate(
              metadata, int(provisional), start_s, end_s),
         )
     return candidate_id
+
+
+@dataclass(frozen=True)
+class WandCandidateSummary:
+    """Review facts of one stored extrinsics candidate. None means not recorded."""
+
+    candidate_id: str
+    sync_config_id: str
+    cameras: tuple[str, ...]  # labels of the cameras with a solved pose
+    coordinate_frame: str | None  # frame of the stored camera poses
+    gauge_camera: str | None  # camera that fixed the gauge of the solve
+    start_s: float | None  # shared-time solve range; both None for the whole capture
+    end_s: float | None
+    reprojection_p95_px: tuple[tuple[str, float | None], ...]  # held-out, per camera
+    rigid_p95_m: float | None  # held-out rigid-shape error
+    provisional: bool  # intrinsics
+    provisional_timing: bool | None  # the timing guard used by the solve
+    applied_at: str | None
+    in_use: bool  # the capture currently references this calibration
+
+
+def list_wand_candidates(
+    conn: sqlite3.Connection, capture_id: str
+) -> list[WandCandidateSummary]:
+    """Every wand extrinsics candidate of the capture, oldest first."""
+    rows = conn.execute(
+        "SELECT w.extrinsic_calibration_id,w.sync_config_id,w.diagnostics_json,w.start_s,"
+        "w.end_s,w.provisional,w.applied_at,c.extrinsic_calibration_id "
+        "FROM wand_extrinsic_candidates w JOIN captures c ON c.id=w.capture_id "
+        "JOIN extrinsic_calibrations e ON e.id=w.extrinsic_calibration_id "
+        "WHERE w.capture_id=? ORDER BY e.calibrated_at,e.rowid",
+        (capture_id,),
+    ).fetchall()
+    result = []
+    for key, sync, raw, start_s, end_s, provisional, applied_at, current in rows:
+        cameras = tuple(r[0] for r in conn.execute(
+            "SELECT COALESCE(i.label,x.camera_instance_id) AS label FROM extrinsic_entries x "
+            "LEFT JOIN camera_instances i ON i.id=x.camera_instance_id "
+            "WHERE x.extrinsic_calibration_id=? ORDER BY label",
+            (key,),
+        ))
+        diagnostics = json.loads(raw)
+        solver = diagnostics.get("solver", {})
+        splits = solver.get("splits") or [{}]
+        held_out = splits[0].get("held_out", {})
+        guard = diagnostics.get("guard_source")
+        result.append(WandCandidateSummary(
+            candidate_id=key,
+            sync_config_id=sync,
+            cameras=cameras,
+            coordinate_frame=diagnostics.get("coordinate_frame")
+            or solver.get("gauge", {}).get("kind"),
+            gauge_camera=solver.get("gauge", {}).get("camera"),
+            start_s=start_s,
+            end_s=end_s,
+            reprojection_p95_px=tuple(
+                (label, metrics.get("p95"))
+                for label, metrics in sorted(held_out.get("reprojection_px", {}).items())
+            ),
+            rigid_p95_m=held_out.get("rigid_shape_rms_m", {}).get("p95"),
+            provisional=bool(provisional),
+            provisional_timing=None if guard is None else "provisional" in guard.lower(),
+            applied_at=applied_at,
+            in_use=current == key,
+        ))
+    return result
 
 
 def apply_wand_candidate(

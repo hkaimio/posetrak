@@ -98,11 +98,7 @@ def analyze(
     Use --bundle to reuse retained numeric artifacts instead of decoding videos.
     Analysis never selects. Progress is JSONL on stderr; final output follows --json.
     """
-    request_path = request
-    request = service.read_json(request) if request else None
-    if request:
-        for video in request["videos"]:
-            video["path"] = str((request_path.parent / video["path"]).resolve())
+    request = service.read_request(request) if request else None
     sources = service.read_json(sources) if sources else None
     with service.connect(database, allow_live=allow_live) as conn:
         result = service.analyze(
@@ -218,9 +214,7 @@ def refine(database, allow_live, trial, capture_id, start, end, parent, request,
     from posetrak.analysis.wand_refinement import refine as run_refinement
     from posetrak.db.db import resolve_id_prefix
 
-    request_doc = service.read_json(request)
-    for video in request_doc["videos"]:
-        video["path"] = str((request.parent / video["path"]).resolve())
+    request_doc = service.read_request(request)
     with service.connect(database, allow_live=allow_live) as conn:
         parent_id = resolve_id_prefix(conn, "sync_configs", parent)
         if trial is not None:

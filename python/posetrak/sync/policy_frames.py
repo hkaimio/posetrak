@@ -3,6 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Policy timing queries for verified native video ordinals."""
 
+from dataclasses import dataclass
+
+import numpy as np
+
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository
 from posetrak.sync.job import ProducerBindingError
 from posetrak.sync.values import SupportKind, TimeEstimate
@@ -27,6 +31,43 @@ class PolicyFrames:
         if estimate.usable and estimate.support_kind in (SupportKind.OBSERVED, SupportKind.PREDICTED):
             return estimate.time_s
         return None
+
+
+SUPPORT_ORDER = (SupportKind.OBSERVED, SupportKind.PREDICTED, SupportKind.UNQUALIFIED)
+
+
+@dataclass(frozen=True, eq=False)
+class CameraTiming:
+    """Shared time and support of every native frame of one camera."""
+
+    models: tuple  # the camera's clock models
+    times_s: np.ndarray  # per ordinal; NaN where the map gives no time
+    kinds: np.ndarray  # per ordinal: index into SUPPORT_ORDER, -1 where no time
+
+    def counts(self, range_s=None):
+        """Return (frames per SUPPORT_ORDER entry, frames without a time).
+
+        With a half-open shared-time range only frames timed inside it are
+        counted, and the second value is None: a frame without a time cannot be
+        placed in or outside a range.
+        """
+        kinds, untimed = self.kinds, int((self.kinds < 0).sum())
+        if range_s is not None:
+            kinds = kinds[(self.times_s >= range_s[0]) & (self.times_s < range_s[1])]
+            untimed = None
+        return tuple(int((kinds == i).sum()) for i in range(len(SUPPORT_ORDER))), untimed
+
+
+def camera_timing(clock, video_id) -> CameraTiming:
+    video = clock.videos[video_id]
+    times = np.full(len(video.ledger.frames), np.nan)
+    kinds = np.full(len(video.ledger.frames), -1, dtype=np.int8)
+    for ordinal in range(len(times)):
+        estimate = clock.time_for_frame(clock.address(video_id, ordinal))
+        if estimate.usable:
+            times[ordinal] = estimate.time_s
+            kinds[ordinal] = SUPPORT_ORDER.index(estimate.support_kind)
+    return CameraTiming(video.models, times, kinds)
 
 
 def load_frame_timing(conn, config_id, *, consumer):

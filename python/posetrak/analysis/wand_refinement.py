@@ -59,7 +59,8 @@ def native_refinement_ranges(clock, start_s, end_s):
     return result
 
 def refine(session, capture_id, parent_id, start_s, end_s, *, request, sources, output,
-           workers, resource_cap, trial_id=None, set_effective=False, progress=lambda event: None):
+           workers, resource_cap, trial_id=None, set_effective=False, progress=lambda event: None,
+           cancelled=lambda: False):
     """Run the existing native analyser, then publish a sparse observed overlay."""
     from dataclasses import asdict
     from copy import deepcopy
@@ -86,7 +87,7 @@ def refine(session, capture_id, parent_id, start_s, end_s, *, request, sources, 
     bindings = _bindings(session, capture_id, sources)
     analyze_reusable_wand_capture(
         request, sources=sources, output=output, capture_id=capture_id,
-        workers=workers, resource_cap=resource_cap, progress=progress,
+        workers=workers, resource_cap=resource_cap, progress=progress, cancelled=cancelled,
     )
     values, _, files = read_wand_bundle(output)
     measurement = TimeMap(values["candidate"]["time_map"])
@@ -103,6 +104,9 @@ def refine(session, capture_id, parent_id, start_s, end_s, *, request, sources, 
         config = import_time_map(session, capture_id, document, verify_sources=False)
         if set_effective:
             set_trial_effective_config(session, trial_id, config, "Wand trial refinement")
+        # Checked last, so a cancel at any earlier point rolls the publication back.
+        if cancelled():
+            raise InterruptedError("Wand refinement cancelled; nothing was published")
     return dict(sync_config_id=config, parent_sync_config_id=parent_id,
                 trial_id=trial_id, effective=set_effective, cameras=diagnostics)
 

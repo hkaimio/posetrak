@@ -120,6 +120,19 @@ class PolicyConfig:
         return TimeMap.from_snapshot(self.configuration)
 
 
+@dataclass(frozen=True, slots=True)
+class ConfigSummary:
+    """Listing facts of one stored configuration, readable without loading its map."""
+
+    config_id: str
+    capture_id: str
+    format: str
+    created_by: str | None
+    parent_config_id: str | None  # map this one was derived from; None if not recorded
+    refinement: bool  # stored as an overlay on its parent
+    selected: bool  # the capture's explicit selection
+
+
 class SyncConfigRepository:
     """Borrow a connection for a load; returned values own all their data."""
 
@@ -137,6 +150,25 @@ class SyncConfigRepository:
         if row is None:
             raise SyncLoadError("Unknown sync configuration", code="unknown_config")
         return row[0], row[1]
+
+    def list_capture_configs(self, capture_id):
+        """Every configuration of the capture, oldest first."""
+        rows = self._connection.execute(
+            "SELECT c.id,c.format,c.created_by,"
+            "json_extract(p.metadata_json,'$.provenance.parent_sync_config_id'),"
+            "json_extract(p.metadata_json,'$.provenance.refinement_overlay'),"
+            "s.capture_id IS NOT NULL "
+            "FROM sync_configs c "
+            "LEFT JOIN sync_map_policies p ON p.sync_config_id=c.id "
+            "LEFT JOIN capture_sync_selections s "
+            "ON s.sync_config_id=c.id AND s.capture_id=c.shot_id "
+            "WHERE c.shot_id=? ORDER BY c.rowid",
+            (capture_id,),
+        ).fetchall()
+        return [
+            ConfigSummary(r[0], capture_id, r[1], r[2], r[3], bool(r[4]), bool(r[5]))
+            for r in rows
+        ]
 
     def load(self, config_id, requirements=None):
         try:

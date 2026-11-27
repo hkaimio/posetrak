@@ -748,3 +748,50 @@ def test_refinement_refuses_changed_ledger_identity(field, expected):
         second["id"] = frame_ledger_id(second)
     with pytest.raises(ValueError, match=expected):
         _require_equivalent_ledgers(first, second, "video")
+
+
+def test_cancelled_refinement_publishes_nothing(stored_fixture, tmp_path, monkeypatch):
+    from posetrak.analysis import wand_capture, wand_refinement
+    from posetrak.db import wand_analysis
+    from posetrak.db.sync_repository import SyncConfigRepository
+    from .test_solution_listing import overlay_document
+
+    conn, bundle, c, q, r, args = stored_fixture
+    parent_id = store_wand_candidate(conn, "capture", bundle)
+    select_wand_candidate(conn, "capture", parent_id, bundle, accept_unknown_uncertainty=True)
+    conn.commit()
+    clock = SyncConfigRepository(conn).load_policy(parent_id).clock()
+    times = [clock.time_for_frame(clock.address(vid, row.ordinal)).time_s
+             for vid, video in clock.videos.items() for row in video.ledger.frames]
+    times = [t for t in times if t is not None]
+    document = clock.document
+    overlay = overlay_document(conn, parent_id)
+    handed_on = []
+    # The native analysis and the overlay gate are tested separately.
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture",
+                        lambda request, **options: handed_on.append(options["cancelled"]))
+    monkeypatch.setattr(wand_analysis, "read_wand_bundle",
+                        lambda path: ({"candidate": {"time_map": document}, "result": {}}, None, {}))
+    monkeypatch.setattr(wand_refinement, "build_refinement_overlay",
+                        lambda *a: (deepcopy(overlay), {}))
+
+    def run(cancelled):
+        return wand_refinement.refine(
+            conn, "capture", parent_id, min(times), max(times), request=q,
+            sources=args["sources"], output=tmp_path / "refined", workers=1,
+            resource_cap=None, cancelled=cancelled)
+
+    def tables():
+        return {name: conn.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+                for name in ("sync_configs", "sync_map_policies", "sync_time_intervals",
+                             "sync_clock_models", "sync_map_videos")}
+
+    before = tables()
+    cancel = lambda: True
+    with pytest.raises(InterruptedError, match="nothing was published"):
+        run(cancel)
+    assert handed_on == [cancel]
+    assert not conn.in_transaction and tables() == before
+
+    run(lambda: False)
+    assert tables()["sync_configs"] == before["sync_configs"] + 1

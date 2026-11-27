@@ -464,6 +464,7 @@ class MainWindow(QMainWindow):
     def _show_person_track(self, sequence_id: str) -> None:
         from app.ui.content_panels import PersonPanel
         panel = PersonPanel(self._session_conn, sequence_id, self._session_path)
+        panel.data_changed.connect(self.reload_tree)
         self._swap_content(panel)
 
     def _show_object_track(self, sequence_id: str) -> None:

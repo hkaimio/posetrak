@@ -65,6 +65,7 @@ class CameraJob:
     cam: CameraInfo
     first_frame: int
     last_frame: int
+    frame_count: int | None = None  # frames the reader yields, when it skips some frames of the range
 
 
 @dataclass
@@ -221,7 +222,7 @@ class DetectionLoop:
         writers = {j.cam.shot_video_id: DetectionBatchWriter(self._session, self._run_id, j.cam.shot_video_id, width,
                                                              candidates=candidates)
                    for j in jobs}
-        totals = {j.cam.shot_video_id: max(1, j.last_frame - j.first_frame) for j in jobs}
+        totals = {j.cam.shot_video_id: max(1, j.frame_count or j.last_frame - j.first_frame) for j in jobs}
         done = dict.fromkeys(totals, 0)
         decoded: queue.Queue = queue.Queue(self._queue_frames or max(4, 2 * len(jobs)))
         written: queue.Queue = queue.Queue(2 * self._batch_frames)
@@ -383,9 +384,15 @@ class DetectionPipeline:
         self,
         on_progress: ProgressCallback | None = None,
         on_camera_done: Callable[[int, int], None] | None = None,
+        on_prepare: Callable[[str, bool], None] | None = None,
     ) -> PipelineResult:
+        """Create the run and process every camera.
+
+        On policy timing each source video is hashed and decoded in full before the run is created;
+        *on_prepare* is called with (camera label, False) before that and (camera label, True) after it.
+        """
         box_source, estimator = self._box_source, self._estimator
-        native = self._prepare_native_sources() if self._native_job is not None else None
+        native = self._prepare_native_sources(on_prepare) if self._native_job is not None else None
         run_id = create_detection_run(
             self._session,
             shot_id=self._shot_id,
@@ -416,17 +423,18 @@ class DetectionPipeline:
 
             jobs = []
             for cam in self._cameras:
+                count = None
                 if native is None:
                     first, last = self._frame_range(cam)
                 else:
                     if cam.file_path not in native:
                         continue
                     _, _, ordinals = native[cam.file_path]
-                    first, last = ordinals[0], ordinals[-1] + 1
+                    first, last, count = ordinals[0], ordinals[-1] + 1, len(ordinals)
                 _log.info("run: %s (%s)  file=%s  frames %d–%d  fps=%.2f",
                           cam.label or cam.camera_instance_id, cam.camera_instance_id, cam.file_path,
                           first, last, cam.actual_fps)
-                jobs.append(CameraJob(cam, first, last))
+                jobs.append(CameraJob(cam, first, last, count))
             loop = DetectionLoop(
                 self._session, run_id, box_source, estimator, hand_pass=self._hand_pass,
                 reader=get_reader(self._decode_mode) if native is None else self._native_reader(native),
@@ -457,7 +465,7 @@ class DetectionPipeline:
                                       float(row[0] or 30), 0, 0.0, row[1]))
         return cameras
 
-    def _prepare_native_sources(self):
+    def _prepare_native_sources(self, on_prepare=None):
         from posetrak.analysis.native_source import NativeSource, NativeSourceError
         from posetrak.db.detection_producers import DetectionProducerRepository
         from posetrak.sync.policy_frames import camera_timing, detection_ordinals
@@ -477,13 +485,18 @@ class DetectionPipeline:
         for path, (camera, ordinals) in planned.items():
             if not ordinals:
                 continue
+            label = camera.label or camera.camera_instance_id
+            if on_prepare:
+                on_prepare(camera.label, False)
             source = NativeSource(path, camera.shot_video_id, cancelled=self._stop_event.is_set)
             try:
                 index = source.scan()
                 repository.verify_index(self._native_job, index)
             except NativeSourceError as exc:
-                raise ValueError(f"Camera {camera.label or camera.camera_instance_id}: {exc}") from exc
+                raise ValueError(f"Camera {label}: {exc}") from exc
             sources[path] = (source, index, ordinals)
+            if on_prepare:
+                on_prepare(camera.label, True)
         if not sources:
             raise ValueError("No policy frames in the requested shared-time interval")
         return sources

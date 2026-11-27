@@ -85,6 +85,11 @@ class DetectionJob(BackgroundJob):
     # why detection is crawling with no explanation.
     device_notice = Signal(str)
 
+    # camera label, frames done, frames to do
+    camera_frames = Signal(str, int, int)
+    # camera label, verified -- the source verification before a run on policy timing
+    preparing = Signal(str, bool)
+
     def __init__(
         self,
         session_path: str,
@@ -98,8 +103,12 @@ class DetectionJob(BackgroundJob):
         refine_hands: bool = True,
         seg_run_id: str | None = None,
         candidates: bool = False,
+        policy_trial_id: str | None = None,
     ):
-        """*seg_run_id*, when given, replaces the YOLOX detector as the box source: the person boxes come from the
+        """*policy_trial_id* is the trial of a run on policy timing: the run is recorded against it from the
+        start, and hands are refined for every pose model that names wrists, as ``detect run`` does.
+
+        *seg_run_id*, when given, replaces the YOLOX detector as the box source: the person boxes come from the
         labels of that segmentation run, and the run is finalised automatically (a label is already an identity)."""
         super().__init__()
         self._session_path = session_path
@@ -113,6 +122,7 @@ class DetectionJob(BackgroundJob):
         self._refine_hands = refine_hands
         self._seg_run_id = seg_run_id
         self._candidates = candidates
+        self._policy_trial_id = policy_trial_id
 
     def run(self):
         from posetrak.db.db import open_session
@@ -150,17 +160,27 @@ class DetectionJob(BackgroundJob):
                 )
 
             hand_pass = None
-            if self._refine_hands and "133" in self._pose_model_name:
+            if self._refine_hands:
                 from posetrak.detection.hand_refinement import HandPass
 
-                hand_pass = HandPass()
+                if self._policy_trial_id is None:
+                    if "133" in self._pose_model_name:
+                        hand_pass = HandPass()
+                elif HandPass.supports(self._pose_model_name):
+                    hand_pass = HandPass(pose_model=self._pose_model_name)
 
             def on_progress(done: int, total: int, cam_id: str) -> None:
                 pct = int(done / max(total, 1) * 100)
                 self.progress.emit(pct, f"{cam_id}  {done}/{total} frames")
+                self.camera_frames.emit(cam_id, done, total)
 
             def on_camera_done(done: int, total: int) -> None:
                 self.camera_progress.emit(done, total, "Pose detection")
+
+            policy_options, policy_callbacks = {}, {}
+            if self._policy_trial_id is not None:
+                policy_options["trial_id"] = self._policy_trial_id
+                policy_callbacks["on_prepare"] = self.preparing.emit
 
             pipeline = DetectionPipeline(
                 session=session,
@@ -171,8 +191,9 @@ class DetectionJob(BackgroundJob):
                 box_source=box_source,
                 estimator=est,
                 hand_pass=hand_pass,
+                **policy_options,
             )
-            result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done)
+            result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done, **policy_callbacks)
 
             if persons_ordered is not None and result.status == "complete":
                 from app.pose.finalise import auto_assign_and_finalise

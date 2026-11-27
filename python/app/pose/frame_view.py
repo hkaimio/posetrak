@@ -63,7 +63,8 @@ class CameraInfo:
 class SkeletonDetectionOverlay:
     """Overlay drawing bboxes, keypoints, and stick figure."""
 
-    def __init__(self):
+    def __init__(self, edges: list[tuple[int, int]] = COCO_SKELETON):
+        self._edges = edges                          # keypoint index pairs joined by a line
         self._detections: list[dict] = []
         self._keypoints: dict[int, np.ndarray] = {}  # track_id -> [N,3]
         self._assignments: dict[int, str] = {}       # track_id -> person_name
@@ -144,7 +145,7 @@ class SkeletonDetectionOverlay:
     ) -> None:
         n_kp = kp.shape[0]
         painter.setPen(QPen(QColor(255, 255, 255, 160), 1))
-        for a, b in COCO_SKELETON:
+        for a, b in self._edges:
             if a >= n_kp or b >= n_kp:
                 continue
             if kp[a, 2] < 0.1 or kp[b, 2] < 0.1:

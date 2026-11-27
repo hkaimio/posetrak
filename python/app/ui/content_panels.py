@@ -1810,6 +1810,8 @@ class StandaloneRunPanel(QWidget):
     Reached by clicking a detection run row in TrialPanel or a detection run
     node in the session tree.  Shows a compact breadcrumb header above the
     full-width StitcherPanel (person runs) or the object summary (object runs).
+    A person run on a policy time map is shown read-only instead, as each
+    camera's native frames with their keypoints (PolicyDetectionView).
     """
 
     data_changed = Signal()
@@ -1820,7 +1822,12 @@ class StandaloneRunPanel(QWidget):
         self._conn = conn
         self._run_id = run_id
         self._stitcher_panel = None
+        self._policy_view = None
         self._build()
+
+    def shutdown(self) -> None:
+        if self._policy_view is not None:
+            self._policy_view.shutdown()
 
     def has_unsaved_changes(self) -> bool:
         return self._stitcher_panel is not None and self._stitcher_panel.is_dirty
@@ -1864,12 +1871,41 @@ class StandaloneRunPanel(QWidget):
             self._build_object_summary(vbox, run)
             return
 
+        from posetrak.db.detection_producers import policy_run_span
+
+        span = policy_run_span(self._conn, self._run_id)
+        if span is not None:
+            self._build_policy_view(vbox, span)
+            return
+
         from app.pose.stitcher_panel import StitcherPanel
 
         panel = StitcherPanel(self._conn, self._run_id, parent=self)
         panel.applied.connect(self.data_changed)
         self._stitcher_panel = panel
         vbox.addWidget(panel, 1)
+
+    def _build_policy_view(self, vbox: QVBoxLayout, span) -> None:
+        from app.setup.policy_detection_view import PolicyDetectionView
+
+        note = QLabel()
+        note.setWordWrap(True)
+        vbox.addWidget(note)
+        if span.status != "complete":
+            note.setText(f"Detection run status is “{span.status}”. Only a completed run can be viewed.")
+            vbox.addStretch()
+            return
+        try:
+            self._policy_view = PolicyDetectionView(self._conn, span)
+        except ValueError as error:
+            note.setText(f"Cannot show this run. {error}")
+            vbox.addStretch()
+            return
+        note.setText(
+            f"Read-only view of {span.start_s:.3f} – {span.end_s:.3f} s on sync config "
+            f"{span.config_id[:8]}. Assigning persons and finalising are not available here on wand timing. "
+            "Click a camera, then ← / → step its native frames (Shift: ten).")
+        vbox.addWidget(self._policy_view, 1)
 
     def _build_object_summary(self, vbox: QVBoxLayout, run: sqlite3.Row) -> None:
         object_row = self._conn.execute(

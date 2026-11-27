@@ -1,0 +1,189 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Stateful exact frame reader for interactive review of policy-timed videos.
+
+For display only. Analysis, detection and anything that stores evidence use
+``posetrak.analysis.native_source.NativeSource``, which hashes the source around
+every read and counts ordinals by decoding from the first frame. On recordings of
+several gigabytes that costs seconds to minutes per frame. This reader gives up
+part of that proof to answer within an interactive delay:
+
+- the file is hashed once, when first opened, against the ledger's source hash;
+  later changes are detected from file size and modification time only;
+- a frame is identified by exact (PTS, time base) equality with its ledger row,
+  not by a counted ordinal. Ledgers in which PTS does not name exactly one frame
+  (timestamp resets, duplicates, several time bases) are refused.
+"""
+
+import threading
+from bisect import bisect_left
+from fractions import Fraction
+from pathlib import Path
+
+import av
+from PySide6.QtCore import QThread, Signal
+
+from posetrak.analysis.native_source import source_hash
+
+# A target at most this many frames ahead is reached by decoding on; anything
+# else seeks to the preceding keyframe. About half of a one second GOP at
+# 120 frames/s, where the two cost the same on average.
+MAX_FORWARD_FRAMES = 60
+# A seek can land after the target when pictures preceding a keyframe in
+# presentation order depend on the previous group, so retry this much earlier.
+_SEEK_BACKOFF_S = (0, 2)
+_DECODE_THREADS = 8
+
+
+class ReviewReadError(ValueError):
+    """The requested frame cannot be shown as the ledger identifies it."""
+
+
+class ReviewDecoder:
+    """Open container and decode position of one video. Confined to one thread."""
+
+    def __init__(self, path, ledger):
+        self.path, self.ledger = Path(path), ledger
+        self._pts = [row.pts for row in ledger.frames]
+        self._container = self._frames = self._position = self._last = self._stat = None
+        self._refusal = None
+        if (len({(row.time_base, row.pts_segment) for row in ledger.frames}) != 1
+                or any(b <= a for a, b in zip(self._pts, self._pts[1:]))):
+            self._refusal = "Frame timestamps do not identify one frame each"
+
+    @property
+    def is_open(self):
+        return self._container is not None
+
+    def _file_stat(self):
+        stat = self.path.stat()
+        return stat.st_size, stat.st_mtime_ns
+
+    def _refuse(self, reason):
+        self._refusal = reason
+        self.close()
+        raise ReviewReadError(reason)
+
+    def open(self, cancelled=lambda: False):
+        """Verify the file against the ledger and open it. A mismatch is final."""
+        if self._refusal:
+            raise ReviewReadError(self._refusal)
+        before = self._file_stat()
+        if source_hash(self.path, cancelled) != self.ledger.source_sha256:
+            self._refuse("Video file differs from the file the timing was made from")
+        if self._file_stat() != before:
+            self._refuse("Video file changed while it was being verified")
+        container = av.open(str(self.path))
+        stream = container.streams.video[self.ledger.stream_index]
+        stream.thread_type = "AUTO"
+        stream.codec_context.thread_count = _DECODE_THREADS
+        self._container, self._stream, self._stat = container, stream, before
+
+    def close(self):
+        if self._container is not None:
+            self._container.close()
+        self._container = self._frames = self._position = self._last = None
+
+    def read(self, ordinal, cancelled=lambda: False):
+        """Return the BGR image of native ordinal *ordinal*.
+
+        Raises InterruptedError when *cancelled* turns true; the decode position
+        is kept, so a following request ahead of it continues from there.
+        """
+        if self._refusal:
+            raise ReviewReadError(self._refusal)
+        if not 0 <= ordinal < len(self._pts):
+            raise ReviewReadError(f"No frame ledger row for ordinal {ordinal}")
+        if not self.is_open:
+            self.open(cancelled)
+        elif self._file_stat() != self._stat:
+            self._refuse("Video file changed after it was verified")
+        row = self.ledger.frames[ordinal]
+        time_base = Fraction(row.time_base)
+
+        def matches(frame):
+            return frame.pts == row.pts and frame.time_base == time_base
+
+        if self._last is not None and matches(self._last):
+            return self._last.to_ndarray(format="bgr24")
+        attempts = list(_SEEK_BACKOFF_S)
+        if self._position is not None and 0 < ordinal - self._position <= MAX_FORWARD_FRAMES:
+            attempts.insert(0, None)  # decode on from the current position
+        try:
+            for backoff in attempts:
+                if backoff is not None:
+                    self._position = self._last = None
+                    self._container.seek(row.pts - round(backoff / time_base),
+                                         stream=self._stream, backward=True, any_frame=False)
+                    self._frames = self._container.decode(self._stream)
+                # next() rather than a for loop: leaving a for loop early must
+                # not close the decode generator.
+                while (frame := next(self._frames, None)) is not None:
+                    if frame.pts is None:
+                        continue
+                    self._position = bisect_left(self._pts, frame.pts)
+                    self._last = frame
+                    if matches(frame):
+                        return frame.to_ndarray(format="bgr24")
+                    if frame.pts > row.pts:
+                        break
+                    if cancelled():
+                        raise InterruptedError("Review decode superseded")
+        except (OSError, ValueError, av.FFmpegError) as error:
+            if not isinstance(error, InterruptedError):
+                self._frames = self._position = self._last = None
+            raise
+        raise ReviewReadError(f"No decoded frame has the timestamp of ordinal {ordinal}")
+
+
+class ReviewReaderThread(QThread):
+    """Decodes the latest requested ordinal of one video off the UI thread.
+
+    A newer request cancels the decode in progress but never the one-time file
+    verification, which would otherwise restart on every slider movement.
+    """
+
+    frame_ready = Signal(int, object)  # ordinal, BGR ndarray
+    failed = Signal(int, str)          # ordinal, reason
+
+    def __init__(self, decoder, parent=None):
+        super().__init__(parent)
+        self._decoder = decoder
+        self._lock = threading.Lock()
+        self._wakeup = threading.Event()
+        self._pending = None
+        self._stopping = False
+
+    def request(self, ordinal):
+        with self._lock:
+            self._pending = ordinal
+        self._wakeup.set()
+
+    def stop(self):
+        self._stopping = True
+        self._wakeup.set()
+
+    def run(self):
+        try:
+            while True:
+                self._wakeup.wait()
+                self._wakeup.clear()
+                if self._stopping:
+                    return
+                with self._lock:
+                    ordinal, self._pending = self._pending, None
+                if ordinal is None:
+                    continue
+                try:
+                    if not self._decoder.is_open:
+                        self._decoder.open(lambda: self._stopping)
+                    image = self._decoder.read(
+                        ordinal, lambda: self._stopping or self._pending is not None)
+                except InterruptedError:
+                    continue
+                except (OSError, ValueError, av.FFmpegError) as error:
+                    self.failed.emit(ordinal, str(error))
+                else:
+                    self.frame_ready.emit(ordinal, image)
+        finally:
+            self._decoder.close()

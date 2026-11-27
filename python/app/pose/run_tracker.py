@@ -1410,6 +1410,7 @@ class RunTrackerWidget(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self._people_table.verticalHeader().setVisible(False)
         self._people_table.setMinimumHeight(90)
+        self._people_table.setMaximumHeight(120)
         self._people_table.setToolTip(
             "If this trial's capture has defined persons (CapturePanel's\n"
             "Persons section), one row per person is listed with a checkbox\n"
@@ -1504,6 +1505,7 @@ class RunTrackerWidget(QWidget):
         mono.setStyleHint(QFont.StyleHint.Monospace)
         mono.setPointSize(9)
         self._log.setFont(mono)
+        self._log.setMaximumHeight(160)
 
         self._cancel_btn = QPushButton("Cancel run")
         self._cancel_btn.setEnabled(False)
@@ -1512,7 +1514,6 @@ class RunTrackerWidget(QWidget):
         prog_layout = QVBoxLayout()
         prog_layout.addWidget(self._progress_bar)
         prog_layout.addWidget(self._status_label)
-        prog_layout.addWidget(self._cancel_btn)
         prog_layout.addWidget(self._log)
         self._prog_box = QGroupBox("Progress")
         self._prog_box.setLayout(prog_layout)
@@ -1532,19 +1533,27 @@ class RunTrackerWidget(QWidget):
         self._results_box.setVisible(False)
 
         # ---- Root layout ------------------------------------------------
-        # Only the tracker-configuration widget stretches to fill extra
-        # space -- people, run controls, the Run button, and progress/
-        # results always stay visible without needing to resize the window.
-        # People first (who's being tracked), then the (usually much taller)
-        # configuration tabs, then the run-mechanics controls (output dir,
-        # binary path) immediately above the button that starts the run.
+        # The setup part scrolls when the window is too low for it, so that
+        # what blocks a run, the Run and Cancel buttons, progress and results
+        # stay on screen. Within it only the tracker-configuration widget
+        # stretches. People first (who's being tracked), then the (usually much
+        # taller) configuration tabs, then the run-mechanics controls (output
+        # dir, binary path).
+        setup = QWidget()
+        setup_layout = QVBoxLayout(setup)
+        setup_layout.setContentsMargins(0, 0, 0, 0)
+        setup_layout.addWidget(people_box)
+        setup_layout.addWidget(self._config_widget, 1)
+        setup_layout.addWidget(run_box)
+        setup_layout.addWidget(self._set_trial_default_chk)
+
         root = QVBoxLayout(self)
-        root.addWidget(people_box)
-        root.addWidget(self._config_widget, 1)
+        root.addWidget(_tab_page(setup), 1)
         root.addWidget(self._timing_box)
-        root.addWidget(run_box)
-        root.addWidget(self._set_trial_default_chk)
-        root.addWidget(self._run_btn)
+        run_row = QHBoxLayout()
+        run_row.addWidget(self._run_btn, 1)
+        run_row.addWidget(self._cancel_btn)
+        root.addLayout(run_row)
         root.addWidget(self._prog_box)
         root.addWidget(self._results_box)
 

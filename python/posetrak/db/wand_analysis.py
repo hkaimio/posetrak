@@ -3,6 +3,7 @@
 """Immutable wand manifests and explicit selection over normalized timing maps."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -346,6 +347,36 @@ def load_wand_analysis(session, config_id):
         ):
             raise ValueError("Invalid prior qualification provenance")
     return dict(config=config, manifest=manifest, qualification=qualification)
+
+
+@dataclass(frozen=True)
+class WandQualification:
+    """The stored qualification of one wand configuration."""
+
+    status: str  # ready, partial or needs-attention
+    reasons: tuple[str, ...]
+    excluded_intervals: int | None  # None when the record does not list them
+    bundle: str | None  # analysis directory recorded at admission, if any
+
+
+def wand_qualification(session, config_id):
+    """Return the stored qualification, or None for a configuration without one.
+
+    A stored record that fails its integrity checks raises ValueError.
+    """
+    if session.execute(
+        "SELECT 1 FROM sync_wand_analyses WHERE sync_config_id=?", (config_id,)
+    ).fetchone() is None:
+        return None
+    stored = load_wand_analysis(session, config_id)
+    record = stored["qualification"]
+    excluded = record.get("excluded_intervals")
+    return WandQualification(
+        record["status"],
+        tuple(record.get("reasons", ())),
+        None if excluded is None else len(excluded),
+        stored["manifest"].get("offline_admission", {}).get("bundle"),
+    )
 
 
 def _same_qualification(left, right):

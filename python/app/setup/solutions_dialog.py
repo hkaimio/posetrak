@@ -1,0 +1,431 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""A capture's timing solutions: review and select.
+
+Everything shown comes from the session database; no video frame is decoded for
+display. Writes go through the same services as the command line. Selection
+authenticates source videos, so it runs as a background job on its own database
+connection.
+"""
+
+import sqlite3
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from app.setup.job_runner import BackgroundJob
+from posetrak.analysis import wand_demonstrator
+from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
+from posetrak.db.wand_analysis import wand_qualification
+from posetrak.sync.policy_frames import camera_timing
+
+_SUPPORT_COLORS = (QColor(60, 160, 80), QColor(230, 170, 40), QColor(210, 50, 50))
+_NO_FRAME_COLOR = QColor(128, 128, 128, 60)
+_LABEL_WIDTH = 120
+_ROW_HEIGHT = 22
+_ERRORS = (ValueError, OSError, RuntimeError, sqlite3.Error, KeyError, TypeError)
+
+
+def _kind(config):
+    if config.format == LEGACY:
+        return "legacy anchors"
+    if config.format == POLICY:
+        return "refined child" if config.refinement else "policy map"
+    return config.format
+
+
+def _table(headers):
+    table = QTableWidget(0, len(headers))
+    table.setHorizontalHeaderLabels(headers)
+    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    table.verticalHeader().setVisible(False)
+    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+    table.horizontalHeader().setStretchLastSection(True)
+    return table
+
+
+def _fill(table, rows):
+    table.setRowCount(len(rows))
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            item = QTableWidgetItem(text)
+            item.setToolTip(text)
+            table.setItem(r, c, item)
+
+
+def _button(text, slot):
+    button = QPushButton(text)
+    # Return in a text field must not start a selection, refinement or apply.
+    button.setAutoDefault(False)
+    button.clicked.connect(slot)
+    return button
+
+
+def _label():
+    label = QLabel()
+    label.setWordWrap(True)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    return label
+
+
+class SupportTimeline(QWidget):
+    """One bar per camera over shared time, split by the support of its frames.
+
+    Each column shows the shares of the frames timed within it, unqualified at
+    the top; a kind that occurs at all gets at least one pixel. Grey means no
+    frame has a time there.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rows = []
+        self._range = None
+
+    def set_data(self, rows, range_s):
+        """*rows* are (label, CameraTiming); *range_s* is None when unknown."""
+        self._rows, self._range = (rows, range_s) if range_s else ([], None)
+        self.setMinimumHeight((len(self._rows) + 1) * _ROW_HEIGHT)
+        self.update()
+
+    def column_counts(self, width):
+        """Frames per row, support kind and column for a bar *width* pixels wide."""
+        low, high = self._range
+        in_range = [int(((t.times_s >= low) & (t.times_s < high)).sum()) for _, t in self._rows]
+        # At least two frame periods per column: narrower columns stay empty by
+        # rounding and would read as stretches without timed frames.
+        bins = max(1, min(width, max(in_range, default=0) // 2))
+        return np.array([
+            [np.histogram(t.times_s[(t.kinds == kind) & (t.times_s < high)], bins, (low, high))[0]
+             for kind in range(len(_SUPPORT_COLORS))]
+            for _, t in self._rows])
+
+    def paintEvent(self, event):  # noqa: N802
+        painter = QPainter(self)
+        width = self.width() - _LABEL_WIDTH
+        if self._range is None or width <= 0:
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                             "Support timeline: unknown")
+            return
+        counts = self.column_counts(width)
+        for row, ((label, _), kinds) in enumerate(zip(self._rows, counts)):
+            top, height = row * _ROW_HEIGHT + 2, _ROW_HEIGHT - 4
+            painter.setPen(self.palette().windowText().color())
+            painter.drawText(QRectF(0, top, _LABEL_WIDTH - 4, height),
+                             Qt.AlignmentFlag.AlignVCenter, label)
+            step = width / kinds.shape[1]
+            for column in range(kinds.shape[1]):
+                x, total = _LABEL_WIDTH + column * step, kinds[:, column].sum()
+                if not total:
+                    painter.fillRect(QRectF(x, top, step, height), _NO_FRAME_COLOR)
+                    continue
+                y = top
+                for kind in (2, 1, 0):
+                    share = kinds[kind, column] / total
+                    if share:
+                        part = min(max(1.0, share * height), top + height - y)
+                        painter.fillRect(QRectF(x, y, step, part), _SUPPORT_COLORS[kind])
+                        y += part
+        painter.setPen(self.palette().windowText().color())
+        axis = QRectF(_LABEL_WIDTH, len(self._rows) * _ROW_HEIGHT, width, _ROW_HEIGHT)
+        painter.drawText(axis, Qt.AlignmentFlag.AlignLeft, f"{self._range[0]:.2f} s")
+        painter.drawText(axis, Qt.AlignmentFlag.AlignRight, f"{self._range[1]:.2f} s")
+        painter.drawText(axis, Qt.AlignmentFlag.AlignHCenter,
+                         "green observed · amber predicted · red unqualified")
+
+
+class _ServiceJob(BackgroundJob):
+    """Run ``work(conn)`` on a connection owned by the thread."""
+
+    def __init__(self, session_path, work, parent=None):
+        super().__init__(parent)
+        self._session_path = session_path
+        self._work = work
+
+    def run(self):
+        # The user opened this session and asked for the write.
+        with wand_demonstrator.connect(self._session_path, allow_live=True) as conn:
+            result = self._work(conn)
+        self.finished.emit(result)
+
+
+class SolutionsDialog(QDialog):
+    def __init__(self, conn, session_path, capture_id, camera_labels, parent=None):
+        """*camera_labels* maps capture_videos.id to the camera's display label."""
+        super().__init__(parent)
+        self.setWindowTitle("Sync solutions")
+        self.resize(1100, 850)
+        self._conn = conn
+        self._session_path = Path(session_path)
+        self._capture_id = capture_id
+        self._labels = camera_labels
+        self._configs = []
+        self._timings = {}  # config id -> {video id: CameraTiming}, or the refusal text
+        self._qualifications = {}  # config id -> (WandQualification | None, refusal | None)
+        self._job = None
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self._build_timing_view())
+        QVBoxLayout(self).addWidget(scroll)
+        self._reload_configs()
+
+    # -- construction ----------------------------------------------------
+
+    def _build_timing_view(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.config_table = _table(
+            ["Configuration", "Kind", "Parent", "Qualification", "Selected"])
+        self.config_table.setMinimumHeight(140)
+        self.config_table.itemSelectionChanged.connect(self._on_config_changed)
+        layout.addWidget(self.config_table)
+
+        range_row = QHBoxLayout()
+        self.from_edit, self.to_edit = QLineEdit(), QLineEdit()
+        for text, edit in (("From (shared s)", self.from_edit), ("To", self.to_edit)):
+            edit.setPlaceholderText("whole capture")
+            edit.editingFinished.connect(self._show_support)
+            range_row.addWidget(QLabel(text))
+            range_row.addWidget(edit)
+        layout.addLayout(range_row)
+
+        self.detail_label = _label()
+        layout.addWidget(self.detail_label)
+        self.camera_table = _table(
+            ["Camera", "Observed", "Predicted", "Unqualified", "No time", "Clock model"])
+        self.camera_table.setMinimumHeight(150)
+        layout.addWidget(self.camera_table)
+        self.timeline = SupportTimeline()
+        layout.addWidget(self.timeline)
+        self.qualification_label = _label()
+        layout.addWidget(self.qualification_label)
+
+        select_box = QGroupBox("Select for the capture")
+        box = QVBoxLayout(select_box)
+        self.bundle_edit = self._path_row(box, "Analysis bundle")
+        self.accept_uncertainty = QCheckBox("I accept that the timing uncertainty is unknown")
+        self.accept_excluded = QCheckBox(
+            "I accept that the excluded intervals stay unsupported")
+        self.select_button = _button("Select", self._select)
+        for check in (self.accept_uncertainty, self.accept_excluded):
+            check.toggled.connect(self._update_buttons)
+            box.addWidget(check)
+        box.addWidget(self.select_button)
+        layout.addWidget(select_box)
+
+        self.busy = QProgressBar()
+        self.busy.setRange(0, 0)
+        self.busy.hide()
+        self.status = _label()
+        layout.addWidget(self.busy)
+        layout.addWidget(self.status)
+        return page
+
+    def _path_row(self, layout, title):
+        row = QHBoxLayout()
+        edit = QLineEdit()
+        row.addWidget(QLabel(title))
+        row.addWidget(edit, 1)
+
+        def choose():
+            path = QFileDialog.getExistingDirectory(self, title, edit.text())
+            if path:
+                edit.setText(path)
+        row.addWidget(_button("Browse…", choose))
+        layout.addLayout(row)
+        return edit
+
+    # -- timing ----------------------------------------------------------
+
+    def current_config(self):
+        row = self.config_table.currentRow()
+        return self._configs[row] if 0 <= row < len(self._configs) else None
+
+    def _qualification(self, config_id):
+        if config_id not in self._qualifications:
+            try:
+                value = (wand_qualification(self._conn, config_id), None)
+            except _ERRORS as error:
+                value = (None, str(error))
+            self._qualifications[config_id] = value
+        return self._qualifications[config_id]
+
+    def _reload_configs(self, highlight=None):
+        current = self.current_config()
+        self._configs = SyncConfigRepository(self._conn).list_capture_configs(self._capture_id)
+        rows = []
+        for config in self._configs:
+            record, refusal = self._qualification(config.config_id)
+            state = refusal or (record.status if record else "unknown (none stored)")
+            rows.append((config.config_id[:8], _kind(config),
+                         (config.parent_config_id or "")[:8], state,
+                         "selected" if config.selected else ""))
+        ids = [c.config_id for c in self._configs]
+        wanted = highlight or (current.config_id if current else None) or next(
+            (c.config_id for c in self._configs if c.selected), None)
+        self.config_table.blockSignals(True)
+        _fill(self.config_table, rows)
+        self.config_table.clearSelection()
+        if ids:
+            self.config_table.selectRow(ids.index(wanted) if wanted in ids else 0)
+        self.config_table.blockSignals(False)
+        self._on_config_changed()
+
+    def _on_config_changed(self):
+        # An acknowledgement applies to the configuration it was ticked for.
+        self.accept_uncertainty.setChecked(False)
+        self.accept_excluded.setChecked(False)
+        config = self.current_config()
+        record, refusal = self._qualification(config.config_id) if config else (None, None)
+        self.accept_excluded.setVisible(bool(record and record.status == "partial"))
+        if refusal:
+            text = f"Qualification: {refusal}"
+        elif record is None:
+            text = "Qualification: unknown (none stored for this configuration)"
+        else:
+            excluded = ("unknown" if record.excluded_intervals is None
+                        else record.excluded_intervals)
+            text = (f"Qualification: {record.status}; excluded intervals: {excluded}; "
+                    f"reasons: {', '.join(record.reasons) or 'none recorded'}")
+        self.qualification_label.setText(text)
+        self.bundle_edit.setText((record.bundle if record else None) or "")
+        self._show_support()
+        self._update_buttons()
+
+    def _timing(self, config_id):
+        """Per-camera timing of a configuration, or the text of the refusal."""
+        if config_id not in self._timings:
+            # ponytail: evaluates every frame on the UI thread (seconds on long
+            # captures); move to a job with its own connection if that hurts.
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                clock = SyncConfigRepository(self._conn).load_policy(config_id).clock()
+                value = {video: camera_timing(clock, video) for video in clock.videos}
+            except _ERRORS as error:
+                value = str(error)
+            finally:
+                QApplication.restoreOverrideCursor()
+            self._timings[config_id] = value
+        return self._timings[config_id]
+
+    def _range(self):
+        """The entered (start, end), None for neither; raises ValueError otherwise."""
+        texts = self.from_edit.text().strip(), self.to_edit.text().strip()
+        if not any(texts):
+            return None
+        try:
+            start, end = (float(text) for text in texts)
+        except ValueError:
+            raise ValueError("Give both From and To in seconds, or neither") from None
+        if not start < end:
+            raise ValueError("From must be earlier than To")
+        return start, end
+
+    def _show_support(self):
+        config = self.current_config()
+        timing = self._timing(config.config_id) if config else "No timing configuration."
+        rows, bars, shared = [], [], None
+        if isinstance(timing, str):
+            self.detail_label.setText(f"Shared time range: unknown. {timing}")
+        else:
+            finite = [t.times_s[np.isfinite(t.times_s)] for t in timing.values()]
+            finite = [t for t in finite if t.size]
+            if finite:
+                shared = (float(min(t.min() for t in finite)),
+                          float(max(t.max() for t in finite)))
+            text = ("Shared time range: unknown" if shared is None
+                    else f"Shared time range: {shared[0]:.3f} – {shared[1]:.3f} s")
+            try:
+                selected = self._range()
+                text += ("; shares of all frames" if selected is None
+                         else "; shares of the frames timed in From–To")
+                for video, camera in sorted(
+                        timing.items(), key=lambda item: self._labels.get(item[0], item[0])):
+                    label = self._labels.get(video, video)
+                    counts, untimed = camera.counts(selected)
+                    total = sum(counts) + (untimed or 0)
+                    cells = [f"{100 * n / total:.2f} % ({n})" if total else "unknown"
+                             for n in (*counts, untimed or 0)]
+                    if untimed is None:
+                        cells[-1] = "unknown"
+                    models = "; ".join(
+                        f"segment {m.pts_segment}: rate {(m.rate - 1) * 1e6:+.2f} ppm, "
+                        f"offset {m.offset_s:.6f} s, {m.source_kind}"
+                        for m in camera.models) or "unknown"
+                    rows.append((label, *cells, models))
+                    bars.append((label, camera))
+                if selected is not None:
+                    shared = selected
+            except ValueError as error:
+                text += f". {error}"
+                shared = None
+            self.detail_label.setText(text)
+        _fill(self.camera_table, rows)
+        if shared is not None and shared[0] >= shared[1]:
+            shared = None
+        self.timeline.set_data(bars, shared)
+
+    # -- jobs ------------------------------------------------------------
+
+    def _select(self):
+        config = self.current_config()
+        capture_id, config_id = self._capture_id, config.config_id
+        bundle = self.bundle_edit.text().strip()
+        acks = dict(accept_unknown_uncertainty=self.accept_uncertainty.isChecked(),
+                    accept_excluded_intervals=self.accept_excluded.isChecked())
+
+        def work(conn):
+            if not bundle:
+                raise ValueError("Choose the analysis bundle of this configuration")
+            wand_demonstrator.select(conn, capture_id, config_id, bundle, **acks)
+            return config_id, f"Selected {config_id[:8]} for the capture."
+
+        self._start(work, "Checking the bundle and source videos…")
+
+    def _start(self, work, message):
+        self._job = _ServiceJob(self._session_path, work, self)
+        self._job.finished.connect(self._on_job_done)
+        self._job.error.connect(self._on_job_failed)
+        self.status.setText(message)
+        self.busy.show()
+        self._update_buttons()
+        self._job.start()
+
+    def _end_job(self):
+        self._job.wait()
+        self._job = None
+        self.busy.hide()
+        self._update_buttons()
+
+    def _on_job_done(self, result):
+        config_id, message = result
+        self._end_job()
+        self._reload_configs(highlight=config_id)
+        self.status.setText(message)
+
+    def _on_job_failed(self, message):
+        self._end_job()
+        self.status.setText(message)
+
+    def _update_buttons(self):
+        idle = self._job is None
+        config = self.current_config()
+        acknowledged = self.accept_uncertainty.isChecked() and (
+            self.accept_excluded.isHidden() or self.accept_excluded.isChecked())
+        self.select_button.setEnabled(bool(idle and config and acknowledged))
+        self.config_table.setEnabled(idle)
+
+    def done(self, result):
+        """Closing waits for the running job to end."""
+        if self._job is not None:
+            self._job.wait()
+        super().done(result)

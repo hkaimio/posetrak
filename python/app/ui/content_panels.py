@@ -952,6 +952,10 @@ class CapturePanel(QWidget):
         self._ext_btn = QPushButton("Extrinsics…")
         self._ext_btn.clicked.connect(self._open_extrinsics)
 
+        solutions_btn = QPushButton("Solutions…")
+        solutions_btn.setToolTip("Review and select this capture's sync configurations")
+        solutions_btn.clicked.connect(self._open_solutions)
+
         cameras_btn = QPushButton("Cameras…")
         cameras_btn.setToolTip("Fix which camera recorded each video (keeps the sync points)")
         cameras_btn.clicked.connect(self._open_reassign_cameras)
@@ -969,6 +973,7 @@ class CapturePanel(QWidget):
         toolbar.addWidget(mark_end_btn)
         toolbar.addStretch()
         toolbar.addWidget(sync_btn)
+        toolbar.addWidget(solutions_btn)
         toolbar.addWidget(cameras_btn)
         toolbar.addWidget(self._ext_btn)
         toolbar.addWidget(self._detect_btn)
@@ -1070,6 +1075,15 @@ class CapturePanel(QWidget):
             for r in sp_rows
         ]
         self._scrubber.reload_sync(SyncTable(sync_pts, fps_by_video))
+
+    def _open_solutions(self) -> None:
+        from app.setup.solutions_dialog import SolutionsDialog
+
+        labels = {c.shot_video_id: c.label for c in self._video_cells}
+        SolutionsDialog(self._conn, self._session_path, self._capture_id, labels,
+                        parent=self).exec()
+        self._refresh_sync()
+        self._refresh_extrinsics()
 
     def _open_reassign_cameras(self) -> None:
         from app.ui.reassign_camera_dialog import ReassignCameraDialog

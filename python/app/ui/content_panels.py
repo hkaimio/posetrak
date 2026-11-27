@@ -1311,14 +1311,19 @@ class _NewTrialDialog(QDialog):
         self._name = QLineEdit(f"Trial {count + 1}")
         form.addRow("Trial name:", self._name)
 
-        self._start = QDoubleSpinBox()
+        spin_class = QDoubleSpinBox
+        if self._pins_config:
+            from app.setup.solutions_dialog import SecondsSpinBox
+
+            spin_class = SecondsSpinBox
+        self._start = spin_class()
         self._start.setRange(0.0, 100_000.0)
         self._start.setDecimals(3)
         self._start.setSuffix(" s")
         self._start.setValue(time_start_s if time_start_s is not None else 0.0)
         form.addRow("Start time:", self._start)
 
-        self._end = QDoubleSpinBox()
+        self._end = spin_class()
         self._end.setRange(0.0, 100_000.0)
         self._end.setDecimals(3)
         self._end.setSuffix(" s")
@@ -1367,7 +1372,7 @@ class _NewTrialDialog(QDialog):
             spin.setKeyboardTracking(False)
             spin.valueChanged.connect(self._show_support)
         self._reason = QLineEdit()
-        self._reason.setPlaceholderText("required: why this sync config")
+        self._reason.setPlaceholderText("optional: why this sync config")
         form.addRow("Reason:", self._reason)
         self._support = SupportView(
             self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)

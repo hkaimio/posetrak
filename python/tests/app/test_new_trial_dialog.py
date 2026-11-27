@@ -4,11 +4,11 @@
 
 import numpy as np
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QLocale, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from app.setup.solutions_dialog import SupportView
+from app.setup.solutions_dialog import SolutionsDialog, SupportView
 from app.ui.content_panels import TrialPanel, _NewTrialDialog
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.trial_sync import (
@@ -78,10 +78,6 @@ def test_create_stores_the_trial_and_pins_the_config(qapp, wand):
     created = []
     dialog.trial_created.connect(created.append)
 
-    _create(dialog)
-    assert dialog._status.text() == "Give a reason for the synchronization choice"
-    assert _trials(conn) == [] and created == []
-
     dialog._reason.setText(" refined over the take ")
     _create(dialog)
 
@@ -89,6 +85,41 @@ def test_create_stores_the_trial_and_pins_the_config(qapp, wand):
     assert trial_effective_config(conn, created[0]) == child
     assert trial_config_history(conn, created[0])[0][4] == "refined over the take"
     assert not conn.in_transaction
+
+
+def test_the_reason_is_optional(qapp, wand):
+    conn, parent, *_ = wand
+    dialog = _NewTrialDialog(conn, "capture", *_inner_range(_timing(conn, parent)))
+    dialog._reason.setText("   ")
+    created = []
+    dialog.trial_created.connect(created.append)
+
+    _create(dialog)
+
+    assert trial_effective_config(conn, created[0]) == parent
+    assert trial_config_history(conn, created[0])[0][4] is None
+
+
+@pytest.mark.parametrize("locale", ["fi_FI", "en_US"])
+@pytest.mark.parametrize("text", ["12.25", "12,25"])
+def test_both_decimal_separators_work_in_both_dialogs(qapp, wand, tmp_path, locale, text):
+    conn, *_ = wand
+    dialog = _NewTrialDialog(conn, "capture")
+    dialog.show()
+    for spin in (dialog._start, dialog._end):
+        spin.setLocale(QLocale(locale))
+        spin.setFocus()
+        spin.selectAll()
+        QTest.keyClicks(spin, text)
+        QTest.keyClick(spin, Qt.Key.Key_Return)
+        assert spin.value() == 12.25
+    dialog.close()
+
+    solutions = SolutionsDialog(conn, tmp_path / "session.db", "capture", {})
+    solutions.from_edit.setText(text)
+    solutions.to_edit.setText("13,5")
+    assert solutions._range() == (12.25, 13.5)
+    solutions.close()
 
 
 def test_shows_the_shares_of_exactly_the_range_and_warns(qapp, wand):
@@ -126,7 +157,6 @@ def test_warns_of_unknown_support(qapp, wand):
 def test_refuses_a_range_the_config_cannot_serve(qapp, wand, start, end, refusal):
     conn, *_ = wand
     dialog = _NewTrialDialog(conn, "capture", start, end)
-    dialog._reason.setText("reason")
 
     assert refusal in dialog._support.detail_label.text()
     assert dialog._support.camera_table.rowCount() == 0  # no clipped shares

@@ -61,12 +61,10 @@ def create_pinned_trial(session, capture_id, name, start_s, end_s, sync_config_i
                         timing):
     """Insert a trial together with its effective sync config; return the trial id.
 
-    *timing* is the per-camera timing of *sync_config_id*. Nothing is stored if
-    the reason is blank or the range or configuration is refused.
+    *timing* is the per-camera timing of *sync_config_id*. A blank *reason* is
+    stored as NULL. Nothing is stored if the range or configuration is refused.
     """
-    reason = reason.strip()
-    if not reason:
-        raise ValueError("Give a reason for the synchronization choice")
+    reason = (reason or "").strip() or None
     check_trial_range(timing, start_s, end_s)
     trial_id = generate_id()
     with _transaction(session, "create_pinned_trial"):

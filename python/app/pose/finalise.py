@@ -105,7 +105,9 @@ def finalise_to_db(
     """Write pose_observation_sequences + pose_observations from detection_keypoints.
 
     Creates one sequence per person.  Replaces any existing sequences for this
-    detection run (including their tracking runs and results).
+    detection run (including their tracking runs and results).  On a policy time
+    map a run that already has sequences is refused: their producer bindings are
+    immutable.
 
     Returns the list of new sequence IDs (one per person).
     """
@@ -166,6 +168,12 @@ def finalise_to_db(
                 "runs are immutable once tracked or edited -- create a new detection "
                 "run instead of re-finalising this one."
             )
+    if producers and existing_ids:
+        raise RuntimeError(
+            f"Cannot re-finalise detection run {detection_run_id}: sequence {existing_ids[0]} "
+            "is bound to the run's native frames on a policy time map, and that binding is "
+            "immutable. Create a new detection run to finalise different assignments."
+        )
     for sid in existing_ids:
         session.execute(
             "DELETE FROM tracking_results WHERE run_id IN "

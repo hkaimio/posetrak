@@ -29,6 +29,7 @@ def _database():
     from posetrak.db.db import _DB_DIR
 
     conn.executescript((_DB_DIR / "migrations" / "040_wand_extrinsic_candidates.sql").read_text())
+    conn.executescript((_DB_DIR / "migrations" / "041_wand_extrinsic_range.sql").read_text())
     conn.execute("INSERT INTO mocap_sessions VALUES ('session')")
     conn.execute("INSERT INTO captures VALUES ('capture','session',NULL)")
     conn.execute("INSERT INTO sync_configs VALUES ('clock','capture')")
@@ -45,13 +46,13 @@ def _calibration():
     })
 
 
-def _store(conn, *, provisional=True):
+def _store(conn, *, provisional=True, **kwargs):
     return store_wand_candidate(
         conn, session_id="session", capture_id="capture", sync_config_id="clock",
         marker_body_definition_id="body", calibration=_calibration(),
         camera_instance_ids={"A": "cam-a", "B": "cam-b"},
         diagnostics={"stops": [{"id": 1}], "support_mix": {"observed": 1}},
-        provisional=provisional,
+        provisional=provisional, **kwargs,
     )
 
 
@@ -115,3 +116,33 @@ def test_candidate_apply_refuses_to_overwrite_existing_capture_calibration():
     conn.execute("UPDATE captures SET extrinsic_calibration_id='other' WHERE id='capture'")
     with pytest.raises(ValueError, match="different extrinsics calibration"):
         apply_wand_candidate(conn, candidate)
+
+
+
+def test_candidate_solving_range_round_trips():
+    conn = _database()
+    full = _store(conn)
+    part = _store(conn, start_s=2.0, end_s=3.25)
+    for candidate_id, expected in ((full, (None, None)), (part, (2.0, 3.25))):
+        assert conn.execute(
+            "SELECT start_s,end_s FROM wand_extrinsic_candidates WHERE extrinsic_calibration_id=?",
+            (candidate_id,),
+        ).fetchone() == expected
+    with pytest.raises(ValueError, match="start before end"):
+        _store(conn, start_s=2.0, end_s=2.0)
+
+
+
+def test_v80_session_migration_adds_nullable_range(tmp_path):
+    from posetrak.db.db import create_session, open_session
+
+    path = tmp_path / "candidate.db"
+    db = create_session(path)
+    db.execute("ALTER TABLE wand_extrinsic_candidates DROP COLUMN end_s")
+    db.execute("ALTER TABLE wand_extrinsic_candidates DROP COLUMN start_s")
+    db.execute("PRAGMA user_version=80")
+    db.close()
+    with open_session(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 81
+        columns = {row[1]: row[2] for row in db.execute("PRAGMA table_info(wand_extrinsic_candidates)")}
+        assert columns["start_s"] == columns["end_s"] == "REAL"

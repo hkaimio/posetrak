@@ -138,3 +138,41 @@ def test_service_refuses_too_few_stops_before_solving():
     cameras, body, poses, _ = _fixture()
     with pytest.raises(WandCalibrationRefusal, match="need at least 10"):
         solve_wand_observations(cameras, body, poses[:9])
+
+
+
+def test_explicit_range_limits_scanner_inputs():
+    from types import SimpleNamespace
+    from posetrak.calibration.wand_extrinsics import _scan_ranges, _scan_selected_runs
+
+    class Clock:
+        videos = {"vid": SimpleNamespace(ledger=SimpleNamespace(frames=range(10)))}
+
+        def address(self, video_id, ordinal):
+            return ordinal
+
+        def time_for_frame(self, ordinal):
+            return SimpleNamespace(usable=ordinal != 4, time_s=ordinal * 0.5,
+                                   support_kind="unqualified" if ordinal >= 7 else "observed")
+
+    rows = {"cam": dict(video_id="vid", first_video_frame=0, last_video_frame=9, actual_fps=2)}
+    clock = Clock()
+    ranges = _scan_ranges(clock, rows, 1.5, 3.5)
+    decoded = []
+    def scan(path, detector, first, end, **kwargs):
+        decoded.extend(range(first, end))
+        return []
+    _scan_selected_runs(scan, "video", object(), ranges["cam"], 1, lambda _: None)
+    assert decoded == [3, 5, 6]
+    with pytest.raises(WandCalibrationRefusal, match="outside the take"):
+        _scan_ranges(clock, rows, 0.0, 6.0)
+    with pytest.raises(WandCalibrationRefusal, match="no qualified frames for cam"):
+        _scan_ranges(clock, rows, 3.5, 4.5)
+
+
+@pytest.mark.parametrize("start,end", [(1, 1), (2, 1), (None, 1), (0, float("inf"))])
+def test_refuse_empty_or_invalid_solve_range(start, end):
+    from posetrak.calibration.wand_extrinsics import _validate_solve_range
+
+    with pytest.raises(WandCalibrationRefusal, match="start before end"):
+        _validate_solve_range(start, end)

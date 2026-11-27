@@ -85,7 +85,12 @@ CREATE TABLE IF NOT EXISTS wand_extrinsic_candidates (
     -- UTC application time; NULL while the candidate has never been applied.
     applied_at TEXT,
     -- True only when the explicit --allow-provisional option was supplied at application.
-    provisional_confirmation INTEGER NOT NULL DEFAULT 0 CHECK (provisional_confirmation IN (0, 1))
+    provisional_confirmation INTEGER NOT NULL DEFAULT 0 CHECK (provisional_confirmation IN (0, 1)),
+    -- Inclusive shared-time start in seconds on sync_config_id; NULL for a whole-take solve.
+    start_s REAL,
+    -- Exclusive shared-time end in seconds on sync_config_id; NULL for a whole-take solve.
+    end_s REAL CHECK ((start_s IS NULL AND end_s IS NULL)
+                      OR (start_s IS NOT NULL AND end_s IS NOT NULL AND start_s < end_s))
 );
 
 -- Solved marker-body poses for this session: the portable calibration

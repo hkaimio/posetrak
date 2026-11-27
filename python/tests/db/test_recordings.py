@@ -145,6 +145,7 @@ def test_migration_from_previous_schema_and_rollback(tmp_path, monkeypatch):
     ]
     for table in tables:
         conn.execute("DROP TABLE " + table)
+    conn.execute("DROP TABLE wand_extrinsic_candidates")
     conn.execute("PRAGMA user_version=76")
     conn.commit()
     conn.close()

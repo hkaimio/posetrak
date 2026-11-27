@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Detection on a trial pinned to a policy time map.
+"""Detection on a trial pinned to a policy time map, and the read-only view of its result.
 
 The videos, ledgers and time map are real; the person boxes and keypoints come
 from stand-ins whose keypoint x coordinate is the native frame ordinal.
@@ -10,11 +10,13 @@ import pytest
 
 from app.pose.main import DetectionJob
 from app.pose.run_detection_dialog import RunDetectionDialog
+from app.ui.content_panels import StandaloneRunPanel
 from posetrak.db.time_maps import import_time_map
 from posetrak.db.trial_sync import set_trial_effective_config
 from posetrak.detection.backends import PersonDetection, PoseResult
 from tests.app.conftest import REVIEW_VIDEO_FRAMES as _FRAMES
 from tests.app.conftest import REVIEW_VIDEO_RATE as _RATE
+from tests.app.conftest import wait_until
 from tests.app.test_policy_scrub import _interval, _legacy_config, _session
 
 _LABELS = ["gopro_a", "gopro_b"]
@@ -223,3 +225,76 @@ def test_job_records_the_trial_and_reports_each_camera(policy_run):
     assert not conn.execute(
         "SELECT 1 FROM detection_keypoints WHERE shot_video_id='video-b' AND video_frame BETWEEN ? AND ?",
         (_GAP.start, _GAP.stop - 1)).fetchone()
+
+
+# -- view ---------------------------------------------------------------
+
+
+@pytest.fixture
+def view_panel(qapp, policy_run):
+    conn, _, run_id, _ = policy_run
+    panel = StandaloneRunPanel(conn, run_id)
+    panel._policy_view.load_timing()
+    yield panel
+    panel.shutdown()
+
+
+def _settle(qapp, view):
+    wait_until(qapp, lambda: not any("loading" in label.text() for label in view._frame_labels))
+
+
+def test_view_draws_each_frames_own_keypoints(qapp, view_panel, review_videos):
+    view = view_panel._policy_view
+    view.seek_synced(45 / _RATE)
+    _settle(qapp, view)
+    assert view.current_frames == [45, 45]
+    for cell, overlay, video_id in zip(view._cells, view._keypoint_overlays, ("video-a", "video-b")):
+        assert np.array_equal(cell._frame, review_videos[video_id][2][45])
+        assert overlay._keypoints[1][0, 0] == pytest.approx(np.median(cell._frame[:, :, 0]))
+    assert view._frame_labels[0].text() == f"gopro_a · 45 / {_FRAMES - 1} · observed · keypoints: 1 track"
+
+
+def test_view_shows_unqualified_frames_without_keypoints(qapp, view_panel):
+    view = view_panel._policy_view
+    # Stored rows for an unqualified frame are not drawn either.
+    view._found[1][55] = view._found[1][45]
+    view.seek_synced(55 / _RATE)
+    _settle(qapp, view)
+    assert view._frame_labels[1].text() == f"gopro_b · 55 / {_FRAMES - 1} · unqualified · no keypoints"
+    assert view._cells[1]._frame is not None
+    assert view._keypoint_overlays[1]._keypoints == {}
+    assert view._keypoint_overlays[0]._keypoints
+
+
+def test_view_slider_covers_the_run_range(view_panel):
+    view = view_panel._policy_view
+    low, high = view.time_range_s
+    assert _START_S <= low < _START_S + 0.001 and _END_S - 0.0011 <= high < _END_S
+    assert (view._global_slider.minimum(), view._global_slider.maximum()) == (round(low * 1000), round(high * 1000))
+    assert view.current_timestamp == low
+    # The frame nearest to the first slider time starts just before the range.
+    view.seek_synced(40.2 / _RATE)
+    assert view.current_frames == [40, 40]
+    assert "outside the run's range" in view._frame_labels[0].text()
+
+
+def test_view_draws_nothing_for_a_run_without_native_producers(qapp, policy_run):
+    conn, _, run_id, _ = policy_run
+    conn.execute("DELETE FROM detection_video_spaces")
+    panel = StandaloneRunPanel(conn, run_id)
+    try:
+        panel._policy_view.load_timing()
+        assert "Cannot show this run's keypoints" in panel._policy_view._status.text()
+        assert not any(panel._policy_view._found)
+    finally:
+        panel.shutdown()
+
+
+def test_unfinished_run_is_not_opened(qapp, policy_run):
+    from PySide6.QtWidgets import QLabel
+
+    conn, _, run_id, _ = policy_run
+    conn.execute("UPDATE detection_runs SET status='failed' WHERE id=?", (run_id,))
+    panel = StandaloneRunPanel(conn, run_id)
+    assert panel._policy_view is None
+    assert any("Only a completed run" in label.text() for label in panel.findChildren(QLabel))

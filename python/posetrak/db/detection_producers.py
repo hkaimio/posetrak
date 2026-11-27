@@ -8,7 +8,7 @@ from posetrak.analysis.native_source import NativeIndex, DECODER
 from posetrak.sync.identity import frame_ledger_id
 from posetrak.sync.job import ProducerBinding, ProducerBindingError
 from posetrak.sync.values import opaque
-from .sync_repository import SyncConfigRepository, PolicyConfig
+from .sync_repository import POLICY, SyncConfigRepository, PolicyConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +117,29 @@ class DetectionProducer:
             self.image_transform_id,
             verification,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class DetectionRunSpan:
+    """What a detection run covers: its owner, timing, pose model and shared-time range."""
+
+    run_id: str
+    capture_id: str
+    config_id: str
+    pose_model: str
+    status: str
+    start_s: float
+    end_s: float
+
+
+def policy_run_span(connection, run_id):
+    """The span of a pose detection run on a policy time map, or None for any other run."""
+    row = connection.execute(
+        "SELECT r.shot_id,r.sync_config_id,r.pose_model,r.status,r.time_start_s,r.time_end_s "
+        "FROM detection_runs r JOIN sync_configs c ON c.id=r.sync_config_id "
+        "WHERE r.id=? AND r.detector_type='pose' AND c.format=?", (run_id, POLICY)
+    ).fetchone()
+    return DetectionRunSpan(run_id, *row) if row else None
 
 
 class DetectionProducerRepository:

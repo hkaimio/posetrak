@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+from contextlib import closing
 
 import numpy as np
 import pytest
@@ -128,3 +129,53 @@ def seq_db(tmp_path):
     conn.commit()
     yield conn
     conn.close()
+
+
+REVIEW_VIDEO_FRAMES = 150
+REVIEW_VIDEO_RATE = 120
+
+
+def _write_review_video(path, bframes):
+    """Short inter-coded video with several keyframes and distinct frames."""
+    import av
+
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("libx264", rate=REVIEW_VIDEO_RATE)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.options = {"g": "25", "bf": str(bframes), "sc_threshold": "0"}
+        for n in range(REVIEW_VIDEO_FRAMES):
+            image = np.zeros((48, 64, 3), np.uint8)
+            image[:, :, 0] = n
+            image[(n % 6) * 8:(n % 6) * 8 + 8, :, 1] = 255
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format="bgr24")):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+
+@pytest.fixture(scope="session")
+def review_videos(tmp_path_factory):
+    """{video id: (path, native index, every frame decoded sequentially)}"""
+    from posetrak.analysis.native_source import NativeSource
+
+    folder = tmp_path_factory.mktemp("review_videos")
+    result = {}
+    for video_id, bframes in (("video-a", 0), ("video-b", 2)):
+        path = folder / f"{video_id}.mp4"
+        _write_review_video(path, bframes)
+        source = NativeSource(path, video_id)
+        index = source.scan()
+        with closing(source.selected(index, range(len(index.identities)))) as frames:
+            images = [frame.image.bgr().copy() for frame in frames]
+        result[video_id] = path, index, images
+    return result
+
+
+def wait_until(qapp, condition, timeout_s=20):
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        qapp.processEvents()
+        time.sleep(0.005)

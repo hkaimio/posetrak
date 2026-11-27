@@ -499,6 +499,12 @@ class MainWindow(QMainWindow):
                 else:
                     return  # cancel
 
+        self._remove_content()
+        self._content.addWidget(widget)
+        self._content.setCurrentIndex(1)
+
+    def _remove_content(self) -> None:
+        """Shut down and delete every content panel."""
         # Index 0 is always the permanent placeholder; everything else is transient.
         while self._content.count() > 1:
             old = self._content.widget(1)
@@ -506,8 +512,6 @@ class MainWindow(QMainWindow):
             if hasattr(old, "shutdown"):
                 old.shutdown()
             old.deleteLater()
-        self._content.addWidget(widget)
-        self._content.setCurrentIndex(1)
 
     # ------------------------------------------------------------------
     # Private — recent files
@@ -557,6 +561,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        # Panels own decoder threads, which must end before the widgets are destroyed.
+        self._remove_content()
         self._tree.unload()
         if self._session_conn is not None:
             self._session_conn.close()

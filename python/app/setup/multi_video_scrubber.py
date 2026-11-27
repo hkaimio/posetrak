@@ -162,7 +162,7 @@ class MultiVideoScrubber(QWidget):
         self._play_timer.timeout.connect(self._on_play_tick)
 
         # Background frame decoder
-        self._decoder = _FrameDecoder(cells_info, cache, self)
+        self._decoder = self._make_decoder()
         self._decoder.frame_ready.connect(self._on_frame_ready)
         self._decoder.start()
 
@@ -246,6 +246,10 @@ class MultiVideoScrubber(QWidget):
         # Kick off an initial decode for frame 0 of every cell
         for i in range(len(cells_info)):
             self._decoder.request(i, 0)
+
+    def _make_decoder(self):
+        """Return the object that turns (cell, frame) requests into images."""
+        return _FrameDecoder(self._cells_info, self._cache, self)
 
     # ------------------------------------------------------------------
     # Properties

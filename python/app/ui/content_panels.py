@@ -826,6 +826,8 @@ class CapturePanel(QWidget):
         self._session_path = session_path
         self._registry_conn = registry_conn
         self._scrubber = None
+        self._video_view: QWidget | None = None
+        self._video_cells: list = []
         self._start_s: float = 0.0
         self._end_s: float = 0.0
         self._start_label: QLabel | None = None
@@ -842,6 +844,8 @@ class CapturePanel(QWidget):
         from app.setup.db_context import SyncPoint, SyncTable
         from app.setup.frame_cache import FrameCache
         from app.setup.multi_video_scrubber import CellInfo, MultiVideoScrubber
+        from app.setup.policy_scrub import capture_sync_config
+        from posetrak.db.sync_repository import LEGACY
 
         videos = self._conn.execute(
             "SELECT cv.id, cv.file_path, cv.actual_fps, "
@@ -853,11 +857,8 @@ class CapturePanel(QWidget):
             (self._capture_id,),
         ).fetchall()
 
-        syncs = self._conn.execute(
-            "SELECT id, created_by, notes FROM sync_configs WHERE shot_id = ? ORDER BY rowid",
-            (self._capture_id,),
-        ).fetchall()
-        has_sync = bool(syncs)
+        timing = capture_sync_config(self._conn, self._capture_id)
+        has_sync = timing is not None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -876,13 +877,18 @@ class CapturePanel(QWidget):
                     fps=float(v["actual_fps"] or 30.0),
                     label=v["cam_label"],
                 ))
+            self._video_cells = cells
 
+        if videos and has_sync and timing[1] != LEGACY:
+            root.addWidget(self._make_policy_view(timing), 1)
+        elif videos:
             cache = FrameCache(conn=None)
             self._scrubber = MultiVideoScrubber(cells, cache)
+            self._video_view = self._scrubber
 
             # Load sync table into the scrubber so global time slider appears
             if has_sync:
-                sync_id = syncs[0]["id"]
+                sync_id = timing[0]
                 from posetrak.db.sync_repository import SyncConfigRepository
                 legacy_timing = SyncConfigRepository(self._conn).load_legacy(
                     sync_id,
@@ -970,6 +976,25 @@ class CapturePanel(QWidget):
         root.addLayout(toolbar)
         self._refresh_extrinsics()
 
+    def _make_policy_view(self, timing) -> QWidget:
+        """Video view for a capture whose timing is not legacy sync anchors."""
+        from app.setup.policy_scrub import PolicyScrubber, policy_capture_view
+
+        view = policy_capture_view(self._conn, timing, self._video_cells)
+        self._scrubber = view if isinstance(view, PolicyScrubber) else None
+        self._video_view = view
+        return view
+
+    def _replace_video_view(self, make_view) -> None:
+        old = self._video_view
+        if self._scrubber is not None:
+            self._scrubber.shutdown()
+        index = self.layout().indexOf(old)
+        self.layout().insertWidget(index, make_view(), 1)
+        self.layout().removeWidget(old)
+        old.hide()
+        old.deleteLater()
+
     def _mark_start(self) -> None:
         if self._scrubber is not None:
             self._start_s = self._scrubber.current_timestamp
@@ -997,17 +1022,28 @@ class CapturePanel(QWidget):
 
     def _refresh_sync(self) -> None:
         from app.setup.db_context import SyncPoint, SyncTable
-        syncs = self._conn.execute(
-            "SELECT id FROM sync_configs WHERE shot_id = ? ORDER BY rowid",
-            (self._capture_id,),
-        ).fetchall()
-        has_sync = bool(syncs)
+        from app.setup.frame_cache import FrameCache
+        from app.setup.multi_video_scrubber import MultiVideoScrubber
+        from app.setup.policy_scrub import capture_sync_config
+        from posetrak.db.sync_repository import LEGACY, SyncConfigRepository
+
+        timing = capture_sync_config(self._conn, self._capture_id)
+        has_sync = timing is not None
+        if has_sync and self._video_view is not None:
+            if timing[1] != LEGACY:
+                if getattr(self._scrubber, "config_id", None) != timing[0]:
+                    self._replace_video_view(lambda: self._make_policy_view(timing))
+            elif type(self._scrubber) is not MultiVideoScrubber:
+                def make_legacy_view():
+                    self._scrubber = MultiVideoScrubber(self._video_cells, FrameCache(conn=None))
+                    self._video_view = self._scrubber
+                    return self._scrubber
+                self._replace_video_view(make_legacy_view)
         if self._detect_btn is not None:
             self._detect_btn.setEnabled(has_sync and self._scrubber is not None)
-        if not has_sync or self._scrubber is None:
+        if not has_sync or self._scrubber is None or timing[1] != LEGACY:
             return
-        sync_id = syncs[0]["id"]
-        from posetrak.db.sync_repository import SyncConfigRepository
+        sync_id = timing[0]
         legacy_timing = SyncConfigRepository(self._conn).load_legacy(
             sync_id,
             consumer='Capture scrubber OpenCV decoder',

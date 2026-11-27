@@ -1,0 +1,242 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Capture scrubber on policy-timed captures."""
+import numpy as np
+import pytest
+
+from app.setup.multi_video_scrubber import MultiVideoScrubber
+from app.setup.policy_scrub import PolicyScrubber, capture_sync_config
+from app.ui.content_panels import CapturePanel
+from posetrak.db.db import create_session
+from posetrak.db.time_maps import import_time_map
+from tests.app.conftest import REVIEW_VIDEO_FRAMES as _FRAMES
+from tests.app.conftest import REVIEW_VIDEO_RATE as _RATE
+from tests.app.conftest import wait_until
+
+_OFFSET_B = 0.25  # camera b starts this much later on the shared timeline
+
+
+@pytest.fixture
+def videos(review_videos):
+    return review_videos
+
+
+def _clock(offset_s):
+    return {"id": "clock", "pts_segment": 0, "rate": 1.0, "offset_s": offset_s,
+            "source_kind": "manual",
+            "reference": {"id": "beacon", "kind": "beacon_effective", "location": [0.0, 0.0]},
+            "uncertainty": {"covariance": None, "systematic_status": "unknown"}}
+
+
+def _interval(first, end, support):
+    value = {"first_frame": first, "end_frame": end, "model_id": "clock",
+             "support_kind": support, "evidence": "manual_anchor"}
+    return value if support == "observed" else dict(value, reason="outside_tested_envelope")
+
+
+def _session(tmp_path, videos):
+    conn = create_session(tmp_path / "session.db")
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("INSERT INTO mocap_sessions(id,recorded_at) VALUES ('session','test')")
+    conn.execute("INSERT INTO captures(id,session_id,capture_number) VALUES ('capture','session',1)")
+    for video_id, (path, index, _) in videos.items():
+        conn.execute(
+            "INSERT INTO capture_videos(id,shot_id,camera_instance_id,file_path,"
+            "first_video_frame,last_video_frame,actual_fps) VALUES (?,?,?,?,0,?,?)",
+            (video_id, "capture", f"cam-{video_id[-1]}", str(path),
+             len(index.ledger.frames) - 1, _RATE))
+    return conn
+
+
+def _import_policy(conn, videos):
+    """Camera a is qualified except its first ten frames; camera b starts later."""
+    intervals = {
+        "video-a": [_interval(0, 10, "unqualified"), _interval(10, _FRAMES, "observed")],
+        "video-b": [_interval(0, 100, "observed"), _interval(100, _FRAMES, "unqualified")],
+    }
+    offsets = {"video-a": 0.0, "video-b": _OFFSET_B}
+    document = {
+        "schema": "posetrak.time-map.v2",
+        "required_capabilities": ["frame-ledger-v1", "support-intervals-v2",
+                                  "spatial-reference-v1"],
+        "policy": {"id": "qualified"},
+        "videos": {
+            video_id: {
+                "camera_id": f"cam-{video_id[-1]}",
+                "source_sha256": index.ledger.source_sha256,
+                "ledger": index.ledger.to_dict(),
+                "models": [_clock(offsets[video_id])],
+                "intervals": intervals[video_id],
+            }
+            for video_id, (_, index, _images) in videos.items()
+        },
+    }
+    return import_time_map(conn, "capture", document, verify_sources=False)
+
+
+def _labels(scrubber):
+    return [label.text() for label in scrubber._frame_labels]
+
+
+def _wait_frames(qapp, scrubber):
+    wait_until(qapp, lambda: not any("loading" in text for text in _labels(scrubber)))
+
+
+@pytest.fixture
+def policy_panel(qapp, tmp_path, videos):
+    conn = _session(tmp_path, videos)
+    config = _import_policy(conn, videos)
+    queries = []
+    conn.set_trace_callback(queries.append)
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    panel._scrubber.load_timing()
+    _wait_frames(qapp, panel._scrubber)
+    yield panel, config, queries
+    panel.shutdown()
+    conn.close()
+
+
+# -- capture panel ------------------------------------------------------
+
+
+def test_policy_capture_opens_without_legacy_anchors(policy_panel):
+    panel, config, queries = policy_panel
+    assert isinstance(panel._scrubber, PolicyScrubber)
+    assert panel._scrubber.config_id == config
+    assert not any("FROM SYNC_POINTS" in sql.upper() for sql in queries)
+
+
+def test_slider_spans_qualified_frames(policy_panel):
+    scrubber = policy_panel[0]._scrubber
+    # camera a: first qualified frame 10; camera b: last qualified frame 99
+    low, high = scrubber.time_range_s
+    assert low == pytest.approx(10 / _RATE, abs=1e-3)
+    assert high == pytest.approx(max(_OFFSET_B + 99 / _RATE, (_FRAMES - 1) / _RATE), abs=1e-3)
+    assert scrubber.current_timestamp == low
+
+
+def test_each_camera_shows_its_native_frame_at_the_shared_time(qapp, policy_panel, videos):
+    scrubber = policy_panel[0]._scrubber
+    scrubber.seek_synced(_OFFSET_B + 40 / _RATE)
+    _wait_frames(qapp, scrubber)
+    assert scrubber.current_frames == [70, 40]  # 0.25 s is 30 frames
+    for cell, video_id, ordinal in zip(scrubber._cells, ("video-a", "video-b"), (70, 40)):
+        assert np.array_equal(cell._frame, videos[video_id][2][ordinal])
+    assert _labels(scrubber) == [f"video-a · 70 / {_FRAMES - 1} · observed",
+                                 f"video-b · 40 / {_FRAMES - 1} · observed"]
+
+
+def test_unqualified_frames_are_shown_and_labelled(qapp, policy_panel):
+    scrubber = policy_panel[0]._scrubber
+    scrubber.seek_synced(_OFFSET_B + 110 / _RATE)
+    _wait_frames(qapp, scrubber)
+    assert scrubber.current_frames == [140, 110]
+    assert _labels(scrubber)[1].endswith("unqualified")
+    assert scrubber._cells[1]._frame is not None
+
+
+def test_camera_without_a_frame_says_no_frame(qapp, policy_panel):
+    scrubber = policy_panel[0]._scrubber
+    scrubber.seek_synced(20 / _RATE)  # before camera b starts
+    _wait_frames(qapp, scrubber)
+    assert scrubber.current_frames == [20, None]
+    assert _labels(scrubber)[1] == "video-b · no frame"
+    assert scrubber._cells[1]._frame is None
+
+
+def test_stepping_moves_native_ordinals(qapp, policy_panel):
+    scrubber = policy_panel[0]._scrubber
+    scrubber.seek_synced(_OFFSET_B + 40 / _RATE)
+    scrubber._on_cell_clicked(1)
+    scrubber._step(1)
+    assert scrubber.current_frames == [71, 41]
+    scrubber._step(-10)
+    assert scrubber.current_frames == [61, 31]
+    assert scrubber.current_timestamp == pytest.approx(_OFFSET_B + 31 / _RATE)
+    scrubber._on_cell_slider_moved(0, 5)  # unqualified frame, before camera b
+    _wait_frames(qapp, scrubber)
+    assert scrubber.current_frames == [5, None]
+    assert _labels(scrubber)[0].endswith("unqualified")
+
+
+def test_changed_video_is_refused_in_the_cell(qapp, tmp_path, videos):
+    copy = tmp_path / "video-a.mp4"
+    copy.write_bytes(videos["video-a"][0].read_bytes() + b"\0")
+    changed = dict(videos, **{"video-a": (copy, *videos["video-a"][1:])})
+    conn = _session(tmp_path, changed)
+    _import_policy(conn, changed)
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    try:
+        panel._scrubber.load_timing()
+        panel._scrubber.seek_synced(_OFFSET_B + 40 / _RATE)
+        _wait_frames(qapp, panel._scrubber)
+        assert "differs from the file" in _labels(panel._scrubber)[0]
+        assert panel._scrubber._cells[0]._frame is None
+        assert panel._scrubber._cells[1]._frame is not None
+    finally:
+        panel.shutdown()
+        conn.close()
+
+
+@pytest.mark.parametrize("fmt, text", [
+    ("policy-time-map-v1", "policy-time-map-v1"),
+    ("policy-recording-map-v1", "Chaptered recordings are not supported"),
+])
+def test_unsupported_timing_shows_the_refusal(qapp, tmp_path, videos, fmt, text):
+    from PySide6.QtWidgets import QLabel
+
+    conn = _session(tmp_path, videos)
+    conn.execute("INSERT INTO sync_configs(id,shot_id,format) VALUES ('other','capture',?)", (fmt,))
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    try:
+        assert panel._scrubber is None
+        assert isinstance(panel._video_view, QLabel) and text in panel._video_view.text()
+    finally:
+        panel.shutdown()
+        conn.close()
+
+
+def _legacy_config(conn, videos, config_id="legacy"):
+    conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES (?,'capture')", (config_id,))
+    for video_id in videos:
+        for frame in (0, _RATE):
+            conn.execute(
+                "INSERT INTO sync_points(sync_config_id,camera_instance_id,shot_video_id,"
+                "video_frame,timestamp_s) VALUES (?,?,?,?,?)",
+                (config_id, f"cam-{video_id[-1]}", video_id, frame, frame / _RATE))
+
+
+def test_legacy_capture_keeps_the_anchor_scrubber(qapp, tmp_path, videos):
+    conn = _session(tmp_path, videos)
+    _legacy_config(conn, videos)
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    try:
+        assert type(panel._scrubber) is MultiVideoScrubber
+        assert panel._scrubber.sync_table.lookup(0.5, "video-a") == 60
+    finally:
+        panel.shutdown()
+        conn.close()
+
+
+def test_refresh_follows_the_selected_configuration(qapp, tmp_path, videos):
+    conn = _session(tmp_path, videos)
+    _legacy_config(conn, videos)
+    policy = _import_policy(conn, videos)
+    assert capture_sync_config(conn, "capture")[0] == "legacy"  # oldest without a selection
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    try:
+        conn.execute("INSERT INTO capture_sync_selections VALUES ('capture',?)", (policy,))
+        panel._refresh_sync()
+        assert isinstance(panel._scrubber, PolicyScrubber)
+        shown = panel._scrubber
+        panel._refresh_sync()
+        assert panel._scrubber is shown  # unchanged timing is not reloaded
+        assert panel.layout().itemAt(0).widget() is shown
+        conn.execute("UPDATE capture_sync_selections SET sync_config_id='legacy'")
+        panel._refresh_sync()
+        assert type(panel._scrubber) is MultiVideoScrubber
+        assert panel._scrubber.sync_table is not None
+        assert panel.layout().itemAt(0).widget() is panel._scrubber
+    finally:
+        panel.shutdown()
+        conn.close()

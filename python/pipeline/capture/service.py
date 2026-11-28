@@ -245,6 +245,7 @@ class CaptureController:
                 self._set_state(cam, DeviceState.FAULT, f"connect failed: {exc!r}")
 
         await asyncio.gather(*(one(c) for c in self._cameras.values()))
+        self._offloader.refresh_incomplete()
 
     async def close(self) -> None:
         self._offloader.cancel()
@@ -451,6 +452,21 @@ class CaptureController:
         """
         self._require_phase("offload", CapturePhase.STOPPED)
         self._start_offload()
+
+    def resume_offload(self, capture_id: str) -> None:
+        """Copy the files that an earlier capture is missing.
+
+        Raises
+        ------
+        CaptureStateError
+            If cameras are recording or being armed, the capture is not missing any files that
+            the connected cameras can give, or copying is not possible.
+        """
+        self._require_phase("copy missing videos", CapturePhase.IDLE, CapturePhase.ARMED, CapturePhase.STOPPED)
+        try:
+            self._offloader.resume(capture_id, [self._offload_target(c) for c in self._cameras.values()])
+        except OffloadError as exc:
+            raise CaptureStateError(str(exc)) from exc
 
     def set_auto_offload(self, enabled: bool) -> None:
         try:

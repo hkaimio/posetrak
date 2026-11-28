@@ -211,7 +211,7 @@ function CameraTile({ cam, options, override, canControl, onAction, onMode }) {
 const MB = (bytes) => `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`;
 const OFFLOAD_STATE = { waiting: "waiting", copying: "copying", registering: "adding to the capture", done: "done", failed: "failed", skipped: "skipped" };
 
-function Offload({ offload, canControl, canCopyNow, onAuto, onNow, onCancel }) {
+function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onNow, onCancel, onResume }) {
   if (!offload.available) return null;
   const cams = Object.entries(offload.cameras).sort(([a], [b]) => a.localeCompare(b));
   const summary = offloadSummary(offload);
@@ -227,6 +227,18 @@ function Offload({ offload, canControl, canCopyNow, onAuto, onNow, onCancel }) {
       <div class="muted">${MB(summary.done)} of ${MB(summary.total)}</div>
       ${canControl && html`<button class="small" onClick=${onCancel}>Cancel copying</button>`}`}
     ${canCopyNow && html`<button class="small" onClick=${onNow}>Copy the videos now</button>`}
+    ${(offload.incomplete ?? []).map(
+      (c) => html`
+        <div key=${c.capture_id} class="incomplete">
+          <strong>Capture ${c.number} is missing videos</strong>
+          ${Object.entries(c.cameras).map(
+            ([label, cam]) => html`<div class="fault-text">
+              ${label}: ${cam.files.map((f) => `${f.split("/").pop()}${cam.partial[f] ? ` (${MB(cam.partial[f])} copied)` : ""}`).join(", ")}
+            </div>`,
+          )}
+          ${canResume && html`<button class="small" onClick=${() => onResume(c.capture_id)}>Copy the missing videos</button>`}
+        </div>`,
+    )}
     <div class="offload-list">
       ${cams.map(
         ([label, c]) => html`
@@ -354,6 +366,7 @@ function App() {
   const onAuto = (enabled) => run(() => call("POST", "/offload/auto", { enabled }));
   const onCopyNow = () => run(() => call("POST", "/capture/offload"));
   const onCancelCopy = () => run(() => call("POST", "/offload/cancel"));
+  const onResumeCopy = (capture_id) => run(() => call("POST", "/offload/resume", { capture_id }));
   const onTick = (id, done) => run(() => call("POST", `/checklist/${encodeURIComponent(id)}`, { done }));
 
   const chosen = chosenSetup(state, setup);
@@ -399,9 +412,11 @@ function App() {
       offload=${state.offload}
       canControl=${perms.mine}
       canCopyNow=${perms.mine && state.phase === "stopped" && !state.offload.busy && !state.offload.auto && Object.keys(state.offload.cameras).length === 0}
+      canResume=${perms.mine && ["idle", "armed", "stopped"].includes(state.phase) && !state.offload.busy}
       onAuto=${onAuto}
       onNow=${onCopyNow}
       onCancel=${onCancelCopy}
+      onResume=${onResumeCopy}
     />
 
     <h2>Cameras</h2>

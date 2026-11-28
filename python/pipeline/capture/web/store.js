@@ -21,7 +21,7 @@ export const initialState = () => ({
   modes: { setups: [], default: null, cameras: {}, selected: null },
   // Copying the recordings off the cameras after a capture: whether it is possible, automatic,
   // running, and the progress of every camera.
-  offload: { available: false, auto: false, busy: false, capture_id: null, cameras: {} },
+  offload: { available: false, auto: false, busy: false, capture_id: null, cameras: {}, incomplete: [] },
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
   // Outcome of the last start/stop command, per camera, for the confirmation wall.

@@ -76,6 +76,10 @@ class AutoOffloadRequest(BaseModel):
     enabled: bool
 
 
+class ResumeOffloadRequest(BaseModel):
+    capture_id: str
+
+
 class StartRequest(BaseModel):
     label: str | None = None
     force: bool = False
@@ -226,6 +230,12 @@ def create_app(
     @_guard
     async def offload(request: Request) -> dict[str, Any]:
         controller_of(request).offload_now()
+        return {"ok": True}
+
+    @commands.post("/offload/resume")
+    @_guard
+    async def resume_offload(body: ResumeOffloadRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).resume_offload(body.capture_id)
         return {"ok": True}
 
     @commands.post("/offload/cancel")

@@ -87,7 +87,7 @@ STATE_MAX_AGE_S = 3.0
 #: between attempts (grows with every attempt up to the maximum). A camera on a marginal WLAN
 #: link is unreachable for several seconds at a time; a copy only gives up when it gets no
 #: further for the whole window.
-TRANSIENT_WINDOW_S = 60.0
+TRANSIENT_WINDOW_S = 180.0
 TRANSIENT_PAUSE_S = 1.0
 TRANSIENT_PAUSE_MAX_S = 5.0
 

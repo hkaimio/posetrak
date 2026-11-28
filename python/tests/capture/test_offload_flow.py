@@ -266,3 +266,86 @@ def test_a_camera_waiting_for_its_turn_has_already_listed_its_recordings(make) -
 
     states = run(go())
     assert sorted(states.values()) == [("copying", 1), ("waiting", 1)]
+
+
+def test_a_capture_with_a_failed_copy_is_incomplete_until_the_missing_video_is_copied(make) -> None:
+    rig = make()
+    rig.drivers[0].fail_download = "the card was ejected"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        first = rig.ctl.snapshot()["offload"]["incomplete"]
+        rig.drivers[0].fail_download = None
+        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl._offloader.wait()
+        return first, rig.ctl.snapshot()["offload"]
+
+    first, view = run(go())
+    assert [(c["number"], sorted(c["cameras"])) for c in first] == [(1, ["cam0"])]
+    assert first[0]["cameras"]["cam0"]["files"] == ["100GOPRO/GX010000.MP4"]
+    assert view["incomplete"] == [] and view["cameras"]["cam0"]["state"] == "done"
+    assert [r["source_path"] for r in rig.videos_in_session()] == ["100GOPRO/GX010000.MP4", "100GOPRO/GX010001.MP4"]
+    assert rig.ctl.alerts == []
+
+
+def test_copying_the_same_capture_again_does_not_register_a_video_twice(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        rig.ctl.offload_now()
+        await rig.ctl._offloader.wait()
+        return rig.ctl.snapshot()["offload"]
+
+    view = run(go())
+    assert len(rig.videos_in_session()) == 2
+    assert view["cameras"]["cam0"]["videos"][0]["status"] == "ok"
+
+
+def test_a_partial_file_marks_a_capture_incomplete_even_without_a_manifest(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    (rig.videos / "capture-001" / "manifest.json").unlink()
+    part = rig.videos / "capture-001" / "cam1" / "100GOPRO" / "GX010009.MP4.part"
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(b"x" * 1234)
+    rig.ctl._offloader.refresh_incomplete()
+    (incomplete,) = rig.ctl.snapshot()["offload"]["incomplete"]
+    assert incomplete["cameras"] == {"cam1": {"files": ["100GOPRO/GX010009.MP4"], "partial": {"100GOPRO/GX010009.MP4": 1234}}}
+
+
+def test_a_missing_file_that_is_gone_from_the_camera_is_reported(make) -> None:
+    rig = make()
+    rig.drivers[0].fail_download = "the card was ejected"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        rig.drivers[0].fail_download = None
+        rig.drivers[0].media.clear()
+        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl._offloader.wait()
+        return rig.ctl.snapshot()["offload"]
+
+    view = run(go())
+    assert view["cameras"]["cam0"]["state"] == "failed" and "no longer on the camera" in view["cameras"]["cam0"]["error"]
+    assert [c["capture_id"] for c in view["incomplete"]] == [rig.ctl.capture_id]
+
+
+def test_nothing_is_resumed_for_a_complete_capture(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        with pytest.raises(CaptureStateError, match="not missing"):
+            rig.ctl.resume_offload(rig.ctl.capture_id)
+
+    run(go())

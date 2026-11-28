@@ -18,9 +18,13 @@ import sqlite3
 import time
 import threading
 
-import numpy as np
 from posetrak.analysis import wand_demonstrator as demo
-from posetrak.db.wand_analysis import _bindings, _hash, load_wand_analysis
+from posetrak.db.wand_analysis import (
+    _bindings,
+    _hash,
+    list_wand_videos,
+    load_wand_analysis,
+)
 from posetrak.sync.from_analysis import fingerprint
 
 MAX_ATTEMPTS = 2
@@ -89,11 +93,9 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25):
             raise NotAnalyzed(
                 "Heterogeneous cameras/modes are not released for ingestion wand analysis"
             )
-        videos = []
-        sources = {}
         stats = {}
-        for r in rows:
-            vid = r["id"]
+        videos = list_wand_videos(conn, capture_id)
+        for r, video in zip(rows, videos):
             cam = r["camera_instance_id"]
             if r["camera_mode_id"] != requested[cam] or r["verify_status"] != "ok":
                 raise demo.StaleInputs("Unverified or changed capture mode: " + cam)
@@ -108,61 +110,11 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25):
                 raise demo.StaleInputs("Missing finalized source: " + str(path))
             s = path.stat()
             stats[str(path)] = [s.st_size, s.st_mtime_ns, s.st_ino]
-            mode = conn.execute(
-                "SELECT * FROM camera_modes WHERE id=?", (r["camera_mode_id"],)
-            ).fetchone()
-            cal = conn.execute(
-                "SELECT * FROM intrinsics_calibrations WHERE id=?",
-                (r["intrinsics_calibration_id"],),
-            ).fetchone()
-            if mode is None or cal is None:
+            if video.camera_model is None:
                 raise NotAnalyzed("Mode or intrinsics are missing")
-            K = (
-                np.frombuffer(cal["matrix_original"], dtype="<f8").reshape(3, 3)
-                if cal["matrix_original"]
-                else np.array(
-                    [[cal["fx"], 0, cal["cx"]], [0, cal["fy"], cal["cy"]], [0, 0, 1.0]]
-                )
-            )
-            dist = (
-                np.frombuffer(cal["dist_coeffs"], dtype="<f8")
-                if cal["dist_coeffs"]
-                else np.zeros(5)
-            )
-            model = dict(
-                id=cal["id"],
-                width=mode["width_px"],
-                height=mode["height_px"],
-                coordinates="native-distorted-pixels",
-                K=K.tolist(),
-                distortion=dist.tolist(),
-                provenance="Explicit finalized session intrinsics; independent physical accuracy unverified",
-            )
-            settings = json.loads(mode["capture_settings"] or "{}")
-            declared = dict(
-                width=mode["width_px"],
-                height=mode["height_px"],
-                fps=mode["nominal_fps"],
-            )
-            if settings.get("lens"):
-                declared["lens"] = settings["lens"]
-            sources[vid] = dict(
-                camera_id=cam,
-                chapter_index=0,
-                sha256=r["sha256"],
-                mode_id=mode["id"],
-                mode=declared,
-                camera_model=model,
-            )
-            videos.append(
-                dict(
-                    video_id=vid,
-                    camera_id=cam,
-                    chapter_index=0,
-                    path=str(path),
-                    camera_model=model,
-                )
-            )
+        request, sources = demo.capture_inputs(
+            capture_id, videos, target, template.get("options", {})
+        )
         try:
             bindings = _bindings(conn, capture_id, sources)
         except (ValueError, OSError) as error:
@@ -173,14 +125,6 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25):
         s = Path(name).stat()
         if [s.st_size, s.st_mtime_ns, s.st_ino] != prior:
             raise demo.StaleInputs("Growing/replaced finalized source: " + name)
-    request = dict(
-        schema="sync-device.wand-decode-request.v1",
-        target=target,
-        options=template.get("options", {}),
-        emission_group_id="capture:" + capture_id,
-        run_id=None,
-        videos=videos,
-    )
     return dict(
         request=request,
         sources=sources,

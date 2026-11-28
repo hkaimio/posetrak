@@ -1,0 +1,213 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Creating a wand timing from the capture panel, on a synthetic session."""
+
+import json
+import threading
+
+import pytest
+from PySide6.QtCore import Qt
+
+from app.setup.wand_sync_dialog import CreateWandSyncDialog, estimated_minutes
+from app.ui.content_panels import CapturePanel
+from posetrak.analysis import wand_capture, wand_demonstrator
+from posetrak.db.sync_repository import SyncConfigRepository
+from posetrak.db.wand_analysis import (
+    _bindings,
+    list_wand_videos,
+    selected_wand_config_id,
+    store_wand_candidate,
+)
+from tests.app.conftest import wait_until
+from tests.db.test_wand_analysis import stored_fixture  # noqa: F401 -- fixture
+
+_LABELS = {"v0": "cam 0", "v1": "cam 1", "v2": "cam 2"}
+_TARGET = {"id": "wand-1", "dictionary": "DICT_4X4_1000", "markers": [{}], "banks": [{}]}
+
+
+def _target_file(tmp_path, document=_TARGET):
+    path = tmp_path / "target.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def wand(qapp, stored_fixture, tmp_path):  # noqa: F811
+    conn, bundle, *_ = stored_fixture
+    dialog = CreateWandSyncDialog(conn, tmp_path / "session.db", "capture", _LABELS)
+    dialog.target_edit.setText(str(_target_file(tmp_path)))
+    dialog.target_edit.editingFinished.emit()
+    yield dialog, conn, bundle
+    if dialog._job is not None:
+        dialog._job.requestInterruption()
+        dialog._job.wait()
+    dialog.close()
+
+
+def _configs(conn):
+    return SyncConfigRepository(conn).list_capture_configs("capture")
+
+
+def _finish(qapp, dialog):
+    wait_until(qapp, lambda: dialog._job is None)
+
+
+def test_inputs_built_from_the_session_pass_the_service_authentication(stored_fixture):  # noqa: F811
+    conn, *_ = stored_fixture
+    videos = list_wand_videos(conn, "capture")
+    assert [wand_demonstrator.source_problems(v) for v in videos] == [[], [], []]
+
+    request, sources = wand_demonstrator.capture_inputs("capture", videos, _TARGET, {})
+
+    _bindings(conn, "capture", sources)  # membership, hashes, mode and intrinsics
+    assert [v["video_id"] for v in request["videos"]] == ["v0", "v1", "v2"]
+    assert request["target"] == _TARGET and request["run_id"] is None
+    assert request["videos"][0]["camera_model"] == sources["v0"]["camera_model"]
+    with pytest.raises(ValueError, match="One video file per camera"):
+        wand_demonstrator.capture_inputs("capture", [videos[0], videos[0]], _TARGET, {})
+
+
+def test_target_may_be_a_decode_request(tmp_path):
+    path = _target_file(tmp_path, {"target": _TARGET, "options": {"window_s": 5.0}})
+
+    assert wand_demonstrator.read_target(path) == (_TARGET, {"window_s": 5.0})
+    assert wand_demonstrator.read_target(_target_file(tmp_path)) == (_TARGET, {})
+
+
+def test_shows_what_will_be_read_and_excludes_incomplete_videos(
+        qapp, stored_fixture, tmp_path):  # noqa: F811
+    conn, *_ = stored_fixture
+    conn.execute("UPDATE capture_videos SET sha256=NULL WHERE id='v1'")
+    dialog = CreateWandSyncDialog(conn, tmp_path / "session.db", "capture", _LABELS)
+    table = dialog.video_table
+    row = [table.item(1, c).text() for c in range(table.columnCount())]
+
+    assert row[0] == "cam 1" and row[2] == "v1.bin" and row[3] == "100"
+    assert table.item(1, 2).toolTip().endswith("v1.bin") and len(table.item(1, 2).toolTip()) > 6
+    assert row[4].endswith(" s") and row[6] == "unknown"
+    assert row[7] == "file hash (SHA-256) not recorded"
+    assert table.item(1, 0).checkState() == Qt.CheckState.Unchecked
+    assert not table.item(1, 0).flags() & Qt.ItemFlag.ItemIsEnabled
+    assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v2"]
+    assert "decodes 2 file(s)" in dialog.notice_label.text()
+    assert not dialog.start_button.isEnabled()  # no target yet
+
+    dialog.target_edit.setText(str(_target_file(tmp_path)))
+    dialog.target_edit.editingFinished.emit()
+    assert "wand-1" in dialog.target_label.text()
+    assert "provenance: unknown" in dialog.target_label.text()
+    assert dialog.start_button.isEnabled()
+    table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+    table.item(2, 0).setCheckState(Qt.CheckState.Unchecked)
+    assert not dialog.start_button.isEnabled()
+    assert dialog.notice_label.text() == "No camera chosen."
+
+    dialog.target_edit.setText(str(tmp_path / "missing.json"))
+    dialog.target_edit.editingFinished.emit()
+    assert "missing.json" in dialog.target_label.text()
+    dialog.close()
+
+
+def test_estimate_is_bounded_by_the_longest_file_and_the_workers():
+    assert estimated_minutes([60.0]) == (2.5, 4.0)
+    assert estimated_minutes([60.0] * 6) == (5.0, 8.0)
+
+
+def test_service_refusal_is_shown_verbatim(qapp, wand, monkeypatch):
+    dialog, conn, _ = wand
+    seen = {}
+
+    def refuse(request, *, sources, output, **_):
+        seen.update(request=request, sources=sources, output=output)
+        raise ValueError("Ordered complete chapters required")
+
+    monkeypatch.setattr(wand_demonstrator, "_decoder_required", lambda: None)
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", refuse)
+    output = dialog.output_edit.text()
+    before = _configs(conn)
+
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+
+    assert dialog.status.text().splitlines()[0] == "Ordered complete chapters required"
+    assert set(seen["sources"]) == {"v0", "v1", "v2"}
+    assert str(seen["output"]).startswith(output)
+    assert dialog.output_edit.text() != "" and _configs(conn) == before
+    assert dialog.start_button.isEnabled()
+
+
+def test_stored_candidate_is_reported_with_shares_and_not_selected(
+        qapp, wand, monkeypatch):
+    dialog, conn, bundle = wand
+    release = threading.Event()
+
+    def analyze(session, capture_id, *, progress, **_):
+        progress({"stage": "decode"})
+        progress({"stage": "scan", "video_id": "v0", "ordinal": 49, "worker": 0})
+        assert release.wait(20)
+        key = store_wand_candidate(session, capture_id, bundle)
+        return wand_demonstrator.summary(session, key)
+
+    monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
+
+    dialog.start_button.click()
+    wait_until(qapp, lambda: dialog.video_table.item(0, 1).text() == "scanning 50 %")
+    assert dialog.status.text() == "Decoding the videos…"
+    assert dialog.cancel_button.isEnabled() and not dialog.start_button.isEnabled()
+    assert not dialog.video_table.isEnabled()
+    release.set()
+    _finish(qapp, dialog)
+
+    (config,) = _configs(conn)
+    text = dialog.status.text()
+    assert f"Stored timing configuration {config.config_id}." in text
+    assert "Analysis never selects" in text and "Solutions…" in text
+    assert selected_wand_config_id(conn, "capture") is None
+    assert not dialog.support.isHidden()
+    table = dialog.support.camera_table
+    assert [table.item(r, 0).text() for r in range(table.rowCount())] == list(_LABELS.values())
+    assert all("%" in table.item(r, c).text() for r in range(3) for c in (1, 2, 3))
+
+
+@pytest.mark.parametrize("close", [False, True])
+def test_cancel_and_close_stop_the_job(qapp, wand, monkeypatch, close):
+    dialog, *_ = wand
+    started = threading.Event()
+
+    def analyze(session, capture_id, *, cancelled, output, **_):
+        output.mkdir(parents=True)
+        started.set()
+        while not cancelled():
+            threading.Event().wait(0.01)
+        raise InterruptedError("Wand capture cancelled")
+
+    monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
+    dialog.show()
+    dialog.start_button.click()
+    assert started.wait(20)
+
+    if close:
+        dialog.reject()
+        assert dialog.isVisible()  # stays until the job has ended
+    else:
+        dialog.cancel_button.click()
+    _finish(qapp, dialog)
+
+    assert dialog.status.text().startswith(
+        "Cancelled; nothing was stored. Wand capture cancelled\nPartial files may remain in ")
+    assert dialog.isVisible() is not close
+    assert dialog.start_button.isEnabled()
+
+
+def test_capture_panel_opens_the_dialog(qapp, stored_fixture, tmp_path, monkeypatch):  # noqa: F811
+    conn, *_ = stored_fixture
+    shown = []
+    monkeypatch.setattr(CreateWandSyncDialog, "exec", lambda self: shown.append(self._labels))
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    from PySide6.QtWidgets import QPushButton
+    (button,) = [b for b in panel.findChildren(QPushButton) if b.text() == "Create wand sync…"]
+
+    button.click()
+
+    assert shown == [{"v0": "camera0", "v1": "camera1", "v2": "camera2"}]
+    panel.shutdown()

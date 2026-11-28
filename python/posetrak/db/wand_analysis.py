@@ -126,6 +126,87 @@ def _row(session, table, key):
     return {col[0]: value(v) for col, v in zip(cursor.description, row)}
 
 
+def _intrinsics(fx, fy, cx, cy, dist_coeffs, matrix_original):
+    """Camera matrix and distortion vector of an intrinsics calibration row."""
+    K = (
+        np.frombuffer(matrix_original, dtype="<f8").reshape(3, 3)
+        if matrix_original is not None
+        else np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]])
+    )
+    dist = (
+        np.frombuffer(dist_coeffs, dtype="<f8")
+        if dist_coeffs is not None
+        else np.zeros(5)
+    )
+    return K, dist
+
+
+@dataclass(frozen=True)
+class WandVideo:
+    """One video of a capture, with what wand analysis needs to know about it."""
+
+    video_id: str
+    camera_id: str
+    path: str  # as stored
+    first_frame: int  # first and last file frame belonging to the capture
+    last_frame: int
+    fps: float
+    sha256: str | None
+    verify_status: str | None
+    mode_id: str | None
+    mode: dict | None  # "mode" of an analysis source; None without mode and intrinsics
+    camera_model: dict | None  # "camera_model" of an analysis source; None likewise
+
+    @property
+    def duration_s(self):
+        """Length of the capture's part of the file, or None without a frame rate."""
+        frames = self.last_frame - self.first_frame + 1
+        return frames / self.fps if self.fps and self.fps > 0 else None
+
+
+def _analysis_camera(session, mode_id, intrinsics_id):
+    """(declared mode, camera model) as analysis sources hold them, or (None, None)."""
+    mode = session.execute(
+        "SELECT width_px,height_px,nominal_fps,capture_settings FROM camera_modes WHERE id=?",
+        (mode_id,),
+    ).fetchone()
+    cal = session.execute(
+        "SELECT fx,fy,cx,cy,dist_coeffs,matrix_original FROM intrinsics_calibrations WHERE id=?",
+        (intrinsics_id,),
+    ).fetchone()
+    if mode is None or cal is None:
+        return None, None
+    width, height, fps, settings = mode
+    K, dist = _intrinsics(*cal)
+    declared = dict(width=width, height=height, fps=fps)
+    lens = json.loads(settings or "{}").get("lens")
+    if lens:
+        declared["lens"] = lens
+    return declared, dict(
+        id=intrinsics_id,
+        width=width,
+        height=height,
+        coordinates="native-distorted-pixels",
+        K=K.tolist(),
+        distortion=dist.tolist(),
+        provenance="Explicit finalized session intrinsics; independent physical accuracy unverified",
+    )
+
+
+def list_wand_videos(session, capture_id):
+    """The capture's videos as ``WandVideo``, ordered by camera and video id."""
+    rows = session.execute(
+        "SELECT id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,"
+        "sha256,verify_status,camera_mode_id,intrinsics_calibration_id "
+        "FROM capture_videos WHERE shot_id=? ORDER BY camera_instance_id,id",
+        (capture_id,),
+    ).fetchall()
+    return [
+        WandVideo(*tuple(row)[:9], *_analysis_camera(session, row[8], row[9]))
+        for row in rows
+    ]
+
+
 def _bindings(session, capture_id, sources, *, verify_sources=True):
     members = [
         list(r)
@@ -196,12 +277,7 @@ def _bindings(session, capture_id, sources, *, verify_sources=True):
             "SELECT fx,fy,cx,cy,dist_coeffs,matrix_original FROM intrinsics_calibrations WHERE id=?",
             (row[4],),
         ).fetchone()
-        K = (
-            np.frombuffer(raw[5], dtype="<f8").reshape(3, 3)
-            if raw[5] is not None
-            else np.array([[raw[0], 0, raw[2]], [0, raw[1], raw[3]], [0, 0, 1.0]])
-        )
-        dist = np.frombuffer(raw[4], dtype="<f8") if raw[4] is not None else np.zeros(5)
+        K, dist = _intrinsics(*raw)
         if not np.array_equal(K, np.asarray(model["K"])) or not np.array_equal(
             dist, np.asarray(model["distortion"]).reshape(-1)
         ):

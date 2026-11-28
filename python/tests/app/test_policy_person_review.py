@@ -79,9 +79,8 @@ def test_frames_images_and_keypoints_share_the_native_ordinal(
     assert _shown(grid, review_videos, 0) == 75
     grid._toggle_play()
     assert not grid._play_btn.isEnabled() and grid._play_timer is None
-    # What would address frames by frame rate stays off, with the reason shown.
-    assert not grid._edit_btn.isEnabled() and not grid._show_seg.isEnabled()
-    assert "keypoint editing" in grid._edit_btn.toolTip()
+    # What would address frames by frame rate stays off.
+    assert not grid._show_seg.isEnabled()
     assert grid._proxy_cache is None and grid._hand_redetect is None
     panel.shutdown()
 

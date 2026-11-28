@@ -26,6 +26,15 @@ Edit mode is per-person and per-sequence.  Edits from a previous tracker run are
 
 ---
 
+## Wand-timed sequences
+
+Editing works the same on a sequence timed by a time map, with these differences:
+
+- Edits are stored on the native frame shown in each camera. While a frame is still being decoded the previous image stays on screen, and an edit of the current frame is refused with a message until the new image appears.
+- The tracker reads an edit only on a frame that has a stored detection. A camera's status line says "no stored detection" where it has none.
+- Hand redetection is off: it seeks video by OpenCV frame index. Redo hands by editing their keypoints. The segmentation overlay and playback are off too.
+- In a hierarchical tracking run the hand stages follow the smoothed body trajectory, so an edit can change hand results on earlier frames as well.
+
 ## Navigating frames
 
 | Key | Action |

@@ -142,6 +142,20 @@ def load_sequence_frames(session, sequence_id, sync_config_id):
     return PolicyFrames(policy)
 
 
+def detected_ordinals(session, sequence_id):
+    """{camera instance id: frame ordinals with a stored detection} of a sequence.
+
+    The tracker reads keypoint edits only together with a stored detection of the
+    same camera and frame.
+    """
+    result = {}
+    for camera_id, frame in session.execute(
+            "SELECT camera_instance_id, video_frame FROM pose_observations "
+            "WHERE sequence_id=? AND source NOT IN ('dots', 'kp_candidates')", (sequence_id,)):
+        result.setdefault(camera_id, set()).add(frame)
+    return {camera_id: frozenset(frames) for camera_id, frames in result.items()}
+
+
 def _person(session, query):
     if query.person_id is not None:
         return query.person_id

@@ -175,6 +175,20 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
     else:
         assert [v["frame"] for v in actual["windowed_labelled"]] == expected_frames[2:4]
         assert [v["time_s"] for v in actual["windowed_labelled"]] == pytest.approx(expected_times[2:4])
+    if mode == "strict":
+        # A keypoint excluded by an edit on one frame is gone from that frame only, with the
+        # pairs it was part of; the edit is addressed by the frame's native ordinal.
+        conn.execute("INSERT INTO pose_observation_edits(id,sequence_id,camera_instance_id,video_frame,kp_blob,kp_mask) "
+                     "VALUES ('edit','seq','camera',30,?,?)", (struct.pack("<6f", 0, 0, 0, 10, 80, 1), b""))
+        conn.commit()
+        process = run()
+        assert process.returncode == 0, process.stderr
+        edited = json.loads(process.stdout)
+        expected = list(actual["labelled"])
+        expected.remove(next(row for row in expected if row["frame"] == 30))
+        assert edited["labelled"] == expected
+        assert edited["pairs"] == [row for row in actual["pairs"] if row["frame"] != 30]
+        assert edited["dots"] == actual["dots"] and edited["keypoints"] == actual["keypoints"]
     if mode in ("strict", "foreign-decoder"):
         assert actual["point_query"]["reason"] == "temporal_calibration_required"
         assert actual["point_query"]["uncertainty"]["evaluated_clock_variance_s2"] is None

@@ -21,6 +21,8 @@ export const initialState = () => ({
   modes: { setups: [], default: null, cameras: {}, selected: null },
   // Copying the recordings off the cameras after a capture: whether it is possible, automatic,
   // running, and the progress of every camera.
+  // The capture that has started since the cameras were armed: number, name and comments.
+  capture: null,
   offload: { available: false, auto: false, busy: false, capture_id: null, cameras: {}, incomplete: [] },
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
@@ -42,6 +44,7 @@ export function applySnapshot(state, snap) {
     checklist: snap.checklist,
     modes: snap.modes ?? state.modes,
     offload: snap.offload ?? state.offload,
+    capture: snap.capture ?? null,
     alerts: snap.alerts,
     lease: snap.lease ?? state.lease,
     stale: false,
@@ -60,7 +63,13 @@ export function reduce(state, msg) {
   switch (msg.kind) {
     case "phase": {
       const starting = d.phase === "armed" || d.phase === "arming";
-      return { ...next, phase: d.phase, captureId: d.capture_id, report: starting ? null : next.report };
+      return {
+        ...next,
+        phase: d.phase,
+        captureId: d.capture_id,
+        capture: d.capture_id ? next.capture : null,
+        report: starting ? null : next.report,
+      };
     }
     case "camera":
       return { ...next, cameras: { ...next.cameras, [d.label]: d } };
@@ -69,6 +78,8 @@ export function reduce(state, msg) {
         ...next,
         checklist: next.checklist.map((i) => (i.id === d.item ? { ...i, done: d.done } : i)),
       };
+    case "capture_info":
+      return { ...next, capture: d.number == null ? null : d };
     case "offload":
       return { ...next, offload: d };
     case "plan":

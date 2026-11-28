@@ -321,7 +321,11 @@ class GoProCohnDriver(CameraDriver):
                 storage_remaining_s=st.get(ST_REMAINING_VIDEO_S),
                 overheating=bool(st.get(ST_OVERHEATING)),
                 recording=bool(st.get(ST_ENCODING)),
-                detail={"network": self._endpoints[self._active].network, "flat_mode": st.get(ST_FLAT_MODE)},
+                detail={
+                    "network": self._endpoints[self._active].network,
+                    "host": self._endpoints[self._active].host,
+                    "flat_mode": st.get(ST_FLAT_MODE),
+                },
             )
         )
         return data

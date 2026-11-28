@@ -352,8 +352,12 @@ class CaptureController:
         finally:
             self._busy = False
 
-    async def start_capture(self, label: str | None = None, *, force: bool = False) -> CaptureReport:
+    async def start_capture(
+        self, label: str | None = None, *, force: bool = False, notes: str | None = None
+    ) -> CaptureReport:
         """Start recording on every armed camera.
+
+        *label* and *notes* are the name and the comments of the new capture.
 
         With ``force=False`` the group must be ready (:meth:`arm` returned
         ``ready``). With ``force=True`` cameras that are not armed are left
@@ -369,7 +373,10 @@ class CaptureController:
             if not participants:
                 raise CaptureStateError("no armed camera to start")
             self._set_phase(CapturePhase.STARTING)
-            self.capture_id = create_capture(self._session, self._session_id, label=label)
+            self.capture_id = create_capture(
+                self._session, self._session_id, label=(label or "").strip(), notes=(notes or "").strip()
+            )
+            self.bus.publish("capture_info", **(self.capture_info() or {}))
             now = self._clock()
             for cam in enabled:
                 cam.in_capture = cam in participants
@@ -453,6 +460,31 @@ class CaptureController:
         self._require_phase("offload", CapturePhase.STOPPED)
         self._start_offload()
 
+    def capture_info(self) -> dict[str, Any] | None:
+        """Number, name and comments of the current capture; None before one has started."""
+        if self.capture_id is None:
+            return None
+        row = self._session.execute(
+            "SELECT capture_number, label, notes FROM captures WHERE id = ?", (self.capture_id,)
+        ).fetchone()
+        return None if row is None else {"number": row[0], "label": row[1] or "", "notes": row[2] or ""}
+
+    def set_capture_info(self, label: str, notes: str) -> None:
+        """Change the name and comments of the current capture.
+
+        Raises
+        ------
+        CaptureStateError
+            If no capture has started since the cameras were armed.
+        """
+        if self.capture_id is None:
+            raise CaptureStateError("no capture to name; it is created when recording starts")
+        with self._session:
+            self._session.execute(
+                "UPDATE captures SET label = ?, notes = ? WHERE id = ?", (label.strip(), notes.strip(), self.capture_id)
+            )
+        self.bus.publish("capture_info", **(self.capture_info() or {}))
+
     def resume_offload(self, capture_id: str) -> None:
         """Copy the files that an earlier capture is missing.
 
@@ -504,6 +536,7 @@ class CaptureController:
             "seq": self.bus.seq,
             "phase": str(self.phase),
             "capture_id": self.capture_id,
+            "capture": self.capture_info(),
             "cameras": {c.label: self._camera_view(c) for c in self._cameras.values()},
             "checklist": self._checklist_view(),
             "alerts": [vars(a) for a in self._alerts.values()],
@@ -556,6 +589,8 @@ class CaptureController:
             "recording": st.recording,
             "mode": cam.mode.name if cam.mode else None,
             "settings_control": cam.driver.settings_control,
+            "address": st.detail.get("host"),
+            "network": st.detail.get("network"),
         }
 
     def _plan_modes(self, cams: list[_Camera], setup: str | None, modes: dict[str, str] | None) -> None:

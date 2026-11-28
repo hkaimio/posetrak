@@ -80,8 +80,14 @@ class ResumeOffloadRequest(BaseModel):
     capture_id: str
 
 
+class CaptureInfoRequest(BaseModel):
+    label: str = ""
+    notes: str = ""
+
+
 class StartRequest(BaseModel):
     label: str | None = None
+    notes: str | None = None
     force: bool = False
 
 
@@ -224,7 +230,13 @@ def create_app(
     @commands.post("/capture/start")
     @_guard
     async def start(body: StartRequest, request: Request) -> dict[str, Any]:
-        return _capture_report(await controller_of(request).start_capture(body.label, force=body.force))
+        return _capture_report(await controller_of(request).start_capture(body.label, force=body.force, notes=body.notes))
+
+    @commands.post("/capture/info")
+    @_guard
+    async def capture_info(body: CaptureInfoRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).set_capture_info(body.label, body.notes)
+        return {"ok": True}
 
     @commands.post("/capture/offload")
     @_guard

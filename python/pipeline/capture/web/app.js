@@ -173,6 +173,17 @@ function useRecordingTimer(phase) {
 
 const STATE_CLASS = { recording: "rec", ready: "ok", armed: "ok", fault: "bad", offline: "bad", stopped: "", stopping: "warn" };
 
+function CaptureInfo({ capture, info, setInfo, canEdit, onSave }) {
+  const changed = capture && (info.label !== capture.label || info.notes !== capture.notes);
+  return html`
+    <h2>${capture ? `Capture ${capture.number}` : "Next capture"}</h2>
+    <div class="capture-info">
+      <input type="text" placeholder="Name" value=${info.label} disabled=${!canEdit} onInput=${(e) => setInfo({ ...info, label: e.target.value })} />
+      <textarea rows="2" placeholder="Comments" value=${info.notes} disabled=${!canEdit} onInput=${(e) => setInfo({ ...info, notes: e.target.value })}></textarea>
+      ${changed && canEdit && html`<button class="small" onClick=${onSave}>Save</button>`}
+    </div>`;
+}
+
 function CameraTile({ cam, options, override, canControl, onAction, onMode }) {
   const lowBattery = cam.battery_pct != null && cam.battery_pct < 15;
   const lowStorage = cam.storage_remaining_s != null && cam.storage_remaining_s < 300;
@@ -187,6 +198,7 @@ function CameraTile({ cam, options, override, canControl, onAction, onMode }) {
         <span>battery</span><span class=${lowBattery ? "low" : ""}>${cam.battery_pct == null ? "–" : `${cam.battery_pct} %`}</span>
         <span>storage</span><span class=${lowStorage ? "low" : ""}>${formatStorage(cam.storage_remaining_s)}</span>
         <span>control</span><span>${cam.confidence}</span>
+        ${cam.address && html`<span>address</span><span>${cam.address}${cam.network ? ` (${cam.network})` : ""}</span>`}
         ${cam.enabled && html`<span>mode</span><span>${cam.mode ?? "–"}${cam.settings_control === "manual" ? " (set by hand)" : ""}</span>`}
         ${cam.overheating && html`<span class="low">heat</span><span class="low">hot</span>`}
       </div>
@@ -318,6 +330,11 @@ function App() {
   useLeaseKeeper(perms.mine);
   useWakeLock(state.phase === "recording");
 
+  // Name and comments of the capture: the text for the next capture before one has started, then the capture's own.
+  const [info, setInfo] = useState({ label: "", notes: "" });
+  const captureNumber = state.capture?.number ?? null;
+  useEffect(() => setInfo({ label: state.capture?.label ?? "", notes: state.capture?.notes ?? "" }), [captureNumber]);
+
   const run = useCallback(
     async (fn) => {
       setBusy(true);
@@ -348,7 +365,7 @@ function App() {
   const start = () =>
     run(async () => {
       setConfirming(false);
-      const r = await call("POST", "/capture/start", {});
+      const r = await call("POST", "/capture/start", { label: info.label, notes: info.notes });
       dispatch({ type: "report", report: { ...r, title: r.ok ? "Started" : "Start incomplete" } });
     });
   const stop = () =>
@@ -363,6 +380,7 @@ function App() {
       if (what === "enabled") return call("POST", `${base}/enabled`, { enabled: value });
       return call("POST", `${base}/manual`);
     });
+  const saveInfo = () => run(() => call("POST", "/capture/info", info));
   const onAuto = (enabled) => run(() => call("POST", "/offload/auto", { enabled }));
   const onCopyNow = () => run(() => call("POST", "/capture/offload"));
   const onCancelCopy = () => run(() => call("POST", "/offload/cancel"));
@@ -404,6 +422,8 @@ function App() {
           ${state.modes.setups.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}
         </select>
       </label>`}
+
+    <${CaptureInfo} capture=${state.capture} info=${info} setInfo=${setInfo} canEdit=${perms.mine} onSave=${saveInfo} />
 
     <${Report} report=${state.report} />
     <${Checklist} items=${state.checklist} canControl=${perms.mine} onTick=${onTick} />

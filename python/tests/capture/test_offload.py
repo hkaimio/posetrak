@@ -261,3 +261,12 @@ def test_the_offload_command_lists_and_copies(cli, tmp_path: Path) -> None:
 def test_the_offload_command_reports_unknown_cameras(cli) -> None:
     result = cli("offload", "nope")
     assert result.exit_code != 0 and "not in the camera registry" in result.output
+
+
+def test_the_status_tells_the_address_and_network_in_use(fake: FakeGoPro) -> None:
+    async def go():
+        async with driver_for(fake) as d:
+            return d.status.detail
+
+    detail = run(go())
+    assert detail["host"] == "127.0.0.1" and detail["network"]

@@ -349,3 +349,22 @@ def test_nothing_is_resumed_for_a_complete_capture(make) -> None:
             rig.ctl.resume_offload(rig.ctl.capture_id)
 
     run(go())
+
+
+def test_a_capture_has_a_name_and_comments_that_can_be_changed(make) -> None:
+    rig = make(auto=False)
+
+    async def go():
+        await rig.ctl.connect()
+        assert rig.ctl.capture_info() is None and rig.ctl.snapshot()["capture"] is None
+        with pytest.raises(CaptureStateError, match="no capture"):
+            rig.ctl.set_capture_info("too early", "")
+        assert (await rig.ctl.arm()).ready
+        await rig.ctl.start_capture("  Walk 1 ", notes="two people")
+        assert rig.ctl.snapshot()["capture"] == {"number": 1, "label": "Walk 1", "notes": "two people"}
+        await rig.ctl.stop_capture()
+        rig.ctl.set_capture_info("Walk 1, retake", "one person left early")
+
+    run(go())
+    row = rig.session.execute("SELECT label, notes FROM captures WHERE capture_number = 1").fetchone()
+    assert (row["label"], row["notes"]) == ("Walk 1, retake", "one person left early")

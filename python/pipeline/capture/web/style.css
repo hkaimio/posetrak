@@ -172,3 +172,5 @@ h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform
 .offload-cam.failed, .offload-cam.skipped { border-color: var(--bad); }
 .offload-cam.done { border-color: var(--ok); }
 .incomplete { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--bad); border-radius: 8px; background: var(--panel); font-size: 0.9rem; display: grid; gap: 6px; justify-items: start; }
+.capture-info { display: grid; gap: 6px; justify-items: start; }
+.capture-info input, .capture-info textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }

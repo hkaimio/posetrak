@@ -81,6 +81,16 @@ def tracking_run_ids(conn: sqlite3.Connection, sequence_id: str) -> set[str]:
     return {row[0] for row in rows}
 
 
+def run_sync_configs(conn: sqlite3.Connection, run_id: str) -> tuple[str, str] | None:
+    """(timing config of a tracking run, timing config its sequence was built with)."""
+    row = conn.execute(
+        "SELECT r.sync_config_id, s.sync_config_id FROM tracking_runs r"
+        " JOIN pose_observation_sequences s ON s.id = r.observation_sequence_id WHERE r.id = ?",
+        (run_id,),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
 def fail_cancelled_runs(conn: sqlite3.Connection, sequence_id: str, earlier: set[str]) -> None:
     """Mark 'failed' the running tracking runs of a sequence that are not in *earlier*:
     those of a tracker process that was stopped on request and cannot update its rows."""

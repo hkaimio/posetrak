@@ -5,25 +5,44 @@
 All cameras show their native frame nearest to one shared time. Time and frame
 ordinal are related only through ``PolicyFrames``; there are no sync anchors and
 no frame rates. Images come from ``ReviewDecoder``, one thread per camera. The
-only frame held is each decoder's last one, keyed by native ordinal; the legacy
+scrubber holds only each decoder's last frame, keyed by native ordinal; the legacy
 frame cache is not used, as its index is an OpenCV file frame number.
+``PolicyFrameService`` offers the same decoding to views built around
+``FrameService``.
 
 The time map is loaded and queried on the UI thread, because its inverse tables
 belong to the thread that created it. Loading them takes seconds on long
 captures, so the view first paints a "loading" state.
 """
 
+import atexit
 import math
+from collections import OrderedDict
 
+import cv2
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QLabel
 
 from app.setup.multi_video_scrubber import _GLOBAL_SLIDER_TICKS_PER_S, MultiVideoScrubber
-from app.setup.review_frame_reader import ReviewDecoder, ReviewReaderThread
+from app.setup.review_frame_reader import ReviewDecoder, ReviewReaderThread, ReviewReadError
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository, UnsupportedSyncFormat
 from posetrak.sync.policy_frames import PolicyFrames
 
 _LOAD_DELAY_MS = 50  # lets the loading state paint before the UI thread is busy
+_KEPT_FRAMES = 8  # encoded frames per camera: stepping back and forth decodes nothing
+_JPEG_QUALITY = 90
+
+
+def describe_frame(timing, video_id, ordinal, count):
+    """"ordinal / last · support" of a native frame; the support kind is information only."""
+    estimate = timing.time_of_ordinal(video_id, ordinal)
+    if not estimate.usable:
+        support = f"no time: {estimate.reason}"
+    elif estimate.support_kind == "unqualified":
+        support = f"unqualified timing estimate ({str(estimate.reason).replace('_', ' ')})"
+    else:
+        support = str(estimate.support_kind)
+    return f"{ordinal} / {count - 1} · {support}"
 
 
 def capture_sync_config(conn, capture_id):
@@ -70,6 +89,9 @@ class _ReaderSet(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._readers = {}
+        # A QThread still running at interpreter exit aborts the process, so the
+        # readers of a view that was never shut down are stopped there.
+        atexit.register(self.shutdown)
 
     def start(self):
         pass  # readers start when the timing is known
@@ -93,6 +115,105 @@ class _ReaderSet(QObject):
         for reader in self._readers.values():
             reader.wait()
         self._readers.clear()
+        atexit.unregister(self.shutdown)
+
+
+class _EncodingDecoder(ReviewDecoder):
+    """``ReviewDecoder`` whose frames are the display tuple of ``FrameService``,
+    ``(jpeg, width, height, src_x, src_y, src_w, src_h)``, encoded on the reader thread."""
+
+    def read(self, ordinal, cancelled=lambda: False):
+        image = super().read(ordinal, cancelled)
+        height, width = image.shape[:2]
+        ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, _JPEG_QUALITY])
+        if not ok:
+            raise ReviewReadError(f"Cannot encode the frame of ordinal {ordinal}")
+        return data.tobytes(), width, height, 0, 0, width, height
+
+
+class PolicyFrameService(QObject):
+    """``app.pose.frame_service.FrameService`` for native frame ordinals.
+
+    Frames come from ``ReviewDecoder``, which identifies each one by its ledger
+    timestamp. They are whole frames at full resolution, so there are no region
+    requests. A video outside the timing configuration is unavailable; a frame
+    that cannot be shown is missing, and ``failure`` says why.
+    """
+
+    frame_ready = Signal(str, int)    # video id, ordinal
+    frame_missing = Signal(str, int)  # video id, ordinal
+
+    def __init__(self, cameras, ledgers, parent=None):
+        super().__init__(parent)
+        self._readers = _ReaderSet(self)
+        self._readers.frame_ready.connect(self._on_decoded)
+        self._readers.failed.connect(self._on_failed)
+        self._videos = []  # reader index -> video id
+        self._frames = {}
+        self._pending = {}
+        self._failures = {}
+        for camera in cameras:
+            video = camera["shot_video_id"]
+            if video in ledgers:
+                self._readers.add(len(self._videos),
+                                  _EncodingDecoder(camera["file_path"], ledgers[video]))
+                self._videos.append(video)
+
+    def request(self, video, ordinal):
+        """Ask for a frame; True if it is already held."""
+        if ordinal in self._frames.get(video, ()):
+            return True
+        # Asking again for the frame being decoded would cancel and restart it.
+        if (video in self._videos and (video, ordinal) not in self._failures
+                and self._pending.get(video) != ordinal):
+            self._pending[video] = ordinal
+            self._readers.request(self._videos.index(video), ordinal)
+        return False
+
+    def _on_decoded(self, index, ordinal, result):
+        if index >= len(self._videos):
+            return  # delivered after shutdown
+        video = self._videos[index]
+        frames = self._frames.setdefault(video, OrderedDict())
+        frames[ordinal] = result
+        while len(frames) > _KEPT_FRAMES:
+            frames.popitem(last=False)
+        if self._pending.get(video) == ordinal:
+            del self._pending[video]
+        self.frame_ready.emit(video, ordinal)
+
+    def _on_failed(self, index, ordinal, reason):
+        if index >= len(self._videos):
+            return
+        video = self._videos[index]
+        self._failures[video, ordinal] = reason
+        if self._pending.get(video) == ordinal:
+            del self._pending[video]
+        self.frame_missing.emit(video, ordinal)
+
+    def get(self, video, ordinal):
+        return self._frames.get(video, {}).get(ordinal)
+
+    def get_region(self, video, ordinal):
+        return None
+
+    def request_region(self, video, ordinal, rect, scale):
+        pass
+
+    def is_missing(self, video, ordinal):
+        return (video, ordinal) in self._failures
+
+    def is_unavailable(self, video):
+        return video not in self._videos
+
+    def failure(self, video, ordinal):
+        if video not in self._videos:
+            return "not in the timing configuration"
+        return self._failures.get((video, ordinal))
+
+    def shutdown(self):
+        self._readers.shutdown()
+        self._videos = []
 
 
 class PolicyScrubber(MultiVideoScrubber):
@@ -239,15 +360,8 @@ class PolicyScrubber(MultiVideoScrubber):
     # -- display --------------------------------------------------------
 
     def _describe(self, cell_idx, ordinal, state=None):
-        estimate = self._sync_table.time_of_ordinal(
-            self._cells_info[cell_idx].shot_video_id, ordinal)
-        if not estimate.usable:
-            support = f"no time: {estimate.reason}"
-        elif estimate.support_kind == "unqualified":
-            support = f"unqualified timing estimate ({str(estimate.reason).replace('_', ' ')})"
-        else:
-            support = str(estimate.support_kind)
-        text = f"{ordinal} / {self._lengths[cell_idx] - 1} · {support}"
+        text = describe_frame(self._sync_table, self._cells_info[cell_idx].shot_video_id,
+                              ordinal, self._lengths[cell_idx])
         return f"{text} · {state}" if state else text
 
     def _set_label(self, cell_idx, text):

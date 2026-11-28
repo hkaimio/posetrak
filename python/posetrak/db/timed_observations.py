@@ -117,6 +117,31 @@ def build_sync_job(
     return SyncJobContext.build(timeline, producers, config_id=config, requirements=requirements)
 
 
+def load_sequence_frames(session, sequence_id, sync_config_id):
+    """Policy frame timing for showing a sequence's observations on a configuration.
+
+    The stored frame numbers are used as native ledger ordinals, so every video
+    with observations needs a verified producer binding in the ledger's own index
+    space. Raises ``ValueError`` otherwise.
+    """
+    from posetrak.sync.policy_frames import PolicyFrames
+    from .sync_repository import SyncConfigRepository
+
+    observed = tuple(row[0] for row in session.execute(
+        "SELECT DISTINCT v.id FROM pose_observations o "
+        "JOIN pose_observation_sequences s ON s.id=o.sequence_id "
+        "JOIN capture_videos v ON v.shot_id=s.shot_id AND v.camera_instance_id=o.camera_instance_id "
+        "WHERE o.sequence_id=? ORDER BY v.id", (sequence_id,)))
+    policy = SyncConfigRepository(session).load_policy(sync_config_id)
+    job = build_sync_job(session, sequence_id, video_ids=observed, sync_config_id=sync_config_id)
+    if any(p.index_space_id != p.canonical_ledger_id for p in job.producers):
+        raise ProducerBindingError(
+            "The sequence's frame numbers are in a translated index space",
+            code="unverified_index_space",
+        )
+    return PolicyFrames(policy)
+
+
 def _person(session, query):
     if query.person_id is not None:
         return query.person_id

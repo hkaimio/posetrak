@@ -697,6 +697,7 @@ class SkeletonScalingPanel(QDialog):
         if seq_id:
             self._video = PersonCropGridWidget(self._conn, seq_id)
             self._video.set_tracking_run(self._run_id)
+            self.finished.connect(self._video.shutdown)
 
             cam_labels = self._video.camera_labels()
             if cam_labels:

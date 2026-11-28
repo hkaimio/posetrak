@@ -13,11 +13,11 @@ import sys
 import numpy as np
 import pytest
 from click.testing import CliRunner
-from PySide6.QtWidgets import QLabel, QMessageBox
+from PySide6.QtWidgets import QMessageBox
 
 from app.mcp.tools.diagnostics import run_stats
 from app.pose import run_tracker as ui
-from app.ui.content_panels import PersonPanel, TrackingRunPanel
+from app.ui.content_panels import _ACTIVE_LOADERS, PersonPanel, TrackingRunPanel
 from posetrak.cli.main import main
 from posetrak.tracker.runner import TrackerResult, binary_build_type, is_debug_build
 from tests.app.conftest import wait_until
@@ -194,14 +194,14 @@ def test_run_stats_keep_unknown_unknown(sequence):
     assert {(c.steps_observed, c.outlier_share) for c in empty.cameras} == {(None, None)}
 
 
-def test_result_panels_open_on_a_time_map_sequence(sequence, tmp_path, monkeypatch):
+def test_result_panels_open_on_a_time_map_sequence(sequence, tmp_path, qapp, monkeypatch):
     conn, session_path, sequence_id = sequence
     _stored_run(conn, sequence_id)
     person = PersonPanel(conn, sequence_id, tmp_path / "session.db")
-    assert person._crop_grid is None
-    assert not person._scale_btn.isEnabled()
+    assert person._crop_grid is not None
+    assert person._scale_btn.isEnabled()
     panel = TrackingRunPanel(conn, "run", tmp_path / "session.db")
-    assert any("not available for wand-timed" in label.text() for label in panel.findChildren(QLabel))
+    assert panel._crop_grid is not None
     text = panel._stats_label.text()
     assert "NIS/DOF median: 2.000" in text and "Lost steps: 1" in text
     assert "gopro_b: observed in 0 steps, outliers unknown" in text
@@ -222,3 +222,5 @@ def test_result_panels_open_on_a_time_map_sequence(sequence, tmp_path, monkeypat
     panel._bvh_smoothed.setChecked(False)
     panel._export_bvh()
     assert exported == [True, False]
+    # The overlay loader threads must have finished before the process can exit.
+    wait_until(qapp, lambda: not _ACTIVE_LOADERS)

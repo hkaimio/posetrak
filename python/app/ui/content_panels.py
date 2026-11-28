@@ -3830,9 +3830,19 @@ class _CropCell(QWidget):
         vbox.setContentsMargins(2, 2, 2, 2)
         vbox.setSpacing(1)
         vbox.addWidget(title_w)
+        # Which frame is shown, for views that say so (see set_status).
+        self._status_lbl = QLabel("")
+        self._status_lbl.setStyleSheet("font-size: 10px; color: #888;")
+        self._status_lbl.setWordWrap(True)
+        self._status_lbl.hide()
+        vbox.addWidget(self._status_lbl)
         vbox.addWidget(self._canvas, stretch=1)
 
         self.show_empty()
+
+    def set_status(self, text: str) -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.show()
 
     def set_is_maximized(self, maximized: bool) -> None:
         self._max_btn.setText("⤡" if maximized else "⤢")
@@ -4566,18 +4576,32 @@ class PersonCropGridWidget(QWidget):
         ).fetchall()
 
         from posetrak.db.sync_repository import SyncConfigRepository
-        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
-            seq['sync_config_id'],
-            consumer='Sequence view OpenCV decoder',
-        )
-        sp_rows = legacy_timing.records(
-            (
-                ('shot_video_id', 'shot_video_id'),
-                ('video_frame', 'video_frame'),
-                ('timestamp_s', 'timestamp_s'),
-                ('actual_fps', 'actual_fps'),
-            ),
-        )
+        repository = SyncConfigRepository(self._conn)
+        # Legacy sync anchors, or a time map whose frame numbers are native ordinals.
+        self._on_time_map = not repository.is_legacy(seq['sync_config_id'])
+        if self._on_time_map:
+            sp_rows = []
+            try:
+                self._sync_table = self._load_time_map_frames(seq['sync_config_id'])
+            except ValueError as error:
+                reason = QLabel(f"Cannot show video review on this sequence's timing. {error}")
+                reason.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                reason.setWordWrap(True)
+                QVBoxLayout(self).addWidget(reason)
+                return
+            self._timing_config_id = seq['sync_config_id']
+        else:
+            sp_rows = repository.load_legacy(
+                seq['sync_config_id'],
+                consumer='Sequence view OpenCV decoder',
+            ).records(
+                (
+                    ('shot_video_id', 'shot_video_id'),
+                    ('video_frame', 'video_frame'),
+                    ('timestamp_s', 'timestamp_s'),
+                    ('actual_fps', 'actual_fps'),
+                ),
+            )
         if sp_rows:
             points = [
                 SyncPoint(
@@ -4608,7 +4632,10 @@ class PersonCropGridWidget(QWidget):
         self._video_dims: dict[str, tuple[int, int]] = {}  # svid → (w, h)
         for cam in self._cameras:
             svid = cam["shot_video_id"]
-            self._seg_sources[svid] = _seg_source_for_video(self._conn, svid)
+            # Masks are numbered by OpenCV frame index, which a time map does not use.
+            self._seg_sources[svid] = (
+                None if self._on_time_map else _seg_source_for_video(self._conn, svid)
+            )
             dim_row = self._conn.execute(
                 "SELECT COALESCE(ic.image_width, cm.width_px) AS vw, "
                 "       COALESCE(ic.image_height, cm.height_px) AS vh "
@@ -4720,6 +4747,8 @@ class PersonCropGridWidget(QWidget):
         dur_ms = max(1, int((self._t_end - self._t_start) * 1000))
         _fps_vals = [float(r["actual_fps"]) for r in sp_rows if r["actual_fps"]]
         frame_step_ms = max(1, round(1000.0 / max(_fps_vals))) if _fps_vals else 8
+        if self._on_time_map:
+            frame_step_ms = self._time_map_step_ms()
         # Headless value/range holder — the timeline widget is now the only visible
         # scrub control (see _on_timeline_scrub); this keeps _on_slider, seek(),
         # _extend_range_left/right, and _compute_range_highlights unchanged, since
@@ -4914,6 +4943,22 @@ class PersonCropGridWidget(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
         layout.addWidget(self._main_splitter, stretch=1)
+        if self._on_time_map:
+            # Editing and masks would address video frames by frame rate, not by
+            # native ordinal; exact decoding is too slow to play.
+            reason = (
+                "Off on wand-timed sequences: keypoint editing (hand redetection seeks "
+                "video by OpenCV frame index), the segmentation overlay (masks are "
+                "numbered by OpenCV frame index) and playback (exact decoding does not "
+                "keep up)."
+            )
+            for widget in (self._edit_btn, self._show_seg, self._play_btn):
+                widget.setEnabled(False)
+                widget.setToolTip(reason)
+            reason_lbl = QLabel(reason)
+            reason_lbl.setWordWrap(True)
+            reason_lbl.setStyleSheet("font-size: 10px; color: #888;")
+            layout.addWidget(reason_lbl)
 
         # Low-res backfill runs regardless of edit mode -- a view-mode cache
         # miss should also eventually resolve instead of leaving a permanent
@@ -5094,17 +5139,102 @@ class PersonCropGridWidget(QWidget):
         tracked skeleton (_show_service_frame), at the resolution the view needs."""
         if self._frame_service is not None or not self._cameras:
             return
-        from app.pose.frame_service import FrameService
+        if self._on_time_map:
+            from app.setup.policy_scrub import PolicyFrameService
 
-        service = FrameService(self._cameras)
+            service = PolicyFrameService(self._cameras, self._ledgers())
+        else:
+            from app.pose.frame_service import FrameService
+
+            service = FrameService(self._cameras)
+            service.unavailable.connect(lambda _svid: self._load_frame(self._current_t))
         service.frame_ready.connect(self._on_service_frame_ready)
         service.frame_missing.connect(self._on_service_frame_ready)
-        service.unavailable.connect(lambda _svid: self._load_frame(self._current_t))
         self._frame_service = service
-        self._start_proxy_cache()
+        if not self._on_time_map:
+            # The scrub proxy is indexed by frame rate, so a time map goes without it.
+            self._start_proxy_cache()
         # Bound to the service itself, not to this widget, so it still runs
         # after the widget is gone.
         self.destroyed.connect(lambda *_args, svc=service: svc.shutdown())
+
+    # ------------------------------------------------------------------
+    # Timing by a time map: self._sync_table is a PolicyFrames, which answers
+    # lookup() and frame_to_global_time() with native frame ordinals.
+    # ------------------------------------------------------------------
+
+    _on_time_map = False
+    _timing_config_id: "str | None" = None
+
+    def _load_time_map_frames(self, config_id: str):
+        from posetrak.db.timed_observations import load_sequence_frames
+
+        return load_sequence_frames(self._conn, self._sequence_id, config_id)
+
+    def _ledgers(self) -> dict:
+        """Frame ledger of every video in the timing configuration, by video id."""
+        return {v.video_id: v.ledger for v in self._sync_table.policy.configuration.videos}
+
+    def _time_map_step_ms(self) -> int:
+        """Duration of the shortest frame at the start of the sequence, in whole ms."""
+        steps = []
+        for cam in self._cameras:
+            svid = cam["shot_video_id"]
+            ordinal = self._sync_table.lookup(self._t_start, svid)
+            if ordinal is None:
+                continue
+            first = self._sync_table.frame_to_global_time(ordinal, svid)
+            second = self._sync_table.frame_to_global_time(ordinal + 1, svid)
+            if second is not None and second > first:
+                steps.append(second - first)
+        return max(1, int(1000.0 * min(steps))) if steps else 8
+
+    def _show_frame_status(self, cell, svid: str, frame_idx: "int | None") -> None:
+        """Say which native frame the cell is for, its timing support and any refusal."""
+        from app.setup.policy_scrub import describe_frame
+
+        if frame_idx is None:
+            cell.set_status("no frame at this time")
+            return
+        ledger = self._ledgers().get(svid)
+        parts = [] if ledger is None else [
+            describe_frame(self._sync_table, svid, frame_idx, len(ledger.frames))]
+        service = self._frame_service
+        failure = service.failure(svid, frame_idx) if service else None
+        if failure:
+            parts.append(failure)
+        elif service and service.get(svid, frame_idx) is None:
+            parts.append("loading")
+        cell.set_status(" · ".join(parts))
+
+    def _use_run_timing(self, run_id: str | None) -> "str | None":
+        """Show frames on the timing the tracking run used (without a run, the
+        sequence's own). Returns the reason if that timing cannot be used."""
+        from posetrak.db.run_status import run_sync_configs
+
+        configs = run_sync_configs(self._conn, run_id) if run_id else None
+        own = self._conn.execute(
+            "SELECT sync_config_id FROM pose_observation_sequences WHERE id = ?",
+            (self._sequence_id,),
+        ).fetchone()[0]
+        wanted = configs[0] if configs else own
+        if wanted == self._timing_config_id:
+            return None
+        try:
+            frames = self._load_time_map_frames(wanted)
+        except ValueError as error:
+            return str(error)
+        self._sync_table, self._timing_config_id = frames, wanted
+        self._timeline.set_time_range(
+            self._t_start, self._t_end,
+            self._cameras[self._timeline.active_camera_index()]["shot_video_id"], frames,
+        )
+        return None
+
+    def shutdown(self) -> None:
+        """Stop the frame decoder threads. Safe to call more than once."""
+        if self._frame_service is not None:
+            self._frame_service.shutdown()
 
     _proxy_cache = None
 
@@ -5223,6 +5353,10 @@ class PersonCropGridWidget(QWidget):
                 return
             proxy = self._nearest_proxy(svid, frame_idx)
             if proxy is None:
+                if self._on_time_map and cell._canvas._pixmap is not None:
+                    # The previous frame stays, with its own overlay, until this
+                    # one is decoded; the status line says that it is loading.
+                    return
                 cell.show_loading()
                 self._apply_overlay(
                     cell, cam_id, svid, frame_idx, tracking_step, show_detected, show_tracked,
@@ -6358,6 +6492,8 @@ class PersonCropGridWidget(QWidget):
         by the wall-clock time since the last one)."""
         import time
 
+        if self._on_time_map:
+            return
         if self._play_timer is not None and self._play_timer.isActive():
             self._play_timer.stop()
             if self._play_btn is not None:
@@ -6420,8 +6556,27 @@ class PersonCropGridWidget(QWidget):
 
     def set_tracking_run(self, run_id: str | None) -> None:
         """Load tracking run overlay data; called by PersonPanel when run selection changes."""
+        if self._on_time_map and self._sync_table is not None:
+            refusal = self._use_run_timing(run_id)
+            if refusal:
+                # Steps timed on another map cannot be placed on the frames shown.
+                self._timing_refusal_label(f"No tracked overlay for this run. {refusal}")
+                run_id = None
+            else:
+                self._timing_refusal_label("")
         self._tracking_seg = self._recorded_seg(run_id)
         self._load_tracking_run(run_id)
+
+    _run_refusal: "QLabel | None" = None
+
+    def _timing_refusal_label(self, text: str) -> None:
+        if self._run_refusal is None:
+            self._run_refusal = QLabel()
+            self._run_refusal.setWordWrap(True)
+            self._run_refusal.setStyleSheet("color: #b00020;")
+            self.layout().addWidget(self._run_refusal)
+        self._run_refusal.setText(text)
+        self._run_refusal.setVisible(bool(text))
 
     def _recorded_seg(self, run_id: str | None) -> "tuple[str, int] | None":
         """(segmentation run, revision) the tracking run's mask gate read, or None.
@@ -7201,6 +7356,8 @@ class PersonCropGridWidget(QWidget):
             cell = self._cells[i]
 
             frame_idx = self._sync_table.lookup(global_time, svid)
+            if self._on_time_map:
+                self._show_frame_status(cell, svid, frame_idx)
             if frame_idx is None:
                 cell.show_empty()
                 continue
@@ -8228,22 +8385,27 @@ class ObjectPanel(QWidget):
 # ---------------------------------------------------------------------------
 
 
-def _runs_on_time_map(conn: sqlite3.Connection, sequence_id: str) -> bool:
+def _shutdown_crop_grids(panel: QWidget) -> None:
+    """Stop the decoder threads of a panel's crop grids, its dialogs' included."""
+    for grid in panel.findChildren(PersonCropGridWidget):
+        grid.shutdown()
+
+
+def _scaling_refusal(conn: sqlite3.Connection, run_id: str) -> str:
+    """Why skeleton scaling cannot be used on a run; empty if it can.
+
+    Scaling pairs tracker steps with the sequence's observations by time. On a
+    time map both times are shared seconds only if the run used the map the
+    sequence's observation times come from.
+    """
+    from posetrak.db.run_status import run_sync_configs
     from posetrak.db.sync_repository import SyncConfigRepository
-    from posetrak.db.trial_sync import sequence_run_info
 
-    row = sequence_run_info(conn, sequence_id)
-    return row is not None and not SyncConfigRepository(conn).is_legacy(row["sync_config_id"])
-
-
-def _no_video_review() -> QLabel:
-    """Stands in for the crop grid, which reads legacy sync anchors only."""
-    label = QLabel(
-        "Video review with overlays is not available for wand-timed sequences.\n"
-        "Run figures and exports are in the panel on the right.")
-    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    label.setWordWrap(True)
-    return label
+    configs = run_sync_configs(conn, run_id)
+    if configs is None or configs[0] == configs[1] or SyncConfigRepository(conn).is_legacy(configs[1]):
+        return ""
+    return ("Skeleton scaling is off: this run used another timing configuration than "
+            "the one the sequence's observation times come from.")
 
 
 def _run_stats_text(stats) -> str:
@@ -8374,8 +8536,11 @@ class PersonPanel(QWidget):
         run_btn = _action_btn("Run tracker…")
         run_btn.clicked.connect(self._open_run_tracker)
 
+        self._scale_refusal = QLabel("")
+        self._scale_refusal.setWordWrap(True)
+        self._scale_refusal.setVisible(False)
         for btn in (self._export_bvh_btn, self._export_usd_btn, self._export_gltf_btn,
-                    self._scale_btn, self._delete_run_btn):
+                    self._scale_btn, self._scale_refusal, self._delete_run_btn):
             box_vbox.addWidget(btn)
 
         # Run info pane (per-frame stats + charts) lives below the runs section
@@ -8427,10 +8592,8 @@ class PersonPanel(QWidget):
         # ------------------------------------------------------------------
         # Camera grid (left pane)
         # ------------------------------------------------------------------
-        self._on_time_map = _runs_on_time_map(self._conn, self._sequence_id)
-        if not self._on_time_map:
-            self._crop_grid = PersonCropGridWidget(self._conn, self._sequence_id)
-            self._crop_grid.time_changed.connect(self._info_pane.on_time_changed)
+        self._crop_grid = PersonCropGridWidget(self._conn, self._sequence_id)
+        self._crop_grid.time_changed.connect(self._info_pane.on_time_changed)
 
         self._refresh_runs()
 
@@ -8439,7 +8602,7 @@ class PersonPanel(QWidget):
         left_v.setContentsMargins(0, 0, 0, 0)
         left_v.setSpacing(0)
         left_v.addWidget(top_bar)
-        left_v.addWidget(self._crop_grid or _no_video_review(), stretch=1)
+        left_v.addWidget(self._crop_grid, stretch=1)
 
         self._splitter.addWidget(left_w)
         self._splitter.addWidget(sidebar_scroll)
@@ -8459,6 +8622,9 @@ class PersonPanel(QWidget):
             Qt.ItemDataRole.UserRole
         ):
             self._run_list.setCurrentRow(0)
+
+    def shutdown(self) -> None:
+        _shutdown_crop_grids(self)
 
     # ------------------------------------------------------------------
     # Tracking runs list
@@ -8508,6 +8674,7 @@ class PersonPanel(QWidget):
             self._export_gltf_btn.setEnabled(False)
             self._delete_run_btn.setEnabled(False)
             self._scale_btn.setEnabled(False)
+            self._scale_refusal.setVisible(False)
             if self._crop_grid is not None:
                 self._crop_grid.set_tracking_run(None)
             if self._info_pane is not None:
@@ -8549,8 +8716,10 @@ class PersonPanel(QWidget):
         self._export_usd_btn.setEnabled(_USD_AVAILABLE)
         self._export_gltf_btn.setEnabled(True)
         self._delete_run_btn.setEnabled(True)
-        # Skeleton scaling shows the video review.
-        self._scale_btn.setEnabled(bool(self._session_path) and not self._on_time_map)
+        refusal = _scaling_refusal(self._conn, run_id)
+        self._scale_refusal.setText(refusal)
+        self._scale_refusal.setVisible(bool(refusal))
+        self._scale_btn.setEnabled(bool(self._session_path) and not refusal)
 
         if self._crop_grid is not None:
             self._crop_grid.set_tracking_run(run_id)
@@ -8774,6 +8943,7 @@ class TrackingRunPanel(QWidget):
         self._trp_fi_nis: QLabel | None = None
         self._trp_fi_cov: QLabel | None = None
         self._run_row: sqlite3.Row | None = None
+        self._crop_grid: PersonCropGridWidget | None = None
         self._trp_cur_step: int | None = None
         self._trp_cur_ts: float | None = None
         self._export_done.connect(self._on_export_done)
@@ -8896,9 +9066,8 @@ class TrackingRunPanel(QWidget):
         self._export_gltf_btn = _action_btn("Export glTF…", enabled=can_export)
         self._export_gltf_btn.clicked.connect(self._export_gltf)
         seq_id = run["observation_sequence_id"]
-        on_time_map = bool(seq_id) and _runs_on_time_map(self._conn, seq_id)
-        # Skeleton scaling shows the video review.
-        scale_btn = _action_btn("Scale skeleton…", enabled=can_export and not on_time_map)
+        scale_refusal = _scaling_refusal(self._conn, self._run_id)
+        scale_btn = _action_btn("Scale skeleton…", enabled=can_export and not scale_refusal)
         scale_btn.setToolTip("Measure bone lengths from inlier observations and scale the skeleton")
         scale_btn.clicked.connect(self._open_scaling)
 
@@ -8914,6 +9083,10 @@ class TrackingRunPanel(QWidget):
         info_v.addWidget(self._export_usd_btn)
         info_v.addWidget(self._export_gltf_btn)
         info_v.addWidget(scale_btn)
+        if scale_refusal:
+            refusal_lbl = QLabel(scale_refusal)
+            refusal_lbl.setWordWrap(True)
+            info_v.addWidget(refusal_lbl)
 
         # --- Whole-run figures ---
         from app.mcp.tools.diagnostics import run_stats
@@ -9025,13 +9198,11 @@ class TrackingRunPanel(QWidget):
         left_v.setContentsMargins(0, 0, 0, 0)
         left_v.setSpacing(0)
         left_v.addWidget(top_bar)
-        if on_time_map:
-            left_v.addWidget(_no_video_review(), stretch=1)
-        elif seq_id:
-            crop_grid = PersonCropGridWidget(self._conn, seq_id)
-            crop_grid.set_tracking_run(self._run_id)
-            crop_grid.time_changed.connect(self._on_time_changed)
-            left_v.addWidget(crop_grid, stretch=1)
+        if seq_id:
+            self._crop_grid = PersonCropGridWidget(self._conn, seq_id)
+            self._crop_grid.set_tracking_run(self._run_id)
+            self._crop_grid.time_changed.connect(self._on_time_changed)
+            left_v.addWidget(self._crop_grid, stretch=1)
         else:
             left_v.addStretch(1)
 
@@ -9047,6 +9218,9 @@ class TrackingRunPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(self._splitter)
+
+    def shutdown(self) -> None:
+        _shutdown_crop_grids(self)
 
     def _on_time_changed(self, t: float) -> None:
         if not self._trp_tracking_timestamps:

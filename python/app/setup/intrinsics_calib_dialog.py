@@ -47,7 +47,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSlider,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -63,7 +62,7 @@ from calibrate_intrinsics import (
     run_intrinsics_pipeline,
 )
 
-from app.ui.numeric_input import DecimalSpinBox
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
 from posetrak.db.db import generate_id
 
 
@@ -306,8 +305,8 @@ class IntrinsicsCalibDialog(QDialog):
             self._pattern_combo.addItem("ChArUco board (cv2.aruco not available)", userData="disabled")
         self._pattern_combo.currentIndexChanged.connect(self._on_pattern_changed)
 
-        self._rows = QSpinBox(); self._rows.setRange(3, 30); self._rows.setValue(7)
-        self._cols = QSpinBox(); self._cols.setRange(3, 30); self._cols.setValue(10)
+        self._rows = IntSpinBox(); self._rows.setRange(3, 30); self._rows.setValue(7)
+        self._cols = IntSpinBox(); self._cols.setRange(3, 30); self._cols.setValue(10)
         self._rows_label = QLabel()
         self._cols_label = QLabel()
         rc_row = QHBoxLayout()
@@ -378,10 +377,10 @@ class IntrinsicsCalibDialog(QDialog):
         self._threshold.setDecimals(1); self._threshold.setSingleStep(1.0)
         self._threshold.setToolTip("Laplacian variance threshold for sharp-frame detection.")
 
-        self._window = QSpinBox()
+        self._window = IntSpinBox()
         self._window.setRange(1, 100); self._window.setValue(10)
 
-        self._skip = QSpinBox()
+        self._skip = IntSpinBox()
         self._skip.setRange(1, 60); self._skip.setValue(1)
         self._skip.setToolTip("Analyse every Nth frame (1 = all frames).")
 

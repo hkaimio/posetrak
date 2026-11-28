@@ -11,9 +11,11 @@ import math
 import pytest
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QLineEdit, QMessageBox, QPushButton, QToolTip, QVBoxLayout,
+)
 
-from app.ui.numeric_input import DecimalSpinBox, NumericLineEdit, parse_decimal
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit, parse_decimal
 
 TYPED = [("0.5", 0.5), ("0,5", 0.5), ("5", 5.0), ("1e-3", 0.001), ("2,5E1", 25.0)]
 UNUSABLE = ["", "abc", "1.2.3", "1,000.5", "0x1", "1_0", "nan", "inf", "1e", "-"]
@@ -89,13 +91,96 @@ def test_spin_box_reads_what_was_typed(locale, text, expected) -> None:
     assert spin.text() == f"{expected:.3f} s"
 
 
-@pytest.mark.parametrize("text", ["", "abc"])
-def test_spin_box_keeps_its_value_on_unusable_text(locale, text) -> None:
+@pytest.fixture()
+def tips(monkeypatch) -> list[str]:
+    shown: list[str] = []
+    monkeypatch.setattr(QToolTip, "showText", lambda _pos, text, *_args: shown.append(text))
+    return shown
+
+
+def _decimal_box() -> DecimalSpinBox:
     spin = DecimalSpinBox()
+    spin.setRange(0.0, 100.0)
+    spin.setDecimals(3)
+    spin.setSuffix(" s")
     spin.setValue(7.0)
+    return spin
+
+
+def _int_box() -> IntSpinBox:
+    spin = IntSpinBox()
+    spin.setRange(1, 999)
+    spin.setValue(10)
+    return spin
+
+
+REFUSED = [
+    *[(_decimal_box, t) for t in
+      ["", "abc", "1.2.3", "1,000.5", "0.12345", "150", "-1", "12x", "1e", "1e-4"]],
+    *[(_int_box, t) for t in ["", "abc", "2.5", "0,5", "1e2", "1,000", "12x", "0", "1000"]],
+]
+
+
+@pytest.mark.parametrize("make, text", REFUSED)
+@pytest.mark.parametrize("commit", [Qt.Key.Key_Return, None])
+def test_spin_box_refuses_instead_of_converting(locale, tips, make, text, commit) -> None:
+    spin = make()
+    before, shown = spin.value(), spin.text()
+    changes = []
+    spin.valueChanged.connect(changes.append)
+    spin.show()
+    spin.setFocus()
+    spin.selectAll()
+    QTest.keyClick(spin, Qt.Key.Key_Delete)
+    QTest.keyClicks(spin, text)
+    line = spin.findChild(QLineEdit)
+    assert line.text().removesuffix(spin.suffix()) == text  # every keystroke is kept
+    assert line.styleSheet()
+    if commit is None:
+        spin.interpretText()  # what leaving the field does
+    else:
+        QTest.keyClick(spin, commit)
+    assert changes == []
+    assert (spin.value(), spin.text()) == (before, shown)
+    assert not line.styleSheet()
+    assert tips and "was not accepted" in tips[-1]
+
+
+@pytest.mark.parametrize("text, expected", [("5", 5), ("007", 7), ("999", 999)])
+def test_int_spin_box_takes_whole_numbers(locale, tips, text, expected) -> None:
+    spin = _int_box()
     _type(spin, text)
-    assert spin.value() == 7.0
-    assert spin.text() == "7.00"
+    assert spin.value() == expected and spin.text() == str(expected)
+    assert tips == []
+
+
+@pytest.mark.parametrize("text, clicks", [("2.5", 0), ("25", 1)])
+def test_return_on_refused_text_does_not_press_the_default_button(
+    qapp, tips, text, clicks
+) -> None:
+    dialog = QDialog()
+    spin, button = _int_box(), QPushButton("Run")
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(spin)
+    layout.addWidget(button)
+    button.setDefault(True)
+    pressed = []
+    button.clicked.connect(lambda: pressed.append(True))
+    dialog.show()
+    _type(spin, text)
+    assert len(pressed) == clicks
+
+
+def test_spin_box_steps_from_the_kept_value(qapp, tips) -> None:
+    spin = _int_box()
+    spin.show()
+    spin.selectAll()
+    QTest.keyClicks(spin, "2.5")
+    spin.stepUp()
+    # The first step only ends the refused edit.
+    assert (spin.value(), spin.text()) == (10, "10") and tips
+    spin.stepUp()
+    assert spin.value() == 11
 
 
 def test_spin_box_special_value_text(locale) -> None:
@@ -106,6 +191,8 @@ def test_spin_box_special_value_text(locale) -> None:
     assert spin.text() == "auto"
     _type(spin, "119,88")
     assert spin.value() == 119.88
+    _type(spin, "auto")
+    assert spin.value() == 0.0 and spin.text() == "auto"
 
 
 @pytest.mark.parametrize("text, expected", TYPED)

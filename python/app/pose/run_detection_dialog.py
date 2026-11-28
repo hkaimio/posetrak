@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui.numeric_input import DecimalSpinBox
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
 from posetrak.db.db import generate_id
 from posetrak.db.detection_producers import prepare_marker_job
 from posetrak.db.sync_repository import SyncConfigRepository
@@ -200,7 +200,7 @@ class RunDetectionDialog(QDialog):
                 "(0.03) misses room-distance markers in 4K frames; 0.01 is a "
                 "better starting point for this project's typical setups."
             )
-            self._marker_frame_step_spin = QSpinBox()
+            self._marker_frame_step_spin = IntSpinBox()
             self._marker_frame_step_spin.setRange(1, 100)
             self._marker_frame_step_spin.setValue(1)
             self._marker_frame_step_spin.setSuffix(" frame(s)")

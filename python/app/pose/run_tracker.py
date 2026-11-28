@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui.numeric_input import DecimalSpinBox, NumericLineEdit, parse_decimal
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit, parse_decimal
 from posetrak.cli.track import (
     RunTiming,
     _get_sequence_cameras,
@@ -186,7 +186,7 @@ SOFT_LIMIT_JOINT_NAMES: list[str] = ["upper_arm.L", "upper_arm.R"]
 # Most tracker-config values are plain text fields rather than spin boxes: a
 # std-dev or noise scale the user types has no natural step size. See
 # docs/roadmap/features/configuration-improvements/
-# config-improvements-design.md, B2. Small, bounded counts stay QSpinBox.
+# config-improvements-design.md, B2. Small, bounded counts are spin boxes.
 
 
 def _numeric(mn: float, mx: float, decimals: int) -> NumericLineEdit:
@@ -459,7 +459,7 @@ class TrackerConfigWidget(QWidget):
             "Pairs of visible markers within this distance and > 2 skeleton hops apart\n"
             "emit an additional RELATIVE observation. 0 = disabled (Phase 4)."
         )
-        self._cross_pair_max_n = QSpinBox()
+        self._cross_pair_max_n = IntSpinBox()
         self._cross_pair_max_n.setRange(1, 999)
         self._cross_pair_max_n.setToolTip(
             "Maximum spatial cross-pairs per frame per camera (closest pairs kept)."
@@ -480,7 +480,7 @@ class TrackerConfigWidget(QWidget):
             "Minimum keypoint confidence for both people's detections to form\n"
             "a cross-person anchor."
         )
-        self._cross_person_max_n = QSpinBox()
+        self._cross_person_max_n = IntSpinBox()
         self._cross_person_max_n.setRange(1, 999)
         self._cross_person_max_n.setToolTip(
             "Maximum cross-person anchor observations per person pair per\n"

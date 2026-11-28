@@ -110,7 +110,7 @@ from app.setup.fiducial_markers import (
     merge_detections_into_groups,
 )
 from app.setup.video_scrub_bar import VideoScrubBar
-from app.ui.numeric_input import DecimalSpinBox, NumericLineEdit
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.manage_marker_body import (
     delete_marker_body,
@@ -1595,10 +1595,10 @@ class _CalibRigDialog(QDialog):
 
         squares_row = QHBoxLayout()
         squares_row.addWidget(QLabel("Squares X/Y:"))
-        self._charuco_squares_x_spin = QSpinBox()
+        self._charuco_squares_x_spin = IntSpinBox()
         self._charuco_squares_x_spin.setRange(2, 50)
         self._charuco_squares_x_spin.setValue(settings["squares_x"])
-        self._charuco_squares_y_spin = QSpinBox()
+        self._charuco_squares_y_spin = IntSpinBox()
         self._charuco_squares_y_spin.setRange(2, 50)
         self._charuco_squares_y_spin.setValue(settings["squares_y"])
         squares_row.addWidget(self._charuco_squares_x_spin)
@@ -2394,10 +2394,10 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         """
         self._charuco_dict_combo = QComboBox()
         self._charuco_dict_combo.addItems(_ARUCO_DICTIONARY_CHOICES)
-        self._charuco_squares_x_spin = QSpinBox()
+        self._charuco_squares_x_spin = IntSpinBox()
         self._charuco_squares_x_spin.setRange(2, 50)
         self._charuco_squares_x_spin.setValue(5)
-        self._charuco_squares_y_spin = QSpinBox()
+        self._charuco_squares_y_spin = IntSpinBox()
         self._charuco_squares_y_spin.setRange(2, 50)
         self._charuco_squares_y_spin.setValue(7)
         self._charuco_square_length_spin = DecimalSpinBox()
@@ -2468,7 +2468,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
 
         min_cams_row = QHBoxLayout()
         min_cams_row.addWidget(QLabel("Min cameras to anchor:"))
-        self._rig_min_cameras_spin = QSpinBox()
+        self._rig_min_cameras_spin = IntSpinBox()
         self._rig_min_cameras_spin.setRange(1, 20)
         self._rig_min_cameras_spin.setValue(2)
         self._rig_min_cameras_spin.setToolTip(

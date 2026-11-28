@@ -2,13 +2,14 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Decimal number input shared by the GUI applications.
+"""Number input shared by the GUI applications.
 
 Both "." and "," are the decimal separator in every locale, and numbers are
 shown with ".". These fields hold no thousands separators, so neither character
 is ambiguous. Qt's own validators refuse the keystroke of the separator the
-locale does not use (and of "e"), which leaves another number in the field:
-"0.5" becomes 5 where the locale writes "0,5".
+locale does not use (and of "e", and of anything else it cannot read), which
+leaves another number in the field: "0.5" becomes 5 where the locale writes
+"0,5".
 """
 
 from __future__ import annotations
@@ -18,10 +19,10 @@ import re
 
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QValidator
-from PySide6.QtWidgets import QDoubleSpinBox, QLineEdit
+from PySide6.QtWidgets import QDoubleSpinBox, QLineEdit, QSpinBox, QToolTip
 
 _NUMBER = re.compile(r"[+-]?(\d+([.,]\d*)?|[.,]\d+)([eE][+-]?\d+)?")
-_OPEN_EXPONENT = re.compile(r"[+-]?(\d+([.,]\d*)?|[.,]\d+)[eE][+-]?")
+_INTEGER = re.compile(r"[+-]?\d+")
 _INVALID_STYLE = "QLineEdit { border: 1px solid #d32f2f; background: #ffcdd2; color: black; }"
 
 
@@ -101,32 +102,80 @@ class NumericLineEdit(QLineEdit):
         self.valueChanged.emit(self.value())
 
 
-class DecimalSpinBox(QDoubleSpinBox):
-    """QDoubleSpinBox that also takes either decimal separator and exponents."""
+class _ExactSpinBox:
+    """A spin box that never turns typed text into another number.
+
+    Any text can be typed. It becomes the value only if it spells exactly a
+    value the box can hold; otherwise it is marked red, and ending the edit
+    keeps the previous value and says so. The value changes when an edit ends,
+    so that no leading part of unusable text is ever taken.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setKeyboardTracking(False)
+        self.lineEdit().textEdited.connect(self._mark)
+        self.valueChanged.connect(lambda _value: self.lineEdit().setStyleSheet(""))
+
+    def _read(self, text: str):
+        """The value *text* spells, or None."""
+        if text and text == self.specialValueText():
+            return self.minimum()
+        try:
+            value = self._parse(text.removeprefix(self.prefix()).removesuffix(self.suffix()))
+        except ValueError:
+            return None
+        return value if self.minimum() <= value <= self.maximum() else None
+
+    def _mark(self, text: str) -> None:
+        self.lineEdit().setStyleSheet("" if self._read(text) is not None else _INVALID_STYLE)
+
+    def validate(self, text, pos):
+        usable = self._read(text) is not None
+        state = QValidator.State.Acceptable if usable else QValidator.State.Intermediate
+        return state, text, pos
+
+    def valueFromText(self, text):  # noqa: N802
+        value = self._read(text)
+        return self.value() if value is None else value
+
+    def fixup(self, text):
+        # Called when an edit ends on unusable text. Qt's own version drops
+        # group separators, which would make "0,5" in an integer box 5.
+        self.lineEdit().setStyleSheet("")
+        QToolTip.showText(
+            self.mapToGlobal(self.rect().bottomLeft()),
+            f"'{text.strip()}' was not accepted; the value stays "
+            f"{self.textFromValue(self.value())}.", self)
+        return text
+
+    def keyPressEvent(self, event):  # noqa: N802
+        refused = (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                   and self._read(self.text()) is None)
+        super().keyPressEvent(event)
+        if refused:
+            event.accept()  # the dialog's default button must not act
+
+
+class DecimalSpinBox(_ExactSpinBox, QDoubleSpinBox):
+    """Takes either decimal separator and exponents, and shows ".". A number
+    with more decimals than the box holds is refused, not rounded."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setLocale(QLocale.c())
 
-    def _with_point(self, text: str) -> str:
-        point = self.locale().decimalPoint()
-        return text.replace(",", point).replace(".", point)
+    def _parse(self, number: str) -> float:
+        value = parse_decimal(number)
+        if round(value, self.decimals()) != value:
+            raise ValueError(f"{number!r} has too many decimals")
+        return value
 
-    def _number(self, text: str) -> str:
-        return text.removeprefix(self.prefix()).removesuffix(self.suffix()).strip()
 
-    def validate(self, text, pos):
-        text = self._with_point(text)
-        number = self._number(text)
-        if _OPEN_EXPONENT.fullmatch(number):
-            return QValidator.State.Intermediate, text, pos
-        if "e" in number.lower() and _NUMBER.fullmatch(number):
-            if self.minimum() <= float(number.replace(",", ".")) <= self.maximum():
-                return QValidator.State.Acceptable, text, pos
-        return super().validate(text, pos)
+class IntSpinBox(_ExactSpinBox, QSpinBox):
+    """Takes whole numbers only."""
 
-    def valueFromText(self, text):  # noqa: N802
-        try:
-            return parse_decimal(self._number(text))
-        except ValueError:
-            return super().valueFromText(self._with_point(text))
+    def _parse(self, number: str) -> int:
+        if not _INTEGER.fullmatch(number.strip()):
+            raise ValueError(f"{number!r} is not a whole number")
+        return int(number)

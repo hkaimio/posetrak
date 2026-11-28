@@ -971,6 +971,11 @@ class CapturePanel(QWidget):
         solutions_btn.setToolTip("Review, select and refine this capture's sync and extrinsics")
         solutions_btn.clicked.connect(self._open_solutions)
 
+        wand_sync_btn = QPushButton("Create wand sync…")
+        wand_sync_btn.setToolTip("Analyze the wand in this capture's videos into a new timing")
+        wand_sync_btn.clicked.connect(self._open_create_wand_sync)
+        wand_sync_btn.setEnabled(bool(videos))
+
         cameras_btn = QPushButton("Cameras…")
         cameras_btn.setToolTip("Fix which camera recorded each video (keeps the sync points)")
         cameras_btn.clicked.connect(self._open_reassign_cameras)
@@ -988,6 +993,7 @@ class CapturePanel(QWidget):
         toolbar.addWidget(mark_end_btn)
         toolbar.addStretch()
         toolbar.addWidget(sync_btn)
+        toolbar.addWidget(wand_sync_btn)
         toolbar.addWidget(solutions_btn)
         toolbar.addWidget(cameras_btn)
         toolbar.addWidget(self._ext_btn)
@@ -1151,6 +1157,14 @@ class CapturePanel(QWidget):
                         parent=self).exec()
         self._refresh_sync()
         self._refresh_extrinsics()
+
+    def _open_create_wand_sync(self) -> None:
+        from app.setup.wand_sync_dialog import CreateWandSyncDialog
+
+        labels = {c.shot_video_id: c.label for c in self._video_cells}
+        CreateWandSyncDialog(self._conn, self._session_path, self._capture_id, labels,
+                             parent=self).exec()
+        self._refresh_sync()
 
     def _open_reassign_cameras(self) -> None:
         from app.ui.reassign_camera_dialog import ReassignCameraDialog

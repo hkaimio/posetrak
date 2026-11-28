@@ -70,6 +70,22 @@ reported as stale. New requests need a new output directory. A new valid candida
 configuration; older configurations and any existing selection remain unchanged. No source,
 request or artifact is mutated to repair a stale result.
 
+## Create a wand timing in the UI
+
+**Create wand sync…** on the capture page runs the same analysis on the open session. The dialog
+takes a wand target file (or a decode request, whose target and options are used) and builds the
+request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
+JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
+chosen; one file per camera is supported. Files are read completely, because the analysis takes no
+time range. No effective sensor readout time is passed, as the session stores none. The analysis
+directory is created beside the session and must be kept: selecting the result needs it. The
+result is listed in **Solutions…**; analysis never selects it.
+
+With a Python interpreter installed from the Microsoft Store, a process started with an overridden
+`USERPROFILE` cannot hand synchronization objects to its child processes: every decode worker ends
+with "The handle is invalid" or "Access is denied". Leave the variable unchanged for analysis and
+refinement.
+
 ## Inspect and select
 
 ```sh

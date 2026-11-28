@@ -1,0 +1,355 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Create a wand timing solution for a capture.
+
+The dialog builds the inputs of the wand analysis service from the session
+database and a wand target file, and runs the service as a background job on its
+own database connection. The service stores a candidate configuration; it never
+selects one for the capture.
+"""
+
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
+    QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from app.setup.job_runner import BackgroundJob
+from app.setup.solutions_dialog import SupportView, _button, _label, _table
+from posetrak.analysis import wand_demonstrator
+from posetrak.db.wand_analysis import list_wand_videos
+
+_WORKERS = 3  # camera files decoded at once; the service default
+# Analysis time of one camera file as a multiple of its duration.
+_REAL_TIME_FACTOR = (2.5, 4)
+_COLUMNS = ("Camera", "Progress", "File", "Frames", "Duration", "Size", "Mode check", "Problem")
+_PROGRESS = _COLUMNS.index("Progress")
+_STAGES = {
+    "authenticate": "Checking the source files (the file being hashed is finished before "
+                    "a cancel takes effect)…",
+    "decode": "Decoding the videos…",
+    "clock_validation": "Validating the clocks…",
+    "qualify": "Qualifying…",
+    "store": "Storing (the source files are hashed again)…",
+    "complete": "Done.",
+}
+
+
+def estimated_minutes(durations_s, workers=_WORKERS):
+    """(low, high) wall time of analyzing files of these durations, in minutes."""
+    work = max(max(durations_s), sum(durations_s) / workers)
+    return tuple(factor * work / 60 for factor in _REAL_TIME_FACTOR)
+
+
+class _AnalysisJob(BackgroundJob):
+    event = Signal(object)  # one progress event of the service
+
+    def __init__(self, session_path, capture_id, inputs, output, parent=None):
+        super().__init__(parent)
+        self._session_path = session_path
+        self._capture_id = capture_id
+        self._inputs = inputs
+        self.output = output
+
+    def run(self):
+        request, sources = self._inputs
+        # The user opened this session and asked for the write.
+        with wand_demonstrator.connect(self._session_path, allow_live=True) as conn:
+            result = wand_demonstrator.analyze(
+                conn, self._capture_id, request=request, sources=sources,
+                output=self.output, workers=_WORKERS,
+                cancelled=self.isInterruptionRequested, progress=self.event.emit)
+        self.finished.emit(result)
+
+
+class CreateWandSyncDialog(QDialog):
+    def __init__(self, conn, session_path, capture_id, camera_labels, parent=None):
+        """*camera_labels* maps capture_videos.id to the camera's display label."""
+        super().__init__(parent)
+        self.setWindowTitle("Create wand sync")
+        self.resize(1100, 800)
+        self._session_path = Path(session_path)
+        self._capture_id = capture_id
+        self._labels = camera_labels
+        self._videos = list_wand_videos(conn, capture_id)
+        self._target = None  # (target, options) of the chosen file
+        self._job = None
+        self._cancelled = False  # a cancel was requested for the running job
+        self._close_requested = False
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        row = QHBoxLayout()
+        self.target_edit = QLineEdit()
+        self.target_edit.setPlaceholderText("wand target or decode request (.json)")
+        self.target_edit.editingFinished.connect(self._load_target)
+        row.addWidget(QLabel("Wand target"))
+        row.addWidget(self.target_edit, 1)
+        self.browse_button = _button("Browse…", self._browse_target)
+        row.addWidget(self.browse_button)
+        layout.addLayout(row)
+        self.target_label = _label()
+        layout.addWidget(self.target_label)
+
+        layout.addWidget(QLabel(
+            "Cameras to analyze. Each file is read completely; a time range cannot be chosen."))
+        self.video_table = _table(list(_COLUMNS))
+        self.video_table.horizontalHeader().setStretchLastSection(True)
+        self.video_table.setFixedHeight(180)
+        self._fill_videos()
+        self.video_table.itemChanged.connect(self._on_item_changed)
+        layout.addWidget(self.video_table)
+
+        row = QHBoxLayout()
+        self.output_edit = QLineEdit()
+        row.addWidget(QLabel("Analysis directory (new)"))
+        row.addWidget(self.output_edit, 1)
+        layout.addLayout(row)
+        self._new_output()
+        self.notice_label = _label()
+        layout.addWidget(self.notice_label)
+
+        row = QHBoxLayout()
+        self.start_button = _button("Start analysis", self._start)
+        self.cancel_button = _button("Cancel analysis", self._cancel)
+        row.addWidget(self.start_button)
+        row.addWidget(self.cancel_button)
+        layout.addLayout(row)
+        self.busy = QProgressBar()
+        self.busy.setRange(0, 0)
+        self.busy.hide()
+        layout.addWidget(self.busy)
+        self.elapsed_label = _label()
+        layout.addWidget(self.elapsed_label)
+        self.status = _label()
+        layout.addWidget(self.status)
+        self.support = SupportView(conn, camera_labels)
+        self.support.hide()
+        layout.addWidget(self.support)
+        layout.addStretch()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        outer = QVBoxLayout(self)
+        outer.addWidget(scroll)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._show_elapsed)
+        self._update()
+
+    # -- inputs ----------------------------------------------------------
+
+    def _fill_videos(self):
+        self.video_table.setRowCount(len(self._videos))
+        for r, video in enumerate(self._videos):
+            path = Path(video.path)
+            problems = wand_demonstrator.source_problems(video)
+            duration = video.duration_s
+            cells = (
+                self._labels.get(video.video_id, video.camera_id),
+                "",
+                path.name,
+                str(video.last_frame - video.first_frame + 1),
+                "unknown" if duration is None else f"{duration:.1f} s",
+                f"{path.stat().st_size / 1e9:.2f} GB" if path.is_file() else "unknown",
+                video.verify_status or "unknown",
+                "; ".join(problems),
+            )
+            for c, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setToolTip(video.path if _COLUMNS[c] == "File" else text)
+                self.video_table.setItem(r, c, item)
+            first = self.video_table.item(r, 0)
+            if problems:
+                first.setFlags(Qt.ItemFlag.ItemIsSelectable)
+                first.setCheckState(Qt.CheckState.Unchecked)
+            else:
+                first.setFlags(first.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                first.setCheckState(Qt.CheckState.Checked)
+
+    def chosen_videos(self):
+        return [video for r, video in enumerate(self._videos)
+                if self.video_table.item(r, 0).checkState() == Qt.CheckState.Checked]
+
+    def _browse_target(self):
+        path = QFileDialog.getOpenFileName(
+            self, "Wand target", self.target_edit.text(), "JSON (*.json)")[0]
+        if path:
+            self.target_edit.setText(path)
+            self._load_target()
+
+    def _load_target(self):
+        path = self.target_edit.text().strip()
+        self._target = None
+        text = ""
+        if path:
+            try:
+                self._target = wand_demonstrator.read_target(path)
+                target, options = self._target
+                text = (f"Target: {target.get('id') or 'unknown'}; dictionary "
+                        f"{target.get('dictionary') or 'unknown'}; "
+                        f"{len(target.get('markers', []))} markers, "
+                        f"{len(target.get('banks', []))} LED banks; provenance: "
+                        f"{target.get('provenance') or 'unknown'}; decoder options: "
+                        f"{options or 'defaults'}")
+            except (OSError, ValueError, TypeError, AttributeError) as error:
+                self._target = None
+                text = str(error)
+        self.target_label.setText(text)
+        self._update()
+
+    def _new_output(self):
+        self.output_edit.setText(str(
+            self._session_path.parent / f"{self._session_path.stem}.wand-analyses"
+            / f"{datetime.now():%Y%m%d-%H%M%S}"))
+
+    def _on_item_changed(self, item):
+        if item.column() == 0:
+            self._update()
+
+    def _update(self):
+        idle = self._job is None
+        chosen = self.chosen_videos()
+        durations = [v.duration_s for v in chosen]
+        if not chosen:
+            text = "No camera chosen."
+        else:
+            if None in durations:
+                time_text = "Estimated time unknown."
+                total = "unknown"
+            else:
+                low, high = estimated_minutes(durations)
+                total = f"{sum(durations) / 60:.1f} min"
+                time_text = (
+                    f"Estimated time {low:.0f}–{high:.0f} min ({_REAL_TIME_FACTOR[0]:g}–"
+                    f"{_REAL_TIME_FACTOR[1]:g} × real time per file, up to {_WORKERS} at once).")
+            text = (f"Heavy job: decodes {len(chosen)} file(s) completely, {total} of video. "
+                    f"{time_text} Do not run another video job at the same time.")
+        self.notice_label.setText(text)
+        self.start_button.setEnabled(bool(idle and chosen and self._target))
+        self.cancel_button.setEnabled(not idle)
+        for widget in (self.target_edit, self.browse_button, self.output_edit, self.video_table):
+            widget.setEnabled(idle)
+
+    # -- job -------------------------------------------------------------
+
+    def _start(self):
+        self._load_target()  # the file as it is now
+        if self._target is None:
+            return
+        output = self.output_edit.text().strip()
+        if not output:
+            self.status.setText("Give a new analysis directory.")
+            return
+        chosen = self.chosen_videos()
+        try:
+            inputs = wand_demonstrator.capture_inputs(self._capture_id, chosen, *self._target)
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        for r in range(len(self._videos)):
+            self.video_table.item(r, _PROGRESS).setText("")
+        self.support.hide()
+        self._cancelled = False
+        self._job = _AnalysisJob(
+            self._session_path, self._capture_id, inputs, Path(output), self)
+        self._job.event.connect(self._on_event)
+        self._job.finished.connect(self._on_done)
+        self._job.error.connect(self._on_failed)
+        self.status.setText("Starting…")
+        self.busy.show()
+        self._clock.start()
+        self._timer.start()
+        self._show_elapsed()
+        self._update()
+        self._job.start()
+
+    def _show_elapsed(self):
+        minutes, seconds = divmod(self._clock.elapsed() // 1000, 60)
+        self.elapsed_label.setText(f"Elapsed {minutes}:{seconds:02d}")
+
+    def _on_event(self, event):
+        stage = event.get("stage")
+        row = next((r for r, v in enumerate(self._videos)
+                    if v.video_id == event.get("video_id")), None)
+        if row is None:
+            if stage in _STAGES and not self._cancelled:
+                self.status.setText(_STAGES[stage])
+            return
+        text = str(stage)
+        if stage == "scan" and "ordinal" in event:
+            frames = self._videos[row].last_frame + 1
+            text = f"scanning {min(100, 100 * (event['ordinal'] + 1) // frames)} %"
+        elif stage == "tracking" and "frames" in event:
+            text = f"tracking, {event['frames']} frames"
+        elif stage == "finished":
+            text = f"finished: {event.get('status', 'unknown')}"
+        self.video_table.item(row, _PROGRESS).setText(text)
+
+    def _cancel(self):
+        if self._job is not None:
+            self._cancelled = True
+            self._job.requestInterruption()
+            self.status.setText("Cancelling…")
+
+    def _end_job(self):
+        self._job.wait()
+        self._job = None
+        self._timer.stop()
+        self._show_elapsed()
+        self.busy.hide()
+        self._new_output()
+        self._update()
+
+    def _on_done(self, result):
+        self._end_job()
+        key = result["sync_config_id"]
+        qualification = result["qualification"]
+        lines = [
+            f"An identical analysis is already stored as {key}; nothing new was added."
+            if result["reused"] else f"Stored timing configuration {key}.",
+            f"Qualification: {qualification['status']}; reasons: "
+            f"{', '.join(qualification['reasons']) or 'none recorded'}.",
+        ]
+        selected = result["selected_sync_config_id"]
+        if selected == key:
+            lines.append("This configuration is the capture's selection.")
+        else:
+            lines.append(
+                "Analysis never selects a configuration. The capture's selection is "
+                f"{selected or 'none'}. To use {key[:8]}, open Solutions… on the capture "
+                "page, highlight it and press Select.")
+        self.status.setText("\n".join(lines))
+        self.support.show_config(key, lambda _timing: None)
+        self.support.show()
+        self._finish_close()
+
+    def _on_failed(self, message):
+        output = self._job.output
+        self._end_job()
+        text = f"Cancelled; nothing was stored. {message}" if self._cancelled else message
+        if output.exists():
+            text += f"\nPartial files may remain in {output}"
+        self.status.setText(text)
+        self._finish_close()
+
+    def _finish_close(self):
+        if self._close_requested:
+            self.reject()
+
+    def done(self, result):
+        """Closing during a run cancels it; the dialog closes when the job has ended."""
+        if self._job is not None:
+            self._close_requested = True
+            self._cancel()
+            return
+        super().done(result)

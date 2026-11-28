@@ -56,6 +56,17 @@ has finished or been cancelled. Matching files that were recorded without the da
 captures (by time) is not built. Chaptered recordings (a long recording split by the
 camera) become one registered video per file.
 
+A capture that is missing files (a copy that stalled and left a `.part` file, or a video
+that was not registered) is listed in the web UI with a button that copies what is missing,
+resuming from the bytes already on disk; it is found again after a restart. An opt-in setting
+(`delete_after_offload`, or the switch in the web UI) deletes each recording from its camera
+once its copy has been checked and registered. A capture can be given a name and comments
+(`captures.label` and `captures.notes`) in the web UI, and a camera tile shows the address
+and network the daemon reaches the camera on. A camera that has been given a new address by
+the router is looked for at the other addresses of its network once its link has been lost,
+and found again from its credentials; the stored address is not updated, so the search runs
+again after a restart.
+
 `posetrak-capture detect-mode <file>...` tells which registry camera and capture mode a video
 file was recorded in, from what the file states about itself (needs `exiftool`). It is
 checked on Hero13 files only, and is not yet wired into the setup wizard or the offload.
@@ -77,37 +88,29 @@ Hero13 capture, with four cameras, works in field use: several mocap sequences h
 recorded through the web UI and copied and registered automatically. The next steps follow
 what that use showed.
 
-1. **Make copying recoverable.** A copy that stalls mid-file (the camera stops answering for
-   more than the retry window; on some occasions two cameras at the same moment, which points
-   at the access point or the PC's WLAN) leaves a `.part` file, and a later capture does not
-   finish it because the files present at arming count as earlier recordings. Keep a list of
-   the expected files of every capture on disk, offer "copy the missing videos" (and check for
-   incomplete captures when arming), show incomplete captures in the UI until they are
-   fixed, retry a stalled copy for longer, and log the camera's temperature, battery and link
-   state when a copy fails.
-2. **Capture name and notes, and camera addresses in the UI.** `captures.label` and
-   `captures.notes` exist already. The camera tile shows the address and network in use.
-3. **Delete from the camera after a verified copy** (opt-in): only files whose size matches
-   what the camera announced, whose SHA-256 is computed and which are registered; confirmed
-   in the UI the first time. Needs a check of the delete command on a real camera.
-4. **Camera addresses that change.** The stored address is the one the camera had when it
-   was provisioned; a new DHCP lease makes the camera look lost. Reserve addresses in the
-   router and list them in `[network.addresses]`, or refresh the address over Bluetooth. The
-   daemon should do the refresh itself when a camera has been unreachable for a while.
-5. **Other camera models** (see below).
-6. **Synchronization wand integration.** The wand (developed separately: mechanics, algorithm,
+1. **Copying stalls on a marginal WLAN.** Recoverable now (see above), but the cause of
+   the stalls is not known. Several cameras stalled at the same second, which points at the
+   access point or the PC's WLAN. Compare a run that copies one camera at a time, and
+   record the camera's status and the PC's WLAN state when a copy fails.
+2. **Free up camera storage** for recordings that were copied before delete-after-copy was
+   switched on: a button that deletes the recordings of captures whose copies are complete.
+3. **Camera addresses that change.** The search works; remaining: store the new address in
+   the registry, and reserve addresses in the router (`[network.addresses]`) for
+   predictable setups.
+4. **Other camera models** (see below).
+5. **Synchronization wand integration.** The wand (developed separately: mechanics, algorithm,
    firmware) produces sync data between cameras; it is not yet connected to Posetrak. Three
    steps, in this order: store a capture's sync result with the capture (needs a data model
    decision shared with the wand work, before either side adds schema versions); run the sync
    analysis automatically on the videos once they are copied and registered; and let the
    capture daemon start the wand's sync mechanism as part of a capture, like the marker LEDs.
-7. **Setup wizard integration**: make the wizard's video probe call exiftool directly, pre-fill
+6. **Setup wizard integration**: make the wizard's video probe call exiftool directly, pre-fill
    the mode of videos added by hand, and a `register` command for files recorded without the
    daemon (needs a tolerance for clock differences and a camera clock check).
-8. **Usability**: reload modes and setups without a restart; try the web UI on a phone; keep
+7. **Usability**: reload modes and setups without a restart; try the web UI on a phone; keep
    registry credentials in the OS keystore or encrypted; join the chapters of a long recording.
-9. **Minimal desktop integration** (Qt): capture state and starting a capture.
-10. **Field setup guide and acceptance run** with 2 or 3 cameras, including more than one WLAN.
+8. **Minimal desktop integration** (Qt): capture state and starting a capture.
+9. **Field setup guide and acceptance run** with 2 or 3 cameras, including more than one WLAN.
 
 More sample footage in other lenses and resolutions would complete the format detection.
 

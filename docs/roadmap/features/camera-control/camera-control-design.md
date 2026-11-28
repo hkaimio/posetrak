@@ -293,6 +293,23 @@ stopping; Hero11 and Insta360 cameras go on the dock after teardown.
 5. **Register** (see §3.6): create/complete `capture_videos` rows (`file_path`, `actual_fps`,
    frame range) and write provenance (§4). The capture wizard's manual
    "add videos" step becomes a review step.
+6. **Recover**. When the recordings have been listed, the camera paths expected from each
+   camera are written to `manifest.json` in the capture's directory. A capture is
+   incomplete while a file of the manifest has no registered video, or a `.part` file of a
+   stalled copy is left in its directory (which names a missing file even without a
+   manifest). The operator interface lists incomplete captures until they are fixed, and
+   "copy the missing videos" resumes the copies from the bytes already on disk, registering
+   only what was not registered before. The recordings that were on a camera when it was
+   armed count as earlier ones, so a file that stalled is never picked up by a later
+   capture by itself. A copy that stalls is retried for a few minutes: a camera on a
+   marginal link is unreachable for tens of seconds at a time, and several cameras can stall
+   at the same moment when the access point or the controller's WLAN is the cause.
+7. **Free the card** (opt-in, `delete_after_offload`). A recording is deleted from its
+   camera only when it belongs to the capture being copied, its copy on disk has the size the
+   camera announced and a sidecar with the checks, and it is registered as a readable video.
+   Anything else stays on the camera with the reason noted beside the video. The delete
+   command needs the folder's slash written as it is, like the metadata command. The sidecar
+   notes when the recording was deleted.
 
 ### 3.6 Registry integration: identity, capture modes, credentials
 

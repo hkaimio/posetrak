@@ -7,16 +7,20 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from PySide6.QtWidgets import QMessageBox, QPushButton
 
+from app.setup import wand_extrinsics_dialog
 from app.setup.wand_extrinsics_dialog import (
     WandApplyConfirmationDialog,
     WandExtrinsicsDialog,
+    WandExtrinsicsWorker,
     _floor_stop_confirmation_text,
 )
 from app.setup.page_extrinsics import ExtrinsicsStatusDialog
 from posetrak.db.db import create_mocap_session, create_session
+from posetrak.sync.policy_frames import CameraTiming
 
 
 @pytest.fixture()
@@ -271,3 +275,125 @@ def test_candidate_review_labels_solve_range(qapp, dialog_inputs):
     assert "Solve range: [2, 3.5) s" in dialog._format_summary(analysis)
     analysis.start_s = analysis.end_s = None
     assert "Solve range: whole take" in dialog._format_summary(analysis)
+
+
+_REFUSAL = "wand solve range requires finite shared times with start before end"
+_UNUSABLE = [("12", "10"), ("10", ""), ("ten", "12")]
+
+
+def _add_camera(session, number):
+    session.execute(
+        "INSERT INTO camera_instances(id,camera_model_id,label) VALUES(?,'model1',?)",
+        (f"cam{number}", f"camera-{number}"),
+    )
+    session.execute(
+        "INSERT INTO capture_videos(id,shot_id,camera_instance_id,file_path,first_video_frame,"
+        "last_video_frame,actual_fps) VALUES(?,'cap1',?,'unused.mp4',0,100,30)",
+        (f"video{number}", f"cam{number}"),
+    )
+    session.commit()
+
+
+def _enter(edit, text):
+    edit.setText(text)
+    edit.editingFinished.emit()
+
+
+@pytest.fixture()
+def timed(qapp, dialog_inputs, monkeypatch):
+    """A dialog whose sync config has a clock for camera-1 and camera-2 of three.
+
+    Yields the dialog and the workers it would have started.
+    """
+    _add_camera(dialog_inputs[0], 2)
+    _add_camera(dialog_inputs[0], 3)
+    timing = CameraTiming(
+        (), np.array([10.0, 11.0, 12.0, 13.0]), np.array([0, 1, 2, 2], dtype=np.int8))
+    monkeypatch.setattr(
+        wand_extrinsics_dialog.SupportView, "timing",
+        lambda self, config_id: {"video1": timing, "video2": timing})
+    dialog = _dialog(qapp, dialog_inputs)
+    started = []
+    monkeypatch.setattr(WandExtrinsicsWorker, "start", lambda self: started.append(self))
+    yield dialog, started
+    dialog.close()
+
+
+def test_cameras_with_a_sync_clock_start_ticked_and_none_disables_run(timed):
+    dialog, started = timed
+    checks = dialog._camera_checks
+    assert [(c.text(), c.isChecked()) for c in checks] == [
+        ("camera-1", True), ("camera-2", True), ("camera-3", False)]
+    checks[2].setChecked(True)
+    dialog._run_button.click()
+    assert started[0]._scope == {
+        "camera_labels": ("camera-1", "camera-2", "camera-3"), "start_s": None, "end_s": None}
+    for check in checks:
+        check.setChecked(False)
+    assert not dialog._run_button.isEnabled()
+
+
+def test_typed_range_reaches_the_service_with_either_decimal_separator(timed, monkeypatch):
+    dialog, started = timed
+    _enter(dialog._start_edit, "10,5")
+    _enter(dialog._end_edit, "12.5")
+    dialog._run_button.click()
+    seen = {}
+    monkeypatch.setattr(wand_extrinsics_dialog, "analyze_wand_capture",
+                        lambda *args, **kwargs: seen.update(kwargs))
+    started[0].run()
+    assert (seen["start_s"], seen["end_s"]) == (10.5, 12.5)
+    assert seen["camera_labels"] == ("camera-1", "camera-2")
+
+
+def test_support_shares_follow_the_range_and_show_the_core_refusal(timed):
+    dialog, _ = timed
+    table = dialog._support.camera_table
+    assert table.item(0, 3).text() == "50.00 % (2)"  # unqualified, all frames
+    _enter(dialog._start_edit, "10")
+    _enter(dialog._end_edit, "12")
+    assert [table.item(0, c).text() for c in (1, 2, 3)] == [
+        "50.00 % (1)", "50.00 % (1)", "0.00 % (0)"]
+    for start, end in _UNUSABLE:
+        _enter(dialog._start_edit, start)
+        _enter(dialog._end_edit, end)
+        assert _REFUSAL in dialog._support.detail_label.text()
+        assert table.rowCount() == 0
+
+
+@pytest.mark.parametrize("start,end", _UNUSABLE)
+def test_service_refuses_an_unusable_range_verbatim(timed, start, end):
+    dialog, started = timed
+    dialog._start_edit.setText(start)
+    dialog._end_edit.setText(end)
+    dialog._run_button.click()
+    refused = []
+    started[0].refused.connect(lambda message, *_: refused.append(message))
+    started[0].run()  # the real service checks the range before it reads anything
+    assert refused == [_REFUSAL]
+
+
+def test_changed_inputs_drop_stop_exclusions_and_block_resolving(timed, monkeypatch):
+    dialog, started = timed
+    dialog._run_button.click()
+    dialog._on_analysis(_analysis())
+    dialog._stops.selectRow(0)
+    dialog._exclusion_reason.setText("marker was occluded")
+    _enter(dialog._start_edit, "10")
+    _enter(dialog._end_edit, "12")
+    dialog._exclude_selected_stop()
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
+    dialog._confirm_ground_stop()
+    assert len(started) == 1 and not dialog._excluded_stops
+    assert "run the analysis again" in dialog._status.text()
+
+    dialog._excluded_stops[4] = "marker was occluded"
+    dialog._worker_finished()  # the stubbed worker never ends by itself
+    dialog._run_button.click()
+    assert len(started) == 2 and not dialog._excluded_stops
+
+
+def test_return_in_a_field_presses_no_button(timed):
+    dialog, _ = timed
+    assert not any(b.autoDefault() for b in dialog.findChildren(QPushButton))

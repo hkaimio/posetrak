@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from types import SimpleNamespace
 
 import numpy as np
@@ -339,9 +340,11 @@ def test_typed_range_reaches_the_service_with_either_decimal_separator(timed, mo
     _enter(dialog._end_edit, "12.5")
     dialog._run_button.click()
     seen = {}
-    monkeypatch.setattr(wand_extrinsics_dialog, "analyze_wand_capture",
-                        lambda *args, **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(
+        wand_extrinsics_dialog, "analyze_wand_capture",
+        lambda *conns, **kwargs: seen.update(kwargs, rows=[c.row_factory for c in conns]))
     started[0].run()
+    assert seen["rows"] == [sqlite3.Row, sqlite3.Row]  # as the command line opens them
     assert (seen["start_s"], seen["end_s"]) == (10.5, 12.5)
     assert seen["camera_labels"] == ("camera-1", "camera-2")
 

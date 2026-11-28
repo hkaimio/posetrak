@@ -117,7 +117,9 @@ def _db_path(conn: sqlite3.Connection) -> str:
 
 
 def _read_only(path: str) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row  # the analysis service reads columns by name
+    return conn
 
 
 class WandExtrinsicsWorker(QThread):

@@ -48,6 +48,11 @@ The optional decoder must be a compatible `sync-device` checkout/package providi
 The decoder is imported only when decoding or computing missing validation evidence. Pure
 bundle admission, summary and selection need no decoder. No registry is opened by this command.
 
+Before decoding, `analyze` loads the capture's stored analyses, because the new result may be
+identical to one of them. An analysis whose timing map has another format cannot be identical: it
+is not compared, and the progress events and the result (`skipped_analyses`) name it. Any other
+unreadable analysis refuses the run as stale inputs.
+
 For authenticated retained artifacts, replace `--request/--sources` with:
 
 ```sh

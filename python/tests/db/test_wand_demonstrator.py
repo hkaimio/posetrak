@@ -258,3 +258,57 @@ def test_changed_inputs_are_stale_and_keep_selection(data, tmp_path, change):
             service.analyze(conn, "capture", bundle=bundle, output=tmp_path / "out")
         assert selected_wand_config_id(conn, "capture") == key
         assert conn.execute("SELECT * FROM sync_wand_analyses").fetchall() == original
+
+
+# An old-format record stays skipped even when it also fails other checks.
+@pytest.mark.parametrize("damage", ["old-format", "old-format-damaged", "integrity"])
+def test_unreadable_earlier_analysis_is_settled_before_decoding(
+    data, tmp_path, monkeypatch, damage
+):
+    import shutil
+    import posetrak.analysis.wand_capture as capture
+
+    db, bundle, c, q, r, a = data
+    monkeypatch.setattr(service, "_decoder_required", lambda: None)
+    events = []
+
+    def native(*args, **kwargs):
+        events.append(dict(stage="decoder called"))
+        shutil.copytree(bundle, kwargs["output"])
+
+    monkeypatch.setattr(capture, "analyze_reusable_wand_capture", native)
+
+    def run(conn, name):
+        return service.analyze(
+            conn,
+            "capture",
+            request=q,
+            sources=a["sources"],
+            output=tmp_path / name,
+            progress=events.append,
+        )
+
+    with service.connect(db) as conn:
+        earlier = run(conn, "earlier")["sync_config_id"]
+        if damage != "integrity":
+            conn.execute("UPDATE sync_configs SET format='policy-time-map-v1'")
+        if damage != "old-format":
+            conn.execute("UPDATE sync_wand_analyses SET manifest_sha256='damaged'")
+        events.clear()
+        if damage == "integrity":
+            with pytest.raises(service.StaleInputs, match="identity mismatch"):
+                run(conn, "new")
+            assert [e["stage"] for e in events] == ["authenticate"]
+            assert not (tmp_path / "new").exists()
+            return
+        result = run(conn, "new")
+        stages = [e["stage"] for e in events]
+        assert stages.index("skipped_analysis") < stages.index("decoder called")
+        assert not result["reused"] and result["sync_config_id"] != earlier
+        [note] = result["skipped_analyses"]
+        assert note["sync_config_id"] == earlier
+        assert "'policy-time-map-v1'; expected policy-time-map-v2" in note["reason"]
+        assert f"Earlier analysis {earlier} not compared" in service.render_summary(result)
+        # The readable result is still reused, with the old record still present.
+        again = run(conn, "again")
+        assert again["reused"] and again["sync_config_id"] == result["sync_config_id"]

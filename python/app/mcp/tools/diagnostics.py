@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 
 import numpy as np
+
+from posetrak.db.run_status import forward_steps, observation_blobs
 
 from app.mcp.db import (
     OBS_ACTUAL_X, OBS_ACTUAL_Y, OBS_MAHAL, OBS_OUTLIER, OBS_PAD, OBS_PRED_X, OBS_PRED_Y,
@@ -91,6 +94,61 @@ def _per_stage_obs_summary(
             f"mean_mahal(inliers)={mean_mahal:.2f}"
         )
     return lines
+
+
+@dataclass(frozen=True)
+class CameraStats:
+    label: str
+    steps_observed: int | None  # forward steps with any observation by the camera
+    outlier_share: float | None  # rejected observations / present observations
+
+
+@dataclass(frozen=True)
+class RunStats:
+    """Whole-run summary of the forward pass. None means unknown, never zero."""
+
+    steps: int
+    lost_steps: int | None
+    nis_steps: int  # steps with a NIS value and a positive DOF
+    nis_dof_median: float | None
+    nis_dof_p95: float | None
+    cameras: tuple[CameraStats, ...]  # empty when per-camera figures cannot be read
+
+
+def _camera_stats(conn: sqlite3.Connection, run_id: str) -> tuple[CameraStats, ...]:
+    try:
+        _, names = get_run_cameras(conn, run_id)
+        labels = list(names.values())
+        n_markers = len(get_run_markers(conn, run_id))
+        counts = np.zeros((len(labels), 3), dtype=np.int64)  # steps observed, present, outliers
+        blobs = 0
+        # ponytail: reads every blob of the run on the caller's thread; move to a
+        # worker if opening long runs becomes slow.
+        for blob in observation_blobs(conn, run_id):
+            obs = decode_obs_blob(blob, len(labels), n_markers)
+            present = np.isfinite(obs[:, :, OBS_ACTUAL_X])
+            outlier = present & (obs[:, :, OBS_OUTLIER] > 0.5)
+            counts += np.stack((present.any(axis=1), present.sum(axis=1), outlier.sum(axis=1)), axis=1)
+            blobs += 1
+    except (ValueError, TypeError):
+        return ()  # no camera or marker list, or blobs that do not match them
+    return tuple(
+        CameraStats(label, seen if blobs else None, outliers / present if present else None)
+        for label, (seen, present, outliers) in zip(labels, counts.tolist()))
+
+
+def run_stats(conn: sqlite3.Connection, run_id: str) -> RunStats:
+    steps = forward_steps(conn, run_id)
+    nis = [r["nis_value"] / r["nis_dof"] for r in steps if r["nis_value"] is not None and r["nis_dof"]]
+    known_lost = [r["tracking_lost"] for r in steps if r["tracking_lost"] is not None]
+    return RunStats(
+        steps=len(steps),
+        lost_steps=sum(map(bool, known_lost)) if known_lost else None,
+        nis_steps=len(nis),
+        nis_dof_median=float(np.median(nis)) if nis else None,
+        nis_dof_p95=float(np.percentile(nis, 95)) if nis else None,
+        cameras=_camera_stats(conn, run_id),
+    )
 
 
 def get_filter_stats(

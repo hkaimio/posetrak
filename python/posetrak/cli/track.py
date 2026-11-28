@@ -62,6 +62,49 @@ _CONFIG_DEFAULTS: dict = {
 }
 
 
+@dataclass(frozen=True)
+class RunTiming:
+    """The timing a tracker run on one sequence is pinned to."""
+
+    sync_config_id: str | None
+    # Shared-time range passed to the tracker; None leaves the range to the tracker, because
+    # the sequence's stored range is on a different configuration than the run's.
+    start_s: float | None
+    end_s: float | None
+
+
+def resolve_run_timing(
+    conn: sqlite3.Connection,
+    sequence_id: str,
+    sync_config: str | None = None,
+    start_s: float | None = None,
+    end_s: float | None = None,
+) -> RunTiming:
+    """Timing of a run on a sequence: *sync_config* (id prefix) if given, else the effective
+    configuration of the sequence's trial, else the one the sequence was built on.
+
+    Raises ValueError if the sequence is unknown or *sync_config* does not belong to its capture.
+    """
+    from posetrak.db.trial_sync import sequence_run_info, trial_effective_config
+
+    sequence = sequence_run_info(conn, sequence_id)
+    if sequence is None:
+        raise ValueError(f"Sequence '{sequence_id}' not found.")
+    effective = trial_effective_config(conn, sequence["trial_id"]) if sequence["trial_id"] else None
+    config_id = effective or sequence["sync_config_id"]
+    if sync_config is not None:
+        config_id = resolve_id_prefix(conn, "sync_configs", sync_config)
+        selected = conn.execute("SELECT shot_id FROM sync_configs WHERE id=?", (config_id,)).fetchone()
+        if selected is None or selected[0] != sequence["shot_id"]:
+            raise ValueError("--sync-config must belong to the sequence's capture.")
+    same = config_id == sequence["sync_config_id"]
+    return RunTiming(
+        config_id,
+        start_s if start_s is not None else (sequence["time_start_s"] if same else None),
+        end_s if end_s is not None else (sequence["time_end_s"] if same else None),
+    )
+
+
 def _get_sequence_cameras(conn: sqlite3.Connection, sync_config_id: str, sequence_id: str) -> list[str]:
     """Return contributing camera labels in tracker index order."""
     rows = conn.execute(
@@ -278,12 +321,27 @@ def _uses_window_choice(conn: sqlite3.Connection, config_id: str) -> bool:
     return bool(row["kp_candidates_enabled"]) and row["kp_candidate_choice"] == "window"
 
 
-def _check_window_choice(conn: sqlite3.Connection, config_id: str, *, seg_run: str | None) -> None:
-    """Refuse a mask option of the windowed choice without the segmentation it reads."""
+def window_choice_problem(conn: sqlite3.Connection, config_id: str, *, seg_run: str | None) -> str | None:
+    """Why the run's windowed choice cannot start: a mask option without the segmentation it reads."""
     row = conn.execute(
         "SELECT kp_strict_filter, kp_mask_term_weight FROM tracker_configs WHERE id = ?", (config_id,)).fetchone()
     if (row["kp_strict_filter"] or row["kp_mask_term_weight"]) and seg_run is None:
-        fail("The strict mask filter and the mask term of the windowed choice need --seg-run: the masks to read.")
+        return "The strict mask filter and the mask term of the windowed choice need --seg-run: the masks to read."
+    return None
+
+
+def prepare_window_choice(
+    conn: sqlite3.Connection, sequence_id: str, out_path: Path, model_file: str | None = None,
+) -> tuple[Path | None, float, str | None]:
+    """The windowed choice's model file (None if the pose model has no neighbour limits),
+    the pose model's confidence scale, and the pose model."""
+    from app.pose.finalise import conf_scale_for_model
+    from posetrak.detection.kp_choice_model import write_choice_model
+
+    pose_model = conn.execute(
+        "SELECT pose_model FROM pose_observation_sequences WHERE id = ?", (sequence_id,)).fetchone()["pose_model"]
+    path = Path(model_file) if model_file else write_choice_model(pose_model, out_path / "kp_choice_model.csv")
+    return path, conf_scale_for_model(pose_model or ""), pose_model
 
 
 def _apply_assignment_options(
@@ -496,10 +554,9 @@ def cmd_run(
         except ValueError as exc:
             fail(str(exc))
 
-    # Sequence info (capture label, sync_config_id, time range)
+    # Sequence info (capture label)
     seq_row = conn.execute(
-        "SELECT pos.sync_config_id, sh.label, sh.capture_number,"
-        "       pos.time_start_s, pos.time_end_s"
+        "SELECT sh.label, sh.capture_number"
         " FROM pose_observation_sequences pos"
         " JOIN captures sh ON sh.id = pos.shot_id"
         " WHERE pos.id = ?",
@@ -507,28 +564,11 @@ def cmd_run(
     ).fetchone()
     if seq_row is None:
         fail(f"Sequence '{sequence_id}' not found.")
-    from posetrak.db.trial_sync import trial_effective_config
-
-    sequence_trial = conn.execute(
-        "SELECT dr.trial_id FROM pose_observation_sequences pos "
-        "JOIN detection_runs dr ON dr.id=pos.detection_run_id WHERE pos.id=?",
-        (sequence_id,),
-    ).fetchone()
-    effective = trial_effective_config(conn, sequence_trial[0]) if sequence_trial else None
-    run_sync_config_id = effective or seq_row["sync_config_id"]
-    if sync_config is not None:
-        try:
-            run_sync_config_id = resolve_id_prefix(conn, "sync_configs", sync_config)
-        except ValueError as exc:
-            fail(str(exc))
-        selected_capture = conn.execute(
-            "SELECT shot_id FROM sync_configs WHERE id=?", (run_sync_config_id,)
-        ).fetchone()
-        sequence_capture = conn.execute(
-            "SELECT shot_id FROM pose_observation_sequences WHERE id=?", (sequence_id,)
-        ).fetchone()
-        if selected_capture is None or sequence_capture is None or selected_capture[0] != sequence_capture[0]:
-            fail("--sync-config must belong to the sequence's capture.")
+    try:
+        timing = resolve_run_timing(conn, sequence_id, sync_config, start_time, end_time)
+    except ValueError as exc:
+        fail(str(exc))
+    run_sync_config_id = timing.sync_config_id
     if run_sync_config_id:
         click.echo(f"Sync configuration: {run_sync_config_id}", err=True)
     models = missing_pose_models(
@@ -585,8 +625,8 @@ def cmd_run(
         agreement_factor=agreement_factor, kp_peak_weight=kp_peak_weight, kp_tracklet_multiplier=kp_tracklet_multiplier,
         choice=choice_changes)
     window_choice = _uses_window_choice(conn, config_id)
-    if window_choice:
-        _check_window_choice(conn, config_id, seg_run=seg_run)
+    if window_choice and (problem := window_choice_problem(conn, config_id, seg_run=seg_run)):
+        fail(problem)
 
     # Default output dir
     if output_dir:
@@ -653,16 +693,10 @@ def cmd_run(
     choice_model_path: Path | None = None
     kp_confidence_scale: float | None = None
     if window_choice:
-        from app.pose.finalise import conf_scale_for_model
-        from posetrak.detection.kp_choice_model import write_choice_model
-
-        pose_model = conn.execute(
-            "SELECT pose_model FROM pose_observation_sequences WHERE id = ?", (sequence_id,)).fetchone()["pose_model"]
-        choice_model_path = (Path(kp_choice_model) if kp_choice_model
-                             else write_choice_model(pose_model, out_path / "kp_choice_model.csv"))
+        choice_model_path, kp_confidence_scale, pose_model = prepare_window_choice(
+            conn, sequence_id, out_path, kp_choice_model)
         if choice_model_path is None:
             click.echo(f"Note: pose model '{pose_model}' has no neighbour limits; the windowed choice has no skeleton support.", err=True)
-        kp_confidence_scale = conf_scale_for_model(pose_model or "")
     conn.close()
 
     # Binary path
@@ -689,10 +723,8 @@ def cmd_run(
         sync_config_id=run_sync_config_id,
         binary_path=binary_path,
         person_id=person_id,
-        start_time=(start_time if start_time is not None else
-                    (None if run_sync_config_id != seq_row["sync_config_id"] else seq_row["time_start_s"])),
-        end_time=(end_time if end_time is not None else
-                  (None if run_sync_config_id != seq_row["sync_config_id"] else seq_row["time_end_s"])),
+        start_time=timing.start_s,
+        end_time=timing.end_s,
         smooth=not no_smooth,
         seg_run_id=seg_run_id,
         seg_mask_label=seg_label,

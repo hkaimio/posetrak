@@ -8228,8 +8228,48 @@ class ObjectPanel(QWidget):
 # ---------------------------------------------------------------------------
 
 
+def _runs_on_time_map(conn: sqlite3.Connection, sequence_id: str) -> bool:
+    from posetrak.db.sync_repository import SyncConfigRepository
+    from posetrak.db.trial_sync import sequence_run_info
+
+    row = sequence_run_info(conn, sequence_id)
+    return row is not None and not SyncConfigRepository(conn).is_legacy(row["sync_config_id"])
+
+
+def _no_video_review() -> QLabel:
+    """Stands in for the crop grid, which reads legacy sync anchors only."""
+    label = QLabel(
+        "Video review with overlays is not available for wand-timed sequences.\n"
+        "Run figures and exports are in the panel on the right.")
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setWordWrap(True)
+    return label
+
+
+def _run_stats_text(stats) -> str:
+    """Text of a ``RunStats``; a figure that cannot be computed reads "unknown"."""
+    def known(value, fmt="{}"):
+        return "unknown" if value is None else fmt.format(value)
+
+    lines = [
+        f"NIS/DOF median: {known(stats.nis_dof_median, '{:.3f}')}",
+        f"NIS/DOF p95: {known(stats.nis_dof_p95, '{:.3f}')}",
+        f"Steps with NIS/DOF: {stats.nis_steps} of {stats.steps}",
+        f"Lost steps: {known(stats.lost_steps)}",
+    ]
+    if not stats.cameras:
+        lines.append("Per camera: unknown")
+    for camera in stats.cameras:
+        lines.append(
+            f"{camera.label}: observed in {known(camera.steps_observed)} steps, "
+            f"outliers {known(camera.outlier_share, '{:.1%}')}")
+    return "\n".join(lines)
+
+
 class PersonPanel(QWidget):
     """Person panel: info, tracking history, and tracker launcher."""
+
+    data_changed = Signal()  # a tracking run was added
 
     _bvh_export_done  = Signal(str, str)  # (out_path, error — empty string = success)
     _usd_export_done  = Signal(str, str)
@@ -8387,8 +8427,10 @@ class PersonPanel(QWidget):
         # ------------------------------------------------------------------
         # Camera grid (left pane)
         # ------------------------------------------------------------------
-        self._crop_grid = PersonCropGridWidget(self._conn, self._sequence_id)
-        self._crop_grid.time_changed.connect(self._info_pane.on_time_changed)
+        self._on_time_map = _runs_on_time_map(self._conn, self._sequence_id)
+        if not self._on_time_map:
+            self._crop_grid = PersonCropGridWidget(self._conn, self._sequence_id)
+            self._crop_grid.time_changed.connect(self._info_pane.on_time_changed)
 
         self._refresh_runs()
 
@@ -8397,7 +8439,7 @@ class PersonPanel(QWidget):
         left_v.setContentsMargins(0, 0, 0, 0)
         left_v.setSpacing(0)
         left_v.addWidget(top_bar)
-        left_v.addWidget(self._crop_grid, stretch=1)
+        left_v.addWidget(self._crop_grid or _no_video_review(), stretch=1)
 
         self._splitter.addWidget(left_w)
         self._splitter.addWidget(sidebar_scroll)
@@ -8507,7 +8549,8 @@ class PersonPanel(QWidget):
         self._export_usd_btn.setEnabled(_USD_AVAILABLE)
         self._export_gltf_btn.setEnabled(True)
         self._delete_run_btn.setEnabled(True)
-        self._scale_btn.setEnabled(bool(self._session_path))
+        # Skeleton scaling shows the video review.
+        self._scale_btn.setEnabled(bool(self._session_path) and not self._on_time_map)
 
         if self._crop_grid is not None:
             self._crop_grid.set_tracking_run(run_id)
@@ -8674,8 +8717,13 @@ class PersonPanel(QWidget):
             sequence_id=self._sequence_id,
             parent=self,
         )
+        from posetrak.db.run_status import tracking_run_ids
+
+        before = tracking_run_ids(self._conn, self._sequence_id)
         dlg.exec()
         self._refresh_runs()
+        if tracking_run_ids(self._conn, self._sequence_id) != before:
+            self.data_changed.emit()
 
     def _open_scaling(self) -> None:
         item = self._run_list.currentItem()
@@ -8832,13 +8880,25 @@ class TrackingRunPanel(QWidget):
         can_export = bool(self._session_path) and complete
         self._export_bvh_btn = _action_btn("Export BVH…", enabled=can_export)
         self._export_bvh_btn.clicked.connect(self._export_bvh)
+        from posetrak.db.run_status import has_smoothed_results
+
+        smoothed = has_smoothed_results(self._conn, self._run_id)
+        self._bvh_smoothed = QCheckBox("Smoothed BVH")
+        self._bvh_smoothed.setChecked(smoothed)
+        self._bvh_smoothed.setEnabled(smoothed)
+        self._bvh_smoothed.setToolTip(
+            "Export the smoothed poses; unchecked, the forward-pass poses."
+            if smoothed else "This run has no smoothed results.")
         self._export_usd_btn = _action_btn("Export USD…", enabled=can_export and _USD_AVAILABLE)
         if not _USD_AVAILABLE:
             self._export_usd_btn.setToolTip(_USD_TOOLTIP)
         self._export_usd_btn.clicked.connect(self._export_usd)
         self._export_gltf_btn = _action_btn("Export glTF…", enabled=can_export)
         self._export_gltf_btn.clicked.connect(self._export_gltf)
-        scale_btn = _action_btn("Scale skeleton…", enabled=can_export)
+        seq_id = run["observation_sequence_id"]
+        on_time_map = bool(seq_id) and _runs_on_time_map(self._conn, seq_id)
+        # Skeleton scaling shows the video review.
+        scale_btn = _action_btn("Scale skeleton…", enabled=can_export and not on_time_map)
         scale_btn.setToolTip("Measure bone lengths from inlier observations and scale the skeleton")
         scale_btn.clicked.connect(self._open_scaling)
 
@@ -8850,9 +8910,20 @@ class TrackingRunPanel(QWidget):
         info_v.addLayout(form)
         info_v.addWidget(ids_box)
         info_v.addWidget(self._export_bvh_btn)
+        info_v.addWidget(self._bvh_smoothed)
         info_v.addWidget(self._export_usd_btn)
         info_v.addWidget(self._export_gltf_btn)
         info_v.addWidget(scale_btn)
+
+        # --- Whole-run figures ---
+        from app.mcp.tools.diagnostics import run_stats
+
+        stats_box = _CollapsibleBox("Run summary")
+        self._stats_label = QLabel(_run_stats_text(run_stats(self._conn, self._run_id)))
+        self._stats_label.setWordWrap(True)
+        self._stats_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        stats_box.inner_layout().addWidget(self._stats_label)
+        info_v.addWidget(stats_box)
 
         # --- Current frame ---
         frame_box = _CollapsibleBox("Current frame")
@@ -8949,13 +9020,14 @@ class TrackingRunPanel(QWidget):
         # ------------------------------------------------------------------
         # Left pane: camera grid (wrapped so top_bar sits above it)
         # ------------------------------------------------------------------
-        seq_id = run["observation_sequence_id"]
         left_w = QWidget()
         left_v = QVBoxLayout(left_w)
         left_v.setContentsMargins(0, 0, 0, 0)
         left_v.setSpacing(0)
         left_v.addWidget(top_bar)
-        if seq_id:
+        if on_time_map:
+            left_v.addWidget(_no_video_review(), stretch=1)
+        elif seq_id:
             crop_grid = PersonCropGridWidget(self._conn, seq_id)
             crop_grid.set_tracking_run(self._run_id)
             crop_grid.time_changed.connect(self._on_time_changed)
@@ -9027,12 +9099,13 @@ class TrackingRunPanel(QWidget):
         from posetrak.export.bvh import export_bvh
         run_id = self._run_id
         session_db = str(self._session_path)
+        smoothed = self._bvh_smoothed.isChecked()
 
         def _run() -> None:
             error = ""
             try:
                 export_bvh(out_path, session_db=session_db, run_id=run_id,
-                           person_id=0, smoothed=True)
+                           person_id=0, smoothed=smoothed)
             except Exception as exc:
                 error = str(exc)
             self._export_done.emit("BVH", out_path, error)

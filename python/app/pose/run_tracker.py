@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -46,6 +48,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from posetrak.cli.track import (
+    RunTiming,
+    _get_sequence_cameras,
+    _uses_window_choice,
+    prepare_window_choice,
+    resolve_run_timing,
+    window_choice_problem,
+)
 from posetrak.db.manage_config import (
     BASELINE_CONFIG_ID,
     edit_config,
@@ -54,7 +64,13 @@ from posetrak.db.manage_config import (
     set_default_tracker_config,
 )
 from posetrak.db.manage_person import list_persons
+from posetrak.db.manage_skeleton import skeleton_yaml
+from posetrak.db.run_status import fail_cancelled_runs, tracking_run_ids
+from posetrak.db.sync_repository import SyncConfigRepository
+from posetrak.db.trial_sync import labels_with_extrinsics, sequence_run_info
+from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
 from posetrak.tracker.runner import MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
+from posetrak.tracker.runner import binary_build_type, is_debug_build
 from posetrak.tracker.runner import run_multi_person_tracker as _run_multi_person_tracker
 from posetrak.tracker.runner import run_tracker as _run_tracker
 
@@ -1175,11 +1191,73 @@ class TrackerConfigWidget(QWidget):
 
 
 # ---------------------------------------------------------------------------
+# Readiness of a run on a time map
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PolicyRunPlan:
+    """What a run on a time-map sequence is pinned to, and why it cannot start."""
+
+    timing: RunTiming
+    cameras: tuple[str, ...]  # contributing camera labels, in tracker index order
+    summary: str
+    refusals: tuple[str, ...]
+
+
+def policy_run_plan(conn: sqlite3.Connection, sequence_id: str, skeleton_id: str | None) -> PolicyRunPlan | None:
+    """The plan of a run on *sequence_id*, or None when it runs on legacy sync anchors."""
+    try:
+        timing = resolve_run_timing(conn, sequence_id)
+    except ValueError:
+        return None
+    if SyncConfigRepository(conn).is_legacy(timing.sync_config_id):
+        return None
+    capture_id = sequence_run_info(conn, sequence_id)["shot_id"]
+    cameras = tuple(_get_sequence_cameras(conn, timing.sync_config_id, sequence_id))
+    calibration, placed = labels_with_extrinsics(conn, capture_id)
+    # The wording of the tracker's own camera loader.
+    refusals = [f"No extrinsic entry for camera '{c}' in calibration '{calibration}'"
+                for c in cameras if c not in placed]
+    if not cameras:
+        refusals.append(f"No contributing cameras found for sequence: {sequence_id}")
+    if skeleton_id is not None:
+        content = skeleton_yaml(conn, skeleton_id)
+        models = missing_pose_models(conn, sequence_id, content) if content else []
+        if models:
+            refusals.append(missing_pose_model_message(models))
+    span = ("chosen by the tracker (the sequence was built on another configuration)"
+            if timing.start_s is None else f"{timing.start_s:.3f} – {timing.end_s:.3f} s")
+    states = ", ".join(f"{c}: {'extrinsics' if c in placed else 'NO extrinsics'}" for c in cameras)
+    lines = [f"Sync config (pinned for this run): {timing.sync_config_id}",
+             f"Time range: {span}   Extrinsics calibration: {(calibration or 'none applied')[:8]}",
+             f"Cameras — {states}"]
+    return PolicyRunPlan(timing, cameras, "\n".join(lines), tuple(refusals))
+
+
+# ---------------------------------------------------------------------------
 # Background thread
 # ---------------------------------------------------------------------------
 
 
-class _TrackerThread(QThread):
+class _CancellableThread(QThread):
+    """A thread running one tracker process that can be stopped from the GUI thread."""
+
+    cancelled = False
+    _process: subprocess.Popen | None = None
+
+    def _started_process(self, process: subprocess.Popen) -> None:
+        self._process = process
+        if self.cancelled:  # requested before the process existed
+            process.kill()
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        if self._process is not None:
+            self._process.kill()
+
+
+class _TrackerThread(_CancellableThread):
     """Runs run_tracker() in a background thread and emits Qt signals."""
 
     line_output = Signal(str)
@@ -1200,12 +1278,18 @@ class _TrackerThread(QThread):
         output_dir: Path,
         binary_path: Path,
         person_id: int,
-        start_time: float,
-        end_time: float,
+        start_time: float | None,
+        end_time: float | None,
         smooth: bool,
+        sync_config_id: str | None = None,
+        kp_choice_model_path: Path | None = None,
+        kp_confidence_scale: float | None = None,
     ) -> None:
         super().__init__()
         self._kwargs = dict(
+            sync_config_id=sync_config_id,
+            kp_choice_model_path=kp_choice_model_path,
+            kp_confidence_scale=kp_confidence_scale,
             session_path=Path(session_path),
             sequence_id=sequence_id,
             skeleton_id=skeleton_id,
@@ -1219,11 +1303,12 @@ class _TrackerThread(QThread):
         )
 
     def run(self) -> None:
-        result: TrackerResult = _run_tracker(**self._kwargs, on_progress=self.line_output.emit)
+        result: TrackerResult = _run_tracker(
+            **self._kwargs, on_progress=self.line_output.emit, on_start=self._started_process)
         self.tracking_finished.emit(result.exit_code, result.run_id or "")
 
 
-class _MultiPersonTrackerThread(QThread):
+class _MultiPersonTrackerThread(_CancellableThread):
     """Runs run_multi_person_tracker() in a background thread and emits Qt signals.
 
     Mirrors _TrackerThread above but for the ``--person``-mode multi-person
@@ -1242,12 +1327,14 @@ class _MultiPersonTrackerThread(QThread):
         persons: list[PersonRunSpec],
         output_dir: Path,
         binary_path: Path,
-        start_time: float,
-        end_time: float,
+        start_time: float | None,
+        end_time: float | None,
         smooth: bool,
+        sync_config_id: str | None = None,
     ) -> None:
         super().__init__()
         self._kwargs = dict(
+            sync_config_id=sync_config_id,
             session_path=Path(session_path),
             persons=persons,
             output_dir=output_dir,
@@ -1259,7 +1346,7 @@ class _MultiPersonTrackerThread(QThread):
 
     def run(self) -> None:
         result: MultiPersonResult = _run_multi_person_tracker(
-            **self._kwargs, on_progress=self.line_output.emit
+            **self._kwargs, on_progress=self.line_output.emit, on_start=self._started_process
         )
         self.tracking_finished.emit(result.exit_code, result.run_ids)
 
@@ -1289,6 +1376,10 @@ class RunTrackerWidget(QWidget):
         # _show_multi_results() -- the table itself may change before the
         # run finishes if the user starts editing it again).
         self._multi_run_labels: list[str] | None = None
+        # Set while the included people's sequences run on a time map.
+        self._plan: PolicyRunPlan | None = None
+        # (sequence id, its tracking run ids before the run) of the run in progress.
+        self._runs_before: list[tuple[str, set[str]]] = []
 
         self._config_widget = TrackerConfigWidget()
 
@@ -1320,6 +1411,7 @@ class RunTrackerWidget(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self._people_table.verticalHeader().setVisible(False)
         self._people_table.setMinimumHeight(90)
+        self._people_table.setMaximumHeight(120)
         self._people_table.setToolTip(
             "If this trial's capture has defined persons (CapturePanel's\n"
             "Persons section), one row per person is listed with a checkbox\n"
@@ -1364,9 +1456,27 @@ class RunTrackerWidget(QWidget):
         bin_row.addWidget(self._binary_edit, 1)
         bin_row.addWidget(bin_browse_btn)
 
+        self._binary_info = QLabel()  # one line: wrapping makes the form reserve three
+        self._binary_edit.textChanged.connect(self._show_binary_info)
+        self._show_binary_info()
+
         run_form = QFormLayout()
         run_form.addRow("Output directory:", out_row)
         run_form.addRow("Tracker binary:", bin_row)
+        run_form.addRow("", self._binary_info)
+
+        self._timing_label = QLabel()
+        self._timing_label.setWordWrap(True)
+        self._timing_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._refusal_label = QLabel()
+        self._refusal_label.setWordWrap(True)
+        self._refusal_label.setStyleSheet("color: #b00020;")
+        timing_layout = QVBoxLayout()
+        timing_layout.addWidget(self._timing_label)
+        timing_layout.addWidget(self._refusal_label)
+        self._timing_box = QGroupBox("Timing and cameras")
+        self._timing_box.setLayout(timing_layout)
+        self._timing_box.setVisible(False)
 
         run_box = QGroupBox("Run")
         run_box.setLayout(run_form)
@@ -1395,6 +1505,11 @@ class RunTrackerWidget(QWidget):
         mono.setStyleHint(QFont.StyleHint.Monospace)
         mono.setPointSize(9)
         self._log.setFont(mono)
+        self._log.setMaximumHeight(160)
+
+        self._cancel_btn = QPushButton("Cancel run")
+        self._cancel_btn.setEnabled(False)
+        self._cancel_btn.clicked.connect(lambda: self.cancel())
 
         prog_layout = QVBoxLayout()
         prog_layout.addWidget(self._progress_bar)
@@ -1418,18 +1533,27 @@ class RunTrackerWidget(QWidget):
         self._results_box.setVisible(False)
 
         # ---- Root layout ------------------------------------------------
-        # Only the tracker-configuration widget stretches to fill extra
-        # space -- people, run controls, the Run button, and progress/
-        # results always stay visible without needing to resize the window.
-        # People first (who's being tracked), then the (usually much taller)
-        # configuration tabs, then the run-mechanics controls (output dir,
-        # binary path) immediately above the button that starts the run.
+        # The setup part scrolls when the window is too low for it, so that
+        # what blocks a run, the Run and Cancel buttons, progress and results
+        # stay on screen. Within it only the tracker-configuration widget
+        # stretches. People first (who's being tracked), then the (usually much
+        # taller) configuration tabs, then the run-mechanics controls (output
+        # dir, binary path).
+        setup = QWidget()
+        setup_layout = QVBoxLayout(setup)
+        setup_layout.setContentsMargins(0, 0, 0, 0)
+        setup_layout.addWidget(people_box)
+        setup_layout.addWidget(self._config_widget, 1)
+        setup_layout.addWidget(run_box)
+        setup_layout.addWidget(self._set_trial_default_chk)
+
         root = QVBoxLayout(self)
-        root.addWidget(people_box)
-        root.addWidget(self._config_widget, 1)
-        root.addWidget(run_box)
-        root.addWidget(self._set_trial_default_chk)
-        root.addWidget(self._run_btn)
+        root.addWidget(_tab_page(setup), 1)
+        root.addWidget(self._timing_box)
+        run_row = QHBoxLayout()
+        run_row.addWidget(self._run_btn, 1)
+        run_row.addWidget(self._cancel_btn)
+        root.addLayout(run_row)
         root.addWidget(self._prog_box)
         root.addWidget(self._results_box)
 
@@ -1445,6 +1569,26 @@ class RunTrackerWidget(QWidget):
         self._refresh_skeletons()
         self._refresh_trials()
         self._update_run_btn()
+
+    def is_running(self) -> bool:
+        return self._thread is not None
+
+    def cancel(self, *, wait: bool = False) -> None:
+        """Stop the tracker process of the run in progress, if any.
+
+        With *wait*, also record the stopped run before returning, for a caller
+        that is about to discard the widget.
+        """
+        thread = self._thread
+        if thread is None:
+            return
+        self._cancel_btn.setEnabled(False)
+        self._status_label.setText("Cancelling…")
+        thread.cancel()
+        if wait:
+            thread.tracking_finished.disconnect()
+            thread.wait()
+            self._finish_cancelled()
 
     def preselect_sequence(self, seq_id: str) -> None:
         """Pre-select and lock the Trial/Person/Detection run that *seq_id*
@@ -1474,7 +1618,10 @@ class RunTrackerWidget(QWidget):
             " WHERE pos.id = ?",
             (seq_id,),
         ).fetchone()
-        if row is None or row["trial_id"] is None or row["person_name"] is None:
+        if row is None or row["person_name"] is None:
+            return
+        if row["trial_id"] is None:
+            self._select_sequence_without_trial(seq_id, row["person_name"])
             return
 
         for i in range(self._trial_combo.count()):
@@ -1530,6 +1677,77 @@ class RunTrackerWidget(QWidget):
                 dr_combo.setEnabled(False)
 
         self._update_run_btn()
+
+    def _select_sequence_without_trial(self, seq_id: str, person_name: str) -> None:
+        """Offer the one sequence of a detection run that belongs to no trial, locked."""
+        info = sequence_run_info(self._conn, seq_id)
+        label = info["capture_label"] or f"capture{info['capture_number']:03d}"
+        self._trial_combo.addItem(
+            f"{label} — no trial: {person_name}",
+            {"trial_id": None, "sequence_id": seq_id, "person_name": person_name,
+             "capture_id": info["shot_id"]})
+        self._trial_combo.setCurrentIndex(self._trial_combo.count() - 1)
+        self._trial_combo.setEnabled(False)
+
+    def _insert_sequence_row(self, data: dict) -> None:
+        sequence = sequence_run_info(self._conn, data["sequence_id"])
+        self._people_table.insertRow(0)
+        include = QCheckBox(data["person_name"])
+        include.setChecked(True)
+        include.setEnabled(False)
+        self._people_table.setCellWidget(0, 0, include)
+        runs = QComboBox()
+        runs.addItem(self._detection_run_label(sequence),
+                     (data["sequence_id"], sequence["time_start_s"], sequence["time_end_s"],
+                      sequence["detection_run_id"]))
+        runs.setEnabled(False)
+        self._people_table.setCellWidget(0, 1, runs)
+        skeletons = self._make_skeleton_combo()
+        index = skeletons.findData(sequence["default_skeleton_id"])
+        if index >= 0:
+            skeletons.setCurrentIndex(index)
+        skeletons.currentIndexChanged.connect(self._update_run_btn)
+        self._people_table.setCellWidget(0, 2, skeletons)
+
+    def _show_binary_info(self) -> None:
+        binary = Path(self._binary_edit.text())
+        if not binary.is_file():
+            self._binary_info.setText("Not found. Build an optimized tracker or browse to one.")
+            return
+        build = binary_build_type(binary)
+        if build is None:
+            self._binary_info.setText("Build type unknown (no meson build directory around it).")
+        else:
+            note = " — debug build, too slow for tracking" if is_debug_build(build) else ""
+            self._binary_info.setText(f"Meson build type '{build[0]}', optimization {build[1]}{note}")
+
+    def _refresh_plan(self) -> None:
+        """Show the timing and cameras of a run on a time map, and what blocks it."""
+        plans = []
+        for row in range(self._people_table.rowCount()):
+            data = self._row_detection_run_data(row)
+            if self._conn is not None and self._row_included(row) and data is not None:
+                plans.append((self._row_person_name(row),
+                              policy_run_plan(self._conn, data[0], self._row_skeleton_id(row))))
+        timed = [(name, plan) for name, plan in plans if plan is not None]
+        self._timing_box.setVisible(bool(timed))
+        if not timed:
+            self._plan = None
+            return
+        first = timed[0][1]
+        refusals = list(dict.fromkeys(r for _, plan in timed for r in plan.refusals))
+        if len(timed) != len(plans) or any(
+                plan.timing.sync_config_id != first.timing.sync_config_id for _, plan in timed):
+            refusals.append("The included people run on different sync configurations; track them separately.")
+        self._plan = PolicyRunPlan(first.timing, first.cameras, first.summary, tuple(refusals))
+        self._timing_label.setText("\n\n".join(
+            plan.summary if len(timed) == 1 else f"{name}\n{plan.summary}" for name, plan in timed))
+        self._refusal_label.setText("\n".join(refusals))
+        self._refusal_label.setVisible(bool(refusals))
+        if list(first.cameras) != self._sequence_cameras:
+            # Velocity-mode camera indices count the contributing cameras only.
+            self._sequence_cameras = list(first.cameras)
+            self._config_widget.edit_velocity_cameras_context(self._sequence_cameras)
 
     # ------------------------------------------------------------------
     # Data refresh
@@ -1841,13 +2059,22 @@ class RunTrackerWidget(QWidget):
             self._row_included(row) and self._row_detection_run_data(row) is not None
             for row in range(self._people_table.rowCount())
         )
-        self._run_btn.setEnabled(ok)
+        self._refresh_plan()
+        blocked = self._plan is not None and bool(self._plan.refusals)
+        self._run_btn.setEnabled(ok and not blocked and self._thread is None)
         self._config_widget.set_skeleton_ids(self._current_skeleton_ids())
 
     def _on_trial_changed(self) -> None:
         trial_id = self._current_trial_id()
+        data = self._trial_combo.currentData()
+        without_trial = isinstance(data, dict) and "sequence_id" in data
         self._people_table.setRowCount(0)
-        if trial_id is not None:
+        self._set_trial_default_chk.setEnabled(not without_trial)
+        if without_trial:
+            self._sequence_cameras = []
+            self._add_person_btn.setVisible(False)
+            self._insert_sequence_row(data)
+        elif trial_id is not None:
             capture_id = self._capture_id_for_trial(trial_id)
             persons = list_persons(self._conn, capture_id) if capture_id else []
             if persons:
@@ -1866,7 +2093,10 @@ class RunTrackerWidget(QWidget):
             self._sequence_cameras = []
         self._config_widget.edit_velocity_cameras_context(self._sequence_cameras)
         self._update_run_btn()
-        self._load_trial_default_config(trial_id)
+        if without_trial:
+            self._load_default_config(capture_id=data["capture_id"])
+        else:
+            self._load_trial_default_config(trial_id)
 
     def _load_trial_default_config(self, trial_id: str | None) -> None:
         """Load *trial_id*'s resolved default tracker config into the config
@@ -1880,7 +2110,10 @@ class RunTrackerWidget(QWidget):
         """
         if self._conn is None or trial_id is None:
             return
-        resolved_id = resolve_default_tracker_config(self._conn, trial_id=trial_id)
+        self._load_default_config(trial_id=trial_id)
+
+    def _load_default_config(self, *, trial_id: str | None = None, capture_id: str | None = None) -> None:
+        resolved_id = resolve_default_tracker_config(self._conn, trial_id=trial_id, capture_id=capture_id)
         row = self._conn.execute(
             "SELECT * FROM tracker_configs WHERE id = ?", (resolved_id,)
         ).fetchone()
@@ -1950,6 +2183,18 @@ class RunTrackerWidget(QWidget):
 
         primary_seq_id, primary_skel_id, time_start_s, time_end_s, _ = people[0]
 
+        self._refresh_plan()
+        plan = self._plan
+        if plan is not None:
+            refusals = list(plan.refusals)
+            if is_debug_build(binary_build_type(binary)):
+                refusals.append(f"{binary} is a debug build. Choose an optimized tracker build.")
+            if refusals:
+                QMessageBox.critical(self, "Cannot run tracker", "\n".join(refusals))
+                return
+            time_start_s, time_end_s = plan.timing.start_s, plan.timing.end_s
+        sync_config_id = plan.timing.sync_config_id if plan else None
+
         err = self._check_sequence_ready(primary_seq_id)
         if err:
             QMessageBox.critical(self, "Cannot run tracker", err)
@@ -1968,7 +2213,19 @@ class RunTrackerWidget(QWidget):
             self._conn, base, is_named=False, **self._config_widget.collect_overrides()
         )
         self._config_widget.sync_stage_overrides(config_id)
+
+        choice_model_path, confidence_scale = None, None
+        if plan is not None and len(people) == 1:
+            if _uses_window_choice(self._conn, config_id):
+                problem = window_choice_problem(self._conn, config_id, seg_run=None)
+                if problem:
+                    QMessageBox.critical(self, "Cannot run tracker", problem)
+                    return
+                choice_model_path, confidence_scale, _ = prepare_window_choice(
+                    self._conn, primary_seq_id, out_dir)
+
         self._maybe_set_trial_default(config_id)
+        self._runs_before = [(p[0], tracking_run_ids(self._conn, p[0])) for p in people]
         self._run_id = None
         self._multi_run_labels = None
 
@@ -1978,6 +2235,7 @@ class RunTrackerWidget(QWidget):
         self._prog_box.setVisible(True)
         self._results_box.setVisible(False)
         self._run_btn.setEnabled(False)
+        self._cancel_btn.setEnabled(True)
 
         if len(people) > 1:
             self._multi_run_labels = [label for _, _, _, _, label in people]
@@ -1993,6 +2251,7 @@ class RunTrackerWidget(QWidget):
                 start_time=time_start_s,
                 end_time=time_end_s,
                 smooth=True,
+                sync_config_id=sync_config_id,
             )
             thread.line_output.connect(self._on_output)
             thread.tracking_finished.connect(self._on_multi_finished)
@@ -2008,12 +2267,15 @@ class RunTrackerWidget(QWidget):
                 start_time=time_start_s,
                 end_time=time_end_s,
                 smooth=True,
+                sync_config_id=sync_config_id,
+                kp_choice_model_path=choice_model_path,
+                kp_confidence_scale=confidence_scale,
             )
             thread.line_output.connect(self._on_output)
             thread.tracking_finished.connect(self._on_finished)
 
-        thread.start()
         self._thread = thread
+        thread.start()
 
     def _check_sequence_ready(self, seq_id: str) -> str | None:
         """Return an error message if the sequence is missing sync or extrinsics, else None."""
@@ -2068,10 +2330,31 @@ class RunTrackerWidget(QWidget):
         else:
             self._log.appendPlainText(line)
 
-    def _on_finished(self, exit_code: int, run_id: str) -> None:
-        self._run_id = run_id or None
+    def _finish_cancelled(self) -> None:
+        """Record a stopped run and return the widget to its idle state."""
+        thread, self._thread = self._thread, None
+        thread.wait()
+        for sequence_id, earlier in self._runs_before:
+            fail_cancelled_runs(self._conn, sequence_id, earlier)
+        self._progress_bar.setValue(0)
+        self._status_label.setText("Cancelled. A partly written run is kept, marked as failed.")
+        self._cancel_btn.setEnabled(False)
+        self._update_run_btn()
+
+    def _ended(self, exit_code: int) -> bool:
+        """Common end of a run; True when it was cancelled and has no results to handle."""
+        if self._thread is not None and self._thread.cancelled and exit_code != 0:
+            self._finish_cancelled()
+            return True
         self._thread = None
-        self._run_btn.setEnabled(True)
+        self._cancel_btn.setEnabled(False)
+        self._update_run_btn()
+        return False
+
+    def _on_finished(self, exit_code: int, run_id: str) -> None:
+        if self._ended(exit_code):
+            return
+        self._run_id = run_id or None
 
         if exit_code != 0:
             self._progress_bar.setValue(0)
@@ -2088,8 +2371,8 @@ class RunTrackerWidget(QWidget):
             self.run_finished.emit(self._run_id)
 
     def _on_multi_finished(self, exit_code: int, run_ids: list) -> None:
-        self._thread = None
-        self._run_btn.setEnabled(True)
+        if self._ended(exit_code):
+            return
 
         if exit_code != 0:
             self._progress_bar.setValue(0)
@@ -2243,12 +2526,12 @@ class RunTrackerDialog(QDialog):
         # Wide enough for the widest Hierarchical-solver-tab-included config
         # tab strip (West-positioned, horizontal labels -- see
         # _HorizontalTabBar) to show every tab name at once instead of
-        # falling back to scroll arrows; tall enough for its 8 tab rows plus
-        # the People/Run groups above and the Run button below without
-        # needing an immediate manual resize.
+        # falling back to scroll arrows; tall enough, screen permitting, for
+        # the whole setup part, the "Timing and cameras" box and the Run
+        # button without needing an immediate manual resize.
         self.setMinimumWidth(900)
         self.setMinimumHeight(700)
-        self.resize(980, 820)
+        self.resize(980, min(920, self.screen().availableGeometry().height() - 40))
 
         self._widget = RunTrackerWidget()
         self._widget.set_session(conn, session_path)
@@ -2261,6 +2544,16 @@ class RunTrackerDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(self._widget, 1)
         layout.addWidget(buttons)
+
+    def done(self, result: int) -> None:
+        """Closing during a run cancels it, after confirmation."""
+        if self._widget.is_running():
+            answer = QMessageBox.question(
+                self, "Tracker is running", "Closing this dialog cancels the tracker run. Cancel it?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self._widget.cancel(wait=True)
+        super().done(result)
 
 
 class ObjectRunTrackerDialog(QDialog):

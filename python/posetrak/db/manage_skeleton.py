@@ -214,6 +214,12 @@ def seed_default_skeletons(conn: sqlite3.Connection) -> list[str]:
     return ids
 
 
+def skeleton_yaml(conn: sqlite3.Connection, skeleton_id: str) -> str | None:
+    """The YAML of a skeleton, or None if there is no such skeleton."""
+    row = conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone()
+    return row[0] if row else None
+
+
 def list_skeletons(registry: sqlite3.Connection) -> list[sqlite3.Row]:
     """Return all skeleton rows from the registry, ordered by creation time.
 

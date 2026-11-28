@@ -151,6 +151,15 @@ class SyncConfigRepository:
             raise SyncLoadError("Unknown sync configuration", code="unknown_config")
         return row[0], row[1]
 
+    def is_legacy(self, config_id):
+        """False only for a stored configuration in a time-map format."""
+        if config_id is None:
+            return True
+        try:
+            return self._header(config_id)[1] == LEGACY
+        except SyncLoadError:
+            return True
+
     def list_capture_configs(self, capture_id):
         """Every configuration of the capture, oldest first."""
         rows = self._connection.execute(

@@ -58,6 +58,7 @@ from posetrak.cli.track import (
 )
 from posetrak.db.manage_config import (
     BASELINE_CONFIG_ID,
+    BASELINE_CONFIG_VALUES,
     edit_config,
     list_configs,
     resolve_default_tracker_config,
@@ -227,8 +228,9 @@ class NumericLineEdit(QLineEdit):
         self.setText(f"{value:.{self._decimals}f}")
 
 
-def _numeric(default: float, mn: float, mx: float, decimals: int) -> NumericLineEdit:
-    return NumericLineEdit(default, mn, mx, decimals)
+def _numeric(mn: float, mx: float, decimals: int) -> NumericLineEdit:
+    """A tracker-config field; TrackerConfigWidget gives it its initial value."""
+    return NumericLineEdit(0.0, mn, mx, decimals)
 
 
 # ---------------------------------------------------------------------------
@@ -317,10 +319,9 @@ class TrackerConfigWidget(QWidget):
         super().__init__(parent)
         self._conn: sqlite3.Connection | None = None
         self._skeleton_ids: list[str] = []
-        # Which named tracker_configs row (if any) this widget was last
-        # loaded from / saved as -- see _open_load_config_dialog()/
-        # _open_save_as_dialog()/load_config_row(). None means "factory
-        # defaults" (manage_config.BASELINE_CONFIG_ID).
+        # The tracker_configs row this widget was last loaded from / saved as --
+        # see load_default()/_open_load_config_dialog()/_open_save_as_dialog().
+        # None means "factory defaults" (manage_config.BASELINE_CONFIG_ID).
         self.loaded_config_id: str | None = None
         self.loaded_config_name: str | None = None
         # Snapshot of collect_config_overrides()/collect_stage_snapshot() at
@@ -329,7 +330,20 @@ class TrackerConfigWidget(QWidget):
         # _is_dirty()/_update_config_status_label()) instead of always
         # saying "Based on X" regardless of whether X's values still match.
         self._loaded_snapshot: dict | None = None
-        self._loaded_stage_snapshot: tuple = ()
+        self._loaded_stage_snapshot: tuple | None = None
+        # (trial id, capture id) whose default this widget follows, and the
+        # skeletons and config id it was last resolved for -- see load_default().
+        self._default_scope: tuple[str | None, str | None] | None = None
+        self._default_skeleton_ids: list[str] = []
+        self._default_id: str | None = None
+        # False once the user has loaded or saved a configuration: a change of
+        # default then leaves it in place.
+        self._loaded_is_default = False
+        # The user's hierarchical-solver choice (None: not edited) and stage
+        # rows by group, kept across changes of default, also across one whose
+        # skeletons have no such group.
+        self._edited_hierarchical: bool | None = None
+        self._edited_stage_rows: dict[str, tuple[bool, list[str]]] = {}
 
         # ---- Load/save bar ------------------------------------------------
         self._config_status_label = QLabel()
@@ -354,46 +368,46 @@ class TrackerConfigWidget(QWidget):
         config_header.addWidget(save_as_config_btn)
 
         # ---- Tabs -----------------------------------------------------
-        self._proc_noise_std  = _numeric(0.1,   0.0, 1000.0, 4)
-        self._proc_vel_noise  = _numeric(0.5,   0.0, 1000.0, 4)
-        self._vel_half_life   = _numeric(0.25,  0.0,   10.0, 4)
+        self._proc_noise_std  = _numeric(0.0, 1000.0, 4)
+        self._proc_vel_noise  = _numeric(0.0, 1000.0, 4)
+        self._vel_half_life   = _numeric(0.0,   10.0, 4)
 
-        self._vel_noise_gain_joint = _numeric(0.0, 0.0, 100.0, 3)
+        self._vel_noise_gain_joint = _numeric(0.0, 100.0, 3)
         self._vel_noise_gain_joint.setToolTip(
             "Adaptive process noise (Phase 1): scales each joint DOF's own process noise\n"
             "by (1 + gain * |its velocity| / reference velocity). 0 = disabled (static noise,\n"
             "matches pre-Phase-1 behaviour)."
         )
-        self._vel_noise_ref_joint = _numeric(1.0, 1.0e-3, 1000.0, 3)
+        self._vel_noise_ref_joint = _numeric(1.0e-3, 1000.0, 3)
         self._vel_noise_ref_joint.setToolTip("Reference velocity for the joint gain above (rad/s).")
-        self._vel_noise_gain_root = _numeric(0.0, 0.0, 100.0, 3)
+        self._vel_noise_gain_root = _numeric(0.0, 100.0, 3)
         self._vel_noise_gain_root.setToolTip(
             "Same as the joint gain above, but for the root's position/orientation DOFs\n"
             "(separate knob: root moves in metres/rad, joints in radians)."
         )
-        self._vel_noise_ref_root = _numeric(1.0, 1.0e-3, 1000.0, 3)
+        self._vel_noise_ref_root = _numeric(1.0e-3, 1000.0, 3)
         self._vel_noise_ref_root.setToolTip(
             "Reference velocity for the root gain above (m/s for position, rad/s for orientation)."
         )
-        self._vel_noise_gain_proximal = _numeric(0.0, 0.0, 100.0, 3)
+        self._vel_noise_gain_proximal = _numeric(0.0, 100.0, 3)
         self._vel_noise_gain_proximal.setToolTip(
             "Independent adaptive process noise gain for ADAPTIVE_NOISE_PROXIMAL_JOINTS\n"
             "(shoulder/upper_arm/forearm, hip/knee) -- excluded from the torso gain above\n"
             "to avoid over-loosening fast normal gestures, so give them their own,\n"
             "separately-tuned gain here instead of none at all. 0 = disabled."
         )
-        self._vel_noise_ref_proximal = _numeric(1.0, 1.0e-3, 1000.0, 3)
+        self._vel_noise_ref_proximal = _numeric(1.0e-3, 1000.0, 3)
         self._vel_noise_ref_proximal.setToolTip(
             "Reference velocity for the proximal-limb gain above (rad/s)."
         )
-        self._vel_noise_gain_distal = _numeric(0.0, 0.0, 100.0, 3)
+        self._vel_noise_gain_distal = _numeric(0.0, 100.0, 3)
         self._vel_noise_gain_distal.setToolTip(
             "Independent adaptive process noise gain for ADAPTIVE_NOISE_DISTAL_JOINTS\n"
             "(wrist/hand/fingers, ankle/foot/toe) -- kept separate from the proximal scope\n"
             "above since distal joints are typically more accurate but move faster, so\n"
             "warrant their own (likely higher) reference velocity. 0 = disabled."
         )
-        self._vel_noise_ref_distal = _numeric(1.0, 1.0e-3, 1000.0, 3)
+        self._vel_noise_ref_distal = _numeric(1.0e-3, 1000.0, 3)
         self._vel_noise_ref_distal.setToolTip(
             "Reference velocity for the distal-limb gain above (rad/s)."
         )
@@ -407,38 +421,38 @@ class TrackerConfigWidget(QWidget):
             ref.setEnabled(False)
             gain.valueChanged.connect(lambda v, r=ref: r.setEnabled(v > 0.0))
 
-        self._pose_reg_equal_split = _numeric(0.0, 0.0, 10.0, 4)
+        self._pose_reg_equal_split = _numeric(0.0, 10.0, 4)
         self._pose_reg_equal_split.setToolTip(
             "Pose regularization: pseudo-measurement pulling POSE_REG_SPINE_CHAIN's joint\n"
             "angles toward each other, per axis (stiffness = this std, radians; smaller =\n"
             "stronger pull). 0 = disabled."
         )
-        self._pose_reg_rest_pose = _numeric(0.0, 0.0, 10.0, 4)
+        self._pose_reg_rest_pose = _numeric(0.0, 10.0, 4)
         self._pose_reg_rest_pose.setToolTip(
             "Pose regularization: pseudo-measurement pulling POSE_REG_SPINE_CHAIN's joint\n"
             "angles toward zero, per axis (stiffness = this std, radians). 0 = disabled."
         )
 
-        self._soft_limit_margin = _numeric(0.0, 0.0, 1.5, 4)
+        self._soft_limit_margin = _numeric(0.0, 1.5, 4)
         self._soft_limit_margin.setToolTip(
             "Soft joint-limit repulsion: width (radians) of the soft zone just inside\n"
             "each SOFT_LIMIT_JOINT_NAMES axis's hard limit. Only matters if the noise std\n"
             "below is nonzero."
         )
-        self._soft_limit_noise_std = _numeric(0.0, 0.0, 10.0, 4)
+        self._soft_limit_noise_std = _numeric(0.0, 10.0, 4)
         self._soft_limit_noise_std.setToolTip(
             "Soft joint-limit repulsion: pseudo-measurement pulling SOFT_LIMIT_JOINT_NAMES's\n"
             "joint angles away from their own hard limits once inside the margin above\n"
             "(stiffness = this std, radians; smaller = stronger pull). 0 = disabled."
         )
 
-        self._nis_feedback_threshold = _numeric(1.5, 0.1, 100.0, 2)
+        self._nis_feedback_threshold = _numeric(0.1, 100.0, 2)
         self._nis_feedback_threshold.setToolTip(
             "NIS-feedback safety net (Mechanism B): windowed NIS/DOF for the 'core' and\n"
             "'limbs' scopes above this triggers a temporary process-noise multiplier.\n"
             "Only takes effect if 'Enable NIS feedback' is checked."
         )
-        self._nis_feedback_max_mult = _numeric(10.0, 1.0, 1000.0, 1)
+        self._nis_feedback_max_mult = _numeric(1.0, 1000.0, 1)
         self._nis_feedback_max_mult.setToolTip("Cap on the variance-domain multiplier above.")
         self._nis_feedback_enabled = QCheckBox()
         self._nis_feedback_enabled.setToolTip(
@@ -451,10 +465,10 @@ class TrackerConfigWidget(QWidget):
         self._nis_feedback_threshold.setEnabled(False)
         self._nis_feedback_max_mult.setEnabled(False)
 
-        self._pose_noise      = _numeric(0.0,   0.0, 1.0e6,  2)
-        self._calib_noise     = _numeric(60.0,  0.0, 1.0e6,  2)
-        self._outlier_thresh  = _numeric(4.0,   0.1,   50.0, 2)
-        self._tracker_fps     = _numeric(120.0, 1.0,  500.0, 1)
+        self._pose_noise      = _numeric(0.0, 1.0e6,  2)
+        self._calib_noise     = _numeric(0.0, 1.0e6,  2)
+        self._outlier_thresh  = _numeric(0.1,   50.0, 2)
+        self._tracker_fps     = _numeric(1.0,  500.0, 1)
 
         self._vel_cam_label = QLabel("None")
         vel_cam_edit_btn = QPushButton("Edit…")
@@ -467,19 +481,18 @@ class TrackerConfigWidget(QWidget):
         self._velocity_cam_indices: set[int] = set()
 
         self._use_relative = QCheckBox()
-        self._use_relative.setChecked(False)
         self._use_relative.setToolTip(
             "Emit child-minus-parent pixel observations alongside absolute positions.\n"
             "Calibration error cancels in the difference; requires pose_noise_std > 0."
         )
-        self._relative_min_conf = _numeric(0.5, 0.0, 1.0, 2)
+        self._relative_min_conf = _numeric(0.0, 1.0, 2)
         self._relative_min_conf.setToolTip(
             "Minimum keypoint confidence for both child and parent to form a relative pair."
         )
         self._use_relative.toggled.connect(self._relative_min_conf.setEnabled)
         self._relative_min_conf.setEnabled(False)
 
-        self._cross_pair_max_px = _numeric(0.0, 0.0, 9999.0, 1)
+        self._cross_pair_max_px = _numeric(0.0, 9999.0, 1)
         self._cross_pair_max_px.setToolTip(
             "Pixel radius for spatial cross-pair relative observations.\n"
             "Pairs of visible markers within this distance and > 2 skeleton hops apart\n"
@@ -487,7 +500,6 @@ class TrackerConfigWidget(QWidget):
         )
         self._cross_pair_max_n = QSpinBox()
         self._cross_pair_max_n.setRange(1, 999)
-        self._cross_pair_max_n.setValue(10)
         self._cross_pair_max_n.setToolTip(
             "Maximum spatial cross-pairs per frame per camera (closest pairs kept)."
         )
@@ -496,20 +508,19 @@ class TrackerConfigWidget(QWidget):
         )
         self._cross_pair_max_n.setEnabled(False)
 
-        self._cross_person_max_world_mm = _numeric(0.0, 0.0, 99999.0, 1)
+        self._cross_person_max_world_mm = _numeric(0.0, 99999.0, 1)
         self._cross_person_max_world_mm.setToolTip(
             "3D world-space marker-pair distance gate (mm) for cross-person\n"
             "PAIR_DIFF anchoring between people tracked together below\n"
             "(e.g. ukemi throws, handshakes). 0 = disabled (Phase 5)."
         )
-        self._cross_person_min_conf = _numeric(0.5, 0.0, 1.0, 2)
+        self._cross_person_min_conf = _numeric(0.0, 1.0, 2)
         self._cross_person_min_conf.setToolTip(
             "Minimum keypoint confidence for both people's detections to form\n"
             "a cross-person anchor."
         )
         self._cross_person_max_n = QSpinBox()
         self._cross_person_max_n.setRange(1, 999)
-        self._cross_person_max_n.setValue(10)
         self._cross_person_max_n.setToolTip(
             "Maximum cross-person anchor observations per person pair per\n"
             "camera per frame (closest pairs kept)."
@@ -633,7 +644,11 @@ class TrackerConfigWidget(QWidget):
         self._config_tabs.currentChanged.connect(self._on_config_tab_changed)
 
         root = QVBoxLayout(self)
+        self._default_note = QLabel()
+        self._default_note.setWordWrap(True)
+        self._default_note.setVisible(False)
         root.addLayout(config_header)
+        root.addWidget(self._default_note)
         root.addWidget(self._config_tabs, 1)
 
         # Generic dirty-tracking: any tuning field changing should flip the
@@ -649,6 +664,7 @@ class TrackerConfigWidget(QWidget):
         for w in self.findChildren(QSpinBox):
             w.valueChanged.connect(self._update_config_status_label)
 
+        self._apply_config_row(BASELINE_CONFIG_VALUES)
         self._update_config_status_label()
         self._refresh_summary()
 
@@ -661,26 +677,121 @@ class TrackerConfigWidget(QWidget):
 
     def set_skeleton_ids(self, skeleton_ids: list[str]) -> None:
         """Skeletons currently in play, for Hierarchical solver stage
-        discovery -- pushed by the caller (RunTrackerWidget's people table),
-        not queried by this widget, since it has no notion of "people" of
-        its own (DefaultConfigDialog never calls this)."""
-        self._skeleton_ids = skeleton_ids
+        discovery and the default config -- pushed by the caller
+        (RunTrackerWidget's people table), not queried by this widget, since it
+        has no notion of "people" of its own.
 
-    def load_config_row(self, config_id: str, name: str | None, row: sqlite3.Row) -> None:
+        When load_default() is in effect and the new skeletons have another
+        default, that default is loaded with the user's edits kept on top; a
+        configuration the user loaded or saved stays in place. A note says
+        which of the two was kept.
+        """
+        self._skeleton_ids = skeleton_ids
+        ids = sorted(skeleton_ids)
+        if self._default_scope is None or not ids or ids == self._default_skeleton_ids:
+            return
+        config_id, name, row = self._resolve_default(ids)
+        if config_id != self._default_id:
+            self._default_id = config_id
+            self._follow_default(config_id, name, row)
+
+    def load_default(
+        self, *, trial_id: str | None = None, capture_id: str | None = None,
+        skeleton_ids: list[str],
+    ) -> None:
+        """Load the default config of a trial or capture for *skeleton_ids*
+        (manage_config.resolve_default_tracker_config()), discarding edits."""
+        self._default_scope = (trial_id, capture_id)
+        self._skeleton_ids = skeleton_ids
+        self._default_id, name, row = self._resolve_default(sorted(skeleton_ids))
+        self._forget_stage_edits()
+        self.load_config_row(self._default_id, name, row, is_default=True)
+
+    def forget_default(self) -> None:
+        """Stop following a default, until the next load_default()."""
+        self._default_scope = None
+
+    def _forget_stage_edits(self) -> None:
+        self._edited_hierarchical = None
+        self._edited_stage_rows = {}
+
+    def _resolve_default(self, skeleton_ids: list[str]) -> tuple[str, str | None, sqlite3.Row]:
+        self._default_skeleton_ids = skeleton_ids
+        trial_id, capture_id = self._default_scope
+        config_id = resolve_default_tracker_config(
+            self._conn, trial_id=trial_id, capture_id=capture_id, skeleton_ids=skeleton_ids)
+        row = self._conn.execute("SELECT * FROM tracker_configs WHERE id = ?", (config_id,)).fetchone()
+        return config_id, row["name"] if row["is_named"] else None, row
+
+    def _follow_default(self, config_id: str, name: str | None, row: sqlite3.Row) -> None:
+        label = name or "(unnamed snapshot)"
+        if not self._loaded_is_default:
+            self._show_default_note(
+                f"The default for these skeletons is now {label}; kept the configuration you chose.")
+            return
+        edits = self._edited_overrides()
+        if self._collect_stage_snapshot() != self._loaded_stage_snapshot:
+            self._edited_hierarchical = self._hierarchical_enabled.isChecked()
+            self._edited_stage_rows.update(self._stage_rows())
+        elif self._loaded_stage_snapshot is not None:
+            self._forget_stage_edits()  # the stages are as the default has them
+        # else: a default without stages cannot show an earlier choice to switch them off
+        self.load_config_row(config_id, name, row, is_default=True)
+        if edits:
+            encoded = {k: json.dumps(v) if isinstance(v, list) else v for k, v in edits.items()}
+            self._apply_config_row({**dict(row), **encoded})
+        if self._edited_hierarchical is not None:
+            self._restore_stages(self._edited_hierarchical)
+        kept = list(edits)
+        if self._collect_stage_snapshot() != self._loaded_stage_snapshot:
+            kept.append("hierarchical solver stages")
+        if not kept:
+            return
+        self._show_default_note(f"Default changed to {label}; kept your edits: {', '.join(kept)}.")
+        self._update_config_status_label()
+        self._refresh_summary()
+
+    def _show_default_note(self, text: str) -> None:
+        self._default_note.setText(text)
+        self._default_note.setVisible(bool(text))
+
+    def load_config_row(
+        self, config_id: str, name: str | None, row: sqlite3.Row, *, is_default: bool = False,
+    ) -> None:
         """Apply an already-fetched tracker_configs row and record it as
-        loaded -- for a caller (DefaultConfigDialog) that resolves which row
-        to start from itself, rather than going through the "Load…" picker.
+        loaded. *is_default*: the row is the resolved default, which
+        set_skeleton_ids() may replace by another default.
         """
         self._apply_config_row(row)
         self.loaded_config_id = config_id
         self.loaded_config_name = name
+        self._loaded_is_default = is_default
+        self._show_default_note("")
         self._load_stage_overrides(config_id)
         self._capture_loaded_snapshot()
         self._update_config_status_label()
         self._refresh_summary()
 
     def collect_overrides(self) -> dict:
-        return self._collect_config_overrides()
+        """The edit_config() overrides that turn the loaded config into the tab
+        values: only what differs from the loaded row's, so that an untouched
+        field keeps the stored value exactly (NULL, more decimals than the field
+        shows, joint lists the tabs cannot express). Everything if no row is
+        loaded.
+        """
+        if self._loaded_snapshot is None:
+            return self._collect_config_overrides()
+        overrides = self._edited_overrides()
+        if self._loaded_stage_snapshot is not None and not self._hierarchical_enabled.isChecked():
+            # A hierarchical config restricts its parent stage to some joint
+            # groups; without stages the whole skeleton has to be tracked.
+            overrides["active_joint_groups"] = []
+        return overrides
+
+    def _edited_overrides(self) -> dict:
+        loaded = self._loaded_snapshot or {}
+        return {k: v for k, v in self._collect_config_overrides().items()
+                if k not in loaded or v != loaded[k]}
 
     def sync_stage_overrides(self, config_id: str) -> None:
         self._sync_stage_overrides(config_id)
@@ -781,23 +892,38 @@ class TrackerConfigWidget(QWidget):
             or self._collect_stage_snapshot() != self._loaded_stage_snapshot
         )
 
-    def _collect_stage_snapshot(self) -> tuple:
-        """Serialize the stage table's current enabled rows + override text,
-        for _is_dirty() -- deliberately independent of dict/JSON ordering
-        concerns _collect_config_overrides() doesn't have to worry about."""
+    def _collect_stage_snapshot(self) -> tuple | None:
+        """The stage table's enabled rows and their override text, or None when
+        the hierarchical solver is off."""
         if not self._hierarchical_enabled.isChecked():
-            return ()
-        rows = []
+            return None
+        return tuple(sorted(
+            (group, tuple(values)) for group, (on, values) in self._stage_rows().items() if on))
+
+    def _stage_rows(self) -> dict[str, tuple[bool, list[str]]]:
+        """Group name -> (enabled, override texts) of every stage table row."""
+        return {
+            self._stage_table.item(i, 1).text(): (
+                self._stage_row_enabled(i),
+                [self._stage_table.cellWidget(i, 2 + j).text().strip()
+                 for j in range(len(_STAGE_OVERRIDE_COLUMNS))],
+            )
+            for i in range(self._stage_table.rowCount())
+        }
+
+    def _restore_stages(self, hierarchical: bool) -> None:
+        """Put the user's stage selection back on top of a newly loaded config."""
+        self._hierarchical_enabled.blockSignals(True)
+        self._hierarchical_enabled.setChecked(hierarchical)
+        self._hierarchical_enabled.blockSignals(False)
+        self._refresh_stage_table()
         for i in range(self._stage_table.rowCount()):
-            if not self._stage_row_enabled(i):
+            saved = self._edited_stage_rows.get(self._stage_table.item(i, 1).text())
+            if saved is None:
                 continue
-            group = self._stage_table.item(i, 1).text()
-            values = []
-            for j, (_field, _label) in enumerate(_STAGE_OVERRIDE_COLUMNS):
-                edit = self._stage_table.cellWidget(i, 2 + j)
-                values.append(edit.text().strip() if edit else "")
-            rows.append((group, tuple(values)))
-        return tuple(sorted(rows))
+            self._stage_table.cellWidget(i, 0).findChild(QCheckBox).setChecked(saved[0])
+            for j, text in enumerate(saved[1]):
+                self._stage_table.cellWidget(i, 2 + j).setText(text)
 
     def _open_load_config_dialog(self) -> None:
         if self._conn is None:
@@ -827,8 +953,10 @@ class TrackerConfigWidget(QWidget):
             return
         base = self.loaded_config_id or BASELINE_CONFIG_ID
         new_id = edit_config(self._conn, base, is_named=True, name=name,
-                             **self._collect_config_overrides())
+                             **self.collect_overrides())
         self._sync_stage_overrides(new_id)
+        self._loaded_is_default = False
+        self._show_default_note("")
         self.loaded_config_id = new_id
         self.loaded_config_name = name
         self._capture_loaded_snapshot()
@@ -882,7 +1010,7 @@ class TrackerConfigWidget(QWidget):
         self._soft_limit_margin.setValue(float(g("soft_limit_margin_rad", 0.0)))
         self._soft_limit_noise_std.setValue(float(g("soft_limit_noise_std", 0.0)))
 
-        self._nis_feedback_enabled.setChecked(bool(g("nis_feedback_scopes")))
+        self._nis_feedback_enabled.setChecked(bool(json.loads(g("nis_feedback_scopes", "[]"))))
         self._nis_feedback_threshold.setValue(float(g("nis_feedback_threshold", 1.5)))
         self._nis_feedback_max_mult.setValue(float(g("nis_feedback_max_multiplier", 10.0)))
 
@@ -1160,10 +1288,13 @@ class TrackerConfigWidget(QWidget):
 
     def _sync_stage_overrides(self, config_id: str) -> None:
         """Replace *config_id*'s tracker_config_stages rows with the stage
-        table's current values. Always deletes first: edit_config() already
-        copied the base config's own stage rows forward (if any), and this
-        run's stage selection may add, drop, or re-tune any of them.
+        table's current values, if they differ from the loaded config's.
+        Otherwise the rows edit_config() copied from it stay as they are.
+        Deletes first: the new selection may add, drop, or re-tune any of them.
         """
+        if (self._loaded_snapshot is not None
+                and self._collect_stage_snapshot() == self._loaded_stage_snapshot):
+            return
         with self._conn:
             self._conn.execute(
                 "DELETE FROM tracker_config_stages WHERE tracker_config_id = ?", (config_id,)
@@ -2068,6 +2199,7 @@ class RunTrackerWidget(QWidget):
         trial_id = self._current_trial_id()
         data = self._trial_combo.currentData()
         without_trial = isinstance(data, dict) and "sequence_id" in data
+        self._config_widget.forget_default()
         self._people_table.setRowCount(0)
         self._set_trial_default_chk.setEnabled(not without_trial)
         if without_trial:
@@ -2094,33 +2226,19 @@ class RunTrackerWidget(QWidget):
         self._config_widget.edit_velocity_cameras_context(self._sequence_cameras)
         self._update_run_btn()
         if without_trial:
-            self._load_default_config(capture_id=data["capture_id"])
+            self._config_widget.load_default(
+                capture_id=data["capture_id"], skeleton_ids=self._current_skeleton_ids())
         else:
             self._load_trial_default_config(trial_id)
 
     def _load_trial_default_config(self, trial_id: str | None) -> None:
-        """Load *trial_id*'s resolved default tracker config into the config
-        widget, so a run started without touching Load…/a saved config
-        starts from the trial's own tuned default rather than silently
-        falling back to factory defaults -- see
-        manage_config.resolve_default_tracker_config(). Called after
-        _update_run_btn() has already pushed this trial's skeleton
-        selection, so the Hierarchical solver tab can discover the right
-        stage groups for the loaded default's stage rows (if any).
+        """Load *trial_id*'s default tracker config for the included people's
+        skeletons into the config widget -- see TrackerConfigWidget.load_default().
+        Called after _update_run_btn() has built the people table.
         """
         if self._conn is None or trial_id is None:
             return
-        self._load_default_config(trial_id=trial_id)
-
-    def _load_default_config(self, *, trial_id: str | None = None, capture_id: str | None = None) -> None:
-        resolved_id = resolve_default_tracker_config(self._conn, trial_id=trial_id, capture_id=capture_id)
-        row = self._conn.execute(
-            "SELECT * FROM tracker_configs WHERE id = ?", (resolved_id,)
-        ).fetchone()
-        if row is None:
-            return
-        name = row["name"] if row["is_named"] else None
-        self._config_widget.load_config_row(resolved_id, name, row)
+        self._config_widget.load_default(trial_id=trial_id, skeleton_ids=self._current_skeleton_ids())
 
     def _maybe_set_trial_default(self, config_id: str) -> None:
         """If "Set as trial default" is checked, repoint the current
@@ -2697,8 +2815,12 @@ class ObjectRunTrackerDialog(QDialog):
         root.addWidget(self._prog_box)
         root.addWidget(buttons)
 
-        if self._skeletons:
-            self._on_skeleton_changed(0)
+        info = sequence_run_info(conn, sequence_id)
+        if info is not None:
+            skeleton_id = self._skeleton_combo.currentData()
+            self._config_widget.load_default(
+                trial_id=info["trial_id"], capture_id=info["shot_id"],
+                skeleton_ids=[skeleton_id] if skeleton_id else [])
 
     def _on_skeleton_changed(self, index: int) -> None:
         skel_id = self._skeleton_combo.itemData(index)
@@ -2858,8 +2980,6 @@ class DefaultConfigDialog(QDialog):
         self.setMinimumHeight(420)
         self.resize(640, 600)
 
-        from posetrak.db.manage_config import resolve_default_tracker_config
-
         resolved_id = resolve_default_tracker_config(
             conn, trial_id=trial_id, capture_id=capture_id
         )
@@ -2926,8 +3046,6 @@ def build_default_config_row(
     copy-on-write" rule -- "Change…" is not an edit, so it isn't bound by
     that rule).
     """
-    from posetrak.db.manage_config import resolve_default_tracker_config, set_default_tracker_config
-
     row_widget = QWidget(parent)
     row = QHBoxLayout(row_widget)
     row.setContentsMargins(0, 0, 0, 0)

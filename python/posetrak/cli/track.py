@@ -5,7 +5,6 @@
 """track.py — CLI commands for listing and exporting tracking runs."""
 from __future__ import annotations
 
-import datetime
 import json
 import sqlite3
 import sys
@@ -15,8 +14,12 @@ from pathlib import Path
 import click
 
 from posetrak.cli._output import fail, print_record, print_table
-from posetrak.db.db import generate_id, open_session, resolve_id_prefix
-from posetrak.db.manage_config import resolve_default_tracker_config
+from posetrak.db.db import open_session, resolve_id_prefix
+from posetrak.db.manage_config import (
+    edit_config,
+    resolve_default_tracker_config,
+    resolve_sequence_default_tracker_config,
+)
 from posetrak.export.bvh import export_bvh
 from posetrak.export.gltf import export_gltf
 from posetrak.export.usd import export_usd
@@ -44,23 +47,6 @@ def track_group() -> None:
 # ---------------------------------------------------------------------------
 # Config helpers for track run
 # ---------------------------------------------------------------------------
-
-# Defaults match the RunTrackerWidget UI defaults.
-_CONFIG_DEFAULTS: dict = {
-    "process_noise_std": 0.1,
-    "process_noise_vel_std": 0.5,
-    "velocity_half_life_s": 0.25,
-    "measurement_noise_std": 60.0,
-    "pose_noise_std": 0.0,
-    "outlier_threshold": 4.0,
-    "tracker_fps": 120.0,
-    "use_relative_observations": 0,
-    "relative_min_confidence": None,
-    "cross_pair_max_px": None,
-    "cross_pair_max_n": None,
-    "velocity_mode_camera_ids": None,
-}
-
 
 @dataclass(frozen=True)
 class RunTiming:
@@ -125,7 +111,7 @@ def _get_sequence_cameras(conn: sqlite3.Connection, sync_config_id: str, sequenc
 def _build_run_config(
     conn: sqlite3.Connection,
     *,
-    base_config_id: str | None,
+    base_config_id: str,
     process_noise_std: float | None,
     process_noise_vel_std: float | None,
     velocity_half_life_s: float | None,
@@ -140,48 +126,10 @@ def _build_run_config(
     velocity_cam_labels: list[str] | None,
     sequence_cameras: list[str],
 ) -> str:
-    """Insert a tracker_configs row into *conn* and return its ID.
-
-    Starts from ``_CONFIG_DEFAULTS``, overlays the base config if provided,
-    then overlays any non-None CLI arguments.
+    """Insert the run's tracker_configs row into *conn* and return its ID: a copy of the
+    base config and its stage rows, with the non-None CLI arguments applied.
     """
-    vals = dict(_CONFIG_DEFAULTS)
-
-    if base_config_id is not None:
-        row = conn.execute(
-            "SELECT * FROM tracker_configs WHERE id = ?", (base_config_id,)
-        ).fetchone()
-        if row is None:
-            raise ValueError(f"Config '{base_config_id}' not found in session DB.")
-        for col in _CONFIG_DEFAULTS:
-            db_val = row[col]
-            if db_val is not None:
-                vals[col] = db_val
-
-    # Apply CLI overrides
-    if process_noise_std is not None:
-        vals["process_noise_std"] = process_noise_std
-    if process_noise_vel_std is not None:
-        vals["process_noise_vel_std"] = process_noise_vel_std
-    if velocity_half_life_s is not None:
-        vals["velocity_half_life_s"] = velocity_half_life_s
-    if measurement_noise_std is not None:
-        vals["measurement_noise_std"] = measurement_noise_std
-    if pose_noise_std is not None:
-        vals["pose_noise_std"] = pose_noise_std
-    if outlier_threshold is not None:
-        vals["outlier_threshold"] = outlier_threshold
-    if tracker_fps is not None:
-        vals["tracker_fps"] = tracker_fps
-    if use_relative_obs:
-        vals["use_relative_observations"] = 1
-    if relative_min_conf is not None:
-        vals["relative_min_confidence"] = relative_min_conf
-    if cross_pair_radius is not None:
-        vals["cross_pair_max_px"] = cross_pair_radius if cross_pair_radius > 0 else None
-    if cross_pair_max_n is not None:
-        vals["cross_pair_max_n"] = cross_pair_max_n
-
+    velocity_ids: list[int] | None = None
     if velocity_cam_labels is not None:
         label_to_idx = {label: i for i, label in enumerate(sequence_cameras)}
         unknown = [lb for lb in velocity_cam_labels if lb not in label_to_idx]
@@ -190,75 +138,24 @@ def _build_run_config(
                 f"Unknown velocity camera labels: {unknown}. "
                 f"Available: {sequence_cameras}"
             )
-        indices = sorted(label_to_idx[lb] for lb in velocity_cam_labels)
-        vals["velocity_mode_camera_ids"] = json.dumps(indices) if indices else None
+        velocity_ids = sorted(label_to_idx[lb] for lb in velocity_cam_labels)
 
-    config_id = generate_id()
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with conn:
-        conn.execute(
-            "INSERT INTO tracker_configs"
-            " (id, name, parent_id, created_at,"
-            "  process_noise_std, process_noise_vel_std, velocity_half_life_s,"
-            "  measurement_noise_std, pose_noise_std, outlier_threshold, tracker_fps,"
-            "  velocity_mode_camera_ids, use_relative_observations, relative_min_confidence,"
-            "  cross_pair_max_px, cross_pair_max_n)"
-            " VALUES (?, 'cli-run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                config_id, base_config_id, now,
-                vals["process_noise_std"],
-                vals["process_noise_vel_std"],
-                vals["velocity_half_life_s"],
-                vals["measurement_noise_std"],
-                vals["pose_noise_std"],
-                vals["outlier_threshold"],
-                vals["tracker_fps"],
-                vals["velocity_mode_camera_ids"],
-                vals["use_relative_observations"],
-                vals["relative_min_confidence"],
-                vals["cross_pair_max_px"],
-                vals["cross_pair_max_n"],
-            ),
-        )
-        if base_config_id is not None:
-            _copy_remaining_config_columns(conn, base_config_id, config_id)
-            _copy_config_stages(conn, base_config_id, config_id)
-    return config_id
-
-
-def _copy_config_stages(conn: sqlite3.Connection, base_config_id: str, new_config_id: str) -> None:
-    """Copy the base config's tracker_config_stages rows, so a run made from a hierarchical
-    config is hierarchical (the presence of stage rows selects hierarchical mode)."""
-    cols = [r[1] for r in conn.execute("PRAGMA table_info(tracker_config_stages)") if r[1] != "tracker_config_id"]
-    conn.execute(
-        f"INSERT INTO tracker_config_stages (tracker_config_id, {', '.join(cols)})"
-        f" SELECT ?, {', '.join(cols)} FROM tracker_config_stages WHERE tracker_config_id = ?",
-        (new_config_id, base_config_id),
-    )
-
-
-def _copy_remaining_config_columns(
-    conn: sqlite3.Connection, base_config_id: str, new_config_id: str,
-) -> None:
-    """Carry every tracker_configs column the run row did not set itself (dot
-    assignment, streak, segmentation-mask settings, ...) over from the base
-    config, so a run made from a base config uses all of its settings and
-    columns added later are not silently dropped. Columns the CLI overrides
-    (_CONFIG_DEFAULTS) and the row's own identity columns are left alone."""
-    own = set(_CONFIG_DEFAULTS) | {
-        "id", "name", "parent_id", "created_at", "notes",
-        "velocity_mode_camera_ids", "use_relative_observations", "relative_min_confidence",
-        "cross_pair_max_px", "cross_pair_max_n",
-    }
-    cols = [r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)") if r[1] not in own]
-    if not cols:
-        return
-    assignments = ", ".join(
-        f"{c} = (SELECT {c} FROM tracker_configs WHERE id = :base)" for c in cols
-    )
-    conn.execute(
-        f"UPDATE tracker_configs SET {assignments} WHERE id = :new",
-        {"base": base_config_id, "new": new_config_id},
+    return edit_config(
+        conn,
+        base_config_id,
+        name="cli-run",
+        process_noise_std=process_noise_std,
+        process_noise_vel_std=process_noise_vel_std,
+        velocity_half_life_s=velocity_half_life_s,
+        measurement_noise_std=measurement_noise_std,
+        pose_noise_std=pose_noise_std,
+        outlier_threshold=outlier_threshold,
+        tracker_fps=tracker_fps,
+        use_relative_observations=1 if use_relative_obs else None,
+        relative_min_confidence=relative_min_conf,
+        cross_pair_max_px=cross_pair_radius,  # 0 disables
+        cross_pair_max_n=cross_pair_max_n,
+        velocity_mode_camera_ids=velocity_ids,
     )
 
 
@@ -283,8 +180,6 @@ def _window_choice_changes(
     jump_box: float | None = None,
 ) -> dict[str, float | int | str]:
     """The tracker_configs columns the windowed-choice options of ``track run`` set (only those given)."""
-    import json
-
     changes: dict[str, float | int | str] = {}
     if kp_choice is not None:
         changes["kp_candidate_choice"] = kp_choice
@@ -402,7 +297,7 @@ def _apply_assignment_options(
 @click.option("--skeleton", required=True, help="Skeleton ID (prefix accepted).")
 @click.option("--sync-config", "sync_config", default=None,
               help="Immutable timing config for this run (defaults to the sequence's build-time config).")
-@click.option("--config", "base_config_id", default=None, help="Base tracker config ID (prefix accepted). Defaults used when omitted.")
+@click.option("--config", "base_config_id", default=None, help="Base tracker config ID (prefix accepted). Default: the trial's default config, else the capture's, else the factory default (hierarchical for a skeleton with hand groups).")
 @click.option("--output-dir", default=None, help="Output directory. Default: <session-dir>/posetrak_results/<capture>/<skeleton>/tracking")
 @click.option("--person-id", default=0, show_default=True, type=int, help="Person index.")
 @click.option("--start-time", default=None, type=float, help="Override sequence start time (s).")
@@ -444,18 +339,18 @@ def _apply_assignment_options(
 @click.option("--agreement-px", "agreement_px", default=None, type=float, help="With --multi-view-agreement: epipolar tolerance (px). Default: the base config's, else 12.")
 @click.option("--agreement-factor", "agreement_factor", default=None, type=float, help="With --multi-view-agreement: factor the cost of an agreeing candidate is divided by. Default: the base config's, else 4.")
 # Config parameter overrides
-@click.option("--process-noise-std", default=None, type=float, help="Process noise std (rad/s²). Default 0.1.")
-@click.option("--process-vel-noise-std", default=None, type=float, help="Velocity process noise std. Default 0.5.")
-@click.option("--vel-half-life", default=None, type=float, help="Velocity decay half-life (s). Default 0.25.")
-@click.option("--calib-noise-std", default=None, type=float, help="Calibration (extrinsic) noise std (px). Default 60.")
-@click.option("--pose-noise-std", default=None, type=float, help="Pose estimation noise std (px). Default 0.")
-@click.option("--outlier-threshold", default=None, type=float, help="Mahalanobis outlier threshold (sigma). Default 4.")
-@click.option("--tracker-fps", default=None, type=float, help="Target tracker frame rate (Hz). Default 120.")
-@click.option("--use-relative-obs", is_flag=True, default=False, help="Enable child-minus-parent relative observations.")
-@click.option("--relative-min-conf", default=None, type=float, help="Min keypoint confidence for relative pairs. Default 0.5.")
-@click.option("--cross-pair-radius", default=None, type=float, help="Cross-pair spatial radius (px). 0 or omit = disabled.")
-@click.option("--cross-pair-max-n", default=None, type=int, help="Max cross-pairs per frame per camera. Default 10.")
-@click.option("--velocity-cameras", default=None, help="Comma-separated camera labels to run in velocity mode.")
+@click.option("--process-noise-std", default=None, type=float, help="Process noise std (rad/s²). Default: the base config's.")
+@click.option("--process-vel-noise-std", default=None, type=float, help="Velocity process noise std. Default: the base config's.")
+@click.option("--vel-half-life", default=None, type=float, help="Velocity decay half-life (s). Default: the base config's.")
+@click.option("--calib-noise-std", default=None, type=float, help="Calibration (extrinsic) noise std (px). Default: the base config's.")
+@click.option("--pose-noise-std", default=None, type=float, help="Pose estimation noise std (px). Default: the base config's.")
+@click.option("--outlier-threshold", default=None, type=float, help="Mahalanobis outlier threshold (sigma). Default: the base config's.")
+@click.option("--tracker-fps", default=None, type=float, help="Target tracker frame rate (Hz). Default: the base config's.")
+@click.option("--use-relative-obs", is_flag=True, default=False, help="Enable child-minus-parent relative observations (without the flag: the base config's setting).")
+@click.option("--relative-min-conf", default=None, type=float, help="Min keypoint confidence for relative pairs. Default: the base config's.")
+@click.option("--cross-pair-radius", default=None, type=float, help="Cross-pair spatial radius (px). 0 disables. Default: the base config's.")
+@click.option("--cross-pair-max-n", default=None, type=int, help="Max cross-pairs per frame per camera. Default: the base config's.")
+@click.option("--velocity-cameras", default=None, help="Comma-separated camera labels to run in velocity mode. Default: the base config's.")
 @click.pass_context
 def cmd_run(
     ctx: click.Context,
@@ -518,8 +413,8 @@ def cmd_run(
 ) -> None:
     """Run the tracker binary on a pose observation sequence.
 
-    Creates a tracker_configs row in the session DB from the supplied parameters
-    (or from the base --config if given), then invokes the posetrak-tracker
+    Creates a tracker_configs row in the session DB from the base config (--config,
+    else the resolved default) and the supplied parameters, then invokes the posetrak-tracker
     binary as a subprocess.  Prints tracking_run_id to stdout on success.
 
     Example:
@@ -586,6 +481,9 @@ def cmd_run(
         vel_cam_labels = [c.strip() for c in velocity_cameras.split(",") if c.strip()]
 
     # Build config row
+    if base_config_id is None:
+        base_config_id = resolve_sequence_default_tracker_config(conn, sequence_id, [skeleton_id])
+        click.echo(f"Default config: {base_config_id}", err=True)
     try:
         config_id = _build_run_config(
             conn,

@@ -570,6 +570,23 @@ def resolve_default_tracker_config(
     return BASELINE_CONFIG_ID
 
 
+def resolve_sequence_default_tracker_config(
+    session: sqlite3.Connection, sequence_id: str, skeleton_ids: list[str],
+) -> str:
+    """:func:`resolve_default_tracker_config` for a run on one observation sequence: the
+    trial of its detection run if it has one, else its capture.
+
+    Raises ValueError if the sequence is unknown.
+    """
+    from posetrak.db.trial_sync import sequence_run_info
+
+    info = sequence_run_info(session, sequence_id)
+    if info is None:
+        raise ValueError(f"Sequence '{sequence_id}' not found.")
+    return resolve_default_tracker_config(
+        session, trial_id=info["trial_id"], capture_id=info["shot_id"], skeleton_ids=skeleton_ids)
+
+
 def set_default_tracker_config(
     session: sqlite3.Connection,
     config_id: str,

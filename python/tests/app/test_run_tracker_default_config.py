@@ -14,6 +14,7 @@ separate, out of scope for source-only work.
 
 from __future__ import annotations
 
+import gc
 import json
 import sqlite3
 from pathlib import Path
@@ -26,6 +27,13 @@ from posetrak.db.manage_config import (
     create_config_from_toml,
     set_default_tracker_config,
 )
+
+
+@pytest.fixture(autouse=True)
+def _collect_old_widgets():
+    """Destroy earlier tests' widgets between tests: in a long test process, a garbage
+    collection that destroys them while another widget is being built can crash Qt."""
+    gc.collect()
 
 
 def _make_capture_and_trial(conn: sqlite3.Connection) -> tuple[str, str]:
@@ -510,3 +518,248 @@ def test_person_row_skeleton_change_updates_config_widget_skeleton_ids(
     assert hier_index >= 0
     combo.setCurrentIndex(hier_index)
     assert w._config_widget._skeleton_ids == ["skel-hier"]
+
+
+# ---------------------------------------------------------------------------
+# One default for the UI and the CLI
+# ---------------------------------------------------------------------------
+
+
+def _add_skeleton(conn: sqlite3.Connection, skeleton_id: str, yaml_content: str) -> None:
+    conn.execute(
+        "INSERT INTO skeletons (id, name, yaml_content, created_at) VALUES (?, ?, ?, '2026-01-01')",
+        (skeleton_id, skeleton_id, yaml_content),
+    )
+
+
+def _make_person_sequence(conn: sqlite3.Connection, *, trial_id: str | None = "trial1") -> str:
+    """A capture with one person's sequence, in a trial or (trial_id None) in none."""
+    _make_capture_and_trial(conn)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    _add_skeleton(conn, "flat", "groups: []")
+    _add_skeleton(conn, "hands", _SKELETON_WITH_HANDS)
+    conn.execute("UPDATE trials SET time_start_s = 0, time_end_s = 1")
+    conn.execute("UPDATE captures SET extrinsic_calibration_id = 'cal1'")
+    conn.execute("INSERT INTO sync_configs (id, shot_id, created_by) VALUES ('sync1', 'cap1', 'test')")
+    conn.execute(
+        "INSERT INTO capture_persons (id, capture_id, name, default_skeleton_id, created_at)"
+        " VALUES ('person1', 'cap1', 'Alice', 'flat', '2026-01-01')")
+    conn.execute(
+        "INSERT INTO detection_runs (id, shot_id, sync_config_id, trial_id, time_start_s, time_end_s,"
+        " detector_model, pose_model, created_at, status)"
+        " VALUES ('dr1', 'cap1', 'sync1', ?, 0, 1, 'yolo', 'rtmpose', '2026-01-01', 'complete')",
+        (trial_id,))
+    conn.execute(
+        "INSERT INTO pose_observation_sequences (id, shot_id, sync_config_id, time_start_s,"
+        " time_end_s, detection_run_id) VALUES ('seq1', 'cap1', 'sync1', 0, 1, 'dr1')")
+    conn.execute(
+        "INSERT INTO sequence_persons (sequence_id, person_id, person_name, capture_person_id)"
+        " VALUES ('seq1', 0, 'Alice', 'person1')")
+    conn.commit()
+    return "seq1"
+
+
+def _db_path(conn: sqlite3.Connection) -> str:
+    return str(conn.execute("PRAGMA database_list").fetchone()[2])
+
+
+def _config_content(conn: sqlite3.Connection, config_id: str) -> tuple[dict, list[dict]]:
+    """Everything of a config the tracker reads: its row without identity, and its stages."""
+    row = dict(conn.execute("SELECT * FROM tracker_configs WHERE id = ?", (config_id,)).fetchone())
+    for column in ("id", "name", "created_at"):
+        del row[column]
+    stages = [dict(r) for r in conn.execute(
+        "SELECT * FROM tracker_config_stages WHERE tracker_config_id = ? ORDER BY group_name",
+        (config_id,))]
+    for stage in stages:
+        del stage["tracker_config_id"]
+    return row, stages
+
+
+def _select_skeleton(widget, skeleton_id: str) -> None:
+    combo = widget._people_table.cellWidget(0, 2)
+    combo.setCurrentIndex(combo.findData(skeleton_id))
+
+
+def test_widget_initial_values_are_the_factory_values(qapp) -> None:
+    from app.pose.run_tracker import TrackerConfigWidget
+    from posetrak.db.manage_config import BASELINE_CONFIG_VALUES
+
+    values = TrackerConfigWidget().collect_overrides()
+    # The joint lists are fixed by the widget, not fields of it.
+    shown = [c for c in BASELINE_CONFIG_VALUES if c in values and not c.endswith("_names")]
+    assert len(shown) > 15
+    for column in shown:
+        assert values[column] == BASELINE_CONFIG_VALUES[column], column
+
+
+def test_sequence_default_follows_trial_then_capture_then_factory(session_db) -> None:
+    from posetrak.db.manage_config import (
+        HIERARCHICAL_CONFIG_ID, edit_config, resolve_sequence_default_tracker_config,
+    )
+
+    seq = _make_person_sequence(session_db)
+
+    def resolve(skeleton: str) -> str:
+        return resolve_sequence_default_tracker_config(session_db, seq, [skeleton])
+
+    assert resolve("flat") == BASELINE_CONFIG_ID
+    assert resolve("hands") == HIERARCHICAL_CONFIG_ID
+    capture_cfg = edit_config(session_db, BASELINE_CONFIG_ID)
+    set_default_tracker_config(session_db, capture_cfg, capture_id="cap1")
+    assert resolve("hands") == capture_cfg
+    trial_cfg = edit_config(session_db, BASELINE_CONFIG_ID)
+    set_default_tracker_config(session_db, trial_cfg, trial_id="trial1")
+    assert resolve("hands") == trial_cfg
+
+
+def test_sequence_without_a_trial_uses_the_capture_default(session_db) -> None:
+    from posetrak.db.manage_config import (
+        edit_config, resolve_sequence_default_tracker_config, seed_baseline_tracker_config,
+    )
+
+    seq = _make_person_sequence(session_db, trial_id=None)
+    seed_baseline_tracker_config(session_db)
+    capture_cfg = edit_config(session_db, BASELINE_CONFIG_ID)
+    set_default_tracker_config(session_db, capture_cfg, capture_id="cap1")
+    assert resolve_sequence_default_tracker_config(session_db, seq, ["flat"]) == capture_cfg
+
+
+@pytest.mark.parametrize("skeleton, trial_default", [("flat", False), ("hands", False), ("hands", True)])
+def test_cli_run_without_config_equals_the_dialogs_run(
+    qapp, session_db, tmp_path: Path, monkeypatch, skeleton, trial_default
+) -> None:
+    from unittest.mock import MagicMock
+
+    from click.testing import CliRunner
+
+    import app.pose.run_tracker as ui
+    import posetrak.cli.track as cli
+    from posetrak.cli.main import main
+    from posetrak.db.manage_config import edit_config, seed_baseline_tracker_config
+    from posetrak.tracker.runner import TrackerResult
+
+    seq = _make_person_sequence(session_db)
+    if trial_default:
+        # Values the tabs cannot show exactly: more decimals, other joints, NULL.
+        seed_baseline_tracker_config(session_db)
+        cfg = edit_config(session_db, BASELINE_CONFIG_ID, measurement_noise_std=28.1783333,
+                          pose_reg_joint_names=["neck1", "neck2"], nis_feedback_scopes=[])
+        session_db.execute("UPDATE tracker_configs SET outlier_threshold = NULL WHERE id = ?", (cfg,))
+        session_db.execute(
+            "INSERT INTO tracker_config_stages (tracker_config_id, group_name, init_joint_std)"
+            " VALUES (?, 'HandL', 0.123456789)", (cfg,))
+        session_db.commit()
+        set_default_tracker_config(session_db, cfg, trial_id="trial1")
+
+    binary = tmp_path / "posetrak-tracker"
+    binary.touch()
+    path = _db_path(session_db)
+    used: dict[str, str] = {}
+
+    def thread(**kwargs):
+        used["ui"] = kwargs["config_id"]
+        return MagicMock()
+
+    monkeypatch.setattr(ui, "_TrackerThread", thread)
+    dialog = ui.RunTrackerDialog(session_db, path, seq)
+    widget = dialog._widget
+    _select_skeleton(widget, skeleton)
+    widget._binary_edit.setText(str(binary))
+    widget._out_dir_edit.setText(str(tmp_path / "ui"))
+    widget._start_tracking()
+    widget._thread = None  # nothing to cancel on close
+
+    def run_tracker(*args, **kwargs):
+        used["cli"] = args[3]
+        return TrackerResult(0, "run")
+
+    monkeypatch.setattr(cli, "run_tracker", run_tracker)
+    result = CliRunner().invoke(
+        main, ["--session", path, "track", "run", "--sequence", seq, "--skeleton", skeleton,
+               "--binary", str(binary), "--output-dir", str(tmp_path / "cli")], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+
+    assert _config_content(session_db, used["ui"]) == _config_content(session_db, used["cli"])
+    assert bool(_config_content(session_db, used["cli"])[1]) == (skeleton == "hands")
+
+
+def test_skeleton_change_loads_the_other_default_and_keeps_edits(qapp, session_db) -> None:
+    from app.pose.run_tracker import RunTrackerWidget
+    from posetrak.db.manage_config import HIERARCHICAL_CONFIG_ID
+
+    _make_person_sequence(session_db)
+    w = RunTrackerWidget()
+    w.set_session(session_db, _db_path(session_db))
+    config = w._config_widget
+    assert config.loaded_config_id == BASELINE_CONFIG_ID
+
+    _select_skeleton(w, "hands")
+    assert config.loaded_config_id == HIERARCHICAL_CONFIG_ID
+    assert config._default_note.text() == ""
+    assert config._hierarchical_enabled.isChecked()
+
+    config._proc_noise_std.setValue(0.77)
+    config._stage_table.cellWidget(0, 2).setText("0.25")
+    _select_skeleton(w, "flat")
+    assert config.loaded_config_id == BASELINE_CONFIG_ID
+    assert config._proc_noise_std.value() == pytest.approx(0.77)
+    assert "process_noise_std" in config._default_note.text()
+    assert config.collect_overrides()["process_noise_std"] == pytest.approx(0.77)
+
+    _select_skeleton(w, "hands")
+    assert config._proc_noise_std.value() == pytest.approx(0.77)
+    assert config._stage_table.cellWidget(0, 2).text() == "0.25"
+    assert set(config.collect_overrides()) == {"process_noise_std"}
+
+
+def test_skeleton_change_keeps_a_configuration_the_user_loaded(qapp, session_db) -> None:
+    from app.pose.run_tracker import RunTrackerWidget
+    from posetrak.db.manage_config import edit_config
+
+    _make_person_sequence(session_db)
+    w = RunTrackerWidget()
+    w.set_session(session_db, _db_path(session_db))
+    chosen = edit_config(session_db, BASELINE_CONFIG_ID, is_named=True, name="chosen")
+    row = session_db.execute("SELECT * FROM tracker_configs WHERE id = ?", (chosen,)).fetchone()
+    w._config_widget.load_config_row(chosen, "chosen", row)
+
+    _select_skeleton(w, "hands")
+    assert w._config_widget.loaded_config_id == chosen
+    assert "kept the configuration you chose" in w._config_widget._default_note.text()
+
+
+def test_switching_hierarchical_off_tracks_the_whole_skeleton(qapp, session_db) -> None:
+    from app.pose.run_tracker import RunTrackerWidget
+
+    _make_person_sequence(session_db)
+    w = RunTrackerWidget()
+    w.set_session(session_db, _db_path(session_db))
+    _select_skeleton(w, "hands")
+    w._config_widget._hierarchical_enabled.setChecked(False)
+    assert w._config_widget.collect_overrides() == {"active_joint_groups": []}
+
+    # The choice outlives a default that has no stages to switch off.
+    _select_skeleton(w, "flat")
+    assert w._config_widget.collect_overrides() == {}
+    _select_skeleton(w, "hands")
+    assert w._config_widget.collect_overrides() == {"active_joint_groups": []}
+
+
+@pytest.mark.parametrize("trial_default", [False, True])
+def test_object_dialog_loads_the_resolved_default(qapp, session_db, trial_default) -> None:
+    from app.pose.run_tracker import ObjectRunTrackerDialog
+    from posetrak.db.manage_config import edit_config, seed_baseline_tracker_config
+
+    seq = _make_person_sequence(session_db)
+    expected = BASELINE_CONFIG_ID
+    if trial_default:
+        seed_baseline_tracker_config(session_db)
+        expected = edit_config(session_db, BASELINE_CONFIG_ID, measurement_noise_std=12.0)
+        set_default_tracker_config(session_db, expected, trial_id="trial1")
+
+    dlg = ObjectRunTrackerDialog(session_db, _db_path(session_db), seq)
+
+    assert dlg._config_widget.loaded_config_id == expected
+    assert dlg._config_widget._calib_noise.value() == (12.0 if trial_default else 25.0)
+    assert dlg._config_widget.collect_overrides() == {}

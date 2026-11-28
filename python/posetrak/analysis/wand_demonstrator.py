@@ -41,6 +41,63 @@ def read_request(path):
     return request
 
 
+def read_target(path):
+    """(target, decoder options) from a wand target file or a decode request."""
+    document = read_json(path)
+    if not isinstance(document, dict):
+        raise ValueError("Not a wand target or decode request file: " + str(path))
+    if "target" in document:
+        return document["target"], document.get("options", {})
+    return document, {}
+
+
+def source_problems(video):
+    """What the capture lacks to analyze this ``WandVideo``; empty when complete."""
+    problems = []
+    if video.camera_model is None:
+        problems.append("camera mode or intrinsics not recorded")
+    if not video.sha256:
+        problems.append("file hash (SHA-256) not recorded")
+    if not Path(video.path).is_absolute():
+        problems.append("stored file path is not absolute")
+    elif not Path(video.path).is_file():
+        problems.append("file not found")
+    if video.first_frame:
+        problems.append(f"capture starts at file frame {video.first_frame}, not 0")
+    return problems
+
+
+def capture_inputs(capture_id, videos, target, options):
+    """``analyze``'s request and sources for ``WandVideo`` objects, one per camera."""
+    cameras = [v.camera_id for v in videos]
+    if len(set(cameras)) != len(cameras):
+        raise ValueError("One video file per camera; chaptered cameras are not supported")
+    rows, sources = [], {}
+    for v in videos:
+        if v.camera_model is None or not v.sha256:
+            raise ValueError(f"Video {v.video_id}: camera mode, intrinsics or hash missing")
+        common = dict(camera_id=v.camera_id, chapter_index=0)
+        rows.append(
+            dict(common, video_id=v.video_id, path=str(Path(v.path)), camera_model=v.camera_model)
+        )
+        sources[v.video_id] = dict(
+            common,
+            sha256=v.sha256,
+            mode_id=v.mode_id,
+            mode=v.mode,
+            camera_model=v.camera_model,
+        )
+    request = dict(
+        schema="sync-device.wand-decode-request.v1",
+        target=target,
+        options=options,
+        emission_group_id="capture:" + capture_id,
+        run_id=None,
+        videos=rows,
+    )
+    return request, sources
+
+
 def write_json(path, value):
     Path(path).write_text(
         json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8"

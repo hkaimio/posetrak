@@ -16,13 +16,12 @@ from pathlib import Path
 
 import yaml
 from PySide6.QtCore import QPoint, QProcess, QRect, QThread, Qt, Signal
-from PySide6.QtGui import QDoubleValidator, QFont
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -48,6 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit, parse_decimal
 from posetrak.cli.track import (
     RunTiming,
     _get_sequence_cameras,
@@ -183,49 +183,10 @@ SOFT_LIMIT_JOINT_NAMES: list[str] = ["upper_arm.L", "upper_arm.R"]
 # ---------------------------------------------------------------------------
 # Numeric field widget
 # ---------------------------------------------------------------------------
-
-
-class NumericLineEdit(QLineEdit):
-    """Validated plain-text numeric field, replacing QDoubleSpinBox/QSpinBox
-    for most tracker-config values.
-
-    See docs/roadmap/features/configuration-improvements/config-improvements-design.md,
-    B2: spin-box up/down arrows have no natural step size for a std-dev or a
-    noise scale the user types a specific tuned number into, so a plain
-    validated field is clearer for most of this dialog's fields. Small,
-    genuinely-bounded integer *counts* (e.g. max cross-pair count) are a
-    reasonable exception and stay QSpinBox elsewhere in this file.
-
-    Exposes the same value()/setValue()/valueChanged surface QDoubleSpinBox
-    has, so it drops into existing wiring code (``.valueChanged.connect``,
-    ``.setEnabled``, ``.setToolTip``) unchanged.
-    """
-
-    valueChanged = Signal(float)
-
-    def __init__(
-        self, default: float, minimum: float, maximum: float, decimals: int = 4, parent=None
-    ) -> None:
-        super().__init__(parent)
-        validator = QDoubleValidator(minimum, maximum, decimals, self)
-        validator.setNotation(QDoubleValidator.Notation.StandardNotation)
-        self.setValidator(validator)
-        self._decimals = decimals
-        self.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.textChanged.connect(lambda _text: self.valueChanged.emit(self.value()))
-        self.setValue(default)
-
-    def value(self) -> float:
-        text = self.text().strip()
-        if not text or text in ("-", "."):
-            return 0.0
-        try:
-            return float(text)
-        except ValueError:
-            return 0.0
-
-    def setValue(self, value: float) -> None:  # noqa: N802 (matches QDoubleSpinBox's API)
-        self.setText(f"{value:.{self._decimals}f}")
+# Most tracker-config values are plain text fields rather than spin boxes: a
+# std-dev or noise scale the user types has no natural step size. See
+# docs/roadmap/features/configuration-improvements/
+# config-improvements-design.md, B2. Small, bounded counts are spin boxes.
 
 
 def _numeric(mn: float, mx: float, decimals: int) -> NumericLineEdit:
@@ -498,7 +459,7 @@ class TrackerConfigWidget(QWidget):
             "Pairs of visible markers within this distance and > 2 skeleton hops apart\n"
             "emit an additional RELATIVE observation. 0 = disabled (Phase 4)."
         )
-        self._cross_pair_max_n = QSpinBox()
+        self._cross_pair_max_n = IntSpinBox()
         self._cross_pair_max_n.setRange(1, 999)
         self._cross_pair_max_n.setToolTip(
             "Maximum spatial cross-pairs per frame per camera (closest pairs kept)."
@@ -519,7 +480,7 @@ class TrackerConfigWidget(QWidget):
             "Minimum keypoint confidence for both people's detections to form\n"
             "a cross-person anchor."
         )
-        self._cross_person_max_n = QSpinBox()
+        self._cross_person_max_n = IntSpinBox()
         self._cross_person_max_n.setRange(1, 999)
         self._cross_person_max_n.setToolTip(
             "Maximum cross-person anchor observations per person pair per\n"
@@ -620,6 +581,9 @@ class TrackerConfigWidget(QWidget):
         crossperson_form.addRow("Cross-person distance (mm):", self._cross_person_max_world_mm)
         crossperson_form.addRow("Cross-person min confidence:", self._cross_person_min_conf)
         crossperson_form.addRow("Cross-person max count:", self._cross_person_max_n)
+
+        self._forms = (
+            ukf_form, obs_form, adaptive_form, posereg_form, nis_form, crossperson_form)
 
         hierarchical_layout = QVBoxLayout()
         hierarchical_layout.addWidget(hier_row_widget)
@@ -730,6 +694,8 @@ class TrackerConfigWidget(QWidget):
                 f"The default for these skeletons is now {label}; kept the configuration you chose.")
             return
         edits = self._edited_overrides()
+        unusable = [(f, f.text()) for f in self.findChildren(NumericLineEdit)
+                    if f.error() and f not in self._stage_table.findChildren(NumericLineEdit)]
         if self._collect_stage_snapshot() != self._loaded_stage_snapshot:
             self._edited_hierarchical = self._hierarchical_enabled.isChecked()
             self._edited_stage_rows.update(self._stage_rows())
@@ -742,6 +708,8 @@ class TrackerConfigWidget(QWidget):
             self._apply_config_row({**dict(row), **encoded})
         if self._edited_hierarchical is not None:
             self._restore_stages(self._edited_hierarchical)
+        for field, typed in unusable:
+            field.setText(typed)
         kept = list(edits)
         if self._collect_stage_snapshot() != self._loaded_stage_snapshot:
             kept.append("hierarchical solver stages")
@@ -796,7 +764,16 @@ class TrackerConfigWidget(QWidget):
     def sync_stage_overrides(self, config_id: str) -> None:
         self._sync_stage_overrides(config_id)
 
-    def validate_stage_overrides(self) -> str | None:
+    def validation_error(self) -> str | None:
+        """Why the tab values cannot be saved or run, naming the first field
+        that is not a usable number, or None."""
+        for form in self._forms:
+            for row in range(form.rowCount()):
+                item = form.itemAt(row, QFormLayout.ItemRole.FieldRole)
+                field = item.widget() if item else None
+                if isinstance(field, NumericLineEdit) and field.error():
+                    label = form.labelForField(field).text().rstrip(":")
+                    return f"'{label}' {field.error()}."
         return self._validate_stage_overrides()
 
     def edit_velocity_cameras_context(self, sequence_cameras: list[str]) -> None:
@@ -946,6 +923,10 @@ class TrackerConfigWidget(QWidget):
 
     def _open_save_as_dialog(self) -> None:
         if self._conn is None:
+            return
+        error = self.validation_error()
+        if error:
+            QMessageBox.warning(self, "Cannot save configuration", error)
             return
         name, ok = QInputDialog.getText(self, "Save configuration", "Name:")
         name = name.strip()
@@ -1216,7 +1197,7 @@ class TrackerConfigWidget(QWidget):
             self._stage_table.setItem(i, 1, name_item)
 
             for j, (_field, _label) in enumerate(_STAGE_OVERRIDE_COLUMNS):
-                edit = QLineEdit()
+                edit = NumericLineEdit()
                 edit.setPlaceholderText("inherit")
                 edit.textChanged.connect(lambda _text: self._update_config_status_label())
                 self._stage_table.setCellWidget(i, 2 + j, edit)
@@ -1277,13 +1258,8 @@ class TrackerConfigWidget(QWidget):
             group = self._stage_table.item(i, 1).text()
             for j, (_field, label) in enumerate(_STAGE_OVERRIDE_COLUMNS):
                 edit = self._stage_table.cellWidget(i, 2 + j)
-                text = edit.text().strip() if edit else ""
-                if not text:
-                    continue
-                try:
-                    float(text)
-                except ValueError:
-                    return f"Stage '{group}': '{label}' is not a number: {text!r}"
+                if edit and edit.error():
+                    return f"Stage '{group}': '{label}' {edit.error()}."
         return None
 
     def _sync_stage_overrides(self, config_id: str) -> None:
@@ -1309,7 +1285,7 @@ class TrackerConfigWidget(QWidget):
                 for j, (_field, _label) in enumerate(_STAGE_OVERRIDE_COLUMNS):
                     edit = self._stage_table.cellWidget(i, 2 + j)
                     text = edit.text().strip() if edit else ""
-                    overrides.append(float(text) if text else None)
+                    overrides.append(parse_decimal(text) if text else None)
                 self._conn.execute(
                     "INSERT INTO tracker_config_stages"
                     " (tracker_config_id, group_name, process_noise_std,"
@@ -2318,9 +2294,9 @@ class RunTrackerWidget(QWidget):
             QMessageBox.critical(self, "Cannot run tracker", err)
             return
 
-        stage_err = self._config_widget.validate_stage_overrides()
-        if stage_err:
-            QMessageBox.critical(self, "Cannot run tracker", stage_err)
+        config_err = self._config_widget.validation_error()
+        if config_err:
+            QMessageBox.critical(self, "Cannot run tracker", config_err)
             return
 
         out_dir = self._resolve_out_dir(primary_seq_id, primary_skel_id)
@@ -2736,12 +2712,12 @@ class ObjectRunTrackerDialog(QDialog):
             self._skeleton_combo.addItem(name, skel_id)
         self._skeleton_combo.currentIndexChanged.connect(self._on_skeleton_changed)
 
-        self._start_spin = QDoubleSpinBox()
+        self._start_spin = DecimalSpinBox()
         self._start_spin.setRange(0.0, 100_000.0)
         self._start_spin.setDecimals(2)
         self._start_spin.setSuffix(" s")
         self._start_spin.setValue(time_start_s)
-        self._end_spin = QDoubleSpinBox()
+        self._end_spin = DecimalSpinBox()
         self._end_spin.setRange(0.0, 100_000.0)
         self._end_spin.setDecimals(2)
         self._end_spin.setSuffix(" s")
@@ -2875,9 +2851,9 @@ class ObjectRunTrackerDialog(QDialog):
             )
             return
 
-        stage_err = self._config_widget.validate_stage_overrides()
-        if stage_err:
-            QMessageBox.critical(self, "Cannot run tracker", stage_err)
+        config_err = self._config_widget.validation_error()
+        if config_err:
+            QMessageBox.critical(self, "Cannot run tracker", config_err)
             return
 
         out_dir = self._resolve_out_dir(skel_id)
@@ -3018,6 +2994,10 @@ class DefaultConfigDialog(QDialog):
     def _set_as_default(self) -> None:
         from posetrak.db.manage_config import set_default_tracker_config
 
+        error = self._config_widget.validation_error()
+        if error:
+            QMessageBox.warning(self, "Cannot set the default", error)
+            return
         base = self._config_widget.loaded_config_id or BASELINE_CONFIG_ID
         new_id = edit_config(self._conn, base, is_named=False, **self._config_widget.collect_overrides())
         self._config_widget.sync_stage_overrides(new_id)

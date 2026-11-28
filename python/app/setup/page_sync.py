@@ -69,6 +69,7 @@ from app.setup.db_context import (
     SyncPoint,
     SyncTable,
 )
+from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import generate_id as _generate_id
 from app.setup.video_reader import FrameReader
 from app.setup.job_runner import BackgroundJob
@@ -684,7 +685,7 @@ class _LedSyncDialog(QDialog):
             fps_lbl = QLabel("fps:")
             fps_lbl.setStyleSheet("font-size: 11px;")
 
-            fps_spin = QDoubleSpinBox()
+            fps_spin = DecimalSpinBox()
             fps_spin.setRange(0.0, 960.0)
             fps_spin.setDecimals(3)
             fps_spin.setValue(fps_overrides.get(cell_idx, sv.actual_fps or 30.0))

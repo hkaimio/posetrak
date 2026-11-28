@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -41,6 +40,7 @@ from app.pose.frame_view import CameraInfo, FrameViewWidget
 from app.pose.stitcher import StitcherWidget
 from app.setup.db_context import SyncPoint, SyncTable
 from app.setup.job_runner import BackgroundJob
+from app.ui.numeric_input import DecimalSpinBox
 
 
 def _load_sync_table(session: sqlite3.Connection, sync_config_id: str) -> SyncTable:
@@ -400,7 +400,7 @@ class PoseExtractionWindow(QMainWindow):
         self._pose_combo.addItems(["rtmpose-l-133kp", "rtmpose-l-17kp", "rtmpose-m-17kp"])
         row3.addWidget(self._pose_combo)
         row3.addWidget(QLabel("Conf:"))
-        self._conf_spin = QDoubleSpinBox()
+        self._conf_spin = DecimalSpinBox()
         self._conf_spin.setRange(0.01, 1.0)
         self._conf_spin.setSingleStep(0.05)
         self._conf_spin.setValue(0.3)

@@ -3801,6 +3801,7 @@ class _CropCell(QWidget):
 
     _IMG_H = 300
     maximize_requested = Signal()
+    drawn_frame: "int | None" = None  # frame the overlay shown here belongs to
 
     def __init__(self, label: str, parent=None) -> None:
         super().__init__(parent)
@@ -4590,6 +4591,8 @@ class PersonCropGridWidget(QWidget):
                 QVBoxLayout(self).addWidget(reason)
                 return
             self._timing_config_id = seq['sync_config_id']
+            from posetrak.db.timed_observations import detected_ordinals
+            self._detected = detected_ordinals(self._conn, self._sequence_id)
         else:
             sp_rows = repository.load_legacy(
                 seq['sync_config_id'],
@@ -4944,21 +4947,31 @@ class PersonCropGridWidget(QWidget):
         layout.setSpacing(4)
         layout.addWidget(self._main_splitter, stretch=1)
         if self._on_time_map:
-            # Editing and masks would address video frames by frame rate, not by
-            # native ordinal; exact decoding is too slow to play.
-            reason = (
-                "Off on wand-timed sequences: keypoint editing (hand redetection seeks "
-                "video by OpenCV frame index), the segmentation overlay (masks are "
-                "numbered by OpenCV frame index) and playback (exact decoding does not "
-                "keep up)."
+            # What would address video frames by OpenCV frame index, not by native
+            # ordinal, stays off; exact decoding is too slow to play.
+            self._auto_redetect_chk.setChecked(False)
+            off = (
+                (self._auto_redetect_chk,
+                 "Hand redetection is off on wand-timed sequences: it seeks video by "
+                 "OpenCV frame index. Edits change only the keypoints you edit."),
+                (self._show_seg,
+                 "The segmentation overlay is off on wand-timed sequences: masks are "
+                 "numbered by OpenCV frame index."),
+                (self._play_btn,
+                 "Playback is off on wand-timed sequences: exact decoding does not keep up."),
             )
-            for widget in (self._edit_btn, self._show_seg, self._play_btn):
+            for widget, reason in off:
                 widget.setEnabled(False)
                 widget.setToolTip(reason)
-            reason_lbl = QLabel(reason)
+            reason_lbl = QLabel("\n".join(reason for _widget, reason in off))
             reason_lbl.setWordWrap(True)
             reason_lbl.setStyleSheet("font-size: 10px; color: #888;")
             layout.addWidget(reason_lbl)
+            self._edit_refusal = QLabel()
+            self._edit_refusal.setWordWrap(True)
+            self._edit_refusal.setStyleSheet("color: #b00020;")
+            self._edit_refusal.hide()
+            layout.addWidget(self._edit_refusal)
 
         # Low-res backfill runs regardless of edit mode -- a view-mode cache
         # miss should also eventually resolve instead of leaving a permanent
@@ -5110,7 +5123,7 @@ class PersonCropGridWidget(QWidget):
         if self._chain_btn is not None:
             self._chain_btn.setEnabled(enabled)
         if self._auto_redetect_chk is not None:
-            self._auto_redetect_chk.setEnabled(enabled)
+            self._auto_redetect_chk.setEnabled(enabled and not self._on_time_map)
         if self._timeline is not None:
             self._timeline.set_edit_mode(enabled)
             self._sync_timeline(self._current_t)
@@ -5165,6 +5178,29 @@ class PersonCropGridWidget(QWidget):
 
     _on_time_map = False
     _timing_config_id: "str | None" = None
+    _detected: dict = {}  # camera instance id -> frames with a stored detection
+    _edit_refusal: "QLabel | None" = None
+
+    def _edit_frame(self, cam_idx: int) -> "int | None":
+        """Frame of camera *cam_idx* that an edit of what is on screen applies to.
+
+        On a time map a frame is decoded after the time moves, and until then the
+        cell still shows the previous one. An edit is refused then, with the
+        reason shown, so that it never lands on a frame that is not visible.
+        """
+        cam = self._cameras[cam_idx]
+        frame_idx = self._sync_table.lookup(self._current_t, cam["shot_video_id"])
+        if not self._on_time_map or frame_idx is None:
+            return frame_idx
+        cell = self._cells[cam_idx]
+        refusal = ""
+        if cell.drawn_frame != frame_idx or cell._canvas._pixmap is None:
+            refusal = (f"Not edited: the image of {cam['label']} frame {frame_idx} "
+                       "is not on screen.")
+        if self._edit_refusal is not None:
+            self._edit_refusal.setText(refusal)
+            self._edit_refusal.setVisible(bool(refusal))
+        return None if refusal else frame_idx
 
     def _load_time_map_frames(self, config_id: str):
         from posetrak.db.timed_observations import load_sequence_frames
@@ -5199,6 +5235,10 @@ class PersonCropGridWidget(QWidget):
         ledger = self._ledgers().get(svid)
         parts = [] if ledger is None else [
             describe_frame(self._sync_table, svid, frame_idx, len(ledger.frames))]
+        cam_id = next(c["camera_instance_id"] for c in self._cameras
+                      if c["shot_video_id"] == svid)
+        if frame_idx not in self._detected.get(cam_id, ()):
+            parts.append("no stored detection (the tracker reads no edit here)")
         service = self._frame_service
         failure = service.failure(svid, frame_idx) if service else None
         if failure:
@@ -5492,6 +5532,8 @@ class PersonCropGridWidget(QWidget):
         cache, there's no cross-panel sharing concern here since a
         redetection write is specific to one person's sequence.
         """
+        if self._on_time_map:
+            return  # the worker seeks video by OpenCV frame index
         row = self._conn.execute("PRAGMA database_list").fetchone()
         if row is None or not row[2]:
             return
@@ -5682,10 +5724,9 @@ class PersonCropGridWidget(QWidget):
         cell = self._cells[cam_idx]
         cam = self._cameras[cam_idx]
         cam_id = cam["camera_instance_id"]
-        svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(cam_idx)
         obs_kp = self._obs_kp.get(cam_id, {}).get(frame_idx) if frame_idx is not None else None
         if obs_kp is None:
             return
@@ -5821,7 +5862,7 @@ class PersonCropGridWidget(QWidget):
         svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(cam_idx)
         if frame_idx is None:
             return
         update_single_keypoint_edit(
@@ -5922,6 +5963,8 @@ class PersonCropGridWidget(QWidget):
         Chain placement instead re-arms for the next limb keypoint."""
         if self._pending_place_kp_idx is None:
             return
+        if self._on_time_map and self._edit_frame(cam_idx) is None:
+            return  # stays armed for a click on the shown frame
         kp_idx = self._pending_place_kp_idx
         full_x, full_y = self._cells[cam_idx]._canvas._display_to_full(dx, dy)
         if self._chain_limb is not None:
@@ -5959,7 +6002,7 @@ class PersonCropGridWidget(QWidget):
             else:
                 self._range_start_v = None
                 self._range_end_v = None
-                self._slider.setValue(self._slider.value() - self._slider.singleStep())
+                self._slider.setValue(self._neighbour_value(-1))
             return True
         if key == Qt.Key.Key_D and self._slider is not None:
             if self._edit_mode and shift:
@@ -5967,7 +6010,7 @@ class PersonCropGridWidget(QWidget):
             else:
                 self._range_start_v = None
                 self._range_end_v = None
-                self._slider.setValue(self._slider.value() + self._slider.singleStep())
+                self._slider.setValue(self._neighbour_value(1))
             return True
 
         # Stepping and playback work in view mode too. In edit mode the arrows
@@ -6078,10 +6121,9 @@ class PersonCropGridWidget(QWidget):
             return
         cam = self._cameras[self._sel_cam_idx]
         cam_id = cam["camera_instance_id"]
-        svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(self._sel_cam_idx)
         if frame_idx is None:
             return
         kp = self._obs_kp.get(cam_id, {}).get(frame_idx)
@@ -6105,7 +6147,7 @@ class PersonCropGridWidget(QWidget):
         svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(self._clipboard_cam_idx)
         if frame_idx is None:
             return
         for kp_idx, (x, y) in self._clipboard.items():
@@ -6138,6 +6180,14 @@ class PersonCropGridWidget(QWidget):
             if f is not None:
                 frames.add(f)
             v += step
+        if self._on_time_map:
+            # Milliseconds do not fall on frame boundaries: take every native frame
+            # from the one at the range's start to the one at its end.
+            end = self._sync_table.lookup(self._t_start + self._range_end_v / 1000.0, svid)
+            if end is not None:
+                frames.add(end)
+            if frames:
+                return set(range(min(frames), max(frames) + 1))
         return frames
 
     def _compute_range_highlights(
@@ -6168,8 +6218,7 @@ class PersonCropGridWidget(QWidget):
         if self._slider is None:
             return
         cur = self._slider.value()
-        step = self._slider.singleStep()
-        new_val = max(self._slider.minimum(), cur - step)
+        new_val = max(self._slider.minimum(), self._neighbour_value(-1))
         if self._range_start_v is None:
             self._range_start_v = new_val
             self._range_end_v = cur
@@ -6181,8 +6230,7 @@ class PersonCropGridWidget(QWidget):
         if self._slider is None:
             return
         cur = self._slider.value()
-        step = self._slider.singleStep()
-        new_val = min(self._slider.maximum(), cur + step)
+        new_val = min(self._slider.maximum(), self._neighbour_value(1))
         if self._range_end_v is None:
             self._range_start_v = cur
             self._range_end_v = new_val
@@ -6306,7 +6354,7 @@ class PersonCropGridWidget(QWidget):
         svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(self._sel_cam_idx)
         if frame_idx is None:
             return
         kp = self._obs_kp.get(cam_id, {}).get(frame_idx)
@@ -6336,8 +6384,7 @@ class PersonCropGridWidget(QWidget):
             return
         cam = self._cameras[self._sel_cam_idx]
         cam_id = cam["camera_instance_id"]
-        svid = cam["shot_video_id"]
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(self._sel_cam_idx)
         kp_cur = self._obs_kp.get(cam_id, {}).get(frame_idx) if frame_idx is not None else None
         if kp_cur is None:
             return
@@ -6363,11 +6410,11 @@ class PersonCropGridWidget(QWidget):
             return
         kp_by_frame = self._obs_kp.get(cam_id, {})
 
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
         target_frames: list[int]
         if self._range_start_v is not None:
             target_frames = sorted(self._range_frame_set(svid))
         else:
+            frame_idx = self._edit_frame(self._sel_cam_idx)
             target_frames = [frame_idx] if frame_idx is not None else []
 
         for f in target_frames:
@@ -6471,6 +6518,19 @@ class PersonCropGridWidget(QWidget):
             return
         self._range_start_v = None
         self._range_end_v = None
+        value = self._frames_away_value(n)
+        self._slider.setValue(max(0, min(value, self._slider.maximum())))
+
+    def _neighbour_value(self, direction: int) -> int:
+        """Slider value one frame before (-1) or after (1) the current one, for
+        keyboard stepping in edit mode. On a time map a frame is not a whole
+        number of slider steps, so the neighbouring frame's own time is used."""
+        if self._on_time_map:
+            return self._frames_away_value(direction)
+        return self._slider.value() + direction * self._slider.singleStep()
+
+    def _frames_away_value(self, n: int) -> int:
+        """Slider value *n* video frames away, in the first camera's numbering."""
         value = self._slider.value()
         if self._sync_table and self._cameras:
             svid = self._cameras[0]["shot_video_id"]
@@ -6485,7 +6545,7 @@ class PersonCropGridWidget(QWidget):
                 value += n * self._slider.singleStep()
         else:
             value += n * self._slider.singleStep()
-        self._slider.setValue(max(0, min(value, self._slider.maximum())))
+        return value
 
     def _toggle_play(self) -> None:
         """Play at real-time speed, dropping frames as needed (each tick moves
@@ -6528,6 +6588,8 @@ class PersonCropGridWidget(QWidget):
 
     def _on_slider(self, value: int) -> None:
         self._current_t = self._t_start + value / 1000.0
+        if self._edit_refusal is not None:
+            self._edit_refusal.hide()
         if self._time_label is not None:
             self._time_label.setText(_fmt_time(self._current_t))
         if self._chain_limb is not None and self._chain_pos != 0:
@@ -6958,6 +7020,7 @@ class PersonCropGridWidget(QWidget):
         black background) even on a frame with no raw detection at all, in
         both view and edit mode. See "View-mode parity" in the design doc.
         """
+        cell.drawn_frame = frame_idx
         obs_kp = self._obs_kp.get(cam_id, {}).get(frame_idx)
         dot_xy = self._obs_dots.get(cam_id, {}).get(frame_idx)
         joint_xy = (

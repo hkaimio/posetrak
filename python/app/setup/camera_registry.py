@@ -62,6 +62,7 @@ from PySide6.QtWidgets import (
 
 import logging
 
+from app.ui.numeric_input import parse_decimal
 from posetrak.db.db import generate_id
 from .intrinsics_calib_dialog import IntrinsicsCalibDialog
 
@@ -297,10 +298,10 @@ class CalibrationImportDialog(QDialog):
 
     def _import_manual(self) -> None:
         try:
-            fx = float(self._fx.text())
-            fy = float(self._fy.text())
-            cx = float(self._cx.text())
-            cy = float(self._cy.text())
+            fx = parse_decimal(self._fx.text())
+            fy = parse_decimal(self._fy.text())
+            cx = parse_decimal(self._cx.text())
+            cy = parse_decimal(self._cy.text())
             dist_parts = self._dist.text().strip().split()
             dist_coeffs = [float(v) for v in dist_parts] if dist_parts else []
             img_w = int(self._img_w.text()) if self._img_w.text().strip() else None
@@ -541,7 +542,7 @@ class ModeDialog(QDialog):
         try:
             w = int(self._width.text())
             h = int(self._height.text())
-            fps = float(self._fps.text())
+            fps = parse_decimal(self._fps.text())
         except ValueError:
             self._error.setText("Width, height, and fps must be numbers.")
             self._error.setVisible(True)

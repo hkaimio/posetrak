@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import generate_id
 from posetrak.db.detection_producers import prepare_marker_job
 from posetrak.db.sync_repository import SyncConfigRepository
@@ -131,13 +132,13 @@ class RunDetectionDialog(QDialog):
         form.addRow("Sync config:", self._sync_combo)
 
         # Time range
-        self._start_spin = QDoubleSpinBox()
+        self._start_spin = DecimalSpinBox()
         self._start_spin.setRange(0.0, 100_000.0)
         self._start_spin.setDecimals(2)
         self._start_spin.setSuffix(" s")
         self._start_spin.setValue(time_start_s if time_start_s is not None else 0.0)
 
-        self._end_spin = QDoubleSpinBox()
+        self._end_spin = DecimalSpinBox()
         self._end_spin.setRange(0.0, 100_000.0)
         self._end_spin.setDecimals(2)
         self._end_spin.setSuffix(" s")
@@ -188,7 +189,7 @@ class RunDetectionDialog(QDialog):
             # there is nothing to pick here beyond the detector's own
             # tuning. Disabled (not hidden) until an object is chosen,
             # matching the bbox-source combo's own convention below.
-            self._marker_perimeter_spin = QDoubleSpinBox()
+            self._marker_perimeter_spin = DecimalSpinBox()
             self._marker_perimeter_spin.setRange(0.001, 1.0)
             self._marker_perimeter_spin.setDecimals(3)
             self._marker_perimeter_spin.setSingleStep(0.005)
@@ -281,7 +282,7 @@ class RunDetectionDialog(QDialog):
         )
         form.addRow("Pose model:", self._pose_combo)
 
-        self._conf_spin = QDoubleSpinBox()
+        self._conf_spin = DecimalSpinBox()
         self._conf_spin.setRange(0.01, 1.0)
         self._conf_spin.setSingleStep(0.05)
         self._conf_spin.setValue(0.3)

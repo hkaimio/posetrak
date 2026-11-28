@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.numeric_input import parse_decimal
 from posetrak.calibration.wand_extrinsics import (
     WandAnalysisCancelled,
     WandCalibrationRefusal,
@@ -481,7 +482,7 @@ class WandExtrinsicsDialog(QDialog):
             try:
                 pair, value_text = item.split("=", 1)
                 labels = pair.split("/")
-                value = float(value_text)
+                value = parse_decimal(value_text)
             except (ValueError, TypeError) as exc:
                 raise ValueError("Use camera-a/camera-b=distance in metres, separated by semicolons.") from exc
             if len(labels) != 2 or labels[0] == labels[1] or not np.isfinite(value) or value <= 0:

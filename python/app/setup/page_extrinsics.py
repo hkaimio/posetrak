@@ -50,15 +50,14 @@ _log = logging.getLogger(__name__)
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QLocale, QRect, QThread, Qt, Signal
-from PySide6.QtGui import QColor, QDoubleValidator, QImage, QPainter, QPen
+from PySide6.QtCore import QRect, QThread, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -111,6 +110,7 @@ from app.setup.fiducial_markers import (
     merge_detections_into_groups,
 )
 from app.setup.video_scrub_bar import VideoScrubBar
+from app.ui.numeric_input import DecimalSpinBox, NumericLineEdit
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.manage_marker_body import (
     delete_marker_body,
@@ -1402,7 +1402,7 @@ class _DetectMarkersDialog(QDialog):
 
         size_row = QHBoxLayout()
         size_row.addWidget(QLabel("Default size:"))
-        self._size_spin = QDoubleSpinBox()
+        self._size_spin = DecimalSpinBox()
         self._size_spin.setRange(0.0, 5.0)
         self._size_spin.setDecimals(4)
         self._size_spin.setSingleStep(0.005)
@@ -1417,7 +1417,7 @@ class _DetectMarkersDialog(QDialog):
 
         min_size_row = QHBoxLayout()
         min_size_row.addWidget(QLabel("Min marker size:"))
-        self._min_pct_spin = QDoubleSpinBox()
+        self._min_pct_spin = DecimalSpinBox()
         self._min_pct_spin.setRange(0.1, 10.0)
         self._min_pct_spin.setDecimals(2)
         self._min_pct_spin.setSingleStep(0.1)
@@ -1563,7 +1563,7 @@ class _CalibRigDialog(QDialog):
 
         min_size_row = QHBoxLayout()
         min_size_row.addWidget(QLabel("Min marker size:"))
-        self._physical_min_pct_spin = QDoubleSpinBox()
+        self._physical_min_pct_spin = DecimalSpinBox()
         self._physical_min_pct_spin.setRange(0.1, 10.0)
         self._physical_min_pct_spin.setDecimals(2)
         self._physical_min_pct_spin.setSingleStep(0.1)
@@ -1606,12 +1606,12 @@ class _CalibRigDialog(QDialog):
 
         length_row = QHBoxLayout()
         length_row.addWidget(QLabel("Square/marker (m):"))
-        self._charuco_square_length_spin = QDoubleSpinBox()
+        self._charuco_square_length_spin = DecimalSpinBox()
         self._charuco_square_length_spin.setRange(0.001, 5.0)
         self._charuco_square_length_spin.setDecimals(4)
         self._charuco_square_length_spin.setSingleStep(0.005)
         self._charuco_square_length_spin.setValue(settings["square_length"])
-        self._charuco_marker_length_spin = QDoubleSpinBox()
+        self._charuco_marker_length_spin = DecimalSpinBox()
         self._charuco_marker_length_spin.setRange(0.001, 5.0)
         self._charuco_marker_length_spin.setDecimals(4)
         self._charuco_marker_length_spin.setSingleStep(0.005)
@@ -1637,7 +1637,7 @@ class _CalibRigDialog(QDialog):
 
         min_size_row = QHBoxLayout()
         min_size_row.addWidget(QLabel("Min marker size:"))
-        self._charuco_min_marker_pct_spin = QDoubleSpinBox()
+        self._charuco_min_marker_pct_spin = DecimalSpinBox()
         self._charuco_min_marker_pct_spin.setRange(0.1, 10.0)
         self._charuco_min_marker_pct_spin.setDecimals(2)
         self._charuco_min_marker_pct_spin.setSingleStep(0.1)
@@ -2104,30 +2104,11 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         cp_layout = QVBoxLayout(cp_page)
         self._xyz_enabled = QCheckBox("Fix 3-D position in BA")
         self._xyz_enabled.stateChanged.connect(self._on_xyz_toggle)
-        # Plain numeric QLineEdits, not QDoubleSpinBox: the detail pane is
-        # only 220px wide, and a spinbox's up/down buttons ate so much of
-        # that width the number itself was invisible (caught in e2e
-        # testing, 2026-08-21). A QLineEdit + QDoubleValidator has no
-        # buttons to steal the space.
-        self._xyz_x = QLineEdit("0.0000")
-        self._xyz_y = QLineEdit("0.0000")
-        self._xyz_z = QLineEdit("0.0000")
+        # Plain numeric fields, not spin boxes: the detail pane is only
+        # 220px wide, and a spin box's buttons would hide the number.
+        self._xyz_x, self._xyz_y, self._xyz_z = (
+            NumericLineEdit(0.0, -1e6, 1e6, 4) for _ in range(3))
         for le in (self._xyz_x, self._xyz_y, self._xyz_z):
-            validator = QDoubleValidator(-1e6, 1e6, 4, le)
-            validator.setNotation(QDoubleValidator.Notation.StandardNotation)
-            # Pin to the "C" locale (decimal point ".") regardless of the
-            # system locale -- QDoubleValidator otherwise validates against
-            # the OS locale's decimal separator (e.g. "," on a Finnish
-            # Windows install), silently swallowing every "." keystroke,
-            # while _xyz_field_value() parses the result with Python's
-            # locale-independent float(), which only ever accepts ".".
-            # Reported as "keyboard does nothing" in e2e testing
-            # (2026-08-21) -- disabled fields (unchecked "Fix 3-D position
-            # in BA") look identical and also ignore all keys, but the
-            # dropped "." reproduced independently of that.
-            validator.setLocale(QLocale.c())
-            le.setValidator(validator)
-            le.setAlignment(Qt.AlignmentFlag.AlignRight)
             le.setEnabled(False)
         # One field per row (not three side by side) -- the detail pane is
         # only 220px wide, and even without spin buttons three fields
@@ -2377,11 +2358,11 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         """
         self._aruco_dict_combo = QComboBox()
         self._aruco_dict_combo.addItems(_ARUCO_DICTIONARY_CHOICES)
-        self._aruco_default_size_spin = QDoubleSpinBox()
+        self._aruco_default_size_spin = DecimalSpinBox()
         self._aruco_default_size_spin.setRange(0.0, 5.0)
         self._aruco_default_size_spin.setDecimals(4)
         self._aruco_default_size_spin.setSingleStep(0.005)
-        self._aruco_min_marker_pct_spin = QDoubleSpinBox()
+        self._aruco_min_marker_pct_spin = DecimalSpinBox()
         self._aruco_min_marker_pct_spin.setRange(0.1, 10.0)
         self._aruco_min_marker_pct_spin.setDecimals(2)
         self._aruco_min_marker_pct_spin.setSingleStep(0.1)
@@ -2419,12 +2400,12 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         self._charuco_squares_y_spin = QSpinBox()
         self._charuco_squares_y_spin.setRange(2, 50)
         self._charuco_squares_y_spin.setValue(7)
-        self._charuco_square_length_spin = QDoubleSpinBox()
+        self._charuco_square_length_spin = DecimalSpinBox()
         self._charuco_square_length_spin.setRange(0.001, 5.0)
         self._charuco_square_length_spin.setDecimals(4)
         self._charuco_square_length_spin.setSingleStep(0.005)
         self._charuco_square_length_spin.setValue(0.04)
-        self._charuco_marker_length_spin = QDoubleSpinBox()
+        self._charuco_marker_length_spin = DecimalSpinBox()
         self._charuco_marker_length_spin.setRange(0.001, 5.0)
         self._charuco_marker_length_spin.setDecimals(4)
         self._charuco_marker_length_spin.setSingleStep(0.005)
@@ -2432,7 +2413,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         self._charuco_face_up_cb = QCheckBox("Board face up (+Z is world up)")
         self._charuco_face_up_cb.setChecked(True)
         self._charuco_legacy_pattern_cb = QCheckBox("Legacy pattern (calib.io / older boards)")
-        self._charuco_min_marker_pct_spin = QDoubleSpinBox()
+        self._charuco_min_marker_pct_spin = DecimalSpinBox()
         self._charuco_min_marker_pct_spin.setRange(0.1, 10.0)
         self._charuco_min_marker_pct_spin.setDecimals(2)
         self._charuco_min_marker_pct_spin.setSingleStep(0.1)
@@ -2447,7 +2428,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         configuration -- moved to the button bar's "Calib rig…" dialog).
         Mirrors ``_init_aruco_detect_settings``/``_init_charuco_detect_settings``.
         """
-        self._rig_min_marker_pct_spin = QDoubleSpinBox()
+        self._rig_min_marker_pct_spin = DecimalSpinBox()
         self._rig_min_marker_pct_spin.setRange(0.1, 10.0)
         self._rig_min_marker_pct_spin.setDecimals(2)
         self._rig_min_marker_pct_spin.setSingleStep(0.1)
@@ -2616,7 +2597,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
 
         ransac_row = QHBoxLayout()
         ransac_row.addWidget(QLabel("RANSAC:"))
-        self._ransac_px_spin = QDoubleSpinBox()
+        self._ransac_px_spin = DecimalSpinBox()
         self._ransac_px_spin.setRange(1.0, 500.0)
         self._ransac_px_spin.setSingleStep(1.0)
         self._ransac_px_spin.setValue(8.0)
@@ -2990,7 +2971,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
                     mp.tvec if mp is not None else None, mg.dictionary,
                 )
                 self._data_table_row_info[row] = ("Marker", marker_id)
-                spin = QDoubleSpinBox()
+                spin = DecimalSpinBox()
                 spin.setRange(0.0, 5.0)
                 spin.setDecimals(4)
                 spin.setSingleStep(0.005)
@@ -3067,16 +3048,6 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         if cp_idx is not None:
             self._rename_control_point(cp_idx)
 
-    @staticmethod
-    def _xyz_field_value(le: QLineEdit) -> float:
-        """Parse one World-position QLineEdit, tolerating an incomplete
-        in-progress edit (e.g. a bare "-") the QDoubleValidator still
-        accepts as intermediate input."""
-        try:
-            return float(le.text())
-        except ValueError:
-            return 0.0
-
     def _on_cp_selected(self, row: int) -> None:
         self._selected_cp_idx = row if row >= 0 else None
         has_cp = self._selected_cp_idx is not None
@@ -3089,9 +3060,9 @@ class ExtrinsicsAutoCalibDialog(QDialog):
                 le.setEnabled(fixed)
             self._xyz_apply_btn.setEnabled(fixed)
             if fixed:
-                self._xyz_x.setText(f"{cp.world_xyz[0]:.4f}")
-                self._xyz_y.setText(f"{cp.world_xyz[1]:.4f}")
-                self._xyz_z.setText(f"{cp.world_xyz[2]:.4f}")
+                self._xyz_x.setValue(float(cp.world_xyz[0]))
+                self._xyz_y.setValue(float(cp.world_xyz[1]))
+                self._xyz_z.setValue(float(cp.world_xyz[2]))
         else:
             self._xyz_enabled.setChecked(False)
             for le in (self._xyz_x, self._xyz_y, self._xyz_z):
@@ -3112,11 +3083,12 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         if self._selected_cp_idx is None:
             return
         cp = self._control_points[self._selected_cp_idx]
-        cp.world_xyz = np.array([
-            self._xyz_field_value(self._xyz_x),
-            self._xyz_field_value(self._xyz_y),
-            self._xyz_field_value(self._xyz_z),
-        ])
+        fields = (self._xyz_x, self._xyz_y, self._xyz_z)
+        for axis, le in zip("XYZ", fields):
+            if le.error():
+                QMessageBox.warning(self, "World position", f"{axis} {le.error()}.")
+                return
+        cp.world_xyz = np.array([le.value() for le in fields])
         self._refresh_data_table()
 
     # ------------------------------------------------------------------

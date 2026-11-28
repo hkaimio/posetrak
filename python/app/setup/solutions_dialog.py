@@ -16,12 +16,13 @@ import numpy as np
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGroupBox,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from app.setup.job_runner import BackgroundJob
+from app.ui.numeric_input import parse_decimal
 from posetrak.analysis import wand_demonstrator, wand_refinement
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
@@ -42,21 +43,6 @@ def _kind(config):
     if config.format == POLICY:
         return "refined child" if config.refinement else "policy map"
     return config.format
-
-
-def _decimal(text, point):
-    """*text* with either decimal separator, '.' or ',', written as *point*."""
-    return text.replace(",", point).replace(".", point)
-
-
-class SecondsSpinBox(QDoubleSpinBox):
-    """Takes '.' and ',' as the decimal separator in any locale."""
-
-    def validate(self, text, pos):
-        return super().validate(_decimal(text, self.locale().decimalPoint()), pos)
-
-    def valueFromText(self, text):  # noqa: N802
-        return super().valueFromText(_decimal(text, self.locale().decimalPoint()))
 
 
 def config_title(config):
@@ -481,7 +467,7 @@ class SolutionsDialog(QDialog):
         if not any(texts):
             return None
         try:
-            start, end = (float(_decimal(text, ".")) for text in texts)
+            start, end = (parse_decimal(text) for text in texts)
         except ValueError:
             raise ValueError("Give both From and To in seconds, or neither") from None
         if not start < end:

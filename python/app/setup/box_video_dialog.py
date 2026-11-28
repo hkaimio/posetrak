@@ -37,6 +37,7 @@ from app.setup.box_video import (
 )
 from app.setup.extrinsics_solver import write_extrinsics_to_db
 from app.setup.fiducial_markers import load_marker_body_yaml
+from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import set_capture_extrinsics
 
 
@@ -145,7 +146,7 @@ class BoxVideoDialog(QDialog):
 
     @staticmethod
     def _spin(lo: float, hi: float, value: float, suffix: str, decimals: int = 1) -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
+        s = DecimalSpinBox()
         s.setRange(lo, hi)
         s.setDecimals(decimals)
         s.setValue(value)

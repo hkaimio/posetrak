@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -64,6 +63,7 @@ from calibrate_intrinsics import (
     run_intrinsics_pipeline,
 )
 
+from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import generate_id
 
 
@@ -315,7 +315,7 @@ class IntrinsicsCalibDialog(QDialog):
         rc_row.addWidget(self._cols_label); rc_row.addWidget(self._cols)
         rc_row.addStretch()
 
-        self._square_size = QDoubleSpinBox()
+        self._square_size = DecimalSpinBox()
         self._square_size.setRange(0.001, 10.0); self._square_size.setValue(0.025)
         self._square_size.setDecimals(4); self._square_size.setSingleStep(0.005)
         self._square_size_unit = QLabel("m")
@@ -326,7 +326,7 @@ class IntrinsicsCalibDialog(QDialog):
         sq_row.addStretch()
 
         # ChArUco-specific
-        self._marker_ratio = QDoubleSpinBox()
+        self._marker_ratio = DecimalSpinBox()
         self._marker_ratio.setRange(0.1, 0.99); self._marker_ratio.setValue(0.75)
         self._marker_ratio.setDecimals(2); self._marker_ratio.setSingleStep(0.05)
         self._marker_ratio.setToolTip("Marker side as a fraction of square size.")
@@ -373,7 +373,7 @@ class IntrinsicsCalibDialog(QDialog):
         adv_box = QGroupBox("Frame selection (video only)")
         adv_form = QFormLayout(adv_box)
 
-        self._threshold = QDoubleSpinBox()
+        self._threshold = DecimalSpinBox()
         self._threshold.setRange(0.0, 1e6); self._threshold.setValue(0.8)
         self._threshold.setDecimals(1); self._threshold.setSingleStep(1.0)
         self._threshold.setToolTip("Laplacian variance threshold for sharp-frame detection.")

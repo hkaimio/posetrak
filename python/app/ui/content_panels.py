@@ -10,6 +10,7 @@ import collections
 import json
 import logging
 import sqlite3
+from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import _connect
 from posetrak.db.run_status import display_status
 from posetrak.db.seg_revisions import mask_at
@@ -37,7 +38,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -1312,19 +1312,14 @@ class _NewTrialDialog(QDialog):
         self._name = QLineEdit(f"Trial {count + 1}")
         form.addRow("Trial name:", self._name)
 
-        spin_class = QDoubleSpinBox
-        if self._pins_config:
-            from app.setup.solutions_dialog import SecondsSpinBox
-
-            spin_class = SecondsSpinBox
-        self._start = spin_class()
+        self._start = DecimalSpinBox()
         self._start.setRange(0.0, 100_000.0)
         self._start.setDecimals(3)
         self._start.setSuffix(" s")
         self._start.setValue(time_start_s if time_start_s is not None else 0.0)
         form.addRow("Start time:", self._start)
 
-        self._end = spin_class()
+        self._end = DecimalSpinBox()
         self._end.setRange(0.0, 100_000.0)
         self._end.setDecimals(3)
         self._end.setSuffix(" s")

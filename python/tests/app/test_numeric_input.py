@@ -179,3 +179,28 @@ def test_unusable_text_survives_a_change_of_default(qapp, tmp_path) -> None:
     assert w._cross_pair_max_px.text() == "abc"
     assert "Cross-pair radius" in w.validation_error()
     conn.close()
+
+
+@pytest.mark.parametrize("text", ["0.5", "0,5"])
+def test_world_position_apply(locale, text, tmp_path, monkeypatch) -> None:
+    from tests.app.test_extrinsics_data_table import _make_state
+    from app.setup.page_extrinsics import ExtrinsicsAutoCalibDialog
+    from posetrak.db.db import create_session
+
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, msg: warnings.append(msg))
+    conn = create_session(tmp_path / "session.db")
+    dialog = ExtrinsicsAutoCalibDialog([_make_state("cam_A")], conn, "sess1")
+    try:
+        dialog._add_control_point()
+        dialog._xyz_enabled.setChecked(True)
+        _type(dialog._xyz_x, text)
+        dialog._apply_xyz()
+        assert list(dialog._control_points[-1].world_xyz) == [0.5, 0.0, 0.0]
+        _type(dialog._xyz_y, "abc")
+        dialog._apply_xyz()
+        assert list(dialog._control_points[-1].world_xyz) == [0.5, 0.0, 0.0]
+        assert len(warnings) == 1 and warnings[0].startswith("Y ")
+    finally:
+        dialog.done(0)
+        conn.close()

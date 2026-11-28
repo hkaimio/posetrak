@@ -7,6 +7,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from app.setup import review_frame_reader
 from app.setup.review_frame_reader import (
     MAX_FORWARD_FRAMES,
     ReviewDecoder,
@@ -92,3 +93,126 @@ def test_reader_thread_delivers_the_latest_request(qapp, review_videos):
     finally:
         thread.stop()
         assert thread.wait(5000)
+
+
+def _cache_of(monkeypatch, path, index, frames):
+    """A decoder whose cache is limited to *frames* of the test video's frames."""
+    import av
+
+    with av.open(str(path)) as container:
+        size = sum(plane.buffer_size for plane in next(container.decode(video=0)).planes)
+    monkeypatch.setattr(review_frame_reader, "FRAME_CACHE_BYTES", frames * size)
+    return ReviewDecoder(path, index.ledger)
+
+
+@pytest.mark.parametrize("video_id", ["video-a", "video-b"])
+def test_held_frames_are_read_without_decoding_and_match(monkeypatch, review_videos, video_id):
+    path, index, images = review_videos[video_id]
+    decoder = _cache_of(monkeypatch, path, index, 8)
+    for target in (90, 40, 41, 120, 26):
+        assert np.array_equal(decoder.read(target), images[target])
+        position = decoder._position
+        # Every held frame is the one a sequential decode gives for its ordinal.
+        for ordinal, frame in [*decoder._shown.items(), *decoder._passed.items()]:
+            assert np.array_equal(frame.to_ndarray(format="bgr24"), images[ordinal]), ordinal
+        # Twice: the frame before a target jumped to, and the target again.
+        for ordinal in (target - 1, target):
+            assert ordinal in decoder.held_ordinals
+            assert np.array_equal(decoder.read(ordinal), images[ordinal]), ordinal
+        assert decoder._position == position  # nothing was decoded
+    decoder.close()
+
+
+def test_cache_is_bounded_and_emptied_on_close(monkeypatch, review_videos):
+    path, index, _ = review_videos["video-a"]
+    decoder = _cache_of(monkeypatch, path, index, 8)
+    for ordinal in list(range(60, 40, -1)) + list(range(41, 70)) + [140, 10]:
+        decoder.read(ordinal)
+        assert len(decoder.held_ordinals) <= 8 and ordinal in decoder.held_ordinals
+    decoder.close()
+    assert not decoder.held_ordinals and decoder._stream is None
+
+
+def test_the_last_frame_is_held_whatever_its_size(monkeypatch, review_videos):
+    path, index, _ = review_videos["video-a"]
+    decoder = _cache_of(monkeypatch, path, index, 0)
+    decoder.read(40)
+    decoder.read(41)
+    assert decoder.held_ordinals == {41}
+    decoder.close()
+
+
+def test_a_changed_file_drops_the_held_frames(tmp_path, review_videos):
+    path, index, _ = review_videos["video-a"]
+    copy = tmp_path / "copy.mp4"
+    copy.write_bytes(path.read_bytes())
+    decoder = ReviewDecoder(copy, index.ledger)
+    decoder.read(40)
+    stat = copy.stat()
+    os.utime(copy, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    with pytest.raises(ReviewReadError, match="changed after"):
+        decoder.read(40)  # held, but of the file as it was
+    assert not decoder.held_ordinals
+
+
+def test_prefetched_frames_are_held(monkeypatch, review_videos):
+    path, index, images = review_videos["video-a"]
+    decoder = _cache_of(monkeypatch, path, index, 8)
+    decoder.read(80)
+    decoder.prefetch(70)
+    position = decoder._position
+    assert {80, 70, 69, 68, 67} <= decoder.held_ordinals
+    assert np.array_equal(decoder.read(69), images[69]) and decoder._position == position
+    decoder.close()
+
+
+def test_reader_thread_shutdown_frees_the_frames(qapp, review_videos):
+    path, index, _ = review_videos["video-a"]
+    decoder = ReviewDecoder(path, index.ledger)
+    thread = ReviewReaderThread(decoder)
+    got = []
+    thread.frame_ready.connect(lambda ordinal, image: got.append(ordinal))
+    thread.start()
+    thread.request(40)
+    wait_until(qapp, lambda: got)
+    thread.stop()
+    assert thread.wait(5000)
+    assert not decoder.held_ordinals and not decoder.is_open
+
+
+class _RecordingDecoder:
+    is_open = True
+
+    def __init__(self):
+        self.prefetched = []
+
+    def read(self, ordinal, cancelled):
+        return ordinal
+
+    def prefetch(self, ordinal, cancelled):
+        self.prefetched.append((ordinal, cancelled))
+
+    def close(self):
+        pass
+
+
+def test_reader_thread_prefetches_only_after_a_short_step_back(qapp):
+    decoder = _RecordingDecoder()
+    thread = ReviewReaderThread(decoder)
+    got = []
+    thread.frame_ready.connect(lambda ordinal, image: got.append(ordinal))
+    thread.start()
+    try:
+        # forward, back one, back two, jump back, forward
+        for count, ordinal in enumerate((80, 79, 77, 60, 61), 1):
+            thread.request(ordinal)
+            wait_until(qapp, lambda: len(got) == count)
+    finally:
+        thread.stop()
+        assert thread.wait(5000)
+    assert [ordinal for ordinal, _ in decoder.prefetched] == [78, 76]
+    thread._stopping = False
+    cancelled = decoder.prefetched[-1][1]
+    for pending, expected in ((None, False), (76, False), (90, True)):
+        thread._pending = pending
+        assert cancelled() is expected, pending

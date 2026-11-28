@@ -13,10 +13,17 @@ part of that proof to answer within an interactive delay:
 - a frame is identified by exact (PTS, time base) equality with its ledger row,
   not by a counted ordinal. Ledgers in which PTS does not name exactly one frame
   (timestamp resets, duplicates, several time bases) are refused.
+
+Stepping backward costs a decode from the preceding keyframe, up to a whole
+group of pictures, so each decoder keeps a few decoded frames: those recently
+returned, and those passed last on the way to one, which are the frames just
+before it. They are held by native ordinal for the one file the decoder has
+verified, and dropped when it closes, which a change of the file causes.
 """
 
 import threading
 from bisect import bisect_left
+from collections import OrderedDict
 from fractions import Fraction
 from pathlib import Path
 
@@ -33,6 +40,11 @@ MAX_FORWARD_FRAMES = 60
 # presentation order depend on the previous group, so retry this much earlier.
 _SEEK_BACKOFF_S = (0, 2)
 _DECODE_THREADS = 8
+# Memory for the decoded frames of one video, half for returned frames and half
+# for passed ones. Frames stay in the decoder's pixel format, half the size of
+# BGR, and convert to the same pixels every time: eight 4K 8-bit 4:2:0 frames,
+# or four 10-bit ones. The last returned frame is kept whatever its size.
+FRAME_CACHE_BYTES = 100_000_000
 
 
 class ReviewReadError(ValueError):
@@ -45,7 +57,9 @@ class ReviewDecoder:
     def __init__(self, path, ledger):
         self.path, self.ledger = Path(path), ledger
         self._pts = [row.pts for row in ledger.frames]
-        self._container = self._frames = self._position = self._last = self._stat = None
+        self._container = self._stream = self._frames = self._position = self._stat = None
+        self._shown, self._passed = OrderedDict(), OrderedDict()  # ordinal -> av.VideoFrame
+        self._after_keyframe = False
         self._refusal = None
         if (len({(row.time_base, row.pts_segment) for row in ledger.frames}) != 1
                 or any(b <= a for a, b in zip(self._pts, self._pts[1:]))):
@@ -54,6 +68,11 @@ class ReviewDecoder:
     @property
     def is_open(self):
         return self._container is not None
+
+    @property
+    def held_ordinals(self):
+        """Ordinals that can be read without decoding."""
+        return self._shown.keys() | self._passed.keys()
 
     def _file_stat(self):
         stat = self.path.stat()
@@ -82,7 +101,9 @@ class ReviewDecoder:
     def close(self):
         if self._container is not None:
             self._container.close()
-        self._container = self._frames = self._position = self._last = None
+        self._container = self._stream = self._frames = self._position = None
+        self._shown.clear()
+        self._passed.clear()
 
     def read(self, ordinal, cancelled=lambda: False):
         """Return the BGR image of native ordinal *ordinal*.
@@ -90,6 +111,26 @@ class ReviewDecoder:
         Raises InterruptedError when *cancelled* turns true; the decode position
         is kept, so a following request ahead of it continues from there.
         """
+        frame = self._frame(ordinal, cancelled)
+        self._keep(self._shown, ordinal, frame)
+        return frame.to_ndarray(format="bgr24")
+
+    def prefetch(self, ordinal, cancelled=lambda: False):
+        """Decode *ordinal*, and the frames passed on the way, into the cache."""
+        if ordinal not in self.held_ordinals:
+            self._keep(self._passed, ordinal, self._frame(ordinal, cancelled))
+
+    def _keep(self, cache, ordinal, frame):
+        """Add to one half of the cache, dropping what was added to it longest ago."""
+        count = max(1, FRAME_CACHE_BYTES // sum(plane.buffer_size for plane in frame.planes))
+        share = count - count // 2 if cache is self._shown else count // 2
+        cache[ordinal] = frame
+        cache.move_to_end(ordinal)
+        while len(cache) > share:
+            cache.popitem(last=False)
+
+    def _frame(self, ordinal, cancelled):
+        """The decoded frame of *ordinal*, from the cache or the file."""
         if self._refusal:
             raise ReviewReadError(self._refusal)
         if not 0 <= ordinal < len(self._pts):
@@ -98,21 +139,19 @@ class ReviewDecoder:
             self.open(cancelled)
         elif self._file_stat() != self._stat:
             self._refuse("Video file changed after it was verified")
+        for cache in (self._shown, self._passed):
+            if ordinal in cache:
+                return cache[ordinal]
         row = self.ledger.frames[ordinal]
-        time_base = Fraction(row.time_base)
-
-        def matches(frame):
-            return frame.pts == row.pts and frame.time_base == time_base
-
-        if self._last is not None and matches(self._last):
-            return self._last.to_ndarray(format="bgr24")
+        time_base = Fraction(row.time_base)  # the same in every row
         attempts = list(_SEEK_BACKOFF_S)
         if self._position is not None and 0 < ordinal - self._position <= MAX_FORWARD_FRAMES:
             attempts.insert(0, None)  # decode on from the current position
         try:
             for backoff in attempts:
                 if backoff is not None:
-                    self._position = self._last = None
+                    self._position = None
+                    self._after_keyframe = False
                     self._container.seek(row.pts - round(backoff / time_base),
                                          stream=self._stream, backward=True, any_frame=False)
                     self._frames = self._container.decode(self._stream)
@@ -122,16 +161,22 @@ class ReviewDecoder:
                     if frame.pts is None:
                         continue
                     self._position = bisect_left(self._pts, frame.pts)
-                    self._last = frame
-                    if matches(frame):
-                        return frame.to_ndarray(format="bgr24")
+                    # Pictures output before the first keyframe after a seek may
+                    # lack their references, so they are not kept.
+                    self._after_keyframe |= bool(frame.key_frame)
+                    exact = frame.time_base == time_base
+                    if exact and frame.pts == row.pts:
+                        return frame
                     if frame.pts > row.pts:
                         break
+                    if (exact and self._after_keyframe
+                            and self._pts[self._position] == frame.pts):
+                        self._keep(self._passed, self._position, frame)
                     if cancelled():
                         raise InterruptedError("Review decode superseded")
         except (OSError, ValueError, av.FFmpegError) as error:
             if not isinstance(error, InterruptedError):
-                self._frames = self._position = self._last = None
+                self._frames = self._position = None
             raise
         raise ReviewReadError(f"No decoded frame has the timestamp of ordinal {ordinal}")
 
@@ -141,6 +186,10 @@ class ReviewReaderThread(QThread):
 
     A newer request cancels the decode in progress but never the one-time file
     verification, which would otherwise restart on every slider movement.
+
+    After a step backward, the frame before the delivered one is decoded if the
+    decoder does not hold it, so that a following step has less or nothing to
+    wait for. A request for any other frame cancels that decode.
     """
 
     frame_ready = Signal(int, object)  # ordinal, BGR ndarray
@@ -163,7 +212,15 @@ class ReviewReaderThread(QThread):
         self._stopping = True
         self._wakeup.set()
 
+    def _prefetch(self, ordinal):
+        try:
+            self._decoder.prefetch(
+                ordinal, lambda: self._stopping or self._pending not in (None, ordinal))
+        except (OSError, ValueError, av.FFmpegError):
+            pass  # cancelled, or a request for the frame will report the failure
+
     def run(self):
+        previous = None  # the last delivered ordinal
         try:
             while True:
                 self._wakeup.wait()
@@ -185,5 +242,9 @@ class ReviewReaderThread(QThread):
                     self.failed.emit(ordinal, str(error))
                 else:
                     self.frame_ready.emit(ordinal, image)
+                    # Two frames: a camera following another one's step may skip one.
+                    if previous is not None and 0 < previous - ordinal <= 2 and ordinal > 0:
+                        self._prefetch(ordinal - 1)
+                    previous = ordinal
         finally:
             self._decoder.close()

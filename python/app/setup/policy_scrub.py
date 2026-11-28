@@ -4,9 +4,9 @@
 
 All cameras show their native frame nearest to one shared time. Time and frame
 ordinal are related only through ``PolicyFrames``; there are no sync anchors and
-no frame rates. Images come from ``ReviewDecoder``, one thread per camera. The
-scrubber holds only each decoder's last frame, keyed by native ordinal; the legacy
-frame cache is not used, as its index is an OpenCV file frame number.
+no frame rates. Images come from ``ReviewDecoder``, one thread per camera, which
+holds recently decoded frames by native ordinal; the legacy frame cache is not
+used, as its index is an OpenCV file frame number.
 ``PolicyFrameService`` offers the same decoding to views built around
 ``FrameService``.
 

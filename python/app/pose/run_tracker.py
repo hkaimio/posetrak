@@ -1456,8 +1456,7 @@ class RunTrackerWidget(QWidget):
         bin_row.addWidget(self._binary_edit, 1)
         bin_row.addWidget(bin_browse_btn)
 
-        self._binary_info = QLabel()
-        self._binary_info.setWordWrap(True)
+        self._binary_info = QLabel()  # one line: wrapping makes the form reserve three
         self._binary_edit.textChanged.connect(self._show_binary_info)
         self._show_binary_info()
 
@@ -2527,12 +2526,12 @@ class RunTrackerDialog(QDialog):
         # Wide enough for the widest Hierarchical-solver-tab-included config
         # tab strip (West-positioned, horizontal labels -- see
         # _HorizontalTabBar) to show every tab name at once instead of
-        # falling back to scroll arrows; tall enough for its 8 tab rows plus
-        # the People/Run groups above and the Run button below without
-        # needing an immediate manual resize.
+        # falling back to scroll arrows; tall enough, screen permitting, for
+        # the whole setup part, the "Timing and cameras" box and the Run
+        # button without needing an immediate manual resize.
         self.setMinimumWidth(900)
         self.setMinimumHeight(700)
-        self.resize(980, 820)
+        self.resize(980, min(920, self.screen().availableGeometry().height() - 40))
 
         self._widget = RunTrackerWidget()
         self._widget.set_session(conn, session_path)

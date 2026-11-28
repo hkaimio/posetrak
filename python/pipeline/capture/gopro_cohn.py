@@ -38,7 +38,7 @@ import hashlib
 import logging
 import ssl
 from base64 import b64encode
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +92,13 @@ TRANSIENT_PAUSE_S = 1.0
 TRANSIENT_PAUSE_MAX_S = 5.0
 
 
+#: A camera that cannot be reached is looked for at the other addresses of its network, at most this
+#: often. The addresses are probed this many at a time, and a probe gives up after the timeout.
+SEARCH_INTERVAL_S = 60.0
+SEARCH_CONCURRENCY = 48
+SEARCH_TIMEOUT_S = 2.0
+
+
 class NotProvisionedError(RuntimeError):
     """No COHN credentials are stored for the camera."""
 
@@ -126,6 +133,12 @@ class CohnEndpoint:
             password=creds.password,
             certificate=creds.certificate,
         )
+
+    def at(self, host: str) -> CohnEndpoint:
+        """The same camera and credentials reached at another address."""
+        scheme, rest = self.base_url.split("://", 1)
+        port = rest.split("/", 1)[0].partition(":")[2]
+        return replace(self, base_url=f"{scheme}://{host}{':' + port if port else ''}")
 
     @property
     def host(self) -> str:
@@ -213,7 +226,7 @@ class GoProCohnDriver(CameraDriver):
         super().__init__(label)
         if not endpoints:
             raise NotProvisionedError(f"{label}: no COHN credentials; provision the camera first")
-        self._endpoints = endpoints
+        self._endpoints = list(endpoints)
         self._clients: list[httpx.AsyncClient] = []
         self._active = 0
         self._poll_interval = poll_interval_s
@@ -227,6 +240,7 @@ class GoProCohnDriver(CameraDriver):
         self._state_at = 0.0
         self._expected: dict[int, int] = {}
         self._route_warnings: list[str] = []
+        self._last_search = float("-inf")
 
     # -- link ----------------------------------------------------------------
 
@@ -274,6 +288,59 @@ class GoProCohnDriver(CameraDriver):
         if self._failures >= self._failures_before_down and self._status.link != LinkState.DOWN:
             logger.warning("%s: link lost: %r", self.label, last)
             self._set_status(DeviceStatus(state=DeviceState.OFFLINE, link=LinkState.DOWN))
+        loop = asyncio.get_running_loop()
+        if self._failures >= self._failures_before_down and loop.time() - self._last_search >= SEARCH_INTERVAL_S:
+            self._last_search = loop.time()
+            if await self._search_for_camera():
+                with contextlib.suppress(Exception):
+                    await self._refresh()
+
+    async def _search_for_camera(self) -> bool:
+        """Look for the camera at the other addresses of its networks; True when it was found.
+
+        A camera that has been given a new address by the router no longer answers at the one
+        it was provisioned with. Its credentials include a pinned certificate, so only that
+        camera completes a connection, and nothing is sent to any other device.
+        """
+        for index, endpoint in enumerate(self._endpoints):
+            parts = endpoint.host.split(".")
+            if len(parts) != 4 or not all(p.isdigit() for p in parts):
+                continue
+            found = await self._probe_network(endpoint, ".".join(parts[:3]))
+            if found is None:
+                continue
+            moved = endpoint.at(found)
+            logger.info("%s: found at %s on %s (it was at %s)", self.label, found, endpoint.network, endpoint.host)
+            async with self._lock:
+                old, self._endpoints[index] = self._clients[index], moved
+                self._clients[index] = moved.make_client()
+            await asyncio.gather(old.aclose(), return_exceptions=True)
+            return True
+        return False
+
+    async def _probe_network(self, endpoint: CohnEndpoint, prefix: str) -> str | None:
+        """The address on ``prefix.0/24`` where the camera of *endpoint* answers, if any."""
+        client = endpoint.make_client()
+        gate = asyncio.Semaphore(SEARCH_CONCURRENCY)
+
+        async def probe(host: str) -> str | None:
+            async with gate:
+                try:
+                    response = await client.get(
+                        f"{endpoint.at(host).base_url}/gopro/camera/state", timeout=SEARCH_TIMEOUT_S
+                    )
+                except httpx.HTTPError:
+                    return None
+                return host if response.status_code == 200 else None
+
+        try:
+            candidates = [f"{prefix}.{i}" for i in range(1, 255) if f"{prefix}.{i}" != endpoint.host]
+            for found in await asyncio.gather(*(probe(h) for h in candidates)):
+                if found:
+                    return found
+            return None
+        finally:
+            await client.aclose()
 
     async def _get(self, path: str, params: dict[str, Any] | None = None, *, index: int | None = None) -> httpx.Response:
         client = self._clients[self._active if index is None else index]

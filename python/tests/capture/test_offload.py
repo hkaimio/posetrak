@@ -298,3 +298,26 @@ def test_a_refused_delete_fails_and_an_answer_lost_in_transit_does_not(fake: Fak
             assert second.path not in {f.path for f in await d.list_media()}
 
     run(go())
+
+
+def test_a_camera_that_has_moved_to_another_address_is_found_again(fake: FakeGoPro, monkeypatch) -> None:
+    monkeypatch.setattr("pipeline.capture.gopro_cohn.SEARCH_INTERVAL_S", 0.0)
+    monkeypatch.setattr("pipeline.capture.gopro_cohn.SEARCH_TIMEOUT_S", 0.3)
+    stale = fake.base_url.replace("127.0.0.1", "127.0.0.9")
+
+    async def go():
+        driver = GoProCohnDriver(
+            "cam", [CohnEndpoint("home", stale)], poll_interval_s=0.05, request_timeout_s=0.5, failures_before_down=2
+        )
+        await driver.connect()
+        try:
+            for _ in range(200):
+                await asyncio.sleep(0.1)
+                if driver.status.detail.get("host") == "127.0.0.1":
+                    break
+            return driver.status, await driver.list_media()
+        finally:
+            await driver.close()
+
+    status, files = run(go())
+    assert status.detail["host"] == "127.0.0.1" and status.link == "up" and len(files) == 3

@@ -2,12 +2,17 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""posetrak-ui — Unified application entry point."""
+"""posetrak-ui — Unified application entry point.
+
+The registry is ``~/.posetrak/registry.db``; the ``POSETRAK_REGISTRY`` environment
+variable names another one, as for the ``posetrak`` command.
+"""
 
 from __future__ import annotations
 
 import logging
 import logging.handlers
+import os
 import sys
 from pathlib import Path
 
@@ -52,7 +57,9 @@ def main() -> int:
     app.setApplicationName("posetrak-ui")
     app.setOrganizationName("posetrak")
 
-    registry_conn = open_or_create_registry(DEFAULT_REGISTRY_PATH)
+    registry_conn = open_or_create_registry(
+        Path(os.environ.get("POSETRAK_REGISTRY") or DEFAULT_REGISTRY_PATH)
+    )
     window = MainWindow(registry_conn)
 
     window.show()

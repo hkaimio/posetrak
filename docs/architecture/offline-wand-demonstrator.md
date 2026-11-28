@@ -48,6 +48,12 @@ The optional decoder must be a compatible `sync-device` checkout/package providi
 The decoder is imported only when decoding or computing missing validation evidence. Pure
 bundle admission, summary and selection need no decoder. No registry is opened by this command.
 
+To keep the application away from the user's registry, for example when trying a workflow on a
+scratch session, set `POSETRAK_REGISTRY` to a scratch registry file. Both `posetrak` and
+`python -m app.ui.main` use it; the application creates the file if it does not exist. Do not redirect
+`USERPROFILE` for this: with a Python interpreter installed from the Microsoft Store, the analysis
+decode workers of such a process fail ("The handle is invalid" or "Access is denied").
+
 Before decoding, `analyze` loads the capture's stored analyses, because the new result may be
 identical to one of them. An analysis whose timing map has another format cannot be identical: it
 is not compared, and the progress events and the result (`skipped_analyses`) name it. Any other

@@ -28,7 +28,7 @@ from typing import Any
 
 from pipeline.capture import offload_manifest as manifest
 from pipeline.capture import register as registration
-from pipeline.capture.collect import is_video, offload_camera
+from pipeline.capture.collect import is_video, mark_deleted, offload_camera, sidecar_path
 from pipeline.capture.devices import CameraDriver, MediaFile, OffloadError
 from pipeline.capture.events import EventBus
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, open_registry
@@ -89,6 +89,8 @@ class CaptureOffloader:
         Camera registry used when registering files; None means the default registry.
     auto:
         Copy automatically when a capture has stopped.
+    delete_after:
+        Delete a recording from its camera once its copy has been checked and registered.
     concurrency:
         Cameras copied at the same time.
     on_alert:
@@ -106,6 +108,7 @@ class CaptureOffloader:
         destination: Path | None,
         registry_path: Path | None = None,
         auto: bool = False,
+        delete_after: bool = False,
         concurrency: int = 2,
         on_alert: Callable[[str | None, str, str, bool], None] | None = None,
         registrar: Callable[..., Any] | None = None,
@@ -116,6 +119,7 @@ class CaptureOffloader:
         self.destination = destination
         self._registry_path = registry_path
         self.auto = auto
+        self.delete_after = delete_after
         self._concurrency = max(1, concurrency)
         self._on_alert = on_alert or (lambda *args: None)
         self._registrar = registrar
@@ -141,6 +145,7 @@ class CaptureOffloader:
         return {
             "available": self.available,
             "auto": self.auto,
+            "delete_after": self.delete_after,
             "busy": self.busy,
             "capture_id": self._capture_id,
             "cameras": {label: p.view() for label, p in self._progress.items()},
@@ -150,6 +155,12 @@ class CaptureOffloader:
     def _publish(self) -> None:
         self._last_publish = time.monotonic()
         self._bus.publish("offload", **self.view())
+
+    def set_delete_after(self, enabled: bool) -> None:
+        if enabled and not self.available:
+            raise OffloadError("no directory to copy to is configured (daemon.offload_dir)")
+        self.delete_after = enabled
+        self._publish()
 
     def refresh_incomplete(self) -> None:
         """Look for captures that are missing files; they are shown until they have been copied."""
@@ -316,6 +327,8 @@ class CaptureOffloader:
                 self._publish()
                 for result in results:
                     await self._register(capture_id, target, result, registry, progress)
+                    if self.delete_after:
+                        await self._delete_from_camera(target, result, progress)
                     progress.files_done += 1
             progress.bytes_done = progress.bytes_total
             if absent:
@@ -345,6 +358,34 @@ class CaptureOffloader:
         on_camera = {f.path: f for f in await target.driver.list_media()}
         found = sorted((on_camera[p] for p in paths if p in on_camera), key=lambda f: (f.created or 0, f.path))
         return found, [p for p in paths if p not in on_camera]
+
+    async def _delete_from_camera(self, target: OffloadTarget, result: Any, progress: _Progress) -> None:
+        """Delete a copied recording from the camera, if the copy can be relied on.
+
+        Only a recording that has been registered, whose copy is on disk with the size the
+        camera announced, and that could be read as a video, is deleted. Anything else stays on
+        the camera, and the reason is noted with the video.
+        """
+        video = progress.videos[-1] if progress.videos else {}
+        reason = None
+        if not target.driver.supports_delete:
+            return
+        if video.get("status") in (None, "not_registered", str(registration.VideoStatus.UNREADABLE)):
+            reason = "it was not registered as a readable video"
+        elif not result.path.is_file() or (result.file.size is not None and result.path.stat().st_size != result.file.size):
+            reason = "the copy is not the size the camera announced"
+        elif not sidecar_path(result.path).is_file():
+            reason = "the copy has no record of its checks"
+        if reason is None:
+            try:
+                await target.driver.delete(result.file)
+                mark_deleted(result.path)
+                video["deleted"] = True
+                return
+            except OffloadError as exc:
+                reason = str(exc)
+        video["notes"] = f"{video.get('notes') or ''} kept on the camera: {reason}".strip()
+        logger.warning("%s: %s kept on the camera: %s", target.label, result.file.path, reason)
 
     def _registered_video(self, capture_id: str, target: OffloadTarget, result: Any) -> dict[str, Any] | None:
         row = self._session.execute(

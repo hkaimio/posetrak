@@ -223,7 +223,7 @@ function CameraTile({ cam, options, override, canControl, onAction, onMode }) {
 const MB = (bytes) => `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`;
 const OFFLOAD_STATE = { waiting: "waiting", copying: "copying", registering: "adding to the capture", done: "done", failed: "failed", skipped: "skipped" };
 
-function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onNow, onCancel, onResume }) {
+function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onDeleteAfter, onNow, onCancel, onResume }) {
   if (!offload.available) return null;
   const cams = Object.entries(offload.cameras).sort(([a], [b]) => a.localeCompare(b));
   const summary = offloadSummary(offload);
@@ -232,6 +232,10 @@ function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onNow, on
     <label class="auto-offload">
       <input type="checkbox" checked=${offload.auto} disabled=${!canControl || offload.busy} onChange=${(e) => onAuto(e.target.checked)} />
       <span>Copy the videos to this computer after stopping</span>
+    </label>
+    <label class="auto-offload">
+      <input type="checkbox" checked=${offload.delete_after} disabled=${!canControl || offload.busy} onChange=${(e) => onDeleteAfter(e.target.checked)} />
+      <span>Delete a video from its camera once its copy has been checked</span>
     </label>
     ${offload.busy &&
     html`
@@ -260,7 +264,7 @@ function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onNow, on
             ${c.error && html`<div class="fault-text">${c.error}</div>`}
             ${c.videos.map(
               (v) => html`<div class=${v.status === "ok" || v.status === "mode_assumed" ? "muted" : "fault-text"}>
-                ${v.file}: ${v.mode ?? "no mode"}${v.status === "ok" ? "" : ` (${v.status.replaceAll("_", " ")})`}${v.notes ? ` – ${v.notes}` : ""}
+                ${v.file}: ${v.mode ?? "no mode"}${v.status === "ok" ? "" : ` (${v.status.replaceAll("_", " ")})`}${v.deleted ? " – deleted from the camera" : ""}${v.notes ? ` – ${v.notes}` : ""}
               </div>`,
             )}
           </div>`,
@@ -382,6 +386,10 @@ function App() {
     });
   const saveInfo = () => run(() => call("POST", "/capture/info", info));
   const onAuto = (enabled) => run(() => call("POST", "/offload/auto", { enabled }));
+  const onDeleteAfter = (enabled) => {
+    if (enabled && !window.confirm("Delete each video from its camera after its copy has been checked and added to the capture? Deleted videos cannot be recovered from the camera.")) return;
+    run(() => call("POST", "/offload/delete-after", { enabled }));
+  };
   const onCopyNow = () => run(() => call("POST", "/capture/offload"));
   const onCancelCopy = () => run(() => call("POST", "/offload/cancel"));
   const onResumeCopy = (capture_id) => run(() => call("POST", "/offload/resume", { capture_id }));
@@ -434,6 +442,7 @@ function App() {
       canCopyNow=${perms.mine && state.phase === "stopped" && !state.offload.busy && !state.offload.auto && Object.keys(state.offload.cameras).length === 0}
       canResume=${perms.mine && ["idle", "armed", "stopped"].includes(state.phase) && !state.offload.busy}
       onAuto=${onAuto}
+      onDeleteAfter=${onDeleteAfter}
       onNow=${onCopyNow}
       onCancel=${onCancelCopy}
       onResume=${onResumeCopy}

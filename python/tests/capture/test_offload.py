@@ -270,3 +270,31 @@ def test_the_status_tells_the_address_and_network_in_use(fake: FakeGoPro) -> Non
 
     detail = run(go())
     assert detail["host"] == "127.0.0.1" and detail["network"]
+
+
+def test_a_recording_is_deleted_from_the_camera(fake: FakeGoPro) -> None:
+    async def go():
+        async with driver_for(fake) as d:
+            assert d.supports_delete
+            file = (await d.list_media())[0]
+            await d.delete(file)
+            return file, {f.path for f in await d.list_media()}
+
+    file, left = run(go())
+    assert file.path not in left and file.path not in fake.media and len(left) == 2
+
+
+def test_a_refused_delete_fails_and_an_answer_lost_in_transit_does_not(fake: FakeGoPro) -> None:
+    async def go():
+        async with driver_for(fake) as d:
+            first, second = (await d.list_media())[:2]
+            fake.refuse_delete = True
+            with pytest.raises(OffloadError, match="could not delete"):
+                await d.delete(first)
+            assert first.path in fake.media
+            fake.refuse_delete = False
+            await d.delete(second)
+            await d.delete(second)  # gone already: an answer lost earlier leaves nothing to do
+            assert second.path not in {f.path for f in await d.list_media()}
+
+    run(go())

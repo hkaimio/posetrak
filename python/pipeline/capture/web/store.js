@@ -23,7 +23,7 @@ export const initialState = () => ({
   // running, and the progress of every camera.
   // The capture that has started since the cameras were armed: number, name and comments.
   capture: null,
-  offload: { available: false, auto: false, busy: false, capture_id: null, cameras: {}, incomplete: [] },
+  offload: { available: false, auto: false, delete_after: false, busy: false, capture_id: null, cameras: {}, incomplete: [] },
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
   // Outcome of the last start/stop command, per camera, for the confirmation wall.

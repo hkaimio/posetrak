@@ -213,6 +213,7 @@ def controller_factory(cfg: CaptureConfig, *, demo_cameras: int = 0) -> Callable
             offload_dir=offload_dir,
             registry_path=cfg.daemon.registry_db,
             auto_offload=cfg.daemon.auto_offload,
+            delete_after_offload=cfg.daemon.delete_after_offload,
             offload_registrar=registrar,
         )
 

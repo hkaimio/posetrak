@@ -446,6 +446,23 @@ class GoProCohnDriver(CameraDriver):
                 )
         return files
 
+    supports_delete = True
+
+    async def delete(self, file: MediaFile) -> None:
+        # The folder's slash has to be written as it is; the camera answers 400 to the encoded form.
+        try:
+            await self._get(f"/gopro/media/delete/file?path={file.path}")
+            return
+        except httpx.HTTPError as exc:
+            error = exc
+        # The camera may have deleted the file although the answer did not arrive.
+        try:
+            if file.path not in {f.path for f in await self.list_media()}:
+                return
+        except OffloadError:
+            pass
+        raise OffloadError(f"{self.label}: could not delete {file.path} ({_describe(error)})") from error
+
     async def media_info(self, file: MediaFile) -> dict[str, Any]:
         # The documented form has the folder's slash as it is; fall back to the encoded one.
         attempts: list[tuple[str, dict[str, Any] | None]] = [

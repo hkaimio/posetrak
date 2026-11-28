@@ -368,3 +368,86 @@ def test_a_capture_has_a_name_and_comments_that_can_be_changed(make) -> None:
     run(go())
     row = rig.session.execute("SELECT label, notes FROM captures WHERE capture_number = 1").fetchone()
     assert (row["label"], row["notes"]) == ("Walk 1, retake", "one person left early")
+
+
+def test_a_video_is_deleted_from_the_camera_only_after_it_has_been_copied_and_registered(make) -> None:
+    rig = make()
+    rig.ctl.set_delete_after_offload(True)
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    assert [d.deleted for d in rig.drivers] == [["100GOPRO/GX010000.MP4"], ["100GOPRO/GX010001.MP4"]]
+    assert all("100GOPRO/OLD.MP4" in d.media for d in rig.drivers)  # earlier recordings stay
+    assert len(rig.videos_in_session()) == 2
+    sidecar = next((rig.videos / "capture-001" / "cam0").rglob("GX010000.MP4.json"))
+    assert "deleted_from_camera_at" in sidecar.read_text(encoding="utf-8")
+    view = rig.ctl.snapshot()["offload"]
+    assert view["delete_after"] and view["cameras"]["cam0"]["videos"][0]["deleted"] is True
+
+
+def test_nothing_is_deleted_unless_asked_to(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    assert [d.deleted for d in rig.drivers] == [[], []]
+
+
+def test_a_video_that_failed_to_copy_stays_on_the_camera(make) -> None:
+    rig = make()
+    rig.ctl.set_delete_after_offload(True)
+    rig.drivers[0].fail_download = "the card was ejected"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    assert rig.drivers[0].deleted == [] and "100GOPRO/GX010000.MP4" in rig.drivers[0].media
+    assert rig.drivers[1].deleted == ["100GOPRO/GX010001.MP4"]
+
+
+def test_a_video_that_cannot_be_read_is_not_deleted(make, monkeypatch) -> None:
+    rig = make()
+    rig.ctl.set_delete_after_offload(True)
+
+    def unreadable(path):
+        raise register.ProbeError("not a video")
+
+    monkeypatch.setattr(register, "read_video_facts", unreadable)
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    view = rig.ctl.snapshot()["offload"]["cameras"]
+    assert [d.deleted for d in rig.drivers] == [[], []]
+    assert all("kept on the camera" in v["notes"] for c in view.values() for v in c["videos"])
+
+
+def test_a_failed_delete_keeps_the_copy_and_is_reported_with_the_video(make) -> None:
+    rig = make()
+    rig.ctl.set_delete_after_offload(True)
+    rig.drivers[0].fail_delete = "the camera refused"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    view = rig.ctl.snapshot()["offload"]["cameras"]["cam0"]
+    assert view["state"] == "done" and "kept on the camera: " in view["videos"][0]["notes"] and not view["videos"][0].get("deleted")
+    assert len(rig.videos_in_session()) == 2
+
+
+def test_deleting_is_refused_without_a_directory_to_copy_to(make) -> None:
+    rig = make(with_offload=False)
+    with pytest.raises(CaptureStateError, match="no directory"):
+        rig.ctl.set_delete_after_offload(True)

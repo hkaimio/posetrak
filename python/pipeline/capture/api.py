@@ -244,6 +244,12 @@ def create_app(
         controller_of(request).offload_now()
         return {"ok": True}
 
+    @commands.post("/offload/delete-after")
+    @_guard
+    async def delete_after_offload(body: AutoOffloadRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).set_delete_after_offload(body.enabled)
+        return {"ok": True}
+
     @commands.post("/offload/resume")
     @_guard
     async def resume_offload(body: ResumeOffloadRequest, request: Request) -> dict[str, Any]:

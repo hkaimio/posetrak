@@ -53,6 +53,17 @@ def sidecar_path(target: Path) -> Path:
     return target.with_name(target.name + ".json")
 
 
+def mark_deleted(target: Path) -> None:
+    """Note in the sidecar of *target* that the recording was deleted from the camera."""
+    path = sidecar_path(target)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data["deleted_from_camera_at"] = utc_now_iso()
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
 def already_copied(target: Path, file: MediaFile) -> bool:
     """Whether *target* is a complete copy that was recorded in its sidecar."""
     if not target.exists() or not sidecar_path(target).exists():

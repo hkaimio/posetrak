@@ -170,6 +170,8 @@ class CaptureController:
         Camera registry used to register copied videos; None means the default registry.
     auto_offload:
         Copy the recordings automatically when a capture has stopped.
+    delete_after_offload:
+        Delete a recording from its camera once the copy has been checked and registered.
     offload_registrar:
         Replaces the registration of copied videos, for simulated cameras.
     checklist:
@@ -190,6 +192,7 @@ class CaptureController:
         offload_dir: Path | None = None,
         registry_path: Path | None = None,
         auto_offload: bool = False,
+        delete_after_offload: bool = False,
         offload_registrar: Callable[..., Any] | None = None,
         checklist: list[ChecklistItem] | None = None,
         command_timeout_s: float = 5.0,
@@ -226,6 +229,7 @@ class CaptureController:
             destination=offload_dir,
             registry_path=registry_path,
             auto=auto_offload and offload_dir is not None,
+            delete_after=delete_after_offload and offload_dir is not None,
             registrar=offload_registrar,
             on_alert=lambda camera, kind, message, active: self._toggle_alert(camera, kind, active, message),
         )
@@ -503,6 +507,12 @@ class CaptureController:
     def set_auto_offload(self, enabled: bool) -> None:
         try:
             self._offloader.set_auto(enabled)
+        except OffloadError as exc:
+            raise CaptureStateError(str(exc)) from exc
+
+    def set_delete_after_offload(self, enabled: bool) -> None:
+        try:
+            self._offloader.set_delete_after(enabled)
         except OffloadError as exc:
             raise CaptureStateError(str(exc)) from exc
 

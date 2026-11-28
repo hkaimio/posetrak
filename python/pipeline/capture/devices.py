@@ -198,6 +198,19 @@ class CameraDriver(ABC):
         """Metadata the camera keeps about a recording; empty if it has none."""
         return {}
 
+    #: True when the driver can delete a recording from the camera
+    supports_delete: bool = False
+
+    async def delete(self, file: MediaFile) -> None:
+        """Delete a recording from the camera.
+
+        Raises
+        ------
+        OffloadError
+            If the recording is still on the camera afterwards.
+        """
+        raise OffloadError(f"{self.label}: this camera type cannot delete recordings over the link")
+
     async def download(self, file: MediaFile, dest: Path, progress: ProgressCallback | None = None) -> Downloaded:
         """Copy a recording to *dest*, resuming a partial copy left by an earlier attempt.
 

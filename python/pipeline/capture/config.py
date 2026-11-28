@@ -71,6 +71,8 @@ class DaemonConfig:
     offload_dir: Path | None = None
     #: copy the recordings automatically when a capture has stopped
     auto_offload: bool = False
+    #: delete a recording from the camera once its copy has been checked and registered
+    delete_after_offload: bool = False
 
 
 @dataclass(frozen=True)
@@ -193,6 +195,7 @@ def parse_config(data: dict[str, Any]) -> CaptureConfig:
         default_setup=str(d["default_setup"]).strip() if d.get("default_setup") else None,
         offload_dir=_path(d, "offload_dir"),
         auto_offload=bool(d.get("auto_offload", False)),
+        delete_after_offload=bool(d.get("delete_after_offload", False)),
     )
 
     p = data.get("profile", {})
@@ -299,6 +302,7 @@ token = "{token}"
 # capture has stopped. The operator can also switch it in the web UI.
 # offload_dir = "D:/captures/videos"
 # auto_offload = true
+# delete_after_offload = false   # delete a video from the camera once its copy has been checked
 
 [profile]
 name = "default"

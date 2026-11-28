@@ -22,6 +22,7 @@ from posetrak.db.wand_analysis import (
     select_wand_candidate,
     selected_wand_config_id,
 )
+from posetrak.db.sync_repository import POLICY, UnsupportedSyncFormat
 from posetrak.sync.from_analysis import fingerprint
 
 
@@ -163,6 +164,10 @@ def render_summary(value):
         f"  {r['camera_id']} {r['video_id']} [{r['first_frame']}, {r['end_frame']}): {r['reason']}"
         for r in value["excluded_intervals"]
     )
+    lines.extend(
+        f"Earlier analysis {s['sync_config_id']} not compared: {s['reason']}"
+        for s in value.get("skipped_analyses", ())
+    )
     lines.append("Stage seconds: " + str(value["timings_s"]))
     lines.append("Not claimed: " + "; ".join(value["not_claimed"]))
     return "\n".join(lines) + "\n"
@@ -213,6 +218,32 @@ def _validation(source, destination, cancelled):
                 process.wait()
 
 
+def _earlier_analyses(session, capture_id):
+    """Load the capture's stored analyses, which a new result may duplicate.
+
+    Return ``(loaded, skipped)``. A record whose timing map has another format
+    is skipped without further checks: a new analysis only stores the current
+    format, so the two can never be identical. Any other unreadable record might
+    be the duplicate and raises StaleInputs.
+    """
+    loaded, skipped = {}, []
+    for key, stored_format in session.execute(
+        "SELECT a.sync_config_id, c.format FROM sync_wand_analyses a "
+        "LEFT JOIN sync_configs c ON c.id=a.sync_config_id "
+        "WHERE json_extract(a.manifest_json, '$.capture_id')=?",
+        (capture_id,),
+    ).fetchall():
+        if stored_format not in (None, POLICY):
+            reason = str(UnsupportedSyncFormat(key, stored_format, POLICY))
+            skipped.append(dict(sync_config_id=key, reason=reason))
+            continue
+        try:
+            loaded[key] = load_wand_analysis(session, key)
+        except ValueError as error:
+            raise StaleInputs(str(error)) from error
+    return loaded, skipped
+
+
 def analyze(
     session,
     capture_id,
@@ -251,6 +282,10 @@ def analyze(
     if cancelled():
         raise InterruptedError("Wand admission cancelled")
     progress(dict(stage="authenticate", capture_id=capture_id))
+    # An unreadable earlier analysis must refuse before any video is decoded.
+    readable, skipped = _earlier_analyses(session, capture_id)
+    for note in skipped:
+        progress(dict(stage="skipped_analysis", **note))
     try:
         bindings = _bindings(session, capture_id, sources)
     except (ValueError, OSError) as error:
@@ -270,11 +305,8 @@ def analyze(
     receipt_path = output / "run.json"
     retained_run = None
     if not output.exists() and bundle is None:
-        for (raw,) in session.execute(
-            "SELECT manifest_json FROM sync_wand_analyses WHERE json_extract(manifest_json, '$.capture_id')=?",
-            (capture_id,),
-        ):
-            record = json.loads(raw).get("offline_admission")
+        for earlier in readable.values():
+            record = earlier["manifest"].get("offline_admission")
             if record and record["input_sha256"] == input_id:
                 retained_run = record
                 bundle = Path(record["bundle"])
@@ -347,15 +379,10 @@ def analyze(
             raise StaleInputs(str(error)) from error
         if current != bindings:
             raise StaleInputs("Capture bindings changed during analysis")
+        # Loaded again: records may have changed while the videos were decoded.
+        current_analyses, skipped = _earlier_analyses(session, capture_id)
         matches = []
-        for (key,) in session.execute(
-            "SELECT sync_config_id FROM sync_wand_analyses WHERE json_extract(manifest_json, '$.capture_id')=?",
-            (capture_id,),
-        ):
-            try:
-                stored = load_wand_analysis(session, key)
-            except ValueError as error:
-                raise StaleInputs(str(error)) from error
+        for key, stored in current_analyses.items():
             m = stored["manifest"]
             if (
                 m["capture_id"] == capture_id
@@ -393,6 +420,8 @@ def analyze(
             else (retained_run["initial_timings_s"] if retained_run else times)
         )
         result["original_run_timings_s"] = initial_times
+        if skipped:
+            result["skipped_analyses"] = skipped
         if cancelled():
             raise InterruptedError("Wand admission cancelled before commit")
         # A write failure must roll back admission too. The receipt is checked

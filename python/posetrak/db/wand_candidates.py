@@ -101,6 +101,29 @@ class WandCandidateSummary:
     in_use: bool  # the capture currently references this calibration
 
 
+def _coordinate_frame(diagnostics: dict) -> str | None:
+    return (diagnostics.get("coordinate_frame")
+            or diagnostics.get("solver", {}).get("gauge", {}).get("kind"))
+
+
+def unknown_up_warning(conn: sqlite3.Connection, run_id: str) -> str | None:
+    """Warning for exporting a run whose camera poses have no ground frame, else None.
+
+    Only wand candidates record their coordinate frame; for other calibrations
+    nothing is known and None is returned.
+    """
+    row = conn.execute(
+        "SELECT w.diagnostics_json FROM tracking_runs r JOIN wand_extrinsic_candidates w "
+        "ON w.extrinsic_calibration_id=r.extrinsic_calibration_id WHERE r.id=?",
+        (run_id,),
+    ).fetchone()
+    if row is None or _coordinate_frame(json.loads(row[0])) != "camera-origin":
+        return None
+    return ("Up and ground are unknown: this run used camera positions relative to one "
+            "camera, with no floor alignment. The export assumes Z is up, so the result "
+            "is probably tilted and offset from the floor.")
+
+
 def list_wand_candidates(
     conn: sqlite3.Connection, capture_id: str
 ) -> list[WandCandidateSummary]:
@@ -130,8 +153,7 @@ def list_wand_candidates(
             candidate_id=key,
             sync_config_id=sync,
             cameras=cameras,
-            coordinate_frame=diagnostics.get("coordinate_frame")
-            or solver.get("gauge", {}).get("kind"),
+            coordinate_frame=_coordinate_frame(diagnostics),
             gauge_camera=solver.get("gauge", {}).get("camera"),
             start_s=start_s,
             end_s=end_s,

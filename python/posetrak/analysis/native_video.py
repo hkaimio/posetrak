@@ -15,6 +15,10 @@ from .decoder_configuration import (
 )
 
 
+class NoPresentationTime(ValueError):
+    """A decoded frame carries no PTS or time base."""
+
+
 @dataclass(frozen=True)
 class FrameIdentity:
     video_id: str
@@ -72,6 +76,7 @@ class NativeFrame:
     reference: FrameIdentity
     image: NativeImage
     discontinuity_before: bool = False
+    key_frame: bool = False  # as reported by the decoder
 
 
 class VideoFrames:
@@ -79,10 +84,14 @@ class VideoFrames:
 
     Ordinals are counted in decoded presentation order, never reconstructed from
     nominal FPS. A native PTS reset starts a separate index segment.
+
+    ``on_packet`` is called with every non-empty demuxed packet before it is
+    decoded, so that one read of the file serves both.
     """
 
     def __init__(self, path, video_id, *, cancelled=lambda: False, metrics=None,
-                 decoder_config: DecoderConfiguration | None = None):
+                 decoder_config: DecoderConfiguration | None = None, on_packet=None):
+        self.on_packet = on_packet
         self.decoder_config = (
             require_decoder_configuration(decoder_config)
             if decoder_config is not None else None
@@ -109,11 +118,14 @@ class VideoFrames:
                 self.decoder_config.thread_count if self.decoder_config else 4
             )
             previous, shape, segment, graphs = None, None, 0, {}
-            for ordinal, frame in enumerate(container.decode(stream)):
+            decoded = (container.decode(stream) if self.on_packet is None
+                       else self._observed(container, stream))
+            for ordinal, frame in enumerate(decoded):
                 if self.cancelled():
                     raise InterruptedError("Video analysis cancelled")
                 if frame.pts is None or frame.time_base is None:
-                    raise ValueError(f"Native ordinal range [{ordinal}, {ordinal + 1}) has no PTS/time base")
+                    raise NoPresentationTime(
+                        f"Native ordinal range [{ordinal}, {ordinal + 1}) has no PTS/time base")
                 if int(stream.metadata.get("rotate", "0")) % 360:
                     raise ValueError("Rotation requires an explicit analysis image transform")
                 # Preserve raw native pixels; do not silently apply display matrices.
@@ -132,5 +144,12 @@ class VideoFrames:
                 self.index.append(ref)
                 self.metrics["decoded"] += 1
                 previous, shape = current, (frame.width, frame.height)
-                yield NativeFrame(ref, NativeImage(frame, graphs, self.metrics), changed)
+                yield NativeFrame(ref, NativeImage(frame, graphs, self.metrics), changed,
+                                  bool(frame.key_frame))
             self.complete = True
+
+    def _observed(self, container, stream):
+        for packet in container.demux(stream):
+            if packet.size:
+                self.on_packet(packet)
+            yield from packet.decode()

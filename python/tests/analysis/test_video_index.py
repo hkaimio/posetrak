@@ -1,0 +1,251 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""The video index on synthetic videos: proof, refusals, storage and staleness."""
+
+from fractions import Fraction
+import json
+import os
+
+import av
+from click.testing import CliRunner
+import numpy as np
+import pytest
+
+from posetrak.analysis import video_index as service
+from posetrak.analysis.decoder_configuration import DecoderConfiguration
+from posetrak.analysis.native_source import NativeSource
+from posetrak.analysis.native_video import FrameIdentity
+from posetrak.analysis.video_index import IndexStatus, Refusal, VideoIndexRefused
+from posetrak.cli.main import main
+from posetrak.db import video_indexes as storage
+from posetrak.db.db import create_session
+from posetrak.db.video_indexes import EditList
+
+FRAMES = 40
+
+
+def write_video(path, *, codec="libx264", pts=range(FRAMES), size=(64, 48), options=None,
+                codec_options=None):
+    """B-frame H.264 by default; *pts* in units of 1/30 s."""
+    if codec_options is None:
+        codec_options = {"bf": "2", "g": "10"} if codec == "libx264" else {}
+    with av.open(str(path), "w", options=options or {}) as container:
+        stream = container.add_stream(codec, rate=30, options=codec_options)
+        stream.width, stream.height = size
+        stream.pix_fmt = "yuv420p"
+        stream.codec_context.time_base = Fraction(1, 30)
+        for i, stamp in enumerate(pts):
+            image = np.zeros((size[1], size[0], 3), np.uint8)
+            image[:, (i * 3) % size[0]:] = (i * 7) % 255
+            frame = av.VideoFrame.from_ndarray(image, format="bgr24")
+            frame.pts, frame.time_base = stamp, Fraction(1, 30)
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    return path
+
+
+@pytest.fixture(scope="module")
+def good_video(tmp_path_factory):
+    # Without an edit list the B-frame delay stays in the timestamps.
+    return write_video(tmp_path_factory.mktemp("video") / "good.mp4",
+                       options={"use_editlist": "0", "movflags": "faststart"})
+
+
+def copy(source, target):
+    target.write_bytes(source.read_bytes())
+    return target
+
+
+def refusal(path, **kwargs):
+    with pytest.raises(VideoIndexRefused) as caught:
+        service.build_index(path, **kwargs)
+    return caught.value.reason
+
+
+def session_with(tmp_path, *paths, sha256=None):
+    conn = create_session(tmp_path / "session.db")
+    conn.execute("PRAGMA foreign_keys = OFF")  # the video's owners play no part
+    for i, path in enumerate(paths):
+        conn.execute(
+            "INSERT INTO capture_videos (id,shot_id,camera_instance_id,file_path,"
+            "first_video_frame,last_video_frame,actual_fps,sha256) VALUES (?,?,?,?,0,?,30,?)",
+            (f"video{i}", "capture", "camera", str(path), FRAMES - 1, sha256))
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def test_index_equals_the_native_ledger_in_presentation_order(good_video):
+    result = service.build_index(good_video)
+    native = NativeSource(good_video, "v", decoder_config=DecoderConfiguration.for_machine()).scan()
+    index = result.index
+    assert index.ledger_id == native.ledger.id and index.sha256 == native.ledger.source_sha256
+    assert [(f.ordinal, f.pts, str(f.time_base)) for f in index.frames] == [
+        (f.ordinal, f.pts, f.time_base) for f in native.ledger.frames]
+    assert len(index.frames) == FRAMES and index.frames[0].is_keyframe
+    assert index.edit_list == EditList.ABSENT
+    assert result.keyframe_disagreements == 0
+    offsets = [f.packet_offset for f in index.frames]
+    assert None not in offsets and offsets != sorted(offsets)  # coding order differs
+
+
+@pytest.mark.parametrize("name, kwargs, edits", [
+    # the muxer removes the B-frame delay by an edit
+    ("composition.mp4", {}, 1),
+    # a late start becomes an empty edit followed by the identity
+    ("delayed.mp4", {"pts": range(15, 15 + FRAMES), "codec_options": {"bf": "0"}}, 2),
+])
+def test_edit_list_that_keeps_every_frame_is_admitted_and_flagged(tmp_path, name, kwargs, edits):
+    path = write_video(tmp_path / name, **kwargs)
+    assert len(service.video_edits(path)[0]) == edits
+    index = service.build_index(path).index
+    assert index.edit_list == EditList.NON_IDENTITY and len(index.frames) == FRAMES
+    native = NativeSource(path, "v", decoder_config=DecoderConfiguration.for_machine()).scan()
+    assert index.ledger_id == native.ledger.id
+
+
+def test_edit_list_that_hides_frames_is_refused(tmp_path):
+    path = write_video(tmp_path / "trimmed.mp4", codec_options={"bf": "0", "g": "40"},
+                       options={"movflags": "faststart"}, pts=range(FRAMES))
+    data = bytearray(path.read_bytes())
+    at = data.index(b"elst")
+    # version 0 entry: type, version/flags, count, duration, then the media time
+    media_time = at + 16
+    assert int.from_bytes(data[media_time:media_time + 4], "big") == 0
+    ticks = int.from_bytes(data[data.index(b"mdhd") + 16:data.index(b"mdhd") + 20], "big")
+    data[media_time:media_time + 4] = (ticks // 3).to_bytes(4, "big")  # start 10 frames in
+    path.write_bytes(data)
+    assert refusal(path) == Refusal.INCOMPLETE  # the demuxer leaves the hidden samples out
+
+
+def test_packet_without_a_decoded_frame_is_a_mismatch():
+    base = Fraction(1, 30)
+    rows = [FrameIdentity("v", i, i + 1, base, 64, 48) for i in range(3)]
+    packets = [(i, base, i == 0, i, i == 0, False) for i in range(4)]  # first one is preroll
+    with pytest.raises(VideoIndexRefused) as caught:
+        service._prove(rows, [True, False, False], packets, 4)
+    assert caught.value.reason == Refusal.PACKET_MISMATCH
+    assert "1 marked discard" in caught.value.detail
+
+
+def test_duplicate_pts_is_refused(tmp_path):
+    pts = [*range(10), 9, *range(10, 20)]
+    path = write_video(tmp_path / "duplicate.mkv", codec="ffv1", pts=range(len(pts)))
+    # Rewrite the packet times; the encoder itself refuses a repeated one.
+    out = tmp_path / "repeated.mkv"
+    with av.open(str(path)) as source, av.open(str(out), "w") as target:
+        stream = target.add_stream_from_template(source.streams.video[0])
+        for stamp, packet in zip(pts, (p for p in source.demux(video=0) if p.size)):
+            packet.time_base = Fraction(1, 30)
+            packet.pts = packet.dts = stamp
+            packet.stream = stream
+            target.mux(packet)
+    assert refusal(out) == Refusal.DUPLICATE_PTS
+
+
+@pytest.mark.parametrize("size, reason", [((64, 48), Refusal.PTS_RESET),
+                                          ((96, 64), Refusal.CHANGED_DIMENSIONS)])
+def test_concatenated_streams_are_refused(tmp_path, size, reason):
+    first = write_video(tmp_path / "a.ts", codec_options={"bf": "0"})
+    second = write_video(tmp_path / "b.ts", size=size, codec_options={"bf": "0"})
+    joined = tmp_path / "joined.ts"
+    joined.write_bytes(first.read_bytes() + second.read_bytes())
+    assert refusal(joined) == reason
+
+
+def test_truncated_file_is_refused(good_video, tmp_path):
+    data = good_video.read_bytes()
+    path = tmp_path / "short.mp4"
+    path.write_bytes(data[:len(data) * 2 // 3])
+    assert refusal(path) == Refusal.INCOMPLETE
+
+
+def test_unreadable_missing_and_wrong_files_are_refused(good_video, tmp_path):
+    junk = tmp_path / "junk.mkv"
+    junk.write_bytes(b"not a video" * 100)
+    assert refusal(junk) == Refusal.UNREADABLE
+    assert refusal(tmp_path / "absent.mp4") == Refusal.MISSING_FILE
+    assert refusal(good_video, expected_sha256="0" * 64) == Refusal.HASH_MISMATCH
+
+
+def test_cancel_and_change_during_indexing(good_video, tmp_path):
+    path = copy(good_video, tmp_path / "v.mp4")
+    seen = []
+    with pytest.raises(InterruptedError):
+        service.build_index(path, cancelled=lambda: len(seen) > 5,
+                            progress=lambda phase, done, total: seen.append(done))
+
+    def touch(phase, done, total):
+        if done == 1:
+            os.utime(path, ns=(0, 0))
+
+    assert refusal(path, progress=touch) == Refusal.SOURCE_CHANGED
+
+
+def test_stored_index_and_staleness(good_video, tmp_path):
+    path = copy(good_video, tmp_path / "v.mp4")
+    conn = session_with(tmp_path, path)
+    assert service.verified_index(conn, "video0").status == IndexStatus.ABSENT
+    built = service.build_index(path)
+    index_id = storage.store_index(conn, "video0", built.index, built.file)
+    assert storage.store_index(conn, "video0", built.index, built.file) == index_id
+    found = service.verified_index(conn, "video0", evidence=True)
+    assert found.status == IndexStatus.VERIFIED and found.stored.index == built.index
+    assert service.check_parity(conn, found.stored).matches
+
+    # Same size and time, other bytes: only the full hash sees it.
+    stat = path.stat()
+    data = bytearray(path.read_bytes())
+    data[-20] ^= 1
+    path.write_bytes(data)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert service.verified_index(conn, "video0").status == IndexStatus.VERIFIED
+    stale = service.verified_index(conn, "video0", evidence=True)
+    assert stale.status == IndexStatus.STALE and stale.stored is None
+    assert "content differs" in stale.reason
+
+    os.utime(path, ns=(0, 0))
+    assert "modification time" in service.verified_index(conn, "video0").reason
+    path.unlink()
+    assert "cannot be read" in service.verified_index(conn, "video0").reason
+    conn.execute("UPDATE capture_videos SET file_path=?", (str(good_video),))
+    assert "path differs" in service.verified_index(conn, "video0").reason
+    with pytest.raises(ValueError, match="changed while"):
+        storage.store_index(conn, "video0", built.index, built.file)
+
+
+def test_parity_reports_differences_from_a_time_map_ledger(good_video, tmp_path):
+    conn = session_with(tmp_path, good_video)
+    built = service.build_index(good_video)
+    storage.store_index(conn, "video0", built.index, built.file)
+    native = NativeSource(good_video, "v", decoder_config=DecoderConfiguration.for_machine()).scan()
+    document = native.ledger.to_dict()
+    document["frames"][4]["pts"] += 1
+    conn.execute("INSERT INTO sync_frame_ledgers VALUES ('other',?,?)",
+                 (built.index.sha256, json.dumps(document)))
+    report = service.check_parity(conn, storage.load_index(conn, "video0"))
+    assert not report.matches and report.first_mismatch is None
+    assert [(l.mismatches, l.same_id) for l in report.ledgers] == [(1, False)]
+
+
+def test_cli_builds_checks_and_refuses_a_changed_copy(good_video, tmp_path):
+    path = copy(good_video, tmp_path / "v.mp4")
+    sha256 = service.source_hash(path)
+    session_with(tmp_path, path, sha256=sha256).close()
+
+    def run(*args):
+        return CliRunner().invoke(
+            main, ["--session", str(tmp_path / "session.db"), "video", "index", *args])
+
+    result = run("video0", "--check")
+    assert result.exit_code == 1 and "absent" in result.output
+    result = run("video0")
+    assert result.exit_code == 0 and f"indexed {FRAMES} frames" in result.output
+    result = run("video0", "--check")
+    assert result.exit_code == 0 and f"match: stored {FRAMES}, decoded {FRAMES}" in result.output
+    path.write_bytes(path.read_bytes() + bytes(8))
+    result = run("video0", "--check")
+    assert result.exit_code == 1 and "stale" in result.output
+    result = run("video0")
+    assert result.exit_code == 1 and "refused: hash_mismatch" in result.output
+    assert run("nothing").exit_code == 1

@@ -69,6 +69,23 @@ def source_hash(path, cancelled=lambda: False):
     return digest.hexdigest()
 
 
+def ledger_of(source_sha256, identities):
+    """The frame ledger of a complete native decode, with its content identity."""
+    ledger = FrameLedger(
+        "",
+        source_sha256,
+        DECODER,
+        0,
+        "native-v1",
+        tuple(
+            NativeFrame(r.ordinal, r.pts, str(r.time_base), r.pts_segment)
+            for r in identities
+        ),
+        (),
+    )
+    return replace(ledger, id=frame_ledger_id(ledger.to_dict()))
+
+
 class NativeSource:
     """Borrow frame images only until iterator advance; never guess post-seek indices.
 
@@ -105,21 +122,9 @@ class NativeSource:
                 "Changing image dimensions require an explicit image transform",
                 "unsupported_native_view",
             )
-        ledger = FrameLedger(
-            "",
-            before,
-            DECODER,
-            0,
-            "native-v1",
-            tuple(
-                NativeFrame(r.ordinal, r.pts, str(r.time_base), r.pts_segment)
-                for r in rows
-            ),
-            (),
-        )
-        ledger = replace(ledger, id=frame_ledger_id(ledger.to_dict()))
         return NativeIndex(
-            self.video_id, ledger, NativeView(rows[0].width, rows[0].height), rows
+            self.video_id, ledger_of(before, rows),
+            NativeView(rows[0].width, rows[0].height), rows
         )
 
     def selected(self, index, ordinals):

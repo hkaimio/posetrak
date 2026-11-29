@@ -29,13 +29,20 @@ TABLE_EXCEPTIONS = {
     "frame_cache_entries": "Optional image-cache rows are selected only by include_cache.",
     "session_cameras": "Membership is selected by the session/camera intersection in build_plan.",
     "sync_index_translations": "Qualified translations are selected through typed policy ledgers, not SQL FKs.",
+    **{table: "The video index is derived from the video file and rebuilt where it is needed."
+       for table in ("video_source_assets", "video_source_locations", "video_stream_indexes",
+                     "video_index_frames", "capture_video_indexes")},
 }
 
-OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections"})
+OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections",
+                           "video_source_assets", "video_source_locations", "video_stream_indexes",
+                           "video_index_frames", "capture_video_indexes"})
 
 COLUMN_EXCEPTIONS = {
     ("camera_recordings", "index_space_id"): "Immutable complete-file recording map digest validated by RecordingRepository, not a separate relational owner.",
     ("detection_video_spaces", "image_transform_id"): "Native image-view transform fingerprint, validated by the producer repository, not a relational row key.",
+    ("video_stream_indexes", "ledger_id"): "Content identity of the equivalent time map ledger, which need not exist.",
+    ("video_stream_indexes", "transform_id"): "Native image-view name, not a relational row key.",
     (
         "capture_subjects",
         "id",

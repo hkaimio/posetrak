@@ -13,7 +13,14 @@ import sqlite3
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import _connect
 from posetrak.db.run_status import display_status
-from posetrak.db.seg_revisions import mask_at
+from posetrak.db.seg_revisions import (
+    FrameIdentity,
+    MaskWindows,
+    display_refusal,
+    display_run,
+    identity_refusal,
+    mask_at,
+)
 from posetrak.db.sync_repository import POLICY
 from posetrak.db.trial_sync import (
     capture_camera_labels,
@@ -4382,19 +4389,6 @@ class _KeypointPickerPanel(QWidget):
                     return
 
 
-def _seg_source_for_video(conn: sqlite3.Connection, shot_video_id: str) -> str | None:
-    """The segmentation run whose masks are shown for a video: the run with the
-    most masks for it, the newest one when several have the same number."""
-    row = conn.execute(
-        "SELECT m.seg_quality_run_id, COUNT(*) n FROM seg_masks_latest m "
-        "JOIN seg_quality_runs sq ON sq.id = m.seg_quality_run_id "
-        "WHERE m.shot_video_id=? GROUP BY m.seg_quality_run_id "
-        "ORDER BY n DESC, sq.created_at DESC LIMIT 1",
-        (shot_video_id,),
-    ).fetchone()
-    return row[0] if row else None
-
-
 class PersonCropGridWidget(QWidget):
     """Grid of per-camera person crop images with a time scrubber.
 
@@ -4643,12 +4637,14 @@ class PersonCropGridWidget(QWidget):
         # video dimensions for coordinate scaling (masks may be at a lower resolution
         # than the video, e.g. FHD masks on 4K cameras).
         self._video_dims: dict[str, tuple[int, int]] = {}  # svid → (w, h)
+        identity = self._frame_identity()
+        seg_refusals = []
         for cam in self._cameras:
             svid = cam["shot_video_id"]
-            # Masks are numbered by OpenCV frame index, which a time map does not use.
-            self._seg_sources[svid] = (
-                None if self._on_time_map else _seg_source_for_video(self._conn, svid)
-            )
+            self._seg_sources[svid] = display_run(self._conn, svid, identity)
+            refusal = display_refusal(self._conn, svid, identity)
+            if refusal:
+                seg_refusals.append(f"{cam['label']}: {refusal}")
             dim_row = self._conn.execute(
                 "SELECT COALESCE(ic.image_width, cm.width_px) AS vw, "
                 "       COALESCE(ic.image_height, cm.height_px) AS vh "
@@ -4956,17 +4952,14 @@ class PersonCropGridWidget(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
         layout.addWidget(self._main_splitter, stretch=1)
-        if self._on_time_map:
-            # What would address video frames by OpenCV frame index, not by native
-            # ordinal, stays off.
-            reason = ("The segmentation overlay is off on wand-timed sequences: masks are "
-                      "numbered by OpenCV frame index.")
-            self._show_seg.setEnabled(False)
+        if seg_refusals:
+            reason = "Segmentation not shown. " + " ".join(seg_refusals)
             self._show_seg.setToolTip(reason)
             reason_lbl = QLabel(reason)
             reason_lbl.setWordWrap(True)
             reason_lbl.setStyleSheet("font-size: 10px; color: #888;")
             layout.addWidget(reason_lbl)
+        if self._on_time_map:
             self._play_status = QLabel()
             self._play_status.setWordWrap(True)
             self._play_status.hide()
@@ -5182,6 +5175,11 @@ class PersonCropGridWidget(QWidget):
     # ------------------------------------------------------------------
 
     _on_time_map = False
+
+    def _frame_identity(self) -> FrameIdentity:
+        """What the frame numbers of this view count, and so which segmentations fit it."""
+        return FrameIdentity.NATIVE_ORDINAL if self._on_time_map else FrameIdentity.VIDEO_INDEX
+
     _timing_config_id: "str | None" = None
     _detected: dict = {}  # camera instance id -> frames with a stored detection
     _edit_refusal: "QLabel | None" = None
@@ -5247,6 +5245,9 @@ class PersonCropGridWidget(QWidget):
         if frame_idx not in self._detected.get(cam_id, ()):
             parts.append("no stored detection (the tracker reads no edit here)")
         service = self._frame_service
+        if (self._show_seg is not None and self._show_seg.isChecked()
+                and self._mask_missing(svid, frame_idx)):
+            parts.append("no mask")
         failure = service.failure(svid, frame_idx) if service else None
         if failure:
             parts.append(failure)
@@ -6668,6 +6669,8 @@ class PersonCropGridWidget(QWidget):
             self._frame_service.frame_ready.connect(self._on_play_frame)
             self._frame_service.frame_missing.connect(self._on_play_refusal)
         self._frame_service.set_max_width(PLAY_WIDTH)
+        if self._seg_windows is not None:
+            self._seg_windows.clear()  # masks saved since the last playback
         self._play_btn.setText(PAUSE_TEXT)
         self._playback.start(self._current_t, self._t_start + self._slider.maximum() / 1000.0)
 
@@ -6772,6 +6775,11 @@ class PersonCropGridWidget(QWidget):
             else:
                 self._timing_refusal_label("")
         self._tracking_seg = self._recorded_seg(run_id)
+        refusal = self._tracking_seg and identity_refusal(
+            self._conn, self._tracking_seg[0], self._frame_identity())
+        if refusal:
+            self._tracking_seg = ("", 0)  # no masks, rather than others than the run read
+        self._seg_refusal_label(f"Segmentation of this run not shown. {refusal}" if refusal else "")
         self._load_tracking_run(run_id)
 
     _run_refusal: "QLabel | None" = None
@@ -6784,6 +6792,19 @@ class PersonCropGridWidget(QWidget):
             self.layout().addWidget(self._run_refusal)
         self._run_refusal.setText(text)
         self._run_refusal.setVisible(bool(text))
+
+    _seg_refused: "QLabel | None" = None
+
+    def _seg_refusal_label(self, text: str) -> None:
+        if self._seg_refused is None:
+            if not text:
+                return
+            self._seg_refused = QLabel()
+            self._seg_refused.setWordWrap(True)
+            self._seg_refused.setStyleSheet("color: #b00020;")
+            self.layout().addWidget(self._seg_refused)
+        self._seg_refused.setText(text)
+        self._seg_refused.setVisible(bool(text))
 
     def _recorded_seg(self, run_id: str | None) -> "tuple[str, int] | None":
         """(segmentation run, revision) the tracking run's mask gate read, or None.
@@ -7364,7 +7385,7 @@ class PersonCropGridWidget(QWidget):
         import cv2
         import numpy as np
 
-        sqr_id = self._tracking_seg[0] if self._tracking_seg else self._seg_sources.get(svid)
+        sqr_id = self._shown_seg_run(svid)
         if not sqr_id:
             return crop_bgr
         full_mask = self._decoded_seg_mask(sqr_id, svid, frame_idx)
@@ -7389,24 +7410,25 @@ class PersonCropGridWidget(QWidget):
         mask_crop = cv2.resize(
             mask_crop, (crop_bgr.shape[1], crop_bgr.shape[0]), interpolation=cv2.INTER_NEAREST,
         )
-        counts = np.bincount(mask_crop.ravel(), minlength=256)
+        counts = cv2.calcHist([mask_crop], [0], None, [256], [0, 256]).ravel()
         labels = [track_id] if track_id is not None else [
             int(v) + 1 for v in np.nonzero(counts[1:])[0]
         ]
-        # One blended copy per label, then copy just the label's pixels in --
-        # much cheaper than per-channel indexing, which matters now that a
-        # prop's frame is a full 1080p image rather than a 240 px crop.
+        # One blended copy per label, then copy just the label's pixels in. These
+        # are full video frames redrawn while playing, so the OpenCV operations
+        # are used: the NumPy equivalents take several times as long.
         out = None
         painted: list[int] = []
         for label in labels:
             if label < 0 or label >= len(counts) or counts[label] == 0:
                 continue
             tint = np.empty_like(crop_bgr)
-            tint[:] = _seg_label_color_bgr(label)
+            cv2.rectangle(tint, (0, 0), (tint.shape[1], tint.shape[0]),
+                          _seg_label_color_bgr(label), cv2.FILLED)
             blended = cv2.addWeighted(crop_bgr, 0.55, tint, 0.45, 0)
             if out is None:
                 out = crop_bgr.copy()
-            np.copyto(out, blended, where=(mask_crop == label)[:, :, None])
+            cv2.copyTo(blended, (mask_crop == label).view(np.uint8), out)
             painted.append(label)
         if out is None:
             return crop_bgr
@@ -7418,6 +7440,17 @@ class PersonCropGridWidget(QWidget):
 
     _SEG_MASK_CACHE_SIZE = 32
     _seg_mask_cache: "collections.OrderedDict | None" = None
+    _seg_windows: "MaskWindows | None" = None  # mask blobs read ahead while playing
+
+    def _shown_seg_run(self, svid: str) -> "str | None":
+        """The segmentation whose masks are drawn over camera *svid*."""
+        return self._tracking_seg[0] if self._tracking_seg else self._seg_sources.get(svid)
+
+    def _mask_missing(self, svid: str, frame_idx: int) -> bool:
+        """Whether there is nothing to draw over exactly this frame."""
+        run_id = self._shown_seg_run(svid)
+        mask = self._decoded_seg_mask(run_id, svid, frame_idx) if run_id else None
+        return mask is None or not mask.any()
 
     def _decoded_seg_mask(self, seg_run_id: str, svid: str, frame_idx: int):
         """The decoded label mask of one (segmentation, camera, frame), or
@@ -7437,7 +7470,11 @@ class PersonCropGridWidget(QWidget):
         if key in self._seg_mask_cache:
             self._seg_mask_cache.move_to_end(key)
             return self._seg_mask_cache[key]
-        if revision is None:
+        if self._playback is not None and self._playback.is_playing:
+            if self._seg_windows is None:
+                self._seg_windows = MaskWindows(self._conn)
+            blob = self._seg_windows.blob(seg_run_id, svid, frame_idx, revision)
+        elif revision is None:
             row = self._conn.execute(
                 "SELECT mask_blob FROM seg_masks_latest "
                 "WHERE seg_quality_run_id=? AND shot_video_id=? AND frame_idx=?",

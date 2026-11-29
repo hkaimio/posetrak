@@ -31,11 +31,15 @@ import time
 from collections import OrderedDict, deque
 
 import cv2
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QLabel, QPushButton
+import numpy as np
+from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QImage, qRgba
+from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton
 
+from app.pose.video_canvas import label_to_color
 from app.setup.multi_video_scrubber import _GLOBAL_SLIDER_TICKS_PER_S, MultiVideoScrubber
 from app.setup.review_frame_reader import ReviewDecoder, ReviewReaderThread, ReviewReadError
+from posetrak.db.seg_revisions import FrameIdentity, MaskWindows, display_refusal, display_run
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository, UnsupportedSyncFormat
 from posetrak.sync.policy_frames import PolicyFrames
 
@@ -358,6 +362,41 @@ class PolicyFrameService(QObject):
         self._videos = []
 
 
+class _MaskOverlay:
+    """A segmentation label mask drawn over the frame of a ``CameraCell``, stretched to it.
+
+    Masks are stored smaller than the video; Qt scales the indexed image to the drawn frame, so no
+    video-sized image is made.
+    """
+
+    _COLOURS = [qRgba(0, 0, 0, 0)] + [qRgba(*label_to_color(i), 115) for i in range(1, 256)]
+
+    def __init__(self):
+        self.image = None  # QImage of the mask of the frame shown; None: nothing to draw
+
+    def set_mask(self, blob) -> None:
+        self.image = None
+        if blob is None:
+            return
+        mask = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_UNCHANGED)
+        if mask is None:
+            return
+        mask = np.ascontiguousarray(mask if mask.ndim == 2 else mask[:, :, 0])
+        height, width = mask.shape
+        image = QImage(mask.data, width, height, width, QImage.Format.Format_Indexed8)
+        image.setColorTable(self._COLOURS)
+        self.image = image.copy()  # owns its pixels
+
+    def paint(self, painter, frame_w, frame_h, cell_w, cell_h) -> None:
+        if self.image is not None:
+            painter.drawImage(QRect(0, 0, cell_w, cell_h), self.image)
+
+    def mouse_press(self, x_px, y_px) -> None:
+        pass
+
+    mouse_move = mouse_release = mouse_press
+
+
 class PolicyScrubber(MultiVideoScrubber):
     """``MultiVideoScrubber`` driven by a policy time map.
 
@@ -368,6 +407,7 @@ class PolicyScrubber(MultiVideoScrubber):
     """
 
     can_play = True
+    can_show_segmentation = True
 
     def __init__(self, cells_info, conn, config_id, parent=None):
         super().__init__(cells_info, cache=None, parent=parent)
@@ -390,6 +430,19 @@ class PolicyScrubber(MultiVideoScrubber):
         self._play_status.setWordWrap(True)
         self._play_status.hide()
         self._playback.status.connect(self._show_play_status)
+        # Segmentation: off until load_timing has found masks numbered by native ordinal.
+        self._seg_runs = {}  # cell -> segmentation run shown over it
+        self._seg_overlays = {}  # cell -> _MaskOverlay
+        self._seg_windows = MaskWindows(conn)
+        self._seg_check = QCheckBox("Segmentation")
+        self._seg_check.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._seg_check.setEnabled(False)
+        self._seg_check.setVisible(self.can_show_segmentation)
+        self._seg_check.toggled.connect(self._on_seg_toggled)
+        self._global_slider_row.layout().addWidget(self._seg_check)
+        self._seg_status = QLabel()
+        self._seg_status.setWordWrap(True)
+        self._seg_status.hide()
         for i in range(len(cells_info)):
             self._frame_labels[i].setWordWrap(True)
             self._set_label(i, "loading timing")
@@ -397,6 +450,7 @@ class PolicyScrubber(MultiVideoScrubber):
         self._status.setWordWrap(True)
         self.layout().addWidget(self._status)
         self.layout().addWidget(self._play_status)
+        self.layout().addWidget(self._seg_status)
         self._load_timer = QTimer(self)
         self._load_timer.setSingleShot(True)
         self._load_timer.timeout.connect(self.load_timing)
@@ -452,7 +506,55 @@ class PolicyScrubber(MultiVideoScrubber):
         self._global_slider.blockSignals(False)
         self._global_slider_row.setVisible(True)
         self._status.hide()
+        if self.can_show_segmentation:
+            self._find_segmentation()
         self.seek_synced(self._range_s[0])
+
+    # -- segmentation ---------------------------------------------------
+
+    def _find_segmentation(self) -> None:
+        refusals = []
+        for i, info in enumerate(self._cells_info):
+            if not self._lengths[i]:
+                continue
+            run_id = display_run(self._conn, info.shot_video_id, FrameIdentity.NATIVE_ORDINAL)
+            if run_id is not None:
+                self._seg_runs[i] = run_id
+                self._seg_overlays[i] = _MaskOverlay()
+                self._cells[i].set_overlays([self._seg_overlays[i]])
+            refusal = display_refusal(self._conn, info.shot_video_id, FrameIdentity.NATIVE_ORDINAL)
+            if refusal:
+                refusals.append(f"{info.label}: {refusal}")
+        if refusals:
+            self._seg_status.setText("Segmentation not shown. " + " ".join(refusals))
+            self._seg_status.show()
+            self._seg_check.setToolTip(self._seg_status.text())
+        self._seg_check.setEnabled(bool(self._seg_runs))
+        self._seg_check.setChecked(bool(self._seg_runs))
+
+    def _mask(self, cell_idx, ordinal):
+        """The stored mask of exactly this frame of a camera, or None."""
+        run_id = self._seg_runs.get(cell_idx)
+        if run_id is None:
+            return None
+        return self._seg_windows.blob(run_id, self._cells_info[cell_idx].shot_video_id, ordinal)
+
+    def _show_image(self, cell_idx, ordinal, image) -> None:
+        """Show a frame with its own mask: both change in the same repaint."""
+        overlay = self._seg_overlays.get(cell_idx)
+        if overlay is not None:
+            overlay.set_mask(self._mask(cell_idx, ordinal) if self._seg_check.isChecked() else None)
+        self._cells[cell_idx].set_frame(image)
+
+    def _on_seg_toggled(self, checked) -> None:
+        self._seg_windows.clear()
+        for i, overlay in self._seg_overlays.items():
+            ordinal = self._current_frames[i]
+            if ordinal is None:
+                continue
+            overlay.set_mask(self._mask(i, ordinal) if checked else None)
+            self._cells[i].update()
+            self._set_label(i, self._describe(i, ordinal))
 
     # -- navigation -----------------------------------------------------
 
@@ -465,6 +567,7 @@ class PolicyScrubber(MultiVideoScrubber):
         if self._sync_table is None:
             return
         self._playback.stop()
+        self._seg_windows.clear()  # a seek shows the masks as they are now
         self._current_timestamp = timestamp_s
         for i in range(len(self._cells_info)):
             if i != keep_cell and self._lengths[i]:
@@ -522,6 +625,7 @@ class PolicyScrubber(MultiVideoScrubber):
             self._playback.pause()
         elif self.can_play and self._sync_table is not None:
             self._decoder.set_max_width(PLAY_WIDTH)
+            self._seg_windows.clear()
             self._play_btn.setText(PAUSE_TEXT)
             self._playback.start(self._current_timestamp, self._range_s[1])
 
@@ -550,7 +654,7 @@ class PolicyScrubber(MultiVideoScrubber):
                 self._set_label(i, "no frame")
                 continue
             self._sliders[i].setValue(ordinal)
-            self._cells[i].set_frame(self._play_images[i, ordinal])
+            self._show_image(i, ordinal, self._play_images[i, ordinal])
             self._set_label(i, self._describe(i, ordinal))
             self.frame_changed.emit(i, ordinal)
             for key in [k for k in self._play_images if k[0] == i and k[1] < ordinal]:
@@ -580,6 +684,8 @@ class PolicyScrubber(MultiVideoScrubber):
     def _describe(self, cell_idx, ordinal, state=None):
         text = describe_frame(self._sync_table, self._cells_info[cell_idx].shot_video_id,
                               ordinal, self._lengths[cell_idx])
+        if self._seg_check.isChecked() and self._mask(cell_idx, ordinal) is None:
+            text += " \u00b7 no mask"
         return f"{text} · {state}" if state else text
 
     def _set_label(self, cell_idx, text):
@@ -590,7 +696,7 @@ class PolicyScrubber(MultiVideoScrubber):
             self._play_images[cell_idx, frame_idx] = img  # shown with the other cameras
             self._playback.arrived((cell_idx, frame_idx))
         if self._current_frames[cell_idx] == frame_idx:
-            self._cells[cell_idx].set_frame(img)
+            self._show_image(cell_idx, frame_idx, img)
             self._set_label(cell_idx, self._describe(cell_idx, frame_idx))
 
     def _on_frame_failed(self, cell_idx: int, frame_idx: int, reason: str) -> None:

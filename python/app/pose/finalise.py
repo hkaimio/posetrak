@@ -409,8 +409,11 @@ def _make_dot_mask_filter(
     same nearest-neighbor rounding `cv2.resize(..., INTER_NEAREST)` would
     give, since a dilated label mask is binary either way.
     """
-    from posetrak.db.seg_revisions import newest_closed_revision
+    from posetrak.db.seg_revisions import FrameIdentity, newest_closed_revision, require_frame_identity
     from posetrak.detection.box_sources import load_mask as _load_mask
+
+    # The observations filtered here are numbered by video index (policy timing refuses masks).
+    require_frame_identity(session, seg_run_id, FrameIdentity.VIDEO_INDEX)
 
     # One revision for the whole finalise, so a save made meanwhile cannot mix two states of the masks.
     revision = newest_closed_revision(session, seg_run_id)

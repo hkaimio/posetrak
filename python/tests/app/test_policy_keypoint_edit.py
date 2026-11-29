@@ -56,7 +56,7 @@ def test_editing_is_on_and_what_seeks_by_opencv_index_is_off(sequence, tmp_path,
     conn, _, sequence_id = sequence
     panel, grid = _open(conn, sequence_id, tmp_path)
     assert grid._edit_mode and grid._edit_btn.isEnabled() and grid._chain_btn.isEnabled()
-    assert "segmentation overlay is off" in grid._show_seg.toolTip() and not grid._show_seg.isEnabled()
+    assert not grid._show_seg.isEnabled()  # no segmentation has masks
     assert grid._play_btn.isEnabled()
     panel.shutdown()
 

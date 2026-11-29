@@ -220,8 +220,10 @@ class RunDetectionDialog(QDialog):
         # case (no segmentation, YOLO-only) looks exactly as before.
         seg_runs = self._conn.execute(
             "SELECT id, created_at, time_start_s, time_end_s "
-            "FROM seg_quality_runs WHERE shot_id = ? ORDER BY created_at DESC",
-            (self._capture_id,),
+            # Legacy timing reads boxes at video indexes; on wand timing the choice is locked.
+            "FROM seg_quality_runs WHERE shot_id = ? AND (? OR frame_identity = 'video-index') "
+            "ORDER BY created_at DESC",
+            (self._capture_id, self._policy_config is not None),
         ).fetchall()
         self._bbox_source_combo: QComboBox | None = None
         if seg_runs:

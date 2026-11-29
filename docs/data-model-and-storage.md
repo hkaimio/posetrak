@@ -505,6 +505,11 @@ given revision.
 `frame_idx` identifies a frame the same way the capture's observations do: on a capture timed by a
 policy time map it is the native ordinal of the video (`posetrak.db.seg_revisions.NativeMaskFrames`),
 otherwise the OpenCV file frame index. The two are never converted into each other.
+`seg_quality_runs.frame_identity` (`native-ordinal` or `video-index`,
+`posetrak.db.seg_revisions.FrameIdentity`) records which one a run's masks use, because a capture
+can have both kinds of timing. A reader compares it with the identity of its own frames and refuses
+the other one with the reason: the review overlays, the segmentation panel, mask-sourced detection
+boxes, the dot mask filter of object finalisation and `posetrak track --seg-run`.
 
 Results derived from masks record the revision they read, resolved once when the job starts:
 `detection_runs.seg_quality_run_id` / `seg_revision` for runs whose boxes or heatmap gate come from masks,

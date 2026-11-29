@@ -358,6 +358,14 @@ class DetectionPipeline:
         from posetrak.db.recording_policy import RecordingPolicyConfig
 
         self._native_job = prepare_marker_job(session, shot_id, sync_config_id)
+        seg_run_id = getattr(box_source, "seg_quality_run_id", None)
+        if seg_run_id is not None:
+            from posetrak.db.seg_revisions import FrameIdentity, require_frame_identity
+
+            require_frame_identity(
+                session, seg_run_id,
+                FrameIdentity.VIDEO_INDEX if self._native_job is None else FrameIdentity.NATIVE_ORDINAL,
+            )
         if self._native_job is None:
             self._cameras, self._sync_table = self._load_cameras()
         else:

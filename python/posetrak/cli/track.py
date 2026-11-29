@@ -543,6 +543,10 @@ def cmd_run(
             seg_run_id = resolve_id_prefix(conn, "seg_quality_runs", seg_run)
         except ValueError as exc:
             fail(str(exc))
+        from posetrak.db.seg_revisions import identity_refusal, timing_identity
+
+        if refusal := identity_refusal(conn, seg_run_id, timing_identity(conn, run_sync_config_id)):
+            fail(refusal)
         if seg_label is None:
             from posetrak.db.manage_subject import seg_mask_label_for_sequence
 

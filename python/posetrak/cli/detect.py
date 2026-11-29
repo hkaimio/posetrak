@@ -429,18 +429,21 @@ def _run_pose_detection(
     def on_progress(done: int, total: int, cam_id: str) -> None:
         click.echo(f"\r  {cam_id}  {done}/{total} frames", nl=False, err=True)
 
-    pipeline = DetectionPipeline(
-        session=session,
-        shot_id=capture_id,
-        sync_config_id=sync_id,
-        time_start_s=start,
-        time_end_s=end,
-        box_source=box_source,
-        estimator=estimator,
-        hand_pass=hand_pass,
-        decode_mode=decode,
-        trial_id=trial_id,
-    )
+    try:
+        pipeline = DetectionPipeline(
+            session=session,
+            shot_id=capture_id,
+            sync_config_id=sync_id,
+            time_start_s=start,
+            time_end_s=end,
+            box_source=box_source,
+            estimator=estimator,
+            hand_pass=hand_pass,
+            decode_mode=decode,
+            trial_id=trial_id,
+        )
+    except ValueError as exc:  # e.g. a segmentation numbered otherwise than the timing's frames
+        fail(str(exc))
     if not pipeline.cameras:
         fail("No cameras with sync data for this time range.")
 

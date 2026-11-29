@@ -55,10 +55,12 @@ from app.setup.policy_scrub import _ReaderSet, capture_sync_config, describe_fra
 from app.setup.review_frame_reader import ReviewDecoder
 from posetrak.db.db import generate_id
 from posetrak.db.seg_revisions import (
+    FrameIdentity,
     OpenRevisionError,
     close_revision,
     discard_revision,
     get_open_revision,
+    identity_refusal,
     masked_frames,
     mask_at,
     native_mask_frames,
@@ -951,17 +953,6 @@ class CutieInitPanel(QWidget):
             for r in cam_rows
         ]
 
-        seg_row = self._conn.execute(
-            "SELECT id, time_start_s, time_end_s FROM seg_quality_runs "
-            "WHERE shot_id = ? ORDER BY created_at DESC LIMIT 1",
-            (shot_id,),
-        ).fetchone()
-        self._seg_range_s = None
-        if seg_row:
-            self._seg_run_id = seg_row["id"]
-            if seg_row["time_start_s"] is not None and seg_row["time_end_s"] is not None:
-                self._seg_range_s = (float(seg_row["time_start_s"]), float(seg_row["time_end_s"]))
-
         # Subjects: every person and object of the capture (they can exist
         # before any detection has run -- the real prerequisite for
         # segmentation). A non-person prop, e.g. a ball tracked purely by
@@ -1021,6 +1012,7 @@ class CutieInitPanel(QWidget):
             if sync_row is not None:
                 self._sync_config_id = sync_row["id"]
                 self._sync_table = self._build_sync_table(sync_row["id"])
+        self._load_prior_run(shot_id)
 
         self._trial_range_s = None
         if self._trial_id is not None:
@@ -1041,6 +1033,41 @@ class CutieInitPanel(QWidget):
         self._rebuild_camera_combo()  # triggers _on_camera_changed(0), loading split points
         self._rebuild_person_selector()
         self._init_controller()
+
+    def _load_prior_run(self, shot_id: str) -> None:
+        """Take the capture's newest segmentation whose masks are numbered like this panel's frames
+        as the one to show, and refuse a run being continued that is numbered otherwise."""
+        seg_row = self._conn.execute(
+            "SELECT id, time_start_s, time_end_s FROM seg_quality_runs "
+            "WHERE shot_id = ? AND frame_identity = ? ORDER BY created_at DESC LIMIT 1",
+            (shot_id, self._frame_identity),
+        ).fetchone()
+        self._seg_range_s = None
+        if seg_row:
+            self._seg_run_id = seg_row["id"]
+            if seg_row["time_start_s"] is not None and seg_row["time_end_s"] is not None:
+                self._seg_range_s = (float(seg_row["time_start_s"]), float(seg_row["time_end_s"]))
+        if self._seg_init_run_id is not None:
+            refusal = identity_refusal(self._conn, self._seg_init_run_id, self._frame_identity)
+            if refusal:
+                self._init_run_refused = True
+                self._read_only = True
+                self._read_only_reason = f"Not shown or changed. {refusal}"
+                self._set_status(self._read_only_reason)
+        elif seg_row is None:
+            other = self._conn.execute(
+                "SELECT id FROM seg_quality_runs WHERE shot_id = ? ORDER BY created_at DESC LIMIT 1",
+                (shot_id,),
+            ).fetchone()
+            if other is not None:  # necessarily numbered otherwise
+                self._set_status(f"Not shown. {identity_refusal(self._conn, other[0], self._frame_identity)}")
+
+    # Whether the run being continued is numbered otherwise than this panel's frames.
+    _init_run_refused = False
+
+    @property
+    def _frame_identity(self) -> FrameIdentity:
+        return FrameIdentity.VIDEO_INDEX if self._native is None else FrameIdentity.NATIVE_ORDINAL
 
     # ------------------------------------------------------------------
     # Native frames (policy time map)
@@ -1957,7 +1984,7 @@ class CutieInitPanel(QWidget):
         the fallback so untracked frames remain visible.
         """
         ids: list[str] = []
-        if self._seg_init_run_id is not None:
+        if self._seg_init_run_id is not None and not self._init_run_refused:
             ids.append(self._seg_init_run_id)
         if self._seg_run_id is not None and self._seg_run_id != self._seg_init_run_id:
             ids.append(self._seg_run_id)
@@ -2558,9 +2585,9 @@ class CutieInitPanel(QWidget):
         self._conn.execute(
             "INSERT INTO seg_quality_runs "
             "(id, shot_id, trial_id, time_start_s, time_end_s, created_at, "
-            " quality_source, erosion_px) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'cutie-interactive', 5)",
-            (run_id, self._shot_id, self._trial_id, time_start_s, time_end_s, now),
+            " quality_source, erosion_px, frame_identity) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'cutie-interactive', 5, ?)",
+            (run_id, self._shot_id, self._trial_id, time_start_s, time_end_s, now, self._frame_identity),
         )
         self._conn.commit()
         self._seg_init_run_id = run_id

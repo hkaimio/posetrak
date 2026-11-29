@@ -32,7 +32,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 23
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 81
+SESSION_SCHEMA_VERSION: Final[int] = 82
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -2408,6 +2408,24 @@ def _migrate_session_v80_to_v81(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _migrate_session_v81_to_v82(conn: sqlite3.Connection) -> None:
+    """Record the frame identity of segmentation runs, if the column is absent."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if "frame_identity" not in {row[1] for row in conn.execute("PRAGMA table_info(seg_quality_runs)")}:
+            sql = (_DB_DIR / "migrations" / "042_seg_frame_identity.sql").read_text(encoding="utf-8")
+            # The file holds one statement, preceded by comment lines.
+            conn.execute("".join(line for line in sql.splitlines(keepends=True)
+                                 if not line.lstrip().startswith("--")))
+        _set_schema_version(conn, 82)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate_session_v77_to_v78(conn: sqlite3.Connection) -> None:
     """Install wand manifests and explicit capture selections under one migration-owned transaction."""
     if conn.in_transaction:
@@ -3014,6 +3032,9 @@ def open_session(path: Path) -> sqlite3.Connection:
         actual = 80
     if actual == 80:
         _migrate_session_v80_to_v81(conn)
+        actual = 81
+    if actual == 81:
+        _migrate_session_v81_to_v82(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

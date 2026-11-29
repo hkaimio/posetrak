@@ -804,7 +804,13 @@ CREATE TABLE IF NOT EXISTS seg_quality_runs (
     mask_dir       TEXT,                                  -- optional NPZ debug directory
     notes          TEXT,                                  -- free-text notes
     persons_json   TEXT,                                  -- LEGACY, unused (see above)
-    name           TEXT                                   -- optional display name
+    name           TEXT,                                  -- optional display name
+    -- What the frame_idx of this run's masks counts: 'video-index' (the frame index of the video file as
+    -- OpenCV numbers it) or 'native-ordinal' (the frame ordinal of the video's ledger in a policy time
+    -- map). Readers refuse a run whose identity is not the one of their frames
+    -- (posetrak.db.seg_revisions.FrameIdentity).
+    frame_identity TEXT NOT NULL DEFAULT 'video-index'
+        CHECK (frame_identity IN ('video-index', 'native-ordinal'))
 );
 
 -- User-marked "split points": frames where a single Cutie tracking pass
@@ -943,7 +949,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_seg_mask_revisions_open
 CREATE TABLE IF NOT EXISTS seg_masks (
     seg_quality_run_id TEXT    NOT NULL REFERENCES seg_quality_runs(id), -- the segmentation run
     shot_video_id      TEXT    NOT NULL REFERENCES capture_videos(id),   -- camera view
-    frame_idx          INTEGER NOT NULL,  -- 0-based; native ordinal on policy timing, else OpenCV frame index
+    frame_idx          INTEGER NOT NULL,  -- 0-based frame number of the kind the run's frame_identity names
     revision           INTEGER NOT NULL DEFAULT 0, -- seg_mask_revisions.revision that wrote the row
     mask_blob          BLOB,              -- indexed PNG, 0 = background, 1..255 = subject label; NULL = no mask from this revision on
     PRIMARY KEY (seg_quality_run_id, shot_video_id, frame_idx, revision)

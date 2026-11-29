@@ -133,3 +133,4 @@ override-dependencies = [
 
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
+markers = ["slow: takes seconds and spawns processes; deselect with -m 'not slow'"]

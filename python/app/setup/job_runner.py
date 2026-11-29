@@ -29,6 +29,16 @@ from __future__ import annotations
 import traceback
 
 from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import QMessageBox, QWidget
+
+
+def confirm_stop_and_close(parent: QWidget) -> bool:
+    """Ask before a window with a running analysis is closed; True to stop it and close."""
+    return QMessageBox.question(
+        parent, "Analysis is running", "Stop the analysis and close?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    ) == QMessageBox.StandardButton.Yes
 
 
 class BackgroundJob(QThread):

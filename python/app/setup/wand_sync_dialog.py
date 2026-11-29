@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from app.setup.job_runner import BackgroundJob
+from app.setup.job_runner import BackgroundJob, confirm_stop_and_close
 from app.setup.solutions_dialog import SupportView, _button, _label, _table
 from posetrak.analysis import wand_demonstrator
 from posetrak.db.wand_analysis import list_wand_videos
@@ -355,9 +355,13 @@ class CreateWandSyncDialog(QDialog):
             self.reject()
 
     def done(self, result):
-        """Closing during a run cancels it; the dialog closes when the job has ended."""
+        """Closing during a run asks first, then cancels it; the dialog closes when the job
+        has ended."""
         if self._job is not None:
-            self._close_requested = True
-            self._cancel()
-            return
+            if self._close_requested or not confirm_stop_and_close(self):
+                return
+            if self._job is not None:  # it may have ended while the question was open
+                self._close_requested = True
+                self._cancel()
+                return
         super().done(result)

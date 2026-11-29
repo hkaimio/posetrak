@@ -7,6 +7,7 @@ import threading
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QMessageBox
 
 from app.setup.wand_sync_dialog import CreateWandSyncDialog, estimated_minutes
 from app.ui.content_panels import CapturePanel
@@ -18,7 +19,7 @@ from posetrak.db.wand_analysis import (
     selected_wand_config_id,
     store_wand_candidate,
 )
-from tests.app.conftest import wait_until
+from tests.app.conftest import close_window, wait_until
 from tests.db.test_wand_analysis import stored_fixture  # noqa: F401 -- fixture
 
 _LABELS = {"v0": "cam 0", "v1": "cam 1", "v2": "cam 2"}
@@ -180,8 +181,8 @@ def test_skipped_earlier_analysis_is_shown_while_running(wand):
     assert dialog.status.text() == "Earlier analysis old1 not compared: old"
 
 
-@pytest.mark.parametrize("close", [False, True])
-def test_cancel_and_close_stop_the_job(qapp, wand, monkeypatch, close):
+@pytest.mark.parametrize("close", [None, "button", "esc", "window"])
+def test_cancel_and_close_stop_the_job(qapp, wand, monkeypatch, stop_question, close):
     dialog, *_ = wand
     started = threading.Event()
 
@@ -198,15 +199,21 @@ def test_cancel_and_close_stop_the_job(qapp, wand, monkeypatch, close):
     assert started.wait(20)
 
     if close:
-        dialog.reject()
+        stop_question.answer = QMessageBox.StandardButton.No
+        close_window(dialog, close)
+        assert dialog.isVisible() and not dialog._job.isInterruptionRequested()
+        stop_question.answer = QMessageBox.StandardButton.Yes
+        close_window(dialog, close)
         assert dialog.isVisible()  # stays until the job has ended
+        assert stop_question.asked == ["Stop the analysis and close?"] * 2
     else:
         dialog.cancel_button.click()
+        assert not stop_question.asked
     _finish(qapp, dialog)
 
     assert dialog.status.text().startswith(
         "Cancelled; nothing was stored. Wand capture cancelled\nPartial files may remain in ")
-    assert dialog.isVisible() is not close
+    assert dialog.isVisible() is (close is None)
     assert dialog.start_button.isEnabled()
 
 
@@ -222,3 +229,13 @@ def test_capture_panel_opens_the_dialog(qapp, stored_fixture, tmp_path, monkeypa
 
     assert shown == [{"v0": "camera0", "v1": "camera1", "v2": "camera2"}]
     panel.shutdown()
+
+
+@pytest.mark.parametrize("way", ["button", "esc", "window"])
+def test_closing_without_a_job_does_not_ask(wand, stop_question, way):
+    dialog, *_ = wand
+    dialog.show()
+
+    close_window(dialog, way)
+
+    assert not dialog.isVisible() and not stop_question.asked

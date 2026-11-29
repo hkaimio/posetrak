@@ -313,7 +313,9 @@ class CaptureOffloader:
             except registration.ProbeError:
                 facts = None
         sha256 = result.sha256
-        if sha256 is None:  # copied earlier, so the copy did not hash it this time
+        # A file is read in full for its hash once: by the download that copies it, or here if
+        # it was copied earlier. Registration compares that value with the copy sidecar's.
+        if sha256 is None:
             try:
                 sha256 = (await asyncio.to_thread(hash_file, result.path)).sha256
             except (OSError, ValueError) as exc:

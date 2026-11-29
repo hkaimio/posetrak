@@ -53,6 +53,16 @@ def sidecar_path(target: Path) -> Path:
     return target.with_name(target.name + ".json")
 
 
+def recorded_hash(target: Path) -> str | None:
+    """The SHA-256 the sidecar of *target* recorded when it was copied; None if it states none."""
+    try:
+        sidecar = json.loads(sidecar_path(target).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = sidecar.get("sha256") if isinstance(sidecar, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
 def already_copied(target: Path, file: MediaFile) -> bool:
     """Whether *target* is a complete copy that was recorded in its sidecar."""
     if not target.exists() or not sidecar_path(target).exists():
@@ -143,4 +153,4 @@ async def offload_camera(
     return results
 
 
-__all__ = ["OffloadError", "OffloadedFile", "already_copied", "is_video", "offload_camera", "sidecar_path", "target_path"]
+__all__ = ["OffloadError", "OffloadedFile", "already_copied", "is_video", "offload_camera", "recorded_hash", "sidecar_path", "target_path"]

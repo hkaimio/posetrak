@@ -86,6 +86,7 @@ from app.setup.led_sync import (
 )
 from app.setup.overlay import ROIDrawOverlay
 from app.setup.pair_scrubber import PairScrubber
+from app.setup.video_hash import video_hasher
 from app.setup.sync_solver import (
     check_connectivity,
     detect_pair_fps_inconsistency,
@@ -2202,6 +2203,7 @@ class SyncWidget(QWidget):
             self._shot_id, cam_id, path, fps, frame_count, 0, 0
         )
         conn.commit()
+        video_hasher().check(conn, self._shot_id)
 
         # Reload everything
         self._videos = self._ctx.get_shot_videos(self._shot_id)
@@ -2225,7 +2227,9 @@ class SyncWidget(QWidget):
         self._reload_tree()
         if self._sync_table is not None:
             self._timeline.update_cameras(self._videos, self._sync_table)
-        self._status_label.setText(f"Added: {label}  ({frame_count} frames @ {fps:.3f} fps)")
+        self._status_label.setText(
+            f"Added: {label}  ({frame_count} frames @ {fps:.3f} fps); "
+            "checking the file in the background")
         self._status_label.setStyleSheet("font-size: 11px; color: green;")
 
     def _ensure_combos_show_synced_cameras(self, connected: set[str]) -> None:

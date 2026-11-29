@@ -20,6 +20,16 @@ def qt_offscreen():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
+@pytest.fixture(autouse=True)
+def stop_video_hashing():
+    """No file check started by one test runs into the next."""
+    yield
+    from app.setup.video_hash import video_hasher
+
+    if video_hasher.cache_info().currsize:
+        video_hasher().shutdown()
+
+
 @pytest.fixture(scope="session")
 def qapp(qt_offscreen):
     """Session-scoped QApplication; re-uses an existing instance if present."""

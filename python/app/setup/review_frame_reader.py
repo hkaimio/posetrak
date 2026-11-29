@@ -19,6 +19,10 @@ group of pictures, so each decoder keeps a few decoded frames: those recently
 returned, and those passed last on the way to one, which are the frames just
 before it. They are held by native ordinal for the one file the decoder has
 verified, and dropped when it closes, which a change of the file causes.
+
+Playback reads ascending ordinals, which decodes on without seeking. It limits
+``max_width`` so that converting and drawing the images costs little enough to
+leave the time to decoding.
 """
 
 import threading
@@ -61,6 +65,8 @@ class ReviewDecoder:
         self._shown, self._passed = OrderedDict(), OrderedDict()  # ordinal -> av.VideoFrame
         self._after_keyframe = False
         self._refusal = None
+        self.max_width = None  # widest image read() returns; None: as decoded
+        self.frame_size = None  # (width, height) of the video, once a frame is read
         if (len({(row.time_base, row.pts_segment) for row in ledger.frames}) != 1
                 or any(b <= a for a, b in zip(self._pts, self._pts[1:]))):
             self._refusal = "Frame timestamps do not identify one frame each"
@@ -113,6 +119,11 @@ class ReviewDecoder:
         """
         frame = self._frame(ordinal, cancelled)
         self._keep(self._shown, ordinal, frame)
+        self.frame_size = frame.width, frame.height
+        limit = self.max_width
+        if limit and frame.width > limit:
+            frame = frame.reformat(limit, round(frame.height * limit / frame.width), "bgr24",
+                                   interpolation="FAST_BILINEAR")
         return frame.to_ndarray(format="bgr24")
 
     def prefetch(self, ordinal, cancelled=lambda: False):

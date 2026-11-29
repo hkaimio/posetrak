@@ -10,6 +10,16 @@ used, as its index is an OpenCV file frame number.
 ``PolicyFrameService`` offers the same decoding to views built around
 ``FrameService``.
 
+``PolicyPlayback`` plays both kinds of view in shared time. A time is chosen
+from the wall clock, every camera's frame for it is asked from the same readers
+that serve scrubbing, and it is shown when all of them have arrived, so the
+cameras never show different times. The frames of the following time are asked
+for before the shown ones are drawn. Frames between two shown steps are not
+drawn but must still be decoded, so a machine that decodes slower than the
+recording cannot catch up by showing less: the time between two shown steps is
+bounded and playback runs slower than real time instead. Images are reduced to
+``PLAY_WIDTH`` while playing.
+
 The time map is loaded and queried on the UI thread, because its inverse tables
 belong to the thread that created it. Loading them takes seconds on long
 captures, so the view first paints a "loading" state.
@@ -17,11 +27,12 @@ captures, so the view first paints a "loading" state.
 
 import atexit
 import math
-from collections import OrderedDict
+import time
+from collections import OrderedDict, deque
 
 import cv2
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QPushButton
 
 from app.setup.multi_video_scrubber import _GLOBAL_SLIDER_TICKS_PER_S, MultiVideoScrubber
 from app.setup.review_frame_reader import ReviewDecoder, ReviewReaderThread, ReviewReadError
@@ -31,6 +42,17 @@ from posetrak.sync.policy_frames import PolicyFrames
 _LOAD_DELAY_MS = 50  # lets the loading state paint before the UI thread is busy
 _KEPT_FRAMES = 8  # encoded frames per camera: stepping back and forth decodes nothing
 _JPEG_QUALITY = 90
+# Widest image decoded while playing. Converting, encoding and drawing whole 4K
+# images of three cameras leaves a third of the pictures per second of this width.
+PLAY_WIDTH = 960
+_PLAY_TICK_S = 1 / 30  # shortest time between two shown steps
+# Longest shared time between two shown steps, so a second of recording is shown
+# in at least ten pictures: a machine that cannot keep up plays slower instead of
+# showing ever fewer pictures. Well below the reader's forward walk limit, so
+# playing does not seek.
+_PLAY_MAX_STEP_S = 0.1
+_PLAY_RATE_WINDOW_S = 2.0  # the achieved speed is measured over this long
+PLAY_TEXT, PAUSE_TEXT = "\u25b6 Play", "\u23f8 Pause"
 
 
 def describe_frame(timing, video_id, ordinal, count):
@@ -80,6 +102,109 @@ def policy_capture_view(conn, config, cells):
     return label
 
 
+class PolicyPlayback(QObject):
+    """The clock of playback in shared time.
+
+    ``request(time_s)`` asks for the frames of a shared time and returns the keys
+    of those not held yet; the owner reports each with ``arrived``, or calls
+    ``stop`` with the reason it cannot be shown. ``present(time_s)`` shows a time
+    whose frames have all arrived.
+    """
+
+    status = Signal(str)   # achieved speed, while playing
+    stopped = Signal(str)  # playback ended; the reason it was refused, or ""
+
+    def __init__(self, request, present, parent=None):
+        super().__init__(parent)
+        self._request, self._present = request, present
+        self.is_playing = self.presenting = False
+        self._pausing = False
+        self._waiting = set()
+        self._next_s = self._end_s = self._asked_at = 0.0
+        self._shown = deque()  # (wall time, shared time) of recent steps
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._advance)
+
+    def start(self, time_s, end_s):
+        """Play from the shared time *time_s* to *end_s*."""
+        self.is_playing, self._pausing = True, False
+        self._end_s = end_s
+        self._shown.clear()
+        self.status.emit("Playing at reduced resolution")
+        self._asked_at = time.monotonic()
+        self._ask(min(time_s, end_s))
+
+    def pause(self):
+        """Stop once the step being decoded is shown, so that the readers stand on
+        the shown frames. A second call stops at once."""
+        if self._pausing:
+            self.stop()
+        self._pausing = True
+
+    def stop(self, reason=""):
+        if not self.is_playing:
+            return
+        self.is_playing = False
+        self._waiting = set()
+        self._timer.stop()
+        self.stopped.emit(reason)
+
+    def arrived(self, key):
+        if key in self._waiting:
+            self._waiting.remove(key)
+            if not self._waiting:
+                self._schedule()
+
+    def awaits(self, key):
+        return key in self._waiting
+
+    def _ask(self, time_s):
+        self._next_s = time_s
+        waiting = self._request(time_s)
+        if self.is_playing:
+            self._waiting = waiting
+            if not waiting:
+                self._schedule()
+
+    def _schedule(self):
+        wait_s = self._asked_at + _PLAY_TICK_S - time.monotonic()
+        self._timer.start(max(0, round(1000 * wait_s)))
+
+    def _advance(self):
+        shown_s, now = self._next_s, time.monotonic()
+        last = self._pausing or shown_s >= self._end_s
+        if not last:
+            following = shown_s + min(now - self._asked_at, _PLAY_MAX_STEP_S)
+            self._asked_at = now
+            self._ask(min(following, self._end_s))
+            if not self.is_playing:
+                return  # the following frames are refused
+        self.presenting = True
+        try:
+            self._present(shown_s)
+        finally:
+            self.presenting = False
+        if last:
+            self.stop()
+        else:
+            self._report(now, shown_s)
+
+    def _report(self, now, shown_s):
+        self._shown.append((now, shown_s))
+        while now - self._shown[0][0] > _PLAY_RATE_WINDOW_S:
+            self._shown.popleft()
+        wall_s = now - self._shown[0][0]
+        if wall_s < _PLAY_RATE_WINDOW_S / 2:
+            return
+        speed = (shown_s - self._shown[0][1]) / wall_s
+        text = (f"Playing at {speed:.1f}x \u00b7 {(len(self._shown) - 1) / wall_s:.0f} "
+                "pictures/s \u00b7 reduced resolution")
+        if speed < 0.95:
+            text += " \u00b7 this computer does not keep up"
+        self.status.emit(text)
+
+
 class _ReaderSet(QObject):
     """The per-camera reader threads, behind the scrubber's decoder interface."""
 
@@ -89,6 +214,7 @@ class _ReaderSet(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._readers = {}
+        self._decoders = []
         # A QThread still running at interpreter exit aborts the process, so the
         # readers of a view that was never shut down are stopped there.
         atexit.register(self.shutdown)
@@ -103,7 +229,13 @@ class _ReaderSet(QObject):
         reader.failed.connect(
             lambda ordinal, reason, i=cell_idx: self.failed.emit(i, ordinal, reason))
         self._readers[cell_idx] = reader
+        self._decoders.append(decoder)
         reader.start()
+
+    def set_max_width(self, width):
+        """Widest image decoded from now on; None: full resolution."""
+        for decoder in self._decoders:
+            decoder.max_width = width
 
     def request(self, cell_idx, ordinal):
         if cell_idx in self._readers:
@@ -115,6 +247,7 @@ class _ReaderSet(QObject):
         for reader in self._readers.values():
             reader.wait()
         self._readers.clear()
+        self._decoders.clear()
         atexit.unregister(self.shutdown)
 
 
@@ -128,16 +261,17 @@ class _EncodingDecoder(ReviewDecoder):
         ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, _JPEG_QUALITY])
         if not ok:
             raise ReviewReadError(f"Cannot encode the frame of ordinal {ordinal}")
-        return data.tobytes(), width, height, 0, 0, width, height
+        return data.tobytes(), width, height, 0, 0, *self.frame_size
 
 
 class PolicyFrameService(QObject):
     """``app.pose.frame_service.FrameService`` for native frame ordinals.
 
     Frames come from ``ReviewDecoder``, which identifies each one by its ledger
-    timestamp. They are whole frames at full resolution, so there are no region
-    requests. A video outside the timing configuration is unavailable; a frame
-    that cannot be shown is missing, and ``failure`` says why.
+    timestamp. They are whole frames, at full resolution except while
+    ``set_max_width`` limits them, so there are no region requests. A video
+    outside the timing configuration is unavailable; a frame that cannot be shown
+    is missing, and ``failure`` says why.
     """
 
     frame_ready = Signal(str, int)    # video id, ordinal
@@ -152,6 +286,7 @@ class PolicyFrameService(QObject):
         self._frames = {}
         self._pending = {}
         self._failures = {}
+        self._max_width = None
         for camera in cameras:
             video = camera["shot_video_id"]
             if video in ledgers:
@@ -159,9 +294,16 @@ class PolicyFrameService(QObject):
                                   _EncodingDecoder(camera["file_path"], ledgers[video]))
                 self._videos.append(video)
 
+    def set_max_width(self, width):
+        """Limit the images decoded from now on; None: full resolution, and a
+        held reduced image no longer satisfies a request."""
+        self._max_width = width
+        self._readers.set_max_width(width)
+
     def request(self, video, ordinal):
         """Ask for a frame; True if it is already held."""
-        if ordinal in self._frames.get(video, ()):
+        held = self.get(video, ordinal)
+        if held is not None and (self._max_width or held[1] >= held[5]):
             return True
         # Asking again for the frame being decoded would cancel and restart it.
         if (video in self._videos and (video, ordinal) not in self._failures
@@ -220,9 +362,12 @@ class PolicyScrubber(MultiVideoScrubber):
     """``MultiVideoScrubber`` driven by a policy time map.
 
     Arrow keys step the focused camera by native frames and the others follow its
-    time. Playback is not provided. ``current_frames`` holds None for a camera
-    that has no frame at the current time.
+    time. Play and Space play in shared time from the current one; any seek stops
+    playback. ``current_frames`` holds None for a camera that has no frame at the
+    current time.
     """
+
+    can_play = True
 
     def __init__(self, cells_info, conn, config_id, parent=None):
         super().__init__(cells_info, cache=None, parent=parent)
@@ -232,12 +377,26 @@ class PolicyScrubber(MultiVideoScrubber):
         self._lengths = [0] * len(cells_info)
         self._current_frames = [None] * len(cells_info)
         self._decoder.failed.connect(self._on_frame_failed)
+        self._play_images = {}  # (cell, ordinal) -> image decoded for playback
+        self._playback = PolicyPlayback(self._request_play, self._present_play, self)
+        self._playback.stopped.connect(self._on_play_stopped)
+        self._play_btn = QPushButton(PLAY_TEXT)
+        self._play_btn.setToolTip("Play in real time (Space)")
+        self._play_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._play_btn.clicked.connect(self._on_play_clicked)
+        self._play_btn.setVisible(self.can_play)
+        self._global_slider_row.layout().insertWidget(0, self._play_btn)
+        self._play_status = QLabel()
+        self._play_status.setWordWrap(True)
+        self._play_status.hide()
+        self._playback.status.connect(self._show_play_status)
         for i in range(len(cells_info)):
             self._frame_labels[i].setWordWrap(True)
             self._set_label(i, "loading timing")
         self._status = QLabel("Loading timing…")
         self._status.setWordWrap(True)
         self.layout().addWidget(self._status)
+        self.layout().addWidget(self._play_status)
         self._load_timer = QTimer(self)
         self._load_timer.setSingleShot(True)
         self._load_timer.timeout.connect(self.load_timing)
@@ -305,6 +464,7 @@ class PolicyScrubber(MultiVideoScrubber):
     def seek_synced(self, timestamp_s: float, *, keep_cell: int | None = None) -> None:
         if self._sync_table is None:
             return
+        self._playback.stop()
         self._current_timestamp = timestamp_s
         for i in range(len(self._cells_info)):
             if i != keep_cell and self._lengths[i]:
@@ -315,6 +475,7 @@ class PolicyScrubber(MultiVideoScrubber):
         """Show *ordinal* in one camera and move the others to its time."""
         if self._sync_table is None or not self._lengths[cell_idx]:
             return
+        self._playback.stop()
         ordinal = max(0, min(ordinal, self._lengths[cell_idx] - 1))
         estimate = self._sync_table.time_of_ordinal(
             self._cells_info[cell_idx].shot_video_id, ordinal)
@@ -354,8 +515,65 @@ class PolicyScrubber(MultiVideoScrubber):
     def _go_to_end(self) -> None:
         self.seek_synced(self._range_s[1])
 
+    # -- playback -------------------------------------------------------
+
     def _toggle_play(self) -> None:
-        pass  # exact decoding does not keep up with playback
+        if self._playback.is_playing:
+            self._playback.pause()
+        elif self.can_play and self._sync_table is not None:
+            self._decoder.set_max_width(PLAY_WIDTH)
+            self._play_btn.setText(PAUSE_TEXT)
+            self._playback.start(self._current_timestamp, self._range_s[1])
+
+    def _on_play_clicked(self) -> None:
+        self.setFocus()
+        self._toggle_play()
+
+    def _request_play(self, time_s) -> set:
+        waiting = set()
+        for i in range(len(self._cells_info)):
+            ordinal = self._ordinal_at(i, time_s) if self._lengths[i] else None
+            if ordinal is not None:
+                waiting.add((i, ordinal))
+                self._decoder.request(i, ordinal)
+        return waiting
+
+    def _present_play(self, time_s) -> None:
+        self._current_timestamp = time_s
+        for i in range(len(self._cells_info)):
+            if not self._lengths[i]:
+                continue
+            ordinal = self._ordinal_at(i, time_s)
+            self._current_frames[i] = ordinal
+            if ordinal is None:
+                self._cells[i].clear_frame()
+                self._set_label(i, "no frame")
+                continue
+            self._sliders[i].setValue(ordinal)
+            self._cells[i].set_frame(self._play_images[i, ordinal])
+            self._set_label(i, self._describe(i, ordinal))
+            self.frame_changed.emit(i, ordinal)
+            for key in [k for k in self._play_images if k[0] == i and k[1] < ordinal]:
+                del self._play_images[key]
+        self._update_global_slider(time_s)
+
+    def _show_play_status(self, text) -> None:
+        self._play_status.setText(text)
+        self._play_status.setVisible(bool(text))
+
+    def _on_play_stopped(self, reason) -> None:
+        """Return to full resolution on whatever frames are shown."""
+        self._play_btn.setText(PLAY_TEXT)
+        self._show_play_status(f"Playback stopped: {reason}" if reason else "")
+        self._play_images.clear()
+        self._decoder.set_max_width(None)
+        for i, ordinal in enumerate(self._current_frames):
+            if ordinal is not None:
+                self._decoder.request(i, ordinal)
+
+    def hideEvent(self, event) -> None:
+        self._playback.stop()
+        super().hideEvent(event)
 
     # -- display --------------------------------------------------------
 
@@ -368,15 +586,22 @@ class PolicyScrubber(MultiVideoScrubber):
         self._frame_labels[cell_idx].setText(f"{self._cells_info[cell_idx].label} · {text}")
 
     def _on_frame_ready(self, cell_idx: int, frame_idx: int, img) -> None:
+        if self._playback.awaits((cell_idx, frame_idx)):
+            self._play_images[cell_idx, frame_idx] = img  # shown with the other cameras
+            self._playback.arrived((cell_idx, frame_idx))
         if self._current_frames[cell_idx] == frame_idx:
             self._cells[cell_idx].set_frame(img)
             self._set_label(cell_idx, self._describe(cell_idx, frame_idx))
 
     def _on_frame_failed(self, cell_idx: int, frame_idx: int, reason: str) -> None:
+        if self._playback.awaits((cell_idx, frame_idx)):
+            self._playback.stop(
+                f"{self._cells_info[cell_idx].label} frame {frame_idx}: {reason}")
         if self._current_frames[cell_idx] == frame_idx:
             self._cells[cell_idx].clear_frame()
             self._set_label(cell_idx, self._describe(cell_idx, frame_idx, reason))
 
     def shutdown(self) -> None:
         self._load_timer.stop()
+        self._playback.stop()
         super().shutdown()

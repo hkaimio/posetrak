@@ -31,8 +31,10 @@ class PolicyDetectionView(PolicyScrubber):
 
     ``span`` is a ``DetectionRunSpan``. Only full-body rows are drawn. A run
     without verified native producer records gets no keypoints: its frame
-    numbers cannot be matched to the map's ordinals.
+    numbers cannot be matched to the map's ordinals. There is no playback.
     """
+
+    can_play = False
 
     def __init__(self, conn, span, parent=None):
         job = prepare_marker_job(conn, span.capture_id, span.config_id)

@@ -77,8 +77,6 @@ def test_frames_images_and_keypoints_share_the_native_ordinal(
     assert (canvas._pixmap.cacheKey(), float(canvas._obs_kp[0, 0])) == before
     _seek(qapp, grid, 75 / _RATE)
     assert _shown(grid, review_videos, 0) == 75
-    grid._toggle_play()
-    assert not grid._play_btn.isEnabled() and grid._play_timer is None
     # What would address frames by frame rate stays off.
     assert not grid._show_seg.isEnabled()
     assert grid._proxy_cache is None and grid._hand_redetect is None

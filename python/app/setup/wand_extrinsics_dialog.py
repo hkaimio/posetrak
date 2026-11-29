@@ -361,7 +361,7 @@ class WandExtrinsicsDialog(QDialog):
         self._preview_area = QScrollArea()
         self._preview_area.setWidgetResizable(True)
         self._preview_area.setWidget(self._previews)
-        self._preview_area.setMinimumHeight(180)
+        self._preview_area.setMinimumHeight(280)  # a landscape preview with its camera label
 
         self._stops = QTableWidget(0, 6)
         self._stops.setHorizontalHeaderLabels(

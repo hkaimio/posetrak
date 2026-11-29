@@ -4600,6 +4600,7 @@ class PersonCropGridWidget(QWidget):
                 QVBoxLayout(self).addWidget(reason)
                 return
             self._timing_config_id = seq['sync_config_id']
+            self._own_frames = self._sync_table
             from posetrak.db.timed_observations import detected_ordinals
             self._detected = detected_ordinals(self._conn, self._sequence_id)
         else:
@@ -4958,11 +4959,7 @@ class PersonCropGridWidget(QWidget):
         if self._on_time_map:
             # What would address video frames by OpenCV frame index, not by native
             # ordinal, stays off; exact decoding is too slow to play.
-            self._auto_redetect_chk.setChecked(False)
             off = (
-                (self._auto_redetect_chk,
-                 "Hand redetection is off on wand-timed sequences: it seeks video by "
-                 "OpenCV frame index. Edits change only the keypoints you edit."),
                 (self._show_seg,
                  "The segmentation overlay is off on wand-timed sequences: masks are "
                  "numbered by OpenCV frame index."),
@@ -4981,6 +4978,11 @@ class PersonCropGridWidget(QWidget):
             self._edit_refusal.setStyleSheet("color: #b00020;")
             self._edit_refusal.hide()
             layout.addWidget(self._edit_refusal)
+            self._redetect_notice = QLabel()
+            self._redetect_notice.setWordWrap(True)
+            self._redetect_notice.setStyleSheet("color: #b00020;")
+            self._redetect_notice.hide()
+            layout.addWidget(self._redetect_notice)
 
         # Low-res backfill runs regardless of edit mode -- a view-mode cache
         # miss should also eventually resolve instead of leaving a permanent
@@ -5110,13 +5112,7 @@ class PersonCropGridWidget(QWidget):
                 self._wide_crop_mgr = None
             # Idea 3: hand redetection only makes sense while editing --
             # same edit-mode-only lifecycle as the wide-crop cache above.
-            for timer in self._hand_redetect_timers.values():
-                timer.stop()
-            self._hand_redetect_timers.clear()
-            if self._hand_redetect is not None:
-                self._hand_redetect.result_ready.disconnect(self._on_hand_redetect_ready)
-                self._hand_redetect.stop()
-                self._hand_redetect = None
+            self._stop_hand_redetect()
         else:
             if self._backfill is None:
                 self._start_backfill()
@@ -5132,7 +5128,7 @@ class PersonCropGridWidget(QWidget):
         if self._chain_btn is not None:
             self._chain_btn.setEnabled(enabled)
         if self._auto_redetect_chk is not None:
-            self._auto_redetect_chk.setEnabled(enabled and not self._on_time_map)
+            self._auto_redetect_chk.setEnabled(enabled)
         if self._timeline is not None:
             self._timeline.set_edit_mode(enabled)
             self._sync_timeline(self._current_t)
@@ -5282,6 +5278,8 @@ class PersonCropGridWidget(QWidget):
 
     def shutdown(self) -> None:
         """Stop the frame decoder threads. Safe to call more than once."""
+        if self._on_time_map:
+            self._stop_hand_redetect()
         if self._frame_service is not None:
             self._frame_service.shutdown()
 
@@ -5541,8 +5539,6 @@ class PersonCropGridWidget(QWidget):
         cache, there's no cross-panel sharing concern here since a
         redetection write is specific to one person's sequence.
         """
-        if self._on_time_map:
-            return  # the worker seeks video by OpenCV frame index
         row = self._conn.execute("PRAGMA database_list").fetchone()
         if row is None or not row[2]:
             return
@@ -5550,13 +5546,44 @@ class PersonCropGridWidget(QWidget):
         from app.ui.hand_redetect_worker import HandRedetectWorker
 
         try:
-            worker = HandRedetectWorker(db_path, self._sequence_id, 0, self._cameras)
+            worker = HandRedetectWorker(
+                db_path, self._sequence_id, 0, self._cameras,
+                ledgers=self._ledgers() if self._on_time_map else None,
+            )
         except ImportError:
             _log.warning("hand-redetect: rtmlib unavailable, skipping")
             return
         worker.result_ready.connect(self._on_hand_redetect_ready)
+        worker.skipped.connect(self._show_redetect_skipped)
         self._hand_redetect = worker
         worker.start()
+
+    def _stop_hand_redetect(self) -> None:
+        """Drop pending post-edit triggers and end the worker, if there is one."""
+        for timer in self._hand_redetect_timers.values():
+            timer.stop()
+        self._hand_redetect_timers.clear()
+        if self._hand_redetect is not None:
+            self._hand_redetect.result_ready.disconnect(self._on_hand_redetect_ready)
+            self._hand_redetect.stop()
+            self._hand_redetect = None
+
+    _redetect_notice: "QLabel | None" = None
+    _own_frames = None  # the sequence's own time map; None on legacy timing
+
+    def _show_redetect_skipped(self, message: str) -> None:
+        if self._redetect_notice is not None:
+            self._redetect_notice.setText(message)
+            self._redetect_notice.show()
+
+    def _hide_redetect_notice(self) -> None:
+        if self._redetect_notice is not None:
+            self._redetect_notice.hide()
+
+    def _hand_timestamp(self, frame_idx: int, svid: str) -> "float | None":
+        """Time stored with a refined hand row: on the sequence's own timing, as
+        in its other rows, whichever tracking run's timing is shown."""
+        return (self._own_frames or self._sync_table).frame_to_global_time(frame_idx, svid)
 
     def _on_crop_ready(self, svid: str, frame_idx: int) -> None:
         """Called on the main thread when the backfill worker writes a new crop."""
@@ -5577,6 +5604,9 @@ class PersonCropGridWidget(QWidget):
         from app.pose.db_cache import read_observations_with_edits
 
         self._obs_kp[cam_id] = read_observations_with_edits(self._conn, self._sequence_id, cam_id)
+        if self._on_time_map:
+            # A refined row is a stored detection, also on a frame that had none.
+            self._detected[cam_id] = self._detected.get(cam_id, frozenset()) | {frame_idx}
         self._refresh_timeline_status(cam_id)
         if not self._sync_table:
             return
@@ -5650,53 +5680,66 @@ class PersonCropGridWidget(QWidget):
         elbow = None
         if elbow_idx < kp.shape[0] and kp[elbow_idx, 2] > 0.0:
             elbow = (float(kp[elbow_idx, 0]), float(kp[elbow_idx, 1]))
-        timestamp_s = self._sync_table.frame_to_global_time(frame_idx, svid)
+        timestamp_s = self._hand_timestamp(frame_idx, svid)
         if timestamp_s is None:
             _log.info(
                 "hand-redetect: debounce fired but no timestamp for frame"
                 "  cam=%s frame=%d side=%s -- skipping", cam_id, frame_idx, side,
             )
             return
-        self._hand_redetect.request_frame(svid, frame_idx, timestamp_s, side, wrist, elbow)
+        from app.ui.hand_redetect_worker import HandRequest
+
+        self._hide_redetect_notice()
+        self._hand_redetect.request_frame(
+            svid, HandRequest(frame_idx, side, timestamp_s, wrist, elbow))
 
     def _queue_hand_redetect_range(
-        self, cam_id: str, svid: str, side: str, frames: "set[int]",
+        self, cam_id: str, svid: str, frames_by_side: "dict[str, set[int]]",
     ) -> None:
-        """Queue one range redetect request covering *frames* (the
+        """Queue range redetect requests covering *frames_by_side* (the
         interpolation-fill case -- see Idea 3's design doc). Reads the
         just-written wrist/elbow positions from `self._obs_kp` directly
         rather than debouncing, since an interpolation batch is already
-        settled by the time this is called."""
+        settled by the time this is called.
+
+        On a time map both hands go in one request, so that each frame is
+        decoded once; otherwise each hand is its own request."""
         from posetrak.detection.hand_refinement import _ELBOW_IDX, _WRIST_IDX
 
-        if self._hand_redetect is None or not frames or not self._sync_table:
+        if self._hand_redetect is None or not frames_by_side or not self._sync_table:
             return
         if not self._auto_redetect_enabled():
-            _log.debug("hand-redetect: range skipped, auto-detect is off  cam=%s side=%s", cam_id, side)
+            _log.debug("hand-redetect: range skipped, auto-detect is off  cam=%s", cam_id)
             return
+        from app.ui.hand_redetect_worker import HandRequest
+
         kp_by_frame = self._obs_kp.get(cam_id, {})
-        wrist_idx, elbow_idx = _WRIST_IDX[side], _ELBOW_IDX[side]
-        anchor_by_frame: dict[int, tuple] = {}
-        skipped = 0
-        for f in frames:
-            kp = kp_by_frame.get(f)
-            if kp is None or wrist_idx >= kp.shape[0] or kp[wrist_idx, 2] <= 0.0:
-                skipped += 1
-                continue
-            wrist = (float(kp[wrist_idx, 0]), float(kp[wrist_idx, 1]))
-            elbow = None
-            if elbow_idx < kp.shape[0] and kp[elbow_idx, 2] > 0.0:
-                elbow = (float(kp[elbow_idx, 0]), float(kp[elbow_idx, 1]))
-            ts = self._sync_table.frame_to_global_time(f, svid)
-            if ts is None:
-                skipped += 1
-                continue
-            anchor_by_frame[f] = (ts, wrist, elbow)
-        _log.info(
-            "hand-redetect: range candidate  cam=%s side=%s requested=%d usable=%d skipped=%d",
-            cam_id, side, len(frames), len(anchor_by_frame), skipped,
-        )
-        self._hand_redetect.request_range(svid, side, anchor_by_frame)
+        batches: list[list[HandRequest]] = []
+        for side, frames in frames_by_side.items():
+            wrist_idx, elbow_idx = _WRIST_IDX[side], _ELBOW_IDX[side]
+            requests: list[HandRequest] = []
+            for f in sorted(frames):
+                kp = kp_by_frame.get(f)
+                if kp is None or wrist_idx >= kp.shape[0] or kp[wrist_idx, 2] <= 0.0:
+                    continue
+                wrist = (float(kp[wrist_idx, 0]), float(kp[wrist_idx, 1]))
+                elbow = None
+                if elbow_idx < kp.shape[0] and kp[elbow_idx, 2] > 0.0:
+                    elbow = (float(kp[elbow_idx, 0]), float(kp[elbow_idx, 1]))
+                ts = self._hand_timestamp(f, svid)
+                if ts is None:
+                    continue
+                requests.append(HandRequest(f, side, ts, wrist, elbow))
+            _log.info(
+                "hand-redetect: range candidate  cam=%s side=%s requested=%d usable=%d skipped=%d",
+                cam_id, side, len(frames), len(requests), len(frames) - len(requests),
+            )
+            batches.append(requests)
+        if self._on_time_map:
+            batches = [[r for requests in batches for r in requests]]
+        self._hide_redetect_notice()
+        for requests in batches:
+            self._hand_redetect.request_range(svid, requests)
 
     def _on_kp_selected(self, cam_idx: int, kp_idx: int) -> None:
         """Plain left-click on a dot: sole selection."""
@@ -5842,7 +5885,15 @@ class PersonCropGridWidget(QWidget):
         'hand_l'/'hand_r' row (or nothing) provides for that slot instead."""
         from app.pose.db_cache import read_observations_with_edits, revert_hand_refinement
 
+        if self._on_time_map:
+            cam_idx = next(i for i, c in enumerate(self._cameras)
+                           if c["camera_instance_id"] == cam_id)
+            if self._edit_frame(cam_idx) != frame_idx:
+                return
         revert_hand_refinement(self._conn, self._sequence_id, cam_id, frame_idx, 0, side=side)
+        if self._on_time_map:
+            from posetrak.db.timed_observations import detected_ordinals
+            self._detected = detected_ordinals(self._conn, self._sequence_id)
         self._obs_kp[cam_id] = read_observations_with_edits(self._conn, self._sequence_id, cam_id)
         self._refresh_timeline_status(cam_id)
         self._load_frame(self._current_t)
@@ -6345,8 +6396,7 @@ class PersonCropGridWidget(QWidget):
                     self._conn, self._sequence_id, cam_id
                 )
                 self._refresh_timeline_status(cam_id)
-                for side, frames in touched_frames_by_side.items():
-                    self._queue_hand_redetect_range(cam_id, svid, side, frames)
+                self._queue_hand_redetect_range(cam_id, svid, touched_frames_by_side)
 
         self._range_start_v = None
         self._range_end_v = None
@@ -6509,8 +6559,7 @@ class PersonCropGridWidget(QWidget):
                     self._conn, self._sequence_id, cam_id
                 )
                 self._refresh_timeline_status(cam_id)
-                for side, frames in touched_frames_by_side.items():
-                    self._queue_hand_redetect_range(cam_id, svid, side, frames)
+                self._queue_hand_redetect_range(cam_id, svid, touched_frames_by_side)
 
         self._load_frame(self._current_t)
         n = len(self._sel_kp_indices)

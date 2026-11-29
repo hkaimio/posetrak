@@ -32,7 +32,8 @@ Editing works the same on a sequence timed by a time map, with these differences
 
 - Edits are stored on the native frame shown in each camera. While a frame is still being decoded the previous image stays on screen, and an edit of the current frame is refused with a message until the new image appears.
 - The tracker reads an edit only on a frame that has a stored detection. A camera's status line says "no stored detection" where it has none.
-- Hand redetection is off: it seeks video by OpenCV frame index. Redo hands by editing their keypoints. The segmentation overlay and playback are off too.
+- "Auto-redetect hands" works as on other sequences. It reads each frame through the same verified reader as the display, so the first redetection on a camera in an editing session waits while the video file is checked. A frame that cannot be read is skipped and named in a red line under the grid. Leaving edit mode drops redetections that have not run yet.
+- The segmentation overlay and playback are off.
 - In a hierarchical tracking run the hand stages follow the smoothed body trajectory, so an edit can change hand results on earlier frames as well.
 
 ## Navigating frames

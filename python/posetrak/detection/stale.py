@@ -22,7 +22,7 @@ from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from posetrak.db.seg_revisions import newest_closed_revision
+from posetrak.db.seg_revisions import FrameIdentity, newest_closed_revision, timing_identity
 from posetrak.detection.box_sources import frame_boxes, load_mask
 
 #: Pose model input used when the run did not record one (width, height).
@@ -163,7 +163,8 @@ def refresh_run(
     the revision (the newest saved one by default) and names *run_id* as its source run. Returns
     the new run's id; its status is ``complete`` or ``failed``.
 
-    *estimator* defaults to the pose model the old run used.
+    *estimator* defaults to the pose model the old run used. A run on wand timing is refused with
+    ValueError: the frames are read here by video index, and that run numbers them by native ordinal.
     """
     from app.pose.db_cache import create_detection_run, mark_run_complete
     from posetrak.detection.box_sources import MaskBoxSource
@@ -173,6 +174,9 @@ def refresh_run(
     )
     from posetrak.detection.pose_model_choice import create_estimator
     run = _run_row(conn, run_id)
+    if timing_identity(conn, run["sync_config_id"]) != FrameIdentity.VIDEO_INDEX:
+        raise ValueError("Refreshing stale frames is not available on wand timing; run detection again with the "
+                         "segmentation as bbox source.")
     seg_id = run["seg_quality_run_id"]
     revision = newest_closed_revision(conn, seg_id) if revision is None else revision
     from posetrak.detection.kp_candidates import CandidateOptions

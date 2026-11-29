@@ -449,6 +449,8 @@ def _run_pose_detection(
 
     result = pipeline.run(on_progress=on_progress)
     click.echo("", err=True)  # newline after progress
+    if summary := result.mask_coverage_summary():
+        click.echo(summary, err=True)
 
     if result.status == "complete":
         from app.pose.finalise import (
@@ -458,10 +460,11 @@ def _run_pose_detection(
         scale = conf_scale_for_model(model)
         if persons_ordered is not None:
             # A segmentation label is already a stable identity, so no stitching decision is left to make.
-            auto_assign_and_finalise(
+            if not auto_assign_and_finalise(
                 session=session, detection_run_id=result.detection_run_id, shot_id=capture_id,
                 sync_config_id=sync_id, persons_ordered=persons_ordered, pose_model=model, confidence_scale=scale,
-            )
+            ):
+                click.echo("No frame had a box for a named person; no person sequence was written.", err=True)
         elif source_run_id is not None:
             if not finalise_from_source_run(session, result.detection_run_id, source_run_id, model,
                                             confidence_scale=scale):
@@ -665,9 +668,12 @@ def cmd_stale(ctx: click.Context, run_id: str, tolerance: float, refresh: bool) 
         return
     if not stale:
         fail("Nothing to refresh.")
-    new_id = refresh_run(
-        session, full_id, stale,
-        on_progress=lambda done, total, cam: click.echo(f"\r  {cam}  {done}/{total} frames", nl=False, err=True))
+    try:
+        new_id = refresh_run(
+            session, full_id, stale,
+            on_progress=lambda done, total, cam: click.echo(f"\r  {cam}  {done}/{total} frames", nl=False, err=True))
+    except ValueError as exc:
+        fail(str(exc))
     click.echo("", err=True)
     run = session.execute("SELECT shot_id, sync_config_id, pose_model FROM detection_runs WHERE id = ?", (new_id,)).fetchone()
     from posetrak.db.manage_person import persons_ordered_for_seg_run

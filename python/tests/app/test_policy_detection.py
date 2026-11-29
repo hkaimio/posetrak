@@ -116,7 +116,8 @@ def _run_job(monkeypatch, tmp_path, config, **kwargs):
     monkeypatch.setattr("posetrak.detection.pose_model_choice.create_estimator", lambda model: _Estimator())
     job = DetectionJob(str(tmp_path / "session.db"), "capture", config, _START_S, _END_S,
                        "yolox-x", "rtmpose-l-133kp", 0.3, refine_hands=False, **kwargs)
-    seen = {"finished": [], "error": [], "preparing": [], "frames": [], "cameras": []}
+    seen = {"finished": [], "error": [], "preparing": [], "frames": [], "cameras": [], "summary": []}
+    job.summary.connect(seen["summary"].append)
     job.finished.connect(seen["finished"].append)
     job.error.connect(seen["error"].append)
     job.preparing.connect(lambda *a: seen["preparing"].append(a))
@@ -152,9 +153,10 @@ def test_dialog_fixes_config_and_range_and_marks_2d_only_cameras(qapp, tmp_path,
     texts = [label.text() for label in dlg.findChildren(QLabel)]
     assert "gopro_a" in texts
     assert "gopro_b — 2D only (no extrinsics)" in texts
-    assert any(t.startswith("Segmentation boxes are not available") for t in texts)
-    assert dlg._bbox_source_combo.currentData() is None
-    locked = (dlg._sync_combo, dlg._start_spin, dlg._end_spin, dlg._bbox_source_combo)
+    # The segmentation numbers its masks by video index, so it is not offered, with the reason.
+    assert dlg._bbox_source_combo is None
+    assert any("numbers its masks by video frame index" in t for t in texts)
+    locked = (dlg._sync_combo, dlg._start_spin, dlg._end_spin)
     assert not any(w.isEnabled() for w in locked)
     assert dlg._detector_combo.isEnabled() and dlg._run_btn.isEnabled()
 

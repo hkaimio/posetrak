@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 from posetrak.detection import stage_timing as st
 from posetrak.detection.backends import PersonDetection, PersonDetector, PoseEstimator, PoseResult
-from posetrak.detection.box_sources import BoxSource, FrameWork
+from posetrak.detection.box_sources import BoxSource, FrameWork, MaskCoverage
 from posetrak.detection.frame_readers import FrameReader, get_reader
 from app.pose.db_cache import DetectionBatchWriter, create_detection_run, mark_run_complete
 from posetrak.sync.legacy import SyncPoint, SyncTable
@@ -74,6 +74,17 @@ class PipelineResult:
     cameras_processed: list[str] = field(default_factory=list)
     frames_processed: int = 0
     status: str = "complete"
+    #: Per camera label, for a run whose boxes came from segmentation masks; empty otherwise.
+    mask_coverage: dict[str, MaskCoverage] = field(default_factory=dict)
+
+    def mask_coverage_summary(self) -> str | None:
+        """How many frames got no box from the masks, in one line; None when the boxes were not from masks."""
+        if not self.mask_coverage:
+            return None
+        parts = [f"{label}: {c.no_mask} without a mask, {c.no_person} with no person in the mask, of {c.frames}"
+                 for label, c in sorted(self.mask_coverage.items())]
+        return ("Frames without a box from the segmentation (no detections or keypoints are stored for them) - "
+                + "; ".join(parts) + ".")
 
 
 class _Done:
@@ -450,6 +461,9 @@ class DetectionPipeline:
             )
             result.frames_processed = loop.run(jobs, on_progress, on_camera_done)
             result.cameras_processed = [j.cam.camera_instance_id for j in jobs]
+            coverage = getattr(box_source, "coverage", {})
+            result.mask_coverage = {j.cam.label or j.cam.camera_instance_id: coverage[j.cam.shot_video_id]
+                                    for j in jobs if j.cam.shot_video_id in coverage}
             result.status = "failed" if self._stop_event.is_set() else "complete"
             mark_run_complete(self._session, run_id, result.status)
         except Exception:

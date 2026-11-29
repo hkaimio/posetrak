@@ -110,6 +110,8 @@ class SessionTreeWidget(QTreeWidget):
     # ------------------------------------------------------------------
 
     def _populate(self) -> None:
+        from app.setup.policy_scrub import OLD_POLICY, capture_sync_config
+
         conn = self._conn
         session_row = conn.execute(
             "SELECT id FROM mocap_sessions ORDER BY recorded_at LIMIT 1"
@@ -126,13 +128,13 @@ class SessionTreeWidget(QTreeWidget):
 
         for cap in captures:
             label = cap["label"] or f"Capture {cap['capture_number']}"
-            has_sync = conn.execute(
-                "SELECT COUNT(*) FROM sync_configs WHERE shot_id = ?",
-                (cap["id"],),
-            ).fetchone()[0] > 0
-            sync_indicator = "  ✓" if has_sync else "  (no sync)"
+            timing = capture_sync_config(conn, cap["id"])
+            if timing is None:
+                sync_indicator = "  (no sync)"
+            else:
+                sync_indicator = "  (old timing)" if timing[1] == OLD_POLICY else "  ✓"
             cap_item = _make_item(ItemKind.CAPTURE, cap["id"], label + sync_indicator)
-            if not has_sync:
+            if sync_indicator != "  ✓":
                 _grey(cap_item)
             self._add_capture_children(cap_item, cap["id"])
             self.addTopLevelItem(cap_item)
@@ -352,11 +354,12 @@ class SessionTreeWidget(QTreeWidget):
         if not isinstance(kind, ItemKind):
             kind = ItemKind(kind)
         item_id: str = item.data(0, _ID)
+        if kind == ItemKind.SEGMENTATION_GROUP:
+            return  # a folder, with nothing to do on it
         menu = QMenu(self)
         {
             ItemKind.CAPTURE:            self._capture_menu,
             ItemKind.TRIAL:              self._trial_menu,
-            ItemKind.SEGMENTATION_GROUP: self._segmentation_group_menu,
             ItemKind.SEGMENTATION_RUN:   self._segmentation_run_menu,
             ItemKind.DETECTION_RUN:      self._detection_run_menu,
             ItemKind.PERSON_TRACK:       self._person_track_menu,
@@ -366,16 +369,11 @@ class SessionTreeWidget(QTreeWidget):
         menu.exec(self.viewport().mapToGlobal(pos))
 
     def _capture_menu(self, menu: QMenu, capture_id: str) -> None:
-        menu.addAction("New trial…").setEnabled(False)
-        menu.addAction("Set up sync…").setEnabled(False)
-        menu.addAction("Import extrinsics…").setEnabled(False)
-        menu.addSeparator()
         menu.addAction("Delete capture").triggered.connect(
             lambda: self._delete_capture(capture_id)
         )
 
     def _trial_menu(self, menu: QMenu, trial_id: str) -> None:
-        menu.addAction("Run detection…").setEnabled(False)
         menu.addAction("Rename…").triggered.connect(
             lambda: self._rename_trial(trial_id)
         )
@@ -383,9 +381,6 @@ class SessionTreeWidget(QTreeWidget):
         menu.addAction("Delete trial").triggered.connect(
             lambda: self._confirm_delete("trials", trial_id)
         )
-
-    def _segmentation_group_menu(self, menu: QMenu, capture_id: str) -> None:
-        menu.addAction("New segmentation…").setEnabled(False)
 
     def _segmentation_run_menu(self, menu: QMenu, seg_run_id: str) -> None:
         menu.addAction("Open / Continue…").triggered.connect(
@@ -400,14 +395,11 @@ class SessionTreeWidget(QTreeWidget):
         )
 
     def _detection_run_menu(self, menu: QMenu, run_id: str) -> None:
-        menu.addAction("Finalise → person tracks…").setEnabled(False)
-        menu.addSeparator()
         menu.addAction("Delete run").triggered.connect(
             lambda: self._confirm_delete("detection_runs", run_id)
         )
 
     def _person_track_menu(self, menu: QMenu, seq_id: str) -> None:
-        menu.addAction("Run tracker…").setEnabled(False)
         menu.addAction("Rename…").triggered.connect(
             lambda: self._rename_person(seq_id)
         )
@@ -420,8 +412,6 @@ class SessionTreeWidget(QTreeWidget):
         # No rename here -- an object sequence's display name comes from
         # its capture_objects row (renamed via CaptureObjectsSection), not
         # the sequence itself.
-        menu.addAction("Run tracker…").setEnabled(False)
-        menu.addSeparator()
         menu.addAction("Delete object sequence").triggered.connect(
             lambda: self._confirm_delete("pose_observation_sequences", seq_id)
         )
@@ -429,9 +419,6 @@ class SessionTreeWidget(QTreeWidget):
     def _tracking_run_menu(self, menu: QMenu, run_id: str) -> None:
         menu.addAction("Rename…").triggered.connect(lambda: self._rename_tracking_run(run_id))
         menu.addAction("Copy run id").triggered.connect(lambda: QApplication.clipboard().setText(run_id))
-        menu.addSeparator()
-        menu.addAction("View results…").setEnabled(False)
-        menu.addAction("Export BVH…").setEnabled(False)
         menu.addSeparator()
         menu.addAction("Delete run").triggered.connect(
             lambda: self._confirm_delete("tracking_runs", run_id)

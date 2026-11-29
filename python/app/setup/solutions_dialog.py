@@ -16,7 +16,7 @@ import numpy as np
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QGroupBox,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -301,7 +301,13 @@ class SolutionsDialog(QDialog):
         scroll.setWidget(self._build_timing_tab())
         tabs.addTab(scroll, "Timing")
         tabs.addTab(self._build_extrinsics_tab(), "Extrinsics")
-        QVBoxLayout(self).addWidget(tabs)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        # Return in a text field must not close the dialog.
+        buttons.button(QDialogButtonBox.StandardButton.Close).setAutoDefault(False)
+        layout = QVBoxLayout(self)
+        layout.addWidget(tabs)
+        layout.addWidget(buttons)
         self._reload_configs()
         self._reload_candidates()
 
@@ -603,7 +609,8 @@ class SolutionsDialog(QDialog):
         self._update_buttons()
 
     def _apply(self):
-        from app.setup.wand_extrinsics_dialog import WandApplyConfirmationDialog
+        from app.setup.wand_extrinsics_dialog import (
+            WandApplyConfirmationDialog, apply_refusal_text)
 
         candidate = self._candidates[self.candidate_table.currentRow()]
         confirm = WandApplyConfirmationDialog(
@@ -615,7 +622,7 @@ class SolutionsDialog(QDialog):
             apply_wand_candidate(self._conn, candidate.candidate_id,
                                  allow_provisional=confirm.allow_provisional)
         except _ERRORS as error:
-            self.extrinsics_status.setText(str(error))
+            self.extrinsics_status.setText(apply_refusal_text(error))
             return
         self.extrinsics_status.setText(
             f"Applied candidate {candidate.candidate_id[:8]} to the capture.")

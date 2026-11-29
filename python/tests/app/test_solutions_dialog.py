@@ -195,3 +195,15 @@ def test_capture_panel_refreshes_after_the_dialog(qapp, stored_fixture, tmp_path
     assert shown == [{"v0": "camera0", "v1": "camera1", "v2": "camera2"}]
     assert refreshed == ["sync"]
     panel.shutdown()
+
+
+def test_close_button_closes_the_dialog(solutions):
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    dialog, *_ = solutions
+    dialog.show()
+
+    buttons = dialog.findChild(QDialogButtonBox)
+    buttons.button(QDialogButtonBox.StandardButton.Close).click()
+
+    assert not dialog.isVisible()

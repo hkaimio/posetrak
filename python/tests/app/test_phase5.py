@@ -69,7 +69,6 @@ def _make_widget(qapp, seq_db):
     w._seg_sources = {}
     w._track_segs = {}
     w._video_dims = {}
-    w._3d_ph = None
     w._ncols = 2
     w._grid = None
     w._clipboard = None

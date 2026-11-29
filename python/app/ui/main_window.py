@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPushButton,
     QSplitter,
     QStackedWidget,
     QStatusBar,
@@ -144,8 +145,18 @@ class MainWindow(QMainWindow):
         splitter.addWidget(tree_pane)
 
         self._content = QStackedWidget()
-        placeholder = QLabel("Open a session database to see its contents.")
-        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        placeholder = QWidget()
+        empty = QVBoxLayout(placeholder)
+        empty.addStretch()
+        self._empty_label = QLabel("Open a session database to see its contents.")
+        self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_label.setWordWrap(True)
+        empty.addWidget(self._empty_label)
+        self._empty_capture_btn = QPushButton("New capture…")
+        self._empty_capture_btn.clicked.connect(self._launch_capture_wizard)
+        self._empty_capture_btn.hide()
+        empty.addWidget(self._empty_capture_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty.addStretch()
         self._content.addWidget(placeholder)
         splitter.addWidget(self._content)
 
@@ -310,11 +321,15 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"posetrak — {path.name}")
         self._add_recent(str(path))
         self._tree.load(conn)
-        self._restore_tree_selection(path)
         self._reload_act.setEnabled(True)
         self._new_capture_act.setEnabled(True)
         self._manage_skeletons_act.setEnabled(True)
+        self._empty_label.setText(
+            "Select a capture, trial or run in the list on the left, or add a new capture.")
+        self._empty_capture_btn.show()
+        # Restoring the selection shows its panel, so it comes after the empty pane.
         self._show_placeholder()
+        self._restore_tree_selection(path)
 
     def auto_open_last_session(self) -> None:
         """Open the most-recently-used session DB on startup if one exists."""

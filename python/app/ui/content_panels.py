@@ -686,8 +686,8 @@ class _AddObjectDialog(QDialog):
         layout = QVBoxLayout(self)
         if not marker_body_names:
             layout.addWidget(QLabel(
-                "No marker body definitions in this session yet -- import one "
-                "first (marker-body CLI, or \"Manage rigs…\" in the setup app)."
+                "This session has no marker bodies yet. To add one, press the Extrinsics "
+                "button on the capture page, then “Calibrate…” and “Manage rigs…”."
             ))
             self._body_combo.setEnabled(False)
             buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
@@ -967,17 +967,17 @@ class CapturePanel(QWidget):
         toolbar.setSpacing(6)
 
         self._start_label = QLabel("Start: —")
-        mark_start_btn = QPushButton("Mark Start")
+        self._mark_buttons = [QPushButton("Mark Start"), QPushButton("Mark End")]
+        mark_start_btn, mark_end_btn = self._mark_buttons
         mark_start_btn.setMaximumWidth(90)
         mark_start_btn.clicked.connect(self._mark_start)
 
         self._end_label = QLabel("End: —")
-        mark_end_btn = QPushButton("Mark End")
         mark_end_btn.setMaximumWidth(90)
         mark_end_btn.clicked.connect(self._mark_end)
 
-        sync_btn = QPushButton("Set up sync…")
-        sync_btn.clicked.connect(self._open_sync)
+        self._sync_btn = QPushButton("Set up sync…")
+        self._sync_btn.clicked.connect(self._open_sync)
 
         self._ext_btn = QPushButton("Extrinsics…")
         self._ext_btn.clicked.connect(self._open_extrinsics)
@@ -997,9 +997,6 @@ class CapturePanel(QWidget):
 
         self._detect_btn = QPushButton("New trial…")
         self._detect_btn.clicked.connect(self._open_new_trial_dialog)
-        self._detect_btn.setEnabled(has_sync and bool(videos))
-        if not has_sync:
-            self._detect_btn.setToolTip("Set up sync first")
 
         toolbar.addWidget(self._start_label)
         toolbar.addWidget(mark_start_btn)
@@ -1007,7 +1004,7 @@ class CapturePanel(QWidget):
         toolbar.addWidget(self._end_label)
         toolbar.addWidget(mark_end_btn)
         toolbar.addStretch()
-        toolbar.addWidget(sync_btn)
+        toolbar.addWidget(self._sync_btn)
         toolbar.addWidget(wand_sync_btn)
         toolbar.addWidget(solutions_btn)
         toolbar.addWidget(cameras_btn)
@@ -1015,16 +1012,39 @@ class CapturePanel(QWidget):
         toolbar.addWidget(self._detect_btn)
 
         root.addLayout(toolbar)
+        self._update_timing_buttons(timing)
         self._refresh_extrinsics()
 
     def _make_policy_view(self, timing) -> QWidget:
         """Video view for a capture whose timing is not legacy sync anchors."""
         from app.setup.policy_scrub import PolicyScrubber, policy_capture_view
 
-        view = policy_capture_view(self._conn, timing, self._video_cells)
+        view = policy_capture_view(
+            self._conn, timing, self._video_cells, self._open_create_wand_sync)
         self._scrubber = view if isinstance(view, PolicyScrubber) else None
         self._video_view = view
         return view
+
+    def _update_timing_buttons(self, timing) -> None:
+        """Enable the buttons that work with the timing shown, and say why not."""
+        from posetrak.db.sync_repository import LEGACY
+
+        if self._detect_btn is None:
+            return
+        shown = self._scrubber is not None
+        self._detect_btn.setEnabled(timing is not None and shown)
+        self._detect_btn.setToolTip(
+            "Set up sync first" if timing is None
+            else "" if shown else "This capture's timing cannot be used; see the message above.")
+        for button in self._mark_buttons:
+            button.setEnabled(shown)
+        # Manual sync points are ignored while another kind of timing is in use.
+        manual = timing is None or timing[1] == LEGACY
+        self._sync_btn.setEnabled(manual)
+        self._sync_btn.setToolTip(
+            "" if manual else
+            "Setting up sync by hand would have no effect: this capture uses wand timing. "
+            "For a new one, press “Create wand sync…”.")
 
     def _make_config_row(self) -> QWidget:
         """The box choosing which timing configuration the videos are shown on."""
@@ -1132,8 +1152,7 @@ class CapturePanel(QWidget):
                     self._video_view = self._scrubber
                     return self._scrubber
                 self._replace_video_view(make_legacy_view)
-        if self._detect_btn is not None:
-            self._detect_btn.setEnabled(has_sync and self._scrubber is not None)
+        self._update_timing_buttons(timing)
         if not has_sync or self._scrubber is None or timing[1] != LEGACY:
             return
         sync_id = timing[0]
@@ -4705,7 +4724,7 @@ class PersonCropGridWidget(QWidget):
                             r["bbox_x"], r["bbox_y"], r["bbox_w"], r["bbox_h"]
                         )
 
-        n_cells = len(self._cameras) + 1  # +1 for 3D placeholder
+        n_cells = len(self._cameras)
         # Start with 3 columns; resizeEvent adjusts when the widget is shown.
         self._ncols = max(2, min(n_cells, 3))
         ncols = self._ncols
@@ -4747,15 +4766,6 @@ class PersonCropGridWidget(QWidget):
             )
             cell._canvas.installEventFilter(self)
             cell.maximize_requested.connect(lambda i=i: self._on_maximize_requested(i))
-
-        r3d, c3d = divmod(len(self._cameras), ncols)
-        ph = QLabel("3D view\n(coming soon)")
-        ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ph.setStyleSheet("color: #888; border: 1px dashed #555;")
-        ph.setMinimumHeight(_CropCell._IMG_H)
-        self._grid.addWidget(ph, r3d, c3d)
-        self._grid.setColumnStretch(c3d, 1)
-        self._3d_ph = ph
 
         nrows = ceil(n_cells / ncols)
         for r in range(nrows):
@@ -5000,7 +5010,7 @@ class PersonCropGridWidget(QWidget):
             return
         if self.width() < 100:
             return  # skip layout during initial sizing before widget is shown
-        new_ncols = max(2, min(len(self._cameras) + 1, self.width() // _TARGET_CELL_W))
+        new_ncols = max(2, min(len(self._cameras), self.width() // _TARGET_CELL_W))
         if new_ncols != self._ncols:
             self._ncols = new_ncols
             self._repopulate_grid()
@@ -5009,7 +5019,6 @@ class PersonCropGridWidget(QWidget):
         """Re-insert all cells into the grid with the current column count."""
         for cell in self._cells:
             self._grid.removeWidget(cell)
-        self._grid.removeWidget(self._3d_ph)
 
         # Reset all column/row stretches in a safe range.
         for c in range(8):
@@ -5024,13 +5033,7 @@ class PersonCropGridWidget(QWidget):
             self._grid.setColumnStretch(col, 1)
             cell.show()
 
-        n_cells = len(self._cameras) + 1
-        r3d, c3d = divmod(len(self._cameras), ncols)
-        self._grid.addWidget(self._3d_ph, r3d, c3d)
-        self._grid.setColumnStretch(c3d, 1)
-        self._3d_ph.show()
-
-        nrows = ceil(n_cells / ncols)
+        nrows = ceil(len(self._cells) / ncols)
         for r in range(nrows):
             self._grid.setRowStretch(r, 1)
 
@@ -5048,10 +5051,9 @@ class PersonCropGridWidget(QWidget):
         big_cell = self._cells[idx]
         big_cell.set_is_maximized(True)
 
-        # Remove all cells and 3D placeholder from grid.
+        # Remove all cells from grid.
         for cell in self._cells:
             self._grid.removeWidget(cell)
-        self._grid.removeWidget(self._3d_ph)
 
         # Big cell → left pane of splitter.
         self._max_splitter.replaceWidget(0, big_cell)
@@ -5063,8 +5065,6 @@ class PersonCropGridWidget(QWidget):
                 continue
             self._thumb_layout.addWidget(cell)
             cell.show()
-        self._thumb_layout.addWidget(self._3d_ph)
-        self._3d_ph.show()
 
         self._stack.setCurrentIndex(1)
 
@@ -6839,10 +6839,6 @@ class PersonCropGridWidget(QWidget):
             self._cells[i].setVisible(show)
             if show:
                 visible_cols.add(i % self._ncols)
-        show_3d = label is None
-        self._3d_ph.setVisible(show_3d)
-        if show_3d:
-            visible_cols.add(len(self._cameras) % self._ncols)
         for col in range(self._ncols):
             self._grid.setColumnStretch(col, 1 if col in visible_cols else 0)
             self._grid.setColumnMinimumWidth(col, 0)

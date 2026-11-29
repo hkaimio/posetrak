@@ -4812,7 +4812,7 @@ class ExtrinsicsStatusDialog(QDialog):
             QMessageBox.warning(self, "No capture", "No capture available to calibrate.")
             return
         if self._registry_conn is None:
-            QMessageBox.warning(self, "Registry unavailable", "Open the session through the setup application.")
+            QMessageBox.warning(self, "Registry unavailable", "The camera registry is not available. Restart PoseTrak.")
             return
         from app.setup.wand_extrinsics_dialog import WandExtrinsicsDialog
         WandExtrinsicsDialog(
@@ -5133,8 +5133,8 @@ class ExtrinsicsPage(QWizardPage):
         self.setTitle("Extrinsic Calibration")
         self.setSubTitle(
             "Calibrate camera positions from video, or import a Pose2Sim "
-            "cameras.toml. This step is optional — you can do it later from "
-            "the pose window."
+            "cameras.toml. This step is optional — you can do it later with the "
+            "Extrinsics button on the capture page."
         )
         self._conn: sqlite3.Connection | None = None
         self._session_id: str | None = None

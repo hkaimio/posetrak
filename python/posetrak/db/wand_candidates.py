@@ -148,6 +148,14 @@ def list_wand_candidates(
     return result
 
 
+class ApplyRefused(ValueError):
+    """A candidate may not be applied; *code* names why, for callers with their own wording."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def apply_wand_candidate(
     conn: sqlite3.Connection,
     candidate_id: str,
@@ -169,12 +177,15 @@ def apply_wand_candidate(
     if capture_session != calibration_session:
         raise ValueError("candidate and capture belong to different sessions")
     if provisional and not allow_provisional:
-        raise ValueError("candidate uses provisional intrinsics; pass --allow-provisional to apply")
+        raise ApplyRefused(
+            "provisional_intrinsics",
+            "candidate uses provisional intrinsics; pass --allow-provisional to apply")
     current = conn.execute(
         "SELECT extrinsic_calibration_id FROM captures WHERE id=?", (capture_id,)
     ).fetchone()[0]
     if current not in (None, candidate_id):
-        raise ValueError("capture already references a different extrinsics calibration")
+        raise ApplyRefused(
+            "other_calibration", "capture already references a different extrinsics calibration")
     if applied_at is not None and current == candidate_id:
         return capture_id
 

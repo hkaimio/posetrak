@@ -132,6 +132,7 @@ def test_candidates_are_listed_and_applied(solutions, monkeypatch):  # noqa: F81
                         lambda self: QDialog.DialogCode.Accepted)
     dialog.apply_button.click()  # provisional consent was not given
     assert "provisional intrinsics" in dialog.extrinsics_status.text()
+    assert "--" not in dialog.extrinsics_status.text()
 
     def consent(self):
         self.allow_provisional = True

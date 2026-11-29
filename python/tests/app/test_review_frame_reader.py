@@ -4,6 +4,7 @@
 import os
 from dataclasses import replace
 
+import av
 import numpy as np
 import pytest
 
@@ -97,8 +98,6 @@ def test_reader_thread_delivers_the_latest_request(qapp, review_videos):
 
 def _cache_of(monkeypatch, path, index, frames):
     """A decoder whose cache is limited to *frames* of the test video's frames."""
-    import av
-
     with av.open(str(path)) as container:
         size = sum(plane.buffer_size for plane in next(container.decode(video=0)).planes)
     monkeypatch.setattr(review_frame_reader, "FRAME_CACHE_BYTES", frames * size)
@@ -216,3 +215,12 @@ def test_reader_thread_prefetches_only_after_a_short_step_back(qapp):
     for pending, expected in ((None, False), (76, False), (90, True)):
         thread._pending = pending
         assert cancelled() is expected, pending
+
+
+def test_reading_removes_a_python_ffmpeg_log_callback(review_videos):
+    path, index, _ = review_videos["video-a"]
+    decoder = ReviewDecoder(path, index.ledger)
+    for call in (lambda: decoder.read(3), decoder.close):
+        av.logging.set_level(av.logging.ERROR)  # what importing torchvision does
+        call()
+        assert av.logging.get_level() is None

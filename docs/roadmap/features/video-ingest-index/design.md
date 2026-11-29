@@ -55,6 +55,28 @@ For managed imports, stream bytes sequentially into a seekable local staging fil
 | Tracker | No change | Tracker consumes stored poses and timing. Verified runs completed with the registered recordings unavailable. |
 | Hardware decode measurement | Separate / medium–high | Measure NVDEC wall, GPU and host memory for the remaining full scan. Validate exact ordinal, PTS, domain, native view and LED crop pixels over representative inputs. Check software fallback and competing inference VRAM before recommending a default. |
 
+## Stored wand first pass
+
+Wand analysis decodes each video twice: a sparse scan of the whole file, then a pass over the windows chosen from that scan or given by a refinement range. The scan detects markers and poses on real pictures, so a stored frame index cannot replace it. Its result can be reused. For four 242 s 4K files analysed at once, the scan is 300–350 s of the 520–580 s each file takes, and reusing it reduces the whole analysis from about 590 s to 240 s. A 10 s refinement falls from about 620 s to 180 s. The remaining time is mostly decoding up to the last selected window.
+
+The selected pass stops at the last frame inside a window. It compares every frame it decodes with the frame list; later frames are not decoded, so their agreement with the list rests on the source hash.
+
+A first pass is a cache file, `<session name>.wand-analyses/first-pass/<source hash>-<key>.npz` (`posetrak/analysis/wand_first_pass.py`). It holds the native frame list, the scan rows and the marker detections the scan made, because the selected pass answers from those detections on the frames both passes visit. It is not evidence: no table refers to it, tracking and review never read it, and an analysis gives the same output without it.
+
+- **Key:** the SHA-256 of the whole source file, verified by hashing it in the same run; video id; marker dictionary; detector fingerprint; target geometry; camera model; all decode options; the decoder algorithm id; and a digest of the sync-device sources, the host decoding sources and the PyAV, FFmpeg library, NumPy and SciPy versions. Any code change in those files therefore discards every stored pass.
+- **Format:** a format version and arrays with fixed dtype and shape, read without pickle and covered by a checksum.
+- **Mismatch:** a changed key, a damaged or unreadable file, or a frame that differs from the decode causes a new scan, and the progress text says why. A failure to store does not fail the analysis.
+- **Size and cleanup:** about 0.6 kB per second of video and camera (586 kB for four 242 s files). Storing keeps the four newest files of one source and deletes older ones. Nothing else deletes them, including removal of the video from the session; the directory may be deleted at any time.
+- **Copies and exports:** the directory sits beside the database, so a copy of the session folder carries it and it is reused if the key still matches; media paths are not part of the key. Copying or renaming only the database, and session export or trial transfer, leave it behind and the next analysis scans again.
+
+An analysis made with a coverage profile and a refinement of it, which drops the profile, have different options and each scan once.
+
+### Seeking in the selected pass
+
+Not enabled. Seeking to a stored key frame, or to the one before it, and decoding forward matched sequential decode in ordinal, PTS, time base, size, key-frame flag and plane bytes in all 224 cases on four HEVC files with a fixed 120-frame key-frame interval and an identity edit list (first and last frames, selected window starts, positions at and beside key frames, random positions, including the end flush). Reaching a position and 30 frames beyond it took 0.1–0.3 s against up to 170 s sequentially.
+
+That sweep covers one camera model and mode. The conformance gate below also requires moving captures, legacy takes, phone files, chapter boundaries, duplicate, reset and missing PTS, stream and time-base changes, other edit lists and containers, truncated files, open-GOP streams, synthetic adversarial files and source replacement during a seek. Before the selected pass may seek, it also needs a reader that yields selected ranges, refuses any output whose ordinal it cannot establish and restarts sequentially before anything is published.
+
 ## Conformance and owner decisions
 
 Require the whole real-video sweep and synthetic adversarial fixtures before enabling production consumers. Cover the four GoPros, moving capture, legacy takes, phones, chapter boundaries, duplicate/reset/missing PTS, stream and time-base changes, MP4 edit lists, FLV/MKV packet differences, truncated files and EOF flush. Compare exact raw fields in addition to rational timestamp equality. Validate repeat seeks to beginning, end, keyframe and post-keyframe positions, including first presented pictures after open-GOP preroll. Assert no frame is omitted, shifted or duplicated, every file-specific fallback matches the reference, and external replacement during verification, after seek or before publish fails closed. Keep keyframe/offset parity separate from ordinal parity and never convert a mismatched offset into a permission to persist evidence.

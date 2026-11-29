@@ -144,3 +144,27 @@ def test_candidates_are_listed_and_applied(solutions, monkeypatch):  # noqa: F81
     assert conn.execute(
         "SELECT extrinsic_calibration_id FROM captures WHERE id='capture'"
     ).fetchone()[0] == candidate
+
+
+def test_refinement_keeps_saying_what_is_reused(qapp, solutions, tmp_path, monkeypatch):  # noqa: F811
+    dialog, conn, bundle, parent, _ = solutions
+    _select_parent(conn, parent, bundle)
+    release = threading.Event()
+    seen = {}
+
+    def refine(job_conn, capture_id, parent_id, start, end, **options):
+        seen["first_pass_dir"] = options["first_pass_dir"]
+        options["progress"]({"stage": "first_pass", "video_id": "v0",
+                             "message": "using stored first-pass result"})
+        options["progress"]({"stage": "tracking", "frames": 600})
+        assert release.wait(20)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(wand_refinement, "refine", refine)
+    _ready_to_refine(dialog, bundle, tmp_path)
+    dialog.refine_button.click()
+    wait_until(qapp, lambda: dialog.status.text() == (
+        "cam 0: using stored first-pass result\nstage=tracking, frames=600"))
+    release.set()
+    _finish(qapp, dialog)
+    assert seen["first_pass_dir"].name == "first-pass"

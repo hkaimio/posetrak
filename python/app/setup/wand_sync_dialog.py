@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from app.setup.job_runner import BackgroundJob, confirm_stop_and_close
 from app.setup.solutions_dialog import SupportView, _button, _label, _table
 from posetrak.analysis import wand_demonstrator
+from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.db.wand_analysis import list_wand_videos
 
 _WORKERS = 3  # camera files decoded at once; the service default
@@ -30,6 +31,7 @@ _PROGRESS = _COLUMNS.index("Progress")
 _STAGES = {
     "authenticate": "Checking the source files (the file being hashed is finished before "
                     "a cancel takes effect)…",
+    "reuse_analysis": "Using the stored analysis of the same inputs…",
     "decode": "Decoding the videos…",
     "clock_validation": "Validating the clocks…",
     "qualify": "Qualifying…",
@@ -65,7 +67,8 @@ class _AnalysisJob(BackgroundJob):
             result = wand_demonstrator.analyze(
                 conn, self._capture_id, request=request, sources=sources,
                 output=self.output, workers=_WORKERS,
-                cancelled=self.isInterruptionRequested, progress=self.event.emit)
+                cancelled=self.isInterruptionRequested, progress=self.event.emit,
+                first_pass_dir=first_pass_dir(self._session_path))
         self.finished.emit(result)
 
 
@@ -83,6 +86,8 @@ class CreateWandSyncDialog(QDialog):
         self._job = None
         self._cancelled = False  # a cancel was requested for the running job
         self._close_requested = False
+        self._first_pass = {}  # table row -> what happens to its first pass
+        self._reused_analysis = False
 
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -264,6 +269,7 @@ class CreateWandSyncDialog(QDialog):
             self.video_table.item(r, _PROGRESS).setText("")
         self.support.hide()
         self._cancelled = False
+        self._first_pass, self._reused_analysis = {}, False
         self._job = _AnalysisJob(
             self._session_path, self._capture_id, inputs, Path(output), self)
         self._job.event.connect(self._on_event)
@@ -283,6 +289,7 @@ class CreateWandSyncDialog(QDialog):
 
     def _on_event(self, event):
         stage = event.get("stage")
+        self._reused_analysis |= stage == "reuse_analysis"
         if stage == "skipped_analysis":
             self.status.setText(_skipped_text(event))
             return
@@ -292,6 +299,10 @@ class CreateWandSyncDialog(QDialog):
             if stage in _STAGES and not self._cancelled:
                 self.status.setText(_STAGES[stage])
             return
+        if stage == "first_pass":
+            self._first_pass[row] = event["message"]
+            self.video_table.item(row, _PROGRESS).setText(event["message"])
+            return
         text = str(stage)
         if stage == "scan" and "ordinal" in event:
             frames = self._videos[row].last_frame + 1
@@ -300,6 +311,8 @@ class CreateWandSyncDialog(QDialog):
             text = f"tracking, {event['frames']} frames"
         elif stage == "finished":
             text = f"finished: {event.get('status', 'unknown')}"
+        if row in self._first_pass:
+            text = f"{self._first_pass[row]}; {text}"
         self.video_table.item(row, _PROGRESS).setText(text)
 
     def _cancel(self):
@@ -327,6 +340,9 @@ class CreateWandSyncDialog(QDialog):
             f"Qualification: {qualification['status']}; reasons: "
             f"{', '.join(qualification['reasons']) or 'none recorded'}.",
         ]
+        if self._reused_analysis:
+            lines.append("The stored analysis of the same inputs was used; "
+                         "the videos were not analysed again.")
         lines += [_skipped_text(note) for note in result.get("skipped_analyses", ())]
         selected = result["selected_sync_config_id"]
         if selected == key:

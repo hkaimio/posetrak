@@ -239,3 +239,30 @@ def test_closing_without_a_job_does_not_ask(wand, stop_question, way):
     close_window(dialog, way)
 
     assert not dialog.isVisible() and not stop_question.asked
+
+
+def test_progress_says_whether_the_stored_first_pass_is_used(qapp, wand, monkeypatch, tmp_path):
+    dialog, _, _ = wand
+    seen = {}
+
+    def analyze(conn, capture_id, *, progress, first_pass_dir, **_):
+        seen["first_pass_dir"] = first_pass_dir
+        progress({"stage": "first_pass", "video_id": "v0",
+                  "message": "using stored first-pass result"})
+        progress({"stage": "tracking", "video_id": "v0", "frames": 600})
+        progress({"stage": "first_pass", "video_id": "v1",
+                  "message": "analysing video (first time only)"})
+        progress({"stage": "reuse_analysis"})
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+
+    column = [dialog.video_table.horizontalHeaderItem(c).text()
+              for c in range(dialog.video_table.columnCount())].index("Progress")
+    assert seen["first_pass_dir"] == tmp_path / "session.wand-analyses" / "first-pass"
+    assert dialog.video_table.item(0, column).text() == (
+        "using stored first-pass result; tracking, 600 frames")
+    assert dialog.video_table.item(1, column).text() == "analysing video (first time only)"
+    assert dialog._reused_analysis

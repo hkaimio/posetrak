@@ -14,7 +14,7 @@ import yaml
 
 GROUND_REFERENCE_SCHEMA = "posetrak.wand-ground-reference.v1"
 DEFAULT_MINIMUM_HOLD_S = 3.0
-DEFAULT_MINIMUM_CAMERAS = 3
+DEFAULT_MINIMUM_CAMERAS = 2  # triangulating the floor pose needs two views
 DEFAULT_MAX_BODY_FIT_RMS_M = 0.015
 
 
@@ -111,8 +111,8 @@ def compute_ground_from_gauge(
 ) -> dict:
     """Compose the measured floor reference with a solved reference-stop pose.
 
-    The stop is only used after the camera solve. Its observation does not gain a
-    special bundle-adjustment role.
+    The stop is only used after the camera solve; it is not an observation of the
+    solve.
     """
     r_gb = np.asarray(gauge_from_body_rotation, dtype=np.float64)
     t_gb = np.asarray(gauge_from_body_translation, dtype=np.float64).reshape(3)

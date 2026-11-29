@@ -153,7 +153,7 @@ def test_ground_stop_proposals_refuse_no_common_hold_and_too_few_cameras():
     from types import SimpleNamespace
 
     selection = SimpleNamespace(intersections=(), exclusions=())
-    too_few = build_ground_stop_proposals(selection, {"a": [object()], "b": [object()]})
+    too_few = build_ground_stop_proposals(selection, {"a": [object()]})
     assert too_few["refusal_reason"] == "too_few_cameras"
     moving = build_ground_stop_proposals(selection, {"a": [], "b": [], "c": []})
     assert moving["refusal_reason"] == "moving_or_no_stationary_run"

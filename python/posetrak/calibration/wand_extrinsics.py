@@ -677,8 +677,9 @@ def analyze_wand_capture(
     exclusions = Counter(item.reason for item in selection.exclusions)
 
     # Ground proposals use the same guarded native-time intersections but require
-    # a multi-second common hold and at least three cameras. Nothing is selected
-    # implicitly; --ground-stop is the operator confirmation.
+    # a multi-second common hold, seen by enough cameras to triangulate the wand
+    # rather than by every camera. Nothing is selected implicitly; --ground-stop
+    # is the operator confirmation.
     ground_selection = select_stationary_stop_intersections(
         selected_runs, clock, guards=guards, provisional_guard_s=provisional_guard_s,
         minimum_run_s=ground_minimum_hold_s, minimum_cameras=ground_minimum_cameras,
@@ -839,22 +840,15 @@ def analyze_wand_capture(
                 observations[label] = detections
                 ordinals[label] = ordinal
                 supports[label] = frame["support"]
+        # The floor pose only places the solved cameras in the ground frame. It
+        # stays out of the solve, so confirming a floor stop cannot move the
+        # cameras relative to each other, and it needs fewer cameras than a
+        # solve pose does.
         if len(observations) >= ground_minimum_cameras:
             ground_pose = WandPoseInput(
                 max((pose.pose_id for pose in one_frame_poses), default=0) + 1,
                 float(chosen_ground_stop["representative_s"]), observations, ordinals, supports,
             )
-            # The confirmed pose is an ordinary observation in bundle adjustment.
-            # If the normal full-camera scan already selected this time, do not add
-            # the same physical pose a second time.
-            duplicate = any(
-                abs(pose.time_s - ground_pose.time_s) < 1e-6
-                and set(pose.observations) == set(ground_pose.observations)
-                for pose in one_frame_poses
-            )
-            if not duplicate:
-                one_frame_poses.append(ground_pose)
-                averaged_poses.append(ground_pose)
 
     body_dictionaries = dict(target.marker_dictionaries)
     common_args = dict(body_dictionaries=body_dictionaries, tape_baselines_m=tape_baselines_m,

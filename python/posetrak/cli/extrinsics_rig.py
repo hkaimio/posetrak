@@ -716,7 +716,7 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
 @click.option("--ground-stop", metavar="INDEX_OR_TIME",
               help="Explicitly confirm a proposed stationary interval was flat on the floor; use proposal index or time:<seconds>.")
 @click.option("--ground-minimum-hold", type=click.FloatRange(min=0.1), default=3.0, show_default=True)
-@click.option("--ground-minimum-cameras", type=click.IntRange(3), default=3, show_default=True)
+@click.option("--ground-minimum-cameras", type=click.IntRange(2), default=2, show_default=True)
 @click.option("--tape-baseline", "tape_baselines", multiple=True, metavar="A/B=METRES",
               help="Optional independent tape baseline (repeatable; labels are sorted for matching).")
 @click.option("--store", is_flag=True,

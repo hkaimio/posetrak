@@ -98,12 +98,13 @@ the pose rows.
 ## Ground-aligned candidates
 
 `extrinsics wand-video` also reports shared stationary intervals that last at
-least three seconds and cover at least three cameras. Proposals are ranked by
+least three seconds and cover at least two cameras. Proposals are ranked by
 duration, coverage, then time and include clock-support mix, pair spread, and the
 nearest stationary-run sample and marker IDs per camera. The operator must pass
 `--ground-stop <index-or-time>` to confirm that a proposal was the floor stop. A
-tie is reported; no proposal is implicitly selected. The selected frames are
-added as an ordinary observation pose in the bundle adjustment.
+tie is reported; no proposal is implicitly selected. The selected frames are not
+observations of the bundle adjustment: confirming a floor stop does not change the
+solved camera positions relative to each other.
 
 The solved reference-stop pose is composed into a ground frame after the camera
 solve. Ground geometry is read from an immutable marker-body YAML revision's

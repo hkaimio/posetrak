@@ -221,7 +221,7 @@ def test_job_records_the_trial_and_reports_each_camera(policy_run):
     row = conn.execute("SELECT trial_id,sync_config_id,status FROM detection_runs WHERE id=?", (run_id,)).fetchone()
     assert tuple(row) == ("trial", config, "complete")
     assert seen["preparing"] == [(label, text) for label in _LABELS for text in (
-        "checking for a stored frame list", "checking video (first time only)",
+        "checking for a stored frame list", "checking video",
         "frame list stored for next time", "frame list stored for next time; waiting for frames")]
     final = {label: (done, total) for label, done, total in seen["frames"]}
     # Every frame in range is processed, including camera b's ten unqualified ones.

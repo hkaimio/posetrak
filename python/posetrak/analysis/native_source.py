@@ -143,7 +143,7 @@ class NativeSource:
                 say("using stored frame list")
                 return index
             say(f"stored frame list not used: {why}; checking video" if why
-                else "checking video (first time only)")
+                else "checking video")
             recording = self.index_provider.record(self.video_id, self.path)
         before = source_hash(self.path, self.cancelled)
         source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled,
@@ -174,7 +174,8 @@ class NativeSource:
         )
         if recording is not None:
             why = recording.publish(before, rows, key_frames)
-            say(f"frame list not stored: {why}" if why else "frame list stored for next time")
+            say(f"frame list not stored: {why}; the video is checked again next run" if why
+                else "frame list stored for next time")
         return index
 
     def selected(self, index, ordinals):

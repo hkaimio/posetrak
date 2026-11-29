@@ -191,12 +191,24 @@ class _ReadOnlyDb:
         return self._local.conn
 
 
+@dataclass
+class MaskCoverage:
+    """The frames of one camera a mask box source was asked for, and those it had no box on."""
+
+    frames: int = 0
+    no_mask: int = 0    # no mask stored for the frame
+    no_person: int = 0  # a mask in which no person label has a usable box
+
+
 class MaskBoxSource:
     """Person boxes from the labels of a segmentation run: label ``i + 1`` is ``persons_ordered[i]``.
 
     Boxes are found on the mask at its stored resolution and scaled to the frame, instead of resizing the mask
     to the frame and scanning it per label. With *gate_margin_px* the person's mask, grown by that margin, is
     attached to the detection (at *work_width* pixels across) for estimators that gate heatmaps with it.
+
+    A frame without a mask, or whose mask holds no person, has no boxes, so the run stores no detections or
+    keypoints for it. :attr:`coverage` counts both per capture video.
     """
 
     name = "segmentation"
@@ -211,9 +223,10 @@ class MaskBoxSource:
         self._labels = list(range(1, len(persons_ordered) + 1))
         self._margin, self._work_width = gate_margin_px, work_width
         self._db = _ReadOnlyDb(conn)
+        self.coverage: dict[str, MaskCoverage] = {}  # per video; each decode thread writes its own entry
 
     def start_camera(self, cam, first_frame, last_frame) -> None:
-        pass
+        self.coverage[cam.shot_video_id] = MaskCoverage()
 
     def wants(self, cam, video_frame) -> bool:
         return True
@@ -221,7 +234,10 @@ class MaskBoxSource:
     def prepare(self, cam, video_frame, image):
         with st.stage("box_source"):
             mask = load_mask(self._db.get(), self.seg_quality_run_id, cam.shot_video_id, video_frame, self.revision)
+            coverage = self.coverage.setdefault(cam.shot_video_id, MaskCoverage())
+            coverage.frames += 1
             if mask is None:
+                coverage.no_mask += 1
                 return []
             height, width = image.shape[:2]
             work = (self._work_width, max(1, round(self._work_width * height / width)))
@@ -237,6 +253,7 @@ class MaskBoxSource:
                     confidence=1.0,
                     mask=cv2.dilate(small, kernel) if self._margin > 0 else None,
                 ))
+            coverage.no_person += not detections
             return detections
 
     def detect(self, works):

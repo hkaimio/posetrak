@@ -89,6 +89,8 @@ class DetectionJob(BackgroundJob):
     camera_frames = Signal(str, int, int)
     # camera label, verified -- the source verification before a run on policy timing
     preparing = Signal(str, bool)
+    # what a run with boxes from segmentation masks did not cover
+    summary = Signal(str)
 
     def __init__(
         self,
@@ -195,14 +197,18 @@ class DetectionJob(BackgroundJob):
             )
             result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done, **policy_callbacks)
 
+            summary = [line for line in [result.mask_coverage_summary()] if line]
             if persons_ordered is not None and result.status == "complete":
                 from app.pose.finalise import auto_assign_and_finalise
 
-                auto_assign_and_finalise(
+                if not auto_assign_and_finalise(
                     session=session, detection_run_id=result.detection_run_id, shot_id=self._shot_id,
                     sync_config_id=self._sync_config_id, persons_ordered=persons_ordered,
                     pose_model=self._pose_model_name, confidence_scale=conf_scale_for_model(self._pose_model_name),
-                )
+                ):
+                    summary.append("No frame had a box for a named person; no person sequence was written.")
+            if summary:
+                self.summary.emit("\n".join(summary))
         finally:
             # Close deterministically here rather than leaving it to whenever
             # the GC finalizes this thread-local connection -- otherwise its

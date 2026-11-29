@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
 from posetrak.db.db import generate_id
 from posetrak.db.detection_producers import prepare_marker_job
+from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations, identity_refusal
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.trial_sync import cameras_with_extrinsics, capture_camera_labels, trial_effective_config
 from posetrak.detection.pose_model_choice import POSE_MODELS
@@ -46,9 +47,10 @@ class RunDetectionDialog(QDialog):
     is created after detection completes (legacy path from CapturePanel).
 
     A trial pinned to a policy time map runs on exactly that config and the
-    trial's own range: both are shown but cannot be changed, existing
-    segmentations cannot supply boxes, and each camera of the config is listed
-    with its own progress and whether the capture's extrinsics place it.
+    trial's own range: both are shown but cannot be changed, only
+    segmentations numbered by native frame ordinal can supply boxes, and each
+    camera of the config is listed with its own progress and whether the
+    capture's extrinsics place it.
     """
 
     detection_finished = Signal(str, str)  # trial_id, run_id
@@ -216,15 +218,14 @@ class RunDetectionDialog(QDialog):
         # Bbox source: YOLO (default, always available) or an existing
         # segmentation covering this capture, if any -- gap 2 of
         # docs/roadmap/features/segmentation-reuse/segmentation-reuse-design.md.
-        # Only shown when at least one segmentation exists, so the common
-        # case (no segmentation, YOLO-only) looks exactly as before.
-        seg_runs = self._conn.execute(
-            "SELECT id, created_at, time_start_s, time_end_s "
-            # Legacy timing reads boxes at video indexes; on wand timing the choice is locked.
-            "FROM seg_quality_runs WHERE shot_id = ? AND (? OR frame_identity = 'video-index') "
-            "ORDER BY created_at DESC",
-            (self._capture_id, self._policy_config is not None),
-        ).fetchall()
+        # Only shown when at least one usable segmentation exists, so the
+        # common case (YOLO-only) has no such row. Usable masks are numbered
+        # like the frames the run reads: video indexes on legacy timing,
+        # native ordinals on wand timing.
+        identity = FrameIdentity.VIDEO_INDEX if self._policy_config is None else FrameIdentity.NATIVE_ORDINAL
+        all_seg_runs = capture_segmentations(self._conn, self._capture_id)
+        seg_runs = [r for r in all_seg_runs if r.identity == identity]
+        self._other_seg_runs = [r.run_id for r in all_seg_runs if r.identity != identity]
         self._bbox_source_combo: QComboBox | None = None
         if seg_runs:
             from posetrak.db.manage_person import persons_ordered_for_seg_run
@@ -244,19 +245,19 @@ class RunDetectionDialog(QDialog):
             default_index = 0
             for r in seg_runs:
                 persons = [
-                    n for n in persons_ordered_for_seg_run(self._conn, r["id"]) if n
+                    n for n in persons_ordered_for_seg_run(self._conn, r.run_id) if n
                 ]
                 who = ", ".join(persons) if persons else "unlabeled"
-                created = str(r["created_at"])[:19].replace("T", " ")
+                created = r.created_at[:19].replace("T", " ")
                 self._bbox_source_combo.addItem(
-                    f"Segmentation ({who}) — {created}", r["id"]
+                    f"Segmentation ({who}) — {created}", r.run_id
                 )
                 if (
                     default_index == 0
                     and time_start_s is not None
                     and time_end_s is not None
-                    and r["time_start_s"] <= time_start_s
-                    and r["time_end_s"] >= time_end_s
+                    and r.time_start_s <= time_start_s
+                    and r.time_end_s >= time_end_s
                 ):
                     default_index = self._bbox_source_combo.count() - 1
             self._bbox_source_combo.setCurrentIndex(default_index)
@@ -323,6 +324,12 @@ class RunDetectionDialog(QDialog):
         self._device_warning_label.hide()
         layout.addWidget(self._device_warning_label)
 
+        # What a run with mask boxes did not cover (DetectionJob.summary).
+        self._summary_label = QLabel("")
+        self._summary_label.setWordWrap(True)
+        self._summary_label.hide()
+        layout.addWidget(self._summary_label)
+
         # Progress
         self._frame_bar = QProgressBar()
         self._frame_bar.setRange(0, 100)
@@ -375,11 +382,10 @@ class RunDetectionDialog(QDialog):
             placed = cameras_with_extrinsics(self._conn, self._capture_id)
             rows = sorted((labels[s.video_id], s.camera_id in placed) for s in job.sources)
 
-        if self._bbox_source_combo is not None:
-            self._bbox_source_combo.setCurrentIndex(0)
-            note = QLabel(
-                "Segmentation boxes are not available on wand-timed trials: the pose run reads native "
-                "frames, and existing masks are not tied to them. Boxes come from YOLO detection.")
+        if self._other_seg_runs:
+            reasons = [identity_refusal(self._conn, run_id, FrameIdentity.NATIVE_ORDINAL)
+                       for run_id in self._other_seg_runs]
+            note = QLabel("\n".join(["Not offered as bbox source:", *reasons]))
             note.setWordWrap(True)
             layout.addWidget(note)
 
@@ -407,9 +413,8 @@ class RunDetectionDialog(QDialog):
 
     def _lock_policy_controls(self) -> None:
         """Disable what the pinned trial decides."""
-        for widget in (self._sync_combo, self._start_spin, self._end_spin, self._bbox_source_combo):
-            if widget is not None:
-                widget.setEnabled(False)
+        for widget in (self._sync_combo, self._start_spin, self._end_spin):
+            widget.setEnabled(False)
         if self._policy_refused:
             self._run_btn.setEnabled(False)
 
@@ -501,6 +506,7 @@ class RunDetectionDialog(QDialog):
         self._cam_label.setText("Starting…")
         self._device_warning_label.hide()
         self._device_warning_label.setText("")
+        self._summary_label.hide()
         for bar, state in self._camera_rows.values():
             bar.setValue(0)
             # A marker run reports no per-camera progress; the frame bar shows it.
@@ -535,6 +541,7 @@ class RunDetectionDialog(QDialog):
         self._job.progress.connect(self._on_progress)
         self._job.camera_progress.connect(self._on_camera_progress)
         self._job.device_notice.connect(self._on_device_notice)
+        self._job.summary.connect(self._on_summary)
         self._job.finished.connect(self._on_finished)
         self._job.error.connect(self._on_error)
         self._job.start()
@@ -581,6 +588,10 @@ class RunDetectionDialog(QDialog):
     def _on_device_notice(self, msg: str) -> None:
         self._device_warning_label.setText(f"⚠ {msg}")
         self._device_warning_label.show()
+
+    def _on_summary(self, msg: str) -> None:
+        self._summary_label.setText(msg)
+        self._summary_label.show()
 
     def _on_camera_progress(self, done: int, total: int) -> None:
         self._cam_bar.setValue(int(done / max(total, 1) * 100))

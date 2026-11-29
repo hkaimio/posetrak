@@ -13,7 +13,8 @@ Frame numbers follow the capture's timing. On legacy sync anchors (or none) they
 frame indices, read through ``FrameCache``. On a policy time map they are native ordinals: shared
 time maps to them through ``PolicyFrames``, images are read off the UI thread through
 ``ReviewDecoder``, one per camera, and Cutie reads the same way. Pose extraction from this panel
-reads by OpenCV index and is not offered there.
+reads by OpenCV index and is not offered there; the detection dialog and ``detect run`` take the
+segmentation as their box source instead.
 """
 from __future__ import annotations
 
@@ -1384,7 +1385,8 @@ class CutieInitPanel(QWidget):
         self._queue_pose_all_btn.setEnabled(can_pose)
         if self._native is not None:
             for button in (self._queue_pose_btn, self._queue_pose_all_btn, self._finalise_btn):
-                button.setToolTip("Not available on wand-timed captures")
+                button.setToolTip("Not available on wand-timed captures: run detection on a trial and choose "
+                                  "this segmentation as its bbox source.")
 
     # ------------------------------------------------------------------
     # Interaction — person selector

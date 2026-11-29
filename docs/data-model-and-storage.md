@@ -511,6 +511,18 @@ can have both kinds of timing. A reader compares it with the identity of its own
 the other one with the reason: the review overlays, the segmentation panel, mask-sourced detection
 boxes, the dot mask filter of object finalisation and `posetrak track --seg-run`.
 
+On a policy time map, masks supply detection boxes (the run reads each frame by native ordinal and takes
+the mask of that ordinal; a frame without one gets no detections, and the run says how many there were),
+the runs are finalised from the mask labels, and the tracker's windowed keypoint choice reads the mask of
+each candidate's own frame. These are refused there:
+- the mask gate of dot assignment (`dot_seg_mask_enabled`, `--strict-mask`): the tracker reads one mask
+  per camera and step, and a step of cameras that are not frame-locked can hold two frames of a camera;
+- the dot mask filter of object finalisation, which has no reader for these masks;
+- refreshing stale frames of a mask-sourced run (`detect stale --refresh`), which reads frames by video
+  index.
+
+The segmentation panel's own pose jobs also read by video index and are not offered there.
+
 Results derived from masks record the revision they read, resolved once when the job starts:
 `detection_runs.seg_quality_run_id` / `seg_revision` for runs whose boxes or heatmap gate come from masks,
 `tracking_run_persons.seg_quality_run_id` / `seg_mask_label` / `seg_revision` for a subject tracked with a

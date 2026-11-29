@@ -65,6 +65,25 @@ def require_frame_identity(conn: sqlite3.Connection, run_id: str, expected: Fram
         raise ValueError(refusal)
 
 
+@dataclass(frozen=True, slots=True)
+class SegmentationRun:
+    """A segmentation run of a capture, as a choice of masks."""
+
+    run_id: str
+    created_at: str
+    time_start_s: float
+    time_end_s: float
+    identity: FrameIdentity
+
+
+def capture_segmentations(conn: sqlite3.Connection, capture_id: str) -> list[SegmentationRun]:
+    """The segmentation runs of a capture, newest first."""
+    rows = conn.execute(
+        "SELECT id, created_at, time_start_s, time_end_s, frame_identity FROM seg_quality_runs"
+        " WHERE shot_id = ? ORDER BY created_at DESC", (capture_id,))
+    return [SegmentationRun(r[0], str(r[1]), r[2], r[3], FrameIdentity(r[4])) for r in rows]
+
+
 def display_run(conn: sqlite3.Connection, video_id: str, identity: FrameIdentity) -> str | None:
     """The segmentation run whose masks are shown for a video: of the runs of *identity*, the one
     with the most masks for it, the newest one when several have the same number."""

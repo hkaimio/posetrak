@@ -27,7 +27,7 @@ from itertools import groupby
 
 import numpy as np
 from PySide6.QtCore import QByteArray, Qt, Signal
-from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -336,6 +336,9 @@ class StitcherPanel(QWidget):
             QMessageBox.warning(self, "Warning", "No valid assignments found.")
             return False
 
+        if not self._confirm_final_save():
+            return False
+
         run_row = self._conn.execute(
             "SELECT pose_model FROM detection_runs WHERE id=?", (self._run_id,)
         ).fetchone()
@@ -369,6 +372,26 @@ class StitcherPanel(QWidget):
             + (f"\n\n{summary}" if summary else ""),
         )
         return True
+
+    def _confirm_final_save(self) -> bool:
+        """Ask before the one save that cannot be changed: the first one on a policy time map.
+
+        A legacy run can be saved again until its sequences are tracked or edited, and a
+        finalised policy run is refused by the save itself, so neither is asked about.
+        """
+        if self._frames is None or self._conn.execute(
+            "SELECT 1 FROM pose_observation_sequences WHERE detection_run_id = ? LIMIT 1",
+            (self._run_id,),
+        ).fetchone():
+            return True
+        return QMessageBox.question(
+            self, "Confirm persons",
+            "This is final: on wand timing the persons of this detection run cannot be "
+            "changed afterwards.\n\nTo change them later, run detection again on the trial "
+            "and assign persons on that new run.\n\nConfirm persons now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) == QMessageBox.StandardButton.Yes
 
     # ------------------------------------------------------------------
     # UI construction
@@ -448,7 +471,7 @@ class StitcherPanel(QWidget):
         self._auto_btn = QPushButton("Auto-assign (1 person)")
         self._auto_btn.setToolTip(
             "Assign one person's track segments from the cameras' geometry, as "
-            "`detect assign --persons 1` does. Nothing is stored until “Save assignments”."
+            "`detect assign --persons 1` does. Nothing is stored until “Confirm persons”."
         )
         self._auto_btn.clicked.connect(self._on_auto_assign)
         self._auto_btn.hide()
@@ -459,11 +482,13 @@ class StitcherPanel(QWidget):
         btn_row.addWidget(self._conflict_label)
         btn_row.addStretch()
 
-        self._apply_btn = QPushButton("Save assignments")
+        self._apply_btn = QPushButton("Confirm persons")
         self._apply_btn.setToolTip(
             "Finalise person assignments and create person sequences (Ctrl+S)"
         )
         self._apply_btn.clicked.connect(self.apply)
+        # No shortcut of its own for Ctrl+S: the window's File > Save calls apply(), and a
+        # second binding would make the key ambiguous, so that neither runs.
         btn_row.addWidget(self._apply_btn)
         assign_layout.addLayout(btn_row)
 
@@ -474,8 +499,6 @@ class StitcherPanel(QWidget):
         self._sequence_label.setWordWrap(True)
         self._sequence_label.hide()
         root.addWidget(self._sequence_label)
-
-        QShortcut(QKeySequence.StandardKey.Save, self).activated.connect(self.apply)
 
     # ------------------------------------------------------------------
     # Run loading
@@ -678,7 +701,7 @@ class StitcherPanel(QWidget):
         box.setText(
             f"Assigned {len(result.rows)} track segments to "
             f"{', '.join(p['name'] for p in result.persons)}.\n{per_camera}\n\n"
-            "Not saved yet: correct the bars, then press “Save assignments”.")
+            "Not saved yet: correct the bars, then press “Confirm persons”.")
         box.setDetailedText(format_report(result, labels))
         box.exec()
 

@@ -44,7 +44,7 @@ Session tree click
     capture  →  CapturePanel       (New trial… → _NewTrialDialog)
     trial    →  TrialPanel         (Run detection… → RunDetectionDialog;
                                     double-click rows → navigate)
-    det run  →  StandaloneRunPanel (track assignment, Save assignments)
+    det run  →  StandaloneRunPanel (track assignment, Confirm persons)
     person   →  PersonPanel        (crop grid, keypoint editing, tracking run selector)
 ```
 

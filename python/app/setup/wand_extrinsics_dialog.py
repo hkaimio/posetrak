@@ -31,10 +31,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui.numeric_input import parse_decimal
+from app.setup.solutions_dialog import SupportView
+from app.ui.numeric_input import NumericLineEdit, parse_decimal
 from posetrak.calibration.wand_extrinsics import (
     WandAnalysisCancelled,
     WandCalibrationRefusal,
+    _validate_solve_range,
     analyze_wand_capture,
 )
 from posetrak.calibration.wand_ground_frame import validate_ground_reference
@@ -115,7 +117,9 @@ def _db_path(conn: sqlite3.Connection) -> str:
 
 
 def _read_only(path: str) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row  # the analysis service reads columns by name
+    return conn
 
 
 class WandExtrinsicsWorker(QThread):
@@ -128,10 +132,12 @@ class WandExtrinsicsWorker(QThread):
     cancelled = Signal()
 
     def __init__(self, session_path, registry_path, capture_id, sync_config_id,
-                 body_id, tape_baselines, excluded_stops, ground_stop, parent=None):
+                 body_id, tape_baselines, excluded_stops, ground_stop, parent=None, *,
+                 camera_labels=None, start_s=None, end_s=None):
         super().__init__(parent)
         self._args = (session_path, registry_path, capture_id, sync_config_id,
                       body_id, tape_baselines, excluded_stops, ground_stop)
+        self._scope = dict(camera_labels=camera_labels, start_s=start_s, end_s=end_s)
         self._cancel_event = threading.Event()
 
     def cancel(self):
@@ -152,7 +158,7 @@ class WandExtrinsicsWorker(QThread):
                 session, registry, capture_id=capture_id, sync_config_id=sync_id,
                 marker_body_definition_id=body_id, tape_baselines_m=tape,
                 excluded_stops=excluded, ground_stop=ground_stop,
-                cancel_event=self._cancel_event, progress=report,
+                cancel_event=self._cancel_event, progress=report, **self._scope,
             )
             self.completed.emit(analysis)
         except WandAnalysisCancelled:
@@ -274,7 +280,8 @@ class WandExtrinsicsDialog(QDialog):
                  session_id: str, capture_ids: list[str], parent=None):
         super().__init__(parent)
         self.setWindowTitle("Calibrate from wand video")
-        self.setMinimumSize(900, 760)
+        self.setMinimumSize(900, 500)
+        self.resize(1100, 900)
         self._conn, self._registry_conn = conn, registry_conn
         self._session_id = session_id
         self._capture_ids = list(capture_ids)
@@ -285,6 +292,8 @@ class WandExtrinsicsDialog(QDialog):
         self._excluded_stops: dict[int, str] = {}
         self._ground_stop: str | None = None
         self._source_videos = {}
+        self._camera_checks: list[QCheckBox] = []
+        self._run_scope = None  # capture, cameras and range of the latest run
 
         self._capture = QComboBox()
         self._sync = QComboBox()
@@ -294,6 +303,16 @@ class WandExtrinsicsDialog(QDialog):
         self._body_status.setWordWrap(True)
         self._tape = QLineEdit()
         self._tape.setPlaceholderText("Optional: camera-a/camera-b=2.50; camera-a/camera-c=3.10")
+        self._start_edit, self._end_edit = NumericLineEdit(), NumericLineEdit()
+        range_row = QHBoxLayout()
+        for text, edit in (("From", self._start_edit), ("To (excluded)", self._end_edit)):
+            edit.setPlaceholderText("whole capture")
+            edit.editingFinished.connect(self._show_support)
+            range_row.addWidget(QLabel(text))
+            range_row.addWidget(edit)
+        self._camera_row = QHBoxLayout()
+        self._support_labels: dict[str, str] = {}  # capture_videos.id -> camera label
+        self._support = SupportView(conn, self._support_labels)
 
         for capture_id in self._capture_ids:
             row = conn.execute("SELECT label FROM captures WHERE id=?", (capture_id,)).fetchone()
@@ -306,6 +325,8 @@ class WandExtrinsicsDialog(QDialog):
         form = QFormLayout()
         form.addRow("Capture", self._capture)
         form.addRow("Selected sync config", self._sync)
+        form.addRow("Solve range (shared s)", range_row)
+        form.addRow("Cameras", self._camera_row)
         form.addRow("Wand body revision", self._body)
         form.addRow("Floor reference", self._body_status)
         form.addRow("Tape baselines", self._tape)
@@ -340,7 +361,7 @@ class WandExtrinsicsDialog(QDialog):
         self._preview_area = QScrollArea()
         self._preview_area.setWidgetResizable(True)
         self._preview_area.setWidget(self._previews)
-        self._preview_area.setMinimumHeight(180)
+        self._preview_area.setMinimumHeight(280)  # a landscape preview with its camera label
 
         self._stops = QTableWidget(0, 6)
         self._stops.setHorizontalHeaderLabels(
@@ -382,8 +403,11 @@ class WandExtrinsicsDialog(QDialog):
         exclusion_row.addWidget(self._exclusion_reason, 1)
         exclusion_row.addWidget(self._exclude_button)
 
-        layout = QVBoxLayout(self)
+        self._stops.setMinimumHeight(200)
+        page = QWidget()
+        layout = QVBoxLayout(page)
         layout.addLayout(form)
+        layout.addWidget(self._support)
         layout.addLayout(action_row)
         layout.addWidget(self._busy)
         layout.addWidget(self._status)
@@ -395,6 +419,50 @@ class WandExtrinsicsDialog(QDialog):
         layout.addWidget(self._stops, 1)
         layout.addLayout(exclusion_row)
         layout.addWidget(self._summary)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        QVBoxLayout(self).addWidget(scroll)
+        # Return in a text field must not start an analysis or an apply.
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+
+    def _solve_range(self):
+        """(start, end) in shared s; None for a blank field, NaN for unreadable text."""
+        return tuple(edit.value() if edit.text().strip() else None
+                     for edit in (self._start_edit, self._end_edit))
+
+    def _chosen_cameras(self):
+        return tuple(check.text() for check in self._camera_checks if check.isChecked())
+
+    def _scope(self):
+        return self._capture.currentData(), self._chosen_cameras(), self._solve_range()
+
+    def _show_support(self):
+        def selection(_timing):
+            start, end = self._solve_range()
+            _validate_solve_range(start, end)
+            return None if start is None else (start, end)
+
+        self._support.show_config(self._sync.currentData(), selection)
+
+    def _load_cameras(self):
+        """One box per camera; those the sync config has a clock for start ticked."""
+        while self._camera_row.count():
+            widget = self._camera_row.takeAt(0).widget()
+            if widget is not None:
+                widget.deleteLater()
+        sync_id = self._sync.currentData()
+        timing = self._support.timing(sync_id) if sync_id else None
+        self._camera_checks = []
+        for label, source in sorted(self._source_videos.items()):
+            check = QCheckBox(label)
+            # An unreadable config ticks everything, so that a run shows the service refusal.
+            check.setChecked(not isinstance(timing, dict) or source["video_id"] in timing)
+            check.toggled.connect(self._update_run_enabled)
+            self._camera_row.addWidget(check)
+            self._camera_checks.append(check)
+        self._camera_row.addStretch()
 
     def _load_bodies(self):
         old_factory = self._conn.row_factory
@@ -443,6 +511,11 @@ class WandExtrinsicsDialog(QDialog):
                     except (OSError, ValueError, sqlite3.Error):
                         pass
                 self._source_videos[row[0]] = {"video_id": row[1], "path": video_path}
+        self._support_labels.clear()
+        self._support_labels.update(
+            {source["video_id"]: label for label, source in self._source_videos.items()})
+        self._load_cameras()
+        self._show_support()
         if not capture_id:
             self._status.setText("Choose a capture to load its selected sync config.")
         elif not self._sync.count():
@@ -471,6 +544,8 @@ class WandExtrinsicsDialog(QDialog):
         self._run_button.setEnabled(bool(
             self._capture.currentData() and self._sync.currentData() and self._body.currentData()
             and self._registry_conn is not None
+            # No ticked camera would reach the service as "every camera".
+            and self._chosen_cameras()
         ) and not (self._worker and self._worker.isRunning()))
 
     def _parse_tape_baselines(self):
@@ -502,6 +577,11 @@ class WandExtrinsicsDialog(QDialog):
         except ValueError as exc:
             self._status.setText(str(exc))
             return
+        scope = self._scope()
+        if self._run_scope not in (None, scope):
+            self._excluded_stops.clear()  # stop numbers belong to one range and camera set
+        self._run_scope = scope
+        _, cameras, (start_s, end_s) = scope
         self._analysis = None
         self._candidate_id = None
         self._ground_stop = ground_stop
@@ -516,6 +596,7 @@ class WandExtrinsicsDialog(QDialog):
         self._worker = WandExtrinsicsWorker(
             _db_path(self._conn), _db_path(self._registry_conn), capture_id, sync_id,
             body_id, tape, dict(self._excluded_stops), ground_stop, self,
+            camera_labels=cameras, start_s=start_s, end_s=end_s,
         )
         self._worker.progress.connect(self._status.setText)
         self._worker.completed.connect(self._on_analysis)
@@ -584,8 +665,16 @@ class WandExtrinsicsDialog(QDialog):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
-        if answer == QMessageBox.StandardButton.Yes:
+        if answer == QMessageBox.StandardButton.Yes and self._review_is_current():
             self._run_analysis(ground_stop=str(proposal["index"]))
+
+    def _review_is_current(self):
+        """Whether stop numbers of the shown review still apply to the entered inputs."""
+        if self._run_scope in (None, self._scope()):
+            return True
+        self._status.setText(
+            "The solve range or cameras changed after this review; run the analysis again first.")
+        return False
 
     def _clear_previews(self):
         while self._preview_layout.count():
@@ -738,6 +827,8 @@ class WandExtrinsicsDialog(QDialog):
         reason = self._exclusion_reason.text().strip()
         if not reason:
             self._status.setText("Enter a reason before excluding a stop.")
+            return
+        if not self._review_is_current():
             return
         stop_index = int(self._stops.item(row, 0).text())
         self._excluded_stops[stop_index] = reason

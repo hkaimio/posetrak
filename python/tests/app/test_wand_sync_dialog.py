@@ -146,7 +146,9 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
         progress({"stage": "scan", "video_id": "v0", "ordinal": 49, "worker": 0})
         assert release.wait(20)
         key = store_wand_candidate(session, capture_id, bundle)
-        return wand_demonstrator.summary(session, key)
+        result = wand_demonstrator.summary(session, key)
+        result["skipped_analyses"] = [{"sync_config_id": "old1", "reason": "old format"}]
+        return result
 
     monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
 
@@ -162,11 +164,20 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     text = dialog.status.text()
     assert f"Stored timing configuration {config.config_id}." in text
     assert "Analysis never selects" in text and "Solutions…" in text
+    assert "Earlier analysis old1 not compared: old format" in text
     assert selected_wand_config_id(conn, "capture") is None
     assert not dialog.support.isHidden()
     table = dialog.support.camera_table
     assert [table.item(r, 0).text() for r in range(table.rowCount())] == list(_LABELS.values())
     assert all("%" in table.item(r, c).text() for r in range(3) for c in (1, 2, 3))
+
+
+def test_skipped_earlier_analysis_is_shown_while_running(wand):
+    dialog, *_ = wand
+
+    dialog._on_event({"stage": "skipped_analysis", "sync_config_id": "old1", "reason": "old"})
+
+    assert dialog.status.text() == "Earlier analysis old1 not compared: old"
 
 
 @pytest.mark.parametrize("close", [False, True])

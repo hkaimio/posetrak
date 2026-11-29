@@ -44,6 +44,10 @@ def estimated_minutes(durations_s, workers=_WORKERS):
     return tuple(factor * work / 60 for factor in _REAL_TIME_FACTOR)
 
 
+def _skipped_text(note):
+    return f"Earlier analysis {note['sync_config_id']} not compared: {note['reason']}"
+
+
 class _AnalysisJob(BackgroundJob):
     event = Signal(object)  # one progress event of the service
 
@@ -279,6 +283,9 @@ class CreateWandSyncDialog(QDialog):
 
     def _on_event(self, event):
         stage = event.get("stage")
+        if stage == "skipped_analysis":
+            self.status.setText(_skipped_text(event))
+            return
         row = next((r for r, v in enumerate(self._videos)
                     if v.video_id == event.get("video_id")), None)
         if row is None:
@@ -320,6 +327,7 @@ class CreateWandSyncDialog(QDialog):
             f"Qualification: {qualification['status']}; reasons: "
             f"{', '.join(qualification['reasons']) or 'none recorded'}.",
         ]
+        lines += [_skipped_text(note) for note in result.get("skipped_analyses", ())]
         selected = result["selected_sync_config_id"]
         if selected == key:
             lines.append("This configuration is the capture's selection.")

@@ -90,12 +90,9 @@ JSON is written by hand. A video lacking one of these is listed with the reason 
 chosen; one file per camera is supported. Files are read completely, because the analysis takes no
 time range. No effective sensor readout time is passed, as the session stores none. The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
-result is listed in **Solutions…**; analysis never selects it.
-
-With a Python interpreter installed from the Microsoft Store, a process started with an overridden
-`USERPROFILE` cannot hand synchronization objects to its child processes: every decode worker ends
-with "The handle is invalid" or "Access is denied". Leave the variable unchanged for analysis and
-refinement.
+result is listed in **Solutions…**; analysis never selects it. An earlier analysis that was not
+compared is named in the result. To keep the application away from the user's registry, set
+`POSETRAK_REGISTRY` as described under [Analyze](#analyze).
 
 ## Inspect and select
 

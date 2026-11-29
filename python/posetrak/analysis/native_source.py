@@ -6,7 +6,9 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from fractions import Fraction
 import hashlib
+import logging
 from pathlib import Path
+from typing import Protocol
 
 import av
 
@@ -17,6 +19,8 @@ from .decoder_configuration import (
 )
 from posetrak.sync.identity import frame_ledger_id
 from posetrak.sync.values import FrameLedger, NativeFrame
+
+_log = logging.getLogger(__name__)
 
 DECODER = "posetrak.pyav-presentation-order.v1"
 PRODUCER = f"{DECODER}/pyav-{av.__version__}"
@@ -59,6 +63,23 @@ class NativeIndex:
         return matches[0]
 
 
+class ScanRecording(Protocol):
+    """Takes what a scan decodes, so that the next use of the file can skip the decode."""
+
+    def on_packet(self, packet) -> None: ...
+
+    def publish(self, source_sha256, identities, key_frames) -> str:
+        """Store the frame list of a completed scan; return why it was not stored, or ""."""
+
+
+class IndexProvider(Protocol):
+    def load(self, video_id, path, cancelled) -> tuple[NativeIndex | None, str]:
+        """The stored index of the file if it can be admitted as evidence; otherwise
+        None and why a stored one was refused ("" if there is none)."""
+
+    def record(self, video_id, path) -> ScanRecording: ...
+
+
 def source_hash(path, cancelled=lambda: False):
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -95,19 +116,44 @@ class NativeSource:
     """
 
     def __init__(self, path, video_id, *, cancelled=lambda: False,
-                 decoder_config: DecoderConfiguration | None = None):
+                 decoder_config: DecoderConfiguration | None = None,
+                 index_provider: IndexProvider | None = None):
+        self.index_provider = index_provider
         self.decoder_config = require_decoder_configuration(
             DecoderConfiguration.for_machine() if decoder_config is None else decoder_config)
         self.path, self.video_id, self.cancelled = Path(path), video_id, cancelled
 
-    def scan(self):
+    def scan(self, *, report=lambda text: None):
+        """The complete frame index of the file.
+
+        An index provider's verified index is returned without decoding. Otherwise
+        the file is hashed and decoded completely, and the provider is offered the
+        result. With a provider, *report* receives short texts saying which of these
+        happens, and why.
+        """
+        def say(text):
+            _log.info("%s: %s", self.path.name, text)
+            report(text)
+
+        recording = None
+        if self.index_provider is not None:
+            say("checking for a stored frame list")
+            index, why = self.index_provider.load(self.video_id, self.path, self.cancelled)
+            if index is not None:
+                say("using stored frame list")
+                return index
+            say(f"stored frame list not used: {why}; checking video" if why
+                else "checking video (first time only)")
+            recording = self.index_provider.record(self.video_id, self.path)
         before = source_hash(self.path, self.cancelled)
         source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled,
-                             decoder_config=self.decoder_config)
+                             decoder_config=self.decoder_config,
+                             on_packet=None if recording is None else recording.on_packet)
+        key_frames = []
         try:
             with closing(iter(source)) as frames:
-                for _ in frames:
-                    pass
+                for frame in frames:
+                    key_frames.append(frame.key_frame)
         except ValueError as error:
             raise NativeSourceError(str(error), "unsupported_native_view") from error
         if not source.complete or not source.index:
@@ -122,10 +168,14 @@ class NativeSource:
                 "Changing image dimensions require an explicit image transform",
                 "unsupported_native_view",
             )
-        return NativeIndex(
+        index = NativeIndex(
             self.video_id, ledger_of(before, rows),
             NativeView(rows[0].width, rows[0].height), rows
         )
+        if recording is not None:
+            why = recording.publish(before, rows, key_frames)
+            say(f"frame list not stored: {why}" if why else "frame list stored for next time")
+        return index
 
     def selected(self, index, ordinals):
         if not isinstance(index, NativeIndex) or index.video_id != self.video_id:

@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import dataclass
 
 from posetrak.analysis.native_source import NativeSource
+from posetrak.analysis.video_index import SessionIndexProvider
 from posetrak.analysis.decoder_configuration import (
     DecoderConfiguration,
     require_decoder_configuration,
@@ -49,6 +50,7 @@ def run_native_markers(
     cancelled=lambda: False,
     progress=None,
     camera_done=None,
+    prepare=None,
 ):
     decoder_config = require_decoder_configuration(decoder_config)
     from posetrak.db.recording_policy import RecordingPolicyConfig, RecordingBindingRepository
@@ -60,8 +62,10 @@ def run_native_markers(
     # A completed scan and exact policy comparison precede any canonical row.
     for video in job.sources:
         source = NativeSource(video.path, video.video_id, cancelled=cancelled,
-                              decoder_config=decoder_config)
-        index = source.scan()
+                              decoder_config=decoder_config,
+                              index_provider=SessionIndexProvider(connection))
+        index = source.scan(report=lambda text, camera=video.camera_id:
+                            prepare and prepare(camera, text))
         repository.verify_index(job, index)
         sources.append((video, source, index))
     if cancelled():

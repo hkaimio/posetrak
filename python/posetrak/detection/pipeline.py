@@ -403,12 +403,13 @@ class DetectionPipeline:
         self,
         on_progress: ProgressCallback | None = None,
         on_camera_done: Callable[[int, int], None] | None = None,
-        on_prepare: Callable[[str, bool], None] | None = None,
+        on_prepare: Callable[[str, str], None] | None = None,
     ) -> PipelineResult:
         """Create the run and process every camera.
 
-        On policy timing each source video is hashed and decoded in full before the run is created;
-        *on_prepare* is called with (camera label, False) before that and (camera label, True) after it.
+        On policy timing the frame list of each source video is established before the run is created, from a
+        stored verified index or by decoding the file in full. *on_prepare* is called with (camera label,
+        text saying what is happening) during that.
         """
         box_source, estimator = self._box_source, self._estimator
         native = self._prepare_native_sources(on_prepare) if self._native_job is not None else None
@@ -489,6 +490,7 @@ class DetectionPipeline:
 
     def _prepare_native_sources(self, on_prepare=None):
         from posetrak.analysis.native_source import NativeSource, NativeSourceError
+        from posetrak.analysis.video_index import SessionIndexProvider
         from posetrak.db.detection_producers import DetectionProducerRepository
         from posetrak.sync.policy_frames import camera_timing, detection_ordinals
 
@@ -508,17 +510,22 @@ class DetectionPipeline:
             if not ordinals:
                 continue
             label = camera.label or camera.camera_instance_id
-            if on_prepare:
-                on_prepare(camera.label, False)
-            source = NativeSource(path, camera.shot_video_id, cancelled=self._stop_event.is_set)
+            said = []
+
+            def say(text):
+                said.append(text)
+                if on_prepare:
+                    on_prepare(camera.label, text)
+
+            source = NativeSource(path, camera.shot_video_id, cancelled=self._stop_event.is_set,
+                                  index_provider=SessionIndexProvider(self._session))
             try:
-                index = source.scan()
+                index = source.scan(report=say)
                 repository.verify_index(self._native_job, index)
             except NativeSourceError as exc:
                 raise ValueError(f"Camera {label}: {exc}") from exc
             sources[path] = (source, index, ordinals)
-            if on_prepare:
-                on_prepare(camera.label, True)
+            say(f"{said[-1]}; waiting for frames")
         if not sources:
             raise ValueError("No policy frames in the requested shared-time interval")
         return sources

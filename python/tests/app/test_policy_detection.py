@@ -166,8 +166,8 @@ def test_dialog_fixes_config_and_range_and_marks_2d_only_cameras(qapp, tmp_path,
     assert (job._sync_config_id, job._time_start_s, job._time_end_s) == (config, _START_S, _END_S)
     assert job._policy_trial_id == "trial" and job._seg_run_id is None
 
-    dlg._on_preparing("gopro_a", False)
-    assert dlg._camera_rows["gopro_a"][1].text() == "verifying video…"
+    dlg._on_preparing("gopro_a", "using stored frame list")
+    assert dlg._camera_rows["gopro_a"][1].text() == "using stored frame list"
     dlg._on_camera_frames("gopro_b", 15, 30)
     assert dlg._camera_rows["gopro_b"][0].value() == 50
     assert dlg._camera_rows["gopro_b"][1].text() == "15/30 frames"
@@ -220,7 +220,9 @@ def test_job_records_the_trial_and_reports_each_camera(policy_run):
     conn, config, run_id, seen = policy_run
     row = conn.execute("SELECT trial_id,sync_config_id,status FROM detection_runs WHERE id=?", (run_id,)).fetchone()
     assert tuple(row) == ("trial", config, "complete")
-    assert seen["preparing"] == [(label, done) for label in _LABELS for done in (False, True)]
+    assert seen["preparing"] == [(label, text) for label in _LABELS for text in (
+        "checking for a stored frame list", "checking video (first time only)",
+        "frame list stored for next time", "frame list stored for next time; waiting for frames")]
     final = {label: (done, total) for label, done, total in seen["frames"]}
     # Every frame in range is processed, including camera b's ten unqualified ones.
     assert final == {"gopro_a": (39, 39), "gopro_b": (39, 39)}
@@ -229,6 +231,33 @@ def test_job_records_the_trial_and_reports_each_camera(policy_run):
         "SELECT COUNT(DISTINCT video_frame) FROM detection_keypoints "
         "WHERE shot_video_id='video-b' AND video_frame BETWEEN ? AND ?",
         (_GAP.start, _GAP.stop - 1)).fetchone()[0] == len(_GAP)
+
+
+def test_second_job_uses_the_stored_frame_lists_and_detects_the_same(policy_run, tmp_path, monkeypatch):
+    from posetrak.analysis.native_source import NativeSource
+
+    conn, config, first_run, _ = policy_run
+    real_scan = NativeSource.scan
+
+    def no_decode(*args, **kwargs):
+        raise AssertionError("the scan decoded although a frame list is stored")
+
+    def scan_without_decoding(self, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr("posetrak.analysis.native_source.VideoFrames", no_decode)
+            return real_scan(self, **kwargs)
+
+    def rows(run_id):
+        return [tuple(r) for r in conn.execute(
+            "SELECT shot_video_id,video_frame,track_id,keypoints FROM detection_keypoints "
+            "WHERE detection_run_id=? ORDER BY 1,2,3", (run_id,))]
+
+    monkeypatch.setattr(NativeSource, "scan", scan_without_decoding)
+    seen = _run_job(monkeypatch, tmp_path, config, policy_trial_id="trial")
+    assert seen["preparing"] == [(label, text) for label in _LABELS for text in (
+        "checking for a stored frame list", "using stored frame list",
+        "using stored frame list; waiting for frames")]
+    assert rows(first_run) and rows(seen["finished"][0]) == rows(first_run)
 
 
 # -- view ---------------------------------------------------------------

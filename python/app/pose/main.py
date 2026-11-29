@@ -88,7 +88,7 @@ class DetectionJob(BackgroundJob):
     # camera label, frames done, frames to do
     camera_frames = Signal(str, int, int)
     # camera label, verified -- the source verification before a run on policy timing
-    preparing = Signal(str, bool)
+    preparing = Signal(str, str)
     # what a run with boxes from segmentation masks did not cover
     summary = Signal(str)
 
@@ -274,7 +274,9 @@ class MarkerDetectionJob(BackgroundJob):
                 pct = int(done / max(total, 1) * 100)
                 self.progress.emit(pct, f"{cam_id}  {done}/{total} frames")
 
-            result = pipeline.run(on_progress=on_progress)
+            result = pipeline.run(
+                on_progress=on_progress,
+                on_prepare=lambda cam_id, text: self.progress.emit(0, f"{cam_id}  {text}"))
             for i, _camera in enumerate(result.cameras_processed, start=1):
                 self.camera_progress.emit(i, len(result.cameras_processed), "Marker detection")
         finally:

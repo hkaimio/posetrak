@@ -19,6 +19,7 @@ import socket
 import sqlite3
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import NamedTuple
 
@@ -171,6 +172,38 @@ def write_mask(
         " VALUES (?, ?, ?, ?, ?)",
         (run_id, video_id, frame_idx, revision, blob),
     )
+
+
+@dataclass(frozen=True, eq=False)
+class NativeMaskFrames:
+    """Frame identity of the masks of a policy-timed capture: ``seg_masks.frame_idx`` is the
+    native ordinal of the capture video, the identity observations on the same timing use.
+    """
+
+    timing: object  # posetrak.sync.policy_frames.PolicyFrames
+    ledgers: dict  # capture video id -> FrameLedger
+
+    def write(self, conn: sqlite3.Connection, run_id: str, video_id: str, ordinal: int, revision: int,
+              blob: bytes | None) -> None:
+        """:func:`write_mask` for a native ordinal; refuses one the video's ledger does not have."""
+        ledger = self.ledgers.get(video_id)
+        if ledger is None or not 0 <= ordinal < len(ledger.frames):
+            raise ValueError(f"Video {video_id} has no native frame {ordinal} in the timing configuration")
+        write_mask(conn, run_id, video_id, ordinal, revision, blob)
+
+
+def native_mask_frames(conn: sqlite3.Connection, sync_config_id: str) -> NativeMaskFrames | None:
+    """The native mask frame identity of a capture timed by *sync_config_id*, or None when
+    that configuration is not a policy time map.
+    """
+    from posetrak.db.sync_repository import POLICY, SyncConfigRepository
+    from posetrak.sync.policy_frames import PolicyFrames
+
+    repository = SyncConfigRepository(conn)
+    if repository._header(sync_config_id)[1] != POLICY:
+        return None
+    policy = repository.load_policy(sync_config_id)
+    return NativeMaskFrames(PolicyFrames(policy), {v.video_id: v.ledger for v in policy.configuration.videos})
 
 
 def close_revision(conn: sqlite3.Connection, run_id: str, revision: int) -> None:

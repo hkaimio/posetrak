@@ -930,7 +930,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_seg_mask_revisions_open
 -- Columns:
 --   seg_quality_run_id -- seg_quality_runs.id the mask belongs to.
 --   shot_video_id      -- capture_videos.id: the camera view the mask is for.
---   frame_idx          -- video frame number of the mask, 0-based.
+--   frame_idx          -- frame of the video the mask is for, 0-based. On a capture timed by a
+--                         policy time map it is the native ordinal of the video (the frame ledger
+--                         row, as in pose observations on that timing). On other captures it is
+--                         the OpenCV file frame index.
 --   revision           -- seg_mask_revisions.revision that wrote the row.
 --   mask_blob          -- indexed (greyscale) PNG at reduced resolution, label 0 = background,
 --                         1..255 = the subject's mask label. NULL records that the frame has
@@ -940,7 +943,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_seg_mask_revisions_open
 CREATE TABLE IF NOT EXISTS seg_masks (
     seg_quality_run_id TEXT    NOT NULL REFERENCES seg_quality_runs(id), -- the segmentation run
     shot_video_id      TEXT    NOT NULL REFERENCES capture_videos(id),   -- camera view
-    frame_idx          INTEGER NOT NULL,  -- video frame number, 0-based
+    frame_idx          INTEGER NOT NULL,  -- 0-based; native ordinal on policy timing, else OpenCV frame index
     revision           INTEGER NOT NULL DEFAULT 0, -- seg_mask_revisions.revision that wrote the row
     mask_blob          BLOB,              -- indexed PNG, 0 = background, 1..255 = subject label; NULL = no mask from this revision on
     PRIMARY KEY (seg_quality_run_id, shot_video_id, frame_idx, revision)

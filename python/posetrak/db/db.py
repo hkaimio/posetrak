@@ -32,7 +32,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 23
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 82
+SESSION_SCHEMA_VERSION: Final[int] = 83
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -2426,6 +2426,28 @@ def _migrate_session_v81_to_v82(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _migrate_session_v82_to_v83(conn: sqlite3.Connection) -> None:
+    """Install the video index tables."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        sql = (_DB_DIR / "migrations" / "043_video_index.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("Incomplete video index migration")
+        _set_schema_version(conn, 83)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate_session_v77_to_v78(conn: sqlite3.Connection) -> None:
     """Install wand manifests and explicit capture selections under one migration-owned transaction."""
     if conn.in_transaction:
@@ -3035,6 +3057,9 @@ def open_session(path: Path) -> sqlite3.Connection:
         actual = 81
     if actual == 81:
         _migrate_session_v81_to_v82(conn)
+        actual = 82
+    if actual == 82:
+        _migrate_session_v82_to_v83(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

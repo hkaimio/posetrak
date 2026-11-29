@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -22,6 +23,7 @@ from app.setup.wand_extrinsics_dialog import (
 from app.setup.page_extrinsics import ExtrinsicsStatusDialog
 from posetrak.db.db import create_mocap_session, create_session
 from posetrak.sync.policy_frames import CameraTiming
+from tests.app.conftest import close_window, wait_until
 
 
 @pytest.fixture()
@@ -400,3 +402,45 @@ def test_changed_inputs_drop_stop_exclusions_and_block_resolving(timed, monkeypa
 def test_return_in_a_field_presses_no_button(timed):
     dialog, _ = timed
     assert not any(b.autoDefault() for b in dialog.findChildren(QPushButton))
+
+
+@pytest.mark.parametrize("way", ["button", "esc", "window"])
+def test_closing_during_a_run_asks_then_stops_the_worker(
+        qapp, dialog_inputs, monkeypatch, stop_question, way):
+    started = threading.Event()
+
+    def analyze(*_, cancel_event, **__):
+        started.set()
+        assert cancel_event.wait(20)
+        raise wand_extrinsics_dialog.WandAnalysisCancelled("cancelled")
+
+    monkeypatch.setattr(wand_extrinsics_dialog, "analyze_wand_capture", analyze)
+    session = dialog_inputs[0]
+    written = session.total_changes
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog.show()
+    dialog._run_button.click()
+    assert started.wait(20)
+    worker = dialog._worker
+
+    stop_question.answer = QMessageBox.StandardButton.No
+    close_window(dialog, way)
+    assert dialog.isVisible() and worker.isRunning() and not worker._cancel_event.is_set()
+
+    stop_question.answer = QMessageBox.StandardButton.Yes
+    close_window(dialog, way)
+    wait_until(qapp, lambda: not dialog.isVisible())
+
+    assert not worker.isRunning()
+    assert stop_question.asked == ["Stop the analysis and close?"] * 2
+    assert session.total_changes == written
+
+
+@pytest.mark.parametrize("way", ["button", "esc", "window"])
+def test_closing_without_a_run_does_not_ask(qapp, dialog_inputs, stop_question, way):
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog.show()
+
+    close_window(dialog, way)
+
+    assert not dialog.isVisible() and not stop_question.asked

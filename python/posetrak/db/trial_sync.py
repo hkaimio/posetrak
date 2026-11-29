@@ -45,18 +45,41 @@ def sequence_run_info(session, sequence_id):
 
     The capture (shot_id, capture_label, capture_number), the sequence's timing (sync_config_id,
     time_start_s, time_end_s), its detection run (detection_run_id, trial_id, created_at,
-    detector_model, pose_model, status) and the person's default_skeleton_id.
+    detector_model, pose_model, status), the person's id (capture_person_id) and their
+    default_skeleton_id.
     """
     return session.execute(
         "SELECT pos.shot_id, cap.label AS capture_label, cap.capture_number, pos.sync_config_id,"
         " pos.time_start_s, pos.time_end_s, pos.detection_run_id, dr.trial_id, dr.created_at,"
-        " dr.detector_model, dr.pose_model, dr.status, cp.default_skeleton_id"
+        " dr.detector_model, dr.pose_model, dr.status, sp.capture_person_id,"
+        " cp.default_skeleton_id"
         " FROM pose_observation_sequences pos"
         " LEFT JOIN captures cap ON cap.id = pos.shot_id"
         " LEFT JOIN detection_runs dr ON dr.id = pos.detection_run_id"
         " LEFT JOIN sequence_persons sp ON sp.sequence_id = pos.id AND sp.person_id = 0"
         " LEFT JOIN capture_persons cp ON cp.id = sp.capture_person_id"
         " WHERE pos.id = ?", (sequence_id,)).fetchone()
+
+
+def last_tracked_skeleton(session, capture_id, person_id, person_name):
+    """The (skeleton_id, ran_at) of the newest tracking run of a person of a capture, or None.
+
+    The person is the capture person *person_id*; runs that record no subject, and persons
+    that have no id (None), are matched by *person_name*. Runs whose skeleton is no longer
+    in the session are passed over.
+    """
+    return session.execute(
+        "SELECT trp.skeleton_id, tr.ran_at FROM tracking_run_persons trp"
+        " JOIN tracking_runs tr ON tr.id = trp.run_id"
+        " JOIN pose_observation_sequences pos ON pos.id = tr.observation_sequence_id"
+        " JOIN skeletons s ON s.id = trp.skeleton_id"
+        " LEFT JOIN sequence_persons sp"
+        "        ON sp.sequence_id = pos.id AND sp.person_id = trp.person_id"
+        " WHERE pos.shot_id = :capture AND trp.capture_object_id IS NULL"
+        "   AND (trp.subject_id = :person"
+        "        OR ((trp.subject_id IS NULL OR :person IS NULL) AND sp.person_name = :name))"
+        " ORDER BY tr.ran_at DESC LIMIT 1",
+        {"capture": capture_id, "person": person_id, "name": person_name}).fetchone()
 
 
 def trial_config_choices(session, capture_id):

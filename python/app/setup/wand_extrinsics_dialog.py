@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.setup.job_runner import confirm_stop_and_close
 from app.setup.solutions_dialog import SupportView
 from app.ui.numeric_input import NumericLineEdit, parse_decimal
 from posetrak.calibration.wand_extrinsics import (
@@ -294,6 +295,7 @@ class WandExtrinsicsDialog(QDialog):
         self._source_videos = {}
         self._camera_checks: list[QCheckBox] = []
         self._run_scope = None  # capture, cameras and range of the latest run
+        self._close_requested = False  # close once the cancelled analysis has ended
 
         self._capture = QComboBox()
         self._sync = QComboBox()
@@ -615,6 +617,9 @@ class WandExtrinsicsDialog(QDialog):
         self._busy.setVisible(False)
         self._cancel_button.setEnabled(False)
         self._update_run_enabled()
+        if self._close_requested:
+            self._worker.wait()
+            self.reject()
 
     def _on_cancelled(self):
         self._status.setText("Wand analysis cancelled. Nothing was written.")
@@ -632,6 +637,8 @@ class WandExtrinsicsDialog(QDialog):
         self._status.setText(f"Could not run wand analysis: {message}")
 
     def _on_analysis(self, analysis):
+        if self._close_requested:
+            return
         self._analysis = analysis
         self._candidate_id = None
         self._render_analysis(analysis)
@@ -885,10 +892,21 @@ class WandExtrinsicsDialog(QDialog):
         self._status.setText(f"Applied candidate {self._candidate_id} to capture {capture_id}.")
         self._apply_button.setEnabled(False)
 
-    def closeEvent(self, event):  # noqa: N802
+    def done(self, result):
+        """Every way of closing ends here. During a run it asks first, then cancels the run;
+        the dialog closes when the worker has ended."""
         if self._worker is not None and self._worker.isRunning():
-            self._worker.cancel()
-            self._worker.wait()
-        if self._preview_worker is not None and self._preview_worker.isRunning():
+            if self._close_requested or not confirm_stop_and_close(self):
+                return
+            if self._worker.isRunning():  # it may have ended while the question was open
+                self._close_requested = True
+                self._cancel_analysis()
+                return
+        if self._preview_worker is not None:
             self._preview_worker.wait()
-        super().closeEvent(event)
+        super().done(result)
+
+    def closeEvent(self, event):  # noqa: N802
+        super().closeEvent(event)  # a visible dialog is closed through done()
+        if event.isAccepted() and self._preview_worker is not None:
+            self._preview_worker.wait()  # a dialog never shown does not reach done()

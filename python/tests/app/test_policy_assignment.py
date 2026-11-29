@@ -8,10 +8,15 @@ extrinsics, camera b has none, and camera b has an unqualified stretch.
 """
 import numpy as np
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QMessageBox
 
 from app.pose.stitcher_panel import StitcherPanel
 from app.ui.content_panels import StandaloneRunPanel
+from app.ui.main_window import MainWindow
+from posetrak.db.db import create_registry
 from posetrak.detection import assign_run as assign_module
 from tests.app.test_policy_detection import _GAP, _RATE, policy_run  # noqa: F401  (fixture)
 
@@ -153,3 +158,66 @@ def test_crop_skeleton_follows_the_pose_model(editor):
     conn, _, stitcher = editor
     edges = stitcher._crop_panel._draw_options["edges"]
     assert edges and np.max(edges) < 17
+
+
+@pytest.mark.parametrize("way", ["button", "ctrl+s", "file menu", "apply and leave"])
+def test_every_way_of_saving_confirms_that_it_is_final(
+        qapp, policy_run, messages, monkeypatch, tmp_path, way):  # noqa: F811
+    conn, _, run_id, _ = policy_run
+    window = MainWindow(create_registry(tmp_path / "registry.db"))
+    run_panel = StandaloneRunPanel(conn, run_id)
+    window._swap_content(run_panel)
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    stitcher = run_panel._stitcher_panel
+    assert stitcher._apply_btn.text() == "Confirm persons"
+    _assign_all(stitcher)
+    asked = []
+    answer = [QMessageBox.StandardButton.Cancel]
+
+    def question(parent, title, text, *args):
+        asked.append(text)
+        return answer[0]
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    # The "Unsaved changes" prompt of leaving the panel: press "Apply & Leave".
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: None)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
+        b for b in self.buttons() if b.text() == "Apply & Leave"))
+
+    def save():
+        if way == "button":
+            stitcher._apply_btn.click()
+        elif way == "ctrl+s":
+            stitcher._person_combo.setFocus()
+            QTest.keyClick(stitcher._person_combo, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        elif way == "file menu":
+            (action,) = [a for a in window.findChildren(QAction) if a.text() == "&Save"]
+            action.trigger()
+        else:
+            window._swap_content(QLabel("next"))
+
+    def sequences():
+        return conn.execute("SELECT COUNT(*) FROM pose_observation_sequences").fetchone()[0]
+
+    save()
+    assert len(asked) == 1 and "This is final" in asked[0] and "run detection again" in asked[0]
+    assert sequences() == 0 and stitcher.is_dirty
+    assert window._content.widget(1) is run_panel
+
+    answer[0] = QMessageBox.StandardButton.Yes
+    save()
+    assert len(asked) == 2 and sequences() == 1
+    assert (window._content.widget(1) is run_panel) is (way != "apply and leave")
+    window.close()
+
+
+def test_a_finalised_run_is_refused_without_asking_again(editor, messages, monkeypatch):
+    _, _, stitcher = editor
+    _assign_all(stitcher)
+    assert stitcher.apply()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("asked"))
+
+    assert not stitcher.apply()
+    assert "Cannot re-finalise" in messages[-1]

@@ -179,3 +179,36 @@ def wait_until(qapp, condition, timeout_s=20):
         assert time.monotonic() < deadline, "timed out"
         qapp.processEvents()
         time.sleep(0.005)
+
+
+@pytest.fixture()
+def stop_question(monkeypatch):
+    """Records the questions asked and answers them with ``answers`` (Yes unless set)."""
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QMessageBox
+
+    record = SimpleNamespace(asked=[], answer=QMessageBox.StandardButton.Yes)
+
+    def question(parent, title, text, *args):
+        record.asked.append(text)
+        return record.answer
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    return record
+
+
+def close_window(dialog, way):
+    """Close *dialog* the way a user does: its Close button, Esc or the window's X."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+
+    if way == "button":
+        (button,) = [b for b in dialog.findChildren(QPushButton)
+                     if b.text().replace("&", "") == "Close"]
+        button.click()
+    elif way == "esc":
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    else:
+        dialog.close()

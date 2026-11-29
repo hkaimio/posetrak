@@ -35,6 +35,7 @@ def sequence(editor, messages, tmp_path):  # noqa: F811
     assert stitcher.apply()
     conn.execute("INSERT INTO skeletons(id,name,yaml_content,created_at) "
                  "VALUES ('skel','Skeleton',?,'2026-01-01')", (_SKELETON,))
+    conn.execute("UPDATE capture_persons SET default_skeleton_id='skel'")
     conn.commit()
     sequence_id = conn.execute("SELECT id FROM pose_observation_sequences").fetchone()[0]
     return conn, str(tmp_path / "session.db"), sequence_id

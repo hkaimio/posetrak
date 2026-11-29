@@ -7,6 +7,7 @@ import json
 import os
 
 import av
+from click.testing import CliRunner
 import numpy as np
 import pytest
 
@@ -15,6 +16,7 @@ from posetrak.analysis.decoder_configuration import DecoderConfiguration
 from posetrak.analysis.native_source import NativeSource
 from posetrak.analysis.native_video import FrameIdentity
 from posetrak.analysis.video_index import IndexStatus, Refusal, VideoIndexRefused
+from posetrak.cli.main import main
 from posetrak.db import video_indexes as storage
 from posetrak.db.db import create_session
 from posetrak.db.video_indexes import EditList
@@ -189,6 +191,7 @@ def test_stored_index_and_staleness(good_video, tmp_path):
     assert storage.store_index(conn, "video0", built.index, built.file) == index_id
     found = service.verified_index(conn, "video0", evidence=True)
     assert found.status == IndexStatus.VERIFIED and found.stored.index == built.index
+    assert service.check_parity(conn, found.stored).matches
 
     # Same size and time, other bytes: only the full hash sees it.
     stat = path.stat()
@@ -209,3 +212,40 @@ def test_stored_index_and_staleness(good_video, tmp_path):
     assert "path differs" in service.verified_index(conn, "video0").reason
     with pytest.raises(ValueError, match="changed while"):
         storage.store_index(conn, "video0", built.index, built.file)
+
+
+def test_parity_reports_differences_from_a_time_map_ledger(good_video, tmp_path):
+    conn = session_with(tmp_path, good_video)
+    built = service.build_index(good_video)
+    storage.store_index(conn, "video0", built.index, built.file)
+    native = NativeSource(good_video, "v", decoder_config=DecoderConfiguration.for_machine()).scan()
+    document = native.ledger.to_dict()
+    document["frames"][4]["pts"] += 1
+    conn.execute("INSERT INTO sync_frame_ledgers VALUES ('other',?,?)",
+                 (built.index.sha256, json.dumps(document)))
+    report = service.check_parity(conn, storage.load_index(conn, "video0"))
+    assert not report.matches and report.first_mismatch is None
+    assert [(l.mismatches, l.same_id) for l in report.ledgers] == [(1, False)]
+
+
+def test_cli_builds_checks_and_refuses_a_changed_copy(good_video, tmp_path):
+    path = copy(good_video, tmp_path / "v.mp4")
+    sha256 = service.source_hash(path)
+    session_with(tmp_path, path, sha256=sha256).close()
+
+    def run(*args):
+        return CliRunner().invoke(
+            main, ["--session", str(tmp_path / "session.db"), "video", "index", *args])
+
+    result = run("video0", "--check")
+    assert result.exit_code == 1 and "absent" in result.output
+    result = run("video0")
+    assert result.exit_code == 0 and f"indexed {FRAMES} frames" in result.output
+    result = run("video0", "--check")
+    assert result.exit_code == 0 and f"match: stored {FRAMES}, decoded {FRAMES}" in result.output
+    path.write_bytes(path.read_bytes() + bytes(8))
+    result = run("video0", "--check")
+    assert result.exit_code == 1 and "stale" in result.output
+    result = run("video0")
+    assert result.exit_code == 1 and "refused: hash_mismatch" in result.output
+    assert run("nothing").exit_code == 1

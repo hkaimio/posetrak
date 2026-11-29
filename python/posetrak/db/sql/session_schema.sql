@@ -1169,7 +1169,10 @@ CREATE TABLE IF NOT EXISTS video_stream_indexes (
     -- the frames are what the complete decode gave, and no value permits seeking.
     edit_list            TEXT NOT NULL CHECK (edit_list IN ('absent', 'identity', 'non-identity')),
     frame_count          INTEGER NOT NULL CHECK (frame_count > 0), -- number of presentation frames
-    ledger_id            TEXT NOT NULL, -- identity a time map frame ledger of these frames has; such a ledger need not be stored
+    -- Identity of the frame ledger the native source producer builds from these frames, as in
+    -- detection_video_spaces.source_index_digest; such a ledger need not be stored. A ledger of the
+    -- same frames written under another decoder name has another identity.
+    ledger_id            TEXT NOT NULL,
     payload_digest       TEXT NOT NULL, -- SHA-256 over the ordered frame rows
     created_at           TEXT NOT NULL -- ISO 8601 UTC time the index was stored
 );

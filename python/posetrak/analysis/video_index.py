@@ -75,6 +75,31 @@ class IndexLookup:
     stored: storage.StoredIndex | None = None  # only when VERIFIED
 
 
+@dataclass(frozen=True, slots=True)
+class LedgerParity:
+    ledger_id: str
+    frames: int
+    mismatches: int  # differing rows plus the difference in length
+    same_id: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ParityReport:
+    stored_frames: int
+    decoded_frames: int
+    pts_mismatches: int
+    time_base_mismatches: int
+    keyframe_mismatches: int
+    size_mismatches: int
+    first_mismatch: int | None  # ordinal
+    ledgers: tuple[LedgerParity, ...]  # stored time map ledgers of the same file content
+    seconds: float
+
+    @property
+    def matches(self):
+        return self.first_mismatch is None and not any(ledger.mismatches for ledger in self.ledgers)
+
+
 def file_state(path) -> storage.FileState:
     stat = Path(path).stat()
     identity = f"{stat.st_dev}:{stat.st_ino}" if stat.st_ino else None
@@ -286,3 +311,42 @@ def verified_index(session, video_id, *, evidence=False, cancelled=lambda: False
     except OSError as error:
         return stale(f"file cannot be read: {error}")
     return IndexLookup(IndexStatus.VERIFIED, stored=stored)
+
+
+def check_parity(session, stored: storage.StoredIndex, *, cancelled=lambda: False,
+                 progress=lambda phase, done, total: None) -> ParityReport:
+    """Compare a stored index with a new plain decode and with stored time map ledgers.
+
+    The decode shares no code with the producer but uses the same FFmpeg
+    library, so agreement shows self-consistency, not independent correctness.
+    """
+    index = stored.index
+    started = time.monotonic()
+    count, first = 0, None
+    totals = [0, 0, 0, 0]
+    with av.open(stored.location.path) as container, silent_ffmpeg_log():
+        stream = container.streams.video[0]
+        stream.thread_type = "FRAME"
+        for frame in container.decode(stream):
+            if cancelled():
+                raise InterruptedError("Parity check cancelled")
+            if count < len(index.frames):
+                row = index.frames[count]
+                differs = (frame.pts != row.pts, frame.time_base != row.time_base,
+                           bool(frame.key_frame) != row.is_keyframe,
+                           (frame.width, frame.height) != (index.width, index.height))
+                totals = [n + d for n, d in zip(totals, differs)]
+                if first is None and any(differs):
+                    first = count
+            count += 1
+            progress("decoding", count, len(index.frames))
+    if first is None and count != len(index.frames):
+        first = min(count, len(index.frames))
+    own = [(f.ordinal, f.pts, f.time_base, 0) for f in index.frames]
+    ledgers = tuple(
+        LedgerParity(ledger_id, len(rows),
+                     sum(a != b for a, b in zip(own, rows)) + abs(len(own) - len(rows)),
+                     ledger_id == index.ledger_id)
+        for ledger_id, rows in storage.policy_ledger_frames(session, index.sha256))
+    return ParityReport(len(index.frames), count, *totals, first, ledgers,
+                        time.monotonic() - started)

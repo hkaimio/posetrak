@@ -355,6 +355,13 @@ class WandExtrinsicsDialog(QDialog):
         )
         self._confirm_ground_button.clicked.connect(self._confirm_ground_stop)
         self._confirm_ground_button.setEnabled(False)
+        self._confirm_reason = QLabel(
+            "Confirming a floor stop is unavailable: the selected wand body revision has no "
+            "measured floor offset. Record one with “posetrak extrinsics set-floor-offset”, "
+            "then reopen this window and choose the new revision."
+        )
+        self._confirm_reason.setWordWrap(True)
+        self._body.currentIndexChanged.connect(self._update_confirm_enabled)
         self._proposal_note = QLabel("No floor-reference proposal has been reviewed.")
         self._proposal_note.setWordWrap(True)
         self._previews = QWidget()
@@ -364,6 +371,8 @@ class WandExtrinsicsDialog(QDialog):
         self._preview_area.setWidgetResizable(True)
         self._preview_area.setWidget(self._previews)
         self._preview_area.setMinimumHeight(280)  # a landscape preview with its camera label
+
+        self._update_confirm_enabled()
 
         self._stops = QTableWidget(0, 6)
         self._stops.setHorizontalHeaderLabels(
@@ -415,6 +424,7 @@ class WandExtrinsicsDialog(QDialog):
         layout.addWidget(self._status)
         layout.addWidget(QLabel("Floor-reference proposals, earliest first (confirmation is required)"))
         layout.addLayout(proposal_row)
+        layout.addWidget(self._confirm_reason)
         layout.addWidget(self._proposal_note)
         layout.addWidget(self._preview_area)
         layout.addWidget(QLabel("Stops and residual review"))
@@ -542,6 +552,21 @@ class WandExtrinsicsDialog(QDialog):
         except Exception as exc:
             self._body_status.setText(f"Ground output unavailable: {exc}")
 
+    def _floor_offset_recorded(self) -> bool:
+        try:
+            import yaml
+            payload = yaml.safe_load(self._body.currentData(Qt.ItemDataRole.UserRole + 1) or "")
+            validate_ground_reference((payload or {}).get("ground_reference"))
+        except Exception:  # noqa: BLE001 -- _refresh_body_status shows the cause
+            return False
+        return True
+
+    def _update_confirm_enabled(self, *_):
+        recorded = self._floor_offset_recorded()
+        self._confirm_reason.setVisible(not recorded)
+        self._confirm_ground_button.setEnabled(
+            recorded and self._analysis is not None and self._proposals.currentData() is not None)
+
     def _update_run_enabled(self, *_):
         self._run_button.setEnabled(bool(
             self._capture.currentData() and self._sync.currentData() and self._body.currentData()
@@ -648,7 +673,7 @@ class WandExtrinsicsDialog(QDialog):
     def _proposal_changed(self, *_):
         index = self._proposals.currentIndex()
         proposal = self._proposals.itemData(index) if index >= 0 else None
-        self._confirm_ground_button.setEnabled(bool(proposal) and self._analysis is not None)
+        self._update_confirm_enabled()
         if proposal is None:
             self._clear_previews()
             return

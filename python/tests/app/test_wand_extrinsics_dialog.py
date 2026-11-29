@@ -26,6 +26,19 @@ from posetrak.sync.policy_frames import CameraTiming
 from tests.app.conftest import close_window, wait_until
 
 
+_FLOOR_OFFSET_BODY = """
+ground_reference:
+  schema: posetrak.wand-ground-reference.v1
+  join_definition: synthetic T junction
+  join_body_xyz_m: [0, 0, 0]
+  leg_axis_body: [1, 0, 0]
+  hat_axis_body: [0, 1, 0]
+  join_to_floor_m: 0.1
+  uncertainty_m: 0.002
+  method: synthetic
+"""
+
+
 @pytest.fixture()
 def dialog_inputs(tmp_path):
     session = create_session(tmp_path / "wand-ui-session.db")
@@ -57,7 +70,7 @@ def dialog_inputs(tmp_path):
     )
     session.execute(
         "INSERT INTO marker_body_definitions(id,name,yaml_content,created_at) "
-        "VALUES('body1','T wand','{}','2026-01-01')"
+        "VALUES('body1','T wand',?,'2026-01-01')", (_FLOOR_OFFSET_BODY,)
     )
     session.commit()
     registry = create_session(tmp_path / "wand-ui-registry.db")
@@ -458,4 +471,24 @@ def test_candidate_review_shows_the_floor_warning(qapp, dialog_inputs):
 
     assert "probably not on the floor" in dialog._status.text()
     assert "probably not on the floor" in dialog._summary.toPlainText()
+    dialog.close()
+
+
+def test_confirm_is_disabled_with_a_reason_without_a_floor_offset(qapp, dialog_inputs):
+    dialog_inputs[0].execute(
+        "INSERT INTO marker_body_definitions(id,name,yaml_content,created_at) "
+        "VALUES('bare','Unmeasured wand','{}','2026-01-02')")
+    dialog_inputs[0].commit()
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog._body.setCurrentIndex(dialog._body.findData("bare"))
+    dialog._on_analysis(_analysis())
+
+    assert not dialog._confirm_ground_button.isEnabled()
+    assert not dialog._confirm_reason.isHidden()
+    assert "no measured floor offset" in dialog._confirm_reason.text()
+
+    dialog._body.setCurrentIndex(dialog._body.findData("body1"))
+
+    assert dialog._confirm_ground_button.isEnabled()
+    assert dialog._confirm_reason.isHidden()
     dialog.close()

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 import av
 
+from posetrak.ffmpeg_log import silent_ffmpeg_log
+
 from .decoder_configuration import (
     DecoderConfiguration,
     opencv_thread_budget,
@@ -98,7 +100,7 @@ class VideoFrames:
             opencv_thread_budget(self.decoder_config)
             if self.decoder_config is not None else nullcontext()
         )
-        with budget, av.open(self.path) as container:
+        with budget, av.open(self.path) as container, silent_ffmpeg_log():
             stream = container.streams.video[0]
             stream.thread_type = (
                 self.decoder_config.threading_mode if self.decoder_config else "SLICE"

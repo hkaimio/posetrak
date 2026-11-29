@@ -10,23 +10,27 @@ this codebase for the same underlying reason (seeking per-frame in
 compressed video is expensive):
 
 - `request_frame()`: a single (camera, frame) -- e.g. after a debounced
-  post-edit trigger. Decoded with one direct random seek, the same shape as
-  `CropBackfillWorker`'s single-frame priority path (`content_panels.py`).
+  post-edit trigger.
 - `request_range()`: many frames across one contiguous span -- e.g. after an
-  interpolation fill. Decoded with one sequential walk over the span, the
-  same shape as `WideCropExtractWorker`'s epoch walk (`wide_crop_cache.py`).
+  interpolation fill. Decoded as one forward walk over the span.
+
+How a frame is read depends on the sequence's timing:
+
+- Legacy sync anchors: frame numbers are OpenCV file frame indices. A single
+  frame is one random seek, a range one seek and then sequential reads.
+- A time map (the worker is given the frame ledgers): frame numbers are native
+  ordinals, read through `ReviewDecoder`, one per video, which verifies the
+  file and identifies each frame by its ledger timestamp. A frame it refuses or
+  cannot read is skipped and reported through `skipped`; no other frame ever
+  stands in for it.
 
 Both call the same crop/candidate-selection/gate function the batch pipeline
 already uses (`posetrak.detection.hand_refinement.detect_hand_in_crop`), and
 on a pass, write the result via `app.pose.db_cache.write_hand_refinement`
 (`source='hand_l.refined'`/`'hand_r.refined'`).
 
-Per this codebase's established testing convention (see
-`test_wide_crop_cache.py`'s own docstring), the QThread's decode/queue
-mechanics are validated manually, not unit-tested; `redetect_hand` below is
-pulled out as a small, pure function specifically so it *can* be unit-tested
-directly, the same way `HandRefinementPipeline._refine_one` is tested in
-`test_hand_refinement.py`.
+`redetect_hand` below is a small, pure function, separate from video, database
+and Qt, in the same way as `HandRefinementPipeline._refine_one`.
 
 See docs/roadmap/features/hand-detection-refinement/hand-detection-refinement-design.md,
 "Idea 3" section.
@@ -39,6 +43,7 @@ import sqlite3
 from pathlib import Path
 from posetrak.db.db import _connect
 import threading
+from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QThread, Signal
@@ -54,6 +59,17 @@ try:
     _RTMLIB_AVAILABLE = True
 except ImportError:
     _RTMLIB_AVAILABLE = False
+
+
+@dataclass(frozen=True, slots=True)
+class HandRequest:
+    """One hand to redetect on one frame, anchored on its wrist and elbow."""
+
+    video_frame: int  # the frame number the sequence's observations use
+    side: str  # "left" or "right"
+    timestamp_s: float
+    wrist: tuple[float, float]  # full-frame pixels
+    elbow: tuple[float, float] | None  # None when not confidently known
 
 
 def redetect_hand(
@@ -100,6 +116,7 @@ class HandRedetectWorker(QThread):
     """
 
     result_ready = Signal(str, int)  # (camera_instance_id, video_frame)
+    skipped = Signal(str)  # on a time map: which frames were not read, and why
 
     def __init__(
         self,
@@ -108,6 +125,8 @@ class HandRedetectWorker(QThread):
         person_id: int,
         cameras: list[dict],  # [{shot_video_id, camera_instance_id, file_path}, ...]
         parent=None,
+        *,
+        ledgers: dict | None = None,  # video id -> FrameLedger; only on a time map
     ) -> None:
         super().__init__(parent)
         if not _RTMLIB_AVAILABLE:
@@ -120,6 +139,10 @@ class HandRedetectWorker(QThread):
         self._person_id = person_id
         self._file_path_by_svid = {c["shot_video_id"]: c["file_path"] for c in cameras}
         self._cam_id_by_svid = {c["shot_video_id"]: c["camera_instance_id"] for c in cameras}
+        self._label_by_svid = {
+            c["shot_video_id"]: c.get("label", c["camera_instance_id"]) for c in cameras
+        }
+        self._ledgers = ledgers
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)
@@ -140,48 +163,34 @@ class HandRedetectWorker(QThread):
             _log.warning("hand-redetect worker: still running 3s after stop() -- waiting")
             self.wait()
 
-    def request_frame(
-        self,
-        svid: str,
-        frame_idx: int,
-        timestamp_s: float,
-        side: str,
-        wrist: tuple[float, float],
-        elbow: tuple[float, float] | None,
-    ) -> None:
+    def request_frame(self, svid: str, request: HandRequest) -> None:
         """Queue a single-frame redetect request (the debounced post-edit case)."""
         _log.info(
             "hand-redetect: queued single-frame request  svid=%s frame=%d side=%s",
-            svid, frame_idx, side,
+            svid, request.video_frame, request.side,
         )
         with self._cv:
-            self._queue.append(("frame", svid, frame_idx, timestamp_s, side, wrist, elbow))
+            self._queue.append(("frame", svid, (request,)))
             self._cv.notify_all()
 
-    def request_range(
-        self,
-        svid: str,
-        side: str,
-        anchor_by_frame: dict[int, tuple[float, tuple[float, float], tuple[float, float] | None]],
-    ) -> None:
+    def request_range(self, svid: str, requests: list[HandRequest]) -> None:
         """Queue a range redetect request (the interpolation-fill case).
 
-        *anchor_by_frame* maps each video_frame in the range to
-        (timestamp_s, wrist, elbow). Decoded as one sequential walk over
-        `[min(frames), max(frames)]`, not a seek per frame.
+        Decoded as one forward walk from the first to the last requested frame,
+        not a seek per frame; a frame requested for both hands is read once.
         """
-        if not anchor_by_frame:
+        if not requests:
             _log.info(
-                "hand-redetect: range request for svid=%s side=%s has no usable anchors, skipping",
-                svid, side,
+                "hand-redetect: range request for svid=%s has no usable anchors, skipping", svid,
             )
             return
+        frames = {r.video_frame for r in requests}
         _log.info(
-            "hand-redetect: queued range request  svid=%s side=%s frames=[%d..%d] (%d frames)",
-            svid, side, min(anchor_by_frame), max(anchor_by_frame), len(anchor_by_frame),
+            "hand-redetect: queued range request  svid=%s frames=[%d..%d] (%d frames, %d hands)",
+            svid, min(frames), max(frames), len(frames), len(requests),
         )
         with self._cv:
-            self._queue.append(("range", svid, side, dict(anchor_by_frame)))
+            self._queue.append(("range", svid, tuple(requests)))
             self._cv.notify_all()
 
     def _get_hand_model(self):
@@ -202,6 +211,7 @@ class HandRedetectWorker(QThread):
             return
 
         caps: dict[str, object] = {}  # None sentinel = failed to open, don't retry
+        decoders: dict = {}  # time map only: svid -> ReviewDecoder, used by this thread alone
 
         def get_cap(svid: str):
             if svid not in caps:
@@ -274,12 +284,61 @@ class HandRedetectWorker(QThread):
             )
             self.result_ready.emit(cam_id, frame_idx)
 
+        def process_ledger_task(svid: str, by_frame: dict[int, list[HandRequest]]) -> None:
+            from app.setup.review_frame_reader import ReviewDecoder
+
+            failures: list[tuple[int, str]] = []
+            # Ascending order lets the decoder carry on from one frame to the next.
+            for frame_idx in sorted(by_frame):
+                if self._stop_event.is_set():
+                    _log.info("hand-redetect: stopped before frame=%d  svid=%s", frame_idx, svid)
+                    break
+                try:
+                    if svid not in decoders:
+                        ledger = self._ledgers.get(svid)
+                        if ledger is None:
+                            raise ValueError("not in the timing configuration")
+                        decoders[svid] = ReviewDecoder(self._file_path_by_svid[svid], ledger)
+                    # Hashing the file on first use and long decodes end on stop().
+                    bgr = decoders[svid].read(frame_idx, self._stop_event.is_set)
+                except InterruptedError:
+                    _log.info("hand-redetect: stopped at frame=%d  svid=%s", frame_idx, svid)
+                    break
+                except Exception as error:
+                    # A refusal, a missing file or a decode error: this frame is
+                    # skipped and the others are still tried.
+                    _log.warning(
+                        "hand-redetect: frame not read, skipped  svid=%s frame=%d: %s",
+                        svid, frame_idx, error,
+                    )
+                    failures.append((frame_idx, str(error)))
+                    continue
+                for r in by_frame[frame_idx]:
+                    process_and_write(
+                        svid, frame_idx, r.timestamp_s, r.side, bgr, r.wrist, r.elbow,
+                    )
+            if failures:
+                first, reason = failures[0]
+                more = f" and {len(failures) - 1} more" if len(failures) > 1 else ""
+                self.skipped.emit(
+                    f"Hands not redetected on {self._label_by_svid.get(svid, svid)} "
+                    f"frame {first}{more}: {reason}"
+                )
+
         def process_task(task) -> None:
-            if task[0] == "frame":
-                _, svid, frame_idx, timestamp_s, side, wrist, elbow = task
-                cap = get_cap(svid)
-                if cap is None:
-                    return
+            kind, svid, requests = task
+            by_frame: dict[int, list[HandRequest]] = {}
+            for r in requests:
+                by_frame.setdefault(r.video_frame, []).append(r)
+            if self._ledgers is not None:
+                process_ledger_task(svid, by_frame)
+                return
+            cap = get_cap(svid)
+            if cap is None:
+                return
+            if kind == "frame":
+                (r,) = requests
+                frame_idx = r.video_frame
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
                 ok, bgr = cap.read()
                 if not ok:
@@ -297,17 +356,11 @@ class HandRedetectWorker(QThread):
                         "  svid=%s -- gate may reject due to wrong crop",
                         frame_idx, actual, svid,
                     )
-                process_and_write(svid, frame_idx, timestamp_s, side, bgr, wrist, elbow)
+                process_and_write(svid, frame_idx, r.timestamp_s, r.side, bgr, r.wrist, r.elbow)
 
             else:  # "range"
-                _, svid, side, anchor_by_frame = task
-                cap = get_cap(svid)
-                if cap is None:
-                    return
-                frames = sorted(anchor_by_frame)
-                frame_set = set(frames)
-                last_frame = frames[-1]
-                cap.set(cv2.CAP_PROP_POS_FRAMES, frames[0])
+                last_frame = max(by_frame)
+                cap.set(cv2.CAP_PROP_POS_FRAMES, min(by_frame))
                 while True:
                     if self._stop_event.is_set():
                         break
@@ -323,14 +376,12 @@ class HandRedetectWorker(QThread):
                     # Trust this over a manually incremented counter: cv2's
                     # seek is known to drift on inter-frame-coded video,
                     # and a naive counter would silently process an anchor
-                    # against the wrong image once that happens (this used
-                    # to be exactly such a counter -- fixed after
-                    # real-session testing showed the range path failing
-                    # more than the single-frame path).
+                    # against the wrong image once that happens.
                     cur = int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
-                    if cur in frame_set:
-                        timestamp_s, wrist, elbow = anchor_by_frame[cur]
-                        process_and_write(svid, cur, timestamp_s, side, bgr, wrist, elbow)
+                    for r in by_frame.get(cur, ()):
+                        process_and_write(
+                            svid, cur, r.timestamp_s, r.side, bgr, r.wrist, r.elbow,
+                        )
                     if cur >= last_frame:
                         break
 
@@ -356,4 +407,6 @@ class HandRedetectWorker(QThread):
             for cap in caps.values():
                 if cap is not None:
                     cap.release()
+            for decoder in decoders.values():
+                decoder.close()
             conn.close()

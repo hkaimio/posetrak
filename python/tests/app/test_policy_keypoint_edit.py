@@ -5,6 +5,7 @@
 The sequence is the synthetic one of test_policy_tracking: camera a is observed throughout,
 camera b has an unqualified stretch, and the two cameras' frame ordinals coincide in time.
 """
+import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 
@@ -17,6 +18,13 @@ from tests.app.test_policy_person_review import _seek
 from tests.app.test_policy_tracking import sequence  # noqa: F401  (fixture)
 
 _UNQUALIFIED = _GAP.start + 4
+
+
+@pytest.fixture(autouse=True)
+def _no_hand_model(monkeypatch):
+    """A wrist edit starts a hand redetection: give it a model that finds no hand."""
+    monkeypatch.setattr(HandRedetectWorker, "_get_hand_model",
+                        lambda self: lambda crop: ([], []))
 
 
 def _open(conn, sequence_id, tmp_path):
@@ -44,19 +52,10 @@ def _press(grid, key, modifiers=Qt.KeyboardModifier.NoModifier):
     assert grid._handle_key(QKeyEvent(QEvent.Type.KeyPress, key, modifiers))
 
 
-def test_editing_is_on_and_what_seeks_by_opencv_index_is_off(sequence, tmp_path, qapp, monkeypatch):  # noqa: F811
+def test_editing_is_on_and_what_seeks_by_opencv_index_is_off(sequence, tmp_path, qapp):  # noqa: F811
     conn, _, sequence_id = sequence
-
-    def never(*args, **kwargs):
-        raise AssertionError("hand redetection started on a time map")
-
-    monkeypatch.setattr(HandRedetectWorker, "__init__", never)
     panel, grid = _open(conn, sequence_id, tmp_path)
     assert grid._edit_mode and grid._edit_btn.isEnabled() and grid._chain_btn.isEnabled()
-    assert grid._hand_redetect is None
-    redetect = grid._auto_redetect_chk
-    assert not redetect.isEnabled() and not redetect.isChecked()
-    assert "Hand redetection is off" in redetect.toolTip()
     assert "segmentation overlay is off" in grid._show_seg.toolTip() and not grid._show_seg.isEnabled()
     assert "Playback is off" in grid._play_btn.toolTip() and not grid._play_btn.isEnabled()
     panel.shutdown()

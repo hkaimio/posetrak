@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -68,7 +69,11 @@ from posetrak.db.manage_person import list_persons
 from posetrak.db.manage_skeleton import skeleton_yaml
 from posetrak.db.run_status import fail_cancelled_runs, tracking_run_ids
 from posetrak.db.sync_repository import SyncConfigRepository
-from posetrak.db.trial_sync import labels_with_extrinsics, sequence_run_info
+from posetrak.db.trial_sync import (
+    labels_with_extrinsics,
+    last_tracked_skeleton,
+    sequence_run_info,
+)
 from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
 from posetrak.tracker.runner import MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
 from posetrak.tracker.runner import binary_build_type, is_debug_build
@@ -78,6 +83,7 @@ from posetrak.tracker.runner import run_tracker as _run_tracker
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _TOOLS_DIR = _REPO_ROOT / "python" / "tools"
 _DEFAULT_BINARY = default_binary_path()
+_CHOOSE_SKELETON = "(choose)"
 
 # Adaptive process noise (Phase 1) joint gain scopes -- prototyping only.
 #
@@ -1541,6 +1547,9 @@ class RunTrackerWidget(QWidget):
         add_person_row.addStretch()
         add_person_row.addWidget(self._add_person_btn)
         people_layout.addLayout(add_person_row)
+        self._skeleton_source_label = QLabel()  # where each preselected skeleton came from
+        self._skeleton_source_label.setWordWrap(True)
+        people_layout.addWidget(self._skeleton_source_label)
 
         people_box = QGroupBox("People")
         people_box.setLayout(people_layout)
@@ -1657,6 +1666,11 @@ class RunTrackerWidget(QWidget):
         root = QVBoxLayout(self)
         root.addWidget(_tab_page(setup), 1)
         root.addWidget(self._timing_box)
+        self._skeleton_reason_label = QLabel()  # why Run is disabled; outside the scrolled part
+        self._skeleton_reason_label.setWordWrap(True)
+        self._skeleton_reason_label.setStyleSheet("color: #b00020;")
+        self._skeleton_reason_label.hide()
+        root.addWidget(self._skeleton_reason_label)
         run_row = QHBoxLayout()
         run_row.addWidget(self._run_btn, 1)
         run_row.addWidget(self._cancel_btn)
@@ -1810,9 +1824,9 @@ class RunTrackerWidget(QWidget):
         runs.setEnabled(False)
         self._people_table.setCellWidget(0, 1, runs)
         skeletons = self._make_skeleton_combo()
-        index = skeletons.findData(sequence["default_skeleton_id"])
-        if index >= 0:
-            skeletons.setCurrentIndex(index)
+        self._preselect_skeleton(
+            skeletons, sequence["shot_id"], sequence["capture_person_id"],
+            data["person_name"], sequence["default_skeleton_id"])
         skeletons.currentIndexChanged.connect(self._update_run_btn)
         self._people_table.setCellWidget(0, 2, skeletons)
 
@@ -2006,6 +2020,52 @@ class RunTrackerWidget(QWidget):
             combo.addItem(name, skel_id)
         return combo
 
+    def _preselect_skeleton(
+        self, combo: QComboBox, capture_id: str, person_id: str | None, name: str,
+        default_id: str | None,
+    ) -> None:
+        """Select the skeleton of the person's newest tracking run, else their default,
+        else a "(choose)" entry without a skeleton: never merely the first one listed."""
+        if combo.itemText(0) != _CHOOSE_SKELETON:
+            combo.insertItem(0, _CHOOSE_SKELETON, None)
+        index, source = 0, ""
+        last = last_tracked_skeleton(self._conn, capture_id, person_id, name)
+        if last is not None:
+            ran_at = datetime.fromisoformat(last["ran_at"].replace("Z", "+00:00")).astimezone()
+            index = combo.findData(last["skeleton_id"])
+            source = f"skeleton of the last tracking run, {ran_at:%Y-%m-%d %H:%M}"
+        elif default_id is not None and combo.findData(default_id) > 0:
+            index = combo.findData(default_id)
+            source = "the person's default skeleton"
+        combo.setProperty("preselected", (combo.itemData(index), source))
+        combo.setCurrentIndex(index)
+
+    def _show_skeleton_notes(self) -> list[str]:
+        """Say where each included person's skeleton came from; return who still lacks one."""
+        notes, missing = [], []
+        for row in range(self._people_table.rowCount()):
+            combo = self._people_table.cellWidget(row, 2)
+            if combo is None or not self._row_included(row):
+                continue
+            name = self._row_person_name(row)
+            if combo.currentData() is None:
+                missing.append(name)
+                continue
+            preselected, source = combo.property("preselected") or (None, "")
+            if combo.currentData() != preselected:
+                source = "skeleton chosen here"
+            notes.append(f"{name}: {source}")
+        self._skeleton_source_label.setText("\n".join(notes))
+        self._skeleton_source_label.setVisible(bool(notes))
+        reason = ""
+        if missing and not self._all_skeletons:
+            reason = "This session has no skeletons. Add one with Session > Manage skeletons…"
+        elif missing:
+            reason = f"Choose a skeleton for {', '.join(missing)} to run the tracker."
+        self._skeleton_reason_label.setText(reason)
+        self._skeleton_reason_label.setVisible(bool(reason))
+        return missing
+
     def _row_detection_run_data(self, row: int) -> tuple[str, float, float, str] | None:
         combo = self._people_table.cellWidget(row, 1)
         return combo.currentData() if combo is not None else None
@@ -2048,13 +2108,20 @@ class RunTrackerWidget(QWidget):
 
         dr_combo = QComboBox()
         self._people_table.setCellWidget(row, 1, dr_combo)
-        person_combo.currentIndexChanged.connect(
-            lambda _index=None, r=row: self._refresh_detection_run_combo(r)
-        )
-
         skeleton_combo = self._make_skeleton_combo()
-        skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
         self._people_table.setCellWidget(row, 2, skeleton_combo)
+        capture_id = self._capture_id_for_trial(trial_id)
+
+        def _person_changed() -> None:
+            # Found by widget: removing a row above moves this one up.
+            for r in range(self._people_table.rowCount()):
+                if self._people_table.cellWidget(r, 0) is person_combo:
+                    self._preselect_skeleton(
+                        skeleton_combo, capture_id, None, person_combo.currentData(), None)
+                    self._refresh_detection_run_combo(r)
+
+        person_combo.currentIndexChanged.connect(_person_changed)
+        skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
 
         if removable:
             remove_btn = QPushButton("✕")
@@ -2063,8 +2130,7 @@ class RunTrackerWidget(QWidget):
             remove_btn.clicked.connect(self._make_remove_handler(remove_btn))
             self._people_table.setCellWidget(row, 3, remove_btn)
 
-        self._refresh_detection_run_combo(row)
-        self._update_run_btn()
+        _person_changed()
         return row
 
     def _refresh_detection_run_combo(self, row: int) -> None:
@@ -2120,8 +2186,9 @@ class RunTrackerWidget(QWidget):
         section, not ad hoc per run): each row is a checkbox for whether to
         include that person in this run, a detection-run picker (only
         enabled when more than one exists for this person in this trial),
-        and a skeleton combo pre-filled from the person's own default.
+        and a skeleton combo (see _preselect_skeleton()).
         """
+        capture_id = self._capture_id_for_trial(trial_id)
         for person in persons:
             detection_runs = self._detection_runs_for_capture_person(
                 trial_id, person["id"], person["name"]
@@ -2148,10 +2215,9 @@ class RunTrackerWidget(QWidget):
             self._people_table.setCellWidget(row, 1, dr_combo)
 
             skeleton_combo = self._make_skeleton_combo()
-            if person["default_skeleton_id"]:
-                idx = skeleton_combo.findData(person["default_skeleton_id"])
-                if idx >= 0:
-                    skeleton_combo.setCurrentIndex(idx)
+            self._preselect_skeleton(
+                skeleton_combo, capture_id, person["id"], person["name"],
+                person["default_skeleton_id"])
             skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
             self._people_table.setCellWidget(row, 2, skeleton_combo)
 
@@ -2168,7 +2234,8 @@ class RunTrackerWidget(QWidget):
         )
         self._refresh_plan()
         blocked = self._plan is not None and bool(self._plan.refusals)
-        self._run_btn.setEnabled(ok and not blocked and self._thread is None)
+        missing = self._show_skeleton_notes()
+        self._run_btn.setEnabled(ok and not blocked and not missing and self._thread is None)
         self._config_widget.set_skeleton_ids(self._current_skeleton_ids())
 
     def _on_trial_changed(self) -> None:

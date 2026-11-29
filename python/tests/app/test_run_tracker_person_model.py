@@ -302,3 +302,128 @@ def test_unchecked_row_excluded_from_skeleton_ids_and_run(qapp, session_db) -> N
 
     assert w._current_skeleton_ids() == []
     assert w._run_btn.isEnabled() is False
+
+
+def _skeletons(conn):
+    _make_skeleton(conn, "skel-f", "Default female")
+    _make_skeleton(conn, "skel-m", "Default male")
+
+
+def _make_tracking_run(conn, run_id, seq_id, skeleton_id, ran_at, subject_id=None):
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        "INSERT INTO tracking_runs (id, observation_sequence_id, tracker_config_id, skeleton_id,"
+        " extrinsic_calibration_id, sync_config_id, ran_at, posetrak_version, active_camera_ids,"
+        " marker_names) VALUES (?, ?, 'cfg', ?, 'ext', 'sync1', ?, 'v', '[]', '[]')",
+        (run_id, seq_id, skeleton_id, ran_at))
+    conn.execute(
+        "INSERT INTO tracking_run_persons (run_id, person_id, skeleton_id, subject_id)"
+        " VALUES (?, 0, ?, ?)", (run_id, skeleton_id, subject_id))
+    conn.commit()
+
+
+def _alice(conn, default=None, *, trial_id="trial1"):
+    _make_trial(conn)
+    _skeletons(conn)
+    person_id = create_person(conn, "cap1", "Alice", default_skeleton_id=default)
+    _make_detection_run_with_sequence(
+        conn, detection_run_id="dr1", seq_id="seq1", capture_id="cap1",
+        trial_id=trial_id, person_name="Alice", capture_person_id=person_id,
+    )
+    return person_id
+
+
+def _widget(conn):
+    from app.pose.run_tracker import RunTrackerWidget
+
+    w = RunTrackerWidget()
+    w.set_session(conn, str(conn.execute("PRAGMA database_list").fetchone()[2]))
+    return w
+
+
+def test_person_without_runs_or_default_has_to_choose_a_skeleton(qapp, session_db) -> None:
+    _alice(session_db)
+    w = _widget(session_db)
+    combo = w._people_table.cellWidget(0, 2)
+
+    assert combo.currentText() == "(choose)" and combo.currentData() is None
+    assert not w._run_btn.isEnabled()
+    assert not w._skeleton_reason_label.isHidden()
+    assert w._skeleton_reason_label.text() == "Choose a skeleton for Alice to run the tracker."
+    assert w._skeleton_source_label.isHidden()
+
+    combo.setCurrentIndex(combo.findData("skel-m"))
+
+    assert w._run_btn.isEnabled() and w._skeleton_reason_label.isHidden()
+    assert w._skeleton_source_label.text() == "Alice: skeleton chosen here"
+
+    # An unchecked person needs no skeleton and gives no reason.
+    combo.setCurrentIndex(0)
+    w._people_table.cellWidget(0, 0).setChecked(False)
+    assert w._skeleton_reason_label.isHidden()
+
+
+def test_person_default_skeleton_is_preselected_and_named(qapp, session_db) -> None:
+    _alice(session_db, "skel-m")
+    w = _widget(session_db)
+
+    assert w._people_table.cellWidget(0, 2).currentData() == "skel-m"
+    assert w._skeleton_source_label.text() == "Alice: the person's default skeleton"
+    assert w._run_btn.isEnabled()
+
+
+@pytest.mark.parametrize("subject_recorded", [True, False])
+def test_newest_tracking_run_wins_over_the_default(qapp, session_db, subject_recorded) -> None:
+    person_id = _alice(session_db, "skel-f")
+    subject = person_id if subject_recorded else None
+    _make_tracking_run(session_db, "new", "seq1", "skel-m", "2026-02-02T12:00:00Z", subject)
+    _make_tracking_run(session_db, "old", "seq1", "skel-f", "2026-01-02T12:00:00Z", subject)
+    w = _widget(session_db)
+
+    assert w._people_table.cellWidget(0, 2).currentData() == "skel-m"
+    assert w._skeleton_source_label.text().startswith(
+        "Alice: skeleton of the last tracking run, 2026-02-02 ")
+
+
+def test_another_persons_run_is_not_used(qapp, session_db) -> None:
+    _alice(session_db)
+    bob = create_person(session_db, "cap1", "Bob")
+    _make_detection_run_with_sequence(
+        session_db, detection_run_id="dr2", seq_id="seq2", capture_id="cap1",
+        trial_id="trial1", person_name="Bob", capture_person_id=bob,
+    )
+    _make_tracking_run(session_db, "r", "seq2", "skel-m", "2026-02-02T12:00:00Z", bob)
+    w = _widget(session_db)
+
+    assert w._people_table.cellWidget(0, 2).currentData() is None
+    assert w._people_table.cellWidget(1, 2).currentData() == "skel-m"
+    assert not w._run_btn.isEnabled()
+
+
+def test_sequence_without_a_trial_uses_the_newest_run(qapp, session_db) -> None:
+    person_id = _alice(session_db, trial_id=None)
+    _make_tracking_run(session_db, "r", "seq1", "skel-m", "2026-02-02T12:00:00Z", person_id)
+    w = _widget(session_db)
+    w.preselect_sequence("seq1")
+
+    assert w._people_table.cellWidget(0, 2).currentData() == "skel-m"
+    assert "last tracking run" in w._skeleton_source_label.text()
+
+
+def test_free_text_person_change_changes_the_preselection(qapp, session_db) -> None:
+    _make_trial(session_db)
+    _skeletons(session_db)
+    for n, name in enumerate(("Alice", "Bob")):
+        _make_detection_run_with_sequence(
+            session_db, detection_run_id=f"dr{n}", seq_id=f"seq{n}", capture_id="cap1",
+            trial_id="trial1", person_name=name, capture_person_id=None,
+        )
+    _make_tracking_run(session_db, "r", "seq1", "skel-m", "2026-02-02T12:00:00Z")
+    w = _widget(session_db)
+    skeleton = w._people_table.cellWidget(0, 2)
+    assert skeleton.currentData() is None and not w._run_btn.isEnabled()
+
+    w._people_table.cellWidget(0, 0).setCurrentIndex(1)  # Bob
+
+    assert skeleton.currentData() == "skel-m" and w._run_btn.isEnabled()
+    assert w._skeleton_source_label.text().startswith("Bob: skeleton of the last tracking run")

@@ -39,6 +39,7 @@ class TrackingJob:
     last_frame: int
     direction: str              # "forward" | "backward"
     max_dim: int = 1920
+    ledger: object = None       # FrameLedger: frame numbers are native ordinals
     status: str = "pending"     # pending | running | done | failed | cancelled
     masks_written: int = 0
     error: str = ""
@@ -177,6 +178,7 @@ class JobQueueRunner(QObject):
             direction=job.direction,
             max_dim=job.max_dim,
             model=self._cutie_model,    # None on first job; cached thereafter
+            ledger=job.ledger,
         )
         svid = job.shot_video_id
         self._worker.mask_ready.connect(

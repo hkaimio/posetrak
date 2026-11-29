@@ -55,6 +55,17 @@ class ReviewReadError(ValueError):
     """The requested frame cannot be shown as the ledger identifies it."""
 
 
+def _silence_ffmpeg_log():
+    """Restore PyAV's default of discarding FFmpeg's log messages.
+
+    A Python log callback, which importing torchvision installs, takes the
+    interpreter lock on FFmpeg's decoder threads. Seeking and freeing a decoder
+    wait for those threads while holding the lock, so a message logged at that
+    moment deadlocks the process.
+    """
+    av.logging.set_level(None)
+
+
 class ReviewDecoder:
     """Open container and decode position of one video. Confined to one thread."""
 
@@ -105,6 +116,7 @@ class ReviewDecoder:
         self._container, self._stream, self._stat = container, stream, before
 
     def close(self):
+        _silence_ffmpeg_log()  # also covers the later collection of the codec context
         if self._container is not None:
             self._container.close()
         self._container = self._stream = self._frames = self._position = None
@@ -142,6 +154,7 @@ class ReviewDecoder:
 
     def _frame(self, ordinal, cancelled):
         """The decoded frame of *ordinal*, from the cache or the file."""
+        _silence_ffmpeg_log()
         if self._refusal:
             raise ReviewReadError(self._refusal)
         if not 0 <= ordinal < len(self._pts):

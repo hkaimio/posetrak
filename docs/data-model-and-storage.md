@@ -502,6 +502,10 @@ index allows one open revision per segmentation run. Only closed revisions are v
 `posetrak.db.seg_revisions` (Python) and `SessionReader::load_seg_mask_blob` (C++) read a frame at a
 given revision.
 
+`frame_idx` identifies a frame the same way the capture's observations do: on a capture timed by a
+policy time map it is the native ordinal of the video (`posetrak.db.seg_revisions.NativeMaskFrames`),
+otherwise the OpenCV file frame index. The two are never converted into each other.
+
 Results derived from masks record the revision they read, resolved once when the job starts:
 `detection_runs.seg_quality_run_id` / `seg_revision` for runs whose boxes or heatmap gate come from masks,
 `tracking_run_persons.seg_quality_run_id` / `seg_mask_label` / `seg_revision` for a subject tracked with a

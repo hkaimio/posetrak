@@ -227,6 +227,7 @@ class _VideoRow(QWidget):
         self._mode_combo.setEnabled(False)
         self._mode_combo.blockSignals(False)
         self._calib_label.setText("")
+        self._calib_label.setToolTip("")
 
         if instance_id is None or self._db_context is None:
             return
@@ -276,28 +277,26 @@ class _VideoRow(QWidget):
         self._entry.camera_mode_id = mode_id
         self._entry.intrinsics_calibration_id = None
         self._calib_label.setText("")
+        self._calib_label.setToolTip("")
 
         if mode_id is None or self._db_context is None:
             return
 
-        # Look up default_intrinsics_calibration_id from the selected mode
-        conn = self._db_context._conn
-        row = conn.execute(
-            "SELECT default_intrinsics_calibration_id FROM camera_modes WHERE id = ?",
-            (mode_id,),
-        ).fetchone()
-        if row is None and self._db_context._registry_conn:
-            row = self._db_context._registry_conn.execute(
-                "SELECT default_intrinsics_calibration_id FROM camera_modes WHERE id = ?",
-                (mode_id,),
-            ).fetchone()
-
-        if row and row["default_intrinsics_calibration_id"]:
-            self._entry.intrinsics_calibration_id = row["default_intrinsics_calibration_id"]
-            self._calib_label.setText("calib ✓")
+        calib = self._db_context.default_calibration(mode_id)
+        if calib:
+            self._entry.intrinsics_calibration_id = calib["id"]
+            date = (calib["calibrated_at"] or "")[:10]
+            self._calib_label.setText(f"calib ✓ {date}".rstrip())
+            rms = calib["rms_error"]
+            self._calib_label.setToolTip("\n".join(filter(None, (
+                f"Default calibration of this mode: {calib['id']}",
+                None if rms is None else f"RMS error {rms:.3f} px",
+                calib["notes"],
+            ))))
             self._calib_label.setStyleSheet("color: green; font-size: 11px;")
         else:
             self._calib_label.setText("no calib")
+            self._calib_label.setToolTip("This camera mode has no default calibration.")
             self._calib_label.setStyleSheet("color: orange; font-size: 11px;")
 
     @staticmethod

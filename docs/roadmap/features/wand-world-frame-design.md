@@ -29,9 +29,9 @@ At the reference stop, compare the estimated orientations of all visible marker 
 
 ## Finding and confirming the reference stop
 
-Recommended first release: require an explicit floor-reference step at the start of an extrinsics take. The operator places the wand flat, holds it still for a few seconds, and makes it visible to at least two cameras. The scan proposes the longest suitable stationary interval, lists its time range and participating cameras, and shows the selected images and quality diagnostics in setup for confirmation. It refuses if no common interval meets the existing stationarity, clock-guard, marker-identity, and two-camera requirements. If several intervals qualify, show them ranked by common duration and coverage; do not guess when the operator has not confirmed one.
+Recommended first release: require an explicit floor-reference step at the start of an extrinsics take. The operator places the wand flat, holds it still for a few seconds, and makes it visible to at least two cameras. The scan proposes the suitable stationary intervals, earliest first, lists its time range and participating cameras, and shows the selected images and quality diagnostics in setup for confirmation. It refuses if no common interval meets the existing stationarity, clock-guard, marker-identity, and two-camera requirements. If several intervals qualify, the earliest is shown first; do not guess when the operator has not confirmed one.
 
-The existing stationary-run scan can identify candidates by requiring a run long enough to yield a shared guarded instant, then ranking common intersections by duration and camera coverage. The product requirement should be a minimum multi-second hold rather than reusing the 0.15 s extrinsics-stop floor. The exact floor should be chosen from observed frame cadence, timing guard, and marker visibility in reference captures, and displayed as a clear refusal reason when unmet.
+The existing stationary-run scan can identify candidates by requiring a run long enough to yield a shared guarded instant, then listing common intersections in time order. The product requirement should be a minimum multi-second hold rather than reusing the 0.15 s extrinsics-stop floor. The exact floor should be chosen from observed frame cadence, timing guard, and marker visibility in reference captures, and displayed as a clear refusal reason when unmet.
 
 Alternatives:
 
@@ -130,7 +130,7 @@ optional entered tape baselines, the rigid-shape statistic, per-stop residuals,
 support classes, per-camera excluded frame ranges/reasons, provisional
 intrinsics/guard flags and the ground-frame status. A stop may be excluded only with a non-empty reason;
 the panel reruns the service with that exclusion and requires the floor stop to
-be confirmed again. Ranked ground-stop proposals show their interval, camera
+be confirmed again. Ground-stop proposals, earliest first, show their interval, camera
 coverage, support and decoded-frame thumbnails. The operator explicitly confirms
 one proposal before rerunning the solve with that stop as an ordinary pose.
 

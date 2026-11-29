@@ -98,11 +98,11 @@ the pose rows.
 ## Ground-aligned candidates
 
 `extrinsics wand-video` also reports shared stationary intervals that last at
-least three seconds and cover at least two cameras. Proposals are ranked by
-duration, coverage, then time and include clock-support mix, pair spread, and the
+least three seconds and cover at least two cameras. Proposals are listed
+earliest first and include clock-support mix, pair spread, and the
 nearest stationary-run sample and marker IDs per camera. The operator must pass
-`--ground-stop <index-or-time>` to confirm that a proposal was the floor stop. A
-tie is reported; no proposal is implicitly selected. The selected frames are not
+`--ground-stop <index-or-time>` to confirm that a proposal was the floor stop; no
+proposal is implicitly selected. The selected frames are not
 observations of the bundle adjustment: confirming a floor stop does not change the
 solved camera positions relative to each other.
 
@@ -114,6 +114,11 @@ point and axes in body coordinates, the join-to-floor distance, uncertainty, and
 method. It never edits the old body
 revision. Without a confirmed stop or valid measured reference, the stored
 candidate remains explicitly in the camera-origin gauge.
+
+After composing the ground frame, the solve poses and the other proposals that fit
+the rigid wand are checked against the floor. A pose with a corner more than 5 cm
+below it means the chosen stop was probably raised; the candidate is still produced
+and carries a warning (`ground_frame.floor_check`).
 
 Ground diagnostics preserve the selected stop, body revision, transform, floor
 offset and uncertainty, rigid corner residuals, per-marker reconstructed plane

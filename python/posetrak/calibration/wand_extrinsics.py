@@ -27,9 +27,11 @@ from posetrak.calibration.marker_domain import ControlPoint, MarkerGroup, ObsPoi
 from posetrak.calibration.wand_ground_frame import (
     DEFAULT_MINIMUM_CAMERAS as DEFAULT_GROUND_MINIMUM_CAMERAS,
     DEFAULT_MINIMUM_HOLD_S as DEFAULT_GROUND_MINIMUM_HOLD_S,
+    DEFAULT_MAX_BODY_FIT_RMS_M,
     GroundFrameRefusal,
     build_ground_stop_proposals,
     camera_ground_diagnostics,
+    check_poses_above_floor,
     choose_ground_stop,
     compose_camera_poses,
     compute_ground_from_gauge,
@@ -718,8 +720,10 @@ def analyze_wand_capture(
         for frame in stop.frames:
             wanted[frame.camera].add(frame.address.ordinal)
     if chosen_ground_stop is not None:
-        for label, frame in chosen_ground_stop["per_camera"].items():
-            wanted[label].add(int(frame["frame_ordinal"]))
+        # The other proposals are checked against the chosen floor.
+        for proposal in ground_proposal["proposals"]:
+            for label, frame in proposal["per_camera"].items():
+                wanted[label].add(int(frame["frame_ordinal"]))
     exact = {label: {} for label in labels}
     for label in labels:
         row = by_label[label]
@@ -991,6 +995,17 @@ def analyze_wand_capture(
                     for row in camera_rows:
                         row["height_uncertainty_m"] = ground_diagnostics["height_uncertainty_m"]
                     ground_diagnostics["cameras"] = camera_rows
+                    other_poses = [(pose.time_s, pose) for pose in averaged_poses] + [
+                        (float(proposal["representative_s"]), WandPoseInput(
+                            0, 0.0, {label: exact[label][int(frame["frame_ordinal"])]
+                                     for label, frame in proposal["per_camera"].items()}, {}, {}))
+                        for proposal in ground_proposal["proposals"]
+                        if proposal["index"] != chosen_ground_stop["index"]
+                    ]
+                    ground_diagnostics["floor_check"] = check_poses_above_floor(
+                        _rigid_pose_points(other_poses, chosen.calibration, body_corners),
+                        ground_diagnostics,
+                    )
                     diagnostics["ground_frame"] = ground_diagnostics
                     diagnostics["coordinate_frame"] = "wand-ground"
     return WandCaptureAnalysis(chosen, one_frame, averaged, diagnostics, tuple(cameras),
@@ -1028,6 +1043,21 @@ def _triangulated_reference_points(pose, calibration, body_corners):
     if len(set(markers)) < 2:
         raise GroundFrameRefusal("reference stop must triangulate corners from at least two wand markers")
     return np.asarray(body_points), np.asarray(gauge_points), markers
+
+
+def _rigid_pose_points(timed_poses, calibration, body_corners):
+    """Triangulated corners of every pose that fits the rigid wand, with its time."""
+    result = []
+    for time_s, pose in timed_poses:
+        try:
+            body_points, gauge_points, _ = _triangulated_reference_points(
+                pose, calibration, body_corners)
+            residuals = fit_body_pose(body_points, gauge_points)[2]
+        except GroundFrameRefusal:
+            continue
+        if np.sqrt(np.mean(np.sum(residuals ** 2, axis=1))) <= DEFAULT_MAX_BODY_FIT_RMS_M:
+            result.append((time_s, gauge_points))
+    return result
 
 
 def _reference_marker_quality(body_points, gauge_points, marker_ids, rotation, translation):

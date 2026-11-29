@@ -154,3 +154,18 @@ def test_two_camera_floor_stop_is_offered_and_leaves_the_camera_solve_unchanged(
     # The floor is 0.25 m below the wand's join at world y = 1.0; cam-0 is at y = -0.3.
     heights = {row["camera"]: row["height_m"] for row in ground["cameras"]}
     assert heights["cam-0"] == pytest.approx(1.55, abs=1e-3)
+
+
+def test_floor_stop_above_other_wand_poses_is_flagged(analyze):
+    floor = analyze(ground_stop="time:2.0").diagnostics["ground_frame"]
+    stool = analyze(ground_stop="time:32.0").diagnostics["ground_frame"]
+
+    assert floor["floor_check"]["below"] == [] and "warning" not in floor["floor_check"]
+    # The twelve solve poses and the other proposal were all judged.
+    assert floor["floor_check"]["poses_checked"] == 13
+    assert stool["status"] == "ready"
+    [below] = stool["floor_check"]["below"]
+    assert below["time_s"] == 2.0
+    # Lowest corner of the floor-lying wand at world y = 1.2, the stool floor at 0.75.
+    assert below["below_floor_m"] == pytest.approx(0.45, abs=1e-3)
+    assert "probably not on the floor" in stool["floor_check"]["warning"]

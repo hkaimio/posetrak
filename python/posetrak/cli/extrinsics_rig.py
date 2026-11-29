@@ -769,8 +769,6 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
                 f"({row['duration_s']:.2f}s; {len(row['cameras'])} cameras; "
                 f"support={row['support_mix']}; pair spread={row['pair_spread_ms']:.2f}ms)"
             )
-        if proposal.get("top_rank_ambiguous") and ground_stop is None:
-            click.echo("Top ground-stop proposals are tied; none is selected without --ground-stop.")
         if not proposal.get("proposals"):
             click.echo(f"No ground-stop proposal: {proposal.get('refusal_reason')}")
         ground = summary.get("ground_frame", {})
@@ -784,6 +782,8 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
                     f"uncertainty={camera_row['height_uncertainty_m']:.3f}m "
                     f"axis tilt={camera_row['optical_axis_tilt_deg']:.2f}deg"
                 )
+            if ground["floor_check"].get("warning"):
+                click.echo(f"Warning: {ground['floor_check']['warning']}", err=True)
         click.echo(
             f"Selected {summary['used_stop_count']}/{summary['selected_stop_count']} stops; "
             f"support={summary['support_mix']}; averaging={summary['averaging_comparison']['selected']}"

@@ -413,7 +413,7 @@ class WandExtrinsicsDialog(QDialog):
         layout.addLayout(action_row)
         layout.addWidget(self._busy)
         layout.addWidget(self._status)
-        layout.addWidget(QLabel("Ranked floor-reference proposals (confirmation is required)"))
+        layout.addWidget(QLabel("Floor-reference proposals, earliest first (confirmation is required)"))
         layout.addLayout(proposal_row)
         layout.addWidget(self._proposal_note)
         layout.addWidget(self._preview_area)
@@ -736,6 +736,9 @@ class WandExtrinsicsDialog(QDialog):
         guard_source = str(diagnostics.get("guard_source", "timing bound unavailable"))
         timing = "provisional 15 ms guard; no independent physical timing bound was measured" \
             if "provisional" in guard_source.lower() else "timing guard available"
+        floor_warning = ground.get("floor_check", {}).get("warning")
+        if floor_warning:
+            suffix += f" Warning: {floor_warning}"
         self._status.setText(
             f"Candidate review: {coordinate_label}.{suffix} Intrinsics: {provisional}; "
             f"timing: {timing}. Nothing written."
@@ -814,6 +817,8 @@ class WandExtrinsicsDialog(QDialog):
         lines.append("Coordinate frame: ground-aligned" if analysis.diagnostics.get("coordinate_frame") == "wand-ground"
                      else "Coordinate frame: camera-origin")
         if ground.get("status") == "ready":
+            if ground.get("floor_check", {}).get("warning"):
+                lines.append(f"Warning: {ground['floor_check']['warning']}")
             lines.append("Camera heights / optical-axis tilts:")
             for camera in ground.get("cameras", []):
                 lines.append(f"  {camera['camera']}: {camera['height_m']:.3f} m / "

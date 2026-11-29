@@ -444,3 +444,18 @@ def test_closing_without_a_run_does_not_ask(qapp, dialog_inputs, stop_question, 
     close_window(dialog, way)
 
     assert not dialog.isVisible() and not stop_question.asked
+
+
+def test_candidate_review_shows_the_floor_warning(qapp, dialog_inputs):
+    dialog = _dialog(qapp, dialog_inputs)
+    analysis = _analysis()
+    analysis.diagnostics["coordinate_frame"] = "wand-ground"
+    analysis.diagnostics["ground_frame"] = {
+        "status": "ready", "cameras": [],
+        "floor_check": {"warning": "The chosen stop is probably not on the floor."},
+    }
+    dialog._on_analysis(analysis)
+
+    assert "probably not on the floor" in dialog._status.text()
+    assert "probably not on the floor" in dialog._summary.toPlainText()
+    dialog.close()

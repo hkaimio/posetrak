@@ -4958,21 +4958,19 @@ class PersonCropGridWidget(QWidget):
         layout.addWidget(self._main_splitter, stretch=1)
         if self._on_time_map:
             # What would address video frames by OpenCV frame index, not by native
-            # ordinal, stays off; exact decoding is too slow to play.
-            off = (
-                (self._show_seg,
-                 "The segmentation overlay is off on wand-timed sequences: masks are "
-                 "numbered by OpenCV frame index."),
-                (self._play_btn,
-                 "Playback is off on wand-timed sequences: exact decoding does not keep up."),
-            )
-            for widget, reason in off:
-                widget.setEnabled(False)
-                widget.setToolTip(reason)
-            reason_lbl = QLabel("\n".join(reason for _widget, reason in off))
+            # ordinal, stays off.
+            reason = ("The segmentation overlay is off on wand-timed sequences: masks are "
+                      "numbered by OpenCV frame index.")
+            self._show_seg.setEnabled(False)
+            self._show_seg.setToolTip(reason)
+            reason_lbl = QLabel(reason)
             reason_lbl.setWordWrap(True)
             reason_lbl.setStyleSheet("font-size: 10px; color: #888;")
             layout.addWidget(reason_lbl)
+            self._play_status = QLabel()
+            self._play_status.setWordWrap(True)
+            self._play_status.hide()
+            layout.addWidget(self._play_status)
             self._edit_refusal = QLabel()
             self._edit_refusal.setWordWrap(True)
             self._edit_refusal.setStyleSheet("color: #b00020;")
@@ -5093,6 +5091,8 @@ class PersonCropGridWidget(QWidget):
         self._repopulate_grid()
 
     def _set_edit_mode(self, enabled: bool) -> None:
+        if enabled:
+            self._stop_play()
         self._edit_mode = enabled
         if not enabled:
             self._sel_kp_indices = set()
@@ -5199,7 +5199,9 @@ class PersonCropGridWidget(QWidget):
             return frame_idx
         cell = self._cells[cam_idx]
         refusal = ""
-        if cell.drawn_frame != frame_idx or cell._canvas._pixmap is None:
+        if self._playback is not None and self._playback.is_playing:
+            refusal = "Not edited: pause playback first."
+        elif cell.drawn_frame != frame_idx or cell._canvas._pixmap is None:
             refusal = (f"Not edited: the image of {cam['label']} frame {frame_idx} "
                        "is not on screen.")
         if self._edit_refusal is not None:
@@ -5278,6 +5280,7 @@ class PersonCropGridWidget(QWidget):
 
     def shutdown(self) -> None:
         """Stop the frame decoder threads. Safe to call more than once."""
+        self._stop_play()
         if self._on_time_map:
             self._stop_hand_redetect()
         if self._frame_service is not None:
@@ -6607,10 +6610,12 @@ class PersonCropGridWidget(QWidget):
 
     def _toggle_play(self) -> None:
         """Play at real-time speed, dropping frames as needed (each tick moves
-        by the wall-clock time since the last one)."""
+        by the wall-clock time since the last one). On a time map every camera's
+        exact frame is shown, see ``PolicyPlayback``."""
         import time
 
         if self._on_time_map:
+            self._toggle_policy_play()
             return
         if self._play_timer is not None and self._play_timer.isActive():
             self._play_timer.stop()
@@ -6644,8 +6649,88 @@ class PersonCropGridWidget(QWidget):
             return
         self._slider.setValue(value)
 
+    # -- playback on a time map -----------------------------------------
+
+    _playback = None  # PolicyPlayback, made at the first Play
+
+    def _toggle_policy_play(self) -> None:
+        from app.setup.policy_scrub import PAUSE_TEXT, PLAY_WIDTH, PolicyPlayback
+
+        if self._playback is not None and self._playback.is_playing:
+            self._playback.pause()
+            return
+        if self._slider is None or self._frame_service is None:
+            return
+        if self._playback is None:
+            self._playback = PolicyPlayback(self._request_play, self._present_play, self)
+            self._playback.status.connect(self._show_play_status)
+            self._playback.stopped.connect(self._on_play_stopped)
+            self._frame_service.frame_ready.connect(self._on_play_frame)
+            self._frame_service.frame_missing.connect(self._on_play_refusal)
+        self._frame_service.set_max_width(PLAY_WIDTH)
+        self._play_btn.setText(PAUSE_TEXT)
+        self._playback.start(self._current_t, self._t_start + self._slider.maximum() / 1000.0)
+
+    def _play_value(self, time_s: float) -> int:
+        return max(0, min(round((time_s - self._t_start) * 1000), self._slider.maximum()))
+
+    def _request_play(self, time_s: float) -> set:
+        # The slider counts milliseconds: ask for the frames of the time it will show.
+        shown_s = self._t_start + self._play_value(time_s) / 1000.0
+        waiting = set()
+        for cam in self._cameras:
+            svid = cam["shot_video_id"]
+            ordinal = self._sync_table.lookup(shown_s, svid)
+            if ordinal is None or self._frame_service.is_unavailable(svid):
+                continue
+            if self._frame_service.is_missing(svid, ordinal):
+                self._stop_play_refused(svid, ordinal)
+                break
+            if not self._frame_service.request(svid, ordinal):
+                waiting.add((svid, ordinal))
+        return waiting
+
+    def _present_play(self, time_s: float) -> None:
+        self._slider.setValue(self._play_value(time_s))
+
+    def _on_play_frame(self, svid: str, ordinal: int) -> None:
+        self._playback.arrived((svid, ordinal))
+
+    def _on_play_refusal(self, svid: str, ordinal: int) -> None:
+        if self._playback.awaits((svid, ordinal)):
+            self._stop_play_refused(svid, ordinal)
+
+    def _stop_play_refused(self, svid: str, ordinal: int) -> None:
+        label = next(c["label"] for c in self._cameras if c["shot_video_id"] == svid)
+        reason = self._frame_service.failure(svid, ordinal)
+        self._playback.stop(f"{label} frame {ordinal}: {reason}")
+
+    def _show_play_status(self, text: str) -> None:
+        self._play_status.setText(text)
+        self._play_status.setVisible(bool(text))
+
+    def _on_play_stopped(self, reason: str) -> None:
+        """Return to full resolution on the time shown."""
+        from app.setup.policy_scrub import PLAY_TEXT
+
+        self._play_btn.setText(PLAY_TEXT)
+        self._show_play_status(f"Playback stopped: {reason}" if reason else "")
+        self._frame_service.set_max_width(None)
+        self._load_frame(self._current_t)
+
+    def _stop_play(self) -> None:
+        """Stop playback on a time map at once."""
+        if self._playback is not None:
+            self._playback.stop()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._stop_play()
+        super().hideEvent(event)
+
     def _on_slider(self, value: int) -> None:
         self._current_t = self._t_start + value / 1000.0
+        if self._playback is not None and not self._playback.presenting:
+            self._stop_play()  # a seek by the user
         if self._edit_refusal is not None:
             self._edit_refusal.hide()
         if self._time_label is not None:
@@ -6664,6 +6749,7 @@ class PersonCropGridWidget(QWidget):
         """Seek to an absolute timestamp without re-emitting time_changed."""
         if self._slider is None:
             return
+        self._stop_play()
         ms = int((t - self._t_start) * 1000)
         ms = max(0, min(ms, self._slider.maximum()))
         self._slider.blockSignals(True)
@@ -6676,6 +6762,7 @@ class PersonCropGridWidget(QWidget):
 
     def set_tracking_run(self, run_id: str | None) -> None:
         """Load tracking run overlay data; called by PersonPanel when run selection changes."""
+        self._stop_play()
         if self._on_time_map and self._sync_table is not None:
             refusal = self._use_run_timing(run_id)
             if refusal:

@@ -399,6 +399,7 @@ class RunDetectionDialog(QDialog):
                 bar.setValue(0)
                 state = QLabel("")
                 state.setMinimumWidth(190)
+                state.setWordWrap(True)
                 grid.addWidget(name, row, 0)
                 grid.addWidget(bar, row, 1)
                 grid.addWidget(state, row, 2)
@@ -574,10 +575,9 @@ class RunDetectionDialog(QDialog):
         self._frame_bar.setValue(pct)
         self._frame_label.setText(msg)
 
-    def _on_preparing(self, label: str, verified: bool) -> None:
+    def _on_preparing(self, label: str, text: str) -> None:
         if label in self._camera_rows:
-            self._camera_rows[label][1].setText(
-                "verified, waiting for frames" if verified else "verifying video…")
+            self._camera_rows[label][1].setText(text)
 
     def _on_camera_frames(self, label: str, done: int, total: int) -> None:
         if label in self._camera_rows:

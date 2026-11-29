@@ -334,10 +334,14 @@ def cmd_run(
     def on_camera_done(n_done: int, n_total: int) -> None:
         click.echo(f"\nCamera {n_done}/{n_total} done", err=True)
 
+    def on_prepare(cam_label: str, text: str) -> None:
+        click.echo(f"  {cam_label}  {text}", err=True)
+
     if parallel:
-        result = pipeline.run_parallel(max_workers=max_workers, on_camera_done=on_camera_done)
+        result = pipeline.run_parallel(max_workers=max_workers, on_camera_done=on_camera_done,
+                                       on_prepare=on_prepare)
     else:
-        result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done)
+        result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done, on_prepare=on_prepare)
     click.echo("", err=True)
 
     click.echo(result.detection_run_id)
@@ -447,7 +451,8 @@ def _run_pose_detection(
     if not pipeline.cameras:
         fail("No cameras with sync data for this time range.")
 
-    result = pipeline.run(on_progress=on_progress)
+    result = pipeline.run(
+        on_progress=on_progress, on_prepare=lambda cam, text: click.echo(f"  {cam}  {text}", err=True))
     click.echo("", err=True)  # newline after progress
     if summary := result.mask_coverage_summary():
         click.echo(summary, err=True)

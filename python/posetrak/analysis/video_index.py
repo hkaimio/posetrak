@@ -17,6 +17,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+import sqlite3
 import struct
 import time
 
@@ -26,8 +27,8 @@ from posetrak.db import video_indexes as storage
 from posetrak.ffmpeg_log import silent_ffmpeg_log
 
 from .decoder_configuration import DecoderConfiguration
-from .native_source import PRODUCER, ledger_of, source_hash
-from .native_video import NoPresentationTime, VideoFrames
+from .native_source import PRODUCER, NativeIndex, NativeView, ledger_of, source_hash
+from .native_video import FrameIdentity, NoPresentationTime, VideoFrames
 
 _IDENTITY_EDIT = (0, 1, 0)  # media time, rate integer part, rate fraction
 
@@ -174,6 +175,44 @@ def _hash(path, cancelled):
     return source_hash(path, cancelled), time.monotonic() - started
 
 
+class _Observation:
+    """What a sequential decode of a file has to collect to prove an index of it.
+
+    Create it before the file is first hashed: its file state is the one the
+    file must still have when the index is made.
+    """
+
+    def __init__(self, path):
+        if not Path(path).is_absolute() or not Path(path).is_file():
+            raise VideoIndexRefused(Refusal.MISSING_FILE, f"No file at the absolute path {path}")
+        self.path, self.before = path, file_state(path)
+        self.edit_list = edit_list_kind(path)
+        self.packets = []  # (pts, time base, key frame, byte offset, discard, corrupt)
+        with av.open(str(path)) as container, silent_ffmpeg_log():
+            if not container.streams.video:
+                raise VideoIndexRefused(Refusal.UNREADABLE, "No video stream")
+            stream = container.streams.video[0]
+            self.described = (stream.index, container.format.name, stream.codec_context.name,
+                              stream.time_base, stream.codec_context.pix_fmt)
+            self.expected_frames = stream.frames
+
+    def on_packet(self, p):
+        self.packets.append(
+            (p.pts, p.time_base, p.is_keyframe, p.pos, p.is_discard, p.is_corrupt))
+
+    def index(self, sha256, rows, keys):
+        """The index of the decoded *rows* and the number of differing key-frame flags."""
+        if file_state(self.path) != self.before:
+            raise VideoIndexRefused(Refusal.SOURCE_CHANGED, "File changed while it was being indexed")
+        offsets, disagreements = _prove(rows, keys, self.packets, self.expected_frames)
+        index = storage.StreamIndex(
+            sha256, *self.described, PRODUCER, "native-v1", rows[0].width, rows[0].height,
+            ledger_of(sha256, rows).id, self.edit_list,
+            tuple(storage.IndexFrame(r.ordinal, r.pts, r.time_base, key, offset)
+                  for r, key, offset in zip(rows, keys, offsets)))
+        return index, disagreements
+
+
 def build_index(path, *, expected_sha256=None, cancelled=lambda: False,
                 progress=lambda phase, done, total: None) -> BuildResult:
     """Index a video file by hashing it, decoding it completely and hashing it again.
@@ -190,19 +229,8 @@ def build_index(path, *, expected_sha256=None, cancelled=lambda: False,
     OSError
         If the file cannot be read.
     """
-    if not Path(path).is_absolute() or not Path(path).is_file():
-        raise VideoIndexRefused(Refusal.MISSING_FILE, f"No file at the absolute path {path}")
-    before = file_state(path)
-    edit_list = edit_list_kind(path)
-    packets = []  # (pts, time base, key frame, byte offset, discard, corrupt)
     try:
-        with av.open(str(path)) as container, silent_ffmpeg_log():
-            if not container.streams.video:
-                raise VideoIndexRefused(Refusal.UNREADABLE, "No video stream")
-            stream = container.streams.video[0]
-            described = (stream.index, container.format.name, stream.codec_context.name,
-                         stream.time_base, stream.codec_context.pix_fmt)
-            expected = stream.frames
+        observation = _Observation(path)
         progress("hashing", 0, 0)
         sha256, first_hash = _hash(path, cancelled)
         if expected_sha256 not in (None, sha256):
@@ -211,13 +239,12 @@ def build_index(path, *, expected_sha256=None, cancelled=lambda: False,
         started = time.monotonic()
         source = VideoFrames(
             path, "index", cancelled=cancelled, decoder_config=DecoderConfiguration.for_machine(),
-            on_packet=lambda p: packets.append(
-                (p.pts, p.time_base, p.is_keyframe, p.pos, p.is_discard, p.is_corrupt)))
+            on_packet=observation.on_packet)
         keys = []
         with closing(iter(source)) as frames:
             for frame in frames:
                 keys.append(frame.key_frame)
-                progress("decoding", len(keys), expected)
+                progress("decoding", len(keys), observation.expected_frames)
         decode_seconds = time.monotonic() - started
     except (VideoIndexRefused, InterruptedError):
         raise
@@ -231,16 +258,11 @@ def build_index(path, *, expected_sha256=None, cancelled=lambda: False,
         raise VideoIndexRefused(Refusal.UNSUPPORTED_VIEW, str(error)) from error
     progress("hashing", 0, 0)
     after_sha256, second_hash = _hash(path, cancelled)
-    if after_sha256 != sha256 or file_state(path) != before:
+    if after_sha256 != sha256:
         raise VideoIndexRefused(Refusal.SOURCE_CHANGED, "File changed while it was being indexed")
-    rows = source.index
-    offsets, disagreements = _prove(rows, keys, packets, expected)
-    index = storage.StreamIndex(
-        sha256, *described, PRODUCER, "native-v1", rows[0].width, rows[0].height,
-        ledger_of(sha256, rows).id, edit_list,
-        tuple(storage.IndexFrame(r.ordinal, r.pts, r.time_base, key, offset)
-              for r, key, offset in zip(rows, keys, offsets)))
-    return BuildResult(index, before, disagreements, first_hash + second_hash, decode_seconds)
+    index, disagreements = observation.index(sha256, source.index, keys)
+    return BuildResult(index, observation.before, disagreements, first_hash + second_hash,
+                       decode_seconds)
 
 
 def _prove(rows, keys, packets, expected):
@@ -308,9 +330,75 @@ def verified_index(session, video_id, *, evidence=False, cancelled=lambda: False
         if evidence and (source_hash(path, cancelled) != index.sha256
                          or file_state(path) != location):
             return stale("file content differs from the indexed content")
+    except InterruptedError:  # an OSError, but says nothing about the file
+        raise
     except OSError as error:
         return stale(f"file cannot be read: {error}")
     return IndexLookup(IndexStatus.VERIFIED, stored=stored)
+
+
+_NOT_STORABLE = (ValueError, OSError, sqlite3.Error, av.FFmpegError)
+
+
+class SessionIndexProvider:
+    """The session's verified video indexes, as a ``NativeSource`` index provider.
+
+    Nothing here makes a scan fail: what cannot be loaded or stored is reported
+    as a reason, and the file is decoded as without an index. Use it from the
+    thread that owns *session*.
+    """
+
+    def __init__(self, session):
+        self.session = session
+
+    def load(self, video_id, path, cancelled):
+        try:
+            found = verified_index(self.session, video_id, evidence=True, cancelled=cancelled)
+        except (ValueError, sqlite3.Error) as error:
+            return None, str(error)
+        if found.status != IndexStatus.VERIFIED:
+            return None, found.reason
+        stored = found.stored.index
+        if Path(found.stored.location.path) != Path(path):
+            return None, "the scanned file is not the video's verified file"
+        rows = tuple(
+            FrameIdentity(video_id, f.ordinal, f.pts, f.time_base, stored.width, stored.height)
+            for f in stored.frames)
+        ledger = ledger_of(stored.sha256, rows)
+        if ledger.id != stored.ledger_id:
+            return None, "the stored frames do not reproduce their ledger"
+        return NativeIndex(video_id, ledger, NativeView(stored.width, stored.height), rows), ""
+
+    def record(self, video_id, path):
+        return _SessionRecording(self.session, video_id, path)
+
+
+class _SessionRecording:
+    def __init__(self, session, video_id, path):
+        self.session, self.video_id = session, video_id
+        self.observation, self.refusal = None, ""
+        try:
+            # The index is bound to the path as the session spells it.
+            recorded = storage.capture_video_file(session, video_id)[0]
+            if Path(recorded) != Path(path):
+                raise ValueError("the scanned file is not the video's file")
+            self.observation = _Observation(recorded)
+        except _NOT_STORABLE as error:
+            self.refusal = str(error)
+
+    def on_packet(self, packet):
+        if self.observation is not None:
+            self.observation.on_packet(packet)
+
+    def publish(self, source_sha256, identities, key_frames):
+        if self.observation is None:
+            return self.refusal
+        try:
+            index, _ = self.observation.index(source_sha256, identities, key_frames)
+            storage.store_index(self.session, self.video_id, index, self.observation.before)
+        except _NOT_STORABLE as error:
+            return str(error)
+        return ""
 
 
 def check_parity(session, stored: storage.StoredIndex, *, cancelled=lambda: False,

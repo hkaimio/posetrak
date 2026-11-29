@@ -167,3 +167,23 @@ def test_public_marker_pipeline_refuses_unsupported_bridge_before_native_scan(tm
         with pytest.raises(RecordingError) as caught:pipeline.run()
         assert caught.value.code=='unsupported_boundary'
         assert conn.execute('SELECT count(*) FROM detection_runs').fetchone()[0]==0
+
+
+def test_second_marker_run_uses_the_stored_frame_lists_and_detects_the_same(tmp_path):
+    f=seed_recording_session(tmp_path)
+    with sqlite3.connect(f.path) as conn:
+        conn.row_factory=sqlite3.Row
+        said=[]
+        def detect():
+            said.clear()
+            public=MarkerDetectionPipeline(conn,'capture',f.config_id,0,2.39,marker_ids=['10','11','12'],
+                dictionary='DICT_4X4_1000',capture_object_id=f.object_id,marker_body_definition_id='body')
+            run_id=public.run(on_prepare=lambda camera,text:said.append(text)).detection_run_id
+            return [tuple(r) for r in conn.execute('SELECT shot_video_id,video_frame,keypoints '
+                'FROM detection_keypoints WHERE detection_run_id=? ORDER BY 1,2',(run_id,))]
+        first=detect()
+        assert 'checking video (first time only)' in said
+        assert 'using stored frame list' not in said
+        assert detect()==first!=[]
+        assert 'using stored frame list' in said
+        assert 'checking video (first time only)' not in said

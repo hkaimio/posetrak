@@ -479,14 +479,17 @@ class MarkerDetectionPipeline:
         self,
         on_progress: ProgressCallback | None = None,
         on_camera_done: Callable[[int, int], None] | None = None,
+        on_prepare: Callable[[str, str], None] | None = None,
     ) -> MarkerPipelineResult:
+        """*on_prepare* is called with (camera, text) while a policy run establishes its frame lists."""
         if self._policy_job is not None:
             from .policy_markers import MarkerRunSettings, run_native_markers
             settings=MarkerRunSettings(tuple(self._marker_ids),self._dictionary,self._time_start_s,self._time_end_s,
                 self._frame_step,self._min_marker_perimeter_rate,self._trial_id,self._capture_object_id,self._marker_body_definition_id)
             result=run_native_markers(self._session,self._policy_job,self._detector,settings,
                 decoder_config=self._decoder_config,
-                cancelled=self._stop_event.is_set,progress=on_progress,camera_done=on_camera_done)
+                cancelled=self._stop_event.is_set,progress=on_progress,camera_done=on_camera_done,
+                prepare=on_prepare)
             return MarkerPipelineResult(result.run_id,list(result.cameras),result.frames,result.status)
         dot_detection_config = None
         if self._detect_dots_for_cameras:
@@ -680,6 +683,7 @@ class MarkerDetectionPipeline:
         self,
         max_workers: int | None = None,
         on_camera_done: Callable[[int, int], None] | None = None,
+        on_prepare: Callable[[str, str], None] | None = None,
     ) -> MarkerPipelineResult:
         """Camera-level parallel variant of run() -- one process per camera
         via ProcessPoolExecutor, cameras being the natural parallel unit
@@ -717,7 +721,7 @@ class MarkerDetectionPipeline:
         """
         if self._policy_job is not None:
             _log.info("Policy marker jobs use the cancellable sequential native source")
-            return self.run(on_camera_done=on_camera_done)
+            return self.run(on_camera_done=on_camera_done, on_prepare=on_prepare)
         session_path = self._resolve_session_path()
         dot_detection_config = None
         if self._detect_dots_for_cameras:

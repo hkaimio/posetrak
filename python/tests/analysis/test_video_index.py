@@ -75,6 +75,17 @@ def session_with(tmp_path, *paths, sha256=None):
     return conn
 
 
+def repeat_times(path, out, pts):
+    """Rewrite the packet times; the encoder itself refuses a repeated one."""
+    with av.open(str(path)) as source, av.open(str(out), "w") as target:
+        stream = target.add_stream_from_template(source.streams.video[0])
+        for stamp, packet in zip(pts, (p for p in source.demux(video=0) if p.size)):
+            packet.time_base = Fraction(1, 30)
+            packet.pts = packet.dts = stamp
+            packet.stream = stream
+            target.mux(packet)
+
+
 def test_index_equals_the_native_ledger_in_presentation_order(good_video):
     result = service.build_index(good_video)
     native = NativeSource(good_video, "v", decoder_config=DecoderConfiguration.for_machine()).scan()
@@ -131,15 +142,8 @@ def test_packet_without_a_decoded_frame_is_a_mismatch():
 def test_duplicate_pts_is_refused(tmp_path):
     pts = [*range(10), 9, *range(10, 20)]
     path = write_video(tmp_path / "duplicate.mkv", codec="ffv1", pts=range(len(pts)))
-    # Rewrite the packet times; the encoder itself refuses a repeated one.
     out = tmp_path / "repeated.mkv"
-    with av.open(str(path)) as source, av.open(str(out), "w") as target:
-        stream = target.add_stream_from_template(source.streams.video[0])
-        for stamp, packet in zip(pts, (p for p in source.demux(video=0) if p.size)):
-            packet.time_base = Fraction(1, 30)
-            packet.pts = packet.dts = stamp
-            packet.stream = stream
-            target.mux(packet)
+    repeat_times(path, out, pts)
     assert refusal(out) == Refusal.DUPLICATE_PTS
 
 
@@ -249,3 +253,79 @@ def test_cli_builds_checks_and_refuses_a_changed_copy(good_video, tmp_path):
     result = run("video0")
     assert result.exit_code == 1 and "refused: hash_mismatch" in result.output
     assert run("nothing").exit_code == 1
+
+
+def scan_with_provider(conn, path, **kwargs):
+    said = []
+    source = NativeSource(path, "video0", index_provider=service.SessionIndexProvider(conn), **kwargs)
+    return source.scan(report=said.append), said
+
+
+def forbid_decoding(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("decoded")
+
+    monkeypatch.setattr("posetrak.analysis.native_source.VideoFrames", refuse)
+
+
+@pytest.mark.parametrize("options", [{"use_editlist": "0"}, {}], ids=["b-frames", "edit-list"])
+def test_scan_stores_the_index_and_then_returns_it_without_decoding(tmp_path, monkeypatch, options):
+    path = write_video(tmp_path / "v.mp4", options=options)
+    conn = session_with(tmp_path, path)
+    full = NativeSource(path, "video0").scan()
+    first, said = scan_with_provider(conn, path)
+    assert first == full
+    assert said[1:] == ["checking video (first time only)", "frame list stored for next time"]
+    assert storage.load_index(conn, "video0").index == service.build_index(path).index
+
+    forbid_decoding(monkeypatch)
+    second, said = scan_with_provider(conn, path)
+    assert second == full and said[-1] == "using stored frame list"
+
+
+def test_scan_of_a_changed_file_says_why_and_decodes_again(good_video, tmp_path):
+    path = copy(good_video, tmp_path / "v.mp4")
+    conn = session_with(tmp_path, path)
+    first, _ = scan_with_provider(conn, path)
+    # Same size and time, other bytes: only the full hash sees it.
+    stat = path.stat()
+    data = bytearray(path.read_bytes())
+    data[-20] ^= 1
+    path.write_bytes(data)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    changed, said = scan_with_provider(conn, path)
+    assert changed == NativeSource(path, "video0").scan() != first
+    assert said[1] == ("stored frame list not used: file content differs from the indexed "
+                       "content; checking video")
+    assert said[-1] == "frame list stored for next time"
+
+
+def test_scan_of_a_video_the_index_refuses_is_unchanged_and_says_why(tmp_path):
+    pts = [*range(10), 9, *range(10, 20)]
+    source = write_video(tmp_path / "duplicate.mkv", codec="ffv1", pts=range(len(pts)))
+    path = tmp_path / "repeated.mkv"
+    repeat_times(source, path, pts)
+    conn = session_with(tmp_path, path)
+    for _ in range(2):
+        index, said = scan_with_provider(conn, path)
+        assert index == NativeSource(path, "video0").scan()
+        assert said[-1].startswith("frame list not stored: duplicate_pts")
+        assert storage.load_index(conn, "video0") is None
+
+
+def test_scan_of_another_file_neither_uses_nor_replaces_the_index(good_video, tmp_path):
+    conn = session_with(tmp_path, good_video)
+    scan_with_provider(conn, good_video)
+    stored = storage.load_index(conn, "video0")
+    other = copy(good_video, tmp_path / "other.mp4")
+    _, said = scan_with_provider(conn, other)
+    assert "not the video's verified file" in said[1] and "not stored" in said[-1]
+    assert storage.load_index(conn, "video0") == stored
+
+
+def test_cancel_during_the_evidence_hash(good_video, tmp_path, monkeypatch):
+    conn = session_with(tmp_path, good_video)
+    scan_with_provider(conn, good_video)
+    forbid_decoding(monkeypatch)
+    with pytest.raises(InterruptedError):
+        scan_with_provider(conn, good_video, cancelled=lambda: True)

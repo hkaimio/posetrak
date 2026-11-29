@@ -224,7 +224,7 @@ CREATE TABLE IF NOT EXISTS capture_videos (
     intrinsics_calibration_id TEXT,          -- references registry: intrinsics_calibrations(id); calibration used for this video; NULL if none chosen
     collected_at              TEXT,          -- ISO 8601 UTC time the file was copied from the camera; NULL for files added by hand
     source_path               TEXT,          -- where the file was on the camera ('100GOPRO/GX010038.MP4'); NULL if it was not copied from a camera
-    sha256                    TEXT,          -- SHA-256 of the copied file as received from the camera; NULL if not computed
+    sha256                    TEXT,          -- SHA-256 (lowercase hex) of the file: of the bytes received from the camera, or computed from the file on disk after it was added; NULL if not computed yet
     verify_status             TEXT,          -- what the check of the file against the capture found: 'ok', 'mode_mismatch', 'mode_assumed', 'mode_unknown' or 'unreadable'; NULL if not checked
     verify_notes              TEXT           -- explanation of verify_status for a person; NULL if none
 );

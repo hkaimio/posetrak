@@ -85,7 +85,7 @@ def test_shows_what_will_be_read_and_excludes_incomplete_videos(
     assert row[0] == "cam 1" and row[2] == "v1.bin" and row[3] == "100"
     assert table.item(1, 2).toolTip().endswith("v1.bin") and len(table.item(1, 2).toolTip()) > 6
     assert row[4].endswith(" s") and row[6] == "unknown"
-    assert row[7] == "file hash (SHA-256) not recorded"
+    assert row[7] == "file hash (SHA-256) not recorded; press Check files now"
     assert table.item(1, 0).checkState() == Qt.CheckState.Unchecked
     assert not table.item(1, 0).flags() & Qt.ItemFlag.ItemIsEnabled
     assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v2"]

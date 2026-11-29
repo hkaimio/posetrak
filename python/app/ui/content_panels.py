@@ -943,6 +943,14 @@ class CapturePanel(QWidget):
         else:
             root.addWidget(QLabel("No videos attached to this capture."), 1)
 
+        if videos:
+            from app.setup.video_hash import VideoHashRow, video_hasher
+
+            video_hasher().check(self._conn, self._capture_id)
+            root.addWidget(VideoHashRow(
+                self._conn, self._capture_id,
+                {c.shot_video_id: c.label for c in self._video_cells}, parent=self))
+
         # Default tracker config (config-improvements design doc, phase 3)
         from app.pose.run_tracker import build_default_config_row
         root.addWidget(build_default_config_row(self._conn, capture_id=self._capture_id, parent=self))

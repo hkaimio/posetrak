@@ -366,6 +366,7 @@ class MainWindow(QMainWindow):
         from app.setup.page_persons import PersonsPage
         from app.setup.page_shots import ShotsPage
         from app.setup.page_sync import SyncPage
+        from app.setup.video_hash import video_hasher
 
         wizard = QWizard(self)
         wizard.setWindowTitle("New Capture")
@@ -398,7 +399,13 @@ class MainWindow(QMainWindow):
         wizard.addPage(ExtrinsicsPage())
         wizard.addPage(PersonsPage())
 
-        if wizard.exec() == QWizard.DialogCode.Accepted:
+        accepted = wizard.exec() == QWizard.DialogCode.Accepted
+        # A cancelled page leaves its transaction open, which would hide what the
+        # file check writes. Captures committed by earlier pages stay.
+        wizard.db_context.rollback_page()
+        for capture_id in wizard.new_shot_ids:
+            video_hasher().check(self._session_conn, capture_id)
+        if accepted:
             self._tree.reload()
 
     def _show_capture(self, capture_id: str) -> None:

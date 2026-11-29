@@ -52,13 +52,16 @@ def read_target(path):
     return document, {}
 
 
+NO_HASH = "file hash (SHA-256) not recorded"
+
+
 def source_problems(video):
     """What the capture lacks to analyze this ``WandVideo``; empty when complete."""
     problems = []
     if video.camera_model is None:
         problems.append("camera mode or intrinsics not recorded")
     if not video.sha256:
-        problems.append("file hash (SHA-256) not recorded")
+        problems.append(NO_HASH)
     if not Path(video.path).is_absolute():
         problems.append("stored file path is not absolute")
     elif not Path(video.path).is_file():

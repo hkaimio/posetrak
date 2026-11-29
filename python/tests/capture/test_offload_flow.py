@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,21 @@ def test_the_new_recordings_are_copied_and_registered_after_the_capture_stops(ma
     view = rig.ctl.snapshot()["offload"]
     assert not view["busy"] and all(c["state"] == "done" and c["files_done"] == 1 for c in view["cameras"].values())
     assert rig.ctl.alerts == []
+
+
+def test_a_file_copied_earlier_is_hashed_when_it_is_registered_again(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        rig.ctl.offload_now()  # the files are there already, so nothing is copied
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    rows = rig.videos_in_session()
+    assert len(rows) == 4
+    assert all(r["sha256"] == hashlib.sha256(Path(r["file_path"]).read_bytes()).hexdigest() for r in rows)
 
 
 def test_nothing_is_copied_unless_asked_to(make) -> None:

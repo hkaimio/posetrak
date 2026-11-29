@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from app.setup.job_runner import BackgroundJob
 from app.setup.solutions_dialog import SupportView, _button, _label, _table
+from app.setup.video_hash import HashStatus, VideoHashRow, hash_text, video_hasher
 from posetrak.analysis import wand_demonstrator
 from posetrak.db.wand_analysis import list_wand_videos
 
@@ -75,6 +76,7 @@ class CreateWandSyncDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Create wand sync")
         self.resize(1100, 800)
+        self._conn = conn
         self._session_path = Path(session_path)
         self._capture_id = capture_id
         self._labels = camera_labels
@@ -106,6 +108,7 @@ class CreateWandSyncDialog(QDialog):
         self._fill_videos()
         self.video_table.itemChanged.connect(self._on_item_changed)
         layout.addWidget(self.video_table)
+        layout.addWidget(VideoHashRow(conn, capture_id, camera_labels, parent=page))
 
         row = QHBoxLayout()
         self.output_edit = QLineEdit()
@@ -148,6 +151,7 @@ class CreateWandSyncDialog(QDialog):
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._show_elapsed)
+        video_hasher().changed.connect(self._refresh_videos)
         self._update()
 
     # -- inputs ----------------------------------------------------------
@@ -157,6 +161,9 @@ class CreateWandSyncDialog(QDialog):
         for r, video in enumerate(self._videos):
             path = Path(video.path)
             problems = wand_demonstrator.source_problems(video)
+            if not video.sha256:
+                at = problems.index(wand_demonstrator.NO_HASH)
+                problems[at] = hash_text(video_hasher().state(self._conn, video.video_id))
             duration = video.duration_s
             cells = (
                 self._labels.get(video.video_id, video.camera_id),
@@ -179,6 +186,28 @@ class CreateWandSyncDialog(QDialog):
             else:
                 first.setFlags(first.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 first.setCheckState(Qt.CheckState.Checked)
+
+    def _refresh_videos(self):
+        """Show the videos as they are now, keeping the user's ticks and the progress."""
+        if self._job is not None:
+            return  # the table shows the running analysis; refreshed when it ends
+        table = self.video_table
+        unticked, progress = set(), {}
+        for r, video in enumerate(self._videos):
+            first = table.item(r, 0)
+            usable = first.flags() & Qt.ItemFlag.ItemIsEnabled
+            if usable and first.checkState() == Qt.CheckState.Unchecked:
+                unticked.add(video.video_id)
+            progress[video.video_id] = table.item(r, _PROGRESS).text()
+        self._videos = list_wand_videos(self._conn, self._capture_id)
+        table.blockSignals(True)
+        self._fill_videos()
+        for r, video in enumerate(self._videos):
+            if video.video_id in unticked:
+                table.item(r, 0).setCheckState(Qt.CheckState.Unchecked)
+            table.item(r, _PROGRESS).setText(progress.get(video.video_id, ""))
+        table.blockSignals(False)
+        self._update()
 
     def chosen_videos(self):
         return [video for r, video in enumerate(self._videos)
@@ -238,6 +267,12 @@ class CreateWandSyncDialog(QDialog):
                     f"{_REAL_TIME_FACTOR[1]:g} × real time per file, up to {_WORKERS} at once).")
             text = (f"Heavy job: decodes {len(chosen)} file(s) completely, {total} of video. "
                     f"{time_text} Do not run another video job at the same time.")
+        states = [video_hasher().state(self._conn, v.video_id)
+                  for v in self._videos if not v.sha256]
+        checking = sum(bool(s) and s.status in (HashStatus.QUEUED, HashStatus.CHECKING)
+                       for s in states)
+        if checking:
+            text += f" {checking} file(s) are still being checked and are not included yet."
         self.notice_label.setText(text)
         self.start_button.setEnabled(bool(idle and chosen and self._target))
         self.cancel_button.setEnabled(not idle)
@@ -315,7 +350,7 @@ class CreateWandSyncDialog(QDialog):
         self._show_elapsed()
         self.busy.hide()
         self._new_output()
-        self._update()
+        self._refresh_videos()
 
     def _on_done(self, result):
         self._end_job()

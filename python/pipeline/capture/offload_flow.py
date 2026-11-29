@@ -31,6 +31,7 @@ from pipeline.capture.collect import is_video, offload_camera
 from pipeline.capture.devices import CameraDriver, MediaFile, OffloadError
 from pipeline.capture.events import EventBus
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, open_registry
+from posetrak.db.video_hashes import hash_file
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +312,12 @@ class CaptureOffloader:
                 facts = await asyncio.to_thread(registration.read_video_facts, result.path)
             except registration.ProbeError:
                 facts = None
+        sha256 = result.sha256
+        if sha256 is None:  # copied earlier, so the copy did not hash it this time
+            try:
+                sha256 = (await asyncio.to_thread(hash_file, result.path)).sha256
+            except (OSError, ValueError) as exc:
+                logger.warning("%s: %s was not hashed: %s", target.label, result.file.name, exc)
         try:
             video = (self._registrar or registration.register_video)(
                 self._session,
@@ -322,7 +329,7 @@ class CaptureOffloader:
                 expected_mode_id=target.mode_id,
                 facts=facts,
                 source_path=result.file.path,
-                sha256=result.sha256,
+                sha256=sha256,
                 label=target.label,
             )
         except registration.RegisterError as exc:

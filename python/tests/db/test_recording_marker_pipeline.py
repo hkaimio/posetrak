@@ -182,8 +182,8 @@ def test_second_marker_run_uses_the_stored_frame_lists_and_detects_the_same(tmp_
             return [tuple(r) for r in conn.execute('SELECT shot_video_id,video_frame,keypoints '
                 'FROM detection_keypoints WHERE detection_run_id=? ORDER BY 1,2',(run_id,))]
         first=detect()
-        assert 'checking video (first time only)' in said
+        assert 'checking video' in said
         assert 'using stored frame list' not in said
         assert detect()==first!=[]
         assert 'using stored frame list' in said
-        assert 'checking video (first time only)' not in said
+        assert 'checking video' not in said

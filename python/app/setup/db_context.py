@@ -376,6 +376,26 @@ class DBContext:
             (model_id,),
         ).fetchall()
 
+    def default_calibration(self, camera_mode_id: str) -> sqlite3.Row | None:
+        """The intrinsics calibration a new video of *camera_mode_id* gets, or None.
+
+        The default of the session's mode row, else of the registry's: the
+        session's copy of a mode is stored without a default (see
+        ``upsert_camera_records``).  Columns: id, calibrated_at, rms_error, notes.
+        """
+        for conn in (self._conn, self._registry_conn):
+            if conn is None:
+                continue
+            row = conn.execute(
+                "SELECT ic.id, ic.calibrated_at, ic.rms_error, ic.notes FROM camera_modes cm"
+                " JOIN intrinsics_calibrations ic ON ic.id = cm.default_intrinsics_calibration_id"
+                " WHERE cm.id = ?",
+                (camera_mode_id,),
+            ).fetchone()
+            if row:
+                return row
+        return None
+
     def get_camera_model_id(self, camera_instance_id: str) -> str | None:
         """Return the camera_model_id for *camera_instance_id*, or None if not found."""
         row = self._conn.execute(

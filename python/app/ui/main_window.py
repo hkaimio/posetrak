@@ -378,14 +378,12 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QWizard
         from app.setup.camera_registry import CameraRegistryWidget
         from app.setup.db_context import DBContext
-        from app.setup.page_extrinsics import ExtrinsicsPage
         from app.setup.page_persons import PersonsPage
         from app.setup.page_shots import ShotsPage
-        from app.setup.page_sync import SyncPage
         from app.setup.video_hash import video_hasher
 
         wizard = QWizard(self)
-        wizard.setWindowTitle("New Capture")
+        wizard.setWindowTitle("New capture")
         wizard.resize(1000, 700)
 
         wizard.session_conn = self._session_conn
@@ -397,9 +395,11 @@ class MainWindow(QMainWindow):
         wizard.new_shot_ids  = []
 
         wizard.setOption(QWizard.WizardOption.HaveCustomButton1, True)
-        wizard.setButtonText(QWizard.WizardButton.CustomButton1, "Manage Cameras…")
+        wizard.setButtonText(QWizard.WizardButton.CustomButton1, "Manage cameras…")
+        wizard.setButtonText(QWizard.WizardButton.FinishButton, "Create capture")
 
-        shots_page = ShotsPage()
+        # Nothing of the capture is written before "Create capture".
+        shots_page = ShotsPage(write_on_finish=True)
 
         def _open_camera_registry() -> None:
             conn = wizard.registry_conn or wizard.session_conn
@@ -410,27 +410,31 @@ class MainWindow(QMainWindow):
 
         wizard.customButtonClicked.connect(lambda _btn: _open_camera_registry())
 
+        # Timing and camera positions are set from the capture page.
         wizard.addPage(shots_page)
-        wizard.addPage(SyncPage())
-        wizard.addPage(ExtrinsicsPage())
-        wizard.addPage(PersonsPage())
+        wizard.addPage(PersonsPage(videos=shots_page))
+        wizard.currentIdChanged.connect(
+            lambda _id: wizard.button(QWizard.WizardButton.CustomButton1).setVisible(
+                wizard.currentPage() is shots_page))
 
         accepted = wizard.exec() == QWizard.DialogCode.Accepted
-        # A cancelled page leaves its transaction open, which would hide what the
-        # file check writes. Captures committed by earlier pages stay.
+        # An open page transaction would hide what the file check writes.
         wizard.db_context.rollback_page()
         for capture_id in wizard.new_shot_ids:
             video_hasher().check(self._session_conn, capture_id)
         if accepted:
             self._tree.reload()
+            for capture_id in wizard.new_shot_ids[:1]:
+                self._tree.restore_selection(capture_id)  # opens its page
 
     def _show_capture(self, capture_id: str) -> None:
         from app.ui.content_panels import CapturePanel
         panel = CapturePanel(
             self._session_conn, capture_id, self._session_path,
-            registry_conn=self._registry_conn,
+            registry_conn=self._registry_conn, settings=self._settings,
         )
         panel.data_changed.connect(self.reload_tree)
+        panel.navigate_segmentation.connect(self._show_segmentation_run)
         self._swap_content(panel)
 
     def _show_trial(self, trial_id: str) -> None:

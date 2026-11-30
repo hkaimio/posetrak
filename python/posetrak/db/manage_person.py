@@ -53,15 +53,28 @@ def create_person(
     str
         UUID of the newly created ``capture_persons`` row.
     """
+    with session:
+        return insert_person(
+            session, capture_id, name, default_skeleton_id=default_skeleton_id, notes=notes)
+
+
+def insert_person(
+    session: sqlite3.Connection,
+    capture_id: str,
+    name: str,
+    *,
+    default_skeleton_id: str | None = None,
+    notes: str | None = None,
+) -> str:
+    """:func:`create_person` inside the caller's transaction."""
     person_id = generate_id()
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with session:
-        session.execute(
-            "INSERT INTO capture_persons "
-            "(id, capture_id, name, default_skeleton_id, notes, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (person_id, capture_id, name, default_skeleton_id, notes, created_at),
-        )
+    session.execute(
+        "INSERT INTO capture_persons "
+        "(id, capture_id, name, default_skeleton_id, notes, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (person_id, capture_id, name, default_skeleton_id, notes, created_at),
+    )
     return person_id
 
 

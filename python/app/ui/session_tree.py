@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from app.ui.delete_dialog import confirm_and_delete, report_failure
 from posetrak.db.deletion import DeletionRefused, Kind, delete
 from posetrak.db.run_status import INTERRUPTED, display_status
+from posetrak.db.seg_revisions import rename_segmentation
 
 _KIND = Qt.ItemDataRole.UserRole
 _ID   = Qt.ItemDataRole.UserRole + 1
@@ -522,10 +523,7 @@ class SessionTreeWidget(QTreeWidget):
         )
         if not ok:
             return
-        self._conn.execute(
-            "UPDATE seg_quality_runs SET name = ? WHERE id = ?", (name.strip(), seg_run_id)
-        )
-        self._conn.commit()
+        rename_segmentation(self._conn, seg_run_id, name)
         self.reload()
 
     # ------------------------------------------------------------------

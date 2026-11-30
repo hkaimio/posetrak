@@ -357,6 +357,24 @@ def _stages_text(stage_rows: list[sqlite3.Row]) -> str:
     return "\n".join(f"{r['group_name']}: {r['status']}" for r in stage_rows)
 
 
+_NOTICE_STYLE = "color: #a06000;"
+
+
+def _untracked_stages_notice(conn: sqlite3.Connection, run_id: str) -> str:
+    """What the result of a complete run lacks: its stages, of any person, stored as other
+    than complete. Empty if there are none. A notice rather than a failure, because a
+    stage's markers may never be visible in a recording."""
+    names = [r[0] for r in conn.execute(
+        "SELECT DISTINCT group_name FROM tracking_run_stages "
+        "WHERE run_id=? AND status != 'complete' ORDER BY group_name",
+        (run_id,),
+    )]
+    if not names:
+        return ""
+    return (f"Not tracked: {', '.join(names)}. "
+            "The result holds no tracked motion for these stages.")
+
+
 def _cfg_text(
     cfg: sqlite3.Row | None, cfg_id: str | None, hierarchical_groups: list[str] | None = None
 ) -> str:
@@ -8935,7 +8953,7 @@ class PersonPanel(QWidget):
             return
 
         run = self._conn.execute(
-            "SELECT tr.ran_at, tr.notes, s.name AS skel_name "
+            "SELECT tr.ran_at, tr.notes, tr.status, s.name AS skel_name "
             "FROM tracking_runs tr "
             "LEFT JOIN skeletons s ON s.id = tr.skeleton_id "
             "WHERE tr.id = ?",
@@ -8958,10 +8976,13 @@ class PersonPanel(QWidget):
                 stat_line = f"{tracked}/{total} frames ({pct:.1f}%)  —  avg inliers: {avg:.1f}"
             else:
                 stat_line = "no frame stats"
+            notice = (_untracked_stages_notice(self._conn, run_id)
+                      if run["status"] == "complete" else "")
             self._run_detail.setText(
                 f"<b>{run['skel_name'] or '?'}</b>  {_fmt_ts(run['ran_at'])}<br>"
                 f"Frames: {stat_line}<br>"
                 f"Notes: {run['notes'] or '—'}"
+                + (f"<br><span style='{_NOTICE_STYLE}'>{notice}</span>" if notice else "")
             )
             self._run_detail.setVisible(True)
 
@@ -9249,6 +9270,11 @@ class TrackingRunPanel(QWidget):
             warning.setWordWrap(True)
             warning.setStyleSheet("color: #b00020;")
             form.addRow(warning)
+        elif notice := _untracked_stages_notice(self._conn, self._run_id):
+            notice_lbl = QLabel(notice)
+            notice_lbl.setWordWrap(True)
+            notice_lbl.setStyleSheet(_NOTICE_STYLE)
+            form.addRow(notice_lbl)
         form.addRow("Ran at:", QLabel(_fmt_ts(run["ran_at"])))
         form.addRow("Frames:", QLabel(f"{n_frames}  |  ver. {run['posetrak_version'] or '—'}"))
         form.addRow("Person:", QLabel(run["person_names"] or "—"))

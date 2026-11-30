@@ -24,6 +24,7 @@ from app.ui.content_panels import (
     _get_config_stage_groups,
     _get_run_stage_rows,
     _stages_text,
+    _untracked_stages_notice,
 )
 
 RUN_ID = "run1"
@@ -123,6 +124,26 @@ def test_stages_text_lists_group_and_status(conn):
     text = _stages_text(rows)
     assert "HandL: complete" in text
     assert "HandR: running" in text
+
+
+def test_untracked_stages_notice_names_each_stage_not_complete_for_any_person(conn):
+    conn.executemany(
+        "INSERT INTO tracking_run_stages (run_id, person_id, group_name, status) VALUES (?, ?, ?, ?)",
+        [(RUN_ID, 0, "HandR", "complete"), (RUN_ID, 1, "HandR", "pending"),
+         (RUN_ID, 0, "HandL", "pending"), (RUN_ID, 1, "HandL", "pending"),
+         (RUN_ID, 0, "Face", "complete"), ("other", 0, "Foot", "pending")],
+    )
+    assert _untracked_stages_notice(conn, RUN_ID).startswith("Not tracked: HandL, HandR. ")
+
+
+def test_untracked_stages_notice_empty_when_all_complete_or_monolithic(conn):
+    assert _untracked_stages_notice(conn, RUN_ID) == ""
+    conn.execute(
+        "INSERT INTO tracking_run_stages (run_id, person_id, group_name, status) "
+        "VALUES (?, 0, 'HandL', 'complete')",
+        (RUN_ID,),
+    )
+    assert _untracked_stages_notice(conn, RUN_ID) == ""
 
 
 def test_cfg_text_no_hier_suffix_when_monolithic(conn):

@@ -177,6 +177,15 @@ Cutie panel no longer stores a snapshot; the detection dialog, the detect CLI
 and the finalise step read names through the registry;
 `resolve_seg_mask_label` only uses the registry.
 
+Masks label persons and objects alike, but only persons are detected as
+persons: `persons_ordered_for_seg_run` names the person labels and leaves an
+object's label empty, `MaskBoxSource` makes boxes for the named labels only,
+and a segmentation that has no person label is refused as a source of person
+boxes (`manage_person.person_detection_refusal`). The masks are not read for
+that: when they show none of the labelled persons, the run completes without
+person sequences and says that no person was found. Looking an object up by
+label (`resolve_seg_mask_label`, the tracker's mask gate) is unaffected.
+
 Migration v60 makes that safe for old data: for each name in a persons_json
 list it uses the capture's live subject of that name, else its most recently
 deleted one, else creates a person (which gets the next registry label). It

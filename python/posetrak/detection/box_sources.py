@@ -201,7 +201,8 @@ class MaskCoverage:
 
 
 class MaskBoxSource:
-    """Person boxes from the labels of a segmentation run: label ``i + 1`` is ``persons_ordered[i]``.
+    """Person boxes from the labels of a segmentation run: label ``i + 1`` is ``persons_ordered[i]``, and a label
+    with an empty name is not a person's and gets no box.
 
     Boxes are found on the mask at its stored resolution and scaled to the frame, instead of resizing the mask
     to the frame and scanning it per label. With *gate_margin_px* the person's mask, grown by that margin, is
@@ -220,7 +221,7 @@ class MaskBoxSource:
         self.seg_quality_run_id = seg_quality_run_id
         # Pinned for the whole run: a save made while the run goes on does not change what it reads.
         self.revision = newest_closed_revision(conn, seg_quality_run_id) if revision is None else revision
-        self._labels = list(range(1, len(persons_ordered) + 1))
+        self._labels = [i + 1 for i, name in enumerate(persons_ordered) if name]
         self._margin, self._work_width = gate_margin_px, work_width
         self._db = _ReadOnlyDb(conn)
         self.coverage: dict[str, MaskCoverage] = {}  # per video; each decode thread writes its own entry

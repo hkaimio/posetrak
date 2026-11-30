@@ -398,10 +398,12 @@ def _run_pose_detection(
     persons_ordered = source_run_id = None
     try:
         if segmentation is not None:
-            from posetrak.db.manage_person import persons_ordered_for_seg_run
+            from posetrak.db.manage_person import person_detection_refusal, persons_ordered_for_seg_run
             from posetrak.detection.box_sources import MaskBoxSource
 
             seg_run_id = resolve_id_prefix(session, "seg_quality_runs", segmentation)
+            if refusal := person_detection_refusal(session, seg_run_id):
+                raise ValueError(f"Segmentation {seg_run_id} cannot be used to detect persons: {refusal}.")
             persons_ordered = persons_ordered_for_seg_run(session, seg_run_id)
             box_source = MaskBoxSource(session, seg_run_id, persons_ordered, gate_margin_px=mask_gate_margin)
             click.echo(f"Bbox source: segmentation {seg_run_id} revision {box_source.revision}", err=True)
@@ -466,7 +468,7 @@ def _run_pose_detection(
 
     if result.status == "complete":
         from app.pose.finalise import (
-            auto_assign_and_finalise, conf_scale_for_model, finalise_from_source_run,
+            NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model, finalise_from_source_run,
         )
 
         scale = conf_scale_for_model(model)
@@ -476,7 +478,7 @@ def _run_pose_detection(
                 session=session, detection_run_id=result.detection_run_id, shot_id=capture_id,
                 sync_config_id=sync_id, persons_ordered=persons_ordered, pose_model=model, confidence_scale=scale,
             ):
-                click.echo("No frame had a box for a named person; no person sequence was written.", err=True)
+                click.echo(NO_PERSON_IN_MASKS, err=True)
         elif source_run_id is not None:
             finalised = finalise_from_source_run(session, result.detection_run_id, source_run_id, model,
                                                  confidence_scale=scale)
@@ -696,12 +698,13 @@ def cmd_stale(ctx: click.Context, run_id: str, tolerance: float, refresh: bool) 
 
     seg_id = session.execute("SELECT seg_quality_run_id FROM detection_runs WHERE id = ?", (new_id,)).fetchone()[0]
     if session.execute("SELECT 1 FROM detection_track_assignments WHERE detection_run_id = ? LIMIT 1", (full_id,)).fetchone():
-        from app.pose.finalise import auto_assign_and_finalise, conf_scale_for_model
+        from app.pose.finalise import NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model
 
-        auto_assign_and_finalise(
-            session=session, detection_run_id=new_id, shot_id=run["shot_id"], sync_config_id=run["sync_config_id"],
-            persons_ordered=persons_ordered_for_seg_run(session, seg_id), pose_model=run["pose_model"],
-            confidence_scale=conf_scale_for_model(run["pose_model"]))
+        if not auto_assign_and_finalise(
+                session=session, detection_run_id=new_id, shot_id=run["shot_id"], sync_config_id=run["sync_config_id"],
+                persons_ordered=persons_ordered_for_seg_run(session, seg_id), pose_model=run["pose_model"],
+                confidence_scale=conf_scale_for_model(run["pose_model"])):
+            click.echo(NO_PERSON_IN_MASKS, err=True)
     click.echo(new_id)
 
 

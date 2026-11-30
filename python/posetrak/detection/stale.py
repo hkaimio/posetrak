@@ -59,14 +59,20 @@ def _frame_size(conn: sqlite3.Connection, shot_video_id: str) -> tuple[int, int]
     return (int(row["w"]), int(row["h"])) if row is not None and row["w"] and row["h"] else None
 
 
-def _label_count(conn: sqlite3.Connection, run_id: str, seg_id: str) -> int:
-    """Number of mask labels the run's boxes came from: the segmentation's subjects or the highest track id it holds."""
+def _person_labels(conn: sqlite3.Connection, run_id: str, seg_id: str) -> list[int]:
+    """Mask labels whose boxes matter to the run: the segmentation's person labels, and the labels the run holds
+    boxes of that are not an object's."""
     from posetrak.db.manage_person import persons_ordered_for_seg_run
+    from posetrak.db.manage_subject import subject_for_label_in_run
 
-    highest = conn.execute(
-        "SELECT MAX(track_id) FROM person_detections WHERE detection_run_id = ? AND region_type = 'full_body'",
-        (run_id,)).fetchone()[0]
-    return max(len(persons_ordered_for_seg_run(conn, seg_id)), highest or 0)
+    labels = {i + 1 for i, name in enumerate(persons_ordered_for_seg_run(conn, seg_id)) if name}
+    for (label,) in conn.execute(
+            "SELECT DISTINCT track_id FROM person_detections WHERE detection_run_id = ? AND region_type = 'full_body'",
+            (run_id,)).fetchall():
+        subject = subject_for_label_in_run(conn, seg_id, label, include_deleted=True)
+        if subject is None or subject["kind"] != "object":
+            labels.add(label)
+    return sorted(labels)
 
 
 def _moved(old: Sequence[float], new: tuple[float, float, float, float], input_wh: tuple[int, int], tol: float) -> bool:
@@ -96,7 +102,7 @@ def stale_frames(
         return []
     input_wh = (run["pose_input_width"] or _DEFAULT_INPUT[0], run["pose_input_height"] or _DEFAULT_INPUT[1])
 
-    labels = list(range(1, _label_count(conn, run_id, seg_id) + 1))
+    labels = _person_labels(conn, run_id, seg_id)
 
     old: dict[tuple[str, int], dict[int, tuple]] = defaultdict(dict)
     for r in conn.execute(
@@ -135,7 +141,7 @@ def stale_frames(
             raise ValueError(f"No frame size known for video {svid}; the camera has no mode or intrinsics.")
         mask = load_mask(conn, seg_id, svid, frame, current)
         new = {} if mask is None else frame_boxes(mask, labels, *size)
-        before = old.get((svid, frame), {})
+        before = {label: box for label, box in old.get((svid, frame), {}).items() if label in labels}
         changed = tuple(sorted(
             label for label in before.keys() | new.keys()
             if (label in before) != (label in new) or _moved(before[label], new[label], input_wh, tolerance)
@@ -185,7 +191,9 @@ def refresh_run(
     # ones with tracklet ids after the copied ones (a tracklet does not continue across a re-run frame).
     candidates = CandidateOptions.from_config(json.loads(run["config_json"] or "{}"))
     estimator = estimator or create_estimator(run["pose_model"], device=None, candidates=candidates)
-    box_source = MaskBoxSource(conn, seg_id, [""] * _label_count(conn, run_id, seg_id), revision=revision)
+    labels = _person_labels(conn, run_id, seg_id)
+    persons = ["person" if label in labels else "" for label in range(1, max(labels, default=0) + 1)]
+    box_source = MaskBoxSource(conn, seg_id, persons, revision=revision)
     wanted: dict[str, set[int]] = defaultdict(set)
     for sf in stale:
         wanted[sf.shot_video_id].add(sf.video_frame)

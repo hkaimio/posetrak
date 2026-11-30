@@ -11,6 +11,8 @@ from posetrak.db import seg_revisions as sr
 
 from .test_cutie_init_panel import capture_db  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.usefixtures("no_sam2_model")
+
 
 @pytest.fixture()
 def seg_db(capture_db):  # noqa: F811

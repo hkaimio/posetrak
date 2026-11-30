@@ -137,6 +137,22 @@ def test_a_newer_unapplied_calculation_waits(conn):
     assert capture_status(conn, "c").positions.waiting_id is None
 
 
+def test_only_the_captures_own_calibration_and_cameras_count(conn):
+    _wand_timing(conn)
+    _calibration(conn, "other", "ABC")  # places these cameras, but is not this capture's
+    assert tree_label(conn, "c") == "no calibration"
+    conn.execute("UPDATE captures SET extrinsic_calibration_id='other'")
+    positions = capture_status(conn, "c").positions
+    assert (positions.cameras_covered, positions.cameras) == (2, 2)  # camera C is elsewhere
+
+
+def test_a_linked_calibration_without_cameras_is_not_usable(conn):
+    _wand_timing(conn)
+    _calibration(conn, "empty", "", use=True)
+    assert not capture_status(conn, "c").positions.usable
+    assert tree_label(conn, "c") == "no calibration"
+
+
 def test_trials_in_time_order(conn):
     for key, name, start in (("t2", "Second", 20.0), ("t1", None, 1.0)):
         conn.execute("INSERT INTO trials(id,capture_id,name,time_start_s,time_end_s) "

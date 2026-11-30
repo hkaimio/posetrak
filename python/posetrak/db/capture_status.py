@@ -139,7 +139,12 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
 
 
 def _calibration_in_use(conn: sqlite3.Connection, capture_id: str):
-    """((id, method, time) or (None, None, None), camera instance ids it places)."""
+    """((id, method, time) or (None, None, None), camera instance ids it places).
+
+    Only the capture's own link counts, because tracking reads
+    ``captures.extrinsic_calibration_id``: a calibration of the same cameras
+    elsewhere in the session does not give this capture camera positions.
+    """
     row = conn.execute(
         "SELECT e.id, e.method, e.calibrated_at FROM captures c "
         "JOIN extrinsic_calibrations e ON e.id = c.extrinsic_calibration_id WHERE c.id = ?",

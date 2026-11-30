@@ -11,7 +11,7 @@ ExtrinsicsStatusDialog
     summary, with "Calibrate…" (opens ExtrinsicsAutoCalibDialog) and
     "Calibrate from box video…" (opens BoxVideoDialog) and "Import TOML…"
     (opens ExtrinsicsImportDialog) actions. This is what
-    CapturePanel's "Extrinsics…" button opens.
+    the camera positions step of the capture page opens.
 
 ExtrinsicsImportWidget
     Reusable core widget for TOML import only (as of UX Phase 3 — the
@@ -5134,7 +5134,7 @@ class ExtrinsicsPage(QWizardPage):
         self.setSubTitle(
             "Calibrate camera positions from video, or import a Pose2Sim "
             "cameras.toml. This step is optional — you can do it later with the "
-            "Extrinsics button on the capture page."
+            "camera positions step on the capture page."
         )
         self._conn: sqlite3.Connection | None = None
         self._session_id: str | None = None

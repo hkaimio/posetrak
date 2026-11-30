@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QCheckBox, QPushButton
 
 from app.setup.multi_video_scrubber import MultiVideoScrubber, opening_time
 from app.setup.policy_scrub import PolicyScrubber, capture_sync_config
@@ -258,7 +258,8 @@ def _assert_unsynchronised_pictures(panel):
     assert not any(row.isHidden() for row in panel._scrubber._slider_rows)
     assert panel._scrubber._global_slider_row.isHidden()
     assert [cell.footage for cell in panel._scrubber._cells] == [None, None]
-    assert not panel._timing_note.isHidden()
+    assert panel._steps.state.timing.state.endswith("cannot be read")
+    assert panel._steps.state.message.tone == "bad"
     assert not panel._detect_btn.isEnabled()
     assert not any(button.isEnabled() for button in panel._mark_buttons)
 
@@ -270,8 +271,7 @@ def test_unsupported_timing_keeps_the_pictures_and_says_why(qapp, tmp_path, vide
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     try:
         _assert_unsynchronised_pictures(panel)
-        assert "Chaptered recordings are not supported" in panel._timing_note_text.text()
-        assert panel._timing_note_button.isHidden()
+        assert "Chaptered recordings are not supported" in panel._steps.state.message.headline
         shown = panel._scrubber
         panel._refresh_sync()
         assert panel._scrubber is shown  # slider positions stay
@@ -302,7 +302,7 @@ def test_time_map_that_cannot_be_loaded_keeps_the_pictures(qapp, tmp_path, video
     try:
         panel._scrubber.load_timing()
         _assert_unsynchronised_pictures(panel)
-        assert panel._timing_note_text.text() == (
+        assert panel._steps.state.message.headline == (
             "Cannot show this capture's timing. The stored time map is damaged.")
         shown = panel._scrubber
         panel._refresh_sync()
@@ -474,15 +474,15 @@ def test_old_timing_says_what_to_do_and_offers_a_new_analysis(qapp, tmp_path, vi
                  "VALUES ('old','capture','policy-time-map-v1')")
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     try:
-        text = panel._timing_note_text.text()
-        assert "older version" in text and "Solutions" in text and "policy" not in text
-        assert not panel._timing_note_button.isHidden()
-        panel._timing_note_button.click()
+        text = panel._steps.state.message.headline
+        assert "older version" in text and "Details" in text and "policy" not in text
+        button, = [b for b in panel.findChildren(QPushButton)
+                   if b.text() == "Find timing from wand…"]
+        button.click()
         assert opened == [1]
-        for _ in range(2):  # as built, and after a dialog that may have changed the timing
+        for _ in range(2):  # as built, and after a window that may have changed the timing
             _assert_unsynchronised_pictures(panel)
             assert "message above" in panel._detect_btn.toolTip()
-            assert not panel._sync_btn.isEnabled()
             panel._refresh_sync()
     finally:
         panel.shutdown()
@@ -500,8 +500,8 @@ def test_manual_sync_is_offered_only_where_it_has_an_effect(qapp, tmp_path, vide
                      "VALUES ('capture',?)", (config,))
         panel._refresh_sync()
         assert not panel._sync_btn.isEnabled()
-        assert "no effect" in panel._sync_btn.toolTip()
-        assert "Create wand sync" in panel._sync_btn.toolTip()
+        assert "No effect" in panel._sync_btn.toolTip()
+        assert panel._sync_hint.text() == panel._sync_btn.toolTip()
     finally:
         panel.shutdown()
         conn.close()

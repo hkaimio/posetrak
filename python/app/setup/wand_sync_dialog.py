@@ -385,8 +385,8 @@ class CreateWandSyncDialog(QDialog):
         else:
             lines.append(
                 "Analysis never selects a configuration. The capture's selection is "
-                f"{selected or 'none'}. To use {key[:8]}, open Solutions… on the capture "
-                "page, highlight it and press Select.")
+                f"{selected or 'none'}. To use {key[:8]}, open “Details…” in the Timing "
+                "step of the capture page, highlight it and press Select.")
         self.status.setText("\n".join(lines))
         self.support.show_config(key, lambda _timing: None)
         self.support.show()

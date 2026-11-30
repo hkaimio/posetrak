@@ -435,6 +435,7 @@ class MainWindow(QMainWindow):
         )
         panel.data_changed.connect(self.reload_tree)
         panel.navigate_segmentation.connect(self._show_segmentation_run)
+        panel.navigate_trial.connect(self._tree.restore_selection)
         self._swap_content(panel)
 
     def _show_trial(self, trial_id: str) -> None:

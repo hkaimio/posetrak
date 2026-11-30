@@ -83,8 +83,9 @@ def timing_refusal(config) -> str:
     nor a supported time map, cannot be shown."""
     config_id, fmt = config
     if fmt == OLD_POLICY:
-        return ("This timing was made by an older version of PoseTrak. Analyse the wand "
-                "again, then select the new timing under \u201cSolutions\u2026\u201d.")
+        return ("This timing was made by an older version of PoseTrak. Find the timing from "
+                "the wand again, then select the new one under \u201cDetails\u2026\u201d of the "
+                "Timing step.")
     reason = str(UnsupportedSyncFormat(config_id, fmt, POLICY, consumer="Capture scrubber"))
     if "recording" in fmt:
         reason += ". Chaptered recordings are not supported here."

@@ -247,13 +247,13 @@ def test_no_index_is_half_copied(source, tmp_path, fault):
         run(destination, "UPDATE video_index_frames SET pts=pts+1 WHERE ordinal=39")
     before = rows(destination)
     src, dst = connect(source), connect(destination)
-    result = import_trials(src, dst)
+    everything = tuple(dst.iterdump())
+    expected = {"source": "damaged", "interrupted": "stopped", "destination": "cannot be used"}
+    with pytest.raises(TransferError, match=expected[fault]):
+        import_trials(src, dst)
+    assert tuple(dst.iterdump()) == everything
     src.close()
     dst.close()
-    errors = [t.error for t in result.tables if t.error]
-    assert not result.success and len(errors) == 1
-    assert {"source": "damaged", "interrupted": "stopped",
-            "destination": "cannot be used"}[fault] in errors[0]
     assert rows(destination) == before
 
 

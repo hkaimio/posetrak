@@ -151,3 +151,19 @@ def test_a_click_after_a_reload_shows_the_selected_item_again(qapp, shown, menus
     click("two")
     assert announced == ["one", "one", "two"]
     conn.close()
+
+
+@pytest.mark.parametrize("reason", [Qt.FocusReason.PopupFocusReason, Qt.FocusReason.ActiveWindowFocusReason])
+def test_focus_returning_to_the_tree_shows_nothing(qapp, shown, menus, reason):
+    window, tree, announced = shown
+    items = [session_tree._make_item(ItemKind.TRIAL, name, name) for name in ("a", "b")]
+    tree.addTopLevelItems(items)
+    window.findChild(QLineEdit).setFocus()
+    assert tree.currentItem() is None
+
+    tree.setFocus(reason)
+    qapp.processEvents()
+    assert announced == []
+
+    _click(qapp, window, tree, items[0], LEFT)
+    assert announced == ["a"]

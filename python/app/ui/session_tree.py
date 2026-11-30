@@ -134,6 +134,19 @@ class SessionTreeWidget(QTreeWidget):
         if event.button() != Qt.MouseButton.RightButton:
             super().mouseReleaseEvent(event)
 
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        # With no current item the base class makes the first one current when the focus arrives. After a
+        # menu or a dialog that must not load a panel; moving there with the keyboard does.
+        if event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+            super().focusInEvent(event)
+            return
+        had_current = self.currentItem() is not None
+        blocked = self.blockSignals(True)
+        super().focusInEvent(event)
+        self.blockSignals(blocked)
+        if not had_current and self.currentItem() is not None:
+            self._kept_over_reload = True  # a click on it shows its panel
+
     # ------------------------------------------------------------------
     # Private — population
     # ------------------------------------------------------------------

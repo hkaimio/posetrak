@@ -153,6 +153,18 @@ def _describe(exc: Exception | None) -> str:
     return type(exc).__name__ if exc is not None else "unknown error"
 
 
+def _deliver_lost_cancel() -> None:
+    """Raise a cancellation of this task that a request has swallowed.
+
+    A cancel arriving while ``httpx`` opens a connection can be lost: the connect
+    returns normally, the request goes on, and the caller of ``cancel()`` waits for a
+    task that never ends. The task still records that the cancel was requested.
+    """
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
+
+
 class GoProCohnDriver(CameraDriver):
     """One Hero13 controlled over COHN.
 
@@ -278,7 +290,10 @@ class GoProCohnDriver(CameraDriver):
     async def _get(self, path: str, params: dict[str, Any] | None = None, *, index: int | None = None) -> httpx.Response:
         client = self._clients[self._active if index is None else index]
         async with self._lock:
-            response = await client.get(path, params=params, timeout=self._request_timeout)
+            try:
+                response = await client.get(path, params=params, timeout=self._request_timeout)
+            finally:
+                _deliver_lost_cancel()
         response.raise_for_status()
         return response
 
@@ -491,6 +506,7 @@ class GoProCohnDriver(CameraDriver):
         timeout = httpx.Timeout(self._request_timeout, read=30.0)
         try:
             async with self._lock, client.stream("GET", f"/videos/DCIM/{file.path}", headers=headers, timeout=timeout) as response:
+                _deliver_lost_cancel()
                 response.raise_for_status()
                 if done and response.status_code != 206:  # the camera ignored the range: start over
                     digest, done = hashlib.sha256(), 0
@@ -503,6 +519,8 @@ class GoProCohnDriver(CameraDriver):
                             progress(done, file.size)
         except httpx.HTTPError as exc:
             raise _CopyInterrupted(done, exc) from exc
+        finally:
+            _deliver_lost_cancel()
         if file.size is not None and done != file.size:
             raise OffloadError(f"{self.label}: {file.path} is {done} bytes, the camera announced {file.size}")
         part.replace(dest)

@@ -20,14 +20,23 @@
 #   knee   (shin.*)     flexion 0..155 degrees, no side bend or twist
 #   elbow  (forearm.*)  flexion 0..140 degrees, no side bend or twist
 #   wrist  (hand.*)     flexion/extension (z) +-70 degrees, twist (y) +-85 degrees, deviation (x) +-25 degrees
+#
+# The ranges of the trunk and the upper arm cover deep forward bends and overhead reach:
+#   trunk      (spine1, spine2)  forward flexion (x) up to 45 degrees at each joint
+#   upper arm  (upper_arm.*)     twist (y) +-90 degrees, across the body (z) 45 degrees
+# With 20 degrees of flexion per spine joint, 45 degrees of upper arm twist and 20 degrees across the body, the
+# joints sit at these limits in such poses and the tracked hands miss the observed ones by 8-25 cm (median).
+# Markers observe the upper arm twist weakly while the elbow is straight.
+# The collar bone (shoulder.*) can take up the same arm twist, since the markers hardly distinguish the two, but
+# it is anatomically a small joint and keeps its narrow range.
 joints:
-  spine1: {x: [-0.122173049, 0.34906584], y: [-0.34906584, 0.34906584], z: [-0.34906584, 0.34906584]}
-  spine2: {x: [-0.122173049, 0.34906584], y: [-0.261799395, 0.261799395], z: [-0.261799395, 0.261799395]}
+  spine1: {x: [-0.122173049, 0.78539816], y: [-0.34906584, 0.34906584], z: [-0.34906584, 0.34906584]}
+  spine2: {x: [-0.122173049, 0.78539816], y: [-0.261799395, 0.261799395], z: [-0.261799395, 0.261799395]}
   neck1: {x: [-0.17453292, 0.17453292], y: [-0.17453292, 0.17453292], z: [-0.17453292, 0.17453292]}
   neck2: {x: [-0.17453292, 0.17453292], y: [-0.17453292, 0.17453292], z: [-0.17453292, 0.17453292]}
   head: {x: [-0.69813168, 0.52359879], y: [-0.52359879, 0.52359879], z: [-0.52359879, 0.52359879]}
   shoulder.L: {x: [-0.12, 0.6], y: [-0.4, 0.4], z: [-0.6, 0.6]}
-  upper_arm.L: {x: [-0.52359879, 2.79252672], y: [-0.785398185, 0.785398185], z: [-2.61799383, 0.34906584]}
+  upper_arm.L: {x: [-0.52359879, 2.79252672], y: [-1.57079633, 1.57079633], z: [-2.61799383, 0.78539816]}
   forearm.L: {x: [0, 2.44], y: [0, 0], z: [0, 0]}
   hand.L: {x: [-0.44, 0.44], y: [-1.48, 1.48], z: [-1.22, 1.22]}
   f_index.01.L: {x: [-0.69813168, 1.57079637], y: [0, 0], z: [-0.34906584, 0.34906584]}
@@ -46,7 +55,7 @@ joints:
   f_pinky.02.L: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
   f_pinky.03.L: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
   shoulder.R: {x: [-0.12, 0.6], y: [-0.4, 0.4], z: [-0.6, 0.6]}
-  upper_arm.R: {x: [-0.52359879, 2.79252672], y: [-0.785398185, 0.785398185], z: [-0.34906584, 2.61799383]}
+  upper_arm.R: {x: [-0.52359879, 2.79252672], y: [-1.57079633, 1.57079633], z: [-0.78539816, 2.61799383]}
   forearm.R: {x: [0, 2.44], y: [0, 0], z: [0, 0]}
   hand.R: {x: [-0.44, 0.44], y: [-1.48, 1.48], z: [-1.22, 1.22]}
   f_index.01.R: {x: [-0.69813168, 1.57079637], y: [0, 0], z: [-0.34906584, 0.34906584]}

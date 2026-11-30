@@ -122,8 +122,10 @@ class RTSSmoother {
     ///              Requires at least one frame; single-frame input is returned
     ///              unchanged (smoother trivially equals the filter).
     /// @param limits Joint-limit handling. With Clamp or Project every returned angle
-    ///              is inside its limits, velocities of angles set to a limit are
-    ///              zero, and earlier frames are smoothed from the limited state.
+    ///              is inside its limits and earlier frames are smoothed from the
+    ///              limited state. The velocity of a clamped angle is set to zero;
+    ///              Project clamps only what its iteration leaves outside, and
+    ///              otherwise moves velocities with their correlation to the angles.
     ///              The returned covariance does not account for the limits.
     /// @return      Smoothed frames in *chronological* order (frame 0 … N).
     std::vector<SmoothedFrame> smooth(std::vector<FrameSmootherData> const& data,

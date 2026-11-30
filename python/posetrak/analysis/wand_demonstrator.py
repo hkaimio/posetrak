@@ -89,11 +89,13 @@ def source_note(video):
 
 
 def _check_orientation(video):
+    """Check both sizes an analysis relies on: the calibration's own, which its intrinsics are
+    for, and the camera mode's, which the analysis takes as the picture size."""
+    note = check_calibration_orientation(video.path, video.calibration_size or (None, None))
     model = video.camera_model
-    sizes = [video.calibration_size]
     if model is not None:
-        sizes.append((model["width"], model["height"]))
-    return check_calibration_orientation(video.path, sizes)
+        check_calibration_orientation(video.path, (model["width"], model["height"]), "camera mode")
+    return note
 
 
 def capture_inputs(capture_id, videos, target, options):

@@ -11,7 +11,7 @@ from fractions import Fraction
 from pathlib import Path
 import zipfile
 import numpy as np
-from posetrak.analysis.native_video import file_view
+from posetrak.analysis.native_video import check_calibration_orientation, file_view
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.values import NATIVE_VIEWS
 from posetrak.sync.wand_qualification import qualify_wand_candidate
@@ -237,8 +237,6 @@ def _bindings(session, capture_id, sources, *, verify_sources=True):
             raise ValueError("Wand capture membership/camera/mode mismatch")
         if verify_sources and _hash(Path(row[2])) != source["sha256"]:
             raise ValueError("Wand source hash mismatch")
-        if verify_sources:
-            check_video_calibration_orientation(session, vid, row[2])
         mode = _row(session, "camera_modes", row[3])
         camera = _row(session, "camera_instances", row[1])
         cal = _row(session, "intrinsics_calibrations", row[4])
@@ -247,6 +245,10 @@ def _bindings(session, capture_id, sources, *, verify_sources=True):
             or cal["camera_mode_id"] != row[3]
         ):
             raise ValueError("Wand mode/intrinsics ownership mismatch")
+        if verify_sources:
+            # The analysis takes the mode's size as the picture size of the camera model.
+            check_video_calibration_orientation(session, vid, row[2])
+            check_calibration_orientation(row[2], (mode["width_px"], mode["height_px"]), "camera mode")
         model = source["camera_model"]
         expected_mode = source["mode"]
         if [expected_mode.get("width"), expected_mode.get("height")] != [

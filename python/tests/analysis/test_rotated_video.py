@@ -173,12 +173,14 @@ def test_rotation_stated_outside_mp4_is_refused(plain, tmp_path, container):
 def test_calibration_of_exchanged_size_is_refused(plain, tmp_path):
     path = retag(plain, tmp_path / "video.mp4", MATRICES[90])
     with pytest.raises(UnsupportedOrientation, match=f"calibration is for a {WIDTH}x{HEIGHT}"):
-        check_calibration_orientation(path, [(HEIGHT, WIDTH), (WIDTH, HEIGHT)])
-    assert "rotated 90 degrees" in check_calibration_orientation(path, [(HEIGHT, WIDTH), (None, None)])
-    with pytest.raises(UnsupportedOrientation):
-        check_calibration_orientation(plain, [(HEIGHT, WIDTH)])
-    assert check_calibration_orientation(plain, [(WIDTH, HEIGHT), (0, 0)]) is None
-    assert check_calibration_orientation(tmp_path / "missing.mp4", [(HEIGHT, WIDTH)]) is None
+        check_calibration_orientation(path, (WIDTH, HEIGHT))
+    assert "rotated 90 degrees" in check_calibration_orientation(path, (HEIGHT, WIDTH))
+    assert "rotated 90 degrees" in check_calibration_orientation(path, (None, None))
+    with pytest.raises(UnsupportedOrientation, match="camera mode is for"):
+        check_calibration_orientation(plain, (HEIGHT, WIDTH), "camera mode")
+    assert check_calibration_orientation(plain, (WIDTH, HEIGHT)) is None
+    assert check_calibration_orientation(plain, (0, 0)) is None
+    assert check_calibration_orientation(tmp_path / "missing.mp4", (HEIGHT, WIDTH)) is None
 
 
 @pytest.mark.parametrize("degrees", [0, 90, 270])
@@ -304,17 +306,54 @@ def test_wand_capture_analysis_records_the_view_of_each_video(plain, tmp_path, d
         _require_file_view(session, "v0", other)
 
 
-def test_stored_calibration_of_exchanged_size_is_refused(plain, tmp_path):
+UPRIGHT, STORED = (HEIGHT, WIDTH), (WIDTH, HEIGHT)  # of a video turned a quarter
+
+
+@pytest.mark.parametrize("mode, calibration, refused_by", [
+    (STORED, UPRIGHT, None),  # the calibration's own size decides
+    (UPRIGHT, STORED, "calibration"),
+    (STORED, (None, None), "camera mode"),  # no calibration size: the mode's decides
+    (UPRIGHT, (None, None), None),
+    (STORED, None, "camera mode"),  # no calibration
+])
+def test_session_calibration_size_decides_over_the_camera_mode(
+        plain, tmp_path, mode, calibration, refused_by):
     path = retag(plain, tmp_path / "video.mp4", MATRICES[270])
     session = create_session(tmp_path / "session.db")
     session.execute("PRAGMA foreign_keys = OFF")  # the video's owners play no part
     session.execute(
         "INSERT INTO camera_modes (id,camera_model_id,width_px,height_px,nominal_fps) "
-        "VALUES ('mode','model',?,?,30)", (HEIGHT, WIDTH))
+        "VALUES ('mode','model',?,?,30)", mode)
+    if calibration is not None:
+        session.execute(
+            "INSERT INTO intrinsics_calibrations (id,camera_mode_id,calibrated_at,fx,fy,cx,cy,"
+            "image_width,image_height) VALUES ('cal','mode','2000-01-01',1,1,0,0,?,?)", calibration)
     session.execute(
         "INSERT INTO capture_videos (id,shot_id,camera_instance_id,file_path,first_video_frame,"
-        "last_video_frame,actual_fps,camera_mode_id) VALUES ('v','c','i',?,0,1,30,'mode')", (path,))
-    assert "rotated 270" in check_video_calibration_orientation(session, "v", path)
-    session.execute("UPDATE camera_modes SET width_px=?, height_px=?", (WIDTH, HEIGHT))
-    with pytest.raises(UnsupportedOrientation, match="after rotation"):
-        check_video_calibration_orientation(session, "v", path)
+        "last_video_frame,actual_fps,camera_mode_id,intrinsics_calibration_id) "
+        "VALUES ('v','c','i',?,0,1,30,'mode',?)", (path, None if calibration is None else "cal"))
+    if refused_by is None:
+        assert "rotated 270" in check_video_calibration_orientation(session, "v", path)
+    else:
+        with pytest.raises(UnsupportedOrientation, match=f"{refused_by} is for"):
+            check_video_calibration_orientation(session, "v", path)
+
+
+@pytest.mark.parametrize("mode, calibration, problem", [
+    (UPRIGHT, UPRIGHT, None),
+    (STORED, UPRIGHT, "camera mode is for"),  # the analysis takes the mode's size
+    (UPRIGHT, STORED, "calibration is for"),
+])
+def test_wand_preflight_needs_both_sizes_upright(plain, tmp_path, mode, calibration, problem):
+    from posetrak.analysis.wand_demonstrator import source_note, source_problems
+    from posetrak.db.wand_analysis import WandVideo
+
+    path = retag(plain, tmp_path / "video.mp4", MATRICES[90])
+    model = dict(width=mode[0], height=mode[1])
+    video = WandVideo("v", "c", path, 0, FRAMES - 1, 30.0, "a" * 64, None, "mode", model, model,
+                      calibration)
+    problems = source_problems(video)
+    if problem is None:
+        assert problems == [] and "rotated 90" in source_note(video)
+    else:
+        assert len(problems) == 1 and problem in problems[0] and source_note(video) is None

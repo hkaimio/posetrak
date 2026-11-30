@@ -87,9 +87,15 @@ A stored readout calibration of a time map (`temporal_calibration`, Python and C
 
 A calibration is valid for the upright picture it was made from. Its orientation is not recorded.
 
-- A calibration image size or camera-mode size equal to the video's upright size with width and
-  height exchanged is refused by wand sync (preflight and analysis), wand extrinsics and
-  detection start. Portrait and landscape recordings of a camera are separate camera modes.
+- A calibration whose image size is the video's upright size with width and height exchanged is
+  refused by wand sync, wand extrinsics and detection start. The calibration's own size decides;
+  the camera mode's size is used only when the calibration states none. A camera mode may
+  therefore be sized as the stored picture while its calibration is upright, which manual-sync
+  detection and tracking use correctly, since they take the calibration's size.
+- Wand sync (preflight and analysis) additionally refuses an exchanged camera-mode size, because
+  the analysis takes the mode's size as the picture size. Time-map detection requires the mode's
+  size to equal the upright picture. Portrait and landscape recordings of a camera are therefore
+  separate camera modes for these paths.
 - 0 against 180, and 90 against 270, have equal sizes and **cannot be detected**. The calibration
   must be recorded with the camera turned the same way. An upright calibration used for an upside
   down recording shifts the principal point by twice its offset from the centre, typically 10 to

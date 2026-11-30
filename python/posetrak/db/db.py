@@ -3693,10 +3693,11 @@ add_shot_video = add_capture_video
 def check_video_calibration_orientation(
     session: sqlite3.Connection, video_id: str, path: str | Path
 ) -> str | None:
-    """Check a capture video's calibration and camera-mode sizes against the file's orientation.
+    """Check the picture size of a capture video's calibration against the file's orientation.
 
-    *path* is the video's resolved file path. See
-    :func:`posetrak.analysis.native_video.check_calibration_orientation`.
+    The calibration's own image size decides; the camera mode's size is used only for a
+    calibration that states none, or a video without one. *path* is the video's resolved file path.
+    See :func:`posetrak.analysis.native_video.check_calibration_orientation`.
     """
     from posetrak.analysis.native_video import check_calibration_orientation
 
@@ -3708,8 +3709,10 @@ def check_video_calibration_orientation(
         "WHERE v.id = ?",
         (video_id,),
     ).fetchone()
-    sizes = [] if row is None else [(row[0], row[1]), (row[2], row[3])]
-    return check_calibration_orientation(path, sizes)
+    mode, calibration = ((None, None),) * 2 if row is None else ((row[0], row[1]), (row[2], row[3]))
+    if all(calibration):
+        return check_calibration_orientation(path, calibration)
+    return check_calibration_orientation(path, mode, "camera mode")
 
 
 def set_capture_extrinsics(

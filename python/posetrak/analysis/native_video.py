@@ -142,22 +142,22 @@ def _file_view(path, _size, _mtime_ns):
         return None
 
 
-def check_calibration_orientation(path, declared_sizes):
-    """Compare the sizes a calibration and camera mode declare with the video's upright size.
+def check_calibration_orientation(path, size, declared_by="calibration"):
+    """Compare a declared ``(width, height)`` with the video's upright size.
 
-    Raises UnsupportedOrientation if a ``(width, height)`` of *declared_sizes* is the video's with
-    width and height exchanged. Returns the assumption to report for a rotated video, else None;
-    a calibration made with the camera turned by another 180 degrees has the same size.
+    Raises UnsupportedOrientation, naming *declared_by*, if *size* is the video's with width and
+    height exchanged; unknown values (None or 0) never are. Returns the assumption to report for a
+    rotated video, else None; a calibration made with the camera turned by another 180 degrees has
+    the same size.
     """
     view = file_view(path)
     if view is None:
         return None
-    for size in declared_sizes:
-        if view.width != view.height and tuple(size) == (view.height, view.width):
-            raise UnsupportedOrientation(
-                f"{path}: calibration is for a {size[0]}x{size[1]} picture, the video is "
-                f"{view.width}x{view.height} after rotation; use a camera mode and calibration "
-                "made in this orientation")
+    if view.width != view.height and tuple(size) == (view.height, view.width):
+        raise UnsupportedOrientation(
+            f"{path}: {declared_by} is for a {size[0]}x{size[1]} picture, the video is "
+            f"{view.width}x{view.height} after rotation; use a camera mode and calibration "
+            "made in this orientation")
     if not view.rotation:
         return None
     note = (f"video rotated {view.rotation} degrees: the calibration is assumed to be made with "

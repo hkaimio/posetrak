@@ -2148,7 +2148,12 @@ class CutieInitPanel(QWidget):
     def _queue_pose_jobs(self, cameras: list[dict]) -> None:
         """Create and enqueue PoseExtractionJobs for the given cameras."""
         from app.pose.pose_model_gui import prepare_pose_model
+        from posetrak.db.manage_person import person_detection_refusal, persons_ordered_for_seg_run
 
+        run_ids = self._read_run_ids()
+        if run_ids and (refusal := person_detection_refusal(self._conn, run_ids[0])):
+            self._set_status(f"No pose extraction from this segmentation: {refusal}.")
+            return
         pose_model, _reason = prepare_pose_model(self, self._pose_model_combo.currentData())
         refine_hands = self._refine_hands_check.isChecked()
         candidates = self._candidates_check.isChecked() and pose_model.startswith("soma77")
@@ -2184,7 +2189,7 @@ class CutieInitPanel(QWidget):
                 video_path=cam["file_path"],
                 detection_run_id=detection_run_id,
                 seg_quality_run_id=seg_run_id,
-                persons_ordered=list(self._persons),
+                persons_ordered=persons_ordered_for_seg_run(self._conn, seg_run_id),
                 first_frame=self._local_frame_for(cam, self._mark_start),
                 last_frame=self._local_frame_for(cam, self._mark_end),
                 pose_model=pose_model,
@@ -2223,21 +2228,16 @@ class CutieInitPanel(QWidget):
             self._set_status("Detection run not found.")
             return
 
-        from app.pose.finalise import auto_assign_and_finalise, conf_scale_for_model
+        from app.pose.finalise import NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model
         from posetrak.db.manage_person import persons_ordered_for_seg_run
 
-        # Read the ordinal->name mapping from whichever seg run's masks
-        # were actually used (persisted at mask-creation time), not the
-        # live self._persons -- keeps this consistent with gap 2's
-        # RunDetectionDialog path, which has no in-memory self._persons to
-        # fall back on at all. Falls back to self._persons only if no seg
-        # run exists yet here (shouldn't happen -- pose extraction needs
-        # masks -- but avoids a hard crash over a defensive fallback).
+        # The persons of the segmentation whose masks were used. self._persons
+        # names objects too, which never become person sequences.
         run_ids = self._read_run_ids()
-        persons_ordered = (
-            persons_ordered_for_seg_run(self._conn, run_ids[0])
-            if run_ids else list(self._persons)
-        )
+        if not run_ids:
+            self._set_status("No segmentation to take the persons from.")
+            return
+        persons_ordered = persons_ordered_for_seg_run(self._conn, run_ids[0])
 
         try:
             seq_ids = auto_assign_and_finalise(
@@ -2253,7 +2253,7 @@ class CutieInitPanel(QWidget):
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.critical(self, "Finalise Error", str(exc))
             return
-        self._set_status(f"Finalised {len(seq_ids)} person sequence(s).")
+        self._set_status(f"Finalised {len(seq_ids)} person sequence(s)." if seq_ids else NO_PERSON_IN_MASKS)
 
     def _resolve_or_create_detection_run(self, pose_model: str) -> str | None:
         """Return a detection_run_id to write pose results into, or None if cancelled.
@@ -2441,7 +2441,8 @@ class CutieInitPanel(QWidget):
             cam = self._cam_combo.currentData()
             if cam:
                 self._show_frame(self._local_frame_for(cam))
-            self._set_status(f"Pose done — {units_written} frames with keypoints.")
+            nobody = "" if units_written else " No person was found in the masks."
+            self._set_status(f"Pose done — {units_written} frames with keypoints.{nobody}")
         else:
             self._flush_masks()
             self._close_revision()   # a finished propagation job is one saved revision

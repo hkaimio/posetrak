@@ -1515,8 +1515,8 @@ class TrialPanel(QWidget):
             return
         self._capture_id = trial["capture_id"]
 
-        from posetrak.db.manage_person import list_persons
-        persons = list_persons(self._conn, self._capture_id)
+        from posetrak.db.manage_subject import list_subjects
+        subjects = list_subjects(self._conn, self._capture_id)
 
         detection_runs = self._conn.execute(
             "SELECT id, detector_model, pose_model, status, created_at "
@@ -1614,17 +1614,17 @@ class TrialPanel(QWidget):
             seg_box.inner_layout().addWidget(QLabel("No applicable segmentation found."))
 
         self._seg_btn = QPushButton(
-            "Create segmentation" if persons else "Define persons for this capture first"
+            "Create segmentation" if subjects else "Define persons or objects for this capture first"
         )
-        self._seg_btn.setEnabled(bool(persons))
+        self._seg_btn.setEnabled(bool(subjects))
         self._seg_btn.setToolTip(
             "Open interactive Cutie segmentation initialisation. Segmentation "
-            "labels masks by person, so the capture needs at least one person "
-            "defined first (Capture page) -- no detection run needed yet, "
+            "labels masks by person or object, so the capture needs at least one "
+            "of them defined first (Capture page) -- no detection run needed yet, "
             "segmentation can seed pose extraction from scratch."
-            if persons else
-            "Define at least one person for this capture (Capture page) before "
-            "segmentation -- masks are labeled per person."
+            if subjects else
+            "Define at least one person or object for this capture (Capture page) "
+            "before segmentation -- masks are labeled per person or object."
         )
         self._seg_btn.clicked.connect(self._on_open_seg_init)
         seg_box.inner_layout().addWidget(self._seg_btn)
@@ -1712,7 +1712,7 @@ class TrialPanel(QWidget):
         # Capture-scoped now (see docs/roadmap/features/segmentation-reuse/
         # segmentation-reuse-design.md) -- no detection_runs row required
         # to exist first; the button's own enabled-state already gates on
-        # this capture having at least one person defined.
+        # this capture having at least one person or object defined.
         from app.pose.cutie_init_panel import CutieInitPanel
         win = QWidget(self, Qt.WindowType.Window)
         win.setWindowTitle("Cutie Segmentation Init")

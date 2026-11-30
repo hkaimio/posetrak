@@ -437,6 +437,10 @@ def finalise_to_db(
     return FinaliseResult(seq_ids, two_box_frames)
 
 
+#: What a segmentation-sourced run says when its masks gave no box of any person.
+NO_PERSON_IN_MASKS = "No person was found in the masks; no person sequence was written."
+
+
 def auto_assign_and_finalise(
     session: sqlite3.Connection,
     detection_run_id: str,

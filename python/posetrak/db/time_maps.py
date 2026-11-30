@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Transactional, append-only policy time-map storage and frame-space registration."""
 from copy import deepcopy
-import hashlib
 import json
-from pathlib import Path
 
 from posetrak.sync.time_map import TimeMap
 from .db import generate_id
 from .sync_storage import encode_model, encode_interval, decode_model, decode_interval
+from .video_hashes import verified_sha256
 
 FORMAT = "policy-time-map-v2"
 
@@ -64,9 +63,8 @@ def import_time_map(session, capture_id, document, *, video_assignments=None, ve
         if first > 0 or last < len(video["ledger"]["frames"])-1 or (video.get("mode_id") is not None and video["mode_id"] != mode):
             raise ValueError("Time map source bounds/mode mismatch")
         if verify_sources:
-            with Path(path).open("rb") as source:
-                if hashlib.file_digest(source, "sha256").hexdigest() != video["source_sha256"]:
-                    raise ValueError("Time map source fingerprint mismatch")
+            if verified_sha256(path, video["source_sha256"]) != video["source_sha256"]:
+                raise ValueError("Time map source fingerprint mismatch")
         videos[video_id] = video
     payload["videos"] = videos
     TimeMap(payload)

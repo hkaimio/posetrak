@@ -18,6 +18,7 @@ from posetrak.sync.wand_qualification import qualify_wand_candidate
 from .db import check_video_calibration_orientation
 from .time_maps import import_time_map
 from .sync_repository import SyncConfigRepository
+from .video_hashes import verified_sha256
 
 MANIFEST_SCHEMA = "posetrak.wand-analysis-manifest.v2"
 MAX_FILE_BYTES = 512 * 1024 * 1024
@@ -235,7 +236,7 @@ def _bindings(session, capture_id, sources, *, verify_sources=True):
             or row[3] != source["mode_id"]
         ):
             raise ValueError("Wand capture membership/camera/mode mismatch")
-        if verify_sources and _hash(Path(row[2])) != source["sha256"]:
+        if verify_sources and verified_sha256(row[2], source["sha256"]) != source["sha256"]:
             raise ValueError("Wand source hash mismatch")
         mode = _row(session, "camera_modes", row[3])
         camera = _row(session, "camera_instances", row[1])

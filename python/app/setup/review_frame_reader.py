@@ -3,13 +3,14 @@
 """Stateful exact frame reader for interactive review of policy-timed videos.
 
 For display only. Analysis, detection and anything that stores evidence use
-``posetrak.analysis.native_source.NativeSource``, which hashes the source around
+``posetrak.analysis.native_source.NativeSource``, which verifies its hash around
 every read and counts ordinals by decoding from the first frame. On recordings of
 several gigabytes that costs seconds to minutes per frame. This reader gives up
 part of that proof to answer within an interactive delay:
 
-- the file is hashed once, when first opened, against the ledger's source hash;
-  later changes are detected from file size and modification time only;
+- the file is verified once, when first opened, against the ledger's source hash
+  (``source_hash``); later changes are detected from file size and modification
+  time only;
 - a frame is identified by exact (PTS, time base) equality with its ledger row,
   not by a counted ordinal. Ledgers in which PTS does not name exactly one frame
   (timestamp resets, duplicates, several time bases) are refused.
@@ -34,7 +35,7 @@ from pathlib import Path
 import av
 from PySide6.QtCore import QThread, Signal
 
-from posetrak.analysis.native_source import source_hash
+from posetrak.analysis.native_source import NativeSourceError, source_hash
 from posetrak.analysis.native_video import frame_rotation, rotate, upright_size
 from posetrak.ffmpeg_log import silence_ffmpeg_log
 
@@ -96,7 +97,12 @@ class ReviewDecoder:
         if self._refusal:
             raise ReviewReadError(self._refusal)
         before = self._file_stat()
-        if source_hash(self.path, cancelled) != self.ledger.source_sha256:
+        expected = self.ledger.source_sha256
+        try:
+            found = source_hash(self.path, cancelled, expected)
+        except NativeSourceError:
+            self._refuse("Video file changed while it was being verified")
+        if found != expected:
             self._refuse("Video file differs from the file the timing was made from")
         if self._file_stat() != before:
             self._refuse("Video file changed while it was being verified")

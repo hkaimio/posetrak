@@ -197,14 +197,16 @@ def test_stored_index_and_staleness(good_video, tmp_path):
     assert found.status == IndexStatus.VERIFIED and found.stored.index == built.index
     assert service.check_parity(conn, found.stored).matches
 
-    # Same size and time, other bytes: only the full hash sees it.
+    # Same size and time, other bytes: this computer has hashed that state, so
+    # only a full check, or a computer that has not, sees it.
     stat = path.stat()
     data = bytearray(path.read_bytes())
     data[-20] ^= 1
     path.write_bytes(data)
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert service.verified_index(conn, "video0").status == IndexStatus.VERIFIED
-    stale = service.verified_index(conn, "video0", evidence=True)
+    assert service.verified_index(conn, "video0", evidence=True).status == IndexStatus.VERIFIED
+    stale = service.verified_index(conn, "video0", evidence=True, full=True)
     assert stale.status == IndexStatus.STALE and stale.stored is None
     assert "content differs" in stale.reason
 
@@ -230,6 +232,23 @@ def test_parity_reports_differences_from_a_time_map_ledger(good_video, tmp_path)
     report = service.check_parity(conn, storage.load_index(conn, "video0"))
     assert not report.matches and report.first_mismatch is None
     assert [(l.mismatches, l.same_id) for l in report.ledgers] == [(1, False)]
+
+
+def test_a_stored_location_is_hashed_on_a_computer_that_has_not_read_the_file(
+        good_video, tmp_path, monkeypatch):
+    """A session can carry a location whose path and file state match here."""
+    path = copy(good_video, tmp_path / "v.mp4")
+    conn = session_with(tmp_path, path)
+    built = service.build_index(path)
+    storage.store_index(conn, "video0", built.index, built.file)
+    stat = path.stat()
+    data = bytearray(path.read_bytes())
+    data[-20] ^= 1
+    path.write_bytes(data)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    monkeypatch.setattr("posetrak.db.video_hashes.platform.node", lambda: "another-computer")
+    stale = service.verified_index(conn, "video0", evidence=True)
+    assert stale.status == IndexStatus.STALE and "content differs" in stale.reason
 
 
 def test_cli_builds_checks_and_refuses_a_changed_copy(good_video, tmp_path):
@@ -283,16 +302,17 @@ def test_scan_stores_the_index_and_then_returns_it_without_decoding(tmp_path, mo
     assert second == full and said[-1] == "using stored frame list"
 
 
-def test_scan_of_a_changed_file_says_why_and_decodes_again(good_video, tmp_path):
+def test_scan_of_a_changed_file_says_why_and_decodes_again(good_video, tmp_path, monkeypatch):
     path = copy(good_video, tmp_path / "v.mp4")
     conn = session_with(tmp_path, path)
     first, _ = scan_with_provider(conn, path)
-    # Same size and time, other bytes: only the full hash sees it.
+    # Same size and time, other bytes: only a full check sees it.
     stat = path.stat()
     data = bytearray(path.read_bytes())
     data[-20] ^= 1
     path.write_bytes(data)
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    monkeypatch.setenv("POSETRAK_FULL_HASH", "1")
     changed, said = scan_with_provider(conn, path)
     assert changed == NativeSource(path, "video0").scan() != first
     assert said[1] == ("stored frame list not used: file content differs from the indexed "

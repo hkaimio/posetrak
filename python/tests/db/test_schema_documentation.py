@@ -55,6 +55,7 @@ DOCUMENTED_TABLES = [
 
     ("registry_schema.sql", "camera_modes"),
     ("registry_private_schema.sql", "control_credentials"),
+    ("verified_files_schema.sql", "verified_files"),
     ("registry_schema.sql", "control_endpoints"),
     ("session_schema.sql", "capture_events"),
     ("session_schema.sql", "capture_videos"),

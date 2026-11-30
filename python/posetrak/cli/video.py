@@ -322,7 +322,7 @@ def _check_video_index(conn: sqlite3.Connection, video_id: str) -> bool:
 
     label = video_id[:8]
     click.echo(f"{label}  hashing", err=True)
-    lookup = verified_index(conn, video_id, evidence=True)
+    lookup = verified_index(conn, video_id, evidence=True, full=True)
     if lookup.stored is None:
         click.echo(f"{label}  {lookup.status} {lookup.reason}".rstrip())
         return False
@@ -346,7 +346,7 @@ def _reuse_video_index(conn: sqlite3.Connection, video_id: str) -> bool:
     from posetrak.analysis.video_index import reuse_index
 
     label = video_id[:8]
-    click.echo(f"{label}  hashing unless the index is verified already", err=True)
+    click.echo(f"{label}  verifying the file unless the index is verified already", err=True)
     try:
         reused = reuse_index(conn, video_id)
     except InterruptedError:
@@ -364,18 +364,21 @@ def _reuse_video_index(conn: sqlite3.Connection, video_id: str) -> bool:
 @video_group.command("index")
 @click.argument("target", metavar="VIDEO_OR_CAPTURE_ID")
 @click.option("--check", is_flag=True, default=False,
-              help="Compare the stored index with a new decode; write nothing.")
+              help="Hash the whole file and compare the stored index with a new decode; "
+                   "the session is not changed.")
 @click.option("--reuse", is_flag=True, default=False,
-              help="Accept the stored index for a moved or copied file: hash the file and, if "
-                   "its content is the indexed one, record its present place. Never decodes.")
+              help="Accept the stored index for a moved or copied file: verify its hash and, "
+                   "if its content is the indexed one, record its present place. Never decodes.")
 @click.pass_context
 def cmd_index(ctx: click.Context, target: str, check: bool, reuse: bool) -> None:
     """Build the verified frame index of a video, or of every video of a capture.
 
-    Each file is hashed, decoded completely and hashed again; nothing is stored
-    for a file that is refused. Ctrl-C cancels; videos already finished keep
-    their index. Exits with status 1 if a file is refused, has no usable index
-    or differs from it.
+    Each file is decoded completely between two checks of its SHA-256; nothing is
+    stored for a file that is refused. A check reads the file only if this
+    computer has not hashed it in its present state; --check, or
+    POSETRAK_FULL_HASH=1 for any command, always reads it. Ctrl-C cancels; videos
+    already finished keep their index. Exits with status 1 if a file is refused,
+    has no usable index or differs from it.
 
     After importing a session on another computer, first point the videos at
     their files ('video relocate' or 'video locate'), then use --reuse. An index

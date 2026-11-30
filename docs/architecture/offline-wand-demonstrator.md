@@ -68,7 +68,7 @@ posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE
 
 A bundle with existing validation evidence needs no decoding or optimization. Otherwise numeric
 validation is computed from retained traces without reopening the videos for decoding. Source
-media are still hashed to authenticate their current bytes. Outputs must be outside the immutable
+media are still verified against their hashes ([file verification](../roadmap/features/video-ingest-index/design.md#verification-of-a-file-on-this-computer)). Outputs must be outside the immutable
 input bundle. A camera failure publishes no database analysis and changes no selection. Existing
 native diagnostics or failed scratch directories remain for diagnosis; retry failed runs with a
 new output directory. There is no automatic recovery that promotes incomplete camera results.

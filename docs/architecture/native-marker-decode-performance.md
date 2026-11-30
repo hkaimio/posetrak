@@ -231,6 +231,10 @@ mechanism is separately designed and tested. Hash overlap alone cannot justify
 accepting a replacement or weakening source verification. Its upper-bound benefit
 is the measured hashing cost; it does not reduce decode or ArUco work.
 
+These checks read a file only when its state differs from one this computer has hashed
+([file verification](../roadmap/features/video-ingest-index/design.md#verification-of-a-file-on-this-computer)). That accepts
+a replacement which keeps path, identity, size and modification time.
+
 ### Parallel cameras and parallel GOPs
 
 Camera workers can own independent decoders/detectors and spool results under a

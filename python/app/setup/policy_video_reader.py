@@ -60,7 +60,8 @@ class ReviewSource:
                     copied = frame.image.bgr(region).copy()
                     native = frame.reference
             require(copied is not None, 'Exact native frame unavailable', 'source_mismatch')
-            require(source_hash(path, cancelled) == self.indexes[0].ledger.source_sha256,
+            expected = self.indexes[0].ledger.source_sha256
+            require(source_hash(path, cancelled, expected) == expected,
                     'Review source changed during decode', 'source_mismatch')
         copied.flags.writeable = False
         return copied, native

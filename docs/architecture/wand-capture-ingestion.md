@@ -54,6 +54,8 @@ Preparation reads the explicit session through its own read-only connection off 
 It authenticates the copied bytes and checks file identity/size/mtime across a settling interval;
 growing, missing or replaced files are refused. A per-camera expected mode comes from the armed
 offload targets. The native orchestration also authenticates sources before and after decoding.
+Authentication of a video reads the whole file only if this computer has not hashed it in its
+present state ([file verification](../roadmap/features/video-ingest-index/design.md#verification-of-a-file-on-this-computer)).
 After analysis the hook rechecks the complete registration, modes, intrinsics, source identities and
 target request. An additional caller input guard checks them inside the final import transaction to
 close the registration-change/publication race. A changed input becomes `stale`, without publication

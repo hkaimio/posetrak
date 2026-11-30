@@ -205,6 +205,25 @@ def check_poses_above_floor(
     return result
 
 
+def floor_check_coverage(floor_check: Mapping[str, object]) -> str:
+    """How many stops the floor check judged, and why it could not judge each other."""
+    text = f"Floor check judged {floor_check['poses_checked']} stop(s)"
+    reasons: dict[str, list] = {}
+    for row in floor_check.get("not_checked", ()):
+        reasons.setdefault(row["reason"], []).append(row)
+    if not reasons:
+        return f"{text}."
+    parts = []
+    for reason, rows in reasons.items():
+        names = [f"proposal {row['index']} ({row['start_s']:.2f}-{row['end_s']:.2f} s)"
+                 for row in rows if row["kind"] == "proposal"]
+        solve = [str(row["index"]) for row in rows if row["kind"] == "solve stop"]
+        if solve:
+            names.append(f"solve stop{'s' if len(solve) > 1 else ''} {', '.join(solve)}")
+        parts.append(f"{' and '.join(names)}: {reason}")
+    return f"{text}. Not judged: {'; '.join(parts)}."
+
+
 def camera_ground_diagnostics(calibration) -> list[dict]:
     """Return camera center heights and optical-axis tilt above the ground plane."""
     rows = []

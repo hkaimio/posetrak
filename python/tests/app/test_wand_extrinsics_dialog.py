@@ -465,12 +465,20 @@ def test_candidate_review_shows_the_floor_warning(qapp, dialog_inputs):
     analysis.diagnostics["coordinate_frame"] = "wand-ground"
     analysis.diagnostics["ground_frame"] = {
         "status": "ready", "cameras": [],
-        "floor_check": {"warning": "The chosen stop is probably not on the floor."},
+        "floor_check": {
+            "warning": "The chosen stop is probably not on the floor.", "poses_checked": 4,
+            "not_checked": [
+                {"kind": "proposal", "index": 1, "start_s": 3.0, "end_s": 9.5, "reason": "no pose"},
+                {"kind": "solve stop", "index": 2, "reason": "no pose"},
+                {"kind": "solve stop", "index": 7, "reason": "no pose"},
+            ]},
     }
     dialog._on_analysis(analysis)
 
-    assert "probably not on the floor" in dialog._status.text()
-    assert "probably not on the floor" in dialog._summary.toPlainText()
+    for text in (dialog._status.text(), dialog._summary.toPlainText()):
+        assert "probably not on the floor" in text
+        assert ("Floor check judged 4 stop(s). Not judged: proposal 1 (3.00-9.50 s) and "
+                "solve stops 2, 7: no pose.") in text
     dialog.close()
 
 

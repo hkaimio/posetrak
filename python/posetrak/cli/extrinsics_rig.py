@@ -65,6 +65,7 @@ from posetrak.cli.session import extrinsics_group, _open_session_required, _open
 from posetrak.cli._output import print_table
 from posetrak.db.db import set_capture_extrinsics
 from posetrak.calibration.wand_extrinsics import WandCalibrationRefusal, analyze_wand_capture
+from posetrak.calibration.wand_ground_frame import floor_check_coverage
 from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
 
 
@@ -784,6 +785,7 @@ def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
                 )
             if ground["floor_check"].get("warning"):
                 click.echo(f"Warning: {ground['floor_check']['warning']}", err=True)
+            click.echo(floor_check_coverage(ground["floor_check"]))
         click.echo(
             f"Selected {summary['used_stop_count']}/{summary['selected_stop_count']} stops; "
             f"support={summary['support_mix']}; averaging={summary['averaging_comparison']['selected']}"

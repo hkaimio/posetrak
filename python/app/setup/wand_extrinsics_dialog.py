@@ -40,7 +40,7 @@ from posetrak.calibration.wand_extrinsics import (
     _validate_solve_range,
     analyze_wand_capture,
 )
-from posetrak.calibration.wand_ground_frame import validate_ground_reference
+from posetrak.calibration.wand_ground_frame import floor_check_coverage, validate_ground_reference
 from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
 from posetrak.db.db import resolve_path
 
@@ -761,9 +761,11 @@ class WandExtrinsicsDialog(QDialog):
         guard_source = str(diagnostics.get("guard_source", "timing bound unavailable"))
         timing = "provisional 15 ms guard; no independent physical timing bound was measured" \
             if "provisional" in guard_source.lower() else "timing guard available"
-        floor_warning = ground.get("floor_check", {}).get("warning")
-        if floor_warning:
-            suffix += f" Warning: {floor_warning}"
+        floor_check = ground.get("floor_check")
+        if floor_check:
+            if floor_check.get("warning"):
+                suffix += f" Warning: {floor_check['warning']}"
+            suffix += f" {floor_check_coverage(floor_check)}"
         self._status.setText(
             f"Candidate review: {coordinate_label}.{suffix} Intrinsics: {provisional}; "
             f"timing: {timing}. Nothing written."
@@ -842,8 +844,11 @@ class WandExtrinsicsDialog(QDialog):
         lines.append("Coordinate frame: ground-aligned" if analysis.diagnostics.get("coordinate_frame") == "wand-ground"
                      else "Coordinate frame: camera-origin")
         if ground.get("status") == "ready":
-            if ground.get("floor_check", {}).get("warning"):
-                lines.append(f"Warning: {ground['floor_check']['warning']}")
+            floor_check = ground.get("floor_check")
+            if floor_check:
+                if floor_check.get("warning"):
+                    lines.append(f"Warning: {floor_check['warning']}")
+                lines.append(floor_check_coverage(floor_check))
             lines.append("Camera heights / optical-axis tilts:")
             for camera in ground.get("cameras", []):
                 lines.append(f"  {camera['camera']}: {camera['height_m']:.3f} m / "

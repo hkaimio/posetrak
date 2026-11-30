@@ -102,9 +102,16 @@ least three seconds and cover at least two cameras. Proposals are listed
 earliest first and include clock-support mix, pair spread, and the
 nearest stationary-run sample and marker IDs per camera. The operator must pass
 `--ground-stop <index-or-time>` to confirm that a proposal was the floor stop; no
-proposal is implicitly selected. The selected frames are not
-observations of the bundle adjustment: confirming a floor stop does not change the
+proposal is implicitly selected. The floor stop is not an
+observation of the bundle adjustment: confirming it does not change the
 solved camera positions relative to each other.
+
+The wand pose of a proposal comes from every scanned frame of its interval, not
+from one frame, which can miss a marker that the interval shows many times. Per
+camera, marker and corner it is the mean of the positions within 3 px of their
+median; a corner is left out unless at least three frames show it and more than
+half of them lie there. This discards frames in which the wand was still being
+settled, and corners that the detector places in two ways.
 
 The solved reference-stop pose is composed into a ground frame after the camera
 solve. Ground geometry is read from an immutable marker-body YAML revision's
@@ -118,7 +125,11 @@ candidate remains explicitly in the camera-origin gauge.
 After composing the ground frame, the solve poses and the other proposals that fit
 the rigid wand are checked against the floor. A pose with a corner more than 5 cm
 below it means the chosen stop was probably raised; the candidate is still produced
-and carries a warning (`ground_frame.floor_check`).
+and carries a warning (`ground_frame.floor_check`). A stop that cannot be judged
+(the camera solve did not use it, fewer than two markers triangulate, or the
+corners do not fit the wand) is listed with its reason in
+`floor_check.not_checked`, and the dialog and the command line print the list: the
+absence of a warning says nothing about those stops.
 
 Ground diagnostics preserve the selected stop, body revision, transform, floor
 offset and uncertainty, rigid corner residuals, per-marker reconstructed plane

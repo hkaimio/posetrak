@@ -351,9 +351,11 @@ frame. Add optional tape-measured camera baselines as
 Run analysis to review per-camera reprojection, pair baselines and tape
 differences, rigid-shape error, stop support/exclusions, camera heights and
 tilts when a ground frame is available, and the provisional intrinsics and
-timing-guard flags. Ranked floor-stop proposals include their time range,
-camera coverage and frame thumbnails. Confirm one only if the wand was flat
+timing-guard flags. Floor-stop proposals are listed earliest first, with their
+time range, camera coverage and frame thumbnails. Confirm one only if the wand was flat
 on the floor; video cannot reveal a rigid whole-wand tilt relative to gravity.
+After the confirmation, the review names the stops that the floor check could not
+judge. A raised floor stop is only noticed if a judged stop lies below it.
 Excluding a stop requires a reason and runs the analysis again. That clears
 the previous floor-stop confirmation, so confirm a proposal again afterward.
 

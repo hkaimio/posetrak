@@ -10,6 +10,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 import yaml
+from scipy.optimize import least_squares
 
 
 GROUND_REFERENCE_SCHEMA = "posetrak.wand-ground-reference.v1"
@@ -21,6 +22,19 @@ DEFAULT_MAX_BODY_FIT_RMS_M = 0.015
 # degrees is 4 cm at 5 m). A chosen stop raised by less than this plus the height
 # of the lowest corner of a floor-lying wand therefore goes unnoticed.
 FLOOR_BELOW_MARGIN_M = 0.05
+# Weights of the floor plane fit: how well one stop is expected to agree with the
+# plane in height and in up direction. Chosen from the spread between stops of one
+# take (a few millimetres, a few tenths of a degree).
+FLOOR_HEIGHT_SIGMA_M = 0.010
+FLOOR_DIRECTION_SIGMA_DEG = 0.5
+# A stop within both limits of a floor is on it. Only such stops can be selected.
+ON_FLOOR_HEIGHT_M = 0.05
+ON_FLOOR_TILT_DEG = 3.0
+# A selected stop beyond either limit is flagged in the report.
+FLAG_HEIGHT_M = 0.030
+FLAG_DIRECTION_DEG = 2.0
+# Stops closer to each other than this say little about the tilt of the floor.
+MINIMUM_STOP_SPREAD_M = 1.0
 
 
 class GroundFrameRefusal(ValueError):
@@ -222,6 +236,185 @@ def floor_check_coverage(floor_check: Mapping[str, object]) -> str:
             names.append(f"solve stop{'s' if len(solve) > 1 else ''} {', '.join(solve)}")
         parts.append(f"{' and '.join(names)}: {reason}")
     return f"{text}. Not judged: {'; '.join(parts)}."
+
+
+def floor_kind(height_m: float, tilt_deg: float) -> str:
+    """What a stop is relative to a floor, from its height above it and its tilt."""
+    if tilt_deg > ON_FLOOR_TILT_DEG:
+        return "not flat"
+    if height_m > ON_FLOOR_HEIGHT_M:
+        return "raised, level"
+    if height_m < -ON_FLOOR_HEIGHT_M:
+        return "below this floor"
+    return "on this floor"
+
+
+def _angle_deg(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b)), np.dot(a, b))))
+
+
+def fit_floor_plane(
+    centroids: np.ndarray,
+    heights: np.ndarray,
+    normals: np.ndarray,
+    *,
+    height_sigma_m: float = FLOOR_HEIGHT_SIGMA_M,
+    direction_sigma_deg: float = FLOOR_DIRECTION_SIGMA_DEG,
+) -> tuple[np.ndarray, float]:
+    """The floor plane ``n . x = d`` that best agrees with a set of stops.
+
+    Each stop gives a point at a known height above the floor and its own up
+    direction. The fit minimises both disagreements in units of their sigmas.
+    With one stop it returns that stop's direction and height.
+    """
+    centroids, heights = np.asarray(centroids, float), np.asarray(heights, float)
+    normals = np.asarray(normals, float)
+    start = normals.sum(axis=0)
+    start /= np.linalg.norm(start)
+    tangents = np.linalg.svd(start[None])[2][1:]
+    sigma_rad = math.radians(direction_sigma_deg)
+
+    def up(tilt):
+        n = start + tilt @ tangents
+        return n / np.linalg.norm(n)
+
+    def residuals(tilt):
+        n = up(tilt)
+        offsets = centroids @ n - heights
+        # Rotation from n to each stop's up direction, as a vector of that length.
+        across = normals - np.outer(normals @ n, n)
+        sine = np.linalg.norm(across, axis=1)
+        angle = np.arctan2(sine, normals @ n)
+        scale = np.divide(angle, sine, out=np.ones_like(sine), where=sine > 1e-12)
+        return np.concatenate(((offsets - offsets.mean()) / height_sigma_m,
+                               (across * scale[:, None]).ravel() / sigma_rad))
+
+    n = up(least_squares(residuals, np.zeros(2), method="lm", xtol=1e-12).x)
+    return n, float(np.mean(centroids @ n - heights))
+
+
+def evaluate_floor_selection(
+    reference: GroundReference,
+    stops: Mapping[int, tuple[np.ndarray, np.ndarray]],
+    primary: int,
+    secondaries: Sequence[int] = (),
+    *,
+    camera_centres: Mapping[str, np.ndarray],
+    height_sigma_m: float = FLOOR_HEIGHT_SIGMA_M,
+    direction_sigma_deg: float = FLOOR_DIRECTION_SIGMA_DEG,
+) -> dict:
+    """Fit the floor to the selected stops and say how every stop relates to it.
+
+    *stops* holds, per period id, the body corners seen and their triangulated
+    positions; camera centres are in the same frame. The primary stop sets the
+    origin and the X direction, all selected stops the up direction and the floor
+    height. A selection with a stop that is not on the fitted floor is refused.
+
+    The reported numbers say how well the stops agree with each other and with the
+    camera solve. They are not accuracy figures: an error common to all stops
+    (floor offset, body geometry, calibration, a floor that is not level) does not
+    show.
+    """
+    selected = [primary, *secondaries]
+    if len(set(selected)) != len(selected):
+        raise GroundFrameRefusal("each floor stop can be selected once")
+    unknown = [number for number in selected if number not in stops]
+    if unknown:
+        raise GroundFrameRefusal(
+            f"not a usable stationary period: {', '.join(map(str, unknown))}")
+    up_body = ground_axes_from_body(reference)[2]
+    poses = {}
+    for number, (body_points, points) in stops.items():
+        rotation, translation, residuals = fit_body_pose(body_points, points)
+        poses[number] = {
+            "rotation": rotation, "translation": translation,
+            "normal": rotation @ up_body,
+            # The observed corners and their own mean height, so that a tilt error
+            # of the stop's pose is not extrapolated out to the join.
+            "centroid": np.mean(points, axis=0),
+            "height": reference.join_to_floor_m + float(
+                up_body @ (np.mean(body_points, axis=0) - reference.join_body_xyz_m)),
+            "rms": float(np.sqrt(np.mean(np.sum(residuals ** 2, axis=1)))),
+        }
+
+    def fit(numbers):
+        return fit_floor_plane(
+            *([poses[number][key] for number in numbers]
+              for key in ("centroid", "height", "normal")),
+            height_sigma_m=height_sigma_m, direction_sigma_deg=direction_sigma_deg)
+
+    n, d = fit(selected)
+    periods = []
+    for number, pose in sorted(poses.items()):
+        height = float(n @ pose["centroid"]) - d - pose["height"]
+        tilt = _angle_deg(n, pose["normal"])
+        role = "primary" if number == primary else "floor" if number in secondaries else "unused"
+        periods.append({"period_id": number, "role": role, "kind": floor_kind(height, tilt),
+                        "height_residual_m": height, "direction_difference_deg": tilt,
+                        "rigid_fit_rms_m": pose["rms"]})
+    chosen = [row for row in periods if row["role"] != "unused"]
+    if any(row["kind"] != "on this floor" for row in chosen):
+        # Furthest from the fit first, in the units the fit weighs them with.
+        chosen.sort(key=lambda row: -math.hypot(
+            row["height_residual_m"] / height_sigma_m,
+            row["direction_difference_deg"] / direction_sigma_deg))
+        listed = "; ".join(
+            f"period {row['period_id']} {row['height_residual_m'] * 100:+.1f} cm, "
+            f"{row['direction_difference_deg']:.1f} deg" for row in chosen)
+        raise GroundFrameRefusal(
+            f"The selected stops are not on one floor. A stop must be within "
+            f"{ON_FLOOR_HEIGHT_M * 100:.0f} cm and {ON_FLOOR_TILT_DEG:.0f} deg of the floor "
+            f"fitted to all of them; height above it and tilt, furthest first: {listed}. "
+            "Leave out the odd stop. Selecting one stop alone shows every other against it.")
+
+    def camera_heights(plane_n, plane_d):
+        return np.array([plane_n @ centre - plane_d for centre in camera_centres.values()])
+
+    for row in chosen:
+        row["flagged"] = (abs(row["height_residual_m"]) > FLAG_HEIGHT_M
+                          or row["direction_difference_deg"] > FLAG_DIRECTION_DEG)
+        row["leave_one_out"] = None
+        if len(selected) > 1:
+            other_n, other_d = fit([x for x in selected if x != row["period_id"]])
+            row["leave_one_out"] = {
+                "up_change_deg": _angle_deg(n, other_n),
+                "largest_camera_height_change_m": float(np.max(np.abs(
+                    camera_heights(other_n, other_d) - camera_heights(n, d)))),
+            }
+
+    spread = None
+    warnings = []
+    if len(selected) == 1:
+        warnings.append("One stop only: no cross-check.")
+    else:
+        flat = [poses[x]["centroid"] - (n @ poses[x]["centroid"]) * n for x in selected]
+        spread = float(max(np.linalg.norm(a - b) for a in flat for b in flat))
+        if spread < MINIMUM_STOP_SPREAD_M:
+            warnings.append(f"The stops are within {spread:.2f} m of each other: "
+                            "they do not check the floor tilt.")
+    for row in chosen:
+        if row["flagged"]:
+            warnings.append(
+                f"Period {row['period_id']} differs from the fitted floor by "
+                f"{row['height_residual_m'] * 1000:+.0f} mm and "
+                f"{row['direction_difference_deg']:.2f} deg.")
+
+    start = poses[primary]
+    join = start["rotation"] @ reference.join_body_xyz_m + start["translation"]
+    origin = join - (n @ join - d) * n
+    leg = start["rotation"] @ ground_axes_from_body(reference)[0]
+    x_axis = leg - (leg @ n) * n
+    x_axis /= np.linalg.norm(x_axis)
+    rotation = np.vstack((x_axis, np.cross(n, x_axis), n))
+    return {
+        "plane": {"n": n.tolist(), "d": d, "height_sigma_m": height_sigma_m,
+                  "direction_sigma_deg": direction_sigma_deg},
+        "T_ground_from_parent": {"R": rotation.tolist(), "t": (-rotation @ origin).tolist()},
+        "stops": chosen,
+        "periods": periods,
+        "stop_spread_m": spread,
+        "warnings": warnings,
+    }
 
 
 def camera_ground_diagnostics(calibration) -> list[dict]:

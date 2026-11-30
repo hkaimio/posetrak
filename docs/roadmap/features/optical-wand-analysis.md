@@ -18,7 +18,8 @@ Frame numbering is never reconstructed from nominal FPS.
 uses a native crop before conversion. Odd regions use exact BGR slicing to avoid
 YUV chroma alignment silently shifting image coordinates. Converted arrays are
 read-only and borrowed: consumers must finish reading or copy them before advancing.
-Display rotation requires an explicit image-domain/calibration policy.
+Images, sizes and coordinates are those of the upright picture; see
+[rotated recordings](rotated-video/design.md) for the accepted orientations.
 
 ## Shared detection
 

@@ -59,6 +59,7 @@ def compute_clock_validation(
         raise ValueError("Immutable input candidate mismatch")
     target = WandTarget.from_dict(request["target"])
     options = DecodeOptions(**request.get("options", {}))
+    rotations = {v["video_id"]: v.get("image_rotation_deg", 0) for v in request["videos"]}
     alternate = deepcopy(result)
     out_evidence = {}
     domains = {}
@@ -94,6 +95,7 @@ def compute_clock_validation(
                 video["source_sha256"],
                 CameraModel.from_dict(video["camera_model"]),
                 video["chapter_index"],
+                image_rotation_deg=rotations[vid],
             )
             try:
                 refit, ev = fit_domain(

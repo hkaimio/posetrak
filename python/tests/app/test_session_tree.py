@@ -19,6 +19,7 @@ def session_db(tmp_path):
     detection runs -- the fixture only needs enough to exercise
     segmentation-run listing/rename/delete."""
     from posetrak.db.db import create_session
+    from app.ui.session_tree import SessionTreeWidget
 
     conn = create_session(tmp_path / "tree_test.db")
     conn.execute(
@@ -246,3 +247,19 @@ def test_delete_segmentation_run_removes_masks_first(qapp, session_db, monkeypat
     assert session_db.execute(
         "SELECT COUNT(*) FROM seg_masks WHERE seg_quality_run_id='seg1'"
     ).fetchone()[0] == 0
+
+
+def test_capture_with_only_an_old_timing_is_marked(qapp, tmp_path):
+    from posetrak.db.db import create_session
+    from app.ui.session_tree import SessionTreeWidget
+
+    conn = create_session(tmp_path / "old.db")
+    conn.execute("INSERT INTO mocap_sessions(id,recorded_at) VALUES ('s','2026-01-01')")
+    conn.execute("INSERT INTO captures(id,session_id,capture_number) VALUES ('c','s',1)")
+    conn.execute("INSERT INTO sync_configs(id,shot_id,format) VALUES ('old','c','policy-time-map-v1')")
+    tree = SessionTreeWidget()
+
+    tree.load(conn)
+
+    assert tree.topLevelItem(0).text(0) == "Capture 1  (old timing)"
+    conn.close()

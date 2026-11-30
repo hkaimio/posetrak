@@ -41,7 +41,7 @@ from posetrak.calibration.wand_extrinsics import (
     analyze_wand_capture,
 )
 from posetrak.calibration.wand_ground_frame import floor_check_coverage, validate_ground_reference
-from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
+from posetrak.db.wand_candidates import ApplyRefused, apply_wand_candidate, store_wand_candidate
 from posetrak.db.db import resolve_path
 
 
@@ -193,7 +193,7 @@ class _PreviewWorker(QThread):
         import av
         import cv2
 
-        from posetrak.detection.frame_source import _apply_rotation, _stream_rotation
+        from posetrak.analysis.native_video import frame_rotation, rotate
 
         previews = {}
         for label, frame in self._proposal.get("per_camera", {}).items():
@@ -204,20 +204,17 @@ class _PreviewWorker(QThread):
                 with av.open(source["path"]) as container:
                     stream = container.streams.video[0]
                     stream.thread_type = "NONE"
-                    rotation = _stream_rotation(stream)
                     container.seek(int(frame["native_pts"]), stream=stream, backward=True, any_frame=False)
                     image = None
                     for decoded in container.decode(stream):
                         if decoded.pts == int(frame["native_pts"]):
-                            image = decoded.to_ndarray(format="rgb24")
+                            image = rotate(decoded.to_ndarray(format="rgb24"),
+                                           frame_rotation(container, stream, decoded, source["path"]))
                             break
                         if decoded.pts is not None and decoded.pts > int(frame["native_pts"]):
                             break
                     if image is None:
                         continue
-                    if rotation:
-                        image = cv2.cvtColor(_apply_rotation(cv2.cvtColor(image, cv2.COLOR_RGB2BGR), rotation),
-                                             cv2.COLOR_BGR2RGB)
                     height, width = image.shape[:2]
                     scale = min(1.0, 360 / max(width, height))
                     if scale < 1.0:
@@ -226,6 +223,51 @@ class _PreviewWorker(QThread):
             except (OSError, ValueError, RuntimeError):
                 continue
         self.ready.emit(previews)
+
+
+_APPLY_REFUSALS = {
+    "provisional_intrinsics": (
+        "Not applied: these cameras use provisional intrinsics (a lens calibration that is not "
+        "verified). Apply again and tick “I accept applying with provisional intrinsics”."),
+    "other_calibration": (
+        "Not applied: this capture already has camera positions from another calibration, which "
+        "a wand result cannot replace yet. The current positions stay in use."),
+}
+
+
+def apply_refusal_text(error) -> str:
+    """What to tell the user when a candidate could not be applied."""
+    if isinstance(error, ApplyRefused):
+        return _APPLY_REFUSALS[error.code]
+    return str(error)
+
+
+_NO_FLOOR_HEIGHT = "this wand body has no measured height above the floor"
+_CHOOSE_ANOTHER_BODY = "choose a wand body revision that has one"
+
+
+def _floor_text(diagnostics: dict, offset_recorded: bool = True) -> str:
+    """Why the result is not aligned to the floor and what to do; "" if nothing is known.
+
+    Without a recorded floor offset no floor stop can be confirmed, whatever else the
+    analysis reports.
+    """
+    ground = diagnostics.get("ground_frame", {})
+    reason = ground.get("reason")
+    if reason == "missing_or_invalid_measured_floor_offset" or (
+            not offset_recorded and ground.get("status") in ("not-produced", "refused")):
+        return (f"{_NO_FLOOR_HEIGHT.capitalize()}. To set the floor, "
+                f"{_CHOOSE_ANOTHER_BODY}")
+    if reason in ("too_few_reference_corners", "reference_pose_quality"):
+        detail = str(ground.get("message", reason)).rstrip(".")
+        return f"This floor stop cannot be used ({detail}). Choose another proposed floor stop"
+    if ground.get("status") in ("not-produced", "refused"):
+        if diagnostics.get("ground_stop_proposal", {}).get("proposals"):
+            return ("To set the floor, choose a moment when the wand lay flat on the floor and "
+                    "press “Confirm this floor stop and re-solve”")
+        return ("No moment with the wand held still on the floor was found. To set the floor, "
+                "analyse a range in which the wand lies flat and still")
+    return _exclusion_label(str(ground.get("message", reason))) if reason else ""
 
 
 class WandApplyConfirmationDialog(QDialog):
@@ -262,7 +304,8 @@ class WandApplyConfirmationDialog(QDialog):
         apply_button = self._buttons.button(QDialogButtonBox.StandardButton.Apply)
         apply_button.setEnabled(not provisional_intrinsics)
         self._accept_provisional.toggled.connect(apply_button.setEnabled)
-        self._buttons.accepted.connect(self._accept)
+        # Apply has the apply role, which does not emit the box's accepted signal.
+        apply_button.clicked.connect(self._accept)
         self._buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addWidget(self._status)
@@ -356,9 +399,8 @@ class WandExtrinsicsDialog(QDialog):
         self._confirm_ground_button.clicked.connect(self._confirm_ground_stop)
         self._confirm_ground_button.setEnabled(False)
         self._confirm_reason = QLabel(
-            "Confirming a floor stop is unavailable: the selected wand body revision has no "
-            "measured floor offset. Record one with “posetrak extrinsics set-floor-offset”, "
-            "then reopen this window and choose the new revision."
+            f"Confirming a floor stop is unavailable: {_NO_FLOOR_HEIGHT}. To set the floor, "
+            f"{_CHOOSE_ANOTHER_BODY}."
         )
         self._confirm_reason.setWordWrap(True)
         self._body.currentIndexChanged.connect(self._update_confirm_enabled)
@@ -531,9 +573,11 @@ class WandExtrinsicsDialog(QDialog):
         if not capture_id:
             self._status.setText("Choose a capture to load its selected sync config.")
         elif not self._sync.count():
-            self._status.setText("This capture has no selected sync config. Select one in the sync page first.")
+            self._status.setText(
+                "This capture has no selected timing. Close this window and select one under "
+                "“Solutions…” on the capture page, or make one with “Create wand sync…”.")
         elif self._registry_conn is None:
-            self._status.setText("The registry connection is unavailable; reopen this capture in the setup app.")
+            self._status.setText("The camera registry is not available. Restart PoseTrak.")
         self._update_run_enabled()
 
     def _refresh_body_status(self, *_):
@@ -550,7 +594,9 @@ class WandExtrinsicsDialog(QDialog):
                 f"± {reference.uncertainty_m:.4f} m ({reference.method})"
             )
         except Exception as exc:
-            self._body_status.setText(f"Ground output unavailable: {exc}")
+            self._body_status.setText(
+                f"This wand body cannot set the floor ({exc}). To align the result to the floor, "
+                "choose another revision.")
 
     def _floor_offset_recorded(self) -> bool:
         try:
@@ -752,16 +798,15 @@ class WandExtrinsicsDialog(QDialog):
         self._fill_stop_table(analysis)
         self._summary.setPlainText(self._format_summary(analysis))
         frame = diagnostics.get("coordinate_frame", "camera-origin")
-        ground = diagnostics.get("ground_frame", {})
         coordinate_label = "Ground-aligned coordinates" if frame == "wand-ground" else "Camera-origin coordinates"
-        ground_reason = ground.get("message", ground.get("reason", ""))
-        suffix = f" Floor alignment is unavailable: {_exclusion_label(str(ground_reason))}." \
-            if frame != "wand-ground" and ground_reason else ""
+        floor = _floor_text(diagnostics, self._floor_offset_recorded())
+        suffix =f" Floor alignment is unavailable. {floor}." \
+            if frame != "wand-ground" and floor else ""
         provisional = "provisional" if analysis.selected.provisional else "not provisional"
         guard_source = str(diagnostics.get("guard_source", "timing bound unavailable"))
         timing = "provisional 15 ms guard; no independent physical timing bound was measured" \
             if "provisional" in guard_source.lower() else "timing guard available"
-        floor_check = ground.get("floor_check")
+        floor_check = diagnostics.get("ground_frame", {}).get("floor_check")
         if floor_check:
             if floor_check.get("warning"):
                 suffix += f" Warning: {floor_check['warning']}"
@@ -854,8 +899,8 @@ class WandExtrinsicsDialog(QDialog):
                 lines.append(f"  {camera['camera']}: {camera['height_m']:.3f} m / "
                              f"{camera['optical_axis_tilt_deg']:.2f} deg")
         else:
-            reason = ground.get("message", ground.get("reason"))
-            lines.append(f"Ground alignment: unavailable ({_exclusion_label(str(reason))})" if reason
+            floor = _floor_text(analysis.diagnostics, self._floor_offset_recorded())
+            lines.append(f"Ground alignment: unavailable. {floor}." if floor
                          else "Ground alignment: unavailable")
         if self._candidate_id:
             lines.append(f"Stored candidate: {self._candidate_id}")
@@ -922,7 +967,7 @@ class WandExtrinsicsDialog(QDialog):
                 self._conn, self._candidate_id, allow_provisional=dialog.allow_provisional,
             )
         except (ValueError, sqlite3.Error) as exc:
-            self._status.setText(str(exc))
+            self._status.setText(apply_refusal_text(exc))
             return
         self._status.setText(f"Applied candidate {self._candidate_id} to capture {capture_id}.")
         self._apply_button.setEnabled(False)

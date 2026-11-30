@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.setup.db_context import DBContext
-from app.setup.page_shots import ShotEntry, ShotsPage, VideoEntry
+from app.setup.page_shots import ShotEntry, ShotsPage, VideoEntry, _VideoRow
 from app.setup.video_probe import VideoProbeResult
 from posetrak.db.db import create_session, generate_id
 
@@ -178,3 +178,57 @@ def test_video_entry_stores_path() -> None:
     assert ve.path == "/path/to/file.mp4"
     assert ve.probe is None
     assert ve.error is None
+
+
+# ---------------------------------------------------------------------------
+# Calibration of the selected mode
+# ---------------------------------------------------------------------------
+
+
+def _add_mode(conn, *, default: bool) -> None:
+    conn.execute("PRAGMA foreign_keys = OFF")  # a mode and its default refer to each other
+    conn.execute("INSERT INTO camera_models (id, manufacturer, model_name) VALUES ('model', 'm', 'n')")
+    conn.execute("INSERT INTO camera_instances (id, camera_model_id, label) VALUES ('cam', 'model', 'cam')")
+    conn.execute(
+        "INSERT INTO camera_modes (id, camera_model_id, width_px, height_px, nominal_fps,"
+        " default_intrinsics_calibration_id) VALUES ('mode', 'model', 1920, 1080, 30, ?)",
+        ("calib" if default else None,),
+    )
+    if default:
+        conn.execute(
+            "INSERT INTO intrinsics_calibrations (id, camera_mode_id, calibrated_at,"
+            " distortion_model, fx, fy, cx, cy)"
+            " VALUES ('calib', 'mode', '2026-03-01T10:00:00', 'opencv', 1, 1, 1, 1)"
+        )
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
+@pytest.mark.parametrize("registry_default", [True, False])
+def test_mode_without_session_default_uses_the_registry_default(
+    qapp, tmp_path, registry_default
+) -> None:
+    conn, session_id = _make_session_db(tmp_path)
+    _add_mode(conn, default=False)  # as upsert_camera_records leaves a copied mode
+    (tmp_path / "reg").mkdir()
+    registry, _ = _make_session_db(tmp_path / "reg")
+    _add_mode(registry, default=registry_default)
+    page = ShotsPage()
+    wiz, _ = _make_wizard_mock(page, conn, session_id)
+    wiz.db_context = DBContext(conn, session_id, registry)
+    page.initializePage()
+    entry = page._shots[0]
+    video = VideoEntry(path="/fake/cam.mp4", probe=_fake_probe())
+    entry.videos.append(video)
+    row = _VideoRow(video, wiz.db_context)
+    row._cam_combo.setCurrentIndex(row._cam_combo.findData("cam"))  # selects the only mode
+
+    expected = "calib" if registry_default else None
+    assert row._calib_label.text() == ("calib ✓ 2026-03-01" if registry_default else "no calib")
+    assert page.validatePage()
+    assert conn.execute(
+        "SELECT intrinsics_calibration_id FROM capture_videos").fetchone()[0] == expected
+    assert conn.execute("SELECT COUNT(*) FROM intrinsics_calibrations").fetchone()[0] == int(
+        registry_default)
+    conn.close()
+    registry.close()

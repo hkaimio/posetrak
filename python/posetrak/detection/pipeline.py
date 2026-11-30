@@ -365,6 +365,7 @@ class DetectionPipeline:
         self._trial_id = trial_id
         self._batch_frames = batch_frames
         self._stop_event = stop_event or threading.Event()
+        from posetrak.db.db import check_video_calibration_orientation
         from posetrak.db.detection_producers import prepare_marker_job
         from posetrak.db.recording_policy import RecordingPolicyConfig
 
@@ -386,6 +387,8 @@ class DetectionPipeline:
                 raise ValueError("Policy pose detection requires the native threaded reader")
             self._cameras = self._load_native_cameras()
             self._sync_table = None
+        for camera in self._cameras:
+            check_video_calibration_orientation(session, camera.shot_video_id, camera.file_path)
 
     # ------------------------------------------------------------------
     # Public

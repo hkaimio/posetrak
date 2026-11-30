@@ -581,9 +581,9 @@ def analyze_wand_capture(
         ClockGuard,
         select_stationary_stop_intersections,
     )
-    from posetrak.db.db import resolve_path
+    from posetrak.db.db import check_video_calibration_orientation, resolve_path
     from posetrak.db.sync_repository import SyncConfigRepository
-    from posetrak.detection.frame_source import _apply_rotation, _stream_rotation
+    from posetrak.analysis.native_video import UnsupportedOrientation, frame_rotation, rotate
 
     policy = SyncConfigRepository(session).load_policy(sync_config_id)
     if policy.capture_id != capture_id:
@@ -657,6 +657,12 @@ def analyze_wand_capture(
         if not path.is_file():
             raise WandCalibrationRefusal(f"video file is missing for {label}: {path}")
         video_paths[label] = path
+        try:
+            note = check_video_calibration_orientation(session, video_id, path)
+        except UnsupportedOrientation as exc:
+            raise WandCalibrationRefusal(f"camera {label}: {exc}") from exc
+        if note:
+            report(f"{label}: {note}")
         detector = MarkerRigDetector(target, min_marker_perimeter_rate=0.01)
         detectors[label] = detector
         first = int(row["first_video_frame"])
@@ -735,7 +741,6 @@ def analyze_wand_capture(
         with av.open(str(path)) as container:
             stream = container.streams.video[0]
             stream.thread_type = "NONE"
-            rotation = _stream_rotation(stream)
             for ordinal in sorted(wanted[label]):
                 if cancel_event is not None and cancel_event.is_set():
                     raise WandAnalysisCancelled("Wand analysis was cancelled.")
@@ -753,8 +758,7 @@ def analyze_wand_capture(
                 if match is None:
                     raise WandCalibrationRefusal(f"could not decode exact PTS for {label} frame {ordinal}")
                 image = match.to_ndarray(format="bgr24")
-                if rotation:
-                    image = _apply_rotation(image, rotation)
+                image = rotate(image, frame_rotation(container, stream, match, path))
                 detected = detectors[label].detect(image, video_id=video_id, frame_idx=ordinal)
                 markers = {}
                 for detection in detected:

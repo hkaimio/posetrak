@@ -20,13 +20,23 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from pipeline.capture.collect import recorded_hash
 from pipeline.capture.mode_detect import ProbeError, VideoFacts, detect_mode, read_video_facts
 from pipeline.capture.modes import load_modes
+from posetrak.analysis.native_video import UnsupportedOrientation, file_view
 from posetrak.db.db import add_capture_video, copy_camera_rows
 
 
 class RegisterError(RuntimeError):
     """A file cannot be registered."""
+
+
+class HashMismatchError(RegisterError):
+    """The file is not the one that was copied off the camera."""
+
+    def __init__(self, path: Path, recorded: str, actual: str) -> None:
+        super().__init__(f"{path}: its SHA-256 is {actual}, but {recorded} was recorded when it was copied")
+        self.path, self.recorded, self.actual = path, recorded, actual
 
 
 class VideoStatus(enum.StrEnum):
@@ -88,18 +98,28 @@ def register_video(
     facts:
         What the file states about itself; read from the file if not given.
     source_path, sha256, collected_at:
-        Provenance of a file copied off a camera.
+        Provenance of a file copied off a camera. ``sha256`` is that of the file as the
+        caller read it; the file is not read for it here.
 
     Raises
     ------
+    HashMismatchError
+        If ``sha256`` differs from the hash in the file's copy sidecar. Nothing is stored.
     RegisterError
         If the camera is not in the registry or the number of frames cannot be told.
     """
+    recorded = recorded_hash(path)
+    if sha256 is not None and recorded is not None and sha256 != recorded:
+        raise HashMismatchError(path, recorded, sha256)
     instance = registry.execute(
         "SELECT camera_model_id FROM camera_instances WHERE id = ?", (camera_instance_id,)
     ).fetchone()
     if instance is None:
         raise RegisterError(f"camera {camera_instance_id} is not in the registry")
+    try:
+        file_view(path)
+    except UnsupportedOrientation as exc:
+        raise RegisterError(str(exc)) from exc
     read_error = None
     if facts is None:
         try:

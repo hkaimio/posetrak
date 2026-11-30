@@ -114,20 +114,14 @@ def test_invalid_host_bindings_fail_before_run_creation(capture,case):
     assert_unpublished(p)
 
 
-def test_moving_coded_lossless_file_and_injected_paths_agree(tmp_path):
-    """The fixture must actually decode a fine clock, not only return not_found."""
-    api=pytest.importorskip('sync_device.analysis_contract')
+def moving_coded_video(path):
+    """A lossless 18 s file of a moving coded wand; returns its target and camera."""
     import cv2
     from sync_device.row_clock import response
     from sync_device.sequence import bits,PERIOD
-    from sync_device.wand_models import WandTarget,CameraModel,VideoSpec,DecodeOptions
-    from sync_device.wand_decode import FileFrames,FileMarkers
-    from sync_device.wand_decoder import analyze_video
-    from posetrak.analysis.reusable_wand import NativeWandFrames,NativeWandMarkers,analyze_reusable_wand_video
-    from posetrak.analysis.decoder_configuration import DecoderConfiguration
-    from posetrak.analysis.native_video import VideoFrames
+    from sync_device.wand_models import WandTarget,CameraModel
     marker=cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_1000),51,42)
-    waveform=bits();path=tmp_path/'moving.mkv'
+    waveform=bits()
     with av.open(str(path),'w') as container:
         stream=container.add_stream('ffv1',rate=60);stream.width=240;stream.height=160;stream.pix_fmt='bgr0'
         for n in range(1080):
@@ -144,6 +138,20 @@ def test_moving_coded_lossless_file_and_injected_paths_agree(tmp_path):
         markers=[dict(id=51,corners=[[-.07,.07,0],[.07,.07,0],[.07,-.07,0],[-.07,-.07,0]])],
         banks=[dict(id=1,marker_id=51,points=np.c_[np.linspace(-.195,.195,14),np.full(14,-.11),np.zeros(14)].tolist())]))
     camera=CameraModel.from_dict(dict(id='fixture',width=240,height=160,K=[[300,0,120],[0,300,70],[0,0,1]],distortion=[0]*5,coordinates='native-distorted-pixels',readout_ms=0))
+    return target,camera
+
+
+def test_moving_coded_lossless_file_and_injected_paths_agree(tmp_path):
+    """The fixture must actually decode a fine clock, not only return not_found."""
+    api=pytest.importorskip('sync_device.analysis_contract')
+    from sync_device.wand_models import VideoSpec,DecodeOptions
+    from sync_device.wand_decode import FileFrames,FileMarkers
+    from sync_device.wand_decoder import analyze_video
+    from posetrak.analysis.reusable_wand import NativeWandFrames,NativeWandMarkers,analyze_reusable_wand_video
+    from posetrak.analysis.decoder_configuration import DecoderConfiguration
+    from posetrak.analysis.native_video import VideoFrames
+    path=tmp_path/'moving.mkv'
+    target,camera=moving_coded_video(path)
     sha=runner.source_hash(path);spec=VideoSpec('v','camera',sha,camera);options=DecodeOptions(training_windows=1,validation_windows=1)
     cli_markers=FileMarkers(target.dictionary)
     baseline=analyze_video(spec,target,FileFrames({'v':path},1),cli_markers,options=options,detector_fingerprint=cli_markers.fingerprint)

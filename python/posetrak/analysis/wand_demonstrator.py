@@ -11,6 +11,11 @@ import subprocess
 import sys
 import time
 
+from posetrak.analysis.native_video import (
+    UnsupportedOrientation,
+    check_calibration_orientation,
+    file_view,
+)
 from posetrak.db.db import SESSION_SCHEMA_VERSION
 from posetrak.db.wand_analysis import (
     _bindings,
@@ -68,7 +73,29 @@ def source_problems(video):
         problems.append("file not found")
     if video.first_frame:
         problems.append(f"capture starts at file frame {video.first_frame}, not 0")
+    try:
+        _check_orientation(video)
+    except UnsupportedOrientation as error:
+        problems.append(str(error))
     return problems
+
+
+def source_note(video):
+    """What a ``WandVideo``'s analysis assumes without being able to check it; None if nothing."""
+    try:
+        return _check_orientation(video)
+    except UnsupportedOrientation:
+        return None  # a problem, not a note
+
+
+def _check_orientation(video):
+    """Check both sizes an analysis relies on: the calibration's own, which its intrinsics are
+    for, and the camera mode's, which the analysis takes as the picture size."""
+    note = check_calibration_orientation(video.path, video.calibration_size or (None, None))
+    model = video.camera_model
+    if model is not None:
+        check_calibration_orientation(video.path, (model["width"], model["height"]), "camera mode")
+    return note
 
 
 def capture_inputs(capture_id, videos, target, options):
@@ -84,6 +111,9 @@ def capture_inputs(capture_id, videos, target, options):
         rows.append(
             dict(common, video_id=v.video_id, path=str(Path(v.path)), camera_model=v.camera_model)
         )
+        view = file_view(v.path)
+        if view is not None and view.rotation:
+            rows[-1]["image_rotation_deg"] = view.rotation
         sources[v.video_id] = dict(
             common,
             sha256=v.sha256,
@@ -318,6 +348,7 @@ def analyze(
     cancelled=lambda: False,
     progress=lambda e: None,
     input_guard=lambda session: None,
+    first_pass_dir=None,
 ):
     """Authenticate, analyze, qualify and append once. Never changes selection.
 
@@ -370,6 +401,7 @@ def analyze(
             if record and record["input_sha256"] == input_id:
                 retained_run = record
                 bundle = Path(record["bundle"])
+                progress(dict(stage="reuse_analysis"))
                 break
     if receipt_path.exists():
         old = read_json(receipt_path)
@@ -400,6 +432,7 @@ def analyze(
                 cache=cache,
                 cancelled=cancelled,
                 progress=progress,
+                first_pass_dir=first_pass_dir,
             )
             times["native_analysis"] = time.monotonic() - stage
             bundle = output / "native"

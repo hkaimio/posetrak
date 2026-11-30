@@ -87,20 +87,17 @@ def open_video(path: str, thread_type: str = "AUTO"):
     """Open *path* with PyAV: ``(container, stream, rotation_degrees)``."""
     import av
 
-    from posetrak.detection.frame_source import _parse_displaymatrix, _stream_rotation
+    from posetrak.analysis.native_video import frame_rotation
 
     silence_ffmpeg_log()
     container = av.open(str(path))
     stream = container.streams.video[0]
     stream.thread_type = thread_type
-    rotation = _stream_rotation(stream)
-    if rotation == 0:
-        for probe in container.decode(stream):
-            for sd in probe.side_data or []:
-                if "DISPLAYMATRIX" in str(sd.type).upper():
-                    rotation = _parse_displaymatrix(bytes(sd))
-            break
-        container.seek(0, stream=stream, backward=True, any_frame=False)
+    rotation = 0
+    for probe in container.decode(stream):
+        rotation = frame_rotation(container, stream, probe, path)
+        break
+    container.seek(0, stream=stream, backward=True, any_frame=False)
     return container, stream, rotation
 
 
@@ -181,7 +178,7 @@ class ProxyCache:
         written; a cancelled pass keeps what it wrote and records no range."""
         import cv2
 
-        from posetrak.detection.frame_source import _apply_rotation
+        from posetrak.analysis.native_video import rotate
 
         if end is not None and self.is_covered(shot_video_id, start, end, step, width):
             return 0
@@ -228,7 +225,7 @@ class ProxyCache:
                 if written % 8 == 0 and cancelled():
                     flush()
                     return written
-                img = _apply_rotation(frame.to_ndarray(format="bgr24"), rotation)
+                img = rotate(frame.to_ndarray(format="bgr24"), rotation)
                 h, w = img.shape[:2]
                 if w > width:
                     img = cv2.resize(

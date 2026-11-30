@@ -16,7 +16,7 @@ import numpy as np
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QGroupBox,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from app.setup.job_runner import BackgroundJob
 from app.ui.numeric_input import parse_decimal
 from posetrak.analysis import wand_demonstrator, wand_refinement
+from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
 from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
@@ -262,6 +263,10 @@ class SupportView(QWidget):
         self.warning_label.setText("\n".join(warnings))
 
 
+def _event_text(event):
+    return ", ".join(f"{key}={value}" for key, value in event.items())
+
+
 class _ServiceJob(BackgroundJob):
     """Run ``work(conn, cancelled, progress)`` on a connection owned by the thread."""
 
@@ -276,7 +281,7 @@ class _ServiceJob(BackgroundJob):
             result = self._work(
                 conn, self.isInterruptionRequested,
                 lambda event: self.progress.emit(
-                    0, ", ".join(f"{key}={value}" for key, value in event.items())))
+                    0, event if isinstance(event, str) else _event_text(event)))
         self.finished.emit(result)
 
 
@@ -301,7 +306,13 @@ class SolutionsDialog(QDialog):
         scroll.setWidget(self._build_timing_tab())
         tabs.addTab(scroll, "Timing")
         tabs.addTab(self._build_extrinsics_tab(), "Extrinsics")
-        QVBoxLayout(self).addWidget(tabs)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        # Return in a text field must not close the dialog.
+        buttons.button(QDialogButtonBox.StandardButton.Close).setAutoDefault(False)
+        layout = QVBoxLayout(self)
+        layout.addWidget(tabs)
+        layout.addWidget(buttons)
         self._reload_configs()
         self._reload_candidates()
 
@@ -510,12 +521,24 @@ class SolutionsDialog(QDialog):
         def work(conn, cancelled, progress):
             if not (request and sources and output):
                 raise ValueError("Refinement needs a decode request, sources and an output")
+            notes = {}  # camera -> what happens to its first pass; stays on screen
+
+            def report(event):
+                latest = _event_text(event)
+                if event.get("stage") == "first_pass":
+                    camera = self._labels.get(event["video_id"], event["video_id"])
+                    notes[camera] = event["message"]
+                    latest = ""
+                lines = [f"{camera}: {note}" for camera, note in sorted(notes.items())]
+                progress("\n".join([*lines, latest]).strip())
+
             result = wand_refinement.refine(
                 conn, capture_id, parent_id, start, end,
                 request=wand_demonstrator.read_request(request),
                 sources=wand_demonstrator.read_json(sources), output=Path(output),
                 workers=_REFINE_WORKERS, resource_cap=None,
-                progress=progress, cancelled=cancelled)
+                progress=report, cancelled=cancelled,
+                first_pass_dir=first_pass_dir(self._session_path))
             child = result["sync_config_id"]
             return child, f"Stored refinement {child[:8]} of {parent_id[:8]}."
 
@@ -603,7 +626,8 @@ class SolutionsDialog(QDialog):
         self._update_buttons()
 
     def _apply(self):
-        from app.setup.wand_extrinsics_dialog import WandApplyConfirmationDialog
+        from app.setup.wand_extrinsics_dialog import (
+            WandApplyConfirmationDialog, apply_refusal_text)
 
         candidate = self._candidates[self.candidate_table.currentRow()]
         confirm = WandApplyConfirmationDialog(
@@ -615,7 +639,7 @@ class SolutionsDialog(QDialog):
             apply_wand_candidate(self._conn, candidate.candidate_id,
                                  allow_provisional=confirm.allow_provisional)
         except _ERRORS as error:
-            self.extrinsics_status.setText(str(error))
+            self.extrinsics_status.setText(apply_refusal_text(error))
             return
         self.extrinsics_status.setText(
             f"Applied candidate {candidate.candidate_id[:8]} to the capture.")

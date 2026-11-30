@@ -127,7 +127,8 @@ def analyze(tmp_path, monkeypatch, edit_frames):
     video = tmp_path / "video.mp4"
     video.touch()
     monkeypatch.setattr("av.open", Container)
-    monkeypatch.setattr("posetrak.detection.frame_source._stream_rotation", lambda stream: 0)
+    monkeypatch.setattr("posetrak.analysis.native_video.frame_rotation", lambda *_: 0)
+    monkeypatch.setattr("posetrak.db.db.check_video_calibration_orientation", lambda *_: None)
     monkeypatch.setattr("posetrak.db.db.resolve_path", lambda *_: video)
     monkeypatch.setattr("posetrak.db.sync_repository.SyncConfigRepository.load_policy",
                         lambda *_: SimpleNamespace(capture_id="cap1", clock=lambda: clock))

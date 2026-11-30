@@ -19,6 +19,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from .video_indexes import TABLES as INDEX_TABLES
+from .video_indexes import copy_indexes, has_index_tables, index_row_counts, read_bound_indexes
+
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -410,6 +413,11 @@ def _execute_plan(
     if scope != ExportScope.CAPTURE_ONLY:
         by_ids("trials", plan.trial_ids)
 
+    # ── Video indexes of the copied videos ───────────────────────────────────
+    if skip_tables.isdisjoint({"capture_videos", *INDEX_TABLES}):
+        for tr in _copy_video_indexes(src, dst, plan.capture_ids, dry_run, on_progress):
+            _log(tr)
+
     # ── Detection data ───────────────────────────────────────────────────────
     if scope in (ExportScope.DETECTION_ONLY, ExportScope.FULL):
         by_ids("detection_runs",              plan.detection_run_ids)
@@ -445,6 +453,36 @@ def _execute_plan(
         by_parent("frame_cache_entries", "shot_video_id", cv_ids)
 
     return results
+
+
+def _copy_video_indexes(src, dst, capture_ids, dry_run, on_progress) -> list[TableResult]:
+    """Copy the video indexes of the captures' videos, all of them or none."""
+    if not capture_ids:
+        return []
+    try:
+        video_ids = [r[0] for r in src.execute(
+            f"SELECT id FROM capture_videos WHERE shot_id IN ({_ph(len(capture_ids))})",
+            list(capture_ids))]
+        indexes = read_bound_indexes(src, video_ids)
+        if not indexes:
+            return []
+        if dry_run:
+            counts = index_row_counts(indexes)
+        else:
+            if not has_index_tables(dst):
+                raise ValueError("The destination session has no video index tables; "
+                                 "open it with this version to upgrade it")
+            dst.execute("SAVEPOINT video_indexes")
+            try:
+                counts = copy_indexes(dst, indexes, note=on_progress or (lambda _: None))
+            except BaseException:
+                dst.execute("ROLLBACK TO video_indexes")
+                raise
+            finally:
+                dst.execute("RELEASE video_indexes")
+    except (ValueError, sqlite3.DatabaseError) as exc:
+        return [TableResult(table="capture_video_indexes", rows_copied=0, error=str(exc))]
+    return [TableResult(table=table, rows_copied=rows) for table, rows in counts.items()]
 
 
 # ---------------------------------------------------------------------------
@@ -642,6 +680,8 @@ def _copy_policy_plan(dst, plan, anchor, *, dry_run=False, dst_registry=None, on
         if dst_registry.execute("PRAGMA foreign_key_check").fetchone():
             raise TransferError("Registry has foreign-key violations", code="foreign_key_violation")
     counts = tuple((batch.table, len(batch.rows)) for batch in plan.tables)
+    if plan.video_indexes:
+        counts += tuple(index_row_counts(plan.video_indexes).items())
     if dry_run:
         if dst is not None:
             execute_plan(dst, plan, dry_run=True, on_progress=on_progress)

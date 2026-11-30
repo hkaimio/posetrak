@@ -466,6 +466,10 @@ class MarkerDetectionPipeline:
         if not detect_coded:
             # Without a coded-marker pass a camera that is not a dot camera has nothing to do.
             self._cameras = [c for c in self._cameras if c.camera_instance_id in self._detect_dots_for_cameras]
+        from posetrak.db.db import check_video_calibration_orientation
+
+        for camera in self._cameras:
+            check_video_calibration_orientation(session, camera.shot_video_id, camera.file_path)
 
     # ------------------------------------------------------------------
     # Public

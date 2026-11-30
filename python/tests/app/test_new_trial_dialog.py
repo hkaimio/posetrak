@@ -3,6 +3,8 @@
 """Trial definition on captures timed by a policy time map, and on legacy ones."""
 
 import numpy as np
+import re
+
 import pytest
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtTest import QTest
@@ -234,3 +236,16 @@ def test_trial_panel_shows_the_pinned_config_and_shares(qapp, wand):
     assert view.camera_table.item(0, 1).text() == (
         f"{100 * counts[0] / sum(counts):.2f} % ({counts[0]})")
     assert np.isfinite(view.timeline.column_counts(600)).all()
+
+
+def test_limits_named_by_a_range_refusal_are_accepted(qapp, wand):
+    conn, *_ = wand
+    dialog = _NewTrialDialog(conn, "capture", -10.0, 1000.0)
+    _create(dialog)
+    low, high = re.search(r"between (\S+) and (\S+) s\.", dialog._status.text()).groups()
+
+    dialog._start.setValue(float(low))
+    dialog._end.setValue(float(high))
+    _create(dialog)
+
+    assert conn.execute("SELECT COUNT(*) FROM trials").fetchone()[0] == 1

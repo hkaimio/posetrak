@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 import click
 from posetrak.analysis import wand_demonstrator as service
+from posetrak.analysis.wand_first_pass import first_pass_dir
 
 
 def guarded(function):
@@ -112,6 +113,7 @@ def analyze(
             resource_cap=resource_cap,
             cache=cache,
             progress=lambda e: click.echo(json.dumps(e), err=True),
+            first_pass_dir=first_pass_dir(database),
         )
     click.echo(
         json.dumps(result)
@@ -233,5 +235,6 @@ def refine(database, allow_live, trial, capture_id, start, end, parent, request,
             sources=service.read_json(sources), output=output, workers=workers,
             resource_cap=resource_cap, trial_id=trial, set_effective=set_effective,
             progress=lambda e: click.echo(json.dumps(e), err=True),
+            first_pass_dir=first_pass_dir(database),
         )
     click.echo(json.dumps(result))

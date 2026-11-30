@@ -13,14 +13,149 @@
 
 #include "posetrak/core/skeleton_layout.hpp"
 #include "posetrak/core/state.hpp"
+#include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace posetrak {
+
+namespace {
+
+/// Excess (rad) over a limit that the projection leaves to the final clamp.
+constexpr double kLimitTolerance = 1e-3;
+constexpr int kMaxProjectionIterations = 8;
+
+/// d(rotation vector) / d(body-frame rotation error) at rotation vector v: the inverse
+/// right Jacobian of SO(3).
+Eigen::Matrix3d rotation_vector_jacobian(Eigen::Vector3d const& v) {
+    double const angle = v.norm();
+    double const c = angle < 1e-4
+                         ? 1.0 / 12.0
+                         : 1.0 / (angle * angle) - 1.0 / (2.0 * angle * std::tan(angle / 2.0));
+    Eigen::Matrix3d k;
+    k << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
+    return Eigen::Matrix3d::Identity() + 0.5 * k + c * k * k;
+}
+
+}  // namespace
 
 // ─── Construction ────────────────────────────────────────────────────────────
 
 RTSSmoother::RTSSmoother(std::shared_ptr<const SkeletonLayout> layout)
-    : layout_(std::move(layout)), error_dim_(layout_->error_state_dim()) {}
+    : layout_(std::move(layout)), error_dim_(layout_->error_state_dim()) {
+    int const root_n = layout_->root_error_dof_count();
+    for (JointDesc const& j : layout_->joints()) {
+        int const si = j.state_index;
+        int const column = root_n + j.error_index;
+        int const limit_count = static_cast<int>(j.limit_count);
+        if (j.type == JointType::SPHERICAL) {
+            bool const rotation = j.active_dof_count == 3;
+            int partial = 0;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (!j.active_dof_mask[axis])
+                    continue;
+                if (axis < limit_count) {
+                    limited_.push_back({si + axis, rotation ? column : column + partial,
+                                        rotation ? axis : -1, j.limits[axis].x(),
+                                        j.limits[axis].y()});
+                }
+                ++partial;
+            }
+        } else if ((j.type == JointType::REVOLUTE ||
+                    (j.type == JointType::PRISMATIC && !j.is_scale_follower)) &&
+                   limit_count > 0) {
+            limited_.push_back({si, column, -1, j.limits[0].x(), j.limits[0].y()});
+        }
+    }
+}
+
+// ─── Joint limits ─────────────────────────────────────────────────────────────
+
+State RTSSmoother::project_to_limits(State const& state, Eigen::MatrixXd const& cov) const {
+    // Angles held at a limit: index into limited_, and whether it is the upper limit.
+    std::vector<std::pair<size_t, bool>> held;
+    State projected = state;
+
+    // A rotation vector is not linear in the error state, and correcting one joint can push
+    // a correlated one beyond its limit, hence the iteration.
+    for (int iteration = 0; iteration < kMaxProjectionIterations; ++iteration) {
+        bool added = false;
+        bool met = true;
+        for (size_t i = 0; i < limited_.size(); ++i) {
+            LimitedAngle const& l = limited_[i];
+            double const a = projected.joint_angles()(l.angle);
+            auto const it =
+                std::find_if(held.begin(), held.end(), [i](auto const& h) { return h.first == i; });
+            if (it != held.end()) {
+                met = met && std::abs(a - (it->second ? l.upper : l.lower)) <= kLimitTolerance;
+            } else if (a > l.upper + kLimitTolerance || a < l.lower - kLimitTolerance) {
+                held.emplace_back(i, a > l.upper);
+                added = true;
+            }
+        }
+        if (held.empty() || (!added && met))
+            break;
+
+        while (!held.empty()) {
+            int const m = static_cast<int>(held.size());
+            Eigen::MatrixXd h = Eigen::MatrixXd::Zero(m, error_dim_);
+            Eigen::VectorXd residual(m);
+            for (int row = 0; row < m; ++row) {
+                auto const [index, upper] = held[row];
+                LimitedAngle const& l = limited_[index];
+                if (l.axis < 0) {
+                    h(row, l.column) = 1.0;
+                } else {
+                    Eigen::Vector3d const v = projected.joint_angles().segment<3>(l.angle - l.axis);
+                    h.block<1, 3>(row, l.column) = rotation_vector_jacobian(v).row(l.axis);
+                }
+                residual(row) = projected.joint_angles()(l.angle) - (upper ? l.upper : l.lower);
+            }
+            // The correction starts from the unprojected state; h is taken at the current
+            // iterate.
+            residual += h * state_error(state, projected);
+
+            Eigen::MatrixXd const ph = cov * h.transpose();
+            Eigen::MatrixXd s = h * ph;
+            s.diagonal().array() += 1e-9;  // held angles can be almost fully correlated
+            Eigen::VectorXd const lambda = s.ldlt().solve(residual);
+
+            // A negative multiplier on an upper limit (positive on a lower one) means the
+            // limit would keep the angle from moving inside: release it.
+            std::vector<std::pair<size_t, bool>> kept;
+            for (int row = 0; row < m; ++row) {
+                if ((lambda(row) < 0.0) != held[row].second)
+                    kept.push_back(held[row]);
+            }
+            if (static_cast<int>(kept.size()) == m) {
+                projected = state_retract(state, -ph * lambda);
+                break;
+            }
+            held = std::move(kept);
+        }
+    }
+    return projected;
+}
+
+void RTSSmoother::apply_limits(State& state, Eigen::MatrixXd const& cov,
+                               SmootherLimits limits) const {
+    if (limits == SmootherLimits::Off)
+        return;
+    if (limits == SmootherLimits::Project)
+        state = project_to_limits(state, cov);
+
+    Eigen::VectorXd angles = state.joint_angles();
+    Eigen::VectorXd velocities = state.joint_velocities();
+    for (LimitedAngle const& l : limited_) {
+        double const clamped = std::clamp(angles(l.angle), l.lower, l.upper);
+        if (clamped != angles(l.angle)) {
+            angles(l.angle) = clamped;
+            velocities(l.angle) = 0.0;
+        }
+    }
+    state.set_joint_angles(angles);
+    state.set_joint_velocities(velocities);
+}
 
 // ─── Manifold arithmetic ──────────────────────────────────────────────────────
 //
@@ -151,7 +286,8 @@ State RTSSmoother::state_retract(State const& nominal, Eigen::VectorXd const& er
 
 // ─── Backward sweep ───────────────────────────────────────────────────────────
 
-std::vector<SmoothedFrame> RTSSmoother::smooth(std::vector<FrameSmootherData> const& data) const {
+std::vector<SmoothedFrame> RTSSmoother::smooth(std::vector<FrameSmootherData> const& data,
+                                               SmootherLimits limits) const {
     if (data.empty()) {
         throw std::invalid_argument("RTSSmoother::smooth(): data vector is empty");
     }
@@ -171,6 +307,7 @@ std::vector<SmoothedFrame> RTSSmoother::smooth(std::vector<FrameSmootherData> co
     // Full smoothed covariance of frame k+1, carried through the sweep (the last frame's
     // smoothed covariance is its filtered posterior).
     Eigen::MatrixXd next_cov = data[N - 1].posterior_cov;
+    apply_limits(result[N - 1].state, next_cov, limits);
 
     // Backward sweep: k = N-2 down to 0.
     // For step k, the RTS gain uses cross-cov and prior from frame k+1
@@ -196,6 +333,7 @@ std::vector<SmoothedFrame> RTSSmoother::smooth(std::vector<FrameSmootherData> co
         Eigen::MatrixXd const cov_diff = next_cov - fwd_next.prior_cov;
         next_cov = data[k].posterior_cov + G * cov_diff * G.transpose();
         result[k].covariance_diag = next_cov.diagonal();
+        apply_limits(result[k].state, next_cov, limits);
     }
 
     return result;

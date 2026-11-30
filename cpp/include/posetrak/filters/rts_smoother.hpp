@@ -22,6 +22,13 @@
  * where ⊕ and ⊖ are manifold-aware retraction/log-map operations on the
  * pose manifold SO(3)^m × R^n.
  *
+ * The recursion itself is linear and knows nothing about joint limits, so it
+ * can move a joint beyond them even though every filtered state respects them:
+ * corrections from later frames are carried backwards, through correlated
+ * neighbouring joints in particular. SmootherLimits selects whether each
+ * smoothed state is brought back inside the limits before the sweep continues
+ * to the previous frame.
+ *
  * The cross-covariance D_k is computed from sigma points during the UKF
  * predict step (sigma-point formulation, no linearisation required).
  */
@@ -92,6 +99,15 @@ inline int smoothed_step(double timestamp, double start_time, double dt) {
     return step >= 1 ? static_cast<int>(step) : -1;
 }
 
+/// @brief What the backward sweep does with a smoothed state beyond a joint limit.
+enum class SmootherLimits {
+    Off,    ///< Nothing; limits are not applied.
+    Clamp,  ///< Each angle beyond a limit is set to the limit; other angles are not moved.
+    /// The state closest to the smoothed estimate, in the metric of its covariance,
+    /// that respects the limits: correlated joints take up part of the correction.
+    Project,
+};
+
 /// @brief Rauch-Tung-Striebel fixed-interval smoother.
 ///
 /// Stateless: all per-sequence state lives in the FrameSmootherData vector
@@ -105,10 +121,30 @@ class RTSSmoother {
     /// @param data  Forward-pass data in *chronological* order (frame 0 … N).
     ///              Requires at least one frame; single-frame input is returned
     ///              unchanged (smoother trivially equals the filter).
+    /// @param limits Joint-limit handling. With Clamp or Project every returned angle
+    ///              is inside its limits, velocities of angles set to a limit are
+    ///              zero, and earlier frames are smoothed from the limited state.
+    ///              The returned covariance does not account for the limits.
     /// @return      Smoothed frames in *chronological* order (frame 0 … N).
-    std::vector<SmoothedFrame> smooth(std::vector<FrameSmootherData> const& data) const;
+    std::vector<SmoothedFrame> smooth(std::vector<FrameSmootherData> const& data,
+                                      SmootherLimits limits = SmootherLimits::Off) const;
 
    private:
+    /// One joint angle (displacement for a prismatic joint) that has a limit.
+    struct LimitedAngle {
+        int angle;     ///< Index in State::joint_angles()
+        int column;    ///< Error-state column; first of three for a rotation vector
+        int axis;      ///< Component of the rotation vector; -1 for a plain angle
+        double lower;  ///< rad, or m for a prismatic joint
+        double upper;  ///< rad, or m for a prismatic joint
+    };
+
+    /// Apply the selected limit handling to a smoothed state with covariance cov.
+    void apply_limits(State& state, Eigen::MatrixXd const& cov, SmootherLimits limits) const;
+
+    /// SmootherLimits::Project, up to the final clamp that removes the residual.
+    State project_to_limits(State const& state, Eigen::MatrixXd const& cov) const;
+
     /// Manifold-aware log-map: returns tangent-space error vector e such that
     ///   a = b ⊕ e   (in error-state coordinates used by the UKF).
     Eigen::VectorXd state_error(State const& a, State const& b) const;
@@ -118,6 +154,7 @@ class RTSSmoother {
 
     std::shared_ptr<const SkeletonLayout> layout_;
     int error_dim_;  ///< Cached from layout (error_state_dim())
+    std::vector<LimitedAngle> limited_;
 };
 
 }  // namespace posetrak

@@ -257,7 +257,7 @@ def test_apply_confirmation_names_provisional_inputs(qapp):
     assert dialog._accept_provisional.toolTip()
     dialog._accept_provisional.setChecked(True)
     assert apply.isEnabled()
-    dialog._accept()
+    apply.click()
     assert dialog.result() == dialog.DialogCode.Accepted
     assert dialog.allow_provisional
     dialog.close()
@@ -499,4 +499,26 @@ def test_missing_timing_names_the_buttons_that_make_one(qapp, dialog_inputs):
 
     assert "Solutions" in dialog._status.text() and "Create wand sync" in dialog._status.text()
     assert "sync page" not in dialog._status.text()
+    dialog.close()
+
+
+def test_apply_button_in_the_confirmation_applies_the_candidate(qapp, dialog_inputs, monkeypatch):
+    applied = []
+    monkeypatch.setattr(wand_extrinsics_dialog, "apply_wand_candidate",
+                        lambda _conn, candidate, **kwargs: applied.append((candidate, kwargs)) or "capture")
+
+    def press_apply(self):  # stands in for the user in the modal confirmation
+        self._accept_provisional.setChecked(True)
+        self._buttons.button(self._buttons.StandardButton.Apply).click()
+        return self.result()
+
+    monkeypatch.setattr(WandApplyConfirmationDialog, "exec", press_apply)
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog._analysis, dialog._candidate_id = _analysis(), "candidate"
+    dialog._apply_button.setEnabled(True)
+
+    dialog._apply_button.click()
+
+    assert [candidate for candidate, _ in applied] == ["candidate"]
+    assert "Applied candidate" in dialog._status.text()
     dialog.close()

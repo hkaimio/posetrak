@@ -298,7 +298,8 @@ class WandApplyConfirmationDialog(QDialog):
         apply_button = self._buttons.button(QDialogButtonBox.StandardButton.Apply)
         apply_button.setEnabled(not provisional_intrinsics)
         self._accept_provisional.toggled.connect(apply_button.setEnabled)
-        self._buttons.accepted.connect(self._accept)
+        # Apply has the apply role, which does not emit the box's accepted signal.
+        apply_button.clicked.connect(self._accept)
         self._buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addWidget(self._status)

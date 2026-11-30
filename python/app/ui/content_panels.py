@@ -580,14 +580,9 @@ class CapturePersonsSection(QWidget):
 
     def _refresh(self) -> None:
         from posetrak.db.manage_person import list_persons
-        from posetrak.db.manage_skeleton import skeleton_picker_labels
+        from posetrak.db.manage_skeleton import session_skeleton_labels
 
-        # parent_id/created_at feed skeleton_picker_labels()'s disambiguation
-        # and "newer version exists" flag -- see its docstring.
-        skel_rows = self._conn.execute(
-            "SELECT id, name, parent_id, created_at FROM skeletons"
-        ).fetchall()
-        self._skeleton_names = skeleton_picker_labels(skel_rows)
+        self._skeleton_names = session_skeleton_labels(self._conn)
         selected_id = self._selected_person_id()
         self._list.clear()
         for person in list_persons(self._conn, self._capture_id):
@@ -668,6 +663,35 @@ class CapturePersonsSection(QWidget):
         self._refresh()
 
 
+def choose_and_import_marker_body(
+    parent: QWidget, conn: sqlite3.Connection
+) -> tuple[str, str] | None:
+    """Ask for a marker body definition file and import it into the session.
+
+    Returns the definition's (id, name), or None when no file was chosen or it
+    could not be used, which is said in a message box.
+    """
+    from posetrak.calibration.fiducial_markers import load_marker_body_yaml_file
+    from posetrak.db.manage_marker_body import import_marker_body
+
+    path, _ = QFileDialog.getOpenFileName(
+        parent, "Import marker body", "", "Marker body YAML (*.yaml *.yml);;All files (*)")
+    if not path:
+        return None
+    try:
+        config = load_marker_body_yaml_file(path)
+        if not (config.marker_corners or config.reflective_dots):
+            raise ValueError("The file describes no markers.")
+        body_id = import_marker_body(conn, Path(path), name=config.rig_id)
+    except Exception as error:  # noqa: BLE001 -- unreadable file, YAML or definition
+        QMessageBox.warning(
+            parent, "Not imported", f"{Path(path).name} is not a usable marker body. {error}")
+        return None
+    name = conn.execute(
+        "SELECT name FROM marker_body_definitions WHERE id = ?", (body_id,)).fetchone()[0]
+    return body_id, name
+
+
 class _AddObjectDialog(QDialog):
     """Name + marker body definition picker (marker-based-mocap design doc
     §6.2 step 1). Mirrors _AddPersonDialog's shape --
@@ -675,8 +699,11 @@ class _AddObjectDialog(QDialog):
     default skeleton, since an object with no marker body can never be
     detected or tracked."""
 
-    def __init__(self, marker_body_names: dict[str, str], parent=None) -> None:
+    def __init__(self, marker_body_names: dict[str, str], parent=None, *,
+                 conn: sqlite3.Connection | None = None) -> None:
+        """*conn* is the session a marker body file can be imported into."""
         super().__init__(parent)
+        self._conn = conn
         self.setWindowTitle("Add object")
 
         self._name_edit = QLineEdit()
@@ -693,17 +720,35 @@ class _AddObjectDialog(QDialog):
         )
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
+        self._ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
 
         layout = QVBoxLayout(self)
-        if not marker_body_names:
-            layout.addWidget(QLabel(
-                "This session has no marker bodies yet. To add one, press the Extrinsics "
-                "button on the capture page, then “Calibrate…” and “Manage rigs…”."
-            ))
-            self._body_combo.setEnabled(False)
-            buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self._no_bodies = QLabel("This session has no marker bodies yet. Import one below.")
+        layout.addWidget(self._no_bodies)
         layout.addLayout(form)
+        self._import_btn = QPushButton("Import marker body…")
+        self._import_btn.setAutoDefault(False)
+        self._import_btn.setVisible(conn is not None)
+        self._import_btn.clicked.connect(self._on_import)
+        layout.addWidget(self._import_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(buttons)
+        self._update_body_state()
+
+    def _update_body_state(self) -> None:
+        any_body = self._body_combo.count() > 0
+        self._no_bodies.setVisible(not any_body)
+        self._body_combo.setEnabled(any_body)
+        self._ok_btn.setEnabled(any_body)
+
+    def _on_import(self) -> None:
+        imported = choose_and_import_marker_body(self, self._conn)
+        if imported is None:
+            return
+        body_id, name = imported
+        if self._body_combo.findData(body_id) < 0:
+            self._body_combo.addItem(name, body_id)
+        self._body_combo.setCurrentIndex(self._body_combo.findData(body_id))
+        self._update_body_state()
 
     def _on_accept(self) -> None:
         if not self._name_edit.text().strip():
@@ -802,13 +847,12 @@ class CaptureObjectsSection(QWidget):
     def add(self) -> None:
         from posetrak.db.manage_capture_object import create_capture_object
 
-        dlg = _AddObjectDialog(self._body_names, parent=self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        create_capture_object(
-            self._conn, self._capture_id, dlg.name(), dlg.marker_body_definition_id(),
-        )
-        self._refresh()
+        dlg = _AddObjectDialog(self._body_names, parent=self, conn=self._conn)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            create_capture_object(
+                self._conn, self._capture_id, dlg.name(), dlg.marker_body_definition_id(),
+            )
+        self._refresh()  # also after Cancel: a marker body may have been imported
 
     def _on_rename(self) -> None:
         from posetrak.db.manage_capture_object import rename_capture_object

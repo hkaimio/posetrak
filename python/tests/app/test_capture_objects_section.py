@@ -252,3 +252,35 @@ class TestAddObjectDialog:
 
         dlg = _AddObjectDialog({})
         assert dlg._body_combo.isEnabled() is False
+
+
+def test_add_object_window_imports_a_marker_body(
+    qapp, session_db, monkeypatch, tmp_path
+) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QFileDialog
+
+    from app.ui.content_panels import _AddObjectDialog, CaptureObjectsSection
+
+    path = tmp_path / "body.yaml"
+    path.write_text("""name: bokken
+markers:
+  - {name: tip, type: reflective_dot, center: [0, 0, 1]}
+""", encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(path), ""))
+    states = []
+
+    def use(dialog):
+        states.append((dialog._ok_btn.isEnabled(), dialog._no_bodies.isHidden()))
+        QTest.mouseClick(dialog._import_btn, Qt.MouseButton.LeftButton)
+        states.append((dialog._ok_btn.isEnabled(), dialog._no_bodies.isHidden()))
+        dialog._name_edit.setText("Bokken")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(_AddObjectDialog, "exec", use)
+    section = CaptureObjectsSection(session_db, _make_capture(session_db))
+    QTest.mouseClick(section._add_btn, Qt.MouseButton.LeftButton)
+
+    assert states == [(False, False), (True, True)]
+    assert section._list.item(0).text() == "Bokken  —  bokken"

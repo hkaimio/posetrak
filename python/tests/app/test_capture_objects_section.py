@@ -109,7 +109,7 @@ def test_on_add_creates_object(qapp, session_db, monkeypatch) -> None:
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(_AddObjectDialog, "exec", fake_exec)
-    section._on_add()
+    section._add_btn.click()
 
     objects = list_capture_objects(session_db, capture_id)
     assert [r["name"] for r in objects] == ["bokken-A"]
@@ -128,7 +128,7 @@ def test_on_add_cancelled_creates_nothing(qapp, session_db, monkeypatch) -> None
     monkeypatch.setattr(
         _AddObjectDialog, "exec", lambda self: QDialog.DialogCode.Rejected
     )
-    section._on_add()
+    section._add_btn.click()
 
     assert list_capture_objects(session_db, capture_id) == []
 

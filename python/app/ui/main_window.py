@@ -428,9 +428,10 @@ class MainWindow(QMainWindow):
         from app.ui.content_panels import CapturePanel
         panel = CapturePanel(
             self._session_conn, capture_id, self._session_path,
-            registry_conn=self._registry_conn,
+            registry_conn=self._registry_conn, settings=self._settings,
         )
         panel.data_changed.connect(self.reload_tree)
+        panel.navigate_segmentation.connect(self._show_segmentation_run)
         self._swap_content(panel)
 
     def _show_trial(self, trial_id: str) -> None:

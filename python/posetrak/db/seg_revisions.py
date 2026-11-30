@@ -74,14 +74,21 @@ class SegmentationRun:
     time_start_s: float
     time_end_s: float
     identity: FrameIdentity
+    name: str | None = None
 
 
 def capture_segmentations(conn: sqlite3.Connection, capture_id: str) -> list[SegmentationRun]:
     """The segmentation runs of a capture, newest first."""
     rows = conn.execute(
-        "SELECT id, created_at, time_start_s, time_end_s, frame_identity FROM seg_quality_runs"
+        "SELECT id, created_at, time_start_s, time_end_s, frame_identity, name FROM seg_quality_runs"
         " WHERE shot_id = ? ORDER BY created_at DESC", (capture_id,))
-    return [SegmentationRun(r[0], str(r[1]), r[2], r[3], FrameIdentity(r[4])) for r in rows]
+    return [SegmentationRun(r[0], str(r[1]), r[2], r[3], FrameIdentity(r[4]), r[5]) for r in rows]
+
+
+def rename_segmentation(conn: sqlite3.Connection, run_id: str, name: str) -> None:
+    """Set a segmentation run's display name; an empty one leaves the run unnamed."""
+    conn.execute("UPDATE seg_quality_runs SET name = ? WHERE id = ?", (name.strip() or None, run_id))
+    conn.commit()
 
 
 def display_run(conn: sqlite3.Connection, video_id: str, identity: FrameIdentity) -> str | None:

@@ -230,12 +230,12 @@ def test_refresh_follows_the_selected_configuration(qapp, tmp_path, videos):
         shown = panel._scrubber
         panel._refresh_sync()
         assert panel._scrubber is shown  # unchanged timing is not reloaded
-        assert panel.layout().itemAt(1).widget() is shown
+        assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is shown
         conn.execute("UPDATE capture_sync_selections SET sync_config_id='legacy'")
         panel._refresh_sync()
         assert type(panel._scrubber) is MultiVideoScrubber
         assert panel._scrubber.sync_table is not None
-        assert panel.layout().itemAt(1).widget() is panel._scrubber
+        assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is panel._scrubber
     finally:
         panel.shutdown()
         conn.close()
@@ -306,7 +306,7 @@ def test_choosing_a_config_reloads_the_scrubber_and_keeps_the_marks(
     _wait_frames(qapp, shown)
 
     assert shown is not scrubber and shown.config_id == child
-    assert panel.layout().itemAt(1).widget() is shown
+    assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is shown
     assert shown.time_range_s[1] == parent_end
     assert panel._start_s == start
     shown.seek_synced(shown.time_range_s[1])

@@ -12,6 +12,7 @@ from .transfer_plan import (
     validate_destination,
     validate_inputs,
 )
+from .video_indexes import copy_indexes
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +123,11 @@ def execute_plan(conn, plan, *, dry_run=False, registry=False, on_progress=None)
                 _insert(conn, batch, row)
             if on_progress:
                 on_progress(f"  {batch.table}: {len(batch.rows)} rows (planned)")
+        if not registry and plan.video_indexes:
+            inserted = copy_indexes(conn, plan.video_indexes, note=on_progress or (lambda _: None))
+            if on_progress:
+                for table, rows in inserted.items():
+                    on_progress(f"  {table}: {rows} rows added")
         if conn.execute("PRAGMA foreign_key_check").fetchone():
             raise TransferError(
                 "Copied dependencies violate foreign keys", code="foreign_key_violation"

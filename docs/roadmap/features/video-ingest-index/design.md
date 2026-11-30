@@ -65,6 +65,10 @@ Owner decisions: which media stores count as immutable, whether and when remote 
 
 
 
+## Session transfer
+
+`posetrak export` and `posetrak import` copy the index bound to each transferred capture video, at every scope, since every scope carries the videos. Index rows are merged by content: an asset is its SHA-256, a stream index its content digest, a location its asset and path. Rows the destination has are kept, and a video that already has another index there keeps it. Damaged source rows stop a policy transfer; the older table-by-table transfer reports them and copies no index. A copied location still describes the file where it was verified. After the paths are changed on the destination (`posetrak video relocate` or `video locate`), `posetrak video index <video or capture> --reuse` hashes each file and binds the stored index to its present path and state if the content is the indexed one, without decoding. The decoder profile (frame-order algorithm and PyAV version) and format version must be the ones of the destination program. The profile names neither the operating system, the processor architecture nor the FFmpeg library versions.
+
 ## Portable index bundles
 
 A verified index can travel independently of any Posetrak session. The session still owns capture associations and published timing evidence.

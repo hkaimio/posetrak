@@ -12,6 +12,8 @@ import uuid
 from posetrak.db.db import resolve_id_prefix
 
 FORMAT_VERSION = 1
+TABLES = ("video_source_assets", "video_source_locations", "video_stream_indexes",
+          "video_index_frames", "capture_video_indexes")
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
 
@@ -94,6 +96,18 @@ class StoredIndex:
     location: FileState
 
 
+@dataclass(frozen=True, slots=True)
+class BoundIndex:
+    """The index of a capture video as one session holds it, to be copied to another."""
+
+    video_id: str
+    index_id: str
+    stored: StoredIndex
+    asset_created_at: str
+    location_verified_at: str
+    index_created_at: str
+
+
 def target_video_ids(session, target):
     """The ``capture_videos`` ids named by an id (prefix) of a video or of a capture."""
     try:
@@ -155,23 +169,131 @@ def store_index(session, video_id, index: StreamIndex, location: FileState) -> s
         location_id = session.execute(
             "SELECT id FROM video_source_locations WHERE asset_id=? AND path=?",
             (asset_id, location.path)).fetchone()[0]
-        if not session.execute(
-                "SELECT 1 FROM video_stream_indexes WHERE id=?", (index_id,)).fetchone():
-            session.execute(
-                f"INSERT INTO video_stream_indexes VALUES ({','.join('?' * 18)},{_NOW})",
-                (index_id, asset_id, index.stream_index, index.container_format, index.codec,
-                 index.stream_time_base.numerator, index.stream_time_base.denominator,
-                 index.pixel_format, index.decoder_profile, index.transform_id, index.width,
-                 index.height, index.format_version, index.verification, index.edit_list,
-                 len(index.frames), index.ledger_id, payload))
-            session.executemany(
-                "INSERT INTO video_index_frames VALUES (?,?,?,?,?,?,?)",
-                ((index_id, f.ordinal, f.pts, f.time_base.numerator, f.time_base.denominator,
-                  int(f.is_keyframe), f.packet_offset) for f in index.frames))
+        _insert_stream_index(session, index_id, asset_id, index, payload)
         session.execute(
             "INSERT OR REPLACE INTO capture_video_indexes VALUES (?,?,?)",
             (video_id, index_id, location_id))
     return index_id
+
+
+def _insert_stream_index(session, index_id, asset_id, index, payload, created_at=None):
+    """Insert the index and its frames unless the session has them; True if inserted."""
+    if session.execute("SELECT 1 FROM video_stream_indexes WHERE id=?", (index_id,)).fetchone():
+        return False
+    session.execute(
+        f"INSERT INTO video_stream_indexes VALUES ({','.join('?' * 18)},COALESCE(?,{_NOW}))",
+        (index_id, asset_id, index.stream_index, index.container_format, index.codec,
+         index.stream_time_base.numerator, index.stream_time_base.denominator,
+         index.pixel_format, index.decoder_profile, index.transform_id, index.width,
+         index.height, index.format_version, index.verification, index.edit_list,
+         len(index.frames), index.ledger_id, payload, created_at))
+    session.executemany(
+        "INSERT INTO video_index_frames VALUES (?,?,?,?,?,?,?)",
+        ((index_id, f.ordinal, f.pts, f.time_base.numerator, f.time_base.denominator,
+          int(f.is_keyframe), f.packet_offset) for f in index.frames))
+    return True
+
+
+def has_index_tables(session) -> bool:
+    found = {row[0] for row in session.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return found.issuperset(TABLES)
+
+
+def read_bound_indexes(session, video_ids) -> tuple[BoundIndex, ...]:
+    """The indexes bound to the given capture videos; none from a session without
+    the index tables.
+
+    Raises IndexStorageError, naming the video, if stored rows are damaged.
+    """
+    if not has_index_tables(session):
+        return ()
+    result = []
+    for video_id in sorted(video_ids):
+        try:
+            stored = load_index(session, video_id)
+        except ValueError as error:
+            raise IndexStorageError(
+                f"Video index of capture video {video_id} is damaged ({error}); build it again "
+                "with 'posetrak video index' or skip the video index tables") from error
+        if stored is None:
+            continue
+        row = session.execute(
+            "SELECT c.index_id,a.created_at,l.verified_at,i.created_at "
+            "FROM capture_video_indexes c "
+            "JOIN video_stream_indexes i ON i.id=c.index_id "
+            "JOIN video_source_assets a ON a.id=i.asset_id "
+            "JOIN video_source_locations l ON l.id=c.location_id "
+            "WHERE c.capture_video_id=?", (video_id,)).fetchone()
+        result.append(BoundIndex(video_id, row[0], stored, row[1], row[2], row[3]))
+    return tuple(result)
+
+
+def index_row_counts(indexes) -> dict[str, int]:
+    """The rows per table that *indexes* consist of."""
+    frames = {b.index_id: len(b.stored.index.frames) for b in indexes}
+    return dict(zip(TABLES, (
+        len({b.stored.index.sha256 for b in indexes}),
+        len({(b.stored.index.sha256, b.stored.location.path) for b in indexes}),
+        len(frames), sum(frames.values()), len(indexes))))
+
+
+def copy_indexes(session, indexes, *, note=lambda text: None) -> dict[str, int]:
+    """Add another session's indexes within the caller's transaction; return the rows
+    inserted per table.
+
+    Rows the session already has stay as they are, and a video keeps the index it
+    is already bound to. A copied location describes the file where it was
+    verified; :func:`load_index` loads it, but only
+    :func:`posetrak.analysis.video_index.verified_index` says whether the file
+    here is that file.
+
+    Raises IndexStorageError if a newly bound index does not load from this
+    session; the caller must then roll back.
+    """
+    inserted = dict.fromkeys(TABLES, 0)
+    for bound in indexes:
+        index, location = bound.stored.index, bound.stored.location
+        video = session.execute(
+            "SELECT sha256 FROM capture_videos WHERE id=?", (bound.video_id,)).fetchone()
+        if video is None or video[0] not in (None, index.sha256):
+            reason = ("there is no such capture video" if video is None
+                      else "the video records a different SHA-256")
+            note(f"  video index of {bound.video_id} not copied: {reason}")
+            continue
+        current = session.execute(
+            "SELECT index_id FROM capture_video_indexes WHERE capture_video_id=?",
+            (bound.video_id,)).fetchone()
+        if current is not None:
+            if current[0] != bound.index_id:
+                note(f"  video index of {bound.video_id} not copied: "
+                     "the video already has a different index, which is kept")
+            continue
+        inserted["video_source_assets"] += session.execute(
+            "INSERT OR IGNORE INTO video_source_assets VALUES (?,?,?,?)",
+            (str(uuid.uuid4()), index.sha256, location.byte_size, bound.asset_created_at)).rowcount
+        asset_id = session.execute(
+            "SELECT id FROM video_source_assets WHERE sha256=?", (index.sha256,)).fetchone()[0]
+        inserted["video_source_locations"] += session.execute(
+            "INSERT OR IGNORE INTO video_source_locations VALUES (?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()), asset_id, location.path, location.identity, location.mtime_ns,
+             location.byte_size, bound.location_verified_at)).rowcount
+        location_id = session.execute(
+            "SELECT id FROM video_source_locations WHERE asset_id=? AND path=?",
+            (asset_id, location.path)).fetchone()[0]
+        if _insert_stream_index(session, bound.index_id, asset_id, index, index.payload_digest(),
+                                bound.index_created_at):
+            inserted["video_stream_indexes"] += 1
+            inserted["video_index_frames"] += len(index.frames)
+        session.execute("INSERT INTO capture_video_indexes VALUES (?,?,?)",
+                        (bound.video_id, bound.index_id, location_id))
+        inserted["capture_video_indexes"] += 1
+        try:
+            load_index(session, bound.video_id)
+        except ValueError as error:
+            raise IndexStorageError(
+                f"Video index of capture video {bound.video_id} cannot be used in the "
+                f"destination session: {error}") from error
+    return inserted
 
 
 def load_index(session, video_id) -> StoredIndex | None:

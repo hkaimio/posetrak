@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Ground-reference metadata, stop proposals, and gauge-frame composition."""
+"""Ground-reference metadata, stop proposals, floor checks and gauge-frame composition."""
 
 from __future__ import annotations
 
@@ -14,8 +14,13 @@ import yaml
 
 GROUND_REFERENCE_SCHEMA = "posetrak.wand-ground-reference.v1"
 DEFAULT_MINIMUM_HOLD_S = 3.0
-DEFAULT_MINIMUM_CAMERAS = 3
+DEFAULT_MINIMUM_CAMERAS = 2  # triangulating the floor pose needs two views
 DEFAULT_MAX_BODY_FIT_RMS_M = 0.015
+# No corner of a wand resting on the floor, or held above it, is under the floor.
+# The margin absorbs triangulation and tilt errors of the solve (a tilt of 0.5
+# degrees is 4 cm at 5 m). A chosen stop raised by less than this plus the height
+# of the lowest corner of a floor-lying wand therefore goes unnoticed.
+FLOOR_BELOW_MARGIN_M = 0.05
 
 
 class GroundFrameRefusal(ValueError):
@@ -111,8 +116,8 @@ def compute_ground_from_gauge(
 ) -> dict:
     """Compose the measured floor reference with a solved reference-stop pose.
 
-    The stop is only used after the camera solve. Its observation does not gain a
-    special bundle-adjustment role.
+    The stop is only used after the camera solve; it is not an observation of the
+    solve.
     """
     r_gb = np.asarray(gauge_from_body_rotation, dtype=np.float64)
     t_gb = np.asarray(gauge_from_body_translation, dtype=np.float64).reshape(3)
@@ -169,6 +174,56 @@ def compose_camera_poses(calibration, ground_from_gauge: Mapping[str, object]):
     return result
 
 
+def check_poses_above_floor(
+    poses: Sequence[tuple[float, np.ndarray]],
+    ground_from_gauge: Mapping[str, object],
+    *,
+    margin_m: float = FLOOR_BELOW_MARGIN_M,
+) -> dict:
+    """Find observed wand poses that reach below the floor of a chosen floor stop.
+
+    Each pose is its shared-clock time and its triangulated corners in the gauge
+    frame. A pose under the floor shows that the chosen stop was raised.
+    """
+    transform = ground_from_gauge["T_ground_from_gauge"]
+    r_gg = np.asarray(transform["R"], dtype=np.float64)
+    t_gg = np.asarray(transform["t"], dtype=np.float64).reshape(3)
+    below = []
+    for time_s, points in poses:
+        lowest = float((np.asarray(points) @ r_gg.T + t_gg)[:, 2].min())
+        if lowest < -margin_m:
+            below.append({"time_s": float(time_s), "below_floor_m": -lowest})
+    below.sort(key=lambda row: row["time_s"])
+    result = {"margin_m": margin_m, "poses_checked": len(poses), "below": below}
+    if below:
+        worst = max(below, key=lambda row: row["below_floor_m"])
+        result["warning"] = (
+            f"The chosen stop is probably not on the floor: {len(below)} observed wand "
+            f"pose(s) reach more than {margin_m * 100:.0f} cm below it, the lowest "
+            f"{worst['below_floor_m'] * 100:.0f} cm below at {worst['time_s']:.2f} s."
+        )
+    return result
+
+
+def floor_check_coverage(floor_check: Mapping[str, object]) -> str:
+    """How many stops the floor check judged, and why it could not judge each other."""
+    text = f"Floor check judged {floor_check['poses_checked']} stop(s)"
+    reasons: dict[str, list] = {}
+    for row in floor_check.get("not_checked", ()):
+        reasons.setdefault(row["reason"], []).append(row)
+    if not reasons:
+        return f"{text}."
+    parts = []
+    for reason, rows in reasons.items():
+        names = [f"proposal {row['index']} ({row['start_s']:.2f}-{row['end_s']:.2f} s)"
+                 for row in rows if row["kind"] == "proposal"]
+        solve = [str(row["index"]) for row in rows if row["kind"] == "solve stop"]
+        if solve:
+            names.append(f"solve stop{'s' if len(solve) > 1 else ''} {', '.join(solve)}")
+        parts.append(f"{' and '.join(names)}: {reason}")
+    return f"{text}. Not judged: {'; '.join(parts)}."
+
+
 def camera_ground_diagnostics(calibration) -> list[dict]:
     """Return camera center heights and optical-axis tilt above the ground plane."""
     rows = []
@@ -217,7 +272,7 @@ def build_ground_stop_proposals(
     minimum_hold_s: float = DEFAULT_MINIMUM_HOLD_S,
     minimum_cameras: int = DEFAULT_MINIMUM_CAMERAS,
 ) -> dict:
-    """Collapse camera-subset intersections into ranked physical-stop proposals."""
+    """Collapse camera-subset intersections into physical-stop proposals, earliest first."""
     if minimum_hold_s <= 0 or minimum_cameras < 2:
         raise ValueError("invalid ground-stop proposal limits")
     rows = [row for row in selection.intersections
@@ -260,8 +315,7 @@ def build_ground_stop_proposals(
             "pair_spread_ms": row.pair_spread_s * 1000.0,
             "per_camera": per_camera,
         })
-    representatives.sort(key=lambda item: (-item["duration_s"], -len(item["cameras"]),
-                                           item["start_s"]))
+    representatives.sort(key=lambda item: item["start_s"])
     for index, item in enumerate(representatives, 1):
         item["index"] = index
     refusal = None
@@ -280,16 +334,10 @@ def build_ground_stop_proposals(
                 refusal = "no_interval_meets_minimum_hold"
             else:
                 refusal = "no_common_stationary_interval"
-    ties = False
-    if len(representatives) > 1:
-        first, second = representatives[:2]
-        ties = (len(first["cameras"]) == len(second["cameras"])
-                and abs(first["duration_s"] - second["duration_s"]) <= 1e-6)
     return {
         "minimum_hold_s": minimum_hold_s,
         "minimum_cameras": minimum_cameras,
         "proposals": representatives,
         "refusal_reason": refusal,
-        "top_rank_ambiguous": ties,
         "confirmation_required": bool(representatives),
     }

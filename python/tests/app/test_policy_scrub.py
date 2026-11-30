@@ -179,19 +179,17 @@ def test_changed_video_is_refused_in_the_cell(qapp, tmp_path, videos):
         conn.close()
 
 
-@pytest.mark.parametrize("fmt, text", [
-    ("policy-time-map-v1", "policy-time-map-v1"),
-    ("policy-recording-map-v1", "Chaptered recordings are not supported"),
-])
-def test_unsupported_timing_shows_the_refusal(qapp, tmp_path, videos, fmt, text):
+def test_unsupported_timing_shows_the_refusal(qapp, tmp_path, videos):
     from PySide6.QtWidgets import QLabel
 
     conn = _session(tmp_path, videos)
-    conn.execute("INSERT INTO sync_configs(id,shot_id,format) VALUES ('other','capture',?)", (fmt,))
+    conn.execute("INSERT INTO sync_configs(id,shot_id,format) "
+                 "VALUES ('other','capture','policy-recording-map-v1')")
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     try:
         assert panel._scrubber is None
-        assert isinstance(panel._video_view, QLabel) and text in panel._video_view.text()
+        assert isinstance(panel._video_view, QLabel)
+        assert "Chaptered recordings are not supported" in panel._video_view.text()
     finally:
         panel.shutdown()
         conn.close()
@@ -232,12 +230,12 @@ def test_refresh_follows_the_selected_configuration(qapp, tmp_path, videos):
         shown = panel._scrubber
         panel._refresh_sync()
         assert panel._scrubber is shown  # unchanged timing is not reloaded
-        assert panel.layout().itemAt(1).widget() is shown
+        assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is shown
         conn.execute("UPDATE capture_sync_selections SET sync_config_id='legacy'")
         panel._refresh_sync()
         assert type(panel._scrubber) is MultiVideoScrubber
         assert panel._scrubber.sync_table is not None
-        assert panel.layout().itemAt(1).widget() is panel._scrubber
+        assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is panel._scrubber
     finally:
         panel.shutdown()
         conn.close()
@@ -308,7 +306,7 @@ def test_choosing_a_config_reloads_the_scrubber_and_keeps_the_marks(
     _wait_frames(qapp, shown)
 
     assert shown is not scrubber and shown.config_id == child
-    assert panel.layout().itemAt(1).widget() is shown
+    assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is shown
     assert shown.time_range_s[1] == parent_end
     assert panel._start_s == start
     shown.seek_synced(shown.time_range_s[1])
@@ -348,6 +346,49 @@ def test_legacy_capture_has_no_config_box(qapp, tmp_path, videos):
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     try:
         assert panel._config_row.isHidden()
+    finally:
+        panel.shutdown()
+        conn.close()
+
+
+def test_old_timing_says_what_to_do_and_offers_a_new_analysis(qapp, tmp_path, videos, monkeypatch):
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    opened = []
+    monkeypatch.setattr(CapturePanel, "_open_create_wand_sync", lambda self: opened.append(1))
+    conn = _session(tmp_path, videos)
+    conn.execute("INSERT INTO sync_configs(id,shot_id,format) "
+                 "VALUES ('old','capture','policy-time-map-v1')")
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    try:
+        text = " ".join(label.text() for label in panel._video_view.findChildren(QLabel))
+        assert "older version" in text and "Solutions" in text and "policy" not in text
+        panel._video_view.findChild(QPushButton).click()
+        assert opened == [1]
+        for _ in range(2):  # as built, and after a dialog that may have changed the timing
+            assert not panel._detect_btn.isEnabled()
+            assert "message above" in panel._detect_btn.toolTip()
+            assert not any(button.isEnabled() for button in panel._mark_buttons)
+            assert not panel._sync_btn.isEnabled()
+            panel._refresh_sync()
+    finally:
+        panel.shutdown()
+        conn.close()
+
+
+def test_manual_sync_is_offered_only_where_it_has_an_effect(qapp, tmp_path, videos):
+    conn = _session(tmp_path, videos)
+    _legacy_config(conn, videos)
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    try:
+        assert panel._sync_btn.isEnabled() and panel._sync_btn.toolTip() == ""
+        config = _import_policy(conn, videos)
+        conn.execute("INSERT INTO capture_sync_selections(capture_id,sync_config_id) "
+                     "VALUES ('capture',?)", (config,))
+        panel._refresh_sync()
+        assert not panel._sync_btn.isEnabled()
+        assert "no effect" in panel._sync_btn.toolTip()
+        assert "Create wand sync" in panel._sync_btn.toolTip()
     finally:
         panel.shutdown()
         conn.close()

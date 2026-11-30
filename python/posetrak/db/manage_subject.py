@@ -9,7 +9,8 @@ segmentation-mask label.
 See docs/roadmap/features/subject-identity/subject-identity-design.md.
 
 The registry rows are created, renamed and marked deleted by SQL triggers on
-``capture_persons``/``capture_objects``, so this module only reads them and
+``capture_persons``/``capture_objects``, so this module never writes them. It
+reads them, adds several persons and objects of a capture at once, and
 maintains ``seg_quality_run_subjects`` -- the *exceptions* table for
 segmentations whose labels are not the subjects' registry labels. A subject
 with no row in a run means "the run uses this subject's registry label".
@@ -18,6 +19,39 @@ with no row in a run means "the run uses this subject's registry label".
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
+from typing import NamedTuple
+
+from posetrak.db.manage_capture_object import insert_capture_object
+from posetrak.db.manage_person import insert_person
+
+
+class NewPerson(NamedTuple):
+    name: str
+    default_skeleton_id: str | None = None  # skeletons.id, None for none
+
+
+class NewObject(NamedTuple):
+    name: str
+    marker_body_definition_id: str  # marker_body_definitions.id in the session
+
+
+def create_capture_subjects(
+    session: sqlite3.Connection,
+    capture_id: str,
+    persons: Sequence[NewPerson],
+    objects: Sequence[NewObject],
+) -> None:
+    """Add persons and objects to a capture, inside the caller's transaction.
+
+    Raises sqlite3.IntegrityError when two live subjects of the capture would
+    have the same name.
+    """
+    for person in persons:
+        insert_person(session, capture_id, person.name,
+                      default_skeleton_id=person.default_skeleton_id)
+    for item in objects:
+        insert_capture_object(session, capture_id, item.name, item.marker_body_definition_id)
 
 
 def list_subjects(

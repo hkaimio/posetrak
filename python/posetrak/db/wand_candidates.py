@@ -101,6 +101,29 @@ class WandCandidateSummary:
     in_use: bool  # the capture currently references this calibration
 
 
+def _coordinate_frame(diagnostics: dict) -> str | None:
+    return (diagnostics.get("coordinate_frame")
+            or diagnostics.get("solver", {}).get("gauge", {}).get("kind"))
+
+
+def unknown_up_warning(conn: sqlite3.Connection, run_id: str) -> str | None:
+    """Warning for exporting a run whose camera poses have no ground frame, else None.
+
+    Only wand candidates record their coordinate frame; for other calibrations
+    nothing is known and None is returned.
+    """
+    row = conn.execute(
+        "SELECT w.diagnostics_json FROM tracking_runs r JOIN wand_extrinsic_candidates w "
+        "ON w.extrinsic_calibration_id=r.extrinsic_calibration_id WHERE r.id=?",
+        (run_id,),
+    ).fetchone()
+    if row is None or _coordinate_frame(json.loads(row[0])) != "camera-origin":
+        return None
+    return ("Up and ground are unknown: this run used camera positions relative to one "
+            "camera, with no floor alignment. The export assumes Z is up, so the result "
+            "is probably tilted and offset from the floor.")
+
+
 def list_wand_candidates(
     conn: sqlite3.Connection, capture_id: str
 ) -> list[WandCandidateSummary]:
@@ -130,8 +153,7 @@ def list_wand_candidates(
             candidate_id=key,
             sync_config_id=sync,
             cameras=cameras,
-            coordinate_frame=diagnostics.get("coordinate_frame")
-            or solver.get("gauge", {}).get("kind"),
+            coordinate_frame=_coordinate_frame(diagnostics),
             gauge_camera=solver.get("gauge", {}).get("camera"),
             start_s=start_s,
             end_s=end_s,
@@ -146,6 +168,14 @@ def list_wand_candidates(
             in_use=current == key,
         ))
     return result
+
+
+class ApplyRefused(ValueError):
+    """A candidate may not be applied; *code* names why, for callers with their own wording."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 def apply_wand_candidate(
@@ -169,12 +199,15 @@ def apply_wand_candidate(
     if capture_session != calibration_session:
         raise ValueError("candidate and capture belong to different sessions")
     if provisional and not allow_provisional:
-        raise ValueError("candidate uses provisional intrinsics; pass --allow-provisional to apply")
+        raise ApplyRefused(
+            "provisional_intrinsics",
+            "candidate uses provisional intrinsics; pass --allow-provisional to apply")
     current = conn.execute(
         "SELECT extrinsic_calibration_id FROM captures WHERE id=?", (capture_id,)
     ).fetchone()[0]
     if current not in (None, candidate_id):
-        raise ValueError("capture already references a different extrinsics calibration")
+        raise ApplyRefused(
+            "other_calibration", "capture already references a different extrinsics calibration")
     if applied_at is not None and current == candidate_id:
         return capture_id
 

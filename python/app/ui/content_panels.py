@@ -10,18 +10,23 @@ import collections
 import json
 import logging
 import sqlite3
+from app.ui.delete_dialog import confirm_and_delete
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import _connect
+from posetrak.db.deletion import Kind
 from posetrak.db.run_status import display_status
 from posetrak.db.seg_revisions import (
     FrameIdentity,
     MaskWindows,
+    capture_segmentations,
     display_refusal,
     display_run,
     identity_refusal,
     mask_at,
+    rename_segmentation,
 )
 from posetrak.db.sync_repository import POLICY
+from posetrak.db.wand_candidates import unknown_up_warning
 from posetrak.db.trial_sync import (
     capture_camera_labels,
     check_trial_range,
@@ -37,7 +42,7 @@ _log = logging.getLogger(__name__)
 
 from math import ceil, isfinite, log10
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -478,6 +483,13 @@ def _fmt_time(s: float | None) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _roster_list() -> QListWidget:
+    """A list that is the first to give up height, and then scrolls inside."""
+    widget = QListWidget()
+    widget.setMinimumHeight(2 * widget.fontMetrics().height())
+    return widget
+
+
 class _AddPersonDialog(QDialog):
     """Name + optional default skeleton, in one step.
 
@@ -537,6 +549,8 @@ class CapturePersonsSection(QWidget):
     widgets already used elsewhere in this file.
     """
 
+    changed = Signal()  # the list was reloaded
+
     def __init__(self, conn: sqlite3.Connection, capture_id: str, parent=None) -> None:
         super().__init__(parent)
         self._conn = conn
@@ -552,7 +566,7 @@ class CapturePersonsSection(QWidget):
         box = QGroupBox("Persons")
         box_layout = QVBoxLayout(box)
 
-        self._list = QListWidget()
+        self._list = _roster_list()
         self._list.setToolTip(
             "Performers defined once for this capture, reusable across all\n"
             "its trials -- Run Tracker's people list is built from this\n"
@@ -562,11 +576,11 @@ class CapturePersonsSection(QWidget):
         box_layout.addWidget(self._list)
 
         btn_row = QHBoxLayout()
-        self._add_btn = QPushButton("Add…")
-        self._add_btn.clicked.connect(self._on_add)
+        self._add_btn = QPushButton("Add person…")
+        self._add_btn.clicked.connect(self.add)
         self._rename_btn = QPushButton("Rename…")
         self._rename_btn.clicked.connect(self._on_rename)
-        self._skeleton_btn = QPushButton("Default skeleton…")
+        self._skeleton_btn = QPushButton("Skeleton…")
         self._skeleton_btn.clicked.connect(self._on_set_default_skeleton)
         self._remove_btn = QPushButton("Remove")
         self._remove_btn.clicked.connect(self._on_remove)
@@ -591,28 +605,27 @@ class CapturePersonsSection(QWidget):
 
     def _refresh(self) -> None:
         from posetrak.db.manage_person import list_persons
-        from posetrak.db.manage_skeleton import skeleton_picker_labels
+        from posetrak.db.manage_skeleton import session_skeleton_labels
 
-        # parent_id/created_at feed skeleton_picker_labels()'s disambiguation
-        # and "newer version exists" flag -- see its docstring.
-        skel_rows = self._conn.execute(
-            "SELECT id, name, parent_id, created_at FROM skeletons"
-        ).fetchall()
-        self._skeleton_names = skeleton_picker_labels(skel_rows)
+        self._skeleton_names = session_skeleton_labels(self._conn)
         selected_id = self._selected_person_id()
         self._list.clear()
         for person in list_persons(self._conn, self._capture_id):
             skel_name = self._skeleton_names.get(person["default_skeleton_id"])
             label = person["name"]
-            label += f"  —  {skel_name}" if skel_name else "  —  (no default skeleton)"
+            label += f"  —  {skel_name or 'no skeleton'}"
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, person["id"])
             self._list.addItem(item)
             if person["id"] == selected_id:
                 self._list.setCurrentItem(item)
         self._update_button_states()
+        self.changed.emit()
 
-    def _on_add(self) -> None:
+    def count(self) -> int:
+        return self._list.count()
+
+    def add(self) -> None:
         from posetrak.db.manage_person import create_person
 
         dlg = _AddPersonDialog(self._skeleton_names, parent=self)
@@ -675,6 +688,26 @@ class CapturePersonsSection(QWidget):
         self._refresh()
 
 
+def choose_marker_body_file(parent: QWidget) -> "MarkerBodyFile | None":
+    """Ask for a marker body definition file and read it; nothing is imported.
+
+    None when no file was chosen or it cannot be used, which is said in a
+    message box.
+    """
+    from posetrak.db.manage_marker_body import read_marker_body_file
+
+    path, _ = QFileDialog.getOpenFileName(
+        parent, "Import marker body", "", "Marker body YAML (*.yaml *.yml);;All files (*)")
+    if not path:
+        return None
+    try:
+        return read_marker_body_file(Path(path))
+    except Exception as error:  # noqa: BLE001 -- unreadable file, YAML or definition
+        QMessageBox.warning(
+            parent, "Not imported", f"{Path(path).name} is not a usable marker body. {error}")
+        return None
+
+
 class _AddObjectDialog(QDialog):
     """Name + marker body definition picker (marker-based-mocap design doc
     §6.2 step 1). Mirrors _AddPersonDialog's shape --
@@ -682,8 +715,11 @@ class _AddObjectDialog(QDialog):
     default skeleton, since an object with no marker body can never be
     detected or tracked."""
 
-    def __init__(self, marker_body_names: dict[str, str], parent=None) -> None:
+    def __init__(self, marker_body_names: dict[str, str], parent=None, *,
+                 conn: sqlite3.Connection | None = None) -> None:
+        """*conn* is the session a marker body file can be imported into."""
         super().__init__(parent)
+        self._conn = conn
         self.setWindowTitle("Add object")
 
         self._name_edit = QLineEdit()
@@ -700,17 +736,41 @@ class _AddObjectDialog(QDialog):
         )
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
+        self._ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
 
         layout = QVBoxLayout(self)
-        if not marker_body_names:
-            layout.addWidget(QLabel(
-                "No marker body definitions in this session yet -- import one "
-                "first (marker-body CLI, or \"Manage rigs…\" in the setup app)."
-            ))
-            self._body_combo.setEnabled(False)
-            buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self._no_bodies = QLabel("This session has no marker bodies yet. Import one below.")
+        layout.addWidget(self._no_bodies)
         layout.addLayout(form)
+        self._import_btn = QPushButton("Import marker body…")
+        self._import_btn.setAutoDefault(False)
+        self._import_btn.setVisible(conn is not None)
+        self._import_btn.clicked.connect(self._on_import)
+        layout.addWidget(self._import_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(buttons)
+        self._update_body_state()
+
+    def _update_body_state(self) -> None:
+        any_body = self._body_combo.count() > 0
+        self._no_bodies.setVisible(not any_body)
+        self._body_combo.setEnabled(any_body)
+        self._ok_btn.setEnabled(any_body)
+
+    def _on_import(self) -> None:
+        from posetrak.db.manage_marker_body import import_marker_body_str
+
+        body = choose_marker_body_file(self)
+        if body is None:
+            return
+        try:
+            import_marker_body_str(self._conn, body.yaml_content, name=body.name)
+        except sqlite3.Error as error:
+            QMessageBox.warning(self, "Not imported", f"Database error: {error}")
+            return
+        if self._body_combo.findData(body.id) < 0:
+            self._body_combo.addItem(body.name, body.id)
+        self._body_combo.setCurrentIndex(self._body_combo.findData(body.id))
+        self._update_body_state()
 
     def _on_accept(self) -> None:
         if not self._name_edit.text().strip():
@@ -733,6 +793,8 @@ class CaptureObjectsSection(QWidget):
     marker body, folded into one label).
     """
 
+    changed = Signal()  # the list was reloaded
+
     def __init__(self, conn: sqlite3.Connection, capture_id: str, parent=None) -> None:
         super().__init__(parent)
         self._conn = conn
@@ -745,10 +807,10 @@ class CaptureObjectsSection(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
 
-        box = QGroupBox("Objects")
+        box = QGroupBox("Objects tracked with markers")
         box_layout = QVBoxLayout(box)
 
-        self._list = QListWidget()
+        self._list = _roster_list()
         self._list.setToolTip(
             "Tracked props defined for this capture (marker-based-mocap) --\n"
             "each carries a marker body definition describing its physical\n"
@@ -759,8 +821,8 @@ class CaptureObjectsSection(QWidget):
         box_layout.addWidget(self._list)
 
         btn_row = QHBoxLayout()
-        self._add_btn = QPushButton("Add…")
-        self._add_btn.clicked.connect(self._on_add)
+        self._add_btn = QPushButton("Add object…")
+        self._add_btn.clicked.connect(self.add)
         self._rename_btn = QPushButton("Rename…")
         self._rename_btn.clicked.connect(self._on_rename)
         self._remove_btn = QPushButton("Remove")
@@ -799,17 +861,20 @@ class CaptureObjectsSection(QWidget):
             if obj["id"] == selected_id:
                 self._list.setCurrentItem(item)
         self._update_button_states()
+        self.changed.emit()
 
-    def _on_add(self) -> None:
+    def count(self) -> int:
+        return self._list.count()
+
+    def add(self) -> None:
         from posetrak.db.manage_capture_object import create_capture_object
 
-        dlg = _AddObjectDialog(self._body_names, parent=self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        create_capture_object(
-            self._conn, self._capture_id, dlg.name(), dlg.marker_body_definition_id(),
-        )
-        self._refresh()
+        dlg = _AddObjectDialog(self._body_names, parent=self, conn=self._conn)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            create_capture_object(
+                self._conn, self._capture_id, dlg.name(), dlg.marker_body_definition_id(),
+            )
+        self._refresh()  # also after Cancel: a marker body may have been imported
 
     def _on_rename(self) -> None:
         from posetrak.db.manage_capture_object import rename_capture_object
@@ -843,6 +908,187 @@ class CaptureObjectsSection(QWidget):
         self._refresh()
 
 
+class CaptureSegmentationsSection(QWidget):
+    """The capture's segmentations: masks of persons and objects, usable by any
+    trial whose range they cover."""
+
+    changed = Signal()  # the list was reloaded
+    edited = Signal()  # a segmentation was renamed or deleted
+    open_requested = Signal(str)  # seg_quality_runs.id
+
+    def __init__(self, conn: sqlite3.Connection, capture_id: str, parent=None) -> None:
+        super().__init__(parent)
+        self._conn = conn
+        self._capture_id = capture_id
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        box = QGroupBox("Segmentations")
+        box_layout = QVBoxLayout(box)
+        self._list = _roster_list()
+        self._list.itemSelectionChanged.connect(self._update_button_states)
+        self._list.itemDoubleClicked.connect(self._on_open)
+        box_layout.addWidget(self._list)
+        self._hint = QLabel("None yet. “Create segmentation” on a trial's page makes one.")
+        self._hint.setWordWrap(True)
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignTop)
+        box_layout.addWidget(self._hint, 1)  # in the list's place while there is none
+        row = QHBoxLayout()
+        self._open_btn = QPushButton("Open…")
+        self._open_btn.clicked.connect(self._on_open)
+        self._rename_btn = QPushButton("Rename…")
+        self._rename_btn.clicked.connect(self._on_rename)
+        self._delete_btn = QPushButton("Delete")
+        self._delete_btn.clicked.connect(self._on_delete)
+        for button in (self._open_btn, self._rename_btn, self._delete_btn):
+            row.addWidget(button)
+        box_layout.addLayout(row)
+        root.addWidget(box)
+        self._refresh()
+
+    def count(self) -> int:
+        return self._list.count()
+
+    def _refresh(self) -> None:
+        self._names = {}
+        self._list.clear()
+        for run in capture_segmentations(self._conn, self._capture_id):
+            self._names[run.run_id] = run.name or f"Segmentation {_fmt_ts(run.created_at)}"
+            item = QListWidgetItem(
+                f"{self._names[run.run_id]}  —  {run.time_start_s:.3f}–{run.time_end_s:.3f} s")
+            item.setData(Qt.ItemDataRole.UserRole, run.run_id)
+            self._list.addItem(item)
+        self._list.setVisible(bool(self._names))
+        self._hint.setVisible(not self._names)
+        self._update_button_states()
+        self.changed.emit()
+
+    def _selected_id(self) -> str | None:
+        item = self._list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def _update_button_states(self) -> None:
+        for button in (self._open_btn, self._rename_btn, self._delete_btn):
+            button.setEnabled(self._selected_id() is not None)
+
+    def _on_open(self) -> None:
+        if self._selected_id() is not None:
+            self.open_requested.emit(self._selected_id())
+
+    def _on_rename(self) -> None:
+        run_id = self._selected_id()
+        if run_id is None:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Rename segmentation", "Name:", text=self._names[run_id])
+        if not ok:
+            return
+        rename_segmentation(self._conn, run_id, name)
+        self._refresh()
+        self.edited.emit()
+
+    def _on_delete(self) -> None:
+        run_id = self._selected_id()
+        if run_id is None:
+            return
+        if confirm_and_delete(self, self._conn, Kind.SEGMENTATION, run_id, self._names[run_id]):
+            self._refresh()
+            self.edited.emit()
+
+
+_SECTION_KEY = "capture_page/section"
+_SECTION_HEIGHT_KEY = "capture_page/section_height"
+# Text lines of height the lists get beyond their smallest, until the user drags the divider.
+_SECTION_EXTRA_LINES = 4
+
+
+class _SectionSplitter(QSplitter):
+    """The capture page above a divider, and below it sections that are closed by
+    default, at most one of them open. The open section and its height are kept
+    in *settings* (None: not kept)."""
+
+    def __init__(self, top: QWidget, settings: QSettings | None, parent=None) -> None:
+        super().__init__(Qt.Orientation.Vertical, parent)
+        self._settings = settings
+        self._toggles: dict[str, QToolButton] = {}
+        self._pages: dict[str, QWidget] = {}
+        self._open: str | None = None
+        self._height: int | None = None  # chosen by the user
+        if settings is not None and settings.contains(_SECTION_HEIGHT_KEY):
+            self._height = int(settings.value(_SECTION_HEIGHT_KEY))
+        self.setStyleSheet(
+            "QSplitter::handle:vertical { border-top: 1px solid palette(mid); }")
+
+        self._bottom = QWidget()
+        layout = QVBoxLayout(self._bottom)
+        layout.setContentsMargins(6, 0, 6, 2)
+        layout.setSpacing(2)
+        self.header = QHBoxLayout()
+        layout.addLayout(self.header)
+        self._body = QStackedWidget()
+        layout.addWidget(self._body, 1)
+        self.addWidget(top)
+        self.addWidget(self._bottom)
+        self.setStretchFactor(0, 1)
+        self.setChildrenCollapsible(False)
+        self.splitterMoved.connect(self._remember_height)
+
+    def add_section(self, key: str, page: QWidget) -> QToolButton:
+        """Add *page* as a section; returns its toggle, to be placed in :attr:`header`."""
+        toggle = QToolButton()
+        toggle.setCheckable(True)
+        toggle.setArrowType(Qt.ArrowType.RightArrow)
+        toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        toggle.setStyleSheet("QToolButton { border: none; font-weight: bold; padding: 2px; }")
+        toggle.clicked.connect(lambda checked: self.open_section(key if checked else None))
+        self._toggles[key] = toggle
+        self._pages[key] = page
+        self._body.addWidget(self._pages[key])
+        return toggle
+
+    def restore(self) -> None:
+        """Open the section that was open last time; call after adding the sections."""
+        key = self._settings.value(_SECTION_KEY, "") if self._settings is not None else ""
+        self.open_section(key if key in self._pages else None)
+
+    def open_section(self, key: str | None) -> None:
+        self._open = key
+        for name, toggle in self._toggles.items():
+            toggle.setChecked(name == key)
+            toggle.setArrowType(Qt.ArrowType.DownArrow if name == key else Qt.ArrowType.RightArrow)
+        self._body.setVisible(key is not None)
+        if key is not None:
+            self._body.setCurrentWidget(self._pages[key])
+        # A closed section is one line without a divider.
+        self.setHandleWidth(0 if key is None else 7)
+        self.handle(1).setEnabled(key is not None)
+        self._bottom.setMaximumHeight(
+            self.header.sizeHint().height() + 2 if key is None else 16777215)
+        self._apply_height()
+        if self._settings is not None:
+            self._settings.setValue(_SECTION_KEY, key or "")
+
+    def _apply_height(self) -> None:
+        if self._open is None:
+            height = self._bottom.maximumHeight()
+        else:
+            self._bottom.layout().activate()
+            smallest = self._bottom.minimumSizeHint().height()
+            default = smallest + _SECTION_EXTRA_LINES * self.fontMetrics().height()
+            height = max(smallest, default if self._height is None else self._height)
+        self.setSizes([max(0, self.height() - height - self.handleWidth()), height])
+
+    def _remember_height(self, *_) -> None:
+        if self._open is not None:
+            self._height = self.sizes()[1]
+            if self._settings is not None:
+                self._settings.setValue(_SECTION_HEIGHT_KEY, self._height)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._apply_height()  # sizes set before the widget has its height are scaled away
+
+
 # ---------------------------------------------------------------------------
 # CapturePanel
 # ---------------------------------------------------------------------------
@@ -851,12 +1097,15 @@ class CaptureObjectsSection(QWidget):
 class CapturePanel(QWidget):
     """Sync scrubber + pose detection launcher for a capture."""
 
-    data_changed = Signal()  # emitted after a new trial+detection run is created
+    data_changed = Signal()  # emitted after a change that the session tree shows
+    navigate_segmentation = Signal(str)  # seg_quality_runs.id
 
     def __init__(self, conn: sqlite3.Connection, capture_id: str,
                  session_path: Path, parent=None, *,
-                 registry_conn: sqlite3.Connection | None = None) -> None:
+                 registry_conn: sqlite3.Connection | None = None,
+                 settings: QSettings | None = None) -> None:
         super().__init__(parent)
+        self._settings = settings
         self._conn = conn
         self._capture_id = capture_id
         self._session_path = session_path
@@ -897,7 +1146,10 @@ class CapturePanel(QWidget):
         timing = capture_sync_config(self._conn, self._capture_id)
         has_sync = timing is not None
 
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        top = QWidget()
+        root = QVBoxLayout(top)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
@@ -969,33 +1221,23 @@ class CapturePanel(QWidget):
                 self._conn, self._capture_id,
                 {c.shot_video_id: c.label for c in self._video_cells}, parent=self))
 
-        # Default tracker config (config-improvements design doc, phase 3)
-        from app.pose.run_tracker import build_default_config_row
-        root.addWidget(build_default_config_row(self._conn, capture_id=self._capture_id, parent=self))
-
-        # Persons (config-improvements design doc, phase 5)
-        root.addWidget(CapturePersonsSection(self._conn, self._capture_id, parent=self))
-
-        # Objects (marker-based-mocap design doc §7.1)
-        root.addWidget(CaptureObjectsSection(self._conn, self._capture_id, parent=self))
-
         # Bottom toolbar
         toolbar = QHBoxLayout()
         toolbar.setContentsMargins(6, 4, 6, 4)
         toolbar.setSpacing(6)
 
         self._start_label = QLabel("Start: —")
-        mark_start_btn = QPushButton("Mark Start")
+        self._mark_buttons = [QPushButton("Mark Start"), QPushButton("Mark End")]
+        mark_start_btn, mark_end_btn = self._mark_buttons
         mark_start_btn.setMaximumWidth(90)
         mark_start_btn.clicked.connect(self._mark_start)
 
         self._end_label = QLabel("End: —")
-        mark_end_btn = QPushButton("Mark End")
         mark_end_btn.setMaximumWidth(90)
         mark_end_btn.clicked.connect(self._mark_end)
 
-        sync_btn = QPushButton("Set up sync…")
-        sync_btn.clicked.connect(self._open_sync)
+        self._sync_btn = QPushButton("Set up sync…")
+        self._sync_btn.clicked.connect(self._open_sync)
 
         self._ext_btn = QPushButton("Extrinsics…")
         self._ext_btn.clicked.connect(self._open_extrinsics)
@@ -1009,15 +1251,8 @@ class CapturePanel(QWidget):
         wand_sync_btn.clicked.connect(self._open_create_wand_sync)
         wand_sync_btn.setEnabled(bool(videos))
 
-        cameras_btn = QPushButton("Cameras…")
-        cameras_btn.setToolTip("Fix which camera recorded each video (keeps the sync points)")
-        cameras_btn.clicked.connect(self._open_reassign_cameras)
-
         self._detect_btn = QPushButton("New trial…")
         self._detect_btn.clicked.connect(self._open_new_trial_dialog)
-        self._detect_btn.setEnabled(has_sync and bool(videos))
-        if not has_sync:
-            self._detect_btn.setToolTip("Set up sync first")
 
         toolbar.addWidget(self._start_label)
         toolbar.addWidget(mark_start_btn)
@@ -1025,24 +1260,100 @@ class CapturePanel(QWidget):
         toolbar.addWidget(self._end_label)
         toolbar.addWidget(mark_end_btn)
         toolbar.addStretch()
-        toolbar.addWidget(sync_btn)
+        toolbar.addWidget(self._sync_btn)
         toolbar.addWidget(wand_sync_btn)
         toolbar.addWidget(solutions_btn)
-        toolbar.addWidget(cameras_btn)
         toolbar.addWidget(self._ext_btn)
         toolbar.addWidget(self._detect_btn)
 
         root.addLayout(toolbar)
+        self._sections = _SectionSplitter(top, self._settings)
+        self._add_sections()
+        outer.addWidget(self._sections)
+        self._update_timing_buttons(timing)
         self._refresh_extrinsics()
+
+    def _add_sections(self) -> None:
+        """Persons, objects and segmentations, and Advanced, below the divider."""
+        from app.pose.run_tracker import build_default_config_row
+
+        people = QWidget()
+        row = QHBoxLayout(people)
+        row.setContentsMargins(0, 0, 0, 0)
+        persons = CapturePersonsSection(self._conn, self._capture_id)
+        objects = CaptureObjectsSection(self._conn, self._capture_id)
+        segmentations = CaptureSegmentationsSection(self._conn, self._capture_id)
+        for section in (persons, objects, segmentations):
+            row.addWidget(section, 1)
+        segmentations.open_requested.connect(self.navigate_segmentation)
+        segmentations.edited.connect(self.data_changed)
+
+        advanced = QWidget()
+        form = QFormLayout(advanced)
+        cameras_btn = QPushButton("Fix camera assignment…")
+        cameras_btn.setToolTip("Fix which camera recorded each video (keeps the timing)")
+        cameras_btn.clicked.connect(self._open_reassign_cameras)
+        camera_row = QHBoxLayout()
+        camera_row.addWidget(cameras_btn)
+        camera_row.addStretch()
+        form.addRow("Camera of each video:", camera_row)
+        form.addRow(build_default_config_row(self._conn, capture_id=self._capture_id))
+
+        splitter = self._sections
+        people_toggle = splitter.add_section("people", people)
+        advanced_toggle = splitter.add_section("advanced", advanced)
+        advanced_toggle.setText("Advanced")
+        splitter.header.addWidget(people_toggle)
+        # Offered while the section is closed; open, its own buttons are in view.
+        adds = [QPushButton("Add person…"), QPushButton("Add object…")]
+        for button, section in zip(adds, (persons, objects)):
+            button.setFlat(True)
+            button.clicked.connect(section.add)
+            splitter.header.addWidget(button)
+        splitter.header.addStretch()
+        splitter.header.addWidget(advanced_toggle)
+        people_toggle.toggled.connect(lambda is_open: [b.setVisible(not is_open) for b in adds])
+
+        def show_counts() -> None:
+            people_toggle.setText(
+                f"Persons ({persons.count()}) · objects ({objects.count()})"
+                f" · segmentations ({segmentations.count()})")
+
+        for section in (persons, objects, segmentations):
+            section.changed.connect(show_counts)
+        show_counts()
+        splitter.restore()
 
     def _make_policy_view(self, timing) -> QWidget:
         """Video view for a capture whose timing is not legacy sync anchors."""
         from app.setup.policy_scrub import PolicyScrubber, policy_capture_view
 
-        view = policy_capture_view(self._conn, timing, self._video_cells)
+        view = policy_capture_view(
+            self._conn, timing, self._video_cells, self._open_create_wand_sync)
         self._scrubber = view if isinstance(view, PolicyScrubber) else None
         self._video_view = view
         return view
+
+    def _update_timing_buttons(self, timing) -> None:
+        """Enable the buttons that work with the timing shown, and say why not."""
+        from posetrak.db.sync_repository import LEGACY
+
+        if self._detect_btn is None:
+            return
+        shown = self._scrubber is not None
+        self._detect_btn.setEnabled(timing is not None and shown)
+        self._detect_btn.setToolTip(
+            "Set up sync first" if timing is None
+            else "" if shown else "This capture's timing cannot be used; see the message above.")
+        for button in self._mark_buttons:
+            button.setEnabled(shown)
+        # Manual sync points are ignored while another kind of timing is in use.
+        manual = timing is None or timing[1] == LEGACY
+        self._sync_btn.setEnabled(manual)
+        self._sync_btn.setToolTip(
+            "" if manual else
+            "Setting up sync manually would have no effect: this capture uses wand timing. "
+            "For a new one, press “Create wand sync…”.")
 
     def _make_config_row(self) -> QWidget:
         """The box choosing which timing configuration the videos are shown on."""
@@ -1095,9 +1406,9 @@ class CapturePanel(QWidget):
         old = self._video_view
         if self._scrubber is not None:
             self._scrubber.shutdown()
-        index = self.layout().indexOf(old)
-        self.layout().insertWidget(index, make_view(), 1)
-        self.layout().removeWidget(old)
+        layout = old.parentWidget().layout()
+        layout.insertWidget(layout.indexOf(old), make_view(), 1)
+        layout.removeWidget(old)
         old.hide()
         old.deleteLater()
 
@@ -1150,8 +1461,7 @@ class CapturePanel(QWidget):
                     self._video_view = self._scrubber
                     return self._scrubber
                 self._replace_video_view(make_legacy_view)
-        if self._detect_btn is not None:
-            self._detect_btn.setEnabled(has_sync and self._scrubber is not None)
+        self._update_timing_buttons(timing)
         if not has_sync or self._scrubber is None or timing[1] != LEGACY:
             return
         sync_id = timing[0]
@@ -1511,8 +1821,8 @@ class TrialPanel(QWidget):
             return
         self._capture_id = trial["capture_id"]
 
-        from posetrak.db.manage_person import list_persons
-        persons = list_persons(self._conn, self._capture_id)
+        from posetrak.db.manage_subject import list_subjects
+        subjects = list_subjects(self._conn, self._capture_id)
 
         detection_runs = self._conn.execute(
             "SELECT id, detector_model, pose_model, status, created_at "
@@ -1610,17 +1920,17 @@ class TrialPanel(QWidget):
             seg_box.inner_layout().addWidget(QLabel("No applicable segmentation found."))
 
         self._seg_btn = QPushButton(
-            "Create segmentation" if persons else "Define persons for this capture first"
+            "Create segmentation" if subjects else "Define persons or objects for this capture first"
         )
-        self._seg_btn.setEnabled(bool(persons))
+        self._seg_btn.setEnabled(bool(subjects))
         self._seg_btn.setToolTip(
             "Open interactive Cutie segmentation initialisation. Segmentation "
-            "labels masks by person, so the capture needs at least one person "
-            "defined first (Capture page) -- no detection run needed yet, "
+            "labels masks by person or object, so the capture needs at least one "
+            "of them defined first (Capture page) -- no detection run needed yet, "
             "segmentation can seed pose extraction from scratch."
-            if persons else
-            "Define at least one person for this capture (Capture page) before "
-            "segmentation -- masks are labeled per person."
+            if subjects else
+            "Define at least one person or object for this capture (Capture page) "
+            "before segmentation -- masks are labeled per person or object."
         )
         self._seg_btn.clicked.connect(self._on_open_seg_init)
         seg_box.inner_layout().addWidget(self._seg_btn)
@@ -1708,7 +2018,7 @@ class TrialPanel(QWidget):
         # Capture-scoped now (see docs/roadmap/features/segmentation-reuse/
         # segmentation-reuse-design.md) -- no detection_runs row required
         # to exist first; the button's own enabled-state already gates on
-        # this capture having at least one person defined.
+        # this capture having at least one person or object defined.
         from app.pose.cutie_init_panel import CutieInitPanel
         win = QWidget(self, Qt.WindowType.Window)
         win.setWindowTitle("Cutie Segmentation Init")
@@ -4723,7 +5033,7 @@ class PersonCropGridWidget(QWidget):
                             r["bbox_x"], r["bbox_y"], r["bbox_w"], r["bbox_h"]
                         )
 
-        n_cells = len(self._cameras) + 1  # +1 for 3D placeholder
+        n_cells = len(self._cameras)
         # Start with 3 columns; resizeEvent adjusts when the widget is shown.
         self._ncols = max(2, min(n_cells, 3))
         ncols = self._ncols
@@ -4765,15 +5075,6 @@ class PersonCropGridWidget(QWidget):
             )
             cell._canvas.installEventFilter(self)
             cell.maximize_requested.connect(lambda i=i: self._on_maximize_requested(i))
-
-        r3d, c3d = divmod(len(self._cameras), ncols)
-        ph = QLabel("3D view\n(coming soon)")
-        ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ph.setStyleSheet("color: #888; border: 1px dashed #555;")
-        ph.setMinimumHeight(_CropCell._IMG_H)
-        self._grid.addWidget(ph, r3d, c3d)
-        self._grid.setColumnStretch(c3d, 1)
-        self._3d_ph = ph
 
         nrows = ceil(n_cells / ncols)
         for r in range(nrows):
@@ -5018,7 +5319,7 @@ class PersonCropGridWidget(QWidget):
             return
         if self.width() < 100:
             return  # skip layout during initial sizing before widget is shown
-        new_ncols = max(2, min(len(self._cameras) + 1, self.width() // _TARGET_CELL_W))
+        new_ncols = max(2, min(len(self._cameras), self.width() // _TARGET_CELL_W))
         if new_ncols != self._ncols:
             self._ncols = new_ncols
             self._repopulate_grid()
@@ -5027,7 +5328,6 @@ class PersonCropGridWidget(QWidget):
         """Re-insert all cells into the grid with the current column count."""
         for cell in self._cells:
             self._grid.removeWidget(cell)
-        self._grid.removeWidget(self._3d_ph)
 
         # Reset all column/row stretches in a safe range.
         for c in range(8):
@@ -5042,13 +5342,7 @@ class PersonCropGridWidget(QWidget):
             self._grid.setColumnStretch(col, 1)
             cell.show()
 
-        n_cells = len(self._cameras) + 1
-        r3d, c3d = divmod(len(self._cameras), ncols)
-        self._grid.addWidget(self._3d_ph, r3d, c3d)
-        self._grid.setColumnStretch(c3d, 1)
-        self._3d_ph.show()
-
-        nrows = ceil(n_cells / ncols)
+        nrows = ceil(len(self._cells) / ncols)
         for r in range(nrows):
             self._grid.setRowStretch(r, 1)
 
@@ -5066,10 +5360,9 @@ class PersonCropGridWidget(QWidget):
         big_cell = self._cells[idx]
         big_cell.set_is_maximized(True)
 
-        # Remove all cells and 3D placeholder from grid.
+        # Remove all cells from grid.
         for cell in self._cells:
             self._grid.removeWidget(cell)
-        self._grid.removeWidget(self._3d_ph)
 
         # Big cell → left pane of splitter.
         self._max_splitter.replaceWidget(0, big_cell)
@@ -5081,8 +5374,6 @@ class PersonCropGridWidget(QWidget):
                 continue
             self._thumb_layout.addWidget(cell)
             cell.show()
-        self._thumb_layout.addWidget(self._3d_ph)
-        self._3d_ph.show()
 
         self._stack.setCurrentIndex(1)
 
@@ -6857,10 +7148,6 @@ class PersonCropGridWidget(QWidget):
             self._cells[i].setVisible(show)
             if show:
                 visible_cols.add(i % self._ncols)
-        show_3d = label is None
-        self._3d_ph.setVisible(show_3d)
-        if show_3d:
-            visible_cols.add(len(self._cameras) % self._ncols)
         for col in range(self._ncols):
             self._grid.setColumnStretch(col, 1 if col in visible_cols else 0)
             self._grid.setColumnMinimumWidth(col, 0)
@@ -8539,6 +8826,13 @@ class ObjectCropGridWidget(QWidget):
             reader.shutdown()
 
 
+def _warn_unknown_up(parent: QWidget, conn: sqlite3.Connection, run_id: str) -> None:
+    """Tell the user before an export when the run has no ground frame."""
+    warning = unknown_up_warning(conn, run_id)
+    if warning:
+        QMessageBox.warning(parent, "Up direction unknown", warning)
+
+
 class ObjectPanel(QWidget):
     """Object panel: info, marker-corner review/correction crop grid, and
     tracker launcher (marker-based-mocap design doc §7.1)."""
@@ -9009,6 +9303,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save BVH file", "", "BVH files (*.bvh)"
         )
@@ -9049,6 +9344,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save USD file", "",
             "USD files (*.usda *.usdc);;USDA ASCII (*.usda);;USDC binary (*.usdc)"
@@ -9090,6 +9386,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id or not self._session_path:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save glTF file", "",
             "glTF binary (*.glb);;glTF JSON (*.gltf)"
@@ -9129,24 +9426,9 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
-        if QMessageBox.question(
-            self,
-            "Delete tracking run",
-            "Delete this tracking run and all its results?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        with self._conn:
-            self._conn.execute(
-                "DELETE FROM tracking_results WHERE run_id = ?", (run_id,)
-            )
-            self._conn.execute(
-                "DELETE FROM tracking_obs_results WHERE run_id = ?", (run_id,)
-            )
-            self._conn.execute(
-                "DELETE FROM tracking_runs WHERE id = ?", (run_id,)
-            )
-        self._refresh_runs()
+        if confirm_and_delete(self, self._conn, Kind.TRACKING_RUN, run_id, item.text().strip()):
+            self._refresh_runs()
+            self.data_changed.emit()
 
     # ------------------------------------------------------------------
     # Tracker dialog
@@ -9540,6 +9822,7 @@ class TrackingRunPanel(QWidget):
         QApplication.clipboard().setText(text)
 
     def _export_bvh(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save BVH file", "", "BVH files (*.bvh)"
         )
@@ -9566,6 +9849,7 @@ class TrackingRunPanel(QWidget):
         threading.Thread(target=_run, daemon=True).start()
 
     def _export_gltf(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save glTF file", "",
             "glTF binary (*.glb);;glTF JSON (*.gltf)"
@@ -9591,6 +9875,7 @@ class TrackingRunPanel(QWidget):
         threading.Thread(target=_run, daemon=True).start()
 
     def _export_usd(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save USD file", "",
             "USD files (*.usda *.usdc);;USDA ASCII (*.usda);;USDC binary (*.usdc)"

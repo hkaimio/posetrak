@@ -14,6 +14,7 @@ import re
 
 import pytest
 
+from posetrak.db.deletion import RULES, _Delete
 from posetrak.db.transfer_plan import CHILDREN, REGISTRY_TABLES, SOFT_PARENTS
 
 SQL_DIR = Path(__file__).resolve().parents[2] / "posetrak/db/sql"
@@ -29,14 +30,12 @@ TABLE_EXCEPTIONS = {
     "frame_cache_entries": "Optional image-cache rows are selected only by include_cache.",
     "session_cameras": "Membership is selected by the session/camera intersection in build_plan.",
     "sync_index_translations": "Qualified translations are selected through typed policy ledgers, not SQL FKs.",
-    **{table: "The video index is derived from the video file and rebuilt where it is needed."
+    **{table: "Index rows of the transferred capture videos are merged by content (copy_indexes)."
        for table in ("video_source_assets", "video_source_locations", "video_stream_indexes",
                      "video_index_frames", "capture_video_indexes")},
 }
 
-OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections",
-                           "video_source_assets", "video_source_locations", "video_stream_indexes",
-                           "video_index_frames", "capture_video_indexes"})
+OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections"})
 
 COLUMN_EXCEPTIONS = {
     ("camera_recordings", "index_space_id"): "Immutable complete-file recording map digest validated by RecordingRepository, not a separate relational owner.",
@@ -340,6 +339,26 @@ def inventory_errors(
 
 def test_session_schema_transfer_inventory_is_complete(session_db):
     assert inventory_errors(session_db) == []
+
+
+# Deletion rules that need no child link of their own.
+WALKED_BY_SCOPE = {"trials", "detection_runs", "pose_observation_sequences", "tracking_runs"}
+
+
+def test_what_is_deleted_with_an_item_is_transferred_with_it():
+    """Deletion and transfer agree on what belongs to an exported item."""
+    links = {(child, column, parent) for child, column, parent, _ in CHILDREN}
+    owners = ("captures", "trials", "detection_runs", "pose_observation_sequences",
+              "tracking_runs", "seg_quality_runs")
+    missing = [
+        (rule.table, rule.column, owner)
+        for owner in owners
+        for rule in RULES[owner]
+        if isinstance(rule, _Delete)
+        and rule.table not in WALKED_BY_SCOPE | TABLE_EXCEPTIONS.keys()
+        and (rule.table, rule.column, owner) not in links
+    ]
+    assert missing == []
 
 
 @pytest.mark.parametrize(

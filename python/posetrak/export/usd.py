@@ -43,11 +43,11 @@ Requires the 'usd-core' package:  uv pip install usd-core
 
 from __future__ import annotations
 
-import csv
 import tempfile
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from posetrak.export.common import (
     Joint,
@@ -56,7 +56,6 @@ from posetrak.export.common import (
     _df_to_joint_angles,
     _df_to_root_poses,
     _dfs_order,
-    _load_fps_from_db,
     _scale,
     axis_angle_to_matrix,
     load_joint_angles,
@@ -383,9 +382,7 @@ def export_usd(
         joint_angles = _df_to_joint_angles(data["joint_angles_df"])
 
         if fps is None:
-            fps = _load_fps_from_db(session_db, run_id)
-            if fps == 120.0:
-                fps = _detect_fps_from_df(data["root_pose_df"])
+            fps = _detect_fps_from_df(data["root_pose_df"])
 
     else:
         # ---- CSV mode ----
@@ -412,16 +409,7 @@ def export_usd(
         joint_angles = load_joint_angles(joint_angles_csv)
 
         if fps is None:
-            sorted_frames = sorted(root_poses.keys())
-            if len(sorted_frames) >= 2:
-                with open(root_pose_csv) as f:
-                    reader = csv.DictReader(f)
-                    ts = {int(r["frame"]): float(r["timestamp"]) for r in reader}
-                f1, f2 = sorted_frames[0], sorted_frames[1]
-                dt = ts[f2] - ts[f1]
-                fps = round(1.0 / dt) if dt > 0 else 120.0
-            else:
-                fps = 120.0
+            fps = _detect_fps_from_df(pd.read_csv(root_pose_csv))
 
     _write_usd(
         output, joints, root_name,

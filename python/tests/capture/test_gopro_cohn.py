@@ -18,7 +18,7 @@ import pytest
 pytest.importorskip("httpx")
 
 from pipeline.capture.credentials import CohnCredentials, CredentialStore  # noqa: E402
-from pipeline.capture.devices import LinkState  # noqa: E402
+from pipeline.capture.devices import LinkState, MediaFile  # noqa: E402
 from pipeline.capture.gopro_cohn import CohnEndpoint, GoProCohnDriver, NotProvisionedError  # noqa: E402
 from pipeline.capture.gopro_profile import ProfileError, translate  # noqa: E402
 from pipeline.capture.service import CameraSlot, CaptureController  # noqa: E402
@@ -397,6 +397,62 @@ def test_camera_stopping_by_itself_shows_in_status(fake: FakeGoPro) -> None:
             assert (await d.start()).ok
             await asyncio.sleep(0.6)
             assert d.status.recording is False
+
+    run(go())
+
+
+# -- cancelling -----------------------------------------------------------------------------------
+
+
+async def _swallow_a_cancel(entered: asyncio.Event) -> None:
+    """Wait the way a connect that loses a cancel does: the cancel ends the wait and nothing is raised."""
+    entered.set()
+    with contextlib.suppress(asyncio.CancelledError):
+        await asyncio.sleep(0.5)
+
+
+def test_close_returns_when_the_status_poll_loses_the_cancel(fake: FakeGoPro) -> None:
+    async def go():
+        driver = GoProCohnDriver("cam", [CohnEndpoint("home", fake.base_url)], poll_interval_s=0.01)
+        await driver.connect()
+        client, entered = driver._clients[0], asyncio.Event()
+        real_get = client.get
+
+        async def get(*args, **kwargs):
+            await _swallow_a_cancel(entered)
+            return await real_get(*args, **kwargs)
+
+        client.get = get
+        await entered.wait()
+        closing = asyncio.ensure_future(driver.close())
+        done, _ = await asyncio.wait({closing}, timeout=5)
+        if not done:  # let close() finish all the same, so that a failure does not leave the test run hanging
+            client.get = real_get
+            driver._task.cancel()
+            await asyncio.wait({closing}, timeout=5)
+        assert done, "close() did not return"
+
+    run(go())
+
+
+def test_cancelled_download_that_loses_the_cancel_stops(fake: FakeGoPro, tmp_path: Path) -> None:
+    async def go():
+        async with driver_for(fake, poll_interval_s=60) as d:
+            client, entered = d._clients[0], asyncio.Event()
+            real_stream = client.stream
+
+            @contextlib.asynccontextmanager
+            async def stream(*args, **kwargs):
+                await _swallow_a_cancel(entered)
+                async with real_stream(*args, **kwargs) as response:
+                    yield response
+
+            client.stream = stream
+            copy = asyncio.ensure_future(d.download(MediaFile("100GOPRO/GX010001.MP4", 3, None), tmp_path / "a.mp4"))
+            await entered.wait()
+            copy.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await copy
 
     run(go())
 

@@ -134,6 +134,33 @@ def test_a_file_copied_earlier_is_hashed_when_it_is_registered_again(make) -> No
     assert all(r["sha256"] == hashlib.sha256(Path(r["file_path"]).read_bytes()).hexdigest() for r in rows)
 
 
+def test_a_file_that_changed_since_it_was_copied_is_not_registered_again(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        changed = next(rig.videos.rglob("GX010000.MP4"))
+        original = changed.read_bytes()
+        changed.write_bytes(original[::-1])  # same size, so it counts as copied
+        before = [tuple(r) for r in rig.videos_in_session()]
+        rig.ctl.offload_now()
+        await rig.ctl._offloader.wait()
+        return changed, original, before
+
+    changed, original, before = run(go())
+    rows = [tuple(r) for r in rig.videos_in_session()]
+    assert all(r in rows for r in before)  # nothing overwritten
+    assert [r["source_path"] for r in rig.videos_in_session()].count("100GOPRO/GX010000.MP4") == 1
+    assert changed.read_bytes() == original[::-1]
+    assert hashlib.sha256(original).hexdigest() in changed.with_name(changed.name + ".json").read_text("utf-8")
+    [alert] = rig.ctl.alerts
+    assert alert.camera == "cam0" and all(
+        text in alert.message
+        for text in (changed.name, hashlib.sha256(original).hexdigest(), hashlib.sha256(original[::-1]).hexdigest())
+    )
+
+
 def test_nothing_is_copied_unless_asked_to(make) -> None:
     rig = make(auto=False)
 

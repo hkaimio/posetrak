@@ -26,6 +26,19 @@ from posetrak.sync.policy_frames import CameraTiming
 from tests.app.conftest import close_window, wait_until
 
 
+_FLOOR_OFFSET_BODY = """
+ground_reference:
+  schema: posetrak.wand-ground-reference.v1
+  join_definition: synthetic T junction
+  join_body_xyz_m: [0, 0, 0]
+  leg_axis_body: [1, 0, 0]
+  hat_axis_body: [0, 1, 0]
+  join_to_floor_m: 0.1
+  uncertainty_m: 0.002
+  method: synthetic
+"""
+
+
 @pytest.fixture()
 def dialog_inputs(tmp_path):
     session = create_session(tmp_path / "wand-ui-session.db")
@@ -57,7 +70,7 @@ def dialog_inputs(tmp_path):
     )
     session.execute(
         "INSERT INTO marker_body_definitions(id,name,yaml_content,created_at) "
-        "VALUES('body1','T wand','{}','2026-01-01')"
+        "VALUES('body1','T wand',?,'2026-01-01')", (_FLOOR_OFFSET_BODY,)
     )
     session.commit()
     registry = create_session(tmp_path / "wand-ui-registry.db")
@@ -257,7 +270,7 @@ def test_apply_confirmation_names_provisional_inputs(qapp):
     assert dialog._accept_provisional.toolTip()
     dialog._accept_provisional.setChecked(True)
     assert apply.isEnabled()
-    dialog._accept()
+    apply.click()
     assert dialog.result() == dialog.DialogCode.Accepted
     assert dialog.allow_provisional
     dialog.close()
@@ -444,3 +457,130 @@ def test_closing_without_a_run_does_not_ask(qapp, dialog_inputs, stop_question, 
     close_window(dialog, way)
 
     assert not dialog.isVisible() and not stop_question.asked
+
+
+def test_candidate_review_shows_the_floor_warning(qapp, dialog_inputs):
+    dialog = _dialog(qapp, dialog_inputs)
+    analysis = _analysis()
+    analysis.diagnostics["coordinate_frame"] = "wand-ground"
+    analysis.diagnostics["ground_frame"] = {
+        "status": "ready", "cameras": [],
+        "floor_check": {
+            "warning": "The chosen stop is probably not on the floor.", "poses_checked": 4,
+            "not_checked": [
+                {"kind": "proposal", "index": 1, "start_s": 3.0, "end_s": 9.5, "reason": "no pose"},
+                {"kind": "solve stop", "index": 2, "reason": "no pose"},
+                {"kind": "solve stop", "index": 7, "reason": "no pose"},
+            ]},
+    }
+    dialog._on_analysis(analysis)
+
+    for text in (dialog._status.text(), dialog._summary.toPlainText()):
+        assert "probably not on the floor" in text
+        assert ("Floor check judged 4 stop(s). Not judged: proposal 1 (3.00-9.50 s) and "
+                "solve stops 2, 7: no pose.") in text
+    dialog.close()
+
+
+def test_confirm_is_disabled_with_a_reason_without_a_floor_offset(qapp, dialog_inputs):
+    dialog_inputs[0].execute(
+        "INSERT INTO marker_body_definitions(id,name,yaml_content,created_at) "
+        "VALUES('bare','Unmeasured wand','{}','2026-01-02')")
+    dialog_inputs[0].commit()
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog._body.setCurrentIndex(dialog._body.findData("bare"))
+    analysis = _analysis()
+    analysis.diagnostics["ground_frame"] = {"status": "not-produced",
+                                            "reason": "no-ground-stop-confirmed"}
+    dialog._on_analysis(analysis)
+
+    assert not dialog._confirm_ground_button.isEnabled()
+    assert not dialog._confirm_reason.isHidden()
+    for text in (dialog._confirm_reason.text(), dialog._status.text(),
+                 dialog._summary.toPlainText()):
+        assert "no measured height above the floor" in text.lower()
+        assert "press" not in text and "set-floor-offset" not in text
+
+    dialog._body.setCurrentIndex(dialog._body.findData("body1"))
+
+    assert dialog._confirm_ground_button.isEnabled()
+    assert dialog._confirm_reason.isHidden()
+    dialog.close()
+
+
+@pytest.mark.parametrize("reason, proposals, words", [
+    ("no-ground-stop-confirmed", True, "Confirm this floor stop and re-solve"),
+    ("no-ground-stop-confirmed", False, "lies flat and still"),
+    ("missing_or_invalid_measured_floor_offset", True, "choose a wand body revision"),
+    ("reference_pose_quality", True, "Choose another proposed floor stop"),
+])
+def test_missing_floor_says_what_to_do(qapp, dialog_inputs, reason, proposals, words):
+    dialog = _dialog(qapp, dialog_inputs)
+    analysis = _analysis()
+    # The messages quoted on screen are those without command-line wording.
+    message = ("reference stop does not fit the rigid wand model" if reason == "reference_pose_quality"
+               else "Pass --ground-stop with an index.")
+    analysis.diagnostics["ground_frame"] = {
+        "status": "not-produced", "reason": reason, "message": message}
+    if not proposals:
+        analysis.diagnostics["ground_stop_proposal"] = {"proposals": []}
+
+    dialog._on_analysis(analysis)
+
+    for text in (dialog._status.text(), dialog._summary.toPlainText()):
+        assert words in text and "--" not in text
+    dialog.close()
+
+
+@pytest.mark.parametrize("code, words", [
+    ("provisional_intrinsics", "I accept applying with provisional intrinsics"),
+    ("other_calibration", "current positions stay in use"),
+])
+def test_apply_refusal_is_worded_for_the_screen(qapp, dialog_inputs, monkeypatch, code, words):
+    from posetrak.db.wand_candidates import ApplyRefused
+
+    def refuse(*_args, **_kwargs):
+        raise ApplyRefused(code, "pass --allow-provisional to apply")
+
+    monkeypatch.setattr(wand_extrinsics_dialog, "apply_wand_candidate", refuse)
+    monkeypatch.setattr(WandApplyConfirmationDialog, "exec",
+                        lambda self: self.DialogCode.Accepted)
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog._analysis, dialog._candidate_id = _analysis(), "candidate"
+
+    dialog._apply_candidate()
+
+    assert words in dialog._status.text() and "--" not in dialog._status.text()
+    dialog.close()
+
+
+def test_missing_timing_names_the_buttons_that_make_one(qapp, dialog_inputs):
+    dialog_inputs[0].execute("DELETE FROM capture_sync_selections")
+
+    dialog = _dialog(qapp, dialog_inputs)
+
+    assert "Solutions" in dialog._status.text() and "Create wand sync" in dialog._status.text()
+    assert "sync page" not in dialog._status.text()
+    dialog.close()
+
+
+def test_apply_button_in_the_confirmation_applies_the_candidate(qapp, dialog_inputs, monkeypatch):
+    applied = []
+    monkeypatch.setattr(wand_extrinsics_dialog, "apply_wand_candidate",
+                        lambda _conn, candidate, **kwargs: applied.append((candidate, kwargs)) or "capture")
+
+    def press_apply(self):  # stands in for the user in the modal confirmation
+        self._accept_provisional.setChecked(True)
+        self._buttons.button(self._buttons.StandardButton.Apply).click()
+        return self.result()
+
+    monkeypatch.setattr(WandApplyConfirmationDialog, "exec", press_apply)
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog._analysis, dialog._candidate_id = _analysis(), "candidate"
+    dialog._apply_button.setEnabled(True)
+
+    dialog._apply_button.click()
+
+    assert [candidate for candidate, _ in applied] == ["candidate"]
+    assert "Applied candidate" in dialog._status.text()
+    dialog.close()

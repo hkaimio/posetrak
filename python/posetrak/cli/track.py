@@ -20,6 +20,7 @@ from posetrak.db.manage_config import (
     resolve_default_tracker_config,
     resolve_sequence_default_tracker_config,
 )
+from posetrak.db.wand_candidates import unknown_up_warning
 from posetrak.export.bvh import export_bvh
 from posetrak.export.gltf import export_gltf
 from posetrak.export.usd import export_usd
@@ -1152,7 +1153,11 @@ def _resolve_run(session_path: str, run_id: str) -> str:
     """Resolve a run_id prefix to a full ID."""
     conn = open_session(Path(session_path))
     try:
-        return resolve_id_prefix(conn, "tracking_runs", run_id)
+        full_id = resolve_id_prefix(conn, "tracking_runs", run_id)
+        warning = unknown_up_warning(conn, full_id)
+        if warning:
+            click.echo(f"Warning: {warning}", err=True)
+        return full_id
     except ValueError as exc:
         fail(str(exc))
     finally:

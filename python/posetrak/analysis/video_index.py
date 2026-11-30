@@ -28,7 +28,9 @@ from posetrak.ffmpeg_log import silent_ffmpeg_log
 
 from .decoder_configuration import DecoderConfiguration
 from .native_source import PRODUCER, NativeIndex, NativeView, ledger_of, source_hash
-from .native_video import FrameIdentity, NoPresentationTime, VideoFrames
+from .native_video import (
+    FrameIdentity, NoPresentationTime, VideoFrames, frame_rotation, upright_size,
+)
 
 _IDENTITY_EDIT = (0, 1, 0)  # media time, rate integer part, rate fraction
 
@@ -45,6 +47,7 @@ class Refusal(StrEnum):
     UNSUPPORTED_VIEW = "unsupported_view"
     HASH_MISMATCH = "hash_mismatch"
     SOURCE_CHANGED = "source_changed"
+    UNUSABLE_INDEX = "unusable_index"
 
 
 class VideoIndexRefused(ValueError):
@@ -200,14 +203,14 @@ class _Observation:
         self.packets.append(
             (p.pts, p.time_base, p.is_keyframe, p.pos, p.is_discard, p.is_corrupt))
 
-    def index(self, sha256, rows, keys):
+    def index(self, sha256, rows, keys, transform_id):
         """The index of the decoded *rows* and the number of differing key-frame flags."""
         if file_state(self.path) != self.before:
             raise VideoIndexRefused(Refusal.SOURCE_CHANGED, "File changed while it was being indexed")
         offsets, disagreements = _prove(rows, keys, self.packets, self.expected_frames)
         index = storage.StreamIndex(
-            sha256, *self.described, PRODUCER, "native-v1", rows[0].width, rows[0].height,
-            ledger_of(sha256, rows).id, self.edit_list,
+            sha256, *self.described, PRODUCER, transform_id, rows[0].width, rows[0].height,
+            ledger_of(sha256, rows, transform_id).id, self.edit_list,
             tuple(storage.IndexFrame(r.ordinal, r.pts, r.time_base, key, offset)
                   for r, key, offset in zip(rows, keys, offsets)))
         return index, disagreements
@@ -254,13 +257,13 @@ def build_index(path, *, expected_sha256=None, cancelled=lambda: False,
         if isinstance(error, OSError):
             raise
         raise VideoIndexRefused(Refusal.UNREADABLE, str(error)) from error
-    except ValueError as error:  # the native decoder refuses rotated pictures
+    except ValueError as error:  # the native decoder refuses unsupported orientations
         raise VideoIndexRefused(Refusal.UNSUPPORTED_VIEW, str(error)) from error
     progress("hashing", 0, 0)
     after_sha256, second_hash = _hash(path, cancelled)
     if after_sha256 != sha256:
         raise VideoIndexRefused(Refusal.SOURCE_CHANGED, "File changed while it was being indexed")
-    index, disagreements = observation.index(sha256, source.index, keys)
+    index, disagreements = observation.index(sha256, source.index, keys, source.transform_id)
     return BuildResult(index, observation.before, disagreements, first_hash + second_hash,
                        decode_seconds)
 
@@ -337,6 +340,55 @@ def verified_index(session, video_id, *, evidence=False, cancelled=lambda: False
     return IndexLookup(IndexStatus.VERIFIED, stored=stored)
 
 
+def reuse_index(session, video_id, *, cancelled=lambda: False) -> bool:
+    """Accept a video's stored index for the file the video names now, after a move
+    or a copy: the whole file is hashed and nothing is decoded.
+
+    Returns False, writing nothing, if the index is verified already.
+
+    Raises
+    ------
+    VideoIndexRefused
+        If there is no usable index or the file is not the indexed content.
+        Nothing is written.
+    InterruptedError
+        If *cancelled* returns True.
+    OSError
+        If the file cannot be read.
+    """
+    def refuse(reason, detail):
+        raise VideoIndexRefused(reason, detail)
+
+    if verified_index(session, video_id).status == IndexStatus.VERIFIED:
+        return False
+    try:
+        stored = storage.load_index(session, video_id)
+    except storage.IndexStorageError as error:
+        refuse(Refusal.UNUSABLE_INDEX, str(error))
+    if stored is None:
+        refuse(Refusal.UNUSABLE_INDEX, "No index is stored for the video")
+    index = stored.index
+    if (index.format_version, index.decoder_profile) != (storage.FORMAT_VERSION, PRODUCER):
+        refuse(Refusal.UNUSABLE_INDEX,
+               f"Index was made by another decoder or format ({index.decoder_profile}, format "
+               f"{index.format_version}); this program has {PRODUCER}, format "
+               f"{storage.FORMAT_VERSION}")
+    path, recorded = storage.capture_video_file(session, video_id)
+    if recorded not in (None, index.sha256):
+        refuse(Refusal.HASH_MISMATCH,
+               "The video's recorded SHA-256 differs from the indexed content")
+    if not Path(path).is_absolute() or not Path(path).is_file():
+        refuse(Refusal.MISSING_FILE, f"No file at the absolute path {path}")
+    before = file_state(path)
+    sha256 = source_hash(path, cancelled)
+    if file_state(path) != before:
+        refuse(Refusal.SOURCE_CHANGED, "File changed while it was being hashed")
+    if sha256 != index.sha256:
+        refuse(Refusal.HASH_MISMATCH, "File content differs from the indexed content")
+    storage.store_index(session, video_id, index, before)
+    return True
+
+
 _NOT_STORABLE = (ValueError, OSError, sqlite3.Error, av.FFmpegError)
 
 
@@ -364,10 +416,11 @@ class SessionIndexProvider:
         rows = tuple(
             FrameIdentity(video_id, f.ordinal, f.pts, f.time_base, stored.width, stored.height)
             for f in stored.frames)
-        ledger = ledger_of(stored.sha256, rows)
+        ledger = ledger_of(stored.sha256, rows, stored.transform_id)
         if ledger.id != stored.ledger_id:
             return None, "the stored frames do not reproduce their ledger"
-        return NativeIndex(video_id, ledger, NativeView(stored.width, stored.height), rows), ""
+        view = NativeView(stored.width, stored.height, stored.transform_id)
+        return NativeIndex(video_id, ledger, view, rows), ""
 
     def record(self, video_id, path):
         return _SessionRecording(self.session, video_id, path)
@@ -390,11 +443,11 @@ class _SessionRecording:
         if self.observation is not None:
             self.observation.on_packet(packet)
 
-    def publish(self, source_sha256, identities, key_frames):
+    def publish(self, source_sha256, identities, key_frames, transform_id):
         if self.observation is None:
             return self.refusal
         try:
-            index, _ = self.observation.index(source_sha256, identities, key_frames)
+            index, _ = self.observation.index(source_sha256, identities, key_frames, transform_id)
             storage.store_index(self.session, self.video_id, index, self.observation.before)
         except _NOT_STORABLE as error:
             return str(error)
@@ -420,9 +473,11 @@ def check_parity(session, stored: storage.StoredIndex, *, cancelled=lambda: Fals
                 raise InterruptedError("Parity check cancelled")
             if count < len(index.frames):
                 row = index.frames[count]
+                rotation = frame_rotation(container, stream, frame, stored.location.path)
                 differs = (frame.pts != row.pts, frame.time_base != row.time_base,
                            bool(frame.key_frame) != row.is_keyframe,
-                           (frame.width, frame.height) != (index.width, index.height))
+                           upright_size(rotation, frame.width, frame.height)
+                           != (index.width, index.height))
                 totals = [n + d for n, d in zip(totals, differs)]
                 if first is None and any(differs):
                     first = count

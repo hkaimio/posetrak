@@ -94,6 +94,30 @@ def compile_bundle(bundle, **kwargs):
     return compile_wand_candidate(q, r, **args, capture_id="capture", **kwargs)
 
 
+@pytest.mark.parametrize("degrees", [90, 180, 270])
+def test_rotated_video_states_sensor_rows_and_picture_view(bundle, degrees):
+    request, result, args = bundle
+    video = result["videos"][0]
+    for owner in (request["videos"][0], video, args["sources"]["video"]):
+        owner["camera_model"] = dict(owner["camera_model"], width=160)
+    args["sources"]["video"]["mode"] = dict(width=160, height=100, fps=10)
+    rows = 160 if degrees in (90, 270) else 100
+    request["videos"][0]["image_rotation_deg"] = degrees
+    result["request_sha256"] = fingerprint(request)
+    for domain in video["domains"]:
+        for clock in (domain["clock"], domain.get("candidate_clock")):
+            if clock is not None:
+                clock["reference"].update(native_y=rows / 2, native_height=rows)
+    candidate = compile_bundle(bundle)
+    compiled = candidate["time_map"]["videos"]["video"]
+    assert compiled["ledger"]["transform_id"] == f"native-rot{degrees}-v1"
+    if rows != 100:  # a clock referenced to other rows than the stated rotation gives
+        request["videos"][0]["image_rotation_deg"] = 0
+        result["request_sha256"] = fingerprint(request)
+        with pytest.raises(ValueError, match="timing reference"):
+            compile_bundle(bundle)
+
+
 def test_joint_reference_and_native_support(bundle, monkeypatch):
     monkeypatch.setitem(sys.modules, "sync_device", None)
     before = fingerprint(bundle[1])

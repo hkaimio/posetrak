@@ -2185,6 +2185,14 @@ class SyncWidget(QWidget):
         if not path:
             return
 
+        from posetrak.analysis.native_video import UnsupportedOrientation, file_view
+
+        try:
+            file_view(path)
+        except UnsupportedOrientation as exc:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "Add video", str(exc))
+            return
         fps, frame_count = _probe_video(path)
         if frame_count <= 0:
             from PySide6.QtWidgets import QMessageBox

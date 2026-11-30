@@ -275,6 +275,14 @@ def skeletons_with_newer_version(rows) -> set[str]:
     return {r["id"] for r in rows if has_same_name_descendant(r["id"], r["name"])}
 
 
+def session_skeleton_labels(session: sqlite3.Connection) -> dict[str, str]:
+    """{skeleton id: picker label} of the skeletons in a session."""
+    # parent_id/created_at feed skeleton_picker_labels()'s disambiguation and
+    # "newer version exists" flag.
+    return skeleton_picker_labels(session.execute(
+        "SELECT id, name, parent_id, created_at FROM skeletons").fetchall())
+
+
 def skeleton_picker_labels(rows) -> dict[str, str]:
     """Build a {skeleton_id: display_label} map for pickers, disambiguating
     skeletons that share a name and flagging one that has a same-named,

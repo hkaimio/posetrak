@@ -3,7 +3,7 @@
 """Effective sync selection for a trial."""
 
 from datetime import datetime, timezone
-from math import isfinite
+from math import ceil, floor, isfinite
 from uuid import uuid4
 
 from posetrak.sync.policy_frames import shared_range
@@ -105,14 +105,18 @@ def check_trial_range(timing, start_s, end_s):
     range reaching outside its shared time range is refused, never clipped.
     """
     if not (isfinite(start_s) and isfinite(end_s)) or start_s >= end_s:
-        raise ValueError("Trial start must be earlier than its end")
+        raise ValueError(
+            "Trial start must be earlier than its end; set an end time later than the start time.")
     span = shared_range(timing)
     if span is None:
-        raise ValueError("The synchronization config has no shared time range")
-    if start_s < span[0] or end_s > span[1]:
         raise ValueError(
-            f"Trial range {start_s:.3f} – {end_s:.3f} s is outside the shared time range "
-            f"{span[0]:.6f} – {span[1]:.6f} s of the synchronization config")
+            "The synchronization config has no shared time range; choose another sync config.")
+    if start_s < span[0] or end_s > span[1]:
+        # Limits are rounded inwards, so the numbers shown are accepted when typed.
+        raise ValueError(
+            f"Trial range {start_s:.3f} – {end_s:.3f} s is outside the shared time range; "
+            f"choose times between {ceil(span[0] * 1000) / 1000:.3f} and "
+            f"{floor(span[1] * 1000) / 1000:.3f} s.")
     return start_s, end_s
 
 

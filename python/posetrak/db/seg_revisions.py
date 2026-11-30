@@ -74,14 +74,21 @@ class SegmentationRun:
     time_start_s: float
     time_end_s: float
     identity: FrameIdentity
+    name: str | None = None
 
 
 def capture_segmentations(conn: sqlite3.Connection, capture_id: str) -> list[SegmentationRun]:
     """The segmentation runs of a capture, newest first."""
     rows = conn.execute(
-        "SELECT id, created_at, time_start_s, time_end_s, frame_identity FROM seg_quality_runs"
+        "SELECT id, created_at, time_start_s, time_end_s, frame_identity, name FROM seg_quality_runs"
         " WHERE shot_id = ? ORDER BY created_at DESC", (capture_id,))
-    return [SegmentationRun(r[0], str(r[1]), r[2], r[3], FrameIdentity(r[4])) for r in rows]
+    return [SegmentationRun(r[0], str(r[1]), r[2], r[3], FrameIdentity(r[4]), r[5]) for r in rows]
+
+
+def rename_segmentation(conn: sqlite3.Connection, run_id: str, name: str) -> None:
+    """Set a segmentation run's display name; an empty one leaves the run unnamed."""
+    conn.execute("UPDATE seg_quality_runs SET name = ? WHERE id = ?", (name.strip() or None, run_id))
+    conn.commit()
 
 
 def display_run(conn: sqlite3.Connection, video_id: str, identity: FrameIdentity) -> str | None:
@@ -347,23 +354,6 @@ def discard_revision(conn: sqlite3.Connection, run_id: str, revision: int) -> No
         (run_id, revision),
     )
     conn.commit()
-
-
-def delete_run(conn: sqlite3.Connection, run_id: str) -> None:
-    """Delete all masks and revisions of a segmentation run, and forget it in the results that read it.
-
-    Detection runs and tracking run subjects keep their data but lose the reference to the run (the
-    run is about to go; the foreign keys would refuse otherwise). Does not commit and does not delete
-    the ``seg_quality_runs`` row.
-    """
-    conn.execute("UPDATE detection_runs SET seg_quality_run_id = NULL, seg_revision = NULL WHERE seg_quality_run_id = ?", (run_id,))
-    conn.execute(
-        "UPDATE tracking_run_persons SET seg_quality_run_id = NULL, seg_mask_label = NULL, seg_revision = NULL"
-        " WHERE seg_quality_run_id = ?",
-        (run_id,),
-    )
-    conn.execute("DELETE FROM seg_masks WHERE seg_quality_run_id = ?", (run_id,))
-    conn.execute("DELETE FROM seg_mask_revisions WHERE seg_quality_run_id = ?", (run_id,))
 
 
 class PruneResult(NamedTuple):

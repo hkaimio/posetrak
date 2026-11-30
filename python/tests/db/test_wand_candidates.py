@@ -11,6 +11,7 @@ from posetrak.db.wand_candidates import (
     apply_wand_candidate,
     list_wand_candidates,
     store_wand_candidate,
+    unknown_up_warning,
 )
 
 
@@ -218,3 +219,23 @@ def test_candidates_are_listed_with_unknowns_left_unknown():
             second.reprojection_p95_px, second.provisional_timing) == (
         None, None, None, (), None)
     assert list_wand_candidates(conn, "other") == []
+
+
+def test_export_warns_only_for_runs_without_a_ground_frame():
+    conn = _database()
+    conn.execute("CREATE TABLE tracking_runs(id TEXT PRIMARY KEY, extrinsic_calibration_id TEXT)")
+    for run_id, diagnostics in (
+        ("camera", {"stops": [1], "coordinate_frame": "camera-origin"}),
+        ("gauge-only", {"stops": [1], "solver": {"gauge": {"kind": "camera-origin"}}}),
+        ("ground", {"stops": [1], "coordinate_frame": "wand-ground",
+                    "solver": {"gauge": {"kind": "camera-origin"}}}),
+    ):
+        candidate = store_listable_candidate(
+            conn, "session", "capture", "clock", diagnostics=diagnostics)
+        conn.execute("INSERT INTO tracking_runs VALUES (?,?)", (run_id, candidate))
+    conn.execute("INSERT INTO tracking_runs VALUES ('other-method','box-calibration')")
+
+    assert "Up and ground are unknown" in unknown_up_warning(conn, "camera")
+    assert unknown_up_warning(conn, "gauge-only")
+    assert unknown_up_warning(conn, "ground") is None
+    assert unknown_up_warning(conn, "other-method") is None

@@ -1602,7 +1602,7 @@ class RunTrackerWidget(QWidget):
         self._set_trial_default_chk.setToolTip(
             "After this run starts, make its tracker configuration this\n"
             "trial's default -- future runs in this trial will start from\n"
-            "it (see the trial's \"Default tracker config\" row), instead of\n"
+            "it (see the trial's \"Default tracker settings\" row), instead of\n"
             "needing to be set up by hand each time."
         )
 
@@ -3081,7 +3081,7 @@ def build_default_config_row(
     capture_id: str | None = None,
     parent: QWidget | None = None,
 ) -> QWidget:
-    """Build a "Default tracker config: ‹name› [Edit] [Change…]" row for a
+    """Build a "Default tracker settings: ‹name› [Edit] [Change…]" row for a
     TrialPanel or CapturePanel (config-improvements design doc, phase 3,
     section C). Exactly one of *trial_id*/*capture_id* should be given.
 
@@ -3096,7 +3096,7 @@ def build_default_config_row(
     row_widget = QWidget(parent)
     row = QHBoxLayout(row_widget)
     row.setContentsMargins(0, 0, 0, 0)
-    row.addWidget(QLabel("Default tracker config:"))
+    row.addWidget(QLabel("Default tracker settings:"))
     status_label = QLabel()
     row.addWidget(status_label, 1)
     edit_btn = QPushButton("Edit…")

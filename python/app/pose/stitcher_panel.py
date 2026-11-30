@@ -470,8 +470,8 @@ class StitcherPanel(QWidget):
 
         self._auto_btn = QPushButton("Auto-assign (1 person)")
         self._auto_btn.setToolTip(
-            "Assign one person's track segments from the cameras' geometry, as "
-            "`detect assign --persons 1` does. Nothing is stored until “Confirm persons”."
+            "Finds one person's track segments in all cameras automatically. "
+            "Nothing is stored until “Confirm persons”."
         )
         self._auto_btn.clicked.connect(self._on_auto_assign)
         self._auto_btn.hide()
@@ -657,7 +657,7 @@ class StitcherPanel(QWidget):
 
     def _on_auto_assign(self) -> None:
         from posetrak.detection.assign_run import (
-            AssignError, assign_run, format_report, report_path, save_report,
+            AssignError, AssignmentsExist, assign_run, format_report, report_path, save_report,
         )
 
         if self._assignments and self.is_dirty and QMessageBox.question(
@@ -671,7 +671,12 @@ class StitcherPanel(QWidget):
                 # Refuses a run that already has stored assignment rows.
                 result = assign_run(self._conn, self._run_id, persons=1)
         except (AssignError, ValueError) as error:
-            QMessageBox.warning(self, "Auto-assign", f"Auto-assign refused: {error}")
+            reason = ("this detection run already has stored assignments, which auto-assign does "
+                      "not overwrite" if isinstance(error, AssignmentsExist) else str(error))
+            QMessageBox.warning(
+                self, "Auto-assign",
+                f"Auto-assign refused: {reason}.\n\nAssign by hand instead: select a track "
+                "segment, choose the person and press “Assign”.")
             return
         if not result.rows:
             QMessageBox.information(self, "Auto-assign", "No track segment could be assigned.")

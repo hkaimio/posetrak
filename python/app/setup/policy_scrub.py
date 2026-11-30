@@ -34,7 +34,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, qRgba
-from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton
+from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from app.pose.video_canvas import label_to_color
 from app.setup.multi_video_scrubber import _GLOBAL_SLIDER_TICKS_PER_S, MultiVideoScrubber
@@ -43,6 +43,8 @@ from posetrak.db.seg_revisions import FrameIdentity, MaskWindows, display_refusa
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository, UnsupportedSyncFormat
 from posetrak.sync.policy_frames import PolicyFrames
 
+# Time map format written before the current one; no reader accepts it.
+OLD_POLICY = "policy-time-map-v1"
 _LOAD_DELAY_MS = 50  # lets the loading state paint before the UI thread is busy
 _KEPT_FRAMES = 8  # encoded frames per camera: stepping back and forth decodes nothing
 _JPEG_QUALITY = 90
@@ -88,15 +90,18 @@ def capture_sync_config(conn, capture_id):
     return row[0], SyncConfigRepository(conn)._header(row[0])[1]
 
 
-def policy_capture_view(conn, config, cells):
+def policy_capture_view(conn, config, cells, new_wand_sync=None):
     """Return the widget showing a capture whose timing is not legacy anchors.
 
-    A ``PolicyScrubber`` for a supported time map, otherwise a label saying why
-    the capture cannot be shown.
+    A ``PolicyScrubber`` for a supported time map, otherwise a widget saying why
+    the capture cannot be shown. For an outdated time map it has a button calling
+    *new_wand_sync*, if one is given.
     """
     config_id, fmt = config
     if fmt == POLICY:
         return PolicyScrubber(cells, conn, config_id)
+    if fmt == OLD_POLICY:
+        return _old_timing_view(new_wand_sync)
     reason = str(UnsupportedSyncFormat(config_id, fmt, POLICY, consumer="Capture scrubber"))
     if "recording" in fmt:
         reason += ". Chaptered recordings are not supported here."
@@ -104,6 +109,24 @@ def policy_capture_view(conn, config, cells):
     label.setWordWrap(True)
     label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     return label
+
+
+def _old_timing_view(new_wand_sync):
+    view = QWidget()
+    layout = QVBoxLayout(view)
+    layout.addStretch()
+    label = QLabel(
+        "This timing was made by an older version of PoseTrak. Analyse the wand again, "
+        "then select the new timing under “Solutions…”.")
+    label.setWordWrap(True)
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    layout.addWidget(label)
+    if new_wand_sync is not None:
+        button = QPushButton("Create wand sync…")
+        button.clicked.connect(lambda _checked: new_wand_sync())
+        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
+    layout.addStretch()
+    return view
 
 
 class PolicyPlayback(QObject):

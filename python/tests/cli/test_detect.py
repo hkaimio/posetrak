@@ -554,9 +554,12 @@ class TestDetectRunModels:
         mock_create.return_value = self._estimator()
         mock_pipeline_cls.return_value.cameras = ["cam"]
         mock_pipeline_cls.return_value.run.return_value = PipelineResult(detection_run_id="run-2")
+        from app.pose.finalise import FinaliseResult
+
         finalised = []
         monkeypatch.setattr("app.pose.finalise.finalise_from_source_run",
-                            lambda session, run, src, model, **kw: finalised.append((run, src, model)) or ["seq"])
+                            lambda session, run, src, model, **kw: finalised.append((run, src, model))
+                            or FinaliseResult(["seq"], {}))
 
         result = self._run(seeded_session_db_path, capture_id, sync_id, "--pose-model", "rtmpose-l-133kp",
                            "--from-run", source[:8])

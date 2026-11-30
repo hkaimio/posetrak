@@ -275,7 +275,7 @@ def test_scan_stores_the_index_and_then_returns_it_without_decoding(tmp_path, mo
     full = NativeSource(path, "video0").scan()
     first, said = scan_with_provider(conn, path)
     assert first == full
-    assert said[1:] == ["checking video (first time only)", "frame list stored for next time"]
+    assert said[1:] == ["checking video", "frame list stored for next time"]
     assert storage.load_index(conn, "video0").index == service.build_index(path).index
 
     forbid_decoding(monkeypatch)
@@ -310,6 +310,7 @@ def test_scan_of_a_video_the_index_refuses_is_unchanged_and_says_why(tmp_path):
         index, said = scan_with_provider(conn, path)
         assert index == NativeSource(path, "video0").scan()
         assert said[-1].startswith("frame list not stored: duplicate_pts")
+        assert said[-1].endswith("; the video is checked again next run")
         assert storage.load_index(conn, "video0") is None
 
 

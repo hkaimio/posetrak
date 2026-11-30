@@ -176,6 +176,8 @@ def _make_dialog_with_seg_range(
     conn.execute("PRAGMA foreign_keys = OFF")
     conn.execute("INSERT INTO mocap_sessions (id, recorded_at) VALUES ('sess1', '2026-01-01')")
     conn.execute("INSERT INTO captures (id, session_id, capture_number) VALUES ('cap1', 'sess1', 1)")
+    conn.execute("INSERT INTO capture_persons (id, capture_id, name, created_at) "
+                 "VALUES ('p1', 'cap1', 'Alice', '2026-01-01T00:00:00Z')")
     conn.execute(
         "INSERT INTO seg_quality_runs "
         "(id, shot_id, time_start_s, time_end_s, created_at, persons_json) "

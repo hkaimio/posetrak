@@ -82,7 +82,8 @@ def _worker(task, event, messages):
             messages.put(('progress', task['index'], value))
         with opencv_thread_budget(config):
             analysis = analyze_reusable_wand_video(video, target, guarded, markers,
-                options=task['options'], cancelled=cancelled, progress=progress)
+                options=task['options'], cancelled=cancelled, progress=progress,
+                first_pass_dir=task['first_pass_dir'])
         if cancelled():
             raise InterruptedError('Wand worker cancelled')
         np.savez_compressed(folder/'index.npz',
@@ -166,12 +167,13 @@ def _run_workers(tasks, workers, cancelled, progress):
 
 def analyze_reusable_wand_capture(request, *, sources, output, capture_id, workers=3,
                                   resource_cap=None, cache=None, cancelled=lambda: False,
-                                  progress=lambda event: None):
+                                  progress=lambda event: None, first_pass_dir=None):
     """Authenticate finalized host sources and publish one diagnostic-only directory.
 
     `sources` binds each video to its hash, camera/chapter, mode and intrinsics.
     Partial directories are diagnostic scratch only; their names are never a
     publication. Existing destinations and selected configurations are untouched.
+    ``first_pass_dir`` holds reusable first passes; no result depends on it.
     """
     started = time.monotonic();decoder,models,contract = _decoder_api()
     from posetrak.sync.from_wand_analysis import compile_wand_candidate
@@ -217,7 +219,8 @@ def analyze_reusable_wand_capture(request, *, sources, output, capture_id, worke
             key=contract.fingerprint(dict(source=sha,video=video['video_id'],dictionary=target.dictionary))
             tasks.append(dict(index=i,video=dict(video,source_sha256=sha),path=str(path),target=target.to_dict(),
                 options=options.to_dict(),folder=str(stage/f'video-{i:03}'),configuration=asdict(configuration),
-                cache=str(Path(cache)/f'{key}.json') if cache else None))
+                cache=str(Path(cache)/f'{key}.json') if cache else None,
+                first_pass_dir=str(first_pass_dir) if first_pass_dir else None))
         worker_start=time.monotonic()
         outcomes=_run_workers(tasks,workers,cancelled,progress)
         workers_s=time.monotonic()-worker_start

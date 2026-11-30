@@ -14,6 +14,7 @@ import tempfile
 import os
 
 from .native_video import VideoFrames
+from .wand_first_pass import FirstPassKey, FirstPassStore, analyze_with_first_pass, software_digest
 from .decoder_configuration import DecoderConfiguration, require_decoder_configuration
 
 CACHE_SCHEMA = "posetrak.wand-marker-cache.v2"
@@ -27,9 +28,11 @@ def _decoder_api():
         if decoder.ALGORITHM != "rigid-wand-row-clock-v2":
             raise ValueError("Unsupported decoder algorithm")
         models.DecodeOptions(coverage_profile="stop-aware-v2")
+        decoder.FirstPass, decoder.FrameListMismatch
         return decoder, models, contract
     except (ImportError, AttributeError, TypeError, ValueError) as error:
-        raise RuntimeError("Install a compatible sync-device package providing rigid-wand-row-clock-v2 and stop-aware-v2") from error
+        raise RuntimeError("Install a compatible sync-device package providing rigid-wand-row-clock-v2, "
+                           "stop-aware-v2 and a reusable first pass") from error
 
 
 class NativeWandFrames:
@@ -56,6 +59,11 @@ class NativeWandFrames:
             for frame in iterator:
                 if self.cancelled():
                     raise InterruptedError("Native wand analysis cancelled")
+                # The clock model reads sensor rows through the rotation the request states.
+                rotation = getattr(source, "rotation", None)  # known for a decoded file
+                if rotation is not None and rotation != video.image_rotation_deg:
+                    raise ValueError(f"Video {video.video_id}: the request states a rotation of "
+                                     f"{video.image_rotation_deg} degrees, the file {rotation}")
                 r = frame.reference
                 ref = contract.FrameReference(r.video_id, r.ordinal, r.pts, Fraction(r.time_base),
                     r.width, r.height, r.pixel_format, r.pts_segment)
@@ -160,6 +168,16 @@ class NativeWandMarkers:
         self.cache.move_to_end(key)
         return self.cache[key][0]
 
+    def entries(self):
+        """The cached detections as (frame reference, batch), least recently used first."""
+        return tuple((key[3], batch) for key, (batch, _) in self.cache.items())
+
+    def restore(self, entries):
+        """Replace the cache with the result of an earlier ``entries`` call."""
+        self.cache, self.cache_bytes = OrderedDict(), 0
+        for ref, batch in entries:
+            self._put(ref, batch)
+
     def _identity(self):
         return dict(schema=CACHE_SCHEMA, source_sha256=self.source_sha256, video_id=self.video_id,
                     dictionary=self.dictionary, detector_fingerprint=self.fingerprint,
@@ -231,16 +249,38 @@ class NativeWandMarkers:
 
 
 def analyze_reusable_wand_video(video, target, frames, markers, *, options=None,
-                                cancelled=lambda: False, progress=lambda event: None, observation_sink=None):
-    """Analyze one host-owned chapter; caller owns source authentication/publication."""
-    decoder, models, _ = _decoder_api()
+                                cancelled=lambda: False, progress=lambda event: None, observation_sink=None,
+                                first_pass_dir=None):
+    """Analyze one host-owned chapter; caller owns source authentication/publication.
+
+    With ``first_pass_dir`` the first pass is reused from, or stored in, that
+    directory. The caller must then have verified ``source_sha256`` against the
+    whole file.
+    """
+    decoder, models, contract = _decoder_api()
     if isinstance(markers, NativeWandMarkers) and (
             markers.video_id != video["video_id"] or markers.source_sha256 != video["source_sha256"]
             or markers.dictionary != target["dictionary"]):
         raise ValueError("Marker provider source/dictionary differs from the analyzed video")
     spec = models.VideoSpec(video["video_id"], video["camera_id"], video["source_sha256"],
-                            models.CameraModel.from_dict(video["camera_model"]), video.get("chapter_index", 0))
-    return decoder.analyze_video(spec, models.WandTarget.from_dict(target), frames, markers,
-        options=models.DecodeOptions(**(options or {})), detector_fingerprint=markers.fingerprint,
-        cancelled=cancelled, progress=progress, observation_sink=observation_sink,
-        native_ranges=video.get("refinement_native_ranges"))
+                            models.CameraModel.from_dict(video["camera_model"]), video.get("chapter_index", 0),
+                            image_rotation_deg=video.get("image_rotation_deg", 0))
+    wand = models.WandTarget.from_dict(target)
+    options = models.DecodeOptions(**(options or {}))
+
+    def analyze(**first_pass):
+        return decoder.analyze_video(spec, wand, frames, markers,
+            options=options, detector_fingerprint=markers.fingerprint,
+            cancelled=cancelled, progress=progress, observation_sink=observation_sink,
+            native_ranges=video.get("refinement_native_ranges"), **first_pass)
+
+    if first_pass_dir is None:
+        return analyze()
+    key = FirstPassKey(
+        source_sha256=spec.source_sha256, video_id=spec.video_id, dictionary=wand.dictionary,
+        detector_fingerprint=markers.fingerprint, target_sha256=wand.fingerprint,
+        camera=contract.fingerprint(spec.camera.to_dict()),
+        options=contract.fingerprint(options.to_dict()),
+        algorithm=decoder.ALGORITHM, software=software_digest(decoder))
+    store = FirstPassStore(first_pass_dir, key, decoder=decoder, models=models, contract=contract)
+    return analyze_with_first_pass(store, analyze, markers, [bank[0] for bank in wand.banks], progress)

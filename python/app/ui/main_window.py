@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPushButton,
     QSplitter,
     QStackedWidget,
     QStatusBar,
@@ -132,6 +133,7 @@ class MainWindow(QMainWindow):
         self._tree.object_track_selected.connect(self._show_object_track)
         self._tree.tracking_run_selected.connect(self._show_tracking_run)
         self._tree.selection_changed.connect(self._save_tree_selection)
+        self._tree.selection_lost.connect(self._close_content)
         self._tree_search = QLineEdit()
         self._tree_search.setPlaceholderText("Search by name or id…")
         self._tree_search.setClearButtonEnabled(True)
@@ -144,8 +146,18 @@ class MainWindow(QMainWindow):
         splitter.addWidget(tree_pane)
 
         self._content = QStackedWidget()
-        placeholder = QLabel("Open a session database to see its contents.")
-        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        placeholder = QWidget()
+        empty = QVBoxLayout(placeholder)
+        empty.addStretch()
+        self._empty_label = QLabel("Open a session database to see its contents.")
+        self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_label.setWordWrap(True)
+        empty.addWidget(self._empty_label)
+        self._empty_capture_btn = QPushButton("New capture…")
+        self._empty_capture_btn.clicked.connect(self._launch_capture_wizard)
+        self._empty_capture_btn.hide()
+        empty.addWidget(self._empty_capture_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty.addStretch()
         self._content.addWidget(placeholder)
         splitter.addWidget(self._content)
 
@@ -310,11 +322,15 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"posetrak — {path.name}")
         self._add_recent(str(path))
         self._tree.load(conn)
-        self._restore_tree_selection(path)
         self._reload_act.setEnabled(True)
         self._new_capture_act.setEnabled(True)
         self._manage_skeletons_act.setEnabled(True)
+        self._empty_label.setText(
+            "Select a capture, trial or run in the list on the left, or add a new capture.")
+        self._empty_capture_btn.show()
+        # Restoring the selection shows its panel, so it comes after the empty pane.
         self._show_placeholder()
+        self._restore_tree_selection(path)
 
     def auto_open_last_session(self) -> None:
         """Open the most-recently-used session DB on startup if one exists."""
@@ -362,14 +378,12 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QWizard
         from app.setup.camera_registry import CameraRegistryWidget
         from app.setup.db_context import DBContext
-        from app.setup.page_extrinsics import ExtrinsicsPage
         from app.setup.page_persons import PersonsPage
         from app.setup.page_shots import ShotsPage
-        from app.setup.page_sync import SyncPage
         from app.setup.video_hash import video_hasher
 
         wizard = QWizard(self)
-        wizard.setWindowTitle("New Capture")
+        wizard.setWindowTitle("New capture")
         wizard.resize(1000, 700)
 
         wizard.session_conn = self._session_conn
@@ -381,9 +395,11 @@ class MainWindow(QMainWindow):
         wizard.new_shot_ids  = []
 
         wizard.setOption(QWizard.WizardOption.HaveCustomButton1, True)
-        wizard.setButtonText(QWizard.WizardButton.CustomButton1, "Manage Cameras…")
+        wizard.setButtonText(QWizard.WizardButton.CustomButton1, "Manage cameras…")
+        wizard.setButtonText(QWizard.WizardButton.FinishButton, "Create capture")
 
-        shots_page = ShotsPage()
+        # Nothing of the capture is written before "Create capture".
+        shots_page = ShotsPage(write_on_finish=True)
 
         def _open_camera_registry() -> None:
             conn = wizard.registry_conn or wizard.session_conn
@@ -394,27 +410,31 @@ class MainWindow(QMainWindow):
 
         wizard.customButtonClicked.connect(lambda _btn: _open_camera_registry())
 
+        # Timing and camera positions are set from the capture page.
         wizard.addPage(shots_page)
-        wizard.addPage(SyncPage())
-        wizard.addPage(ExtrinsicsPage())
-        wizard.addPage(PersonsPage())
+        wizard.addPage(PersonsPage(videos=shots_page))
+        wizard.currentIdChanged.connect(
+            lambda _id: wizard.button(QWizard.WizardButton.CustomButton1).setVisible(
+                wizard.currentPage() is shots_page))
 
         accepted = wizard.exec() == QWizard.DialogCode.Accepted
-        # A cancelled page leaves its transaction open, which would hide what the
-        # file check writes. Captures committed by earlier pages stay.
+        # An open page transaction would hide what the file check writes.
         wizard.db_context.rollback_page()
         for capture_id in wizard.new_shot_ids:
             video_hasher().check(self._session_conn, capture_id)
         if accepted:
             self._tree.reload()
+            for capture_id in wizard.new_shot_ids[:1]:
+                self._tree.restore_selection(capture_id)  # opens its page
 
     def _show_capture(self, capture_id: str) -> None:
         from app.ui.content_panels import CapturePanel
         panel = CapturePanel(
             self._session_conn, capture_id, self._session_path,
-            registry_conn=self._registry_conn,
+            registry_conn=self._registry_conn, settings=self._settings,
         )
         panel.data_changed.connect(self.reload_tree)
+        panel.navigate_segmentation.connect(self._show_segmentation_run)
         self._swap_content(panel)
 
     def _show_trial(self, trial_id: str) -> None:
@@ -510,6 +530,11 @@ class MainWindow(QMainWindow):
         self._remove_content()
         self._content.addWidget(widget)
         self._content.setCurrentIndex(1)
+
+    def _close_content(self) -> None:
+        """The shown item no longer exists: remove its panel without asking about unsaved changes."""
+        self._remove_content()
+        self._show_placeholder()
 
     def _remove_content(self) -> None:
         """Shut down and delete every content panel."""

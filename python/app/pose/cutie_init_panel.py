@@ -2148,8 +2148,7 @@ class CutieInitPanel(QWidget):
     def _queue_pose_jobs(self, cameras: list[dict]) -> None:
         """Create and enqueue PoseExtractionJobs for the given cameras."""
         from app.pose.pose_model_gui import prepare_pose_model
-        from posetrak.db.manage_person import persons_ordered_for_seg_run
-        from posetrak.detection.box_sources import person_detection_refusal
+        from posetrak.db.manage_person import person_detection_refusal, persons_ordered_for_seg_run
 
         run_ids = self._read_run_ids()
         if run_ids and (refusal := person_detection_refusal(self._conn, run_ids[0])):
@@ -2229,7 +2228,7 @@ class CutieInitPanel(QWidget):
             self._set_status("Detection run not found.")
             return
 
-        from app.pose.finalise import auto_assign_and_finalise, conf_scale_for_model
+        from app.pose.finalise import NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model
         from posetrak.db.manage_person import persons_ordered_for_seg_run
 
         # The persons of the segmentation whose masks were used. self._persons
@@ -2254,7 +2253,7 @@ class CutieInitPanel(QWidget):
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.critical(self, "Finalise Error", str(exc))
             return
-        self._set_status(f"Finalised {len(seq_ids)} person sequence(s).")
+        self._set_status(f"Finalised {len(seq_ids)} person sequence(s)." if seq_ids else NO_PERSON_IN_MASKS)
 
     def _resolve_or_create_detection_run(self, pose_model: str) -> str | None:
         """Return a detection_run_id to write pose results into, or None if cancelled.
@@ -2442,7 +2441,8 @@ class CutieInitPanel(QWidget):
             cam = self._cam_combo.currentData()
             if cam:
                 self._show_frame(self._local_frame_for(cam))
-            self._set_status(f"Pose done — {units_written} frames with keypoints.")
+            nobody = "" if units_written else " No person was found in the masks."
+            self._set_status(f"Pose done — {units_written} frames with keypoints.{nobody}")
         else:
             self._flush_masks()
             self._close_revision()   # a finished propagation job is one saved revision

@@ -32,7 +32,6 @@ from typing import Any, Protocol
 import cv2
 import numpy as np
 
-from posetrak.db.manage_person import persons_ordered_for_seg_run
 from posetrak.db.seg_revisions import mask_at, newest_closed_revision
 from posetrak.detection import stage_timing as st
 from posetrak.detection.backends import PersonDetection
@@ -175,34 +174,6 @@ def frame_boxes(
         if box[2] - box[0] >= MIN_BOX_PX and box[3] - box[1] >= MIN_BOX_PX:
             out[label] = box
     return out
-
-
-#: Every n-th stored mask is read to find out whether a segmentation shows a person.
-_PERSON_MASK_STRIDE = 30
-
-
-def person_detection_refusal(conn: sqlite3.Connection, seg_quality_run_id: str) -> str | None:
-    """Why persons cannot be detected from a segmentation, or None if they can.
-
-    It needs a person label, and when it holds masks one of them has to show such a label. A segmentation without
-    masks is judged by its labels alone.
-    """
-    persons = persons_ordered_for_seg_run(conn, seg_quality_run_id)
-    labels = [i + 1 for i, name in enumerate(persons) if name]
-    if not labels:
-        return "it has no person label"
-    frames = conn.execute(
-        "SELECT shot_video_id, frame_idx FROM seg_masks_latest WHERE seg_quality_run_id=?"
-        " ORDER BY shot_video_id, frame_idx", (seg_quality_run_id,)).fetchall()
-    if not frames:
-        return None
-    # ponytail: sampled, so that a segmentation of objects only does not decode every mask; a person painted on
-    # fewer than _PERSON_MASK_STRIDE consecutive stored masks can be missed.
-    for video_id, frame_idx in frames[::_PERSON_MASK_STRIDE]:
-        mask = load_mask(conn, seg_quality_run_id, video_id, frame_idx)
-        if mask is not None and np.isin(mask, labels).any():
-            return None
-    return "none of its masks shows a person"
 
 
 class _ReadOnlyDb:

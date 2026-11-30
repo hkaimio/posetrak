@@ -131,6 +131,17 @@ def persons_ordered_for_seg_run(session: sqlite3.Connection, seg_quality_run_id:
     return names
 
 
+def person_detection_refusal(session: sqlite3.Connection, seg_quality_run_id: str) -> str | None:
+    """Why persons cannot be detected from a segmentation, or None if they can.
+
+    Only the labels are looked at. Whether the masks show a labelled person is
+    known once detection has read them.
+    """
+    if any(persons_ordered_for_seg_run(session, seg_quality_run_id)):
+        return None
+    return "it has no person label"
+
+
 def resolve_seg_mask_label(
     session: sqlite3.Connection, seg_quality_run_id: str, subject_name: str
 ) -> int | None:

@@ -24,10 +24,10 @@ from PySide6.QtWidgets import (
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
 from posetrak.db.db import generate_id
 from posetrak.db.detection_producers import prepare_marker_job
+from posetrak.db.manage_person import person_detection_refusal
 from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations, identity_refusal
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.trial_sync import cameras_with_extrinsics, capture_camera_labels, trial_effective_config
-from posetrak.detection.box_sources import person_detection_refusal
 from posetrak.detection.pose_model_choice import POSE_MODELS
 
 

@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from PySide6.QtWidgets import QLabel, QPushButton
 
 from app.pose.cutie_init_panel import CutieInitPanel
+from app.pose.db_cache import create_detection_run
 from app.pose.main import DetectionJob
 from app.pose.run_detection_dialog import RunDetectionDialog
 from app.ui.content_panels import TrialPanel
@@ -20,6 +21,7 @@ from posetrak.db import seg_revisions as sr
 from posetrak.db.manage_person import find_or_create_person
 from posetrak.detection.stale import stale_frames
 from tests.app.test_policy_detection import _Estimator, _policy_session
+from tests.app.test_policy_scrub import _legacy_config
 
 _ORDINALS = range(45, 60)
 
@@ -110,21 +112,44 @@ def test_command_line_detects_only_the_persons_and_a_refresh_ignores_objects(tmp
     conn.close()
 
 
-@pytest.mark.parametrize("persons, reason", [
-    ([], "it has no person label"),
-    (["Alice"], "none of its masks shows a person"),
-])
-def test_a_segmentation_without_a_person_is_not_offered(tmp_path, review_videos, dialog_run, monkeypatch,
-                                                       persons, reason):
-    conn, config = _session(tmp_path, review_videos, persons, ["Bokken"])
+def test_a_segmentation_without_a_person_label_is_not_offered(tmp_path, review_videos, dialog_run, monkeypatch):
+    conn, config = _session(tmp_path, review_videos, [], ["Bokken"])
     dlg, _ = dialog_run(conn)
     assert dlg._bbox_source_combo is None
     note, = [t.text() for t in dlg.findChildren(QLabel) if t.text().startswith("Not offered for person detection:")]
-    assert reason in note
+    assert "it has no person label" in note
 
     result = _cli(monkeypatch, tmp_path, config)
-    assert result.exit_code != 0 and f"cannot be used to detect persons: {reason}" in result.output
+    assert result.exit_code != 0 and "cannot be used to detect persons: it has no person label" in result.output
     assert conn.execute("SELECT COUNT(*) FROM detection_runs").fetchone()[0] == 0
+    conn.close()
+
+
+def _assert_completed_without_a_person(conn):
+    assert [r[0] for r in conn.execute("SELECT status FROM detection_runs")] == ["complete"]
+    assert _detected(conn) == ([], [])
+    for table in ("detection_keypoints", "pose_observation_sequences", "detection_track_assignments"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+    assert [r[0] for r in conn.execute("SELECT name FROM capture_persons")] == ["Alice"]
+
+
+def test_application_says_when_the_masks_show_no_person(tmp_path, review_videos, dialog_run):
+    conn, _ = _session(tmp_path, review_videos, ["Alice"], ["Bokken"])
+    dlg, errors = dialog_run(conn)
+    assert dlg._bbox_source_combo.currentData() == "seg"
+    _click(dlg, "Run")
+    assert not errors
+    assert dlg._summary_label.text().startswith("No person was found in the masks") and not dlg._summary_label.isHidden()
+    _assert_completed_without_a_person(conn)
+    conn.close()
+
+
+def test_command_line_says_when_the_masks_show_no_person(tmp_path, review_videos, monkeypatch):
+    conn, config = _session(tmp_path, review_videos, ["Alice"], ["Bokken"])
+    result = _cli(monkeypatch, tmp_path, config)
+    assert result.exit_code == 0, result.output
+    assert "No person was found in the masks; no person sequence was written." in result.output
+    _assert_completed_without_a_person(conn)
     conn.close()
 
 
@@ -147,30 +172,58 @@ def test_capture_with_only_objects_can_create_a_segmentation(qapp, tmp_path, rev
     conn.close()
 
 
+def _window(monkeypatch, tmp_path, videos, persons, painted):
+    """The segmentation window on the painted segmentation, with the jobs it queues collected instead of run."""
+    # The window queues pose jobs on video-index timing only.
+    conn, config = _session(tmp_path, videos, persons, painted)
+    monkeypatch.setattr("app.pose.cutie_init_panel.native_mask_frames", lambda conn, config: None)
+    monkeypatch.setattr(CutieInitPanel, "_build_sync_table", lambda self, config: None)
+    conn.execute("UPDATE seg_quality_runs SET frame_identity = 'video-index'")
+    conn.commit()
+    monkeypatch.setattr("app.pose.pose_model_gui.prepare_pose_model", lambda parent, requested: (requested, None))
+    panel = CutieInitPanel(conn, "capture", seg_init_run_id="seg")
+    jobs = []
+    monkeypatch.setattr(panel._runner, "enqueue", jobs.append)
+    monkeypatch.setattr(panel, "_refresh_queue_list", lambda: None)
+    return conn, config, panel, jobs
+
+
 @pytest.mark.parametrize("persons, painted, queued", [
     (["Alice"], ["Alice", "Bokken"], [["Alice", ""]]),
     ([], ["Bokken"], []),
 ])
 def test_segmentation_window_extracts_pose_for_persons_only(qapp, tmp_path, review_videos, monkeypatch,
                                                            persons, painted, queued):
-    # The window queues pose jobs on video-index timing only.
-    conn, config = _session(tmp_path, review_videos, persons, painted)
-    monkeypatch.setattr("app.pose.cutie_init_panel.native_mask_frames", lambda conn, config: None)
-    monkeypatch.setattr(CutieInitPanel, "_build_sync_table", lambda self, config: None)
-    conn.execute("UPDATE seg_quality_runs SET frame_identity = 'video-index'")
-    conn.commit()
-    monkeypatch.setattr("app.pose.pose_model_gui.prepare_pose_model", lambda parent, requested: (requested, None))
     monkeypatch.setattr(CutieInitPanel, "_resolve_or_create_detection_run", lambda self, model: "run")
-    panel = CutieInitPanel(conn, "capture", seg_init_run_id="seg")
-    jobs = []
-    monkeypatch.setattr(panel._runner, "enqueue", jobs.append)
-    monkeypatch.setattr(panel, "_refresh_queue_list", lambda: None)
+    conn, _, panel, jobs = _window(monkeypatch, tmp_path, review_videos, persons, painted)
     try:
         panel._queue_pose_all_btn.click()
         # The object was created before any person only when there is none, so it holds label 2 here.
         assert [job.persons_ordered for job in jobs[:1]] == queued
         if not queued:
             assert "it has no person label" in panel._status_label.text()
+    finally:
+        panel.shutdown()
+    conn.close()
+
+
+def test_segmentation_window_says_when_the_masks_show_no_person(qapp, tmp_path, review_videos, monkeypatch):
+    conn, config, panel, jobs = _window(monkeypatch, tmp_path, review_videos, ["Alice"], ["Bokken"])
+    run_id = create_detection_run(conn, "capture", config, 0.0, 1.0, detector_model="cutie-interactive",
+                                  pose_model="rtmpose-l-133kp")
+    monkeypatch.setattr(panel, "_resolve_or_create_detection_run", lambda model: run_id)
+    # Finalising on a policy time map needs the frame producers of a pipeline run; the window runs without one.
+    _legacy_config(conn, review_videos)
+    conn.execute("UPDATE detection_runs SET sync_config_id = 'legacy' WHERE id = ?", (run_id,))
+    conn.commit()
+    try:
+        panel._queue_pose_all_btn.click()
+        monkeypatch.setattr(type(panel._runner), "jobs", property(lambda self: jobs))
+        panel._on_job_finished(jobs[0].job_id, 0)  # what a pose job that found no box reports
+        assert panel._status_label.text().endswith("0 frames with keypoints. No person was found in the masks.")
+        panel._finalise_btn.click()
+        assert panel._status_label.text() == "No person was found in the masks; no person sequence was written."
+        assert conn.execute("SELECT COUNT(*) FROM pose_observation_sequences").fetchone()[0] == 0
     finally:
         panel.shutdown()
     conn.close()

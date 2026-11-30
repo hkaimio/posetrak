@@ -388,7 +388,7 @@ null meanings and encodings. A consumer reads the subset required by its job.
 
 | Path | Reads/writes | Policy data retained today |
 |---|---|---|
-| `posetrak/db/trial_export.py` | Resolves and validates a fixed-point owned row plan for policy exports/imports through the timing repository. Legacy transfer retains its adapter. | Missing dependencies, incomplete skips, schema mismatch and conflicting immutable IDs raise typed TransferError before copying. A session write is atomic; optional registry mirroring has an explicit independent boundary. |
+| `posetrak/db/trial_export.py` | Resolves and validates a fixed-point owned row plan for policy exports/imports through the timing repository. Captures without policy timing are copied table by table from the same ownership links, and what the result lacks is listed. | Missing dependencies, incomplete skips, schema mismatch and conflicting immutable IDs raise typed TransferError before copying. A session write is atomic; optional registry mirroring has an explicit independent boundary. |
 | `posetrak/db/reassign_camera.py` | Refuses captures referenced by any stored policy configuration before mutation. Legacy reassignment reads capture videos/camera models/modes/result references and updates video/anchor camera IDs and session membership. | `PolicyCameraReassignError` names the capture and configuration. Policy bindings, intrinsics, anchors, runs and transaction state remain unchanged; recomputation confirmation does not bypass refusal. |
 
 ### Stored content and bindings
@@ -767,7 +767,7 @@ below.
 |---|---|
 | Python repository _legacy; native repository source | Read anchors after format admission |
 | db.py: _migrate_session_v1_to_v2; SQL migration files | Historical table copy/upgrade |
-| trial_export.py: _copy_by_ids, _copy_where, _execute_plan, _snapshot_rows | Existing dependency-copy operations |
+| trial_export.py: _snapshot_rows | Row copy for both transfer paths |
 
 Persistence and deletion in import_sync_json, import_session_yaml, page_sync,
 db_context and session_tree are writes, not read exceptions. Injecting a SELECT

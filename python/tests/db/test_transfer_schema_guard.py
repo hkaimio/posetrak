@@ -14,6 +14,7 @@ import re
 
 import pytest
 
+from posetrak.db.deletion import RULES, _Delete
 from posetrak.db.transfer_plan import CHILDREN, REGISTRY_TABLES, SOFT_PARENTS
 
 SQL_DIR = Path(__file__).resolve().parents[2] / "posetrak/db/sql"
@@ -338,6 +339,26 @@ def inventory_errors(
 
 def test_session_schema_transfer_inventory_is_complete(session_db):
     assert inventory_errors(session_db) == []
+
+
+# Deletion rules that need no child link of their own.
+WALKED_BY_SCOPE = {"trials", "detection_runs", "pose_observation_sequences", "tracking_runs"}
+
+
+def test_what_is_deleted_with_an_item_is_transferred_with_it():
+    """Deletion and transfer agree on what belongs to an exported item."""
+    links = {(child, column, parent) for child, column, parent, _ in CHILDREN}
+    owners = ("captures", "trials", "detection_runs", "pose_observation_sequences",
+              "tracking_runs", "seg_quality_runs")
+    missing = [
+        (rule.table, rule.column, owner)
+        for owner in owners
+        for rule in RULES[owner]
+        if isinstance(rule, _Delete)
+        and rule.table not in WALKED_BY_SCOPE | TABLE_EXCEPTIONS.keys()
+        and (rule.table, rule.column, owner) not in links
+    ]
+    assert missing == []
 
 
 @pytest.mark.parametrize(

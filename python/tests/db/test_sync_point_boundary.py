@@ -18,9 +18,6 @@ ROOT = Path(__file__).resolve().parents[3]
 ALLOWED_PYTHON_READS = {
     ("python/posetrak/db/sync_repository.py", "_legacy"),
     ("python/posetrak/db/db.py", "_migrate_session_v1_to_v2"),
-    ("python/posetrak/db/trial_export.py", "_copy_by_ids"),
-    ("python/posetrak/db/trial_export.py", "_copy_where"),
-    ("python/posetrak/db/trial_export.py", "_execute_plan"),
     ("python/posetrak/db/trial_export.py", "_snapshot_rows"),
 }
 ALLOWED_NATIVE_READS = {"cpp/src/db/sync_repository.cpp"}

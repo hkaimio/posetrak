@@ -42,17 +42,16 @@ def create_capture_subjects(
     persons: Sequence[NewPerson],
     objects: Sequence[NewObject],
 ) -> None:
-    """Add persons and objects to a capture, all of them or none.
+    """Add persons and objects to a capture, inside the caller's transaction.
 
     Raises sqlite3.IntegrityError when two live subjects of the capture would
     have the same name.
     """
-    with session:
-        for person in persons:
-            insert_person(session, capture_id, person.name,
-                          default_skeleton_id=person.default_skeleton_id)
-        for item in objects:
-            insert_capture_object(session, capture_id, item.name, item.marker_body_definition_id)
+    for person in persons:
+        insert_person(session, capture_id, person.name,
+                      default_skeleton_id=person.default_skeleton_id)
+    for item in objects:
+        insert_capture_object(session, capture_id, item.name, item.marker_body_definition_id)
 
 
 def list_subjects(

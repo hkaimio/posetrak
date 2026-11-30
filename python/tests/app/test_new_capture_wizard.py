@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
 """The New capture wizard of the main window, pressed with the mouse."""
+import sqlite3
 import time
 
 import pytest
@@ -13,9 +14,15 @@ from app.setup.video_hash import video_hasher
 from app.setup.video_probe import VideoProbeResult
 from app.ui import main_window
 from app.ui.content_panels import CapturePanel
+from posetrak.db import manage_subject
 from posetrak.db.db import create_registry, create_session
 
 LEFT = Qt.MouseButton.LeftButton
+BODY_YAML = "name: bokken\nmarkers:\n  - {name: tip, type: reflective_dot, center: [0, 0, 1]}\n"
+# Everything the wizard may write.
+TABLES = ("captures", "capture_videos", "capture_persons", "capture_objects", "capture_subjects",
+          "marker_body_definitions", "camera_models", "camera_instances", "camera_modes",
+          "intrinsics_calibrations", "session_cameras")
 
 
 def _registry(path):
@@ -169,3 +176,124 @@ def test_choosing_cameras_survives_a_visit_to_manage_cameras(window, monkeypatch
         assert [e.path for e in panel._entry.videos] == [rows[0]._entry.path]
 
     _drive(window, steps)
+
+
+def _written(window):
+    conn = window.session_conn
+    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in TABLES}
+
+
+def _press(wizard, which):
+    QTest.mouseClick(wizard.button(getattr(QWizard.WizardButton, which)), LEFT)
+    QApplication.processEvents()
+
+
+def _fill_second_page(wizard, monkeypatch, tmp_path):
+    """One person and one object with an imported marker body, by the page's buttons."""
+    body = tmp_path / "bokken.yaml"
+    body.write_text(BODY_YAML, encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(body), ""))
+    page = wizard.currentPage()
+    QTest.mouseClick(page._add_person_btn, LEFT)
+    QTest.mouseClick(page._add_object_btn, LEFT)
+    page._objects[0].name.setText("Bokken")
+    QTest.mouseClick(page._import_btn, LEFT)
+    assert page._objects[0].choice.currentText() == "bokken"
+    return page
+
+
+@pytest.mark.parametrize("leave, second_page", [
+    ("cancel", False), ("close", False), ("cancel", True), ("close", True), ("escape", True)])
+def test_leaving_the_wizard_writes_nothing(window, monkeypatch, tmp_path, leave, second_page):
+    before = _written(window)
+
+    def steps(wizard):
+        _add_videos(wizard)
+        if second_page:
+            _press(wizard, "NextButton")
+            _fill_second_page(wizard, monkeypatch, tmp_path)
+            assert _written(window) == before
+        if leave == "cancel":
+            _press(wizard, "CancelButton")
+        elif leave == "close":
+            wizard.close()
+        else:
+            QTest.keyClick(wizard, Qt.Key.Key_Escape)
+        assert not wizard.isVisible()
+
+    _drive(window, steps)
+
+    assert _written(window) == before
+    assert not window.session_conn.in_transaction
+
+
+def test_back_then_next_creates_one_capture(window, monkeypatch, tmp_path):
+    def steps(wizard):
+        panel, _rows = _add_videos(wizard)
+        panel._label_edit.setText("first name")
+        _press(wizard, "NextButton")
+        _fill_second_page(wizard, monkeypatch, tmp_path)
+        _press(wizard, "BackButton")
+        assert wizard.currentPage() is not None and wizard.currentId() == wizard.pageIds()[0]
+        panel._label_edit.setText("second name")
+        _press(wizard, "NextButton")
+        page = wizard.currentPage()
+        assert [r.name.text() for r in page._persons + page._objects] == ["Person 1", "Bokken"]
+        _press(wizard, "FinishButton")
+
+    _drive(window, steps)
+
+    written = _written(window)
+    assert [written[t] for t in ("captures", "capture_videos", "capture_persons",
+                                 "capture_objects", "marker_body_definitions",
+                                 "session_cameras")] == [1, 2, 1, 1, 1, 2]
+    assert window.session_conn.execute("SELECT label FROM captures").fetchone()[0] == "second name"
+    video_hasher().shutdown()
+
+
+def test_a_failing_write_leaves_nothing_and_can_be_retried(window, monkeypatch, tmp_path):
+    before = _written(window)
+    insert = manage_subject.insert_capture_object
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("disk is full")
+
+    monkeypatch.setattr(manage_subject, "insert_capture_object", fail)  # the last write
+
+    def steps(wizard):
+        _add_videos(wizard)
+        _press(wizard, "NextButton")
+        page = _fill_second_page(wizard, monkeypatch, tmp_path)
+        _press(wizard, "FinishButton")
+        assert wizard.isVisible()
+        assert page._error_label.text() == "Nothing was saved. disk is full"
+        assert _written(window) == before and not window.session_conn.in_transaction
+        monkeypatch.setattr(manage_subject, "insert_capture_object", insert)
+        _press(wizard, "FinishButton")
+        assert not wizard.isVisible()
+
+    _drive(window, steps)
+
+    assert _written(window)["captures"] == 1 and _written(window)["capture_objects"] == 1
+    video_hasher().shutdown()
+
+
+def test_videos_that_cannot_be_written_are_told_on_the_videos_page(window, monkeypatch):
+    before = _written(window)
+    from posetrak.analysis import native_video
+
+    def refuse(path):
+        raise ValueError("unsupported picture orientation")
+
+    monkeypatch.setattr(native_video, "file_view", refuse)
+
+    def steps(wizard):
+        _add_videos(wizard)
+        _press(wizard, "NextButton")
+        page = wizard.currentPage()
+        assert wizard.currentId() == wizard.pageIds()[0]
+        assert "unsupported picture orientation" in page._error_label.text()
+
+    _drive(window, steps)
+
+    assert _written(window) == before and not window.session_conn.in_transaction

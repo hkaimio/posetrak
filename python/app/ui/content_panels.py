@@ -663,33 +663,24 @@ class CapturePersonsSection(QWidget):
         self._refresh()
 
 
-def choose_and_import_marker_body(
-    parent: QWidget, conn: sqlite3.Connection
-) -> tuple[str, str] | None:
-    """Ask for a marker body definition file and import it into the session.
+def choose_marker_body_file(parent: QWidget) -> "MarkerBodyFile | None":
+    """Ask for a marker body definition file and read it; nothing is imported.
 
-    Returns the definition's (id, name), or None when no file was chosen or it
-    could not be used, which is said in a message box.
+    None when no file was chosen or it cannot be used, which is said in a
+    message box.
     """
-    from posetrak.calibration.fiducial_markers import load_marker_body_yaml_file
-    from posetrak.db.manage_marker_body import import_marker_body
+    from posetrak.db.manage_marker_body import read_marker_body_file
 
     path, _ = QFileDialog.getOpenFileName(
         parent, "Import marker body", "", "Marker body YAML (*.yaml *.yml);;All files (*)")
     if not path:
         return None
     try:
-        config = load_marker_body_yaml_file(path)
-        if not (config.marker_corners or config.reflective_dots):
-            raise ValueError("The file describes no markers.")
-        body_id = import_marker_body(conn, Path(path), name=config.rig_id)
+        return read_marker_body_file(Path(path))
     except Exception as error:  # noqa: BLE001 -- unreadable file, YAML or definition
         QMessageBox.warning(
             parent, "Not imported", f"{Path(path).name} is not a usable marker body. {error}")
         return None
-    name = conn.execute(
-        "SELECT name FROM marker_body_definitions WHERE id = ?", (body_id,)).fetchone()[0]
-    return body_id, name
 
 
 class _AddObjectDialog(QDialog):
@@ -741,13 +732,19 @@ class _AddObjectDialog(QDialog):
         self._ok_btn.setEnabled(any_body)
 
     def _on_import(self) -> None:
-        imported = choose_and_import_marker_body(self, self._conn)
-        if imported is None:
+        from posetrak.db.manage_marker_body import import_marker_body_str
+
+        body = choose_marker_body_file(self)
+        if body is None:
             return
-        body_id, name = imported
-        if self._body_combo.findData(body_id) < 0:
-            self._body_combo.addItem(name, body_id)
-        self._body_combo.setCurrentIndex(self._body_combo.findData(body_id))
+        try:
+            import_marker_body_str(self._conn, body.yaml_content, name=body.name)
+        except sqlite3.Error as error:
+            QMessageBox.warning(self, "Not imported", f"Database error: {error}")
+            return
+        if self._body_combo.findData(body.id) < 0:
+            self._body_combo.addItem(body.name, body.id)
+        self._body_combo.setCurrentIndex(self._body_combo.findData(body.id))
         self._update_body_state()
 
     def _on_accept(self) -> None:

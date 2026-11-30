@@ -23,6 +23,7 @@ import hashlib
 import sqlite3
 import struct
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -90,7 +91,47 @@ def import_marker_body_str(
     Identical to :func:`import_marker_body` but accepts YAML content
     directly instead of a file path. Idempotent (content-addressed id).
     """
-    body_id = hashlib.sha256(yaml_content.encode("utf-8")).hexdigest()
+    with db:
+        return insert_marker_body(db, yaml_content, name=name, source=source, notes=notes)
+
+
+class MarkerBodyFile(NamedTuple):
+    """A marker body definition read from a file and not yet imported."""
+
+    id: str  # the id it gets in marker_body_definitions
+    name: str
+    yaml_content: str
+
+
+def read_marker_body_file(path: Path) -> MarkerBodyFile:
+    """Read a definition file and check that it describes markers.
+
+    Raises OSError or ValueError (and what the YAML parser raises) otherwise.
+    """
+    from posetrak.calibration.fiducial_markers import load_marker_body_yaml
+
+    content = path.read_text(encoding="utf-8")
+    config = load_marker_body_yaml(content, rig_id=None)
+    if not (config.marker_corners or config.reflective_dots):
+        raise ValueError("The file describes no markers.")
+    name = path.stem if config.rig_id == "marker_body" else config.rig_id
+    return MarkerBodyFile(_body_id(content), name, content)
+
+
+def _body_id(yaml_content: str) -> str:
+    return hashlib.sha256(yaml_content.encode("utf-8")).hexdigest()
+
+
+def insert_marker_body(
+    db: sqlite3.Connection,
+    yaml_content: str,
+    *,
+    name: str | None = None,
+    source: str | None = None,
+    notes: str | None = None,
+) -> str:
+    """:func:`import_marker_body_str` inside the caller's transaction."""
+    body_id = _body_id(yaml_content)
 
     existing = db.execute(
         "SELECT id FROM marker_body_definitions WHERE id = ?", (body_id,)
@@ -101,13 +142,12 @@ def import_marker_body_str(
     resolved_name = name or body_id[:12]
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-    with db:
-        db.execute(
-            "INSERT INTO marker_body_definitions "
-            "(id, name, yaml_content, source, created_at, notes) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (body_id, resolved_name, yaml_content, source, created_at, notes),
-        )
+    db.execute(
+        "INSERT INTO marker_body_definitions "
+        "(id, name, yaml_content, source, created_at, notes) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (body_id, resolved_name, yaml_content, source, created_at, notes),
+    )
 
     return body_id
 

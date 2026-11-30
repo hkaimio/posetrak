@@ -14,6 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from app.setup.db_context import DBContext
 from app.setup.page_persons import PersonsPage
 from posetrak.db.db import create_capture, create_mocap_session, create_session
 
@@ -42,6 +43,7 @@ def page(qapp, session):
     page = PersonsPage()
     wizard = MagicMock()
     wizard.session_conn, wizard.new_shot_ids = conn, [capture_id]
+    wizard.db_context = DBContext(conn, "session")
     page.wizard = MagicMock(return_value=wizard)
     page.initializePage()
     page.show()

@@ -398,7 +398,8 @@ class MainWindow(QMainWindow):
         wizard.setButtonText(QWizard.WizardButton.CustomButton1, "Manage cameras…")
         wizard.setButtonText(QWizard.WizardButton.FinishButton, "Create capture")
 
-        shots_page = ShotsPage()
+        # Nothing of the capture is written before "Create capture".
+        shots_page = ShotsPage(write_on_finish=True)
 
         def _open_camera_registry() -> None:
             conn = wizard.registry_conn or wizard.session_conn
@@ -411,14 +412,13 @@ class MainWindow(QMainWindow):
 
         # Timing and camera positions are set from the capture page.
         wizard.addPage(shots_page)
-        wizard.addPage(PersonsPage())
+        wizard.addPage(PersonsPage(videos=shots_page))
         wizard.currentIdChanged.connect(
             lambda _id: wizard.button(QWizard.WizardButton.CustomButton1).setVisible(
                 wizard.currentPage() is shots_page))
 
         accepted = wizard.exec() == QWizard.DialogCode.Accepted
-        # A cancelled page leaves its transaction open, which would hide what the
-        # file check writes. Captures committed by earlier pages stay.
+        # An open page transaction would hide what the file check writes.
         wizard.db_context.rollback_page()
         for capture_id in wizard.new_shot_ids:
             video_hasher().check(self._session_conn, capture_id)

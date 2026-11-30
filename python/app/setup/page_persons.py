@@ -9,9 +9,11 @@ Public classes
 --------------
 PersonsPage
     QWizardPage, the wizard's last: one row per person (name, skeleton) and per
-    object tracked with markers (name, marker body).  The rows are written when
-    the wizard is finished, to the capture the videos page created.  Both are
-    optional and can be changed later on the capture page.
+    object tracked with markers (name, marker body).  Both are optional and can
+    be changed later on the capture page.  Finishing the wizard writes the rows
+    and the imported marker bodies in one transaction; given the videos page,
+    the capture itself is written in it too, and otherwise the rows go to the
+    capture that page has already created.
 """
 from __future__ import annotations
 
@@ -30,8 +32,9 @@ from PySide6.QtWidgets import (
     QWizardPage,
 )
 
-from app.ui.content_panels import choose_and_import_marker_body
-from posetrak.db.manage_marker_body import list_marker_bodies
+from app.setup.page_shots import ShotsPage
+from app.ui.content_panels import choose_marker_body_file
+from posetrak.db.manage_marker_body import MarkerBodyFile, insert_marker_body, list_marker_bodies
 from posetrak.db.manage_skeleton import session_skeleton_labels
 from posetrak.db.manage_subject import NewObject, NewPerson, create_capture_subjects
 
@@ -75,8 +78,10 @@ def _headings(name: str, choice: str) -> QHBoxLayout:
 
 
 class PersonsPage(QWizardPage):
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, videos: ShotsPage | None = None) -> None:
         super().__init__(parent)
+        self._videos = videos
+        self._imported: dict[str, MarkerBodyFile] = {}  # not yet in the session
         self.setTitle("Persons and objects")
         self.setSubTitle(
             "Who and what is tracked in this capture? You can add or change them "
@@ -136,13 +141,14 @@ class PersonsPage(QWizardPage):
         conn: sqlite3.Connection = self.wizard().session_conn
         self._skeletons = {None: "no skeleton", **session_skeleton_labels(conn)}
         self._bodies = {None: "— choose —",
-                        **{r["id"]: r["name"] for r in list_marker_bodies(conn)}}
+                        **{r["id"]: r["name"] for r in list_marker_bodies(conn)},
+                        **{body.id: body.name for body in self._imported.values()}}
 
     def cleanupPage(self) -> None:  # noqa: N802
         """Back keeps the rows; Qt's default would reset the fields."""
 
     def validatePage(self) -> bool:  # noqa: N802
-        """Write the rows to the new capture; False, with the reason shown, if they cannot be."""
+        """Write everything; False, with the reason shown and nothing written, if it cannot be."""
         self._error_label.hide()
         persons = [NewPerson(r.name.text().strip(), r.choice.currentData()) for r in self._persons]
         objects = [NewObject(r.name.text().strip(), r.choice.currentData()) for r in self._objects]
@@ -159,12 +165,18 @@ class PersonsPage(QWizardPage):
             return self._refuse(
                 f"Choose a marker body for “{unbodied}”, import one, or remove the row.")
         wizard = self.wizard()
-        if names:
-            try:
-                create_capture_subjects(
-                    wizard.session_conn, wizard.new_shot_ids[0], persons, objects)
-            except sqlite3.Error as error:
-                return self._refuse(f"Database error: {error}")
+        ctx = wizard.db_context
+        try:
+            ctx.begin_page()
+            capture_ids = self._videos.write(ctx) if self._videos else wizard.new_shot_ids
+            for body in self._imported.values():
+                insert_marker_body(wizard.session_conn, body.yaml_content, name=body.name)
+            create_capture_subjects(wizard.session_conn, capture_ids[0], persons, objects)
+            ctx.commit_page()
+        except Exception as error:  # noqa: BLE001 -- database, video file
+            ctx.rollback_page()
+            return self._refuse(f"Nothing was saved. {error}")
+        wizard.new_shot_ids = capture_ids
         return True
 
     def _refuse(self, reason: str) -> bool:
@@ -198,15 +210,17 @@ class PersonsPage(QWizardPage):
             row.choice.setCurrentIndex(1)
 
     def _import_marker_body(self) -> None:
-        imported = choose_and_import_marker_body(self, self.wizard().session_conn)
-        if imported is None:
+        body = choose_marker_body_file(self)
+        if body is None:
             return
-        body_id, name = imported
+        body_id = body.id
         new = body_id not in self._bodies
-        self._bodies[body_id] = name
+        if new:
+            self._imported[body_id] = body
+            self._bodies[body_id] = body.name
         for row in self._objects:
             if new:
-                row.choice.addItem(name, body_id)
+                row.choice.addItem(body.name, body_id)
             if row.choice.currentData() is None:
                 row.choice.setCurrentIndex(row.choice.findData(body_id))
         if not self._objects:

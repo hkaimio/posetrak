@@ -15,11 +15,14 @@ Wizard fields read by this page
 
 Behaviour
 ---------
-- Exactly one shot is created when the user clicks *Next*.
+- Exactly one shot is created: when the user clicks *Next*, or, with
+  ``write_on_finish``, when a later page calls :meth:`ShotsPage.write`.
 - Each video file within the shot is written to ``shot_videos`` via
   ``DBContext.create_shot_video()``.
 - The whole operation is wrapped in a single ``begin_page()`` savepoint so
-  that clicking *Back* rolls everything back.
+  that clicking *Back* rolls everything back.  With ``write_on_finish``
+  nothing is kept by this page: *Next* only tries the write and rolls it back,
+  so that what cannot be written is told here.
 - The created shot ID is stored on ``wizard().new_shot_ids`` so the next
   page can pre-select it.
 """
@@ -622,8 +625,9 @@ class _ShotPanel(QWidget):
 class ShotsPage(QWizardPage):
     """Wizard page 2 — define one shot and add video files."""
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, write_on_finish: bool = False) -> None:
         super().__init__(parent)
+        self._write_on_finish = write_on_finish
         self.setTitle("Videos")
         self.setSubTitle("Add one video file for each camera.")
 
@@ -655,7 +659,8 @@ class ShotsPage(QWizardPage):
 
     def initializePage(self) -> None:  # noqa: N802
         """Called each time the page is shown; begin savepoint and reset UI."""
-        self.wizard().db_context.begin_page()
+        if not self._write_on_finish:
+            self.wizard().db_context.begin_page()
         # Add default shot now that db_context is available.
         if not self._shots:
             self._add_shot()
@@ -667,7 +672,7 @@ class ShotsPage(QWizardPage):
             self._remove_shot(entry)
 
     def validatePage(self) -> bool:  # noqa: N802
-        """Write shots + shot_videos to DB; return False on error."""
+        """Write the capture, or only try to; return False on error."""
         self._error_label.setVisible(False)
 
         if not self._shots:
@@ -675,40 +680,15 @@ class ShotsPage(QWizardPage):
             return False
 
         ctx = self.wizard().db_context
-        new_shot_ids: list[str] = []
-
         try:
-            for entry in self._shots:
-                shot_id = ctx.create_shot(label=entry.label)
-                new_shot_ids.append(shot_id)
-                for ve in entry.videos:
-                    probe = ve.probe
-                    fps = probe.container_fps if probe else 0.0
-                    frames = probe.frame_count if probe else 0
-                    w = probe.width if probe else 0
-                    h = probe.height if probe else 0
-
-                    # Copy camera records from registry into session DB and
-                    # record the camera's participation in this session.
-                    if ve.camera_instance_id:
-                        ctx.upsert_camera_records(
-                            ve.camera_instance_id,
-                            ve.camera_mode_id,
-                            ve.intrinsics_calibration_id,
-                        )
-                        ctx.upsert_session_camera(ve.camera_instance_id)
-
-                    ctx.create_shot_video(
-                        shot_id=shot_id,
-                        cam_instance_id=ve.camera_instance_id or Path(ve.path).stem,
-                        path=ve.path,
-                        fps=fps,
-                        frame_count=max(frames, 1),
-                        width=w,
-                        height=h,
-                        camera_mode_id=ve.camera_mode_id,
-                        intrinsics_calibration_id=ve.intrinsics_calibration_id,
-                    )
+            if self._write_on_finish:
+                ctx.begin_page()
+                try:
+                    self.write(ctx)
+                finally:
+                    ctx.rollback_page()
+                return True
+            new_shot_ids = self.write(ctx)
             ctx.commit_page()
         except Exception as exc:  # noqa: BLE001
             self._show_error(f"Database error: {exc}")
@@ -717,6 +697,43 @@ class ShotsPage(QWizardPage):
         # Store the newly created shot IDs so downstream pages can pre-select them.
         self.wizard().new_shot_ids = new_shot_ids
         return True
+
+    def write(self, ctx) -> list[str]:
+        """Write the captures, their videos and cameras in the caller's
+        transaction; returns the new capture ids."""
+        new_shot_ids: list[str] = []
+        for entry in self._shots:
+            shot_id = ctx.create_shot(label=entry.label)
+            new_shot_ids.append(shot_id)
+            for ve in entry.videos:
+                probe = ve.probe
+                fps = probe.container_fps if probe else 0.0
+                frames = probe.frame_count if probe else 0
+                w = probe.width if probe else 0
+                h = probe.height if probe else 0
+
+                # Copy camera records from registry into session DB and
+                # record the camera's participation in this session.
+                if ve.camera_instance_id:
+                    ctx.upsert_camera_records(
+                        ve.camera_instance_id,
+                        ve.camera_mode_id,
+                        ve.intrinsics_calibration_id,
+                    )
+                    ctx.upsert_session_camera(ve.camera_instance_id)
+
+                ctx.create_shot_video(
+                    shot_id=shot_id,
+                    cam_instance_id=ve.camera_instance_id or Path(ve.path).stem,
+                    path=ve.path,
+                    fps=fps,
+                    frame_count=max(frames, 1),
+                    width=w,
+                    height=h,
+                    camera_mode_id=ve.camera_mode_id,
+                    intrinsics_calibration_id=ve.intrinsics_calibration_id,
+                )
+        return new_shot_ids
 
     # ------------------------------------------------------------------
     # Slots

@@ -69,6 +69,7 @@ class SessionTreeWidget(QTreeWidget):
     # ------------------------------------------------------------------
 
     def load(self, conn: sqlite3.Connection) -> None:
+        self.clear()  # nothing of the previous session stays selected
         self._conn = conn
         self.reload()
 
@@ -77,13 +78,15 @@ class SessionTreeWidget(QTreeWidget):
         self.clear()
 
     def reload(self) -> None:
-        self.clear()
-        if self._conn is None:
-            return
+        """Rebuild the items. The current item stays current without being announced as a new selection."""
         selected_id = self._current_id()
-        self._populate()
-        self.set_filter(self._filter)
-        self._restore_selection(selected_id)
+        blocked = self.blockSignals(True)
+        self.clear()
+        if self._conn is not None:
+            self._populate()
+            self.set_filter(self._filter)
+            self._restore_selection(selected_id)
+        self.blockSignals(blocked)
 
     def set_filter(self, text: str) -> None:
         """Show only the items whose label or id contains *text* (case-insensitive), their ancestors and, for a
@@ -104,6 +107,23 @@ class SessionTreeWidget(QTreeWidget):
 
         for i in range(self.topLevelItemCount()):
             visit(self.topLevelItem(i), False)
+
+    # ------------------------------------------------------------------
+    # Mouse: a right click only opens the context menu. The base class would also make the item
+    # current, which loads its panel.
+    # ------------------------------------------------------------------
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.RightButton:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if not event.buttons() & Qt.MouseButton.RightButton:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.RightButton:
+            super().mouseReleaseEvent(event)
 
     # ------------------------------------------------------------------
     # Private — population

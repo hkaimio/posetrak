@@ -11,6 +11,8 @@
 #include "posetrak/tracking/relative_observations.hpp"
 #include "posetrak/tracking/trajectory_stream.hpp"
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -136,13 +138,62 @@ std::vector<std::string> compute_parent_owned_markers(Skeleton const& skeleton,
     return shared;
 }
 
-/// @brief Run one stage's forward pass + smoothing + DB merge. Returns the stage's
-/// never_tracked_message().
+std::unordered_set<int> position_marker_ids(ObservationSet const& observations) {
+    double const inf = std::numeric_limits<double>::infinity();
+    std::unordered_set<int> ids;
+    for (Observation const& obs : observations.get_all_in_range(-inf, inf)) {
+        if (obs.mode == MeasurementMode::POSITION)
+            ids.insert(obs.marker_id);
+    }
+    return ids;
+}
+
+/// @brief The markers the person's whole sequence observes. The loaded observations cover only
+/// the tracked window, so the sequence is read again when a stage's ref_marker is not among
+/// them: whether a stage substitutes it must not depend on the range tracked.
+std::unordered_set<int>
+sequence_marker_ids(PersonContext const& ctx,
+                    std::vector<StageConfigOverrides> const& stage_overrides,
+                    std::string const& db_path) {
+    auto observed = position_marker_ids(ctx.observations);
+    if (!std::isfinite(ctx.observation_window_start) && !std::isfinite(ctx.observation_window_end))
+        return observed;
+
+    auto const& markers = ctx.skeleton.markers();
+    bool const missing = std::any_of(
+        stage_overrides.begin(), stage_overrides.end(), [&](StageConfigOverrides const& stage) {
+            SkeletonGroup const* group = ctx.skeleton.get_group(stage.group_name);
+            if (group == nullptr)
+                return false;
+            for (int i = 0; i < static_cast<int>(markers.size()); ++i) {
+                if (markers[i].name == group->ref_marker)
+                    return observed.count(i) == 0;
+            }
+            return false;
+        });
+    if (!missing)
+        return observed;
+
+    auto const& tc = ctx.tracker_config;
+    SessionReader reader(db_path);
+    auto whole = reader.read_observations(
+        {ctx.full_sequence_id, ctx.spec.person_id, {}, ObservationSource::Labelled},
+        ctx.timing_job.get(), ctx.cameras_by_name, ctx.skeleton,
+        {ctx.observation_min_confidence, tc.use_relative_observations, tc.relative_min_confidence,
+         tc.pose_noise_std, tc.cross_pair_max_px, tc.cross_pair_max_n, tc.edited_kp_noise_std,
+         tc.confidence_threshold_marker_names, tc.confidence_threshold_override});
+    return position_marker_ids(whole.payload);
+}
+
+/// @brief Run one stage's forward pass + smoothing + DB merge. Returns why the stage failed:
+/// no reference marker, or never_tracked_message().
 std::optional<std::string> run_one_stage(PersonContext& parent_ctx,
                                          StageConfigOverrides const& overrides,
                                          std::vector<SmoothedFrame> const& parent_smoothed,
+                                         std::unordered_set<int> const& observed_marker_ids,
                                          std::string const& db_path, bool verbose, bool quiet) {
-    Skeleton const& skeleton = parent_ctx.skeleton;
+    // A copy: the group takes the substitute reference marker if the stage needs one.
+    Skeleton skeleton = parent_ctx.skeleton;
     SkeletonGroup const* group = skeleton.get_group(overrides.group_name);
     if (group == nullptr || group->freeflyer_joint.empty() || group->ref_marker.empty()) {
         throw std::runtime_error(fmt::format(
@@ -182,7 +233,35 @@ std::optional<std::string> run_one_stage(PersonContext& parent_ctx,
             "this skeleton",
             group->name, group->ref_marker));
     }
-    int const ref_marker_id = ref_it->second;
+    auto const reference = select_stage_reference(skeleton, ref_it->second, observed_marker_ids);
+    if (!reference) {
+        Marker const& configured = skeleton.markers()[ref_it->second];
+        std::string failure = fmt::format(
+            "stage '{}' not tracked: its reference marker '{}' has no observation in the "
+            "sequence, and no observed marker on joint '{}' lies within {:.0f} cm of it",
+            group->name, configured.name, skeleton.joints()[configured.joint_index].name,
+            100.0 * kMaxReferenceSubstituteDistanceM);
+        stage_writer.set_stage_status(group->name, "pending");
+        stage_writer.flush();
+        fmt::print(stderr, "Error: {}\n", failure);
+        return failure;
+    }
+    int const ref_marker_id = reference->marker_id;
+    if (ref_marker_id != ref_it->second) {
+        SkeletonGroup changed = *group;
+        changed.ref_marker = skeleton.markers()[ref_marker_id].name;
+        if (std::find(changed.markers.begin(), changed.markers.end(), changed.ref_marker) ==
+            changed.markers.end())
+            changed.markers.push_back(changed.ref_marker);
+        fmt::print(stderr,
+                   "Hierarchical stage '{}': ref_marker '{}' has no observation in the sequence; "
+                   "using '{}' on the same joint, {:.1f} cm from it\n",
+                   changed.name, group->ref_marker, changed.ref_marker,
+                   100.0 * reference->distance_m);
+        skeleton.add_group(changed.name, changed.joints, changed.markers, changed.freeflyer_joint,
+                           changed.ref_marker);
+        group = skeleton.get_group(changed.name);
+    }
 
     std::unordered_set<int> stage_marker_ids;
     for (auto const& name : group->markers) {
@@ -414,6 +493,25 @@ std::optional<std::string> run_one_stage(PersonContext& parent_ctx,
 
 }  // namespace
 
+std::optional<StageReference>
+select_stage_reference(Skeleton const& skeleton, int ref_marker_id,
+                       std::unordered_set<int> const& observed_marker_ids) {
+    if (observed_marker_ids.count(ref_marker_id) > 0)
+        return StageReference{ref_marker_id, 0.0};
+
+    auto const& markers = skeleton.markers();
+    Marker const& configured = markers[ref_marker_id];
+    std::optional<StageReference> best;
+    for (int i = 0; i < static_cast<int>(markers.size()); ++i) {
+        if (markers[i].joint_index != configured.joint_index || observed_marker_ids.count(i) == 0)
+            continue;
+        double const distance = (markers[i].local_pos - configured.local_pos).norm();
+        if (distance <= kMaxReferenceSubstituteDistanceM && (!best || distance < best->distance_m))
+            best = StageReference{i, distance};
+    }
+    return best;
+}
+
 std::optional<std::string> never_tracked_message(std::string const& stage_name, int tracked_steps,
                                                  int steps) {
     if (steps <= 0 || tracked_steps > 0)
@@ -437,9 +535,10 @@ run_hierarchical_child_stages(PersonContext& parent_ctx,
             "mode requires --smooth");
     }
 
+    auto const observed = sequence_marker_ids(parent_ctx, stage_overrides, db_path);
     for (auto const& stage : stage_overrides) {
-        if (auto failure =
-                run_one_stage(parent_ctx, stage, parent_smoothed, db_path, verbose, quiet))
+        if (auto failure = run_one_stage(parent_ctx, stage, parent_smoothed, observed, db_path,
+                                         verbose, quiet))
             failures.push_back(std::move(*failure));
     }
     return failures;

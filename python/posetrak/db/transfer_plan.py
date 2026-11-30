@@ -1,8 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Owned SQLite row snapshots and validated policy transfer closure."""
+"""Which rows belong to a transfer: owned SQLite row snapshots and their closure.
+
+A policy transfer holds complete rows and refuses anything missing. A table copy
+accepts sources of other schema versions with missing or unreadable data; its
+snapshots hold the rowid and the non-BLOB columns, the writer reads the rows
+from the source as it copies them, and what cannot be carried is listed.
+"""
 
 from dataclasses import dataclass
+from functools import cache
 import math
 import sqlite3
 import struct
@@ -38,6 +45,8 @@ class TableSnapshot:
     columns: tuple[str, ...]
     primary_key: tuple[str, ...]
     rows: tuple[tuple[object, ...], ...]
+    # Table copy only: all source columns. ``rows`` then holds ``columns`` of each row.
+    stored: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +58,9 @@ class TransferPlan:
     capture_ids: tuple[str, ...]
     # Merged by content, unlike the rows of ``tables``; see ``copy_indexes``.
     video_indexes: tuple[BoundIndex, ...] = ()
+    table_copy: bool = False
+    # What the result will lack, as sentences for the user.
+    notes: tuple[str, ...] = ()
 
 
 REGISTRY_TABLES = frozenset(
@@ -162,6 +174,42 @@ SOFT_PARENTS = (
 )
 
 
+# Capture-level data that belongs to detection; a narrower table copy leaves it out.
+DETECTION_CHILDREN = frozenset({"seg_quality_runs", "dot_assignment_edits"})
+# Left in the source on purpose: the destination makes these choices itself.
+CHOICES = (
+    ("capture_sync_selections", "capture_id", "captures"),
+    ("trial_sync_config_pointers", "trial_id", "trials"),
+)
+
+
+def _foreign_keys(conn, table):
+    """The declared references of a table: (columns, parent, parent columns or None) each."""
+    groups = {}
+    for fk in conn.execute(f'PRAGMA foreign_key_list("{table}")'):
+        groups.setdefault(fk[0], []).append(fk)
+    found = []
+    for parts in groups.values():
+        parts.sort(key=lambda r: r[1])
+        found.append((tuple(p[3] for p in parts), parts[0][2], tuple(p[4] for p in parts)))
+    return found
+
+
+@cache
+def _current_foreign_keys():
+    """The references of the current session schema, by table."""
+    from .db import _REGISTRY_SCHEMA_SQL, _SESSION_SCHEMA_SQL
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        for schema in (_REGISTRY_SCHEMA_SQL, _SESSION_SCHEMA_SQL):
+            conn.executescript(schema.read_text(encoding="utf-8"))
+        tables = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        return {table: _foreign_keys(conn, table) for table, in tables}
+    finally:
+        conn.close()
+
+
 def _select(conn, table, predicate="1", values=(), columns=None):
     # The transfer storage reader is the explicit raw-anchor copy exception.
     from .trial_export import _snapshot_rows
@@ -170,10 +218,17 @@ def _select(conn, table, predicate="1", values=(), columns=None):
 
 
 class _Closure:
-    def __init__(self, conn):
+    def __init__(self, conn, *, table_copy=False, skip=frozenset()):
         self.conn = conn
+        self.table_copy = table_copy
+        self.skip = skip
         self.schema = {}
+        self.stored = {}
         self.rows = {}
+        self.fetched = {}
+        self.unreadable = {}  # table -> error
+        self.named = {}  # unreadable table -> ids that other rows or the selection name
+        self.dangling = {}  # (child, parent) -> referred values the source has no row for
         self.available = {
             r[0]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -184,32 +239,48 @@ class _Closure:
             raise TransferError(f"Missing dependency table: {table}", table=table)
         if table not in self.schema:
             info = list(self.conn.execute(f'PRAGMA table_info("{table}")'))
+            columns = tuple(r[1] for r in info)
+            if self.table_copy:
+                self.stored[table] = columns
+                columns = ("rowid",) + tuple(r[1] for r in info if r[2].upper() != "BLOB")
             self.schema[table] = (
-                tuple(r[1] for r in info),
+                columns,
                 tuple(r[1] for r in sorted(info, key=lambda r: r[5]) if r[5]),
             )
         return self.schema[table][0]
 
     def add(self, table, predicate="1", values=(), *, required=False):
-        cols = self.columns(table)
-        found = _select(self.conn, table, predicate, values)
-        if required and not found:
+        """Take the matching rows; returns whether there are any."""
+        columns = self.columns(table)
+        key = (table, predicate, values)
+        if key not in self.fetched:
+            try:
+                found = _select(self.conn, table, predicate, values,
+                                columns if self.table_copy else None)
+            except sqlite3.DatabaseError as error:
+                if not self.table_copy:
+                    raise
+                self.unreadable[table] = error
+                found = ()
+            self.rows.setdefault(table, set()).update(found)
+            self.fetched[key] = bool(found)
+        if required and not self.fetched[key]:
             raise TransferError(
                 f"Missing dependency row in {table}: {values}",
                 table=table,
                 key=tuple(values),
             )
-        bucket = self.rows.setdefault(table, set())
-        bucket.update(tuple(row) for row in found)
+        return self.fetched[key]
 
     def values(self, table, field):
+        named = self.named.get(table, set()) if field == "id" else set()
         if not self.rows.get(table):
-            return set()
+            return set(named)
         columns = self.columns(table)
         if field not in columns:
-            return set()
+            return set(named)
         i = columns.index(field)
-        return {r[i] for r in self.rows[table] if r[i] is not None}
+        return {r[i] for r in self.rows[table] if r[i] is not None} | named
 
     def select_values(self, table, field, values, *, required=False):
         if not values:
@@ -217,32 +288,77 @@ class _Closure:
         self.columns(table)
         for value in sorted(values, key=repr):
             self.add(table, f'"{field}"=?', (value,), required=required)
+            if field == "id" and table in self.unreadable:
+                self.named.setdefault(table, set()).add(value)
+
+    def refer(self, child, parent, fields, values):
+        """Follow one reference of ``child``; a table copy records a missing target."""
+        if parent not in self.available and not self.table_copy:
+            self.columns(parent)  # raises
+        predicate = " AND ".join(f'"{c}"=?' for c in fields)
+        found = (parent in self.available and set(fields) <= set(self.columns(parent))
+                 and self.add(parent, predicate, values, required=not self.table_copy))
+        if parent in self.unreadable:
+            if fields == ("id",):
+                self.named.setdefault(parent, set()).add(values[0])
+        elif not found:
+            self.dangling.setdefault((child, parent), set()).add(values)
+
+    def references(self, table):
+        """The references to follow: the source's, and for a table copy also the current
+        schema's, since an older source may not declare them all."""
+        found = _foreign_keys(self.conn, table)
+        if self.table_copy:
+            stored = set(self.stored[table])
+            declared = {columns for columns, _, _ in found}
+            found += [r for r in _current_foreign_keys().get(table, ())
+                      if set(r[0]) <= stored and r[0] not in declared]
+        return found
 
     def expand_parents(self):
         for table, rows in list(self.rows.items()):
             columns = self.columns(table)
-            groups = {}
-            for fk in self.conn.execute(f'PRAGMA foreign_key_list("{table}")'):
-                groups.setdefault(fk[0], []).append(fk)
-            for parts in groups.values():
-                parts.sort(key=lambda r: r[1])
-                parent = parts[0][2]
-                parent_cols = self.columns(parent)
-                pk = self.schema[parent][1]
-                for row in tuple(rows):
-                    values = tuple(row[columns.index(p[3])] for p in parts)
-                    if any(v is None for v in values):
-                        continue
-                    targets = tuple(p[4] or pk[i] for i, p in enumerate(parts))
-                    predicate = " AND ".join(f'"{c}"=?' for c in targets)
-                    self.add(parent, predicate, values, required=True)
+            for fields, parent, targets in self.references(table):
+                if not set(fields) <= set(columns):
+                    continue  # no reference runs through a BLOB column
+                if parent in self.available:
+                    self.columns(parent)
+                pk = self.schema.get(parent, ((), ("id",)))[1]
+                targets = tuple(t or pk[i] for i, t in enumerate(targets))
+                for values in {tuple(row[columns.index(c)] for c in fields) for row in rows}:
+                    if not any(v is None for v in values):
+                        self.refer(table, parent, targets, values)
         for child, field, parent in SOFT_PARENTS:
             values = self.values(child, field)
             if (child, field) == ("frame_cache_entries", "detection_run_id"):
                 # Unlinked cache entries use an empty-string sentinel, not NULL.
                 values.discard("")
-            if values:
-                self.select_values(parent, "id", values, required=True)
+            for value in sorted(values, key=repr):
+                self.refer(child, parent, ("id",), (value,))
+
+    def size(self):
+        return sum(map(len, self.rows.values())) + sum(map(len, self.named.values()))
+
+    def lacking(self):
+        """What a table copy leaves out of the result, as sentences."""
+        notes = []
+        for table in sorted(self.skip):
+            if table in self.unreadable:
+                notes.append(f"{table}: skipped; it could not be read, so rows that are only "
+                             "reachable through it may be missing as well")
+            elif table in INDEX_TABLES:
+                notes.append(f"{table}: skipped; no video index is carried")
+            elif table in self.available:
+                notes.append(f"{table}: skipped; {len(self.rows.get(table, ()))} rows not carried")
+            else:
+                notes.append(f"{table}: skipped; the source has no such table")
+        if "capture_videos" in self.skip:
+            notes.append("video indexes: not carried without capture_videos")
+        for (child, parent), values in sorted(self.dangling.items()):
+            if child not in self.skip and parent not in self.skip:
+                notes.append(f"{child}: refers to {len(values)} {parent} rows that the source "
+                             "does not have")
+        return notes
 
 
 def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
@@ -372,20 +488,32 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
         raise TransferError(f"Invalid policy transfer dependency: {error}") from error
 
 
-def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=False):
-    """Resolve semantic children and relational parents until no row is added."""
+def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=False,
+                table_copy=False):
+    """Resolve semantic children and relational parents until no row is added.
+
+    A table copy takes the captures, trials, runs and sequences of ``roots`` as
+    they are; a policy transfer widens each capture to everything in its scope.
+    """
     from .db import SESSION_SCHEMA_VERSION
 
-    if conn.execute("PRAGMA user_version").fetchone()[0] != SESSION_SCHEMA_VERSION:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if not table_copy and version != SESSION_SCHEMA_VERSION:
         raise TransferError("Unsupported source schema version", code="schema_mismatch")
-    graph = _Closure(conn)
+    graph = _Closure(conn, table_copy=table_copy,
+                     skip=frozenset(skip_tables) if table_copy else frozenset())
+    children = CHILDREN
+    if table_copy:
+        children += (("session_cameras", "session_id", "mocap_sessions", "id"),)
+        if scope not in {"full", "detection-only"}:
+            children = tuple(c for c in children if c[0] not in DETECTION_CHILDREN)
     try:
         for root in roots:
-            graph.select_values(root.table, "id", set(root.ids), required=True)
+            graph.select_values(root.table, "id", set(root.ids), required=not table_copy)
         loaded = {}
         while True:
-            size = sum(map(len, graph.rows.values()))
-            for table, field, parent, pfield in CHILDREN:
+            size = graph.size()
+            for table, field, parent, pfield in children:
                 values = graph.values(parent, pfield)
                 if (
                     values
@@ -393,84 +521,122 @@ def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=Fa
                     and field in graph.columns(table)
                 ):
                     graph.select_values(table, field, values)
-            if scope != "capture-only":
-                graph.select_values(
-                    "trials", "capture_id", graph.values("captures", "id")
-                )
-            if scope in {"full", "detection-only"}:
-                for table in ("detection_runs", "pose_observation_sequences"):
-                    graph.select_values(
-                        table, "shot_id", graph.values("captures", "id")
-                    )
-            if scope == "full":
-                graph.select_values(
-                    "tracking_runs",
-                    "observation_sequence_id",
-                    graph.values("pose_observation_sequences", "id"),
-                )
             if include_cache:
                 graph.select_values(
                     "frame_cache_entries",
                     "shot_video_id",
                     graph.values("capture_videos", "id"),
                 )
-            for key in graph.values("sync_configs", "id") - loaded.keys():
-                value = _load_config(SyncConfigRepository(conn),key)
-                loaded[key] = value
-                if isinstance(value, PolicyConfig):
-                    for video in value.configuration.videos:
-                        graph.select_values(
-                            "sync_frame_ledgers", "id", {video.ledger.id}, required=True
-                        )
-                        graph.select_values(
-                            "sync_index_translations",
-                            "id",
-                            {t.id for t in video.ledger.translations},
-                            required=True,
-                        )
-            graph.expand_parents()
-            sessions = graph.values("mocap_sessions", "id")
-            cameras = graph.values("camera_instances", "id")
-            for session in sessions:
-                for camera in cameras:
-                    graph.add(
-                        "session_cameras",
-                        "session_id=? AND camera_instance_id=?",
-                        (session, camera),
+            if not table_copy:
+                if scope != "capture-only":
+                    graph.select_values(
+                        "trials", "capture_id", graph.values("captures", "id")
                     )
-            if sum(map(len, graph.rows.values())) == size:
+                if scope in {"full", "detection-only"}:
+                    for table in ("detection_runs", "pose_observation_sequences"):
+                        graph.select_values(
+                            table, "shot_id", graph.values("captures", "id")
+                        )
+                if scope == "full":
+                    graph.select_values(
+                        "tracking_runs",
+                        "observation_sequence_id",
+                        graph.values("pose_observation_sequences", "id"),
+                    )
+                for key in graph.values("sync_configs", "id") - loaded.keys():
+                    value = _load_config(SyncConfigRepository(conn),key)
+                    loaded[key] = value
+                    if isinstance(value, PolicyConfig):
+                        for video in value.configuration.videos:
+                            graph.select_values(
+                                "sync_frame_ledgers", "id", {video.ledger.id}, required=True
+                            )
+                            graph.select_values(
+                                "sync_index_translations",
+                                "id",
+                                {t.id for t in video.ledger.translations},
+                                required=True,
+                            )
+            graph.expand_parents()
+            if "session_cameras" in graph.available:
+                for session in graph.values("mocap_sessions", "id"):
+                    for camera in graph.values("camera_instances", "id"):
+                        graph.add(
+                            "session_cameras",
+                            "session_id=? AND camera_instance_id=?",
+                            (session, camera),
+                        )
+            if graph.size() == size:
                 break
+        broken = sorted(graph.unreadable.keys() - graph.skip)
+        if broken:
+            details = "; ".join(f"{t}: {graph.unreadable[t]}" for t in broken)
+            raise TransferError(
+                f"Cannot read {details}. Nothing was written. "
+                f"--skip-tables {','.join(sorted(graph.skip | set(broken)))} leaves them out.",
+                code="unreadable", table=broken[0],
+            )
         config_ids = tuple(sorted(graph.values("sync_configs", "id")))
         sequence_ids = tuple(sorted(graph.values("pose_observation_sequences", "id")))
         capture_ids = tuple(sorted(graph.values("captures", "id")))
-        validate_inputs(conn, config_ids, sequence_ids, capture_ids)
-        for table in skip_tables:
-            if graph.rows.get(table):
-                raise TransferError(
-                    f"Cannot skip required policy dependency table {table}",
-                    code="incomplete_skip",
-                    table=table,
-                )
-        tables = tuple(
-            TableSnapshot(table, *graph.schema[table], tuple(sorted(rows, key=repr)))
-            for table, rows in sorted(graph.rows.items())
-            if rows
-        )
+        notes = []
+        if table_copy:
+            notes = graph.lacking()
+        else:
+            validate_inputs(conn, config_ids, sequence_ids, capture_ids)
+            for table in skip_tables:
+                if graph.rows.get(table):
+                    raise TransferError(
+                        f"Cannot skip required policy dependency table {table}",
+                        code="incomplete_skip",
+                        table=table,
+                    )
+        for table, column, owner in CHOICES:
+            ids = graph.values(owner, "id")
+            if table in graph.available and table not in graph.skip and ids:
+                marks = ",".join("?" * len(ids))
+                count = len(_select(conn, table, f'"{column}" IN ({marks})', tuple(ids)))
+                if count:
+                    notes.append(f"{table}: {count} rows not carried; choose the synchronization "
+                                 "again in the destination")
+        tables = []
+        for table, rows in sorted(graph.rows.items()):
+            if rows and table not in graph.skip:
+                columns, primary_key = graph.schema[table]
+                if table_copy:
+                    # The first value is the rowid, so this keeps the source order.
+                    ordered = sorted(rows, key=lambda r: r[0])
+                else:
+                    at = tuple(columns.index(c) for c in primary_key)
+                    ordered = sorted(rows, key=lambda r: repr(tuple(r[i] for i in at) or r))
+                tables.append(TableSnapshot(table, columns, primary_key, tuple(ordered),
+                                            graph.stored.get(table, ())))
         video_indexes = ()
-        if not set(skip_tables) & set(INDEX_TABLES):
-            video_indexes = read_bound_indexes(conn, graph.values("capture_videos", "id"))
+        if not set(skip_tables) & set(INDEX_TABLES) and "capture_videos" not in graph.skip:
+            try:
+                video_indexes = read_bound_indexes(conn, graph.values("capture_videos", "id"))
+            except (ValueError, sqlite3.DatabaseError) as error:
+                if not table_copy:
+                    raise
+                raise TransferError(
+                    f"Cannot read the video indexes: {error}. Nothing was written. "
+                    "--skip-tables video_index_frames leaves them out.",
+                    code="unreadable", table="capture_video_indexes",
+                ) from error
         return TransferPlan(
-            conn.execute("PRAGMA user_version").fetchone()[0],
-            tables,
+            version,
+            tuple(tables),
             config_ids,
             sequence_ids,
             capture_ids,
             video_indexes,
+            table_copy,
+            tuple(notes),
         )
     except TransferError:
         raise
     except (ValueError, sqlite3.DatabaseError, KeyError, TypeError) as error:
-        raise TransferError(f"Cannot plan policy transfer: {error}") from error
+        raise TransferError(f"Cannot plan transfer: {error}") from error
 
 
 def validate_destination(conn, plan, *, registry=False):
@@ -533,12 +699,18 @@ def validate_destination(conn, plan, *, registry=False):
                 )
 
 
-def build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=False):
+def build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=False,
+               table_copy=False):
     """Hold one read snapshot and preserve the caller's existing transaction."""
     conn.execute("SAVEPOINT posetrak_transfer_read")
     try:
         return _build_plan(
-            conn, roots, scope, skip_tables=skip_tables, include_cache=include_cache
+            conn, roots, scope, skip_tables=skip_tables, include_cache=include_cache,
+            table_copy=table_copy,
         )
     finally:
-        conn.execute("RELEASE posetrak_transfer_read")
+        try:
+            conn.execute("RELEASE posetrak_transfer_read")
+        except sqlite3.DatabaseError:
+            # A read of a damaged page leaves a savepoint that cannot be released.
+            conn.rollback()

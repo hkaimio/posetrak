@@ -27,7 +27,6 @@ from posetrak.db.trial_export import (
     AnchorSpec,
     ExportScope,
     export_trials,
-    prepare_policy_transfer,
     import_trials,
     open_source_readonly,
 )
@@ -619,8 +618,7 @@ def cmd_export(
             click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
         click.echo("", err=True)
 
-        # Validate the complete source plan before creating any staged output.
-        prepare_policy_transfer(src, anchor, resolved_scope, skip_tables=skip_set, include_cache=include_cache)
+        # A refused transfer discards the staged output.
         if not dry_run:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             staging = tempfile.TemporaryDirectory(prefix=f".{output_path.name}.transfer-", dir=output_path.parent)
@@ -655,6 +653,7 @@ def cmd_export(
             click.echo(f"  {t.table}: {t.error}", err=True)
     else:
         click.echo(f"Done. {result.total_rows} rows {'would be ' if dry_run else ''}copied.", err=True)
+    _echo_notes(result)
 
     sys.exit(0 if result.success else 1)
 
@@ -744,8 +743,16 @@ def cmd_import(
             click.echo(f"  {t.table}: {t.error}", err=True)
     else:
         click.echo(f"Done. {result.total_rows} rows {'would be ' if dry_run else ''}imported.", err=True)
+    _echo_notes(result)
 
     sys.exit(0 if result.success else 1)
+
+
+def _echo_notes(result) -> None:
+    if result.notes:
+        click.echo("Not carried, or kept as the destination had it:", err=True)
+        for note in result.notes:
+            click.echo(f"  {note}", err=True)
 
 
 def _open_transfer_destination(path, *, readonly=False):

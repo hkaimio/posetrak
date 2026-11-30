@@ -120,3 +120,34 @@ def test_menu_action_changes_the_clicked_item_and_keeps_the_selection(
     assert tree.currentItem().data(0, session_tree._ID) == "one"
     assert announced == []
     conn.close()
+
+
+def test_a_click_after_a_reload_shows_the_selected_item_again(qapp, shown, menus, tmp_path):
+    window, tree, announced = shown
+    conn = create_session(tmp_path / "session.db")
+    conn.execute("INSERT INTO mocap_sessions(id,recorded_at) VALUES ('s','2026-01-01')")
+    for number, capture in enumerate(("one", "two"), 1):
+        conn.execute("INSERT INTO captures(id,session_id,capture_number) VALUES (?,'s',?)",
+                     (capture, number))
+    tree.load(conn)
+
+    def click(capture, button=LEFT):
+        items = {i.data(0, session_tree._ID): i for i in session_tree._iter_items(tree)}
+        _click(qapp, window, tree, items[capture], button)
+
+    click("one")
+    click("one")
+    assert announced == ["one"]
+
+    tree.reload()
+    assert announced == ["one"]
+    click("one", RIGHT)
+    assert announced == ["one"]
+    click("one")
+    click("one")
+    assert announced == ["one", "one"]
+
+    tree.reload()
+    click("two")
+    assert announced == ["one", "one", "two"]
+    conn.close()

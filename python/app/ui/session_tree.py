@@ -61,6 +61,8 @@ class SessionTreeWidget(QTreeWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._on_context_menu)
         self.currentItemChanged.connect(self._on_item_changed)
+        self.itemClicked.connect(self._on_item_clicked)
+        self._kept_over_reload = False  # the current item's panel may be older than the tree
         self._conn: sqlite3.Connection | None = None
         self._filter = ""
 
@@ -78,7 +80,8 @@ class SessionTreeWidget(QTreeWidget):
         self.clear()
 
     def reload(self) -> None:
-        """Rebuild the items. The current item stays current without being announced as a new selection."""
+        """Rebuild the items. The current item stays current without being announced as a new selection;
+        the next click on it announces it, so that its panel can be brought up to date."""
         selected_id = self._current_id()
         blocked = self.blockSignals(True)
         self.clear()
@@ -87,6 +90,7 @@ class SessionTreeWidget(QTreeWidget):
             self.set_filter(self._filter)
             self._restore_selection(selected_id)
         self.blockSignals(blocked)
+        self._kept_over_reload = self.currentItem() is not None
 
     def set_filter(self, text: str) -> None:
         """Show only the items whose label or id contains *text* (case-insensitive), their ancestors and, for a
@@ -327,6 +331,7 @@ class SessionTreeWidget(QTreeWidget):
     def _on_item_changed(self, current: QTreeWidgetItem, _prev) -> None:
         if current is None:
             return
+        self._kept_over_reload = False
         kind = current.data(0, _KIND)
         if not isinstance(kind, ItemKind):
             kind = ItemKind(kind)
@@ -346,6 +351,11 @@ class SessionTreeWidget(QTreeWidget):
         elif kind == ItemKind.TRACKING_RUN:
             self.tracking_run_selected.emit(item_id)
         self.selection_changed.emit(kind.value, item_id)
+
+    def _on_item_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        # A click that changes the current item has already announced it.
+        if self._kept_over_reload:
+            self._on_item_changed(item, item)
 
     def _current_id(self) -> str | None:
         item = self.currentItem()

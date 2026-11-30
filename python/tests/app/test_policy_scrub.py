@@ -3,8 +3,11 @@
 """Capture scrubber on policy-timed captures."""
 import numpy as np
 import pytest
+from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QCheckBox
 
-from app.setup.multi_video_scrubber import MultiVideoScrubber
+from app.setup.multi_video_scrubber import MultiVideoScrubber, opening_time
 from app.setup.policy_scrub import PolicyScrubber, capture_sync_config
 from app.ui.content_panels import CapturePanel, _NewTrialDialog
 from posetrak.db.db import create_session
@@ -113,7 +116,21 @@ def test_slider_includes_unqualified_frames_at_both_ends(policy_panel):
     low, high = scrubber.time_range_s
     assert low == 0.0
     assert high == pytest.approx(_OFFSET_B + (_FRAMES - 1) / _RATE, abs=1e-3)
-    assert scrubber.current_timestamp == low
+
+
+def test_opens_at_the_first_time_every_camera_has_a_picture(qapp, policy_panel):
+    scrubber = policy_panel[0]._scrubber
+    assert scrubber.current_timestamp == pytest.approx(_OFFSET_B, abs=1e-3)
+    assert scrubber.current_frames == [30, 0]
+
+
+@pytest.mark.parametrize("spans, expected", [
+    ([(0.0, 10.0), (2.0, 12.0), (1.0, 9.0)], 2.0),       # all three
+    ([(0.0, 1.0), (2.0, 5.0), (3.0, 6.0)], 3.0),         # never all: most pictures
+    ([(0.0, 1.0), (2.0, 3.0)], 0.0),                     # never two: the earliest
+])
+def test_opening_time(spans, expected):
+    assert opening_time(spans) == expected
 
 
 def test_each_camera_shows_its_native_frame_at_the_shared_time(qapp, policy_panel, videos):
@@ -123,8 +140,10 @@ def test_each_camera_shows_its_native_frame_at_the_shared_time(qapp, policy_pane
     assert scrubber.current_frames == [70, 40]  # 0.25 s is 30 frames
     for cell, video_id, ordinal in zip(scrubber._cells, ("video-a", "video-b"), (70, 40)):
         assert np.array_equal(cell._frame, videos[video_id][2][ordinal])
-    assert _labels(scrubber) == [f"video-a · 70 / {_FRAMES - 1} · observed",
-                                 f"video-b · 40 / {_FRAMES - 1} · observed"]
+    assert [cell.tag for cell in scrubber._cells] == ["video-a · frame 70", "video-b · frame 40"]
+    assert [(cell.badge, cell.notice) for cell in scrubber._cells] == [("", "")] * 2
+    assert scrubber._cells[0].toolTip().startswith(
+        f"video-a · 70 / {_FRAMES - 1} · wand seen\nRecorded 0.000")
 
 
 def test_unqualified_frames_are_shown_and_labelled(qapp, policy_panel):
@@ -132,7 +151,8 @@ def test_unqualified_frames_are_shown_and_labelled(qapp, policy_panel):
     scrubber.seek_synced(_OFFSET_B + 110 / _RATE)
     _wait_frames(qapp, scrubber)
     assert scrubber.current_frames == [140, 110]
-    assert _labels(scrubber)[1].endswith("unqualified timing estimate (outside tested envelope)")
+    assert "· estimated, long gap\n" in scrubber._cells[1].toolTip()
+    assert scrubber._cells[1].badge == ""  # estimated timing is no exception
     assert scrubber._cells[1]._frame is not None
 
 
@@ -141,8 +161,13 @@ def test_camera_without_a_frame_says_no_frame(qapp, policy_panel):
     scrubber.seek_synced(20 / _RATE)  # before camera b starts
     _wait_frames(qapp, scrubber)
     assert scrubber.current_frames == [20, None]
-    assert _labels(scrubber)[1] == "video-b · no frame"
+    assert scrubber._cells[1].tag == "video-b"
+    assert scrubber._cells[1].notice == "No picture: this camera starts at 0.250 s, in 0.083 s"
     assert scrubber._cells[1]._frame is None
+    scrubber.seek_synced(scrubber.time_range_s[0])  # no frame still, a longer wait
+    assert scrubber._cells[1].notice.endswith("in 0.2 s")
+    scrubber.seek_synced(scrubber.time_range_s[1])
+    assert scrubber._cells[0].notice == "No picture: this camera ended at 1.242 s"
 
 
 def test_stepping_moves_native_ordinals(qapp, policy_panel):
@@ -157,7 +182,56 @@ def test_stepping_moves_native_ordinals(qapp, policy_panel):
     scrubber._on_cell_slider_moved(0, 5)  # unqualified frame, before camera b
     _wait_frames(qapp, scrubber)
     assert scrubber.current_frames == [5, None]
-    assert _labels(scrubber)[0].endswith("unqualified timing estimate (outside tested envelope)")
+    assert "estimated, long gap" in scrubber._cells[0].toolTip()
+
+
+def test_footage_bar_shows_what_each_camera_recorded_and_a_click_goes_there(
+        qapp, policy_panel):
+    panel = policy_panel[0]
+    scrubber = panel._scrubber
+    panel.resize(1000, 600)
+    panel.show()
+    cell_a, cell_b = scrubber._cells
+    low, high = scrubber.time_range_s
+    assert cell_a.footage == pytest.approx((0.0, (_FRAMES - 1) / _RATE / high, _OFFSET_B / high),
+                                           abs=1e-3)
+    assert cell_b.footage[:2] == pytest.approx((_OFFSET_B / high, 1.0), abs=1e-3)
+
+    bar = cell_b.footage_rect()
+    QTest.mouseClick(cell_b, Qt.MouseButton.LeftButton, pos=QPoint(bar.right(), bar.center().y()))
+    assert scrubber.current_timestamp == pytest.approx(high)
+    assert cell_a.footage[2] == cell_b.footage[2] == 1.0
+    assert scrubber.focused_cell == 1
+    # A click on the picture above the bar only focuses the camera.
+    QTest.mouseClick(cell_a, Qt.MouseButton.LeftButton, pos=cell_a.rect().center())
+    assert scrubber.current_timestamp == pytest.approx(high) and scrubber.focused_cell == 0
+
+
+def test_one_slider_replaces_the_camera_sliders_until_asked_for(qapp, tmp_path, videos):
+    conn = _session(tmp_path, videos)
+    _import_policy(conn, videos)
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db", settings=settings)
+    try:
+        panel._scrubber.load_timing()
+        rows = panel._scrubber._slider_rows
+        assert all(row.isHidden() for row in rows)
+        assert all(label.isHidden() for label in panel._scrubber._frame_labels)
+        box, = [b for b in panel.findChildren(QCheckBox) if b.text() == "Show under each picture"]
+        panel.resize(1000, 700)
+        panel.show()
+        panel._sections.open_section("advanced")
+        qapp.processEvents()
+        QTest.mouseClick(box, Qt.MouseButton.LeftButton)
+        assert not any(row.isHidden() for row in rows)
+    finally:
+        panel.shutdown()
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db", settings=settings)
+    try:  # remembered
+        assert not any(row.isHidden() for row in panel._scrubber._slider_rows)
+    finally:
+        panel.shutdown()
+        conn.close()
 
 
 def test_changed_video_is_refused_in_the_cell(qapp, tmp_path, videos):
@@ -171,7 +245,7 @@ def test_changed_video_is_refused_in_the_cell(qapp, tmp_path, videos):
         panel._scrubber.load_timing()
         panel._scrubber.seek_synced(_OFFSET_B + 40 / _RATE)
         _wait_frames(qapp, panel._scrubber)
-        assert "differs from the file" in _labels(panel._scrubber)[0]
+        assert "differs from the file" in panel._scrubber._cells[0].notice
         assert panel._scrubber._cells[0]._frame is None
         assert panel._scrubber._cells[1]._frame is not None
     finally:
@@ -212,6 +286,13 @@ def test_legacy_capture_keeps_the_anchor_scrubber(qapp, tmp_path, videos):
     try:
         assert type(panel._scrubber) is MultiVideoScrubber
         assert panel._scrubber.sync_table.lookup(0.5, "video-a") == 60
+        assert all(row.isHidden() for row in panel._scrubber._slider_rows)
+        panel._scrubber.seek_synced(0.5)
+        assert panel._scrubber._cells[0].tag == "video-a · frame 60"
+        assert panel._scrubber._cells[0].footage[:2] == (0.0, 1.0)
+        panel._scrubber.seek_synced(5.0)  # the anchors would extrapolate to the last frame
+        assert panel._scrubber._cells[0].notice == "No picture: this camera ended at 1.242 s"
+        assert panel._scrubber._cells[0]._frame is None
     finally:
         panel.shutdown()
         conn.close()
@@ -230,12 +311,12 @@ def test_refresh_follows_the_selected_configuration(qapp, tmp_path, videos):
         shown = panel._scrubber
         panel._refresh_sync()
         assert panel._scrubber is shown  # unchanged timing is not reloaded
-        assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is shown
+        assert panel._scrubber.parentWidget().layout().indexOf(shown) >= 0
         conn.execute("UPDATE capture_sync_selections SET sync_config_id='legacy'")
         panel._refresh_sync()
         assert type(panel._scrubber) is MultiVideoScrubber
         assert panel._scrubber.sync_table is not None
-        assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is panel._scrubber
+        assert panel._scrubber.parentWidget().layout().indexOf(panel._scrubber) >= 0
     finally:
         panel.shutdown()
         conn.close()
@@ -306,7 +387,7 @@ def test_choosing_a_config_reloads_the_scrubber_and_keeps_the_marks(
     _wait_frames(qapp, shown)
 
     assert shown is not scrubber and shown.config_id == child
-    assert panel._scrubber.parentWidget().layout().itemAt(1).widget() is shown
+    assert panel._scrubber.parentWidget().layout().indexOf(shown) >= 0
     assert shown.time_range_s[1] == parent_end
     assert panel._start_s == start
     shown.seek_synced(shown.time_range_s[1])

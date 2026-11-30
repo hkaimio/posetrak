@@ -979,6 +979,7 @@ class CaptureSegmentationsSection(QWidget):
 
 
 _SECTION_KEY = "capture_page/section"
+_OWN_SLIDERS_KEY = "capture_page/own_sliders"
 _SECTION_HEIGHT_KEY = "capture_page/section_height"
 # Text lines of height the lists get beyond their smallest, until the user drags the divider.
 _SECTION_EXTRA_LINES = 4
@@ -1158,6 +1159,7 @@ class CapturePanel(QWidget):
         elif videos:
             cache = FrameCache(conn=None)
             self._scrubber = MultiVideoScrubber(cells, cache)
+            self._scrubber.set_own_sliders(self._own_sliders())
             self._video_view = self._scrubber
 
             # Load sync table into the scrubber so global time slider appears
@@ -1280,6 +1282,13 @@ class CapturePanel(QWidget):
         camera_row.addStretch()
         form.addRow("Camera of each video:", camera_row)
         form.addRow(build_default_config_row(self._conn, capture_id=self._capture_id))
+        sliders = QCheckBox("Show under each picture")
+        sliders.setChecked(self._own_sliders())
+        sliders.toggled.connect(self._set_own_sliders)
+        slider_row = QHBoxLayout()  # keeps the box as wide as its text, all of it clickable
+        slider_row.addWidget(sliders)
+        slider_row.addStretch()
+        form.addRow("One slider per camera:", slider_row)
 
         splitter = self._sections
         people_toggle = splitter.add_section("people", people)
@@ -1313,8 +1322,20 @@ class CapturePanel(QWidget):
         view = policy_capture_view(
             self._conn, timing, self._video_cells, self._open_create_wand_sync)
         self._scrubber = view if isinstance(view, PolicyScrubber) else None
+        if self._scrubber is not None:
+            self._scrubber.set_own_sliders(self._own_sliders())
         self._video_view = view
         return view
+
+    def _own_sliders(self) -> bool:
+        return self._settings is not None and self._settings.value(
+            _OWN_SLIDERS_KEY, False, type=bool)
+
+    def _set_own_sliders(self, shown: bool) -> None:
+        if self._settings is not None:
+            self._settings.setValue(_OWN_SLIDERS_KEY, shown)
+        if self._scrubber is not None:
+            self._scrubber.set_own_sliders(shown)
 
     def _update_timing_buttons(self, timing) -> None:
         """Enable the buttons that work with the timing shown, and say why not."""
@@ -1440,6 +1461,7 @@ class CapturePanel(QWidget):
             elif type(self._scrubber) is not MultiVideoScrubber:
                 def make_legacy_view():
                     self._scrubber = MultiVideoScrubber(self._video_cells, FrameCache(conn=None))
+                    self._scrubber.set_own_sliders(self._own_sliders())
                     self._video_view = self._scrubber
                     return self._scrubber
                 self._replace_video_view(make_legacy_view)

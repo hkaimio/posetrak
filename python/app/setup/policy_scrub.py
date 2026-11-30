@@ -37,7 +37,11 @@ from PySide6.QtGui import QImage, qRgba
 from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from app.pose.video_canvas import label_to_color
-from app.setup.multi_video_scrubber import _GLOBAL_SLIDER_TICKS_PER_S, MultiVideoScrubber
+from app.setup.multi_video_scrubber import (
+    _GLOBAL_SLIDER_TICKS_PER_S,
+    MultiVideoScrubber,
+    opening_time,
+)
 from app.setup.review_frame_reader import ReviewDecoder, ReviewReaderThread, ReviewReadError
 from posetrak.db.seg_revisions import FrameIdentity, MaskWindows, display_refusal, display_run
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository, UnsupportedSyncFormat
@@ -59,6 +63,8 @@ _PLAY_TICK_S = 1 / 30  # shortest time between two shown steps
 _PLAY_MAX_STEP_S = 0.1
 _PLAY_RATE_WINDOW_S = 2.0  # the achieved speed is measured over this long
 PLAY_TEXT, PAUSE_TEXT = "\u25b6 Play", "\u23f8 Pause"
+_SUPPORT_WORDS = {"observed": "wand seen", "predicted": "estimated",
+                  "unqualified": "estimated, long gap"}
 
 
 def describe_frame(timing, video_id, ordinal, count):
@@ -468,7 +474,8 @@ class PolicyScrubber(MultiVideoScrubber):
         self._seg_status.hide()
         for i in range(len(cells_info)):
             self._frame_labels[i].setWordWrap(True)
-            self._set_label(i, "loading timing")
+            self._set_label(i, "loading timing", notice="Loading timing\u2026")
+        self._update_slider_rows()
         self._status = QLabel("Loading timing…")
         self._status.setWordWrap(True)
         self.layout().addWidget(self._status)
@@ -481,6 +488,9 @@ class PolicyScrubber(MultiVideoScrubber):
 
     def _make_decoder(self):
         return _ReaderSet(self)
+
+    def _timed(self) -> bool:
+        return True  # shown only for a time map; no sliders appear while it loads
 
     @property
     def time_range_s(self):
@@ -497,29 +507,35 @@ class PolicyScrubber(MultiVideoScrubber):
         except ValueError as error:
             self._status.setText(f"Cannot show this capture's timing. {error}")
             for i in range(len(self._cells_info)):
-                self._set_label(i, "no timing")
+                self._set_label(i, "no timing", notice="No timing")
             return
         ledgers = {v.video_id: v.ledger for v in timing.policy.configuration.videos}
-        times = []
         for i, info in enumerate(self._cells_info):
             ledger = ledgers.get(info.shot_video_id)
             if ledger is None:
-                self._set_label(i, "not in the timing configuration")
+                self._set_label(i, "not in the timing configuration",
+                                notice="Not in the timing configuration")
                 continue
             self._lengths[i] = len(ledger.frames)
             self._sliders[i].setMaximum(self._lengths[i] - 1)
             self._decoder.add(i, ReviewDecoder(info.file_path, ledger))
             # Mapped time increases with the ordinal, so the first timed
             # frame from each end bounds the camera's span.
+            ends = []
             for ordinals in (range(self._lengths[i]), reversed(range(self._lengths[i]))):
                 for ordinal in ordinals:
                     time_s = timing.frame_to_global_time(ordinal, info.shot_video_id)
                     if time_s is not None:
-                        times.append(time_s)
+                        ends.append(time_s)
                         break
-        if not times:
-            self._status.setText("This timing configuration has no frames with a shared-time estimate.")
+            if ends:
+                self._spans[i] = (ends[0], ends[1])
+        spans = [span for span in self._spans if span is not None]
+        if not spans:
+            self._status.setText(
+                "This timing configuration has no frames with a shared-time estimate.")
             return
+        times = [t for span in spans for t in span]
         self._sync_table = timing
         low = math.ceil(min(times) * _GLOBAL_SLIDER_TICKS_PER_S)
         high = max(low, math.floor(max(times) * _GLOBAL_SLIDER_TICKS_PER_S))
@@ -531,7 +547,15 @@ class PolicyScrubber(MultiVideoScrubber):
         self._status.hide()
         if self.can_show_segmentation:
             self._find_segmentation()
-        self.seek_synced(self._range_s[0])
+        first = self._range_s[0]
+        if self.on_pictures:
+            # Rounded up to a slider step, so that the frame starting there is shown.
+            first = (math.ceil(opening_time(spans) * _GLOBAL_SLIDER_TICKS_PER_S)
+                     / _GLOBAL_SLIDER_TICKS_PER_S)
+        self.seek_synced(first)
+        for i, length in enumerate(self._lengths):
+            if length and self._current_frames[i] is None:
+                self._show_no_frame(i)
 
     # -- segmentation ---------------------------------------------------
 
@@ -577,7 +601,7 @@ class PolicyScrubber(MultiVideoScrubber):
                 continue
             overlay.set_mask(self._mask(i, ordinal) if checked else None)
             self._cells[i].update()
-            self._set_label(i, self._describe(i, ordinal))
+            self._show_frame_text(i, ordinal)
 
     # -- navigation -----------------------------------------------------
 
@@ -592,10 +616,10 @@ class PolicyScrubber(MultiVideoScrubber):
         self._playback.stop()
         self._seg_windows.clear()  # a seek shows the masks as they are now
         self._current_timestamp = timestamp_s
+        self._update_global_slider(timestamp_s)
         for i in range(len(self._cells_info)):
             if i != keep_cell and self._lengths[i]:
                 self._set_cell_frame(i, self._ordinal_at(i, timestamp_s))
-        self._update_global_slider(timestamp_s)
 
     def _go_to_ordinal(self, cell_idx, ordinal):
         """Show *ordinal* in one camera and move the others to its time."""
@@ -612,15 +636,15 @@ class PolicyScrubber(MultiVideoScrubber):
     def _set_cell_frame(self, cell_idx, frame_idx) -> None:
         if frame_idx == self._current_frames[cell_idx]:
             if frame_idx is None:
-                self._set_label(cell_idx, "no frame")
+                self._show_no_frame(cell_idx)
             return
         self._current_frames[cell_idx] = frame_idx
         if frame_idx is None:
             self._cells[cell_idx].clear_frame()
-            self._set_label(cell_idx, "no frame")
+            self._show_no_frame(cell_idx)
             return
         self._sliders[cell_idx].setValue(frame_idx)
-        self._set_label(cell_idx, self._describe(cell_idx, frame_idx, "loading"))
+        self._show_frame_text(cell_idx, frame_idx, "loading")
         self._decoder.request(cell_idx, frame_idx)
         self.frame_changed.emit(cell_idx, frame_idx)
 
@@ -667,6 +691,7 @@ class PolicyScrubber(MultiVideoScrubber):
 
     def _present_play(self, time_s) -> None:
         self._current_timestamp = time_s
+        self._update_global_slider(time_s)
         for i in range(len(self._cells_info)):
             if not self._lengths[i]:
                 continue
@@ -674,15 +699,14 @@ class PolicyScrubber(MultiVideoScrubber):
             self._current_frames[i] = ordinal
             if ordinal is None:
                 self._cells[i].clear_frame()
-                self._set_label(i, "no frame")
+                self._show_no_frame(i)
                 continue
             self._sliders[i].setValue(ordinal)
+            self._show_frame_text(i, ordinal)
             self._show_image(i, ordinal, self._play_images[i, ordinal])
-            self._set_label(i, self._describe(i, ordinal))
             self.frame_changed.emit(i, ordinal)
             for key in [k for k in self._play_images if k[0] == i and k[1] < ordinal]:
                 del self._play_images[key]
-        self._update_global_slider(time_s)
 
     def _show_play_status(self, text) -> None:
         self._play_status.setText(text)
@@ -705,22 +729,40 @@ class PolicyScrubber(MultiVideoScrubber):
     # -- display --------------------------------------------------------
 
     def _describe(self, cell_idx, ordinal, state=None):
-        text = describe_frame(self._sync_table, self._cells_info[cell_idx].shot_video_id,
-                              ordinal, self._lengths[cell_idx])
-        if self._seg_check.isChecked() and self._mask(cell_idx, ordinal) is None:
+        video = self._cells_info[cell_idx].shot_video_id
+        text = describe_frame(self._sync_table, video, ordinal, self._lengths[cell_idx])
+        if self.on_pictures:
+            estimate = self._sync_table.time_of_ordinal(video, ordinal)
+            if estimate.usable:
+                text = (f"{ordinal} / {self._lengths[cell_idx] - 1} \u00b7 "
+                        f"{_SUPPORT_WORDS[str(estimate.support_kind)]}")
+        if self._missing_mask(cell_idx, ordinal):
             text += " \u00b7 no mask"
         return f"{text} · {state}" if state else text
 
-    def _set_label(self, cell_idx, text):
-        self._frame_labels[cell_idx].setText(f"{self._cells_info[cell_idx].label} · {text}")
+    def _missing_mask(self, cell_idx, ordinal) -> bool:
+        return self._seg_check.isChecked() and self._mask(cell_idx, ordinal) is None
+
+    def _show_frame_text(self, cell_idx, ordinal, state=None, notice="") -> None:
+        badge = "" if notice else state or (
+            "no mask" if self._missing_mask(cell_idx, ordinal) else "")
+        self._set_label(cell_idx, self._describe(cell_idx, ordinal, state or notice or None),
+                        frame=ordinal, badge=badge, notice=notice)
+
+    def _show_no_frame(self, cell_idx) -> None:
+        self._set_label(cell_idx, "no frame", notice=self._outside_notice(
+            cell_idx, self._current_timestamp) or "No frame")
+
+    def _set_label(self, cell_idx, text, **shown):
+        super()._set_label(cell_idx, f"{self._cells_info[cell_idx].label} · {text}", **shown)
 
     def _on_frame_ready(self, cell_idx: int, frame_idx: int, img) -> None:
         if self._playback.awaits((cell_idx, frame_idx)):
             self._play_images[cell_idx, frame_idx] = img  # shown with the other cameras
             self._playback.arrived((cell_idx, frame_idx))
         if self._current_frames[cell_idx] == frame_idx:
+            self._show_frame_text(cell_idx, frame_idx)
             self._show_image(cell_idx, frame_idx, img)
-            self._set_label(cell_idx, self._describe(cell_idx, frame_idx))
 
     def _on_frame_failed(self, cell_idx: int, frame_idx: int, reason: str) -> None:
         if self._playback.awaits((cell_idx, frame_idx)):
@@ -728,7 +770,7 @@ class PolicyScrubber(MultiVideoScrubber):
                 f"{self._cells_info[cell_idx].label} frame {frame_idx}: {reason}")
         if self._current_frames[cell_idx] == frame_idx:
             self._cells[cell_idx].clear_frame()
-            self._set_label(cell_idx, self._describe(cell_idx, frame_idx, reason))
+            self._show_frame_text(cell_idx, frame_idx, notice=reason)
 
     def shutdown(self) -> None:
         self._load_timer.stop()

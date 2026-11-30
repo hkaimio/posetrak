@@ -44,6 +44,14 @@ from posetrak.calibration.wand_ground_frame import (
 STILL_CORNER_RADIUS_PX = 3.0
 STILL_CORNER_MINIMUM_FRAMES = 3
 
+# A stationary period is a placement of the wand that can be chosen as a floor
+# stop. Shorter holds are mostly pauses of a hand-held wand. Intervals overlapping
+# in time are one placement unless the triangulated wand moves further than this
+# between them, which a slow creep does.
+PERIOD_MINIMUM_HOLD_S = 2.0
+PERIOD_MINIMUM_CAMERAS = 2
+PERIOD_MAXIMUM_MOVE_M = 0.03
+
 
 class WandCalibrationRefusal(ValueError):
     """Raised when observations cannot produce an admissible wand candidate."""
@@ -907,6 +915,15 @@ def analyze_wand_capture(
                            "index_space_id": clock.videos[by_label[label]["video_id"]].ledger.id}
                           for label in labels],
     }
+    period_selection = select_stationary_stop_intersections(
+        selected_runs, clock, guards=guards, provisional_guard_s=provisional_guard_s,
+        minimum_run_s=PERIOD_MINIMUM_HOLD_S, minimum_cameras=PERIOD_MINIMUM_CAMERAS,
+    )
+    diagnostics["floor_observations"] = {"periods": _stationary_periods(
+        period_selection.intersections, scan_runs, clock,
+        {label: by_label[label]["video_id"] for label in labels},
+        body_corners, chosen.calibration,
+    )}
     diagnostics["ground_stop_proposal"] = ground_proposal
     diagnostics["coordinate_frame"] = "camera-origin"
     diagnostics["ground_frame"] = {"status": "not-produced", "reason": "no-ground-stop-confirmed"}
@@ -1006,16 +1023,21 @@ def analyze_wand_capture(
         capture_id, sync_config_id, candidate_calibration, start_s, end_s)
 
 
-def _interval_corners(samples, clock, video_id, start_s, end_s, markers):
-    """Per marker, its corners in every scanned frame inside a shared-clock interval."""
-    found = {marker: [] for marker in markers}
+def _interval_samples(samples, clock, video_id, start_s, end_s):
+    """Shared-clock time and sample of every scanned frame inside an interval."""
     for sample in samples:
         try:
             estimate = clock.time_for_frame(clock.address(video_id, sample.frame_idx))
         except (KeyError, ValueError, IndexError):
             continue
-        if not estimate.usable or estimate.time_s is None or not start_s <= estimate.time_s <= end_s:
-            continue
+        if estimate.usable and estimate.time_s is not None and start_s <= estimate.time_s <= end_s:
+            yield estimate.time_s, sample
+
+
+def _interval_corners(samples, clock, video_id, start_s, end_s, markers):
+    """Per marker, its corners in every scanned frame inside a shared-clock interval."""
+    found = {marker: [] for marker in markers}
+    for _, sample in _interval_samples(samples, clock, video_id, start_s, end_s):
         for detection in sample.detections:
             if detection.marker_id in found:
                 found[detection.marker_id].append(
@@ -1066,11 +1088,80 @@ def _still_wand_pose(stop, scan_runs, clock, video_ids, markers):
     return WandPoseInput(0, float(stop["representative_s"]), observations, {}, {}), note
 
 
+def _stationary_periods(intersections, scan_runs, clock, video_ids, markers, calibration):
+    """The wand placements of a take, in time order, as stored for choosing floor stops.
+
+    Corner pixels are the still positions over the whole span of the period, per
+    camera and marker; a corner without one is null. ``samples`` counts the
+    scanned frames that show the marker and ``frames`` names, per camera, the
+    scanned frame nearest the middle of the period. A period is usable when its
+    corners give a pose of the wand body.
+    """
+    def still_pose(cameras, start_s, end_s):
+        interval = {"cameras": cameras, "start_s": start_s, "end_s": end_s,
+                    "representative_s": (start_s + end_s) / 2}
+        return _still_wand_pose(interval, scan_runs, clock, video_ids, markers)
+
+    groups = []
+    for row in sorted(intersections, key=lambda item: (item.start_s, item.end_s, item.cameras)):
+        pose, _ = still_pose(row.cameras, row.start_s, row.end_s)
+        points = _triangulated_corners(pose, calibration, markers)
+        for group in reversed(groups):
+            shared = points.keys() & group["points"].keys()
+            moved = shared and np.mean([np.linalg.norm(points[key] - group["points"][key])
+                                        for key in shared]) > PERIOD_MAXIMUM_MOVE_M
+            if row.start_s <= group["end_s"] and not moved:
+                group["end_s"] = max(group["end_s"], row.end_s)
+                group["points"] = group["points"] or points
+                break
+        else:
+            groups.append({"start_s": row.start_s, "end_s": row.end_s, "points": points})
+
+    periods = []
+    for number, group in enumerate(sorted(groups, key=lambda item: item["start_s"]), 1):
+        start_s, end_s = group["start_s"], group["end_s"]
+        pose, note = still_pose(sorted(scan_runs), start_s, end_s)
+        frames, corners, counts = {}, {}, {}
+        for label, seen in pose.observations.items():
+            samples = [sample for run in scan_runs[label] for sample in run.samples]
+            video_id = video_ids[label]
+            _, nearest = min(_interval_samples(samples, clock, video_id, start_s, end_s),
+                             key=lambda item: abs(item[0] - pose.time_s))
+            frames[label] = {
+                "ordinal": int(nearest.frame_idx),
+                "pts": int(clock.videos[video_id].ledger.frames[nearest.frame_idx].pts)}
+            found = _interval_corners(samples, clock, video_id, start_s, end_s, markers)
+            counts[label] = {marker: len(found[marker]) for marker in seen}
+            corners[label] = {
+                marker: [None if np.isnan(corner).any() else corner.tolist() for corner in value]
+                for marker, value in seen.items()}
+        try:
+            _wand_body_points(pose, calibration, markers)
+            reason = None
+        except GroundFrameRefusal as exc:
+            reason = f"{exc}{note}"
+        periods.append({"id": number, "start_s": float(start_s), "end_s": float(end_s),
+                        "frames": frames, "corners": corners, "samples": counts,
+                        "usable": reason is None, "reason": reason})
+    return periods
+
+
 def _triangulated_reference_points(pose, calibration, body_corners):
     """Reconstruct rigid-body corners at a confirmed stop in the solved gauge."""
+    points = _triangulated_corners(pose, calibration, body_corners)
+    markers = [str(marker_id) for marker_id, _ in points]
+    if len(set(markers)) < 2:
+        raise GroundFrameRefusal("fewer than two wand markers can be triangulated from two cameras")
+    body_points = [np.asarray(body_corners[marker_id][corner], dtype=np.float64)
+                   for marker_id, corner in points]
+    return np.asarray(body_points), np.asarray(list(points.values())), markers
+
+
+def _triangulated_corners(pose, calibration, body_corners):
+    """{(marker, corner): point} of every corner two cameras place in front of them."""
     states = calibration.cameras
-    body_points, gauge_points, markers = [], [], []
-    for marker_id, corners in body_corners.items():
+    points = {}
+    for marker_id in body_corners:
         for corner_index in range(4):
             observations = {}
             for camera_label, marker_observations in pose.observations.items():
@@ -1089,12 +1180,17 @@ def _triangulated_reference_points(pose, calibration, body_corners):
             if any((states[label].R @ point + states[label].t.reshape(3))[2] <= 0
                    for label in observations):
                 continue
-            body_points.append(np.asarray(corners[corner_index], dtype=np.float64))
-            gauge_points.append(np.asarray(point, dtype=np.float64))
-            markers.append(str(marker_id))
-    if len(set(markers)) < 2:
-        raise GroundFrameRefusal("fewer than two wand markers can be triangulated from two cameras")
-    return np.asarray(body_points), np.asarray(gauge_points), markers
+            points[marker_id, corner_index] = np.asarray(point, dtype=np.float64)
+    return points
+
+
+def _wand_body_points(pose, calibration, body_corners):
+    """Body and triangulated corners of a pose that fits the rigid wand body."""
+    body_points, points, _ = _triangulated_reference_points(pose, calibration, body_corners)
+    residuals = fit_body_pose(body_points, points)[2]
+    if np.sqrt(np.mean(np.sum(residuals ** 2, axis=1))) > DEFAULT_MAX_BODY_FIT_RMS_M:
+        raise GroundFrameRefusal("the triangulated corners do not fit the wand body")
+    return body_points, points
 
 
 def _floor_check_poses(stops, calibration, body_corners):
@@ -1108,11 +1204,7 @@ def _floor_check_poses(stops, calibration, body_corners):
         try:
             if pose is None:
                 raise GroundFrameRefusal("not used in the camera solve")
-            body_points, gauge_points, _ = _triangulated_reference_points(
-                pose, calibration, body_corners)
-            residuals = fit_body_pose(body_points, gauge_points)[2]
-            if np.sqrt(np.mean(np.sum(residuals ** 2, axis=1))) > DEFAULT_MAX_BODY_FIT_RMS_M:
-                raise GroundFrameRefusal("the triangulated corners do not fit the wand body")
+            _, gauge_points = _wand_body_points(pose, calibration, body_corners)
         except GroundFrameRefusal as exc:
             not_checked.append({**stop, "reason": f"{exc}{note}"})
             continue

@@ -41,8 +41,11 @@ samples of its whole span; the single proposal list shows only the best-covered 
 creep can chain two positions, so a group is split when the triangulated wand moves by more than
 30 mm inside it.
 
-Corner pixels are averaged per camera and marker over the stationary samples of the period. A
-single frame carries the full detection noise (up to 5 px has been seen on a distant marker).
+Corner pixels are averaged per camera and marker over the stationary samples of the period, from
+every solve camera that has such samples in its span. A single frame carries the full detection
+noise (up to 5 px has been seen on a distant marker). The split compares the mean displacement of
+the triangulated corners an interval shares with the first judged interval of its group; an interval
+that shares none stays in the group. Periods split from a creep can overlap in time.
 
 ### What each stop shows
 
@@ -197,6 +200,12 @@ range and provisional flag.
 
 Pixels are in the coordinates the solve uses (distorted image pixels of the oriented frame). Tens
 of periods are a few tens of kilobytes.
+
+- `frames`: per camera, the scanned frame nearest the middle of the period, for a picture of it.
+- `corners`: a corner without a resting position (mean of the positions within 3 px of their median,
+  needing at least 3 frames and more than half of them) is `null`; a marker with none is left out.
+- `samples`: per camera and marker, the number of scanned frames in the period that show the marker;
+  a corner may be averaged over fewer.
 
 `ground_frame`, with a new `schema` value `posetrak.wand-ground-frame.v2`:
 

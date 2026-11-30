@@ -3,6 +3,7 @@
 """Floor stops through the capture analysis: synthetic detections, the real solver."""
 
 import itertools
+import json
 from types import SimpleNamespace
 
 import cv2
@@ -162,9 +163,13 @@ def analyze(tmp_path, monkeypatch, edit_frames):
         "VALUES('body','wand',?,'2026-01-01')",
         (yaml.safe_dump({"ground_reference": GROUND_REFERENCE}),))
     session.commit()
-    yield lambda **kwargs: service.analyze_wand_capture(
-        session, None, capture_id="cap1", sync_config_id="sync",
-        marker_body_definition_id="body", **kwargs)
+    def run(**kwargs):
+        return service.analyze_wand_capture(
+            session, None, capture_id="cap1", sync_config_id="sync",
+            marker_body_definition_id="body", **kwargs)
+
+    run.pixels, run.session = pixels, session
+    yield run
     session.close()
 
 
@@ -265,3 +270,59 @@ def test_a_stop_the_floor_check_cannot_use_is_named_with_the_reason(analyze, edi
     assert "cam-0 marker 52" in row["reason"]
     assert floor["status"] == "refused"
     assert floor["message"].startswith("Proposal 1 (0.00-4.00 s): fewer than two wand markers")
+
+
+def _periods(analysis):
+    return analysis.diagnostics["floor_observations"]["periods"]
+
+
+def test_every_analysis_stores_the_stationary_periods_with_still_corners(analyze, edit_frames):
+    edit_frames.append(_shift_corners("cam-0", range(FLOOR, FLOOR + 3), 12.0))
+
+    floor, stool = _periods(analyze())
+
+    assert (floor["id"], floor["start_s"], floor["end_s"]) == (1, 0.0, 4.0)
+    assert (stool["id"], stool["start_s"], stool["end_s"]) == (2, 30.0, 34.0)
+    assert floor["usable"] and floor["reason"] is None
+    assert sorted(floor["corners"]) == ["cam-0", "cam-1"]
+    assert sorted(stool["corners"]) == ["cam-0", "cam-1", "cam-2"]
+    # The middle of the period is 2.0 s, the fifth scanned frame.
+    assert floor["frames"]["cam-1"] == {"ordinal": FLOOR + 4, "pts": FLOOR + 4}
+    assert set(floor["samples"]["cam-0"].values()) == {SAMPLES}
+    # Three settling frames moved every corner of cam-0; the average ignores them.
+    np.testing.assert_allclose(floor["corners"]["cam-0"]["51"],
+                               analyze.pixels["cam-0", FLOOR + SAMPLES - 1]["51"])
+    json.dumps(floor, allow_nan=False)
+
+
+def test_a_period_whose_corners_give_no_wand_pose_is_stored_with_the_reason(analyze, edit_frames):
+    edit_frames.append(_shift_corners(
+        "cam-0", range(FLOOR, FLOOR + SAMPLES // 2), 40.0, markers={"52", "53", "56"}))
+    # One corner of marker 51 rests in two places in cam-1.
+    edit_frames.append(_shift_corners(
+        "cam-1", range(FLOOR, FLOOR + SAMPLES // 2),
+        np.array([[40.0], [0.0], [0.0], [0.0]]), markers={"51"}))
+
+    floor, stool = _periods(analyze())
+
+    assert stool["usable"]
+    assert not floor["usable"]
+    assert "fewer than two wand markers" in floor["reason"]
+    assert "52" not in floor["corners"]["cam-0"]
+    first, *others = floor["corners"]["cam-1"]["51"]
+    assert first is None and None not in others
+    json.dumps(floor, allow_nan=False)
+
+
+@pytest.mark.parametrize("height, expected", [
+    (1.0, [(0.0, 6.0)]),                # the same placement, seen by two overlapping intervals
+    (0.9, [(0.0, 4.0), (2.0, 6.0)]),    # the wand moved 10 cm between them
+])
+def test_overlapping_intervals_are_one_period_unless_the_wand_moved(
+        monkeypatch, request, height, expected):
+    monkeypatch.setitem(FLOOR_STOPS, STOOL,
+                        ([0.0, height, 0.0], ("cam-0", "cam-1", "cam-2"), 2.0))
+
+    periods = _periods(request.getfixturevalue("analyze")())
+
+    assert [(row["start_s"], row["end_s"]) for row in periods] == expected

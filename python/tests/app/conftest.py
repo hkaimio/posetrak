@@ -30,6 +30,18 @@ def stop_video_hashing():
         video_hasher().shutdown()
 
 
+@pytest.fixture()
+def no_sam2_model(monkeypatch):
+    """Click controllers are built without a SAM2 model; every segmentation panel builds one.
+
+    Building the model asks huggingface.co about the checkpoint (about 11 s per panel when the
+    request gets no answer; a download when the checkpoint is not cached) and puts 450 MB on the
+    GPU. A test's panel is never deleted, so it keeps that memory, and a few dozen panels need
+    more than the card has. A test of the model itself must not use this fixture.
+    """
+    monkeypatch.setattr("app.pose.cutie_click_controller._AVAILABLE", False)
+
+
 @pytest.fixture(scope="session")
 def qapp(qt_offscreen):
     """Session-scoped QApplication; re-uses an existing instance if present."""

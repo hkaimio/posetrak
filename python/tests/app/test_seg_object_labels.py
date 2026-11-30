@@ -23,6 +23,8 @@ from posetrak.detection.stale import stale_frames
 from tests.app.test_policy_detection import _Estimator, _policy_session
 from tests.app.test_policy_scrub import _legacy_config
 
+pytestmark = pytest.mark.usefixtures("no_sam2_model")
+
 _ORDINALS = range(45, 60)
 
 

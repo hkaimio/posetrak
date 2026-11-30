@@ -43,12 +43,11 @@ from app.setup.multi_video_scrubber import (
     opening_time,
 )
 from app.setup.review_frame_reader import ReviewDecoder, ReviewReaderThread, ReviewReadError
+from posetrak.db.capture_status import OLD_POLICY, capture_sync_config
 from posetrak.db.seg_revisions import FrameIdentity, MaskWindows, display_refusal, display_run
 from posetrak.db.sync_repository import POLICY, SyncConfigRepository, UnsupportedSyncFormat
 from posetrak.sync.policy_frames import PolicyFrames
 
-# Time map format written before the current one; no reader accepts it.
-OLD_POLICY = "policy-time-map-v1"
 _LOAD_DELAY_MS = 50  # lets the loading state paint before the UI thread is busy
 _KEPT_FRAMES = 8  # encoded frames per camera: stepping back and forth decodes nothing
 _JPEG_QUALITY = 90
@@ -77,23 +76,6 @@ def describe_frame(timing, video_id, ordinal, count):
     else:
         support = str(estimate.support_kind)
     return f"{ordinal} / {count - 1} · {support}"
-
-
-def capture_sync_config(conn, capture_id):
-    """Return (config id, format) of the capture's timing, or None without one.
-
-    The explicit selection wins; otherwise the oldest configuration is used.
-    """
-    row = conn.execute(
-        "SELECT c.id FROM capture_sync_selections s JOIN sync_configs c "
-        "ON c.id = s.sync_config_id AND c.shot_id = s.capture_id WHERE s.capture_id = ?",
-        (capture_id,),
-    ).fetchone() or conn.execute(
-        "SELECT id FROM sync_configs WHERE shot_id = ? ORDER BY rowid", (capture_id,)
-    ).fetchone()
-    if row is None:
-        return None
-    return row[0], SyncConfigRepository(conn)._header(row[0])[1]
 
 
 def timing_refusal(config) -> str:

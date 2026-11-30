@@ -32,6 +32,7 @@ from typing import Any, Protocol
 import cv2
 import numpy as np
 
+from posetrak.db.manage_person import persons_ordered_for_seg_run
 from posetrak.db.seg_revisions import mask_at, newest_closed_revision
 from posetrak.detection import stage_timing as st
 from posetrak.detection.backends import PersonDetection
@@ -176,6 +177,34 @@ def frame_boxes(
     return out
 
 
+#: Every n-th stored mask is read to find out whether a segmentation shows a person.
+_PERSON_MASK_STRIDE = 30
+
+
+def person_detection_refusal(conn: sqlite3.Connection, seg_quality_run_id: str) -> str | None:
+    """Why persons cannot be detected from a segmentation, or None if they can.
+
+    It needs a person label, and when it holds masks one of them has to show such a label. A segmentation without
+    masks is judged by its labels alone.
+    """
+    persons = persons_ordered_for_seg_run(conn, seg_quality_run_id)
+    labels = [i + 1 for i, name in enumerate(persons) if name]
+    if not labels:
+        return "it has no person label"
+    frames = conn.execute(
+        "SELECT shot_video_id, frame_idx FROM seg_masks_latest WHERE seg_quality_run_id=?"
+        " ORDER BY shot_video_id, frame_idx", (seg_quality_run_id,)).fetchall()
+    if not frames:
+        return None
+    # ponytail: sampled, so that a segmentation of objects only does not decode every mask; a person painted on
+    # fewer than _PERSON_MASK_STRIDE consecutive stored masks can be missed.
+    for video_id, frame_idx in frames[::_PERSON_MASK_STRIDE]:
+        mask = load_mask(conn, seg_quality_run_id, video_id, frame_idx)
+        if mask is not None and np.isin(mask, labels).any():
+            return None
+    return "none of its masks shows a person"
+
+
 class _ReadOnlyDb:
     """A read-only connection per thread to the database file of *conn* (decode threads read masks in parallel)."""
 
@@ -201,7 +230,8 @@ class MaskCoverage:
 
 
 class MaskBoxSource:
-    """Person boxes from the labels of a segmentation run: label ``i + 1`` is ``persons_ordered[i]``.
+    """Person boxes from the labels of a segmentation run: label ``i + 1`` is ``persons_ordered[i]``, and a label
+    with an empty name is not a person's and gets no box.
 
     Boxes are found on the mask at its stored resolution and scaled to the frame, instead of resizing the mask
     to the frame and scanning it per label. With *gate_margin_px* the person's mask, grown by that margin, is
@@ -220,7 +250,7 @@ class MaskBoxSource:
         self.seg_quality_run_id = seg_quality_run_id
         # Pinned for the whole run: a save made while the run goes on does not change what it reads.
         self.revision = newest_closed_revision(conn, seg_quality_run_id) if revision is None else revision
-        self._labels = list(range(1, len(persons_ordered) + 1))
+        self._labels = [i + 1 for i, name in enumerate(persons_ordered) if name]
         self._margin, self._work_width = gate_margin_px, work_width
         self._db = _ReadOnlyDb(conn)
         self.coverage: dict[str, MaskCoverage] = {}  # per video; each decode thread writes its own entry

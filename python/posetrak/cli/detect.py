@@ -399,9 +399,11 @@ def _run_pose_detection(
     try:
         if segmentation is not None:
             from posetrak.db.manage_person import persons_ordered_for_seg_run
-            from posetrak.detection.box_sources import MaskBoxSource
+            from posetrak.detection.box_sources import MaskBoxSource, person_detection_refusal
 
             seg_run_id = resolve_id_prefix(session, "seg_quality_runs", segmentation)
+            if refusal := person_detection_refusal(session, seg_run_id):
+                raise ValueError(f"Segmentation {seg_run_id} cannot be used to detect persons: {refusal}.")
             persons_ordered = persons_ordered_for_seg_run(session, seg_run_id)
             box_source = MaskBoxSource(session, seg_run_id, persons_ordered, gate_margin_px=mask_gate_margin)
             click.echo(f"Bbox source: segmentation {seg_run_id} revision {box_source.revision}", err=True)

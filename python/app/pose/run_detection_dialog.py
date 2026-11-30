@@ -27,6 +27,7 @@ from posetrak.db.detection_producers import prepare_marker_job
 from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations, identity_refusal
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.trial_sync import cameras_with_extrinsics, capture_camera_labels, trial_effective_config
+from posetrak.detection.box_sources import person_detection_refusal
 from posetrak.detection.pose_model_choice import POSE_MODELS
 
 
@@ -224,7 +225,14 @@ class RunDetectionDialog(QDialog):
         # native ordinals on wand timing.
         identity = FrameIdentity.VIDEO_INDEX if self._policy_config is None else FrameIdentity.NATIVE_ORDINAL
         all_seg_runs = capture_segmentations(self._conn, self._capture_id)
-        seg_runs = [r for r in all_seg_runs if r.identity == identity]
+        seg_runs, no_person = [], []
+        for r in all_seg_runs:
+            if r.identity != identity:
+                continue
+            if refusal := person_detection_refusal(self._conn, r.run_id):
+                no_person.append(f"Segmentation — {r.created_at[:19].replace('T', ' ')}: {refusal}.")
+            else:
+                seg_runs.append(r)
         self._other_seg_runs = [r.run_id for r in all_seg_runs if r.identity != identity]
         self._bbox_source_combo: QComboBox | None = None
         if seg_runs:
@@ -271,6 +279,10 @@ class RunDetectionDialog(QDialog):
             )
             self._bbox_source_combo.currentIndexChanged.connect(self._on_bbox_source_changed)
             form.addRow("Bbox source:", self._bbox_source_combo)
+        if no_person:
+            note = QLabel("\n".join(["Not offered for person detection:", *no_person]))
+            note.setWordWrap(True)
+            form.addRow("", note)
 
         # Model selection
         self._detector_combo = QComboBox()

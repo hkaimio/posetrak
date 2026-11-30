@@ -97,8 +97,9 @@ def list_persons(session: sqlite3.Connection, capture_id: str) -> list[sqlite3.R
 
 
 def persons_ordered_for_seg_run(session: sqlite3.Connection, seg_quality_run_id: str) -> list[str]:
-    """Return the label->name list of a segmentation: index i is the name of
-    mask label i+1, ``""`` for a label no subject has.
+    """Return the label->person list of a segmentation: index i is the name of
+    the person mask label i+1 means, ``""`` for a label that is an object's or
+    no subject's. Only the named labels are persons to detect and finalise.
 
     Built from the capture's subject registry and the segmentation's exception
     rows (:mod:`posetrak.db.manage_subject`), so a subject added, renamed or
@@ -126,7 +127,7 @@ def persons_ordered_for_seg_run(session: sqlite3.Connection, seg_quality_run_id:
         subject = subject_for_label_in_run(
             session, seg_quality_run_id, label, include_deleted=True
         )
-        names.append(subject["name"] if subject is not None else "")
+        names.append(subject["name"] if subject is not None and subject["kind"] == "person" else "")
     return names
 
 

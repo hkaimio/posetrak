@@ -248,8 +248,8 @@ def test_resolve_or_create_detection_run_creates_fresh_run(qapp, capture_db):
 
 def test_on_finalise_auto_assigns_from_persons_ordered(qapp, capture_db):
     """_on_finalise() (segmentation-reuse gap 3): once a pose job has
-    completed, Finalise builds sequences straight from person_tracks +
-    self._persons, no manual stitcher pass. Simulates job completion by
+    completed, Finalise builds sequences straight from person_tracks and
+    the segmentation's persons, no manual stitcher pass. Simulates job completion by
     writing the DB rows PoseWorker would have written and pointing
     _pose_detection_run_id at the run, rather than driving a real
     PoseWorker/JobQueueRunner thread (needs a real video + model)."""
@@ -278,6 +278,10 @@ def test_on_finalise_auto_assigns_from_persons_ordered(qapp, capture_db):
         "INSERT INTO person_tracks"
         " (id, detection_run_id, shot_video_id, track_id, first_frame, last_frame)"
         " VALUES ('pt1', 'run1', 'sv1', 1, 0, 0)"
+    )
+    capture_db.execute(
+        "INSERT INTO seg_quality_runs (id, shot_id, time_start_s, time_end_s, created_at)"
+        " VALUES ('seg1', 'cap1', 0.0, 1.0, '2026-01-01')"
     )
     capture_db.commit()
 

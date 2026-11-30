@@ -6,7 +6,7 @@ The Python codebase lives under `python/` and is installed as a single package
 from the root `pyproject.toml`:
 
 - `python/posetrak/db/` — SQLite DB layer (`posetrak-db` CLI + import helpers)
-- `python/app/setup/` — Session setup wizard (PySide6, `posetrak-setup` CLI)
+- `python/app/setup/` — Capture setup widgets, dialogs and wizard pages (PySide6)
 - `python/app/pose/` — Pose extraction app (PySide6 + YOLO/RTMPose, `posetrak-pose` CLI)
 - `python/app/analysis/` — Marimo analysis scripts
 - `python/pipeline/` — Standalone calibration and pose-extraction tools
@@ -26,8 +26,8 @@ uv run pytest
 # Run a specific test file
 uv run pytest python/tests/db/test_db.py -v
 
-# Run the setup wizard
-uv run posetrak-setup
+# Run the main application
+uv run posetrak-ui
 
 # Run the DB CLI
 uv run posetrak-db --help
@@ -191,8 +191,8 @@ Use `pytest-qt` and `QApplication` fixtures.  Test widget state, signal
 emissions, and DB side-effects — not pixel-level rendering.
 
 ```python
-def test_session_page_rejects_missing_path(qtbot):
-    page = SessionPage()
+def test_shots_page_needs_a_capture(qtbot):
+    page = ShotsPage()
     qtbot.addWidget(page)
     assert not page.validatePage()
 ```

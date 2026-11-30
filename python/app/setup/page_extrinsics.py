@@ -25,11 +25,6 @@ ExtrinsicsAutoCalibDialog
     thread, lets the user add manual control points, then writes the result
     directly to the session DB.
 
-ExtrinsicsPage
-    QWizardPage hosting ExtrinsicsImportWidget.  Reads conn / session_id from
-    ``wizard.session_conn`` / ``wizard.session_id`` on initializePage().
-    Always completable — extrinsics are optional at wizard time.
-
 ExtrinsicsImportDialog
     Standalone QDialog wrapping ExtrinsicsImportWidget (TOML import only),
     for use from ExtrinsicsStatusDialog's "Import TOML…" button, the pose
@@ -78,7 +73,6 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
-    QWizardPage,
 )
 
 from app.setup.extrinsics_solver import (
@@ -5112,88 +5106,12 @@ class ExtrinsicsImportWidget(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# Wizard page
-# ---------------------------------------------------------------------------
-
-
-class ExtrinsicsPage(QWizardPage):
-    """Wizard page 4 — calibrate or import extrinsics (optional step).
-
-    Hosts the same "Calibrate…" entry point as ``ExtrinsicsStatusDialog``
-    (via the shared ``_open_auto_calibrate_dialog`` launcher) alongside
-    ``ExtrinsicsImportWidget`` for TOML import — before this, the wizard
-    page only wrapped ``ExtrinsicsImportWidget``, which dropped its own
-    "Auto-calibrate…" button when the GUI-native workflow moved behind
-    ``ExtrinsicsStatusDialog`` (UX Phase 3), leaving the wizard with no
-    way to launch calibration at all (caught in e2e testing, 2026-08-21).
-    """
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setTitle("Extrinsic Calibration")
-        self.setSubTitle(
-            "Calibrate camera positions from video, or import a Pose2Sim "
-            "cameras.toml. This step is optional — you can do it later with the "
-            "Extrinsics button on the capture page."
-        )
-        self._conn: sqlite3.Connection | None = None
-        self._session_id: str | None = None
-        self._shot_ids: list[str] = []
-
-        calibrate_btn = QPushButton("Calibrate…")
-        calibrate_btn.setToolTip(
-            "Run the GUI-native calibration workflow (scrub video, detect "
-            "markers/rig, solve)."
-        )
-        calibrate_btn.clicked.connect(self._on_calibrate)
-        calib_row = QHBoxLayout()
-        calib_row.addWidget(calibrate_btn)
-        calib_row.addStretch()
-
-        self._widget = ExtrinsicsImportWidget()
-        self._widget.imported.connect(self._on_imported)
-        layout = QVBoxLayout(self)
-        layout.addLayout(calib_row)
-        layout.addWidget(self._widget)
-
-    def initializePage(self) -> None:  # noqa: N802
-        wiz = self.wizard()
-        self._conn = getattr(wiz, "session_conn", None)
-        self._session_id = getattr(wiz, "session_id", None)
-        self._shot_ids = getattr(wiz, "new_shot_ids", [])
-        if self._conn is not None and self._session_id is not None:
-            self._widget.set_session(self._conn, self._session_id, self._shot_ids)
-
-    def _on_calibrate(self) -> None:
-        if self._conn is None or self._session_id is None:
-            return
-        _open_auto_calibrate_dialog(
-            self, self._conn, self._session_id, self._shot_ids, self._on_imported,
-        )
-
-    def _on_imported(self, calib_id: str) -> None:
-        wiz = self.wizard()
-        conn = getattr(wiz, "session_conn", None)
-        shot_ids: list[str] = getattr(wiz, "new_shot_ids", [])
-        if conn is None or not shot_ids:
-            return
-        with conn:
-            conn.executemany(
-                "UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
-                [(calib_id, sid) for sid in shot_ids],
-            )
-
-    def isComplete(self) -> bool:  # noqa: N802
-        return True
-
-
-# ---------------------------------------------------------------------------
 # Standalone dialog
 # ---------------------------------------------------------------------------
 
 
 class ExtrinsicsImportDialog(QDialog):
-    """Dialog for importing extrinsics outside the wizard (e.g. pose window)."""
+    """Dialog for importing extrinsics from a TOML file."""
 
     def __init__(
         self,

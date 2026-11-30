@@ -1527,7 +1527,7 @@ def test_create_session_does_not_seed_bundled_defaults(
     it's also used internally for exports/round-trips that need a
     genuinely empty session (see trial_export.py). Callers representing a
     person actually starting a new session call seed_bundled_defaults()
-    themselves right after (setup wizard, `session create`, `session
+    themselves right after (main window, `session create`, `session
     add-camera`, ...)."""
     assert session_db.execute("SELECT COUNT(*) FROM skeletons").fetchone()[0] == 0
     assert session_db.execute("SELECT COUNT(*) FROM tracker_configs").fetchone()[0] == 0

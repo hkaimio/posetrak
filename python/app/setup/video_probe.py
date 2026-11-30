@@ -30,6 +30,8 @@ from pathlib import Path
 
 import cv2
 
+from posetrak.analysis.native_video import file_view
+
 
 # ---------------------------------------------------------------------------
 # Result type
@@ -86,6 +88,7 @@ def probe_video(path: Path) -> VideoProbeResult:
     Always performs the cv2 probe.  Attempts an exiftool probe if exiftool
     is available (both the ``pyexiftool`` package and the system binary).
     """
+    file_view(path)  # refuses an unsupported orientation
     result = _probe_cv2(path)
     _try_enrich_with_exiftool(path, result)
     return result

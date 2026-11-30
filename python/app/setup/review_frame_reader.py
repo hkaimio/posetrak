@@ -35,6 +35,7 @@ import av
 from PySide6.QtCore import QThread, Signal
 
 from posetrak.analysis.native_source import source_hash
+from posetrak.analysis.native_video import frame_rotation, rotate, upright_size
 from posetrak.ffmpeg_log import silence_ffmpeg_log
 
 # A target at most this many frames ahead is reached by decoding on; anything
@@ -121,12 +122,13 @@ class ReviewDecoder:
         """
         frame = self._frame(ordinal, cancelled)
         self._keep(self._shown, ordinal, frame)
-        self.frame_size = frame.width, frame.height
+        rotation = frame_rotation(self._container, self._stream, frame, self.path)
+        width, height = self.frame_size = upright_size(rotation, frame.width, frame.height)
         limit = self.max_width
-        if limit and frame.width > limit:
-            frame = frame.reformat(limit, round(frame.height * limit / frame.width), "bgr24",
-                                   interpolation="FAST_BILINEAR")
-        return frame.to_ndarray(format="bgr24")
+        if limit and width > limit:
+            size = upright_size(rotation, limit, round(height * limit / width))
+            frame = frame.reformat(*size, "bgr24", interpolation="FAST_BILINEAR")
+        return rotate(frame.to_ndarray(format="bgr24"), rotation)
 
     def prefetch(self, ordinal, cancelled=lambda: False):
         """Decode *ordinal*, and the frames passed on the way, into the cache."""

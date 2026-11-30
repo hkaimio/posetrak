@@ -139,6 +139,12 @@ class FrameAddress(Fields):
         )
 
 
+# Image view of a video's native frames: the upright picture, which is the decoded picture
+# turned clockwise by the key's degrees, the rotation the file states.
+NATIVE_VIEWS = {0: "native-v1", 90: "native-rot90-v1", 180: "native-rot180-v1",
+                270: "native-rot270-v1"}
+
+
 @dataclass(frozen=True, slots=True)
 class ImageLocation:
     u: float

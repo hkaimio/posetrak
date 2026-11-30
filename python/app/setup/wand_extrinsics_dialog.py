@@ -193,7 +193,7 @@ class _PreviewWorker(QThread):
         import av
         import cv2
 
-        from posetrak.detection.frame_source import _apply_rotation, _stream_rotation
+        from posetrak.analysis.native_video import frame_rotation, rotate
 
         previews = {}
         for label, frame in self._proposal.get("per_camera", {}).items():
@@ -204,20 +204,17 @@ class _PreviewWorker(QThread):
                 with av.open(source["path"]) as container:
                     stream = container.streams.video[0]
                     stream.thread_type = "NONE"
-                    rotation = _stream_rotation(stream)
                     container.seek(int(frame["native_pts"]), stream=stream, backward=True, any_frame=False)
                     image = None
                     for decoded in container.decode(stream):
                         if decoded.pts == int(frame["native_pts"]):
-                            image = decoded.to_ndarray(format="rgb24")
+                            image = rotate(decoded.to_ndarray(format="rgb24"),
+                                           frame_rotation(container, stream, decoded, source["path"]))
                             break
                         if decoded.pts is not None and decoded.pts > int(frame["native_pts"]):
                             break
                     if image is None:
                         continue
-                    if rotation:
-                        image = cv2.cvtColor(_apply_rotation(cv2.cvtColor(image, cv2.COLOR_RGB2BGR), rotation),
-                                             cv2.COLOR_BGR2RGB)
                     height, width = image.shape[:2]
                     scale = min(1.0, 360 / max(width, height))
                     if scale < 1.0:

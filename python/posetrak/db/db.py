@@ -3642,6 +3642,12 @@ def add_capture_video(
 ) -> str:
     """Insert a capture_videos row and return its ID.
 
+    Raises
+    ------
+    UnsupportedOrientation
+        A ``ValueError``: the file can be read and states a picture orientation that is not
+        supported.
+
     Parameters
     ----------
     session:
@@ -3664,6 +3670,9 @@ def add_capture_video(
     str
         UUID of the newly created ``capture_videos`` row.
     """
+    from posetrak.analysis.native_video import file_view
+
+    file_view(file_path)  # refuses an unsupported orientation
     video_id = generate_id()
     with session:
         session.execute(
@@ -3679,6 +3688,31 @@ def add_capture_video(
 
 # Backwards-compatible alias.
 add_shot_video = add_capture_video
+
+
+def check_video_calibration_orientation(
+    session: sqlite3.Connection, video_id: str, path: str | Path
+) -> str | None:
+    """Check the picture size of a capture video's calibration against the file's orientation.
+
+    The calibration's own image size decides; the camera mode's size is used only for a
+    calibration that states none, or a video without one. *path* is the video's resolved file path.
+    See :func:`posetrak.analysis.native_video.check_calibration_orientation`.
+    """
+    from posetrak.analysis.native_video import check_calibration_orientation
+
+    row = session.execute(
+        "SELECT m.width_px, m.height_px, c.image_width, c.image_height FROM capture_videos v "
+        "LEFT JOIN camera_modes m ON m.id = v.camera_mode_id "
+        "LEFT JOIN intrinsics_calibrations c ON c.id = "
+        "COALESCE(v.intrinsics_calibration_id, m.default_intrinsics_calibration_id) "
+        "WHERE v.id = ?",
+        (video_id,),
+    ).fetchone()
+    mode, calibration = ((None, None),) * 2 if row is None else ((row[0], row[1]), (row[2], row[3]))
+    if all(calibration):
+        return check_calibration_orientation(path, calibration)
+    return check_calibration_orientation(path, mode, "camera mode")
 
 
 def set_capture_extrinsics(

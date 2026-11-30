@@ -636,6 +636,8 @@ def capture_add_video(
             last_frame,
             fps,
         )
+    except ValueError as exc:  # an unresolved id, or an unsupported picture orientation
+        raise click.ClickException(str(exc)) from exc
     finally:
         conn.close()
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from posetrak.analysis.native_source import NativeIndex, DECODER
 from posetrak.sync.identity import frame_ledger_id
 from posetrak.sync.job import ProducerBinding, ProducerBindingError
-from posetrak.sync.values import opaque
+from posetrak.sync.values import NATIVE_VIEWS, opaque
 from .sync_repository import POLICY, SyncConfigRepository, PolicyConfig
 
 
@@ -204,7 +204,7 @@ class DetectionProducerRepository:
         if (
             ledger.decoder != DECODER
             or index.view.transform_id != video.ledger.transform_id
-            or index.view.transform_id != "native-v1"
+            or index.view.transform_id not in NATIVE_VIEWS.values()
             or index.view.coordinates != "native-distorted-pixels"
             or (index.view.width, index.view.height) != (source.width, source.height)
         ):
@@ -326,7 +326,7 @@ class DetectionProducerRepository:
                 or r[2] != video.ledger.id
                 or r[3] != r[2]
                 or r[4] != video.ledger.transform_id
-                or r[4] != "native-v1"
+                or r[4] not in NATIVE_VIEWS.values()
                 or r[5] != "native-distorted-pixels"
                 or r[6] <= 0
                 or r[7] <= 0

@@ -29,6 +29,7 @@ from typing import Any
 
 from pipeline.capture.devices import ModeSpec
 from pipeline.capture.modes import load_modes
+from posetrak.analysis.native_video import UnsupportedOrientation, file_view, upright_size
 
 #: relative difference up to which two frame rates are the same mode
 FPS_TOLERANCE = 0.01
@@ -133,6 +134,12 @@ def read_video_facts(path: Path) -> VideoFacts:
     fps = _number(_first(tags, "VideoFrameRate"))
     if not width or not height:
         raise ProbeError(f"{path} has no video track")
+    try:
+        view = file_view(path)
+    except UnsupportedOrientation as exc:
+        raise ProbeError(str(exc)) from exc
+    if view is not None:  # camera modes are sized as the upright picture
+        width, height = upright_size(view.rotation, width, height)
     model = _first(tags, "Model")
     make = _first(tags, "Make") or ("GoPro" if str(model or "").upper().startswith("HERO") else None)
     extra = {

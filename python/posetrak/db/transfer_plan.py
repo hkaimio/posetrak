@@ -8,6 +8,7 @@ import sqlite3
 import struct
 
 from .sync_repository import PolicyConfig, SyncConfigRepository
+from .video_indexes import TABLES as INDEX_TABLES, BoundIndex, read_bound_indexes
 
 
 def _load_config(repository, key):
@@ -46,6 +47,8 @@ class TransferPlan:
     config_ids: tuple[str, ...]
     sequence_ids: tuple[str, ...]
     capture_ids: tuple[str, ...]
+    # Merged by content, unlike the rows of ``tables``; see ``copy_indexes``.
+    video_indexes: tuple[BoundIndex, ...] = ()
 
 
 REGISTRY_TABLES = frozenset(
@@ -451,12 +454,16 @@ def _build_plan(conn, roots, scope, *, skip_tables=frozenset(), include_cache=Fa
             for table, rows in sorted(graph.rows.items())
             if rows
         )
+        video_indexes = ()
+        if not set(skip_tables) & set(INDEX_TABLES):
+            video_indexes = read_bound_indexes(conn, graph.values("capture_videos", "id"))
         return TransferPlan(
             conn.execute("PRAGMA user_version").fetchone()[0],
             tables,
             config_ids,
             sequence_ids,
             capture_ids,
+            video_indexes,
         )
     except TransferError:
         raise

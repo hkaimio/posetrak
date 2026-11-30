@@ -342,12 +342,34 @@ def _check_video_index(conn: sqlite3.Connection, video_id: str) -> bool:
     return parity.matches
 
 
+def _reuse_video_index(conn: sqlite3.Connection, video_id: str) -> bool:
+    from posetrak.analysis.video_index import reuse_index
+
+    label = video_id[:8]
+    click.echo(f"{label}  hashing unless the index is verified already", err=True)
+    try:
+        reused = reuse_index(conn, video_id)
+    except InterruptedError:
+        raise
+    except (ValueError, OSError) as exc:
+        click.echo(f"{label}  refused: {exc}. 'video index' without --reuse builds the index "
+                   "anew by decoding the file (not for a file that differs from a SHA-256 "
+                   "recorded for the video)")
+        return False
+    click.echo(f"{label}  " + ("stored index accepted for this file" if reused
+                               else "index already verified; unchanged"))
+    return True
+
+
 @video_group.command("index")
 @click.argument("target", metavar="VIDEO_OR_CAPTURE_ID")
 @click.option("--check", is_flag=True, default=False,
               help="Compare the stored index with a new decode; write nothing.")
+@click.option("--reuse", is_flag=True, default=False,
+              help="Accept the stored index for a moved or copied file: hash the file and, if "
+                   "its content is the indexed one, record its present place. Never decodes.")
 @click.pass_context
-def cmd_index(ctx: click.Context, target: str, check: bool) -> None:
+def cmd_index(ctx: click.Context, target: str, check: bool, reuse: bool) -> None:
     """Build the verified frame index of a video, or of every video of a capture.
 
     Each file is hashed, decoded completely and hashed again; nothing is stored
@@ -355,16 +377,24 @@ def cmd_index(ctx: click.Context, target: str, check: bool) -> None:
     their index. Exits with status 1 if a file is refused, has no usable index
     or differs from it.
 
+    After importing a session on another computer, first point the videos at
+    their files ('video relocate' or 'video locate'), then use --reuse. An index
+    is accepted only from the same decoder version and index format.
+
     Examples:
 
     \b
         posetrak --session session.db video index 13af67f5
         posetrak --session session.db video index 13af67f5 --check
+        posetrak --session session.db video index 13af67f5 --reuse
     """
     from posetrak.db.video_indexes import target_video_ids
 
+    if check and reuse:
+        raise click.UsageError("--check and --reuse cannot be used together")
     conn = _open_session_required(ctx)
-    action = _check_video_index if check else _build_video_index
+    action = (_check_video_index if check
+              else _reuse_video_index if reuse else _build_video_index)
     try:
         results = []
         for video_id in target_video_ids(conn, target):

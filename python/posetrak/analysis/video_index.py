@@ -45,6 +45,7 @@ class Refusal(StrEnum):
     UNSUPPORTED_VIEW = "unsupported_view"
     HASH_MISMATCH = "hash_mismatch"
     SOURCE_CHANGED = "source_changed"
+    UNUSABLE_INDEX = "unusable_index"
 
 
 class VideoIndexRefused(ValueError):
@@ -335,6 +336,55 @@ def verified_index(session, video_id, *, evidence=False, cancelled=lambda: False
     except OSError as error:
         return stale(f"file cannot be read: {error}")
     return IndexLookup(IndexStatus.VERIFIED, stored=stored)
+
+
+def reuse_index(session, video_id, *, cancelled=lambda: False) -> bool:
+    """Accept a video's stored index for the file the video names now, after a move
+    or a copy: the whole file is hashed and nothing is decoded.
+
+    Returns False, writing nothing, if the index is verified already.
+
+    Raises
+    ------
+    VideoIndexRefused
+        If there is no usable index or the file is not the indexed content.
+        Nothing is written.
+    InterruptedError
+        If *cancelled* returns True.
+    OSError
+        If the file cannot be read.
+    """
+    def refuse(reason, detail):
+        raise VideoIndexRefused(reason, detail)
+
+    if verified_index(session, video_id).status == IndexStatus.VERIFIED:
+        return False
+    try:
+        stored = storage.load_index(session, video_id)
+    except storage.IndexStorageError as error:
+        refuse(Refusal.UNUSABLE_INDEX, str(error))
+    if stored is None:
+        refuse(Refusal.UNUSABLE_INDEX, "No index is stored for the video")
+    index = stored.index
+    if (index.format_version, index.decoder_profile) != (storage.FORMAT_VERSION, PRODUCER):
+        refuse(Refusal.UNUSABLE_INDEX,
+               f"Index was made by another decoder or format ({index.decoder_profile}, format "
+               f"{index.format_version}); this program has {PRODUCER}, format "
+               f"{storage.FORMAT_VERSION}")
+    path, recorded = storage.capture_video_file(session, video_id)
+    if recorded not in (None, index.sha256):
+        refuse(Refusal.HASH_MISMATCH,
+               "The video's recorded SHA-256 differs from the indexed content")
+    if not Path(path).is_absolute() or not Path(path).is_file():
+        refuse(Refusal.MISSING_FILE, f"No file at the absolute path {path}")
+    before = file_state(path)
+    sha256 = source_hash(path, cancelled)
+    if file_state(path) != before:
+        refuse(Refusal.SOURCE_CHANGED, "File changed while it was being hashed")
+    if sha256 != index.sha256:
+        refuse(Refusal.HASH_MISMATCH, "File content differs from the indexed content")
+    storage.store_index(session, video_id, index, before)
+    return True
 
 
 _NOT_STORABLE = (ValueError, OSError, sqlite3.Error, av.FFmpegError)

@@ -60,7 +60,7 @@ def native_refinement_ranges(clock, start_s, end_s):
 
 def refine(session, capture_id, parent_id, start_s, end_s, *, request, sources, output,
            workers, resource_cap, trial_id=None, set_effective=False, progress=lambda event: None,
-           cancelled=lambda: False):
+           cancelled=lambda: False, first_pass_dir=None):
     """Run the existing native analyser, then publish a sparse observed overlay."""
     from dataclasses import asdict
     from copy import deepcopy
@@ -88,6 +88,7 @@ def refine(session, capture_id, parent_id, start_s, end_s, *, request, sources, 
     analyze_reusable_wand_capture(
         request, sources=sources, output=output, capture_id=capture_id,
         workers=workers, resource_cap=resource_cap, progress=progress, cancelled=cancelled,
+        first_pass_dir=first_pass_dir,
     )
     values, _, files = read_wand_bundle(output)
     measurement = TimeMap(values["candidate"]["time_map"])

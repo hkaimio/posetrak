@@ -318,6 +318,7 @@ def analyze(
     cancelled=lambda: False,
     progress=lambda e: None,
     input_guard=lambda session: None,
+    first_pass_dir=None,
 ):
     """Authenticate, analyze, qualify and append once. Never changes selection.
 
@@ -370,6 +371,7 @@ def analyze(
             if record and record["input_sha256"] == input_id:
                 retained_run = record
                 bundle = Path(record["bundle"])
+                progress(dict(stage="reuse_analysis"))
                 break
     if receipt_path.exists():
         old = read_json(receipt_path)
@@ -400,6 +402,7 @@ def analyze(
                 cache=cache,
                 cancelled=cancelled,
                 progress=progress,
+                first_pass_dir=first_pass_dir,
             )
             times["native_analysis"] = time.monotonic() - stage
             bundle = output / "native"

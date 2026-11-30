@@ -40,7 +40,7 @@ from posetrak.calibration.wand_extrinsics import (
     _validate_solve_range,
     analyze_wand_capture,
 )
-from posetrak.calibration.wand_ground_frame import validate_ground_reference
+from posetrak.calibration.wand_ground_frame import floor_check_coverage, validate_ground_reference
 from posetrak.db.wand_candidates import ApplyRefused, apply_wand_candidate, store_wand_candidate
 from posetrak.db.db import resolve_path
 
@@ -242,13 +242,22 @@ def apply_refusal_text(error) -> str:
     return str(error)
 
 
-def _floor_text(diagnostics: dict) -> str:
-    """Why the result is not aligned to the floor and what to do; "" if nothing is known."""
+_NO_FLOOR_HEIGHT = "this wand body has no measured height above the floor"
+_CHOOSE_ANOTHER_BODY = "choose a wand body revision that has one"
+
+
+def _floor_text(diagnostics: dict, offset_recorded: bool = True) -> str:
+    """Why the result is not aligned to the floor and what to do; "" if nothing is known.
+
+    Without a recorded floor offset no floor stop can be confirmed, whatever else the
+    analysis reports.
+    """
     ground = diagnostics.get("ground_frame", {})
     reason = ground.get("reason")
-    if reason == "missing_or_invalid_measured_floor_offset":
-        return ("This wand body has no measured height above the floor. To set the floor, "
-                "choose a wand body revision that has one")
+    if reason == "missing_or_invalid_measured_floor_offset" or (
+            not offset_recorded and ground.get("status") in ("not-produced", "refused")):
+        return (f"{_NO_FLOOR_HEIGHT.capitalize()}. To set the floor, "
+                f"{_CHOOSE_ANOTHER_BODY}")
     if reason in ("too_few_reference_corners", "reference_pose_quality"):
         detail = str(ground.get("message", reason)).rstrip(".")
         return f"This floor stop cannot be used ({detail}). Choose another proposed floor stop"
@@ -389,6 +398,12 @@ class WandExtrinsicsDialog(QDialog):
         )
         self._confirm_ground_button.clicked.connect(self._confirm_ground_stop)
         self._confirm_ground_button.setEnabled(False)
+        self._confirm_reason = QLabel(
+            f"Confirming a floor stop is unavailable: {_NO_FLOOR_HEIGHT}. To set the floor, "
+            f"{_CHOOSE_ANOTHER_BODY}."
+        )
+        self._confirm_reason.setWordWrap(True)
+        self._body.currentIndexChanged.connect(self._update_confirm_enabled)
         self._proposal_note = QLabel("No floor-reference proposal has been reviewed.")
         self._proposal_note.setWordWrap(True)
         self._previews = QWidget()
@@ -398,6 +413,8 @@ class WandExtrinsicsDialog(QDialog):
         self._preview_area.setWidgetResizable(True)
         self._preview_area.setWidget(self._previews)
         self._preview_area.setMinimumHeight(280)  # a landscape preview with its camera label
+
+        self._update_confirm_enabled()
 
         self._stops = QTableWidget(0, 6)
         self._stops.setHorizontalHeaderLabels(
@@ -447,8 +464,9 @@ class WandExtrinsicsDialog(QDialog):
         layout.addLayout(action_row)
         layout.addWidget(self._busy)
         layout.addWidget(self._status)
-        layout.addWidget(QLabel("Ranked floor-reference proposals (confirmation is required)"))
+        layout.addWidget(QLabel("Floor-reference proposals, earliest first (confirmation is required)"))
         layout.addLayout(proposal_row)
+        layout.addWidget(self._confirm_reason)
         layout.addWidget(self._proposal_note)
         layout.addWidget(self._preview_area)
         layout.addWidget(QLabel("Stops and residual review"))
@@ -580,6 +598,21 @@ class WandExtrinsicsDialog(QDialog):
                 f"This wand body cannot set the floor ({exc}). To align the result to the floor, "
                 "choose another revision.")
 
+    def _floor_offset_recorded(self) -> bool:
+        try:
+            import yaml
+            payload = yaml.safe_load(self._body.currentData(Qt.ItemDataRole.UserRole + 1) or "")
+            validate_ground_reference((payload or {}).get("ground_reference"))
+        except Exception:  # noqa: BLE001 -- _refresh_body_status shows the cause
+            return False
+        return True
+
+    def _update_confirm_enabled(self, *_):
+        recorded = self._floor_offset_recorded()
+        self._confirm_reason.setVisible(not recorded)
+        self._confirm_ground_button.setEnabled(
+            recorded and self._analysis is not None and self._proposals.currentData() is not None)
+
     def _update_run_enabled(self, *_):
         self._run_button.setEnabled(bool(
             self._capture.currentData() and self._sync.currentData() and self._body.currentData()
@@ -686,7 +719,7 @@ class WandExtrinsicsDialog(QDialog):
     def _proposal_changed(self, *_):
         index = self._proposals.currentIndex()
         proposal = self._proposals.itemData(index) if index >= 0 else None
-        self._confirm_ground_button.setEnabled(bool(proposal) and self._analysis is not None)
+        self._update_confirm_enabled()
         if proposal is None:
             self._clear_previews()
             return
@@ -766,13 +799,18 @@ class WandExtrinsicsDialog(QDialog):
         self._summary.setPlainText(self._format_summary(analysis))
         frame = diagnostics.get("coordinate_frame", "camera-origin")
         coordinate_label = "Ground-aligned coordinates" if frame == "wand-ground" else "Camera-origin coordinates"
-        floor = _floor_text(diagnostics)
-        suffix = f" Floor alignment is unavailable. {floor}." \
+        floor = _floor_text(diagnostics, self._floor_offset_recorded())
+        suffix =f" Floor alignment is unavailable. {floor}." \
             if frame != "wand-ground" and floor else ""
         provisional = "provisional" if analysis.selected.provisional else "not provisional"
         guard_source = str(diagnostics.get("guard_source", "timing bound unavailable"))
         timing = "provisional 15 ms guard; no independent physical timing bound was measured" \
             if "provisional" in guard_source.lower() else "timing guard available"
+        floor_check = diagnostics.get("ground_frame", {}).get("floor_check")
+        if floor_check:
+            if floor_check.get("warning"):
+                suffix += f" Warning: {floor_check['warning']}"
+            suffix += f" {floor_check_coverage(floor_check)}"
         self._status.setText(
             f"Candidate review: {coordinate_label}.{suffix} Intrinsics: {provisional}; "
             f"timing: {timing}. Nothing written."
@@ -851,12 +889,17 @@ class WandExtrinsicsDialog(QDialog):
         lines.append("Coordinate frame: ground-aligned" if analysis.diagnostics.get("coordinate_frame") == "wand-ground"
                      else "Coordinate frame: camera-origin")
         if ground.get("status") == "ready":
+            floor_check = ground.get("floor_check")
+            if floor_check:
+                if floor_check.get("warning"):
+                    lines.append(f"Warning: {floor_check['warning']}")
+                lines.append(floor_check_coverage(floor_check))
             lines.append("Camera heights / optical-axis tilts:")
             for camera in ground.get("cameras", []):
                 lines.append(f"  {camera['camera']}: {camera['height_m']:.3f} m / "
                              f"{camera['optical_axis_tilt_deg']:.2f} deg")
         else:
-            floor = _floor_text(analysis.diagnostics)
+            floor = _floor_text(analysis.diagnostics, self._floor_offset_recorded())
             lines.append(f"Ground alignment: unavailable. {floor}." if floor
                          else "Ground alignment: unavailable")
         if self._candidate_id:

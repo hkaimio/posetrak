@@ -26,6 +26,19 @@ from posetrak.sync.policy_frames import CameraTiming
 from tests.app.conftest import close_window, wait_until
 
 
+_FLOOR_OFFSET_BODY = """
+ground_reference:
+  schema: posetrak.wand-ground-reference.v1
+  join_definition: synthetic T junction
+  join_body_xyz_m: [0, 0, 0]
+  leg_axis_body: [1, 0, 0]
+  hat_axis_body: [0, 1, 0]
+  join_to_floor_m: 0.1
+  uncertainty_m: 0.002
+  method: synthetic
+"""
+
+
 @pytest.fixture()
 def dialog_inputs(tmp_path):
     session = create_session(tmp_path / "wand-ui-session.db")
@@ -57,7 +70,7 @@ def dialog_inputs(tmp_path):
     )
     session.execute(
         "INSERT INTO marker_body_definitions(id,name,yaml_content,created_at) "
-        "VALUES('body1','T wand','{}','2026-01-01')"
+        "VALUES('body1','T wand',?,'2026-01-01')", (_FLOOR_OFFSET_BODY,)
     )
     session.commit()
     registry = create_session(tmp_path / "wand-ui-registry.db")
@@ -444,6 +457,55 @@ def test_closing_without_a_run_does_not_ask(qapp, dialog_inputs, stop_question, 
     close_window(dialog, way)
 
     assert not dialog.isVisible() and not stop_question.asked
+
+
+def test_candidate_review_shows_the_floor_warning(qapp, dialog_inputs):
+    dialog = _dialog(qapp, dialog_inputs)
+    analysis = _analysis()
+    analysis.diagnostics["coordinate_frame"] = "wand-ground"
+    analysis.diagnostics["ground_frame"] = {
+        "status": "ready", "cameras": [],
+        "floor_check": {
+            "warning": "The chosen stop is probably not on the floor.", "poses_checked": 4,
+            "not_checked": [
+                {"kind": "proposal", "index": 1, "start_s": 3.0, "end_s": 9.5, "reason": "no pose"},
+                {"kind": "solve stop", "index": 2, "reason": "no pose"},
+                {"kind": "solve stop", "index": 7, "reason": "no pose"},
+            ]},
+    }
+    dialog._on_analysis(analysis)
+
+    for text in (dialog._status.text(), dialog._summary.toPlainText()):
+        assert "probably not on the floor" in text
+        assert ("Floor check judged 4 stop(s). Not judged: proposal 1 (3.00-9.50 s) and "
+                "solve stops 2, 7: no pose.") in text
+    dialog.close()
+
+
+def test_confirm_is_disabled_with_a_reason_without_a_floor_offset(qapp, dialog_inputs):
+    dialog_inputs[0].execute(
+        "INSERT INTO marker_body_definitions(id,name,yaml_content,created_at) "
+        "VALUES('bare','Unmeasured wand','{}','2026-01-02')")
+    dialog_inputs[0].commit()
+    dialog = _dialog(qapp, dialog_inputs)
+    dialog._body.setCurrentIndex(dialog._body.findData("bare"))
+    analysis = _analysis()
+    analysis.diagnostics["ground_frame"] = {"status": "not-produced",
+                                            "reason": "no-ground-stop-confirmed"}
+    dialog._on_analysis(analysis)
+
+    assert not dialog._confirm_ground_button.isEnabled()
+    assert not dialog._confirm_reason.isHidden()
+    for text in (dialog._confirm_reason.text(), dialog._status.text(),
+                 dialog._summary.toPlainText()):
+        assert "no measured height above the floor" in text.lower()
+        assert "press" not in text and "set-floor-offset" not in text
+
+    dialog._body.setCurrentIndex(dialog._body.findData("body1"))
+
+    assert dialog._confirm_ground_button.isEnabled()
+    assert dialog._confirm_reason.isHidden()
+    dialog.close()
 
 
 @pytest.mark.parametrize("reason, proposals, words", [

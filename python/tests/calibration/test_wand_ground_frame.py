@@ -135,14 +135,15 @@ def _intersection(start, end, cameras=("a", "b", "c")):
     )
 
 
-def test_ground_stop_proposals_rank_and_require_explicit_selection():
+def test_ground_stop_proposals_list_earliest_first_and_require_explicit_selection():
     selection = SimpleNamespace(
-        intersections=(_intersection(0.0, 4.0), _intersection(10.0, 14.0)),
+        # The later stop is longer; time still decides the order.
+        intersections=(_intersection(10.0, 20.0), _intersection(0.0, 4.0)),
         exclusions=(),
     )
     proposals = build_ground_stop_proposals(selection, {}, minimum_hold_s=3.0)
-    assert [row["index"] for row in proposals["proposals"]] == [1, 2]
-    assert proposals["top_rank_ambiguous"] is True
+    assert [(row["index"], row["start_s"]) for row in proposals["proposals"]] == [
+        (1, 0.0), (2, 10.0)]
     assert proposals["confirmation_required"] is True
     assert choose_ground_stop(proposals["proposals"], None) is None
     assert choose_ground_stop(proposals["proposals"], "2")["start_s"] == 10.0
@@ -153,7 +154,7 @@ def test_ground_stop_proposals_refuse_no_common_hold_and_too_few_cameras():
     from types import SimpleNamespace
 
     selection = SimpleNamespace(intersections=(), exclusions=())
-    too_few = build_ground_stop_proposals(selection, {"a": [object()], "b": [object()]})
+    too_few = build_ground_stop_proposals(selection, {"a": [object()]})
     assert too_few["refusal_reason"] == "too_few_cameras"
     moving = build_ground_stop_proposals(selection, {"a": [], "b": [], "c": []})
     assert moving["refusal_reason"] == "moving_or_no_stationary_run"

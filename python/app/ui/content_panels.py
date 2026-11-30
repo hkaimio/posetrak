@@ -24,6 +24,7 @@ from posetrak.db.seg_revisions import (
     mask_at,
 )
 from posetrak.db.sync_repository import POLICY
+from posetrak.db.wand_candidates import unknown_up_warning
 from posetrak.db.trial_sync import (
     capture_camera_labels,
     check_trial_range,
@@ -8519,6 +8520,13 @@ class ObjectCropGridWidget(QWidget):
             reader.shutdown()
 
 
+def _warn_unknown_up(parent: QWidget, conn: sqlite3.Connection, run_id: str) -> None:
+    """Tell the user before an export when the run has no ground frame."""
+    warning = unknown_up_warning(conn, run_id)
+    if warning:
+        QMessageBox.warning(parent, "Up direction unknown", warning)
+
+
 class ObjectPanel(QWidget):
     """Object panel: info, marker-corner review/correction crop grid, and
     tracker launcher (marker-based-mocap design doc §7.1)."""
@@ -8986,6 +8994,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save BVH file", "", "BVH files (*.bvh)"
         )
@@ -9026,6 +9035,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save USD file", "",
             "USD files (*.usda *.usdc);;USDA ASCII (*.usda);;USDC binary (*.usdc)"
@@ -9067,6 +9077,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id or not self._session_path:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save glTF file", "",
             "glTF binary (*.glb);;glTF JSON (*.gltf)"
@@ -9497,6 +9508,7 @@ class TrackingRunPanel(QWidget):
         QApplication.clipboard().setText(text)
 
     def _export_bvh(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save BVH file", "", "BVH files (*.bvh)"
         )
@@ -9523,6 +9535,7 @@ class TrackingRunPanel(QWidget):
         threading.Thread(target=_run, daemon=True).start()
 
     def _export_gltf(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save glTF file", "",
             "glTF binary (*.glb);;glTF JSON (*.gltf)"
@@ -9548,6 +9561,7 @@ class TrackingRunPanel(QWidget):
         threading.Thread(target=_run, daemon=True).start()
 
     def _export_usd(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save USD file", "",
             "USD files (*.usda *.usdc);;USDA ASCII (*.usda);;USDC binary (*.usdc)"

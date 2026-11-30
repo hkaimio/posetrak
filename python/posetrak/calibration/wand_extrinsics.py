@@ -27,15 +27,22 @@ from posetrak.calibration.marker_domain import ControlPoint, MarkerGroup, ObsPoi
 from posetrak.calibration.wand_ground_frame import (
     DEFAULT_MINIMUM_CAMERAS as DEFAULT_GROUND_MINIMUM_CAMERAS,
     DEFAULT_MINIMUM_HOLD_S as DEFAULT_GROUND_MINIMUM_HOLD_S,
+    DEFAULT_MAX_BODY_FIT_RMS_M,
     GroundFrameRefusal,
     build_ground_stop_proposals,
     camera_ground_diagnostics,
+    check_poses_above_floor,
     choose_ground_stop,
     compose_camera_poses,
     compute_ground_from_gauge,
     fit_body_pose,
     validate_ground_reference,
 )
+
+# A resting wand's detected corners repeat within about 2 px at 3840x2160; a wand
+# being settled moves them by 10 px and more.
+STILL_CORNER_RADIUS_PX = 3.0
+STILL_CORNER_MINIMUM_FRAMES = 3
 
 
 class WandCalibrationRefusal(ValueError):
@@ -683,8 +690,9 @@ def analyze_wand_capture(
     exclusions = Counter(item.reason for item in selection.exclusions)
 
     # Ground proposals use the same guarded native-time intersections but require
-    # a multi-second common hold and at least three cameras. Nothing is selected
-    # implicitly; --ground-stop is the operator confirmation.
+    # a multi-second common hold, seen by enough cameras to triangulate the wand
+    # rather than by every camera. Nothing is selected implicitly; --ground-stop
+    # is the operator confirmation.
     ground_selection = select_stationary_stop_intersections(
         selected_runs, clock, guards=guards, provisional_guard_s=provisional_guard_s,
         minimum_run_s=ground_minimum_hold_s, minimum_cameras=ground_minimum_cameras,
@@ -722,9 +730,6 @@ def analyze_wand_capture(
     for _, stop in included_intersections:
         for frame in stop.frames:
             wanted[frame.camera].add(frame.address.ordinal)
-    if chosen_ground_stop is not None:
-        for label, frame in chosen_ground_stop["per_camera"].items():
-            wanted[label].add(int(frame["frame_ordinal"]))
     exact = {label: {} for label in labels}
     for label in labels:
         row = by_label[label]
@@ -795,19 +800,9 @@ def analyze_wand_capture(
             supports[label] = frame.support_kind.value
             run = next((run for run in scan_runs[label]
                         if run.first_frame <= frame.address.ordinal <= run.last_frame), None)
-            samples_by_marker = {marker: [] for marker in body_corners}
-            if run is not None:
-                for sample in run.samples:
-                    try:
-                        estimate = clock.time_for_frame(clock.address(frame.address.video_id, sample.frame_idx))
-                    except (KeyError, ValueError, IndexError):
-                        continue
-                    if not estimate.usable or estimate.time_s is None or not stop.start_s <= estimate.time_s <= stop.end_s:
-                        continue
-                    for detection in sample.detections:
-                        if detection.marker_id in samples_by_marker:
-                            samples_by_marker[detection.marker_id].append(
-                                np.asarray([[corner.px, corner.py] for corner in detection.corners], dtype=np.float64))
+            samples_by_marker = _interval_corners(
+                () if run is None else run.samples, clock, frame.address.video_id,
+                stop.start_s, stop.end_s, body_corners)
             averaged_markers = {}
             frame_counts = {}
             for marker, frame_corners in samples_by_marker.items():
@@ -832,33 +827,6 @@ def analyze_wand_capture(
         used += 1
         one_frame_poses.append(WandPoseInput(stop_index, stop.representative_s, single_obs, ordinals, supports))
         averaged_poses.append(WandPoseInput(stop_index, stop.representative_s, average_obs, ordinals, supports))
-
-    ground_pose = None
-    if chosen_ground_stop is not None:
-        observations, ordinals, supports = {}, {}, {}
-        for label, frame in chosen_ground_stop["per_camera"].items():
-            ordinal = int(frame["frame_ordinal"])
-            detections = exact[label][ordinal]
-            if detections:
-                observations[label] = detections
-                ordinals[label] = ordinal
-                supports[label] = frame["support"]
-        if len(observations) >= ground_minimum_cameras:
-            ground_pose = WandPoseInput(
-                max((pose.pose_id for pose in one_frame_poses), default=0) + 1,
-                float(chosen_ground_stop["representative_s"]), observations, ordinals, supports,
-            )
-            # The confirmed pose is an ordinary observation in bundle adjustment.
-            # If the normal full-camera scan already selected this time, do not add
-            # the same physical pose a second time.
-            duplicate = any(
-                abs(pose.time_s - ground_pose.time_s) < 1e-6
-                and set(pose.observations) == set(ground_pose.observations)
-                for pose in one_frame_poses
-            )
-            if not duplicate:
-                one_frame_poses.append(ground_pose)
-                averaged_poses.append(ground_pose)
 
     body_dictionaries = dict(target.marker_dictionaries)
     common_args = dict(body_dictionaries=body_dictionaries, tape_baselines_m=tape_baselines_m,
@@ -965,10 +933,22 @@ def analyze_wand_capture(
                 "reference_stop": chosen_ground_stop,
             }
         else:
-            if ground_pose is None:
+            video_ids = {label: by_label[label]["video_id"] for label in labels}
+
+            def floor_pose(proposal):
+                return _still_wand_pose(proposal, scan_runs, clock, video_ids, body_corners)
+
+            # The floor pose only places the solved cameras in the ground frame. It
+            # stays out of the solve, so confirming a floor stop cannot move the
+            # cameras relative to each other, and it needs fewer cameras than a
+            # solve pose does.
+            ground_pose, unsteady = floor_pose(chosen_ground_stop)
+            stop_name = (f"Proposal {chosen_ground_stop['index']} "
+                         f"({chosen_ground_stop['start_s']:.2f}-{chosen_ground_stop['end_s']:.2f} s)")
+            if len(ground_pose.observations) < ground_minimum_cameras:
                 diagnostics["ground_frame"] = {
                     "status": "refused", "reason": "too_few_reference_corners",
-                    "message": "The confirmed reference stop has too few camera detections.",
+                    "message": f"{stop_name}: too few cameras see the wand still{unsteady}",
                     "reference_stop": chosen_ground_stop,
                 }
             else:
@@ -984,7 +964,8 @@ def analyze_wand_capture(
                 except GroundFrameRefusal as exc:
                     diagnostics["ground_frame"] = {
                         "status": "refused", "reason": "reference_pose_quality",
-                        "message": str(exc), "reference_stop": chosen_ground_stop,
+                        "message": f"{stop_name}: {exc}{unsteady}",
+                        "reference_stop": chosen_ground_stop,
                     }
                 else:
                     ground_diagnostics.update({
@@ -1001,11 +982,88 @@ def analyze_wand_capture(
                     for row in camera_rows:
                         row["height_uncertainty_m"] = ground_diagnostics["height_uncertainty_m"]
                     ground_diagnostics["cameras"] = camera_rows
+                    stops = []
+                    for proposal in ground_proposal["proposals"]:
+                        if proposal["index"] != chosen_ground_stop["index"]:
+                            stops.append(({"kind": "proposal", "index": proposal["index"],
+                                           "start_s": proposal["start_s"], "end_s": proposal["end_s"],
+                                           "time_s": proposal["representative_s"]},
+                                          *floor_pose(proposal)))
+                    solve_poses = {pose.pose_id: pose for pose in averaged_poses}
+                    stops += [({"kind": "solve stop", "index": record["stop_index"],
+                                "time_s": record["representative_s"]},
+                               solve_poses.get(record["stop_index"]), "")
+                              for record in stop_records]
+                    judged, not_checked = _floor_check_poses(stops, chosen.calibration, body_corners)
+                    ground_diagnostics["floor_check"] = {
+                        **check_poses_above_floor(judged, ground_diagnostics),
+                        "not_checked": not_checked,
+                    }
                     diagnostics["ground_frame"] = ground_diagnostics
                     diagnostics["coordinate_frame"] = "wand-ground"
     return WandCaptureAnalysis(chosen, one_frame, averaged, diagnostics, tuple(cameras),
         {camera.label: camera.camera_instance_id for camera in cameras}, marker_body_definition_id,
         capture_id, sync_config_id, candidate_calibration, start_s, end_s)
+
+
+def _interval_corners(samples, clock, video_id, start_s, end_s, markers):
+    """Per marker, its corners in every scanned frame inside a shared-clock interval."""
+    found = {marker: [] for marker in markers}
+    for sample in samples:
+        try:
+            estimate = clock.time_for_frame(clock.address(video_id, sample.frame_idx))
+        except (KeyError, ValueError, IndexError):
+            continue
+        if not estimate.usable or estimate.time_s is None or not start_s <= estimate.time_s <= end_s:
+            continue
+        for detection in sample.detections:
+            if detection.marker_id in found:
+                found[detection.marker_id].append(
+                    np.asarray([[corner.px, corner.py] for corner in detection.corners], dtype=np.float64))
+    return found
+
+
+def _still_corners(frames):
+    """Where each corner of a marker rests, from its positions in several frames.
+
+    A corner is the mean of its positions within STILL_CORNER_RADIUS_PX of their
+    median. It is NaN unless there are STILL_CORNER_MINIMUM_FRAMES frames and more
+    than half of them lie there, which a wand moving through them does not meet.
+    """
+    frames = np.asarray(frames, dtype=np.float64)
+    near = np.linalg.norm(frames - np.median(frames, axis=0), axis=2) <= STILL_CORNER_RADIUS_PX
+    count = near.sum(axis=0)
+    still = (count * 2 > len(frames)) & (len(frames) >= STILL_CORNER_MINIMUM_FRAMES)
+    mean = (frames * near[..., None]).sum(axis=0) / np.maximum(count, 1)[:, None]
+    return np.where(still[:, None], mean, np.nan)
+
+
+def _still_wand_pose(stop, scan_runs, clock, video_ids, markers):
+    """The wand at a floor-stop proposal, from all scanned frames of its interval.
+
+    One frame can miss a marker that the interval shows many times, which leaves
+    too few shared markers for a pose. The interval can also begin while the wand
+    is still settling, and a detector can place one corner in two ways. Returns
+    the pose and a note naming the markers with corners left out as not still.
+    """
+    observations, unsteady = {}, []
+    for label in stop["cameras"]:
+        samples = [sample for run in scan_runs[label] for sample in run.samples]
+        found = _interval_corners(samples, clock, video_ids[label], stop["start_s"],
+                                  stop["end_s"], markers)
+        seen = {}
+        for marker, frames in found.items():
+            if len(frames) < STILL_CORNER_MINIMUM_FRAMES:
+                continue
+            corners = _still_corners(frames)
+            if np.isfinite(corners).any():
+                seen[marker] = corners
+            if np.isnan(corners).any():
+                unsteady.append(f"{label} marker {marker}")
+        if seen:
+            observations[label] = seen
+    note = f" (corners not still: {', '.join(unsteady)})" if unsteady else ""
+    return WandPoseInput(0, float(stop["representative_s"]), observations, {}, {}), note
 
 
 def _triangulated_reference_points(pose, calibration, body_corners):
@@ -1019,11 +1077,10 @@ def _triangulated_reference_points(pose, calibration, body_corners):
                 pixels = marker_observations.get(marker_id)
                 if pixels is None or camera_label not in states:
                     continue
-                state = states[camera_label]
-                undistorted = _undistort_pts(
-                    np.asarray(pixels, dtype=np.float32), state
-                )
-                observations[camera_label] = undistorted[corner_index]
+                pixel = np.asarray(pixels, dtype=np.float32)[corner_index:corner_index + 1]
+                if not np.isfinite(pixel).all():
+                    continue
+                observations[camera_label] = _undistort_pts(pixel, states[camera_label])[0]
             if len(observations) < 2:
                 continue
             point = triangulate_dlt(observations, states)
@@ -1036,8 +1093,31 @@ def _triangulated_reference_points(pose, calibration, body_corners):
             gauge_points.append(np.asarray(point, dtype=np.float64))
             markers.append(str(marker_id))
     if len(set(markers)) < 2:
-        raise GroundFrameRefusal("reference stop must triangulate corners from at least two wand markers")
+        raise GroundFrameRefusal("fewer than two wand markers can be triangulated from two cameras")
     return np.asarray(body_points), np.asarray(gauge_points), markers
+
+
+def _floor_check_poses(stops, calibration, body_corners):
+    """Split stops into poses the floor check can judge and the reason for every other.
+
+    Each stop is its record, its pose (None if the camera solve did not use it)
+    and a note to add to a reason.
+    """
+    judged, not_checked = [], []
+    for stop, pose, note in stops:
+        try:
+            if pose is None:
+                raise GroundFrameRefusal("not used in the camera solve")
+            body_points, gauge_points, _ = _triangulated_reference_points(
+                pose, calibration, body_corners)
+            residuals = fit_body_pose(body_points, gauge_points)[2]
+            if np.sqrt(np.mean(np.sum(residuals ** 2, axis=1))) > DEFAULT_MAX_BODY_FIT_RMS_M:
+                raise GroundFrameRefusal("the triangulated corners do not fit the wand body")
+        except GroundFrameRefusal as exc:
+            not_checked.append({**stop, "reason": f"{exc}{note}"})
+            continue
+        judged.append((stop["time_s"], gauge_points))
+    return judged, not_checked
 
 
 def _reference_marker_quality(body_points, gauge_points, marker_ids, rotation, translation):

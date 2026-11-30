@@ -197,6 +197,18 @@ class TestTrackExport:
         )
         assert result.exit_code != 0
 
+    @patch("posetrak.cli.track.export_bvh")
+    @patch("posetrak.cli.track.unknown_up_warning", return_value="up is unknown")
+    def test_export_prints_the_unknown_up_warning(
+        self, mock_warning, mock_export, seeded_session_db_path: Path, tmp_path: Path
+    ) -> None:
+        run_id = _seed_run(seeded_session_db_path)
+        result = _invoke(["track", "export", "bvh", run_id[:8], str(tmp_path / "a.bvh")],
+                         seeded_session_db_path)
+        assert result.exit_code == 0, result.output
+        assert "Warning: up is unknown" in result.output
+        assert mock_export.called
+
     def test_export_no_session(self, tmp_path: Path) -> None:
         result = _invoke(["track", "export", "bvh", "abc123", str(tmp_path / "out.bvh")])
         assert result.exit_code != 0

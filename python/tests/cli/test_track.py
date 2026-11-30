@@ -1165,10 +1165,31 @@ def test_trial_sync_default_and_explicit_override(mock_bin, mock_multi, mock_sin
     result = _invoke(args, seeded_session_db_path)
     assert result.exit_code == 0, result.output
     launch = mock_single if group == "run" else mock_multi
-    expected = built if explicit else "effective"
-    assert launch.call_args.kwargs["sync_config_id"] == expected
-    assert f"Sync configuration: {expected}" in result.output
+    # The sequence's own configuration is what the tracker uses without --sync-config.
+    assert launch.call_args.kwargs["sync_config_id"] == (None if explicit else "effective")
+    assert f"Sync configuration: {built if explicit else 'effective'}" in result.output
 
+
+
+def test_sync_config_argument_is_needed_when_any_sequence_was_built_on_another(seeded_session_db_path):
+    from posetrak.cli.track import sync_config_argument
+
+    info = _seed_trial_with_person(seeded_session_db_path)
+    first = info["seq_ids"][0]
+    with sqlite3.connect(seeded_session_db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        capture, built = conn.execute(
+            "SELECT shot_id,sync_config_id FROM pose_observation_sequences WHERE id=?", (first,)
+        ).fetchone()
+        conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('later',?)", (capture,))
+        conn.execute(
+            "INSERT INTO pose_observation_sequences (id,shot_id,sync_config_id,time_start_s,time_end_s)"
+            " VALUES ('second',?,'later',0,1)", (capture,))
+        assert sync_config_argument(conn, None, [first]) is None
+        assert sync_config_argument(conn, built, [first]) is None
+        assert sync_config_argument(conn, "later", ["second"]) is None
+        assert sync_config_argument(conn, built, [first, "second"]) == built
+        assert sync_config_argument(conn, "later", [first, "second"]) == "later"
 
 
 def test_sequence_camera_indices_skip_noncontributing_capture_cameras():

@@ -55,6 +55,7 @@ from posetrak.cli.track import (
     _uses_window_choice,
     prepare_window_choice,
     resolve_run_timing,
+    sync_config_argument,
     window_choice_problem,
 )
 from posetrak.db.manage_config import (
@@ -2354,7 +2355,8 @@ class RunTrackerWidget(QWidget):
                 QMessageBox.critical(self, "Cannot run tracker", "\n".join(refusals))
                 return
             time_start_s, time_end_s = plan.timing.start_s, plan.timing.end_s
-        sync_config_id = plan.timing.sync_config_id if plan else None
+        sync_config_id = sync_config_argument(
+            self._conn, plan.timing.sync_config_id, [p[0] for p in people]) if plan else None
 
         err = self._check_sequence_ready(primary_seq_id)
         if err:

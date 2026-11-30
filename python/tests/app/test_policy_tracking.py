@@ -83,13 +83,26 @@ def test_contributing_camera_without_extrinsics_blocks_run(sequence, tmp_path, w
     assert widget._refusal_label.text() == "" and widget._run_btn.isEnabled()
 
 
-@pytest.mark.parametrize("with_trial", [True, False])
-def test_run_pins_the_same_timing_as_the_cli(sequence, tmp_path, monkeypatch, with_trial):
+def _select_other_config_for_the_trial(conn):
+    """Give the sequence's trial an effective timing configuration the sequence was not built on."""
+    capture, trial = conn.execute("SELECT shot_id, trial_id FROM detection_runs").fetchone()
+    conn.execute("INSERT INTO sync_configs(id,shot_id,format) VALUES ('other',?,'policy-time-map-v2')",
+                 (capture,))
+    conn.execute("INSERT INTO trial_sync_config_history VALUES ('history',?,'other','test',NULL)", (trial,))
+    conn.execute("INSERT OR REPLACE INTO trial_sync_config_pointers VALUES (?,'history')", (trial,))
+    conn.commit()
+
+
+@pytest.mark.parametrize("timing", ["own", "no trial", "other"])
+def test_run_pins_the_same_timing_as_the_cli(sequence, tmp_path, monkeypatch, timing):
+    """The tracker is told the configuration only when it is not the one the sequence was built on."""
     conn, session_path, sequence_id = sequence
     _place_camera_b(conn)
-    if not with_trial:
+    if timing == "no trial":
         conn.execute("UPDATE detection_runs SET trial_id = NULL")
         conn.commit()
+    elif timing == "other":
+        _select_other_config_for_the_trial(conn)
     binary = _binary(tmp_path / "opt")
     calls = []
 
@@ -99,7 +112,7 @@ def test_run_pins_the_same_timing_as_the_cli(sequence, tmp_path, monkeypatch, wi
 
     monkeypatch.setattr(ui._TrackerThread, "start", lambda self: calls.append(self._kwargs))
     _, widget = _open(conn, session_path, sequence_id, binary)
-    widget._start_tracking()
+    widget._run_btn.click()
     monkeypatch.setattr("posetrak.cli.track.run_tracker", fake)
     result = CliRunner().invoke(main, [
         "--session", session_path, "track", "run", "--sequence", sequence_id, "--skeleton", "skel",
@@ -108,7 +121,7 @@ def test_run_pins_the_same_timing_as_the_cli(sequence, tmp_path, monkeypatch, wi
     from_ui, from_cli = calls
     for key in ("sync_config_id", "start_time", "end_time", "smooth", "person_id"):
         assert from_ui[key] == from_cli[key], key
-    assert from_ui["sync_config_id"] is not None
+    assert from_ui["sync_config_id"] == ("other" if timing == "other" else None)
 
 
 def test_debug_build_is_refused(sequence, tmp_path, messages):  # noqa: F811

@@ -585,6 +585,24 @@ feedback for now.  Revisit if confidence-based correction (US-5) is implemented.
 
 ### 5.8 Finalise → DB write
 
+A sequence holds one row per camera, frame and source. Assignments can still give a person
+two boxes in one camera frame (a second detection of the person, or a box of somebody else:
+the stitching panel allows it after a question, and the command line does not check).
+Finalisation then takes the body, hand and candidate rows of one of them and never moves a
+box to another person.
+
+- The boxes are followed from the neighbouring one-box frames, forwards and backwards; the
+  walk whose one-box frame is nearer in time decides. In each step the box whose keypoints
+  are closest to the previously kept box wins, and a keypoint it does not find counts
+  against it. A step spans at most 30 frames.
+- A frame that no walk reaches keeps the box with the higher mean confidence. Confidence
+  does not tell persons apart: a box of somebody else is often the more confident one.
+- The result, and the command line, report the number of such frames per person and camera,
+  and how many of them were decided by confidence alone.
+
+The choice reduces the damage of a wrong assignment and does not repair it. In stretches of
+several seconds, or without a one-box frame near, it is often wrong.
+
 ```python
 def finalise_to_db(
     session: sqlite3.Connection,

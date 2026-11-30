@@ -56,6 +56,13 @@ _DOT_OPTIONS = (
 )
 
 
+def _camera_labels(session, run_id: str) -> dict[str, str]:
+    """capture_videos.id -> camera label, for the capture of a detection run."""
+    return {r["id"]: r["label"] for r in session.execute(
+        "SELECT cv.id, ci.label FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
+        "JOIN detection_runs dr ON dr.shot_id = cv.shot_id WHERE dr.id = ?", (run_id,))}
+
+
 @detect_group.command("run")
 @click.option("--capture", required=True, help="Capture ID (prefix accepted).")
 @click.option("--sync", required=True, help="Sync config ID (prefix accepted).")
@@ -471,9 +478,13 @@ def _run_pose_detection(
             ):
                 click.echo("No frame had a box for a named person; no person sequence was written.", err=True)
         elif source_run_id is not None:
-            if not finalise_from_source_run(session, result.detection_run_id, source_run_id, model,
-                                            confidence_scale=scale):
+            finalised = finalise_from_source_run(session, result.detection_run_id, source_run_id, model,
+                                                 confidence_scale=scale)
+            if not finalised:
                 click.echo("The source run has no track assignments; the run is not finalised.", err=True)
+            else:
+                for line in finalised.two_box_lines(_camera_labels(session, result.detection_run_id)):
+                    click.echo(line, err=True)
 
     # Print the run ID to stdout (bare, machine-readable)
     click.echo(result.detection_run_id)
@@ -609,9 +620,7 @@ def cmd_assign(ctx: click.Context, run_id: str, persons: int | None, subjects: s
         result = assign_run(session, full_id, persons=persons, subjects=names, existing=existing)
     except AssignError as exc:
         fail(str(exc))
-    labels = {r["id"]: r["label"] for r in session.execute(
-        "SELECT cv.id, ci.label FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
-        "JOIN detection_runs dr ON dr.shot_id = cv.shot_id WHERE dr.id = ?", (full_id,))}
+    labels = _camera_labels(session, full_id)
     click.echo(format_report(result, labels))
     if dry_run:
         return
@@ -626,13 +635,15 @@ def cmd_assign(ctx: click.Context, run_id: str, persons: int | None, subjects: s
                               (full_id,)).fetchone()
         rows = [*result.kept, *result.rows]
         try:
-            finalise_to_db(
+            finalised = finalise_to_db(
                 session=session, detection_run_id=full_id, shot_id=run["shot_id"],
                 sync_config_id=run["sync_config_id"],
                 assignments=[TrackAssignment(r.svid, r.tid, r.person, r.first, r.last) for r in rows],
                 pose_model=run["pose_model"], confidence_scale=conf_scale_for_model(run["pose_model"]))
         except RuntimeError as exc:
             fail(str(exc))
+        for line in finalised.two_box_lines(labels):
+            click.echo(line, err=True)
         click.echo("Built the person sequences.", err=True)
 
 

@@ -58,7 +58,7 @@ def _fake_probe(width=1920, height=1080, fps=30.0, frames=300) -> VideoProbeResu
 
 def test_page_title(qapp) -> None:
     page = ShotsPage()
-    assert page.title() == "Shot & Videos"
+    assert page.title() == "Videos"
 
 
 def test_initialize_adds_one_shot(qapp, tmp_path) -> None:
@@ -224,7 +224,7 @@ def test_mode_without_session_default_uses_the_registry_default(
     row._cam_combo.setCurrentIndex(row._cam_combo.findData("cam"))  # selects the only mode
 
     expected = "calib" if registry_default else None
-    assert row._calib_label.text() == ("calib ✓ 2026-03-01" if registry_default else "no calib")
+    assert row._calib_label.text() == ("✓ 2026-03-01" if registry_default else "⚠ none")
     assert page.validatePage()
     assert conn.execute(
         "SELECT intrinsics_calibration_id FROM capture_videos").fetchone()[0] == expected

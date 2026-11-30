@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -102,11 +101,18 @@ class _ProbeWorker(QThread):
 # Video row widget
 # ---------------------------------------------------------------------------
 
+# Fixed widths of the columns right of the file name, shared with the header.
+_CAMERA_W, _MODE_W, _LENS_W, _REMOVE_W = 190, 200, 150, 28
+
+_SMALL_GREY = "color: grey; font-size: 11px;"
+_WARNING = "color: #8a5a00;"
+
 
 class _VideoRow(QWidget):
     """Compact row widget showing one video file + camera/mode pickers."""
 
     remove_requested = Signal(object)  # emits VideoEntry
+    calibration_changed = Signal()  # the camera or its mode changed
 
     def __init__(self, entry: VideoEntry, db_context, parent=None) -> None:
         super().__init__(parent)
@@ -116,42 +122,59 @@ class _VideoRow(QWidget):
         self._path_label = QLabel(Path(entry.path).name)
         self._path_label.setToolTip(entry.path)
         self._path_label.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
 
         # Camera instance picker
         self._cam_combo = QComboBox()
-        self._cam_combo.setFixedWidth(160)
+        self._cam_combo.setFixedWidth(_CAMERA_W)
         self._cam_combo.setStyleSheet("font-size: 11px;")
         self._cam_combo.addItem("— select camera —", None)
 
         # Camera mode picker (enabled after camera is chosen)
         self._mode_combo = QComboBox()
-        self._mode_combo.setFixedWidth(140)
+        self._mode_combo.setFixedWidth(_MODE_W)
         self._mode_combo.setStyleSheet("font-size: 11px;")
         self._mode_combo.setEnabled(False)
         self._mode_combo.addItem("— mode —", None)
 
-        # Calibration status indicator
+        self._serial_label = QLabel("recognised by serial number")
+        self._serial_label.setStyleSheet(_SMALL_GREY)
+        self._serial_label.hide()
+
+        # Lens calibration of the chosen mode
         self._calib_label = QLabel()
         self._calib_label.setStyleSheet("font-size: 11px;")
+        self._calib_label.setFixedWidth(_LENS_W)
 
         # Probe / error status
         self._meta_label = QLabel("Probing…")
-        self._meta_label.setStyleSheet("color: grey; font-size: 11px;")
+        self._meta_label.setStyleSheet(_SMALL_GREY)
+        self._meta_label.setWordWrap(True)
 
         self._remove_btn = QPushButton("✕")
-        self._remove_btn.setFixedWidth(28)
+        self._remove_btn.setToolTip("Remove this video")
+        self._remove_btn.setFixedWidth(_REMOVE_W)
         self._remove_btn.clicked.connect(lambda: self.remove_requested.emit(self._entry))
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 2)
-        layout.addWidget(self._path_label)
-        layout.addWidget(self._cam_combo)
-        layout.addWidget(self._mode_combo)
-        layout.addWidget(self._calib_label)
-        layout.addWidget(self._meta_label)
-        layout.addWidget(self._remove_btn)
+        top = Qt.AlignmentFlag.AlignTop
+        file_column = QVBoxLayout()
+        file_column.setSpacing(0)
+        file_column.addWidget(self._path_label)
+        file_column.addWidget(self._meta_label)
+        file_column.addStretch()
+        layout.addLayout(file_column, 1)
+        camera_column = QVBoxLayout()
+        camera_column.setSpacing(0)
+        camera_column.addWidget(self._cam_combo)
+        camera_column.addWidget(self._serial_label)
+        camera_column.addStretch()
+        layout.addLayout(camera_column)
+        layout.addWidget(self._mode_combo, 0, top)
+        layout.addWidget(self._calib_label, 0, top)
+        layout.addWidget(self._remove_btn, 0, top)
 
         self._cam_combo.currentIndexChanged.connect(self._on_camera_changed)
         self._mode_combo.currentIndexChanged.connect(self._on_mode_changed)
@@ -179,6 +202,26 @@ class _VideoRow(QWidget):
         self._meta_label.setStyleSheet("color: #444; font-size: 11px;")
         # Re-annotate mode combo with probe match hints
         self._annotate_modes(result)
+
+    def refresh_cameras(self) -> None:
+        """Reload the camera list, keeping the choices; their calibration is read again."""
+        camera, mode = self._entry.camera_instance_id, self._entry.camera_mode_id
+        recognised = not self._serial_label.isHidden()
+        self._refresh_cameras()
+        index = self._cam_combo.findData(camera) if camera else -1
+        if index < 0:
+            self._on_camera_changed()
+            return
+        self._cam_combo.setCurrentIndex(index)
+        if mode:
+            self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(mode)))
+        self._serial_label.setVisible(recognised)
+
+    def camera_without_calibration(self) -> str | None:
+        """The camera's label if its chosen mode has no lens calibration, else None."""
+        if self._entry.camera_mode_id is None or self._entry.intrinsics_calibration_id:
+            return None
+        return self._cam_combo.currentText().removesuffix(" [registry]")
 
     def set_error(self, msg: str) -> None:
         self._meta_label.setText(f"Probe failed: {msg}")
@@ -220,6 +263,7 @@ class _VideoRow(QWidget):
         self._entry.camera_instance_id = instance_id
         self._entry.camera_mode_id = None
         self._entry.intrinsics_calibration_id = None
+        self._serial_label.hide()
 
         self._mode_combo.blockSignals(True)
         self._mode_combo.clear()
@@ -228,6 +272,7 @@ class _VideoRow(QWidget):
         self._mode_combo.blockSignals(False)
         self._calib_label.setText("")
         self._calib_label.setToolTip("")
+        self.calibration_changed.emit()
 
         if instance_id is None or self._db_context is None:
             return
@@ -280,13 +325,14 @@ class _VideoRow(QWidget):
         self._calib_label.setToolTip("")
 
         if mode_id is None or self._db_context is None:
+            self.calibration_changed.emit()
             return
 
         calib = self._db_context.default_calibration(mode_id)
         if calib:
             self._entry.intrinsics_calibration_id = calib["id"]
             date = (calib["calibrated_at"] or "")[:10]
-            self._calib_label.setText(f"calib ✓ {date}".rstrip())
+            self._calib_label.setText(f"✓ {date or 'set'}")
             rms = calib["rms_error"]
             self._calib_label.setToolTip("\n".join(filter(None, (
                 f"Default calibration of this mode: {calib['id']}",
@@ -295,9 +341,10 @@ class _VideoRow(QWidget):
             ))))
             self._calib_label.setStyleSheet("color: green; font-size: 11px;")
         else:
-            self._calib_label.setText("no calib")
-            self._calib_label.setToolTip("This camera mode has no default calibration.")
-            self._calib_label.setStyleSheet("color: orange; font-size: 11px;")
+            self._calib_label.setText("⚠ none")
+            self._calib_label.setToolTip("This camera mode has no default lens calibration.")
+            self._calib_label.setStyleSheet(_WARNING + " font-size: 11px;")
+        self.calibration_changed.emit()
 
     @staticmethod
     def _mode_label(mode, param_counts: Counter, param_seen: Counter) -> str:
@@ -343,6 +390,7 @@ class _VideoRow(QWidget):
             ).fetchone()
             if row and row["serial_number"] == serial:
                 self._cam_combo.setCurrentIndex(i)
+                self._serial_label.show()
                 return
             if self._db_context._registry_conn:
                 row = self._db_context._registry_conn.execute(
@@ -350,6 +398,7 @@ class _VideoRow(QWidget):
                 ).fetchone()
                 if row and row["serial_number"] == serial:
                     self._cam_combo.setCurrentIndex(i)
+                    self._serial_label.show()
                     return
 
     def _annotate_modes(self, probe: VideoProbeResult) -> None:
@@ -432,16 +481,13 @@ class _VideoRow(QWidget):
 # ---------------------------------------------------------------------------
 
 
-class _ShotPanel(QGroupBox):
-    """Collapsible panel representing one shot."""
-
-    remove_requested = Signal(object)   # emits ShotEntry
+class _ShotPanel(QWidget):
+    """The capture's name and its videos, one row each."""
 
     def __init__(
         self,
         entry: ShotEntry,
         db_context=None,
-        show_remove_btn: bool = True,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -451,51 +497,71 @@ class _ShotPanel(QGroupBox):
         self._workers: list[_ProbeWorker] = []
 
         self._label_edit = QLineEdit(entry.label)
-        self._label_edit.setPlaceholderText("Optional label (e.g. 'walk 1')")
+        self._label_edit.setPlaceholderText("Optional, e.g. “walk 1”")
         self._label_edit.textChanged.connect(
             lambda t: setattr(self._entry, "label", t)
         )
 
-        self._add_video_btn = QPushButton("Add Videos…")
+        self._add_video_btn = QPushButton("Add videos…")
         self._add_video_btn.clicked.connect(self._add_videos)
 
-        self._remove_shot_btn = QPushButton("Remove Shot")
-        self._remove_shot_btn.clicked.connect(
-            lambda: self.remove_requested.emit(self._entry)
-        )
-        self._remove_shot_btn.setVisible(show_remove_btn)
-
         header = QFormLayout()
-        header.addRow("Label:", self._label_edit)
+        header.addRow("Capture name:", self._label_edit)
 
         btn_row = QHBoxLayout()
         btn_row.addWidget(self._add_video_btn)
         btn_row.addStretch()
-        if show_remove_btn:
-            btn_row.addWidget(self._remove_shot_btn)
+
+        self._columns = QWidget()
+        columns = QHBoxLayout(self._columns)
+        columns.setContentsMargins(4, 4, 4, 0)
+        for title, width in (("File", 0), ("Camera", _CAMERA_W), ("Mode", _MODE_W),
+                             ("Lens calibration", _LENS_W), ("", _REMOVE_W)):
+            label = QLabel(title)
+            label.setStyleSheet("font-weight: bold;")
+            if width:
+                label.setFixedWidth(width)
+            columns.addWidget(label, 0 if width else 1)
+        self._columns.hide()
 
         self._video_container = QWidget()
         self._video_layout = QVBoxLayout(self._video_container)
         self._video_layout.setContentsMargins(0, 0, 0, 0)
         self._video_layout.setSpacing(2)
 
+        self._lens_warning = QLabel()
+        self._lens_warning.setStyleSheet(_WARNING)
+        self._lens_warning.setWordWrap(True)
+        self._lens_warning.hide()
+
         main = QVBoxLayout(self)
         main.addLayout(header)
         main.addLayout(btn_row)
+        main.addWidget(self._columns)
         main.addWidget(self._video_container)
+        main.addWidget(self._lens_warning)
+        main.addStretch()
 
-        self._update_title()
-        self._label_edit.textChanged.connect(lambda _: self._update_title())
-
-    def _update_title(self) -> None:
-        label = self._entry.label
-        title = f"Shot — {label}" if label else "Shot"
-        self.setTitle(title)
+    def _show_lens_warning(self) -> None:
+        cameras = [
+            camera
+            for camera in (row.camera_without_calibration() for row in self._video_rows.values())
+            if camera
+        ]
+        one = len(cameras) == 1
+        self._lens_warning.setText(
+            f"{', '.join(cameras)}: "
+            + ("this camera mode has" if one else "these camera modes have")
+            + " no default lens calibration, so wand timing cannot use "
+            + ("the camera" if one else "these cameras")
+            + ". Set one under “Manage cameras…”; the capture can be created now."
+        )
+        self._lens_warning.setVisible(bool(cameras))
 
     def _add_videos(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Add videos to shot",
+            "Add videos to the capture",
             "",
             "Video files (*.mp4 *.mov *.avi *.mkv *.mts *.m2ts);;All files (*)",
         )
@@ -507,8 +573,10 @@ class _ShotPanel(QGroupBox):
 
             row = _VideoRow(ve, self._db_context, self._video_container)
             row.remove_requested.connect(self._remove_video)
+            row.calibration_changed.connect(self._show_lens_warning)
             self._video_layout.addWidget(row)
             self._video_rows[p] = row
+            self._columns.show()
 
             # Start background probe
             worker = _ProbeWorker(ve, self)
@@ -525,11 +593,13 @@ class _ShotPanel(QGroupBox):
             row.deleteLater()
         if entry in self._entry.videos:
             self._entry.videos.remove(entry)
+        self._columns.setVisible(bool(self._video_rows))
+        self._show_lens_warning()
 
     def refresh_camera_combos(self) -> None:
         """Refresh camera dropdowns in all video rows (call after Manage Cameras closes)."""
         for row in self._video_rows.values():
-            row._refresh_cameras()
+            row.refresh_cameras()
 
     def _on_probe_done(self, entry: VideoEntry, result: VideoProbeResult) -> None:
         entry.probe = result
@@ -554,11 +624,8 @@ class ShotsPage(QWizardPage):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setTitle("Shot & Videos")
-        self.setSubTitle(
-            "Enter a label for this shot and add the video files captured by "
-            "each camera."
-        )
+        self.setTitle("Videos")
+        self.setSubTitle("Add one video file for each camera.")
 
         self._shots: list[ShotEntry] = []
         self._panels: dict[int, _ShotPanel] = {}   # id(entry) → panel
@@ -604,7 +671,7 @@ class ShotsPage(QWizardPage):
         self._error_label.setVisible(False)
 
         if not self._shots:
-            self._show_error("Add at least one shot before proceeding.")
+            self._show_error("Add a capture before proceeding.")
             return False
 
         ctx = self.wizard().db_context
@@ -660,10 +727,7 @@ class ShotsPage(QWizardPage):
         self._shots.append(entry)
 
         ctx = getattr(self.wizard(), "db_context", None) if self.wizard() else None
-        panel = _ShotPanel(
-            entry, db_context=ctx, show_remove_btn=False, parent=self._scroll_widget
-        )
-        panel.remove_requested.connect(self._remove_shot)
+        panel = _ShotPanel(entry, db_context=ctx, parent=self._scroll_widget)
         self._scroll_layout.addWidget(panel)
         self._panels[id(entry)] = panel
 

@@ -11,7 +11,8 @@ the same instant.
 
 ## Setting up sync points
 
-- Each capture has a **Set up sync…** button. For every video, you set
+- The capture page's Timing step offers **Set manually…** (**Edit
+  manually…** once set). For every video, you set
   at least 2 (frame, shared timestamp) points — Posetrak interpolates
   between them, and can flag drift if you set more than 2.
 - Picking frames that are easy to identify precisely in every camera is

@@ -98,14 +98,16 @@ Before opening extrinsics calibration:
 1. Make sure the session's cameras are registered with intrinsics
    calibration (**Cameras → Manage cameras…**).
 2. Load the capture's videos and, if using multiple cameras, set up sync
-   (the capture's **Set up sync…** button) so frames line up across
-   cameras.
+   (**Set manually…** in the capture page's Timing step) so frames line up
+   across cameras.
 
 ## Calibration workflow
 
 ### 1. Open the Extrinsics dialog
 
-Select the capture, then click its **Extrinsics…** button. This opens a
+Select the capture, then press **New calibration…** in the Camera
+positions step of its page (**Details and change…** once the capture has a
+calibration). This opens a
 status dialog — per-camera solved/not-solved summary — with
 **Calibrate…** (the native workflow this guide covers),
 **Calibrate from box video…** (solve all cameras from one video of a
@@ -341,8 +343,8 @@ window or corner that drags a camera's error up).
 
 ## Calibrating from a wand video
 
-Open a capture's **Extrinsics…** dialog and choose **Calibrate from wand
-video…**. The dialog uses the capture's selected synchronization config and
+Open the dialog from the capture page's Camera positions step and choose
+**Calibrate from wand video…**. The dialog uses the capture's selected synchronization config and
 an immutable wand body revision. A revision with measured join-to-floor
 metadata is labelled; without it, the result stays in the camera-origin
 frame. Add optional tape-measured camera baselines as

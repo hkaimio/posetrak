@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from app.ui import content_panels, main_window
 from app.ui.content_panels import CapturePanel, SegmentationRunPanel
 from posetrak.db.db import create_registry, create_session
+from posetrak.db.deletion import Kind, delete
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -230,3 +231,63 @@ def test_main_window_opens_the_segmentation_page(qapp, tmp_path, monkeypatch):
         assert isinstance(window._content.widget(1), SegmentationRunPanel)
     finally:
         window.close()
+
+
+def _hidden_buttons(panel):
+    """Buttons of the open section and its header that are not entirely in view."""
+    bottom = panel._sections.widget(1)
+    return [b.text() for kind in (QPushButton, QToolButton) for b in bottom.findChildren(kind)
+            if b.isVisible() and b.visibleRegion().boundingRect() != b.rect()]
+
+
+@pytest.mark.parametrize("width, height", [(1100, 640), (1650, 950)])
+@pytest.mark.parametrize("points", [9, 13])  # the application font size
+def test_every_button_of_an_open_section_is_in_view(
+        qapp, open_panel, conn, monkeypatch, width, height, points):
+    font = qapp.font()
+    larger = qapp.font()
+    larger.setPointSize(points)
+    qapp.setFont(larger)
+    try:
+        delete(conn, Kind.SEGMENTATION, "seg")  # the empty list explains itself
+        panel = open_panel()
+        panel.resize(width, height)
+        _click(panel, "Persons")
+        splitter = panel._sections
+        sections = [panel.findChild(kind) for kind in (
+            content_panels.CapturePersonsSection, content_panels.CaptureObjectsSection,
+            content_panels.CaptureSegmentationsSection)]
+        default = splitter.sizes()[1]
+        rows = sections[0]._list
+        assert _hidden_buttons(panel) == []
+        assert rows.viewport().height() >= 3 * rows.fontMetrics().height()
+
+        _drag_divider(splitter, 2000)  # as low as it goes
+        smallest = splitter.sizes()[1]
+        assert smallest <= default
+        assert _hidden_buttons(panel) == []
+
+        _drag_divider(splitter, -120)
+        assert splitter.sizes()[1] > smallest
+        assert _hidden_buttons(panel) == []
+        _click(panel, "Advanced")
+        assert _hidden_buttons(panel) == []
+    finally:
+        qapp.setFont(font)
+
+
+def test_long_lists_scroll_inside_their_box(open_panel, conn):
+    for number in range(40):
+        conn.execute("INSERT INTO capture_persons(id,capture_id,name,created_at) "
+                     "VALUES (?,'capture',?,'2026-01-01')", (f"p{number}", f"Person {number}"))
+    conn.commit()
+    panel = open_panel()
+    _click(panel, "Persons")
+    persons = panel.findChild(content_panels.CapturePersonsSection)
+    before = persons._list.viewport().height()
+    assert persons._list.verticalScrollBar().maximum() > 0
+    assert _hidden_buttons(panel) == []
+
+    _drag_divider(panel._sections, -100)
+    assert persons._list.viewport().height() >= before + 80
+    assert _hidden_buttons(panel) == []

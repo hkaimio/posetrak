@@ -465,6 +465,13 @@ def _fmt_time(s: float | None) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _roster_list() -> QListWidget:
+    """A list that is the first to give up height, and then scrolls inside."""
+    widget = QListWidget()
+    widget.setMinimumHeight(2 * widget.fontMetrics().height())
+    return widget
+
+
 class _AddPersonDialog(QDialog):
     """Name + optional default skeleton, in one step.
 
@@ -541,7 +548,7 @@ class CapturePersonsSection(QWidget):
         box = QGroupBox("Persons")
         box_layout = QVBoxLayout(box)
 
-        self._list = QListWidget()
+        self._list = _roster_list()
         self._list.setToolTip(
             "Performers defined once for this capture, reusable across all\n"
             "its trials -- Run Tracker's people list is built from this\n"
@@ -785,7 +792,7 @@ class CaptureObjectsSection(QWidget):
         box = QGroupBox("Objects tracked with markers")
         box_layout = QVBoxLayout(box)
 
-        self._list = QListWidget()
+        self._list = _roster_list()
         self._list.setToolTip(
             "Tracked props defined for this capture (marker-based-mocap) --\n"
             "each carries a marker body definition describing its physical\n"
@@ -900,13 +907,14 @@ class CaptureSegmentationsSection(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         box = QGroupBox("Segmentations")
         box_layout = QVBoxLayout(box)
-        self._list = QListWidget()
+        self._list = _roster_list()
         self._list.itemSelectionChanged.connect(self._update_button_states)
         self._list.itemDoubleClicked.connect(self._on_open)
         box_layout.addWidget(self._list)
         self._hint = QLabel("None yet. “Create segmentation” on a trial's page makes one.")
         self._hint.setWordWrap(True)
-        box_layout.addWidget(self._hint)
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignTop)
+        box_layout.addWidget(self._hint, 1)  # in the list's place while there is none
         row = QHBoxLayout()
         self._open_btn = QPushButton("Open…")
         self._open_btn.clicked.connect(self._on_open)
@@ -932,6 +940,7 @@ class CaptureSegmentationsSection(QWidget):
                 f"{self._names[run.run_id]}  —  {run.time_start_s:.3f}–{run.time_end_s:.3f} s")
             item.setData(Qt.ItemDataRole.UserRole, run.run_id)
             self._list.addItem(item)
+        self._list.setVisible(bool(self._names))
         self._hint.setVisible(not self._names)
         self._update_button_states()
         self.changed.emit()
@@ -971,7 +980,8 @@ class CaptureSegmentationsSection(QWidget):
 
 _SECTION_KEY = "capture_page/section"
 _SECTION_HEIGHT_KEY = "capture_page/section_height"
-_SECTION_HEIGHT = 200  # until the user drags the divider
+# Text lines of height the lists get beyond their smallest, until the user drags the divider.
+_SECTION_EXTRA_LINES = 4
 
 
 class _SectionSplitter(QSplitter):
@@ -985,9 +995,9 @@ class _SectionSplitter(QSplitter):
         self._toggles: dict[str, QToolButton] = {}
         self._pages: dict[str, QWidget] = {}
         self._open: str | None = None
-        self._height = _SECTION_HEIGHT
-        if settings is not None:
-            self._height = int(settings.value(_SECTION_HEIGHT_KEY, _SECTION_HEIGHT))
+        self._height: int | None = None  # chosen by the user
+        if settings is not None and settings.contains(_SECTION_HEIGHT_KEY):
+            self._height = int(settings.value(_SECTION_HEIGHT_KEY))
         self.setStyleSheet(
             "QSplitter::handle:vertical { border-top: 1px solid palette(mid); }")
 
@@ -1014,7 +1024,7 @@ class _SectionSplitter(QSplitter):
         toggle.setStyleSheet("QToolButton { border: none; font-weight: bold; padding: 2px; }")
         toggle.clicked.connect(lambda checked: self.open_section(key if checked else None))
         self._toggles[key] = toggle
-        self._pages[key] = _scrollable(page)
+        self._pages[key] = page
         self._body.addWidget(self._pages[key])
         return toggle
 
@@ -1041,7 +1051,13 @@ class _SectionSplitter(QSplitter):
             self._settings.setValue(_SECTION_KEY, key or "")
 
     def _apply_height(self) -> None:
-        height = self._bottom.maximumHeight() if self._open is None else self._height
+        if self._open is None:
+            height = self._bottom.maximumHeight()
+        else:
+            self._bottom.layout().activate()
+            smallest = self._bottom.minimumSizeHint().height()
+            default = smallest + _SECTION_EXTRA_LINES * self.fontMetrics().height()
+            height = max(smallest, default if self._height is None else self._height)
         self.setSizes([max(0, self.height() - height - self.handleWidth()), height])
 
     def _remember_height(self, *_) -> None:

@@ -223,7 +223,8 @@ def test_capture_panel_opens_the_dialog(qapp, stored_fixture, tmp_path, monkeypa
     monkeypatch.setattr(CreateWandSyncDialog, "exec", lambda self: shown.append(self._labels))
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     from PySide6.QtWidgets import QPushButton
-    (button,) = [b for b in panel.findChildren(QPushButton) if b.text() == "Create wand sync…"]
+    (button,) = [b for b in panel.findChildren(QPushButton)
+                 if b.text() == "Create wand sync…" and b.isVisibleTo(panel)]
 
     button.click()
 

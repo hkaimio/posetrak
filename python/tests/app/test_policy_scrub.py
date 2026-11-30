@@ -253,17 +253,28 @@ def test_changed_video_is_refused_in_the_cell(qapp, tmp_path, videos):
         conn.close()
 
 
-def test_unsupported_timing_shows_the_refusal(qapp, tmp_path, videos):
-    from PySide6.QtWidgets import QLabel
+def _assert_unsynchronised_pictures(panel):
+    assert type(panel._scrubber) is MultiVideoScrubber and panel._scrubber.sync_table is None
+    assert not any(row.isHidden() for row in panel._scrubber._slider_rows)
+    assert panel._scrubber._global_slider_row.isHidden()
+    assert [cell.footage for cell in panel._scrubber._cells] == [None, None]
+    assert not panel._timing_note.isHidden()
+    assert not panel._detect_btn.isEnabled()
+    assert not any(button.isEnabled() for button in panel._mark_buttons)
 
+
+def test_unsupported_timing_keeps_the_pictures_and_says_why(qapp, tmp_path, videos):
     conn = _session(tmp_path, videos)
     conn.execute("INSERT INTO sync_configs(id,shot_id,format) "
                  "VALUES ('other','capture','policy-recording-map-v1')")
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     try:
-        assert panel._scrubber is None
-        assert isinstance(panel._video_view, QLabel)
-        assert "Chaptered recordings are not supported" in panel._video_view.text()
+        _assert_unsynchronised_pictures(panel)
+        assert "Chaptered recordings are not supported" in panel._timing_note_text.text()
+        assert panel._timing_note_button.isHidden()
+        shown = panel._scrubber
+        panel._refresh_sync()
+        assert panel._scrubber is shown  # slider positions stay
     finally:
         panel.shutdown()
         conn.close()
@@ -277,6 +288,29 @@ def _legacy_config(conn, videos, config_id="legacy"):
                 "INSERT INTO sync_points(sync_config_id,camera_instance_id,shot_video_id,"
                 "video_frame,timestamp_s) VALUES (?,?,?,?,?)",
                 (config_id, f"cam-{video_id[-1]}", video_id, frame, frame / _RATE))
+
+
+def test_time_map_that_cannot_be_loaded_keeps_the_pictures(qapp, tmp_path, videos, monkeypatch):
+    conn = _session(tmp_path, videos)
+    config = _import_policy(conn, videos)
+
+    def refuse(self, config_id):
+        raise ValueError("The stored time map is damaged.")
+
+    monkeypatch.setattr(SyncConfigRepository, "load_policy", refuse)
+    panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    try:
+        panel._scrubber.load_timing()
+        _assert_unsynchronised_pictures(panel)
+        assert panel._timing_note_text.text() == (
+            "Cannot show this capture's timing. The stored time map is damaged.")
+        shown = panel._scrubber
+        panel._refresh_sync()
+        assert panel._scrubber is shown and shown.parentWidget() is not None
+        assert panel._scrubber.current_frames == [0, 0] and config
+    finally:
+        panel.shutdown()
+        conn.close()
 
 
 def test_legacy_capture_keeps_the_anchor_scrubber(qapp, tmp_path, videos):
@@ -433,8 +467,6 @@ def test_legacy_capture_has_no_config_box(qapp, tmp_path, videos):
 
 
 def test_old_timing_says_what_to_do_and_offers_a_new_analysis(qapp, tmp_path, videos, monkeypatch):
-    from PySide6.QtWidgets import QLabel, QPushButton
-
     opened = []
     monkeypatch.setattr(CapturePanel, "_open_create_wand_sync", lambda self: opened.append(1))
     conn = _session(tmp_path, videos)
@@ -442,14 +474,14 @@ def test_old_timing_says_what_to_do_and_offers_a_new_analysis(qapp, tmp_path, vi
                  "VALUES ('old','capture','policy-time-map-v1')")
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
     try:
-        text = " ".join(label.text() for label in panel._video_view.findChildren(QLabel))
+        text = panel._timing_note_text.text()
         assert "older version" in text and "Solutions" in text and "policy" not in text
-        panel._video_view.findChild(QPushButton).click()
+        assert not panel._timing_note_button.isHidden()
+        panel._timing_note_button.click()
         assert opened == [1]
         for _ in range(2):  # as built, and after a dialog that may have changed the timing
-            assert not panel._detect_btn.isEnabled()
+            _assert_unsynchronised_pictures(panel)
             assert "message above" in panel._detect_btn.toolTip()
-            assert not any(button.isEnabled() for button in panel._mark_buttons)
             assert not panel._sync_btn.isEnabled()
             panel._refresh_sync()
     finally:

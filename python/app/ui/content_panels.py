@@ -1103,6 +1103,8 @@ class CapturePanel(QWidget):
         self._detect_btn: QPushButton | None = None
         self._ext_btn: QPushButton | None = None
         self._listed_config: str | None = None  # capture timing the config box lists
+        self._shown_timing: tuple[str, str] | None = None  # (config, format) of the view
+        self._timing_refused = False  # the pictures are shown without the capture's timing
         self._build()
 
     def shutdown(self) -> None:
@@ -1110,11 +1112,8 @@ class CapturePanel(QWidget):
             self._scrubber.shutdown()
 
     def _build(self) -> None:
-        from app.setup.db_context import SyncPoint, SyncTable
-        from app.setup.frame_cache import FrameCache
-        from app.setup.multi_video_scrubber import CellInfo, MultiVideoScrubber
+        from app.setup.multi_video_scrubber import CellInfo
         from app.setup.policy_scrub import capture_sync_config
-        from posetrak.db.sync_repository import LEGACY
 
         videos = self._conn.execute(
             "SELECT cv.id, cv.file_path, cv.actual_fps, "
@@ -1127,7 +1126,6 @@ class CapturePanel(QWidget):
         ).fetchall()
 
         timing = capture_sync_config(self._conn, self._capture_id)
-        has_sync = timing is not None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1152,48 +1150,12 @@ class CapturePanel(QWidget):
             self._video_cells = cells
 
         root.addWidget(self._make_config_row())
+        root.addWidget(self._make_timing_note())
 
-        if videos and has_sync and timing[1] != LEGACY:
-            self._list_scrubber_configs(timing)
-            root.addWidget(self._make_policy_view(timing), 1)
-        elif videos:
-            cache = FrameCache(conn=None)
-            self._scrubber = MultiVideoScrubber(cells, cache)
-            self._scrubber.set_own_sliders(self._own_sliders())
-            self._video_view = self._scrubber
-
-            # Load sync table into the scrubber so global time slider appears
-            if has_sync:
-                sync_id = timing[0]
-                from posetrak.db.sync_repository import SyncConfigRepository
-                legacy_timing = SyncConfigRepository(self._conn).load_legacy(
-                    sync_id,
-                    consumer='Capture scrubber OpenCV decoder',
-                )
-                sp_rows = legacy_timing.records(
-                    (
-                        ('shot_video_id', 'shot_video_id'),
-                        ('video_frame', 'video_frame'),
-                        ('timestamp_s', 'timestamp_s'),
-                        ('actual_fps', 'actual_fps'),
-                    ),
-                    order_by=('shot_video_id', 'video_frame'),
-                )
-                if sp_rows:
-                    fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0)
-                                    for r in sp_rows}
-                    sync_pts = [
-                        SyncPoint(
-                            camera_instance_id=r["shot_video_id"],
-                            shot_video_id=r["shot_video_id"],
-                            video_frame=int(r["video_frame"]),
-                            timestamp_s=float(r["timestamp_s"]),
-                        )
-                        for r in sp_rows
-                    ]
-                    self._scrubber.reload_sync(SyncTable(sync_pts, fps_by_video))
-
-            root.addWidget(self._scrubber, 1)
+        if videos:
+            if timing is not None:
+                timing = (self._list_scrubber_configs(timing), timing[1])
+            root.addWidget(self._make_video_view(timing), 1)
         else:
             root.addWidget(QLabel("No videos attached to this capture."), 1)
 
@@ -1254,7 +1216,7 @@ class CapturePanel(QWidget):
         self._sections = _SectionSplitter(top, self._settings)
         self._add_sections()
         outer.addWidget(self._sections)
-        self._update_timing_buttons(timing)
+        self._update_timing_buttons(capture_sync_config(self._conn, self._capture_id))
         self._refresh_extrinsics()
 
     def _add_sections(self) -> None:
@@ -1315,17 +1277,62 @@ class CapturePanel(QWidget):
         show_counts()
         splitter.restore()
 
-    def _make_policy_view(self, timing) -> QWidget:
-        """Video view for a capture whose timing is not legacy sync anchors."""
-        from app.setup.policy_scrub import PolicyScrubber, policy_capture_view
+    def _make_video_view(self, timing) -> QWidget:
+        """The camera pictures on *timing*, (config id, format) or None.
 
-        view = policy_capture_view(
-            self._conn, timing, self._video_cells, self._open_create_wand_sync)
-        self._scrubber = view if isinstance(view, PolicyScrubber) else None
-        if self._scrubber is not None:
-            self._scrubber.set_own_sliders(self._own_sliders())
-        self._video_view = view
+        A timing that cannot be shown leaves the pictures, each with its own
+        slider, under a line saying why.
+        """
+        from app.setup.frame_cache import FrameCache
+        from app.setup.multi_video_scrubber import MultiVideoScrubber
+        from app.setup.policy_scrub import PolicyScrubber, timing_refusal
+        from posetrak.db.sync_repository import LEGACY
+
+        self._shown_timing = timing
+        self._timing_refused = False
+        self._timing_note.hide()
+        if timing is not None and timing[1] == POLICY:
+            view = PolicyScrubber(self._video_cells, self._conn, timing[0])
+            view.timing_refused.connect(self._on_timing_refused)
+        else:
+            view = MultiVideoScrubber(self._video_cells, FrameCache(conn=None))
+        self._scrubber = self._video_view = view
+        view.set_own_sliders(self._own_sliders())
+        if timing is not None and timing[1] == LEGACY:
+            self._load_sync_points(timing[0])
+        elif timing is not None and timing[1] != POLICY:
+            self._show_timing_note(timing_refusal(timing), timing[1])
         return view
+
+    def _make_timing_note(self) -> QWidget:
+        """The line saying why the pictures are not synchronised."""
+        self._timing_note = QWidget()
+        row = QHBoxLayout(self._timing_note)
+        row.setContentsMargins(6, 4, 6, 4)
+        self._timing_note_text = QLabel()
+        self._timing_note_text.setWordWrap(True)
+        row.addWidget(self._timing_note_text, 1)
+        self._timing_note_button = QPushButton("Create wand sync\u2026")
+        self._timing_note_button.clicked.connect(lambda _checked: self._open_create_wand_sync())
+        row.addWidget(self._timing_note_button)
+        self._timing_note.hide()
+        return self._timing_note
+
+    def _show_timing_note(self, text: str, fmt: str) -> None:
+        from app.setup.policy_scrub import OLD_POLICY
+
+        self._timing_refused = True
+        self._timing_note_text.setText(text)
+        self._timing_note_button.setVisible(fmt == OLD_POLICY)
+        self._timing_note.show()
+
+    def _on_timing_refused(self, reason: str) -> None:
+        """Replace a time map that cannot be loaded by unsynchronised pictures."""
+        timing = self._shown_timing
+        self._replace_video_view(lambda: self._make_video_view(None))
+        self._shown_timing = timing  # not loaded again while the timing is unchanged
+        self._show_timing_note(reason, timing[1])
+        self._update_timing_buttons(timing)
 
     def _own_sliders(self) -> bool:
         return self._settings is not None and self._settings.value(
@@ -1337,13 +1344,45 @@ class CapturePanel(QWidget):
         if self._scrubber is not None:
             self._scrubber.set_own_sliders(shown)
 
+    def _load_sync_points(self, sync_id: str) -> None:
+        """Give the pictures the manual sync points of *sync_id*, if it has any."""
+        from app.setup.db_context import SyncPoint, SyncTable
+        from posetrak.db.sync_repository import SyncConfigRepository
+
+        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
+            sync_id,
+            consumer='Capture scrubber OpenCV decoder',
+        )
+        sp_rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+            order_by=('shot_video_id', 'video_frame'),
+        )
+        if not sp_rows:
+            return
+        fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in sp_rows}
+        sync_pts = [
+            SyncPoint(
+                camera_instance_id=r["shot_video_id"],
+                shot_video_id=r["shot_video_id"],
+                video_frame=int(r["video_frame"]),
+                timestamp_s=float(r["timestamp_s"]),
+            )
+            for r in sp_rows
+        ]
+        self._scrubber.reload_sync(SyncTable(sync_pts, fps_by_video))
+
     def _update_timing_buttons(self, timing) -> None:
         """Enable the buttons that work with the timing shown, and say why not."""
         from posetrak.db.sync_repository import LEGACY
 
         if self._detect_btn is None:
             return
-        shown = self._scrubber is not None
+        shown = self._scrubber is not None and not self._timing_refused
         self._detect_btn.setEnabled(timing is not None and shown)
         self._detect_btn.setToolTip(
             "Set up sync first" if timing is None
@@ -1401,7 +1440,8 @@ class CapturePanel(QWidget):
 
     def _on_config_chosen(self) -> None:
         config_id = self._config_box.currentData()
-        self._replace_video_view(lambda: self._make_policy_view((config_id, POLICY)))
+        self._replace_video_view(lambda: self._make_video_view((config_id, POLICY)))
+        self._update_timing_buttons((self._listed_config, POLICY))
         # Arrow keys must step frames, not move through the box.
         self._video_view.setFocus()
 
@@ -1441,60 +1481,23 @@ class CapturePanel(QWidget):
         self._refresh_sync()
 
     def _refresh_sync(self) -> None:
-        from app.setup.db_context import SyncPoint, SyncTable
-        from app.setup.frame_cache import FrameCache
-        from app.setup.multi_video_scrubber import MultiVideoScrubber
         from app.setup.policy_scrub import capture_sync_config
-        from posetrak.db.sync_repository import LEGACY, SyncConfigRepository
+        from posetrak.db.sync_repository import LEGACY
 
         timing = capture_sync_config(self._conn, self._capture_id)
-        has_sync = timing is not None
-        if has_sync and self._video_view is not None:
+        if timing is not None and self._video_view is not None:
             # A chosen configuration stays while the capture's own is unchanged.
             wanted = (self._config_box.currentData()
                       if timing[0] == self._listed_config else None)
-            shown = self._list_scrubber_configs(timing, wanted)
-            if timing[1] != LEGACY:
-                if getattr(self._scrubber, "config_id", None) != shown:
-                    self._replace_video_view(
-                        lambda: self._make_policy_view((shown, timing[1])))
-            elif type(self._scrubber) is not MultiVideoScrubber:
-                def make_legacy_view():
-                    self._scrubber = MultiVideoScrubber(self._video_cells, FrameCache(conn=None))
-                    self._scrubber.set_own_sliders(self._own_sliders())
-                    self._video_view = self._scrubber
-                    return self._scrubber
-                self._replace_video_view(make_legacy_view)
+            view = (self._list_scrubber_configs(timing, wanted), timing[1])
+            was = self._shown_timing
+            if timing[1] == LEGACY and (was is None or was[1] == LEGACY):
+                # The same pictures take sync points that were added or edited.
+                self._shown_timing = view
+                self._load_sync_points(view[0])
+            elif view != was:
+                self._replace_video_view(lambda: self._make_video_view(view))
         self._update_timing_buttons(timing)
-        if not has_sync or self._scrubber is None or timing[1] != LEGACY:
-            return
-        sync_id = timing[0]
-        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
-            sync_id,
-            consumer='Capture scrubber OpenCV decoder',
-        )
-        sp_rows = legacy_timing.records(
-            (
-                ('shot_video_id', 'shot_video_id'),
-                ('video_frame', 'video_frame'),
-                ('timestamp_s', 'timestamp_s'),
-                ('actual_fps', 'actual_fps'),
-            ),
-            order_by=('shot_video_id', 'video_frame'),
-        )
-        if not sp_rows:
-            return
-        fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in sp_rows}
-        sync_pts = [
-            SyncPoint(
-                camera_instance_id=r["shot_video_id"],
-                shot_video_id=r["shot_video_id"],
-                video_frame=int(r["video_frame"]),
-                timestamp_s=float(r["timestamp_s"]),
-            )
-            for r in sp_rows
-        ]
-        self._scrubber.reload_sync(SyncTable(sync_pts, fps_by_video))
 
     def _open_solutions(self) -> None:
         from app.setup.solutions_dialog import SolutionsDialog

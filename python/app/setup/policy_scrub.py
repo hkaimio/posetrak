@@ -34,7 +34,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, qRgba
-from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton
 
 from app.pose.video_canvas import label_to_color
 from app.setup.multi_video_scrubber import (
@@ -96,43 +96,17 @@ def capture_sync_config(conn, capture_id):
     return row[0], SyncConfigRepository(conn)._header(row[0])[1]
 
 
-def policy_capture_view(conn, config, cells, new_wand_sync=None):
-    """Return the widget showing a capture whose timing is not legacy anchors.
-
-    A ``PolicyScrubber`` for a supported time map, otherwise a widget saying why
-    the capture cannot be shown. For an outdated time map it has a button calling
-    *new_wand_sync*, if one is given.
-    """
+def timing_refusal(config) -> str:
+    """Why a capture's timing, (config id, format) and neither manual sync points
+    nor a supported time map, cannot be shown."""
     config_id, fmt = config
-    if fmt == POLICY:
-        return PolicyScrubber(cells, conn, config_id)
     if fmt == OLD_POLICY:
-        return _old_timing_view(new_wand_sync)
+        return ("This timing was made by an older version of PoseTrak. Analyse the wand "
+                "again, then select the new timing under \u201cSolutions\u2026\u201d.")
     reason = str(UnsupportedSyncFormat(config_id, fmt, POLICY, consumer="Capture scrubber"))
     if "recording" in fmt:
         reason += ". Chaptered recordings are not supported here."
-    label = QLabel(f"Cannot show this capture's timing. {reason}")
-    label.setWordWrap(True)
-    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    return label
-
-
-def _old_timing_view(new_wand_sync):
-    view = QWidget()
-    layout = QVBoxLayout(view)
-    layout.addStretch()
-    label = QLabel(
-        "This timing was made by an older version of PoseTrak. Analyse the wand again, "
-        "then select the new timing under “Solutions…”.")
-    label.setWordWrap(True)
-    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    layout.addWidget(label)
-    if new_wand_sync is not None:
-        button = QPushButton("Create wand sync…")
-        button.clicked.connect(lambda _checked: new_wand_sync())
-        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
-    layout.addStretch()
-    return view
+    return f"Cannot show this capture's timing. {reason}"
 
 
 class PolicyPlayback(QObject):
@@ -435,6 +409,9 @@ class PolicyScrubber(MultiVideoScrubber):
     current time.
     """
 
+    #: The time map cannot be used, for the reason given.
+    timing_refused = Signal(str)
+
     can_play = True
     can_show_segmentation = True
 
@@ -505,9 +482,7 @@ class PolicyScrubber(MultiVideoScrubber):
         try:
             timing = PolicyFrames(SyncConfigRepository(self._conn).load_policy(self.config_id))
         except ValueError as error:
-            self._status.setText(f"Cannot show this capture's timing. {error}")
-            for i in range(len(self._cells_info)):
-                self._set_label(i, "no timing", notice="No timing")
+            self._refuse_timing(f"Cannot show this capture's timing. {error}")
             return
         ledgers = {v.video_id: v.ledger for v in timing.policy.configuration.videos}
         for i, info in enumerate(self._cells_info):
@@ -532,7 +507,7 @@ class PolicyScrubber(MultiVideoScrubber):
                 self._spans[i] = (ends[0], ends[1])
         spans = [span for span in self._spans if span is not None]
         if not spans:
-            self._status.setText(
+            self._refuse_timing(
                 "This timing configuration has no frames with a shared-time estimate.")
             return
         times = [t for span in spans for t in span]
@@ -556,6 +531,12 @@ class PolicyScrubber(MultiVideoScrubber):
         for i, length in enumerate(self._lengths):
             if length and self._current_frames[i] is None:
                 self._show_no_frame(i)
+
+    def _refuse_timing(self, reason: str) -> None:
+        self._status.setText(reason)
+        for i in range(len(self._cells_info)):
+            self._set_label(i, "no timing", notice="No timing")
+        self.timing_refused.emit(reason)
 
     # -- segmentation ---------------------------------------------------
 

@@ -1101,6 +1101,10 @@ void finalize_person_context(PersonContext& ctx, bool smooth_output, bool quiet,
         }
         fmt::print("\nResults exported to: {}\n", ctx.spec.output_dir.string());
     }
+
+    int const tracked_after_init = ctx.frames_tracked - (ctx.frame0_tracked ? 1 : 0);
+    if (auto const failure = never_tracked_message("main", tracked_after_init, ctx.num_steps - 1))
+        fmt::print(stderr, "Error: {}\n", *failure);
 }
 
 // ---------------------------------------------------------------------------

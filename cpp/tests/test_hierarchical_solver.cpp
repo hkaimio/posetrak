@@ -108,3 +108,13 @@ TEST_CASE("build_stage_tracker_config: partial override leaves the rest inherite
     CHECK_THAT(child.process_noise_std, WithinAbs(0.1, 1e-12));    // overridden
     CHECK_THAT(child.outlier_threshold, WithinAbs(5.991, 1e-12));  // inherited
 }
+
+TEST_CASE("never_tracked_message: only a stage with steps and none tracked fails",
+          "[hierarchical_solver]") {
+    auto const failure = never_tracked_message("HandL", 0, 15686);
+    REQUIRE(failure.has_value());
+    CHECK(*failure ==
+          "stage 'HandL' never tracked after initialisation (lost 15686 of 15686 steps)");
+    CHECK_FALSE(never_tracked_message("HandL", 1, 15686).has_value());
+    CHECK_FALSE(never_tracked_message("HandL", 0, 0).has_value());
+}

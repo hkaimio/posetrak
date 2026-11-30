@@ -25,6 +25,7 @@
 #include "posetrak/core/skeleton.hpp"
 #include "posetrak/db/session_reader.hpp"
 #include "posetrak/tracking/multi_person_tracker.hpp"
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,19 @@ Eigen::VectorXd expand_cov_diag_to_full_layout(Eigen::VectorXd const& compact_di
                                                double placeholder_pos_variance,
                                                double placeholder_vel_variance);
 
+/// @brief The failure of a stage that tracked none of its steps after the initial one.
+///
+/// Such a stage's joints only hold initial or predicted values. A stage that tracked some
+/// steps, or had none to track, has not failed. A child stage's step is tracked when its
+/// update succeeded with an observation measured against the reference marker.
+///
+/// @param stage_name Group name of the stage.
+/// @param tracked_steps Steps after the initial one that tracked.
+/// @param steps Steps after the initial one.
+/// @return A message naming the stage and its counts, or nullopt.
+std::optional<std::string> never_tracked_message(std::string const& stage_name, int tracked_steps,
+                                                 int steps);
+
 /// @brief Run every hierarchical-solver child stage for one person, after
 /// their parent (main) forward pass + RTS smoothing has completed.
 ///
@@ -133,7 +147,9 @@ Eigen::VectorXd expand_cov_diag_to_full_layout(Eigen::VectorXd const& compact_di
 ///     reconstruct_pair_diff_absolute() + ResultWriter::patch_obs_results(),
 ///     with parent_owned_markers set to the markers shared between the
 ///     parent's active group(s) and this stage (parent-wins).
-///  5. Tracks progress in tracking_run_stages via ResultWriter::set_stage_status().
+///  5. Tracks progress in tracking_run_stages via ResultWriter::set_stage_status(). A stage
+///     with no tracked step after the initial one is left 'pending' instead of 'complete';
+///     the other stages still run.
 ///
 /// @param parent_ctx The person's already-finalized (tracked + smoothed) context.
 ///        parent_ctx.result_writer must still be open (attach-mode ResultWriter
@@ -143,12 +159,14 @@ Eigen::VectorXd expand_cov_diag_to_full_layout(Eigen::VectorXd const& compact_di
 ///        (already tracker_step-aligned) order Tracker::smooth() returns --
 ///        parent_smoothed[i] corresponds to tracker_step (i+1).
 /// @param db_path Path to the session database (for attach-mode ResultWriter).
+/// @return The never_tracked_message() of every stage that never tracked; empty if all did.
 /// @throws std::runtime_error if a stage's group_name has no SkeletonGroup
 ///         metadata, or is missing freeflyer_joint/ref_marker, or if
 ///         parent_smoothed is empty while stage_overrides is non-empty.
-void run_hierarchical_child_stages(PersonContext& parent_ctx,
-                                   std::vector<StageConfigOverrides> const& stage_overrides,
-                                   std::vector<SmoothedFrame> const& parent_smoothed,
-                                   std::string const& db_path, bool verbose, bool quiet);
+std::vector<std::string>
+run_hierarchical_child_stages(PersonContext& parent_ctx,
+                              std::vector<StageConfigOverrides> const& stage_overrides,
+                              std::vector<SmoothedFrame> const& parent_smoothed,
+                              std::string const& db_path, bool verbose, bool quiet);
 
 }  // namespace posetrak

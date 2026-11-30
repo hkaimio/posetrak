@@ -10,6 +10,7 @@
 #include "posetrak/filters/rts_smoother.hpp"
 #include "posetrak/tracking/relative_observations.hpp"
 #include "posetrak/tracking/trajectory_stream.hpp"
+#include <algorithm>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -135,10 +136,12 @@ std::vector<std::string> compute_parent_owned_markers(Skeleton const& skeleton,
     return shared;
 }
 
-/// @brief Run one stage's forward pass + smoothing + DB merge.
-void run_one_stage(PersonContext& parent_ctx, StageConfigOverrides const& overrides,
-                   std::vector<SmoothedFrame> const& parent_smoothed, std::string const& db_path,
-                   bool verbose, bool quiet) {
+/// @brief Run one stage's forward pass + smoothing + DB merge. Returns the stage's
+/// never_tracked_message().
+std::optional<std::string> run_one_stage(PersonContext& parent_ctx,
+                                         StageConfigOverrides const& overrides,
+                                         std::vector<SmoothedFrame> const& parent_smoothed,
+                                         std::string const& db_path, bool verbose, bool quiet) {
     Skeleton const& skeleton = parent_ctx.skeleton;
     SkeletonGroup const* group = skeleton.get_group(overrides.group_name);
     if (group == nullptr || group->freeflyer_joint.empty() || group->ref_marker.empty()) {
@@ -219,6 +222,7 @@ void run_one_stage(PersonContext& parent_ctx, StageConfigOverrides const& overri
     auto const error_map = parent_layout.build_error_index_map_from(*child_layout);
     int const n_dof_full = parent_layout.total_storage_dof_count();
 
+    int tracked_steps = 0;  // after the initial one
     for (size_t i = 0; i < parent_smoothed.size(); ++i) {
         auto pose_opt = traj_stream.next();
         if (!pose_opt.has_value()) {
@@ -284,6 +288,12 @@ void run_one_stage(PersonContext& parent_ctx, StageConfigOverrides const& overri
                 continue;  // leave this step's slots as the parent left them (placeholder/NaN)
             }
             merged_state = &child_tracker.state();
+            // An update from the reference marker alone says nothing about the joints
+            // beyond it, so such a step does not count as tracked.
+            if (std::any_of(stage_obs.begin(), stage_obs.end(), [](Observation const& obs) {
+                    return obs.mode == MeasurementMode::PAIR_DIFF;
+                }))
+                ++tracked_steps;
 
             // ---- Merge obs_blob (forward pass only -- tracking_obs_results has no
             //      is_smoothed dimension). ----
@@ -384,25 +394,42 @@ void run_one_stage(PersonContext& parent_ctx, StageConfigOverrides const& overri
                                  cov_diag_indices, cov_diag_values);
     }
 
-    stage_writer.set_stage_status(group->name, "complete", /*set_started=*/false,
-                                  /*set_completed=*/true);
+    int const steps = static_cast<int>(parent_smoothed.size()) - 1;  // all but the initial one
+    auto const failure = never_tracked_message(group->name, tracked_steps, steps);
+    stage_writer.set_stage_status(group->name, failure ? "pending" : "complete",
+                                  /*set_started=*/false, /*set_completed=*/!failure);
     stage_writer.flush();
 
-    if (!quiet) {
-        fmt::print("  Hierarchical stage '{}' complete ({} frames)\n", group->name,
-                   parent_smoothed.size());
+    if (failure) {
+        fmt::print(stderr, "Error: {}\n", *failure);
+    } else if (!quiet) {
+        fmt::print(
+            "  Hierarchical stage '{}' complete ({} frames, not tracked on {} of {} "
+            "steps)\n",
+            group->name, parent_smoothed.size(), steps - tracked_steps, steps);
     }
     (void)verbose;
+    return failure;
 }
 
 }  // namespace
 
-void run_hierarchical_child_stages(PersonContext& parent_ctx,
-                                   std::vector<StageConfigOverrides> const& stage_overrides,
-                                   std::vector<SmoothedFrame> const& parent_smoothed,
-                                   std::string const& db_path, bool verbose, bool quiet) {
+std::optional<std::string> never_tracked_message(std::string const& stage_name, int tracked_steps,
+                                                 int steps) {
+    if (steps <= 0 || tracked_steps > 0)
+        return std::nullopt;
+    return fmt::format("stage '{}' never tracked after initialisation (lost {} of {} steps)",
+                       stage_name, steps, steps);
+}
+
+std::vector<std::string>
+run_hierarchical_child_stages(PersonContext& parent_ctx,
+                              std::vector<StageConfigOverrides> const& stage_overrides,
+                              std::vector<SmoothedFrame> const& parent_smoothed,
+                              std::string const& db_path, bool verbose, bool quiet) {
+    std::vector<std::string> failures;
     if (stage_overrides.empty())
-        return;
+        return failures;
 
     if (parent_smoothed.empty()) {
         throw std::runtime_error(
@@ -411,8 +438,11 @@ void run_hierarchical_child_stages(PersonContext& parent_ctx,
     }
 
     for (auto const& stage : stage_overrides) {
-        run_one_stage(parent_ctx, stage, parent_smoothed, db_path, verbose, quiet);
+        if (auto failure =
+                run_one_stage(parent_ctx, stage, parent_smoothed, db_path, verbose, quiet))
+            failures.push_back(std::move(*failure));
     }
+    return failures;
 }
 
 }  // namespace posetrak

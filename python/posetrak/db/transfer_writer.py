@@ -86,6 +86,18 @@ def _subjects(conn, batches):
             )
 
 
+def _segmentations(conn, batches):
+    """Replace the revision a new segmentation gets from its trigger with the stored revisions."""
+    runs, revisions = batches.get("seg_quality_runs"), batches.get("seg_mask_revisions")
+    if runs is None or revisions is None:
+        return
+    stored = {r[revisions.columns.index("seg_quality_run_id")] for r in revisions.rows}
+    for row in runs.rows:
+        key = row[runs.columns.index("id")]
+        if _insert(conn, runs, row) and key in stored:
+            conn.execute("DELETE FROM seg_mask_revisions WHERE seg_quality_run_id=?", (key,))
+
+
 def execute_plan(conn, plan, *, dry_run=False, registry=False, on_progress=None):
     """One session transaction/savepoint; registry=True is a separate DB boundary.
 
@@ -118,6 +130,7 @@ def execute_plan(conn, plan, *, dry_run=False, registry=False, on_progress=None)
             )
         batches = {b.table: b for b in selected}
         _subjects(conn, batches)
+        _segmentations(conn, batches)
         for batch in selected:
             for row in batch.rows:
                 _insert(conn, batch, row)

@@ -83,6 +83,8 @@ CHILDREN = (
     ("sync_anchor_observations", "sync_anchor_id", "sync_anchors", "id"),
     ("extrinsic_entries", "extrinsic_calibration_id", "extrinsic_calibrations", "id"),
     ("wand_extrinsic_candidates", "extrinsic_calibration_id", "extrinsic_calibrations", "id"),
+    # A candidate that was never applied is reachable from its capture only.
+    ("wand_extrinsic_candidates", "capture_id", "captures", "id"),
     ("scene_marker_bodies", "session_id", "mocap_sessions", "id"),
     ("capture_persons", "capture_id", "captures", "id"),
     ("capture_objects", "capture_id", "captures", "id"),

@@ -25,7 +25,9 @@
 #include "posetrak/core/skeleton.hpp"
 #include "posetrak/db/session_reader.hpp"
 #include "posetrak/tracking/multi_person_tracker.hpp"
+#include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace posetrak {
@@ -102,6 +104,43 @@ Eigen::VectorXd expand_cov_diag_to_full_layout(Eigen::VectorXd const& compact_di
                                                double placeholder_pos_variance,
                                                double placeholder_vel_variance);
 
+/// @brief The marker a child stage measures its other markers against.
+struct StageReference {
+    int marker_id = -1;       ///< index into Skeleton::markers()
+    double distance_m = 0.0;  ///< from the configured ref_marker; 0 when that one is used
+};
+
+/// Largest distance between a configured reference marker and its substitute.
+inline constexpr double kMaxReferenceSubstituteDistanceM = 0.05;
+
+/// @brief The reference marker a child stage uses for a sequence.
+///
+/// The configured ref_marker if the sequence observes it anywhere. Otherwise the observed
+/// marker nearest to it among those attached to the same joint, at most
+/// kMaxReferenceSubstituteDistanceM away: a skeleton with markers of several pose models
+/// has one wrist marker per model, and a sequence observes only its own model's.
+///
+/// @param skeleton The skeleton tracked.
+/// @param ref_marker_id The group's configured ref_marker.
+/// @param observed_marker_ids Markers with an absolute pixel observation in the sequence.
+/// @return The reference, or nullopt when no marker qualifies.
+std::optional<StageReference>
+select_stage_reference(Skeleton const& skeleton, int ref_marker_id,
+                       std::unordered_set<int> const& observed_marker_ids);
+
+/// @brief The failure of a stage that tracked none of its steps after the initial one.
+///
+/// Such a stage's joints only hold initial or predicted values. A stage that tracked some
+/// steps, or had none to track, has not failed. A child stage's step is tracked when its
+/// update succeeded with an observation measured against the reference marker.
+///
+/// @param stage_name Group name of the stage.
+/// @param tracked_steps Steps after the initial one that tracked.
+/// @param steps Steps after the initial one.
+/// @return A message naming the stage and its counts, or nullopt.
+std::optional<std::string> never_tracked_message(std::string const& stage_name, int tracked_steps,
+                                                 int steps);
+
 /// @brief Run every hierarchical-solver child stage for one person, after
 /// their parent (main) forward pass + RTS smoothing has completed.
 ///
@@ -114,7 +153,9 @@ Eigen::VectorXd expand_cov_diag_to_full_layout(Eigen::VectorXd const& compact_di
 ///     (BatchTrajectoryStream) and, per frame, builds this stage's own
 ///     observations: the reference marker's own POSITION detections plus
 ///     build_ref_marker_pair_observations()'s PAIR_DIFF pairs for every
-///     other stage marker.
+///     other stage marker. The reference is select_stage_reference()'s, decided
+///     once per stage from the whole sequence; without one the stage does not
+///     run and is left 'pending'.
 ///  3. Runs a full forward pass (initialize_with_fixed_root() on the first
 ///     frame, set_external_root_transform()+track_frame() thereafter) and
 ///     its own RTS smoothing pass.
@@ -133,7 +174,9 @@ Eigen::VectorXd expand_cov_diag_to_full_layout(Eigen::VectorXd const& compact_di
 ///     reconstruct_pair_diff_absolute() + ResultWriter::patch_obs_results(),
 ///     with parent_owned_markers set to the markers shared between the
 ///     parent's active group(s) and this stage (parent-wins).
-///  5. Tracks progress in tracking_run_stages via ResultWriter::set_stage_status().
+///  5. Tracks progress in tracking_run_stages via ResultWriter::set_stage_status(). A stage
+///     with no tracked step after the initial one is left 'pending' instead of 'complete';
+///     the other stages still run.
 ///
 /// @param parent_ctx The person's already-finalized (tracked + smoothed) context.
 ///        parent_ctx.result_writer must still be open (attach-mode ResultWriter
@@ -143,12 +186,15 @@ Eigen::VectorXd expand_cov_diag_to_full_layout(Eigen::VectorXd const& compact_di
 ///        (already tracker_step-aligned) order Tracker::smooth() returns --
 ///        parent_smoothed[i] corresponds to tracker_step (i+1).
 /// @param db_path Path to the session database (for attach-mode ResultWriter).
+/// @return One message per stage that has no reference marker or never tracked; empty if all
+///         tracked.
 /// @throws std::runtime_error if a stage's group_name has no SkeletonGroup
 ///         metadata, or is missing freeflyer_joint/ref_marker, or if
 ///         parent_smoothed is empty while stage_overrides is non-empty.
-void run_hierarchical_child_stages(PersonContext& parent_ctx,
-                                   std::vector<StageConfigOverrides> const& stage_overrides,
-                                   std::vector<SmoothedFrame> const& parent_smoothed,
-                                   std::string const& db_path, bool verbose, bool quiet);
+std::vector<std::string>
+run_hierarchical_child_stages(PersonContext& parent_ctx,
+                              std::vector<StageConfigOverrides> const& stage_overrides,
+                              std::vector<SmoothedFrame> const& parent_smoothed,
+                              std::string const& db_path, bool verbose, bool quiet);
 
 }  // namespace posetrak

@@ -173,7 +173,7 @@ class CreateWandSyncDialog(QDialog):
                 "unknown" if duration is None else f"{duration:.1f} s",
                 f"{path.stat().st_size / 1e9:.2f} GB" if path.is_file() else "unknown",
                 video.verify_status or "unknown",
-                "; ".join(problems),
+                "; ".join(filter(None, [*problems, wand_demonstrator.source_note(video)])),
             )
             for c, text in enumerate(cells):
                 item = QTableWidgetItem(text)

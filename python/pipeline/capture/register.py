@@ -23,6 +23,7 @@ from pathlib import Path
 from pipeline.capture.collect import recorded_hash
 from pipeline.capture.mode_detect import ProbeError, VideoFacts, detect_mode, read_video_facts
 from pipeline.capture.modes import load_modes
+from posetrak.analysis.native_video import UnsupportedOrientation, file_view
 from posetrak.db.db import add_capture_video, copy_camera_rows
 
 
@@ -115,6 +116,10 @@ def register_video(
     ).fetchone()
     if instance is None:
         raise RegisterError(f"camera {camera_instance_id} is not in the registry")
+    try:
+        file_view(path)
+    except UnsupportedOrientation as exc:
+        raise RegisterError(str(exc)) from exc
     read_error = None
     if facts is None:
         try:

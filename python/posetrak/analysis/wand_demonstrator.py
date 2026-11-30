@@ -11,6 +11,11 @@ import subprocess
 import sys
 import time
 
+from posetrak.analysis.native_video import (
+    UnsupportedOrientation,
+    check_calibration_orientation,
+    file_view,
+)
 from posetrak.db.db import SESSION_SCHEMA_VERSION
 from posetrak.db.wand_analysis import (
     _bindings,
@@ -68,7 +73,27 @@ def source_problems(video):
         problems.append("file not found")
     if video.first_frame:
         problems.append(f"capture starts at file frame {video.first_frame}, not 0")
+    try:
+        _check_orientation(video)
+    except UnsupportedOrientation as error:
+        problems.append(str(error))
     return problems
+
+
+def source_note(video):
+    """What a ``WandVideo``'s analysis assumes without being able to check it; None if nothing."""
+    try:
+        return _check_orientation(video)
+    except UnsupportedOrientation:
+        return None  # a problem, not a note
+
+
+def _check_orientation(video):
+    model = video.camera_model
+    sizes = [video.calibration_size]
+    if model is not None:
+        sizes.append((model["width"], model["height"]))
+    return check_calibration_orientation(video.path, sizes)
 
 
 def capture_inputs(capture_id, videos, target, options):
@@ -84,6 +109,9 @@ def capture_inputs(capture_id, videos, target, options):
         rows.append(
             dict(common, video_id=v.video_id, path=str(Path(v.path)), camera_model=v.camera_model)
         )
+        view = file_view(v.path)
+        if view is not None and view.rotation:
+            rows[-1]["image_rotation_deg"] = view.rotation
         sources[v.video_id] = dict(
             common,
             sha256=v.sha256,

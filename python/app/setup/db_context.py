@@ -211,7 +211,13 @@ class DBContext:
         camera_mode_id: str | None = None,
         intrinsics_calibration_id: str | None = None,
     ) -> str:
-        """Insert a ``capture_videos`` row and return its ID."""
+        """Insert a ``capture_videos`` row and return its ID.
+
+        Raises ValueError for a file with an unsupported picture orientation.
+        """
+        from posetrak.analysis.native_video import file_view
+
+        file_view(path)
         video_id = generate_id()
         self._conn.execute(
             "INSERT INTO capture_videos "

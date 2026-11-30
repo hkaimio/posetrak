@@ -56,6 +56,11 @@ class NativeWandFrames:
             for frame in iterator:
                 if self.cancelled():
                     raise InterruptedError("Native wand analysis cancelled")
+                # The clock model reads sensor rows through the rotation the request states.
+                rotation = getattr(source, "rotation", None)  # known for a decoded file
+                if rotation is not None and rotation != video.image_rotation_deg:
+                    raise ValueError(f"Video {video.video_id}: the request states a rotation of "
+                                     f"{video.image_rotation_deg} degrees, the file {rotation}")
                 r = frame.reference
                 ref = contract.FrameReference(r.video_id, r.ordinal, r.pts, Fraction(r.time_base),
                     r.width, r.height, r.pixel_format, r.pts_segment)
@@ -239,7 +244,8 @@ def analyze_reusable_wand_video(video, target, frames, markers, *, options=None,
             or markers.dictionary != target["dictionary"]):
         raise ValueError("Marker provider source/dictionary differs from the analyzed video")
     spec = models.VideoSpec(video["video_id"], video["camera_id"], video["source_sha256"],
-                            models.CameraModel.from_dict(video["camera_model"]), video.get("chapter_index", 0))
+                            models.CameraModel.from_dict(video["camera_model"]), video.get("chapter_index", 0),
+                            image_rotation_deg=video.get("image_rotation_deg", 0))
     return decoder.analyze_video(spec, models.WandTarget.from_dict(target), frames, markers,
         options=models.DecodeOptions(**(options or {})), detector_fingerprint=markers.fingerprint,
         cancelled=cancelled, progress=progress, observation_sink=observation_sink,

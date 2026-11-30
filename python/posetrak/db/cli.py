@@ -1767,6 +1767,9 @@ def _cmd_shot_add_video(args: argparse.Namespace) -> int:
             args.last_frame,
             args.fps,
         )
+    except ValueError as exc:  # an unresolved id, or an unsupported picture orientation
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     finally:
         session_conn.close()
 

@@ -9,6 +9,7 @@ import math
 
 from .time_map import TimeMap, SCHEMA
 from .identity import frame_ledger_id
+from .values import NATIVE_VIEWS
 
 TIME_MAP_SCHEMA = SCHEMA
 REQUIRED_CAPABILITIES = ["frame-ledger-v1", "support-intervals-v2", "spatial-reference-v1"]
@@ -167,7 +168,9 @@ def canonical_ledger(index):
             raise ValueError("Ambiguous native frame timestamps")
         previous = value
     ledger = {"source_sha256": index["sha256"], "decoder": "sync-device.index_video.v1/pyav-presentation-order",
-              "stream_index": 0, "transform_id": "native-v1", "frames": frames, "translations": []}
+              "stream_index": 0,
+              "transform_id": NATIVE_VIEWS[index.get("image_rotation_deg", 0)],
+              "frames": frames, "translations": []}
     return dict(ledger, id=frame_ledger_id(ledger))
 
 

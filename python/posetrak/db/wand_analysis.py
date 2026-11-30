@@ -11,8 +11,11 @@ from fractions import Fraction
 from pathlib import Path
 import zipfile
 import numpy as np
+from posetrak.analysis.native_video import file_view
 from posetrak.sync.from_analysis import fingerprint
+from posetrak.sync.values import NATIVE_VIEWS
 from posetrak.sync.wand_qualification import qualify_wand_candidate
+from .db import check_video_calibration_orientation
 from .time_maps import import_time_map
 from .sync_repository import SyncConfigRepository
 
@@ -156,6 +159,7 @@ class WandVideo:
     mode_id: str | None
     mode: dict | None  # "mode" of an analysis source; None without mode and intrinsics
     camera_model: dict | None  # "camera_model" of an analysis source; None likewise
+    calibration_size: tuple | None = None  # (width, height) the intrinsics calibration states
 
     @property
     def duration_s(self):
@@ -201,8 +205,10 @@ def list_wand_videos(session, capture_id):
         "FROM capture_videos WHERE shot_id=? ORDER BY camera_instance_id,id",
         (capture_id,),
     ).fetchall()
+    sizes = {r[0]: (r[1], r[2]) for r in session.execute(
+        "SELECT id,image_width,image_height FROM intrinsics_calibrations")}
     return [
-        WandVideo(*tuple(row)[:9], *_analysis_camera(session, row[8], row[9]))
+        WandVideo(*tuple(row)[:9], *_analysis_camera(session, row[8], row[9]), sizes.get(row[9]))
         for row in rows
     ]
 
@@ -231,6 +237,8 @@ def _bindings(session, capture_id, sources, *, verify_sources=True):
             raise ValueError("Wand capture membership/camera/mode mismatch")
         if verify_sources and _hash(Path(row[2])) != source["sha256"]:
             raise ValueError("Wand source hash mismatch")
+        if verify_sources:
+            check_video_calibration_orientation(session, vid, row[2])
         mode = _row(session, "camera_modes", row[3])
         camera = _row(session, "camera_instances", row[1])
         cal = _row(session, "intrinsics_calibrations", row[4])
@@ -312,6 +320,8 @@ def store_wand_candidate(session, capture_id, bundle):
         raise ValueError("Wand candidate capture mismatch")
     with _transaction(session, "store_wand_candidate"):
         bindings = _bindings(session, capture_id, values["sources"])
+        for vid, video in candidate["time_map"]["videos"].items():
+            _require_file_view(session, vid, video["ledger"]["transform_id"])
         config_id = import_time_map(session, capture_id, candidate["time_map"])
         manifest = dict(
             schema=MANIFEST_SCHEMA,
@@ -335,6 +345,17 @@ def store_wand_candidate(session, capture_id, bundle):
         )
         load_wand_analysis(session, config_id)
     return config_id
+
+
+def _require_file_view(session, video_id, transform_id):
+    """Refuse timing whose pixels are not those of the file's upright picture."""
+    path = session.execute(
+        "SELECT file_path FROM capture_videos WHERE id=?", (video_id,)).fetchone()[0]
+    view = file_view(path)
+    if view is not None and NATIVE_VIEWS[view.rotation] != transform_id:
+        raise ValueError(
+            f"{path}: the timing was made from picture view {transform_id}, the file's upright "
+            f"picture is {NATIVE_VIEWS[view.rotation]}; analyze the video again")
 
 
 def load_wand_analysis(session, config_id):

@@ -1159,9 +1159,12 @@ CREATE TABLE IF NOT EXISTS video_stream_indexes (
     stream_time_base_den INTEGER NOT NULL CHECK (stream_time_base_den > 0), -- container stream clock tick in seconds, denominator
     decoded_pixel_format TEXT NOT NULL, -- FFmpeg pixel format of the decoded pictures
     decoder_profile      TEXT NOT NULL, -- frame-order algorithm and PyAV version that decoded the stream
-    transform_id         TEXT NOT NULL, -- image view of the frames; 'native-v1' is the unrotated decoded picture
-    pixel_width          INTEGER NOT NULL CHECK (pixel_width > 0), -- decoded picture width in pixels, the same for every frame
-    pixel_height         INTEGER NOT NULL CHECK (pixel_height > 0), -- decoded picture height in pixels, the same for every frame
+    -- Image view of the frames: 'native-v1' is the decoded picture as stored in the file;
+    -- 'native-rot90-v1', 'native-rot180-v1' and 'native-rot270-v1' are that picture turned
+    -- clockwise by the degrees named, the rotation the file states.
+    transform_id         TEXT NOT NULL,
+    pixel_width          INTEGER NOT NULL CHECK (pixel_width > 0), -- picture width in pixels in the transform_id view, the same for every frame
+    pixel_height         INTEGER NOT NULL CHECK (pixel_height > 0), -- picture height in pixels in the transform_id view, the same for every frame
     format_version       INTEGER NOT NULL, -- version of the meaning and digest encoding of this row and its frames
     verification_kind    TEXT NOT NULL CHECK (verification_kind IN ('sequential-decode')), -- proof class: every frame decoded in order and matched with the demuxed packet times
     -- Edit lists of the MP4/MOV video tracks: 'absent' (none, or another container), 'identity' (one
@@ -1202,10 +1205,11 @@ CREATE TABLE IF NOT EXISTS detection_video_spaces (
     shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- encoded chapter-specific capture_videos.id; a recording parent composes sibling files
     ledger_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id), -- verified policy canonical ledger
     index_space_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id), -- canonical frame index; translated producer spaces are not admitted here
-    image_transform_id TEXT NOT NULL, -- native-v1 identity image-view transform, not a database row key
+    -- Image view of the corners, as video_stream_indexes.transform_id; not a database row key.
+    image_transform_id TEXT NOT NULL,
     coordinate_domain TEXT NOT NULL, -- native-distorted-pixels; marker blobs retain raw pixel coordinates
-    width INTEGER NOT NULL CHECK(width > 0), -- decoded native image width in pixels
-    height INTEGER NOT NULL CHECK(height > 0), -- decoded native image height in pixels
+    width INTEGER NOT NULL CHECK(width > 0), -- image width in pixels in the image_transform_id view
+    height INTEGER NOT NULL CHECK(height > 0), -- image height in pixels in the image_transform_id view
     decoder_version TEXT NOT NULL, -- native presentation-order algorithm version
     producer_version TEXT NOT NULL, -- implementation/runtime version that verified every frame
     source_index_digest TEXT NOT NULL, -- content digest of the complete decoded producer index, distinct from policy decoder identity

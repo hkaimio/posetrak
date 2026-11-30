@@ -337,7 +337,7 @@ class FrameDecoder:
         import cv2
         import numpy as np
 
-        from posetrak.detection.frame_source import _apply_rotation
+        from posetrak.analysis.native_video import rotate
 
         with self._cond:
             req, self._region_req = self._region_req, None
@@ -348,7 +348,7 @@ class FrameDecoder:
         if self._held_idx() != target:
             return False
         rect, scale = req[1], req[2]
-        img = _apply_rotation(self._held[1].to_ndarray(format="bgr24"), self._rotation)
+        img = rotate(self._held[1].to_ndarray(format="bgr24"), self._rotation)
         h, w = img.shape[:2]
         x0 = int(np.clip(np.floor(rect[0]), 0, w - 1))
         y0 = int(np.clip(np.floor(rect[1]), 0, h - 1))
@@ -388,9 +388,9 @@ class FrameDecoder:
     def _encode(self, frame) -> Result:
         import cv2
 
-        from posetrak.detection.frame_source import _apply_rotation
+        from posetrak.analysis.native_video import rotate
 
-        img = _apply_rotation(frame.to_ndarray(format="bgr24"), self._rotation)
+        img = rotate(frame.to_ndarray(format="bgr24"), self._rotation)
         h, w = img.shape[:2]
         long_edge = max(h, w)
         if long_edge > DISPLAY_LONG_EDGE:

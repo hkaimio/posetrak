@@ -17,6 +17,7 @@ import numpy as np
 
 from .from_analysis import fingerprint, REQUIRED_CAPABILITIES
 from .time_map import TimeMap
+from .values import NATIVE_VIEWS
 from .wire import finite, make_ledger, require
 
 RESULT_SCHEMA = "sync-device.wand-decode-result.v1"
@@ -187,7 +188,7 @@ def _target(value):
     return bid
 
 
-def _index(index, video):
+def _index(index, video, rotation):
     n = video["native_frame_count"]
     require(type(n) is int and n >= 2, "Complete native index required")
     ordinals = array(index["ordinals"], (n,), "iu", "native ordinals")
@@ -242,6 +243,7 @@ def _index(index, video):
         video["source_sha256"],
         frames,
         decoder=producer["name"] + "/pyav-" + producer["pyav"],
+        transform_id=NATIVE_VIEWS[rotation],
     )
     return ledger, np.asarray(times), domains
 
@@ -253,7 +255,9 @@ def _check_clock(clock, video, banks, diagnostics, checks, *, validated):
         and finite(clock.get("offset_s")),
         "Invalid affine clock",
     )
-    height = video["camera_model"]["height"]
+    # The sensor rows of a picture turned by a quarter run along its columns.
+    quarter = video.get("image_rotation_deg", 0) in (90, 270)
+    height = video["camera_model"]["width" if quarter else "height"]
     require(
         clock["reference"]
         == dict(
@@ -819,9 +823,12 @@ def _validate(request, result, sources, indexes, evidence):
         _bind_source(video, requested[vid], sources[vid])
         _check_camera_model(video)
         chapters.setdefault(video["camera_id"], []).append(video["chapter_index"])
-        ledger, times, domains = _index(indexes[vid], video)
+        rotation = requested[vid].get("image_rotation_deg", 0)
+        require(rotation in NATIVE_VIEWS, "Unsupported image rotation")
+        ledger, times, domains = _index(indexes[vid], video, rotation)
         ledgers[vid] = ledger
-        _check_video_domains(video, evidence[vid], times, domains, banks, checks, options)
+        _check_video_domains(dict(video, image_rotation_deg=rotation), evidence[vid], times,
+                             domains, banks, checks, options)
     for camera in chapters:
         order = [
             v["chapter_index"] for v in request["videos"] if v["camera_id"] == camera

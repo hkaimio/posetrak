@@ -68,7 +68,7 @@ class ScanRecording(Protocol):
 
     def on_packet(self, packet) -> None: ...
 
-    def publish(self, source_sha256, identities, key_frames) -> str:
+    def publish(self, source_sha256, identities, key_frames, transform_id) -> str:
         """Store the frame list of a completed scan; return why it was not stored, or ""."""
 
 
@@ -90,14 +90,14 @@ def source_hash(path, cancelled=lambda: False):
     return digest.hexdigest()
 
 
-def ledger_of(source_sha256, identities):
+def ledger_of(source_sha256, identities, transform_id="native-v1"):
     """The frame ledger of a complete native decode, with its content identity."""
     ledger = FrameLedger(
         "",
         source_sha256,
         DECODER,
         0,
-        "native-v1",
+        transform_id,
         tuple(
             NativeFrame(r.ordinal, r.pts, str(r.time_base), r.pts_segment)
             for r in identities
@@ -169,11 +169,11 @@ class NativeSource:
                 "unsupported_native_view",
             )
         index = NativeIndex(
-            self.video_id, ledger_of(before, rows),
-            NativeView(rows[0].width, rows[0].height), rows
+            self.video_id, ledger_of(before, rows, source.transform_id),
+            NativeView(rows[0].width, rows[0].height, source.transform_id), rows
         )
         if recording is not None:
-            why = recording.publish(before, rows, key_frames)
+            why = recording.publish(before, rows, key_frames, source.transform_id)
             say(f"frame list not stored: {why}; the video is checked again next run" if why
                 else "frame list stored for next time")
         return index

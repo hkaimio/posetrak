@@ -5,7 +5,6 @@
 from contextlib import closing
 from dataclasses import dataclass, replace
 from fractions import Fraction
-import hashlib
 import logging
 from pathlib import Path
 from typing import Protocol
@@ -17,6 +16,7 @@ from .decoder_configuration import (
     DecoderConfiguration,
     require_decoder_configuration,
 )
+from posetrak.db.video_hashes import FileChanged, verified_sha256
 from posetrak.sync.identity import frame_ledger_id
 from posetrak.sync.values import FrameLedger, NativeFrame
 
@@ -80,14 +80,13 @@ class IndexProvider(Protocol):
     def record(self, video_id, path) -> ScanRecording: ...
 
 
-def source_hash(path, cancelled=lambda: False):
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        while block := stream.read(1024 * 1024):
-            if cancelled():
-                raise InterruptedError("Native indexing cancelled")
-            digest.update(block)
-    return digest.hexdigest()
+def source_hash(path, cancelled=lambda: False, expected=None, *, full=False):
+    """:func:`posetrak.db.video_hashes.verified_sha256` of a native source."""
+    try:
+        return verified_sha256(path, expected, cancelled, full=full)
+    except FileChanged as error:
+        raise NativeSourceError(
+            f"Source changed while it was being read: {path}", "source_mismatch") from error
 
 
 def ledger_of(source_sha256, identities, transform_id="native-v1"):
@@ -127,9 +126,10 @@ class NativeSource:
         """The complete frame index of the file.
 
         An index provider's verified index is returned without decoding. Otherwise
-        the file is hashed and decoded completely, and the provider is offered the
-        result. With a provider, *report* receives short texts saying which of these
-        happens, and why.
+        the file is decoded completely between two checks of its hash
+        (:func:`source_hash`), and the provider is offered the result. With a
+        provider, *report* receives short texts saying which of these happens,
+        and why.
         """
         def say(text):
             _log.info("%s: %s", self.path.name, text)
@@ -160,7 +160,7 @@ class NativeSource:
             raise NativeSourceError(
                 "A complete nonempty native index is required", "incomplete_index"
             )
-        if before != source_hash(self.path, self.cancelled):
+        if before != source_hash(self.path, self.cancelled, before):
             raise NativeSourceError("Source changed during indexing", "source_mismatch")
         rows = tuple(source.index)
         if any((r.width, r.height) != (rows[0].width, rows[0].height) for r in rows):
@@ -192,7 +192,8 @@ class NativeSource:
                 "invalid_ordinal",
             )
         wanted = tuple(sorted(set(requested)))
-        if source_hash(self.path, self.cancelled) != index.ledger.source_sha256:
+        expected = index.ledger.source_sha256
+        if source_hash(self.path, self.cancelled, expected) != expected:
             raise NativeSourceError(
                 "Source bytes differ from the admitted native index", "source_mismatch"
             )

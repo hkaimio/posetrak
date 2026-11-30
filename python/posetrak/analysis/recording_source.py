@@ -135,9 +135,9 @@ class RecordingSource:
                 "Recording native identities disagree with ledger",
                 "source_mismatch",
             )
+            expected = chapter.ledger.source_sha256
             require(
-                source_hash(source.path, self.cancelled)
-                == chapter.ledger.source_sha256,
+                source_hash(source.path, self.cancelled, expected) == expected,
                 "Recording source bytes changed",
                 "source_mismatch",
             )

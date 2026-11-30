@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
 """Optional optical decoder adapter over Posetrak-owned frames and markers."""
+from .native_source import source_hash
 from .native_video import VideoFrames
 from .shared_pass import SharedAruco
 
@@ -43,8 +44,7 @@ def analyze_optical_wand(request, profile, *, cache=None, progress=lambda event:
         for video in request["videos"]:
             if cancelled():
                 raise InterruptedError("Optical analysis cancelled")
-            with Path(video["path"]).open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            digest = source_hash(video["path"], cancelled)
             sources[video["video_id"]] = {"sha256": digest, "mode_id": video["mode_id"],
                                          "intrinsics_id": video["intrinsics_id"], "mode": video["mode"]}
         key = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()

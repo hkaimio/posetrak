@@ -7,8 +7,9 @@ made while scanning one video. Reusing it leaves only the selected-window pass
 to decode, with the same results. Nothing depends on it: a missing, stale or
 damaged file means that the video is scanned again.
 
-The file name binds the source SHA-256, which the caller must have verified by
-hashing the whole file, and a digest of the other ``FirstPassKey`` fields. The
+The file name binds the source SHA-256, which the caller must have verified for
+the file's present state (``posetrak.db.video_hashes.verified_sha256``), and a
+digest of the other ``FirstPassKey`` fields. The
 arrays are typed (``_ARRAYS``) and covered by a checksum, which detects damage,
 not deliberate editing.
 """

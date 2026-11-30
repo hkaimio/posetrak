@@ -232,7 +232,6 @@ def _make_widget(qapp, db):
     w._seg_sources = {}
     w._track_segs = {}
     w._video_dims = {}
-    w._3d_ph = None
     w._ncols = 1
     w._hand_redetect = None
     w._hand_redetect_timers = {}
@@ -549,7 +548,6 @@ def test_enter_maximized_follows_camera_in_timeline(qapp, multikey_db):
     w._max_splitter = MagicMock()
     w._thumb_layout = MagicMock()
     w._stack = MagicMock()
-    w._3d_ph = QWidget()
     fake_cell = MagicMock()
     w._cells = [fake_cell]
 

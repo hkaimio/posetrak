@@ -12,6 +12,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QPoint  # noqa: E402
 from PySide6.QtWidgets import QInputDialog, QTreeWidgetItem  # noqa: E402
 
 from app.ui import session_tree  # noqa: E402
@@ -114,3 +115,25 @@ def test_tree_lists_the_runs_of_a_sequence_with_their_names(qapp):
                      "Tracking run  ·run-dddd·  [Tommi scaled]  2026-10-09 13:00  (interrupted)"]
     assert parent.child(2).toolTip(0).endswith("boom")
     assert parent.child(0).toolTip(0) == "labels\nrun-aaaaaaaa-1\nfed with labels"
+
+
+@pytest.mark.parametrize("kind", list(ItemKind))
+def test_context_menus_offer_only_actions_that_work(qapp, monkeypatch, kind):
+    menus = []
+
+    class Menu(session_tree.QMenu):
+        def exec(self, *_):
+            menus.append([(a.text(), a.isEnabled()) for a in self.actions() if not a.isSeparator()])
+
+    monkeypatch.setattr(session_tree, "QMenu", Menu)
+    tree = SessionTreeWidget()
+    item = session_tree._make_item(kind, "id", "item")
+    tree.addTopLevelItem(item)
+    monkeypatch.setattr(tree, "itemAt", lambda _pos: item)
+
+    tree._on_context_menu(QPoint(0, 0))
+
+    if kind == ItemKind.SEGMENTATION_GROUP:
+        assert menus == []
+    else:
+        assert menus[0] and all(enabled for _text, enabled in menus[0])

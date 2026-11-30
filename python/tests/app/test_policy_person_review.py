@@ -183,3 +183,13 @@ def test_frame_readers_never_shut_down_do_not_abort_interpreter_exit():
         [sys.executable, "-c", _NEVER_SHUT_DOWN], capture_output=True, text=True, timeout=60,
         env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=os.pathsep.join(sys.path)))
     assert result.returncode == 0, result.stderr
+
+
+def test_camera_grid_holds_one_cell_per_camera_and_nothing_else(sequence, tmp_path, qapp):  # noqa: F811
+    conn, _, sequence_id = sequence
+    panel, grid = _grid(conn, sequence_id, tmp_path, qapp)
+    try:
+        grid._repopulate_grid()
+        assert grid._grid.count() == len(grid._cameras) == len(grid._cells)
+    finally:
+        panel.shutdown()

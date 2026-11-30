@@ -35,6 +35,10 @@ class AssignError(Exception):
     """The run cannot be assigned (unknown pose model, existing rows, missing calibration, ...)."""
 
 
+class AssignmentsExist(AssignError):
+    """The run already has assignment rows and *existing* does not say what may happen to them."""
+
+
 @dataclass
 class Row:
     """One ``detection_track_assignments`` row."""
@@ -172,7 +176,7 @@ def assign_run(
         "SELECT shot_video_id, track_id, person_name, first_frame, last_frame FROM detection_track_assignments "
         "WHERE detection_run_id = ? ORDER BY first_frame, shot_video_id", (run_id,))]
     if prior and existing == "refuse":
-        raise AssignError(
+        raise AssignmentsExist(
             f"the run has {len(prior)} track assignment rows already (hand-made or earlier); use --fill-only to "
             "keep them and assign the rest, or --replace to rewrite them")
     try:

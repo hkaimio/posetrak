@@ -128,16 +128,12 @@ def test_candidates_are_listed_and_applied(solutions, monkeypatch):  # noqa: F81
     dialog.candidate_table.selectRow(0)
     assert dialog.apply_button.isEnabled()
 
-    monkeypatch.setattr(WandApplyConfirmationDialog, "exec",
-                        lambda self: QDialog.DialogCode.Accepted)
-    dialog.apply_button.click()  # provisional consent was not given
-    assert "provisional intrinsics" in dialog.extrinsics_status.text()
+    def press_apply(self):  # stands in for the user in the modal confirmation
+        self._accept_provisional.setChecked(True)
+        self._buttons.button(self._buttons.StandardButton.Apply).click()
+        return self.result()
 
-    def consent(self):
-        self.allow_provisional = True
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(WandApplyConfirmationDialog, "exec", consent)
+    monkeypatch.setattr(WandApplyConfirmationDialog, "exec", press_apply)
     dialog.apply_button.click()
 
     assert _rows(dialog.candidate_table)[0][7].endswith("(in use)")

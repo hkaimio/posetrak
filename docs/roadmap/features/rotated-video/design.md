@@ -94,8 +94,8 @@ A calibration is valid for the upright picture it was made from. Its orientation
   must be recorded with the camera turned the same way. An upright calibration used for an upside
   down recording shifts the principal point by twice its offset from the centre, typically 10 to
   60 pixels at 4K. Every calibration check of a rotated video states this assumption: in the
-  "check" column of the wand sync dialog, in the progress text of wand extrinsics, and in the log
-  at detection start.
+  "Problem" column of the wand sync dialog (the video stays selectable), in the progress text of
+  wand extrinsics, and in the log at detection start.
 - Intrinsics are not rotated automatically. Doing so needs the orientation of each calibration to
   be recorded (a new column) and a way to derive the turned calibration.
 
@@ -124,3 +124,10 @@ A camera that turns the pixels itself and writes no rotation information cannot 
 - review reader, wand request, both wand decoders, and sensor rows independent of the turn.
 
 `tests/db/test_from_wand_analysis.py` covers the ledger view and reference rows of a bundle.
+
+On real footage, a 40 s stream-copy cut of one 4K 120 fps camera, re-tagged 90 and 180 degrees and
+analysed with intrinsics turned to match, gives sampled pictures identical after turning, the same
+fitted readout time, and frame times within 0.002 ms of the unrotated analysis. Full-frame marker
+corners agree in the median; single detections differ by up to 5 px, because marker detection is
+not exactly independent of the picture's orientation. This is self-consistency: it shows that the
+turn does not change the timing, not that the timing is accurate.

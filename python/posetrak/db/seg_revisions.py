@@ -349,23 +349,6 @@ def discard_revision(conn: sqlite3.Connection, run_id: str, revision: int) -> No
     conn.commit()
 
 
-def delete_run(conn: sqlite3.Connection, run_id: str) -> None:
-    """Delete all masks and revisions of a segmentation run, and forget it in the results that read it.
-
-    Detection runs and tracking run subjects keep their data but lose the reference to the run (the
-    run is about to go; the foreign keys would refuse otherwise). Does not commit and does not delete
-    the ``seg_quality_runs`` row.
-    """
-    conn.execute("UPDATE detection_runs SET seg_quality_run_id = NULL, seg_revision = NULL WHERE seg_quality_run_id = ?", (run_id,))
-    conn.execute(
-        "UPDATE tracking_run_persons SET seg_quality_run_id = NULL, seg_mask_label = NULL, seg_revision = NULL"
-        " WHERE seg_quality_run_id = ?",
-        (run_id,),
-    )
-    conn.execute("DELETE FROM seg_masks WHERE seg_quality_run_id = ?", (run_id,))
-    conn.execute("DELETE FROM seg_mask_revisions WHERE seg_quality_run_id = ?", (run_id,))
-
-
 class PruneResult(NamedTuple):
     """What :func:`prune` removed (or would remove) from one segmentation run."""
 

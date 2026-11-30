@@ -11,8 +11,9 @@ from PySide6.QtWidgets import QMessageBox
 
 from posetrak.db.deletion import Deletion, DeletionRefused, Kind, delete
 
-_NOUNS = {Kind.CAPTURE: "capture", Kind.TRIAL: "trial", Kind.DETECTION_RUN: "detection run",
-          Kind.SEQUENCE: "person or object", Kind.TRACKING_RUN: "tracking run"}
+_NOUNS = {Kind.CAPTURE: "capture", Kind.TRIAL: "trial", Kind.SEGMENTATION: "segmentation",
+          Kind.DETECTION_RUN: "detection run", Kind.SEQUENCE: "person or object",
+          Kind.TRACKING_RUN: "tracking run"}
 # Tables a person recognises. Rows of other tables are data of these and go without being listed.
 _ALSO_DELETED = {
     "trials": "trials",

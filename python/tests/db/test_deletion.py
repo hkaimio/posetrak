@@ -108,8 +108,8 @@ def _column(conn, query):
 
 
 @pytest.mark.parametrize("kind, item", [
-    (Kind.CAPTURE, "A-capture"), (Kind.TRIAL, "A-trial"), (Kind.DETECTION_RUN, "A-detection"),
-    (Kind.SEQUENCE, "A-sequence"), (Kind.TRACKING_RUN, "A-run"),
+    (Kind.CAPTURE, "A-capture"), (Kind.TRIAL, "A-trial"), (Kind.SEGMENTATION, "A-seg"),
+    (Kind.DETECTION_RUN, "A-detection"), (Kind.SEQUENCE, "A-sequence"), (Kind.TRACKING_RUN, "A-run"),
 ])
 def test_deletes_what_belongs_to_the_item_and_nothing_else(conn, kind, item):
     assert _dangling(conn) == []
@@ -145,6 +145,16 @@ def test_a_trial_leaves_its_runs_outside_a_trial(conn):
     assert done.unlinked == {"detection_runs": 2, "tracking_runs": 2, "seg_quality_runs": 1}
     assert done.deleted["dot_assignment_edits"] == 2
     assert _column(conn, "SELECT trial_id FROM tracking_runs WHERE id LIKE 'A-%'") == [None, None]
+
+
+def test_a_segmentation_takes_its_masks_and_labels_and_leaves_the_runs(conn):
+    done = delete(conn, Kind.SEGMENTATION, "A-seg")
+
+    assert done.deleted["seg_quality_run_subjects"] == 1 and done.deleted["seg_masks"] == 1
+    assert done.unlinked == {"detection_runs": 2, "tracking_run_persons": 2}
+    assert [tuple(r) for r in conn.execute(
+        "SELECT DISTINCT seg_quality_run_id, seg_mask_label, seg_revision FROM tracking_run_persons"
+        " WHERE run_id LIKE 'A-%'")] == [(None, None, None)]
 
 
 def test_a_detection_run_keeps_what_others_took_from_it(conn):

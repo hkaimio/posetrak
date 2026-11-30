@@ -87,7 +87,14 @@ def _menu_delete(window, item_id, action_text, answer):
 
     def press_answer(box):
         seen.append(box.text())
+        QTimer.singleShot(1000, dismiss_failure)  # an unexpected failure box must not block the test
         QTest.mouseClick(box.button(answer), LEFT)
+
+    def dismiss_failure():
+        box = _box()
+        if box is not None and box.windowTitle() == "Not deleted":
+            seen.append(box.text())
+            box.accept()
 
     def popup():
         menu = QApplication.activePopupWidget()
@@ -105,6 +112,7 @@ def _count(window, table, item_id):
 CASES = [
     ("A-capture", "Delete capture", "captures", "Also deleted:"),
     ("A-trial", "Delete trial", "trials", "Kept, but no longer linked"),
+    ("A-seg", "Delete segmentation", "seg_quality_runs", "Any detection runs already created from it"),
     ("A-detection", "Delete run", "detection_runs", "keypoint edits (frames corrected in one camera): 1"),
     ("A-sequence", "Delete person", "pose_observation_sequences", "tracking runs: 1"),
     ("A-run", "Delete run", "tracking_runs", "Delete the tracking run"),

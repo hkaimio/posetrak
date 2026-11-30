@@ -21,9 +21,8 @@ from PySide6.QtWidgets import (
 )
 
 from app.ui.delete_dialog import confirm_and_delete, report_failure
-from posetrak.db.deletion import Kind
+from posetrak.db.deletion import DeletionRefused, Kind, delete
 from posetrak.db.run_status import INTERRUPTED, display_status
-from posetrak.db.seg_revisions import delete_run as delete_seg_run_masks
 
 _KIND = Qt.ItemDataRole.UserRole
 _ID   = Qt.ItemDataRole.UserRole + 1
@@ -554,13 +553,8 @@ class SessionTreeWidget(QTreeWidget):
         ):
             return
         try:
-            with self._conn:
-                delete_seg_run_masks(self._conn, seg_run_id)
-                self._conn.execute(
-                    "DELETE FROM keypoint_obs_quality WHERE seg_run_id = ?", (seg_run_id,)
-                )
-                self._conn.execute("DELETE FROM seg_quality_runs WHERE id = ?", (seg_run_id,))
-        except sqlite3.Error as error:
+            delete(self._conn, Kind.SEGMENTATION, seg_run_id)
+        except (DeletionRefused, sqlite3.Error) as error:
             report_failure(self, error)
             return
         self.reload()

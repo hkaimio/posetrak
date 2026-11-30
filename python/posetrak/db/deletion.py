@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Delete a capture, trial, detection run, observation sequence or tracking run from a session.
+"""Delete a capture, trial, segmentation, detection run, observation sequence or tracking run from a
+session.
 
 :data:`RULES` says, for every column that refers to a row which can be deleted, whether the referring
 row is deleted with it or only loses the reference. A row is unlinked where it stays meaningful on its
 own (it only records where something came from) and the column allows it; otherwise it is deleted.
-Segmentation runs are deleted here only as part of their capture.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ class Kind(str, Enum):
 
     CAPTURE = "captures"
     TRIAL = "trials"
+    SEGMENTATION = "seg_quality_runs"
     DETECTION_RUN = "detection_runs"
     SEQUENCE = "pose_observation_sequences"
     TRACKING_RUN = "tracking_runs"

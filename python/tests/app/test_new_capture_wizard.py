@@ -134,7 +134,7 @@ def test_two_pages_create_the_capture_and_open_it(window):
 
     _drive(window, steps)
 
-    assert seen["pages"] == ["Videos", "Persons"]
+    assert seen["pages"] == ["Videos", "Persons and objects"]
     capture = window.session_conn.execute("SELECT id, label FROM captures").fetchone()
     assert capture["label"] == "walk 1"
     panel = window._content.widget(1)

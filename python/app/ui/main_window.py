@@ -133,6 +133,7 @@ class MainWindow(QMainWindow):
         self._tree.object_track_selected.connect(self._show_object_track)
         self._tree.tracking_run_selected.connect(self._show_tracking_run)
         self._tree.selection_changed.connect(self._save_tree_selection)
+        self._tree.selection_lost.connect(self._close_content)
         self._tree_search = QLineEdit()
         self._tree_search.setPlaceholderText("Search by name or id…")
         self._tree_search.setClearButtonEnabled(True)
@@ -525,6 +526,11 @@ class MainWindow(QMainWindow):
         self._remove_content()
         self._content.addWidget(widget)
         self._content.setCurrentIndex(1)
+
+    def _close_content(self) -> None:
+        """The shown item no longer exists: remove its panel without asking about unsaved changes."""
+        self._remove_content()
+        self._show_placeholder()
 
     def _remove_content(self) -> None:
         """Shut down and delete every content panel."""

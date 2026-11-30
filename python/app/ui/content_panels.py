@@ -10,8 +10,10 @@ import collections
 import json
 import logging
 import sqlite3
+from app.ui.delete_dialog import confirm_and_delete
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import _connect
+from posetrak.db.deletion import Kind
 from posetrak.db.run_status import display_status
 from posetrak.db.seg_revisions import (
     FrameIdentity,
@@ -9104,24 +9106,9 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
-        if QMessageBox.question(
-            self,
-            "Delete tracking run",
-            "Delete this tracking run and all its results?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        with self._conn:
-            self._conn.execute(
-                "DELETE FROM tracking_results WHERE run_id = ?", (run_id,)
-            )
-            self._conn.execute(
-                "DELETE FROM tracking_obs_results WHERE run_id = ?", (run_id,)
-            )
-            self._conn.execute(
-                "DELETE FROM tracking_runs WHERE id = ?", (run_id,)
-            )
-        self._refresh_runs()
+        if confirm_and_delete(self, self._conn, Kind.TRACKING_RUN, run_id, item.text().strip()):
+            self._refresh_runs()
+            self.data_changed.emit()
 
     # ------------------------------------------------------------------
     # Tracker dialog

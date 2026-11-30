@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
 )
 
+from app.ui.delete_dialog import confirm_and_delete, report_failure
+from posetrak.db.deletion import Kind
 from posetrak.db.run_status import INTERRUPTED, display_status
 from posetrak.db.seg_revisions import delete_run as delete_seg_run_masks
 
@@ -54,6 +56,7 @@ class SessionTreeWidget(QTreeWidget):
     object_track_selected          = Signal(str)  # sequence_id (marker-based-mocap object)
     tracking_run_selected          = Signal(str)  # tracking_run_id
     selection_changed              = Signal(str, str)  # kind.value, item_id
+    selection_lost                 = Signal()  # a rebuild no longer found the selected item
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -91,6 +94,8 @@ class SessionTreeWidget(QTreeWidget):
             self._restore_selection(selected_id)
         self.blockSignals(blocked)
         self._kept_over_reload = self.currentItem() is not None
+        if selected_id is not None and not self._kept_over_reload:
+            self.selection_lost.emit()
 
     def set_filter(self, text: str) -> None:
         """Show only the items whose label or id contains *text* (case-insensitive), their ancestors and, for a
@@ -400,7 +405,7 @@ class SessionTreeWidget(QTreeWidget):
 
     def _capture_menu(self, menu: QMenu, capture_id: str) -> None:
         menu.addAction("Delete capture").triggered.connect(
-            lambda: self._delete_capture(capture_id)
+            lambda: self._delete(Kind.CAPTURE, capture_id)
         )
 
     def _trial_menu(self, menu: QMenu, trial_id: str) -> None:
@@ -409,7 +414,7 @@ class SessionTreeWidget(QTreeWidget):
         )
         menu.addSeparator()
         menu.addAction("Delete trial").triggered.connect(
-            lambda: self._confirm_delete("trials", trial_id)
+            lambda: self._delete(Kind.TRIAL, trial_id)
         )
 
     def _segmentation_run_menu(self, menu: QMenu, seg_run_id: str) -> None:
@@ -426,7 +431,7 @@ class SessionTreeWidget(QTreeWidget):
 
     def _detection_run_menu(self, menu: QMenu, run_id: str) -> None:
         menu.addAction("Delete run").triggered.connect(
-            lambda: self._confirm_delete("detection_runs", run_id)
+            lambda: self._delete(Kind.DETECTION_RUN, run_id)
         )
 
     def _person_track_menu(self, menu: QMenu, seq_id: str) -> None:
@@ -435,7 +440,7 @@ class SessionTreeWidget(QTreeWidget):
         )
         menu.addSeparator()
         menu.addAction("Delete person").triggered.connect(
-            lambda: self._confirm_delete("pose_observation_sequences", seq_id)
+            lambda: self._delete(Kind.SEQUENCE, seq_id)
         )
 
     def _object_track_menu(self, menu: QMenu, seq_id: str) -> None:
@@ -443,7 +448,7 @@ class SessionTreeWidget(QTreeWidget):
         # its capture_objects row (renamed via CaptureObjectsSection), not
         # the sequence itself.
         menu.addAction("Delete object sequence").triggered.connect(
-            lambda: self._confirm_delete("pose_observation_sequences", seq_id)
+            lambda: self._delete(Kind.SEQUENCE, seq_id)
         )
 
     def _tracking_run_menu(self, menu: QMenu, run_id: str) -> None:
@@ -451,7 +456,7 @@ class SessionTreeWidget(QTreeWidget):
         menu.addAction("Copy run id").triggered.connect(lambda: QApplication.clipboard().setText(run_id))
         menu.addSeparator()
         menu.addAction("Delete run").triggered.connect(
-            lambda: self._confirm_delete("tracking_runs", run_id)
+            lambda: self._delete(Kind.TRACKING_RUN, run_id)
         )
 
     # ------------------------------------------------------------------
@@ -535,85 +540,22 @@ class SessionTreeWidget(QTreeWidget):
             "will no longer be selectable or continuable afterwards.",
         ):
             return
-        with self._conn:
-            delete_seg_run_masks(self._conn, seg_run_id)
-            self._conn.execute(
-                "DELETE FROM keypoint_obs_quality WHERE seg_run_id = ?", (seg_run_id,)
-            )
-            self._conn.execute("DELETE FROM seg_quality_runs WHERE id = ?", (seg_run_id,))
+        try:
+            with self._conn:
+                delete_seg_run_masks(self._conn, seg_run_id)
+                self._conn.execute(
+                    "DELETE FROM keypoint_obs_quality WHERE seg_run_id = ?", (seg_run_id,)
+                )
+                self._conn.execute("DELETE FROM seg_quality_runs WHERE id = ?", (seg_run_id,))
+        except sqlite3.Error as error:
+            report_failure(self, error)
+            return
         self.reload()
 
-    def _confirm_delete(self, table: str, item_id: str) -> None:
-        if not _ask_delete(self):
-            return
-        with self._conn:
-            self._conn.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
-        self.reload()
-
-    def _delete_capture(self, capture_id: str) -> None:
-        if not _ask_delete(self, "Delete this capture and all its data?"):
-            return
-        conn = self._conn
-        # Manual cascade (no ON DELETE CASCADE in schema)
-        with conn:
-            seq_ids = [
-                r[0] for r in conn.execute(
-                    "SELECT id FROM pose_observation_sequences WHERE shot_id = ?",
-                    (capture_id,),
-                )
-            ]
-            for sid in seq_ids:
-                conn.execute("DELETE FROM tracking_results WHERE run_id IN "
-                             "(SELECT id FROM tracking_runs WHERE observation_sequence_id = ?)", (sid,))
-                conn.execute("DELETE FROM tracking_obs_results WHERE run_id IN "
-                             "(SELECT id FROM tracking_runs WHERE observation_sequence_id = ?)", (sid,))
-                conn.execute("DELETE FROM tracking_runs WHERE observation_sequence_id = ?", (sid,))
-                conn.execute("DELETE FROM sequence_persons WHERE sequence_id = ?", (sid,))
-                conn.execute("DELETE FROM pose_observations WHERE sequence_id = ?", (sid,))
-            conn.execute(
-                "DELETE FROM pose_observation_sequences WHERE shot_id = ?", (capture_id,)
-            )
-            dr_ids = [
-                r[0] for r in conn.execute(
-                    "SELECT id FROM detection_runs WHERE shot_id = ?", (capture_id,)
-                )
-            ]
-            for did in dr_ids:
-                conn.execute(
-                    "DELETE FROM detection_keypoints WHERE detection_run_id = ?", (did,)
-                )
-                conn.execute(
-                    "DELETE FROM person_detections WHERE detection_run_id = ?", (did,)
-                )
-                conn.execute(
-                    "DELETE FROM person_tracks WHERE detection_run_id = ?", (did,)
-                )
-            conn.execute("DELETE FROM detection_runs WHERE shot_id = ?", (capture_id,))
-            seg_ids = [
-                r[0] for r in conn.execute(
-                    "SELECT id FROM seg_quality_runs WHERE shot_id = ?", (capture_id,)
-                )
-            ]
-            for seg_id in seg_ids:
-                delete_seg_run_masks(conn, seg_id)
-                conn.execute(
-                    "DELETE FROM keypoint_obs_quality WHERE seg_run_id = ?", (seg_id,)
-                )
-            conn.execute("DELETE FROM seg_quality_runs WHERE shot_id = ?", (capture_id,))
-            conn.execute("DELETE FROM trials WHERE capture_id = ?", (capture_id,))
-            conn.execute(
-                "DELETE FROM sync_points WHERE sync_config_id IN "
-                "(SELECT id FROM sync_configs WHERE shot_id = ?)", (capture_id,)
-            )
-            conn.execute("DELETE FROM sync_configs WHERE shot_id = ?", (capture_id,))
-            conn.execute(
-                "DELETE FROM sync_anchor_observations WHERE shot_video_id IN "
-                "(SELECT id FROM capture_videos WHERE shot_id = ?)", (capture_id,)
-            )
-            conn.execute("DELETE FROM sync_anchors WHERE shot_id = ?", (capture_id,))
-            conn.execute("DELETE FROM capture_videos WHERE shot_id = ?", (capture_id,))
-            conn.execute("DELETE FROM captures WHERE id = ?", (capture_id,))
-        self.reload()
+    def _delete(self, kind: Kind, item_id: str) -> None:
+        name = next((i.text(0).strip() for i in _iter_items(self) if i.data(0, _ID) == item_id), item_id)
+        if confirm_and_delete(self, self._conn, kind, item_id, name):
+            self.reload()
 
 
 # ---------------------------------------------------------------------------

@@ -15,6 +15,21 @@ C++ change is needed for the mask gate of dot assignment.
 One recording that can be processed twice, on wand timing and on manual sync points, with the
 same videos, intrinsics and extrinsics.
 
+**One long recording: one file per camera, one capture.** It holds the wand position stops and then
+all the marker takes; each take becomes a trial, a time range of that capture. A wand camera
+calibration can be applied only to the capture it was calculated from, so takes recorded as
+separate captures could not use the stops of another one.
+
+Order of the recording:
+
+1. Start all cameras, then the wand (timing preset). Neither is stopped until the end.
+2. Wand flat and still on the floor for at least 5 s, seen by at least three cameras.
+3. 15 to 25 position stops of about 1 s, rotating the wand between them, each seen by at least
+   three cameras (see the [wand capture protocol](../../../user-guide/wand-capture-protocol.md)).
+4. Wand set down in its resting place for the takes, then a manual sync event.
+5. The marker takes, one after another, each framed by manual sync events.
+6. A last manual sync event, the wand untouched for at least 20 s, then stop.
+
 Cameras:
 
 - At least three cameras see the wand; six around the subject for full-body dot coverage
@@ -26,23 +41,25 @@ Cameras:
 - Fixed shutter. The wand decoder models effective exposures of 0.5 to 11.5 ms; 1/240 s is the
   tested reference. Shorter exposures help the dots but are not verified for decoding the dim
   coarse LEDs.
-- **One file per camera in each capture**: no stop and restart within a take, no automatic file
-  split. Every take, including the extrinsics take, becomes a capture of its own; a wand-timed
-  marker job refuses a capture that holds two files of one camera.
+- **One file per camera for the whole recording**: no stop and restart, no automatic file split.
+  A wand-timed marker job refuses a capture that holds two files of one camera unless the join
+  between them is verified, and none has been. No camera is moved or touched between the stops and
+  the last take.
 
 Wand:
 
-- Timing preset, one continuous run per take: start all cameras, then the wand; do not restart it
-  during a take.
-- Fully visible to every camera, tags readable, for at least 20 s at the start and at the end, and
-  as much of the take between as possible. Standing still.
+- One continuous run over the whole recording; a restart begins a new run that does not continue
+  the previous one.
+- Before the first take, after the last, and as much of the time between as possible: standing
+  still, fully visible to every camera, tags readable, for at least 20 s at a time.
 - Placed away from the subject's volume: lit LEDs are small bright spots that the dot detector may
   report as candidates (expected from how it works, not tested).
 
 Manual sync events:
 
 - A sharp event visible in every camera (a light switching on, or a clap) near the start and near
-  the end of each take, at least 60 s apart, and a third in the middle as a check on both timings.
+  the end of each take, at least 60 s apart, and a third in the middle of at least one take as a
+  check on both timings.
 
 Subjects:
 
@@ -56,11 +73,45 @@ Subjects:
   dot that stays in one place is treated as background.
 - Take length 90 to 120 s.
 
-Before the real takes: a 30 to 60 s trial clip with the final settings, checked for dots clear in
-every dot camera, wand tags and LEDs visible at the chosen shutter, and one file per camera.
-Decoding it before the session, where possible, is the only check of the shutter choice.
+Before the real recording, two checks:
+
+- A 30 to 60 s clip with the final settings: dots clear in every dot camera, wand tags and LEDs
+  visible at the chosen shutter. Decoding it before the session, where possible, is the only check
+  of the shutter choice.
+- **One recording of the full planned length on every camera**, to see that none splits it. A short
+  clip cannot show this.
 
 The durations and the 60 s event spacing are recommendations, not measured limits.
+
+### Length of one recording
+
+| What is known | Source |
+|---|---|
+| A camera in this project split a recording after a first file of 11.37 GB | file sizes of a chapter-transition test; its camera model and mode were not checked |
+| Three GoPro cameras at 4K and 120 fps wrote 59 to 74 Mbit/s | [native decode measurements](../../../architecture/native-marker-decode-performance.md) |
+| At those rates 11.37 GB is about 20 to 25 minutes | calculated from the two rows above, not observed |
+| The split size or duration of the other camera models | unknown |
+
+Suggestion: plan at most 15 minutes, and rely on the full-length check rather than on these
+figures. The same check shows whether batteries and temperature last.
+
+A long recording also costs processing time. A file is read, and decoded from its start up to the
+last frame wanted. On wand timing, coded-marker detection today processes every frame of the file
+whatever range is asked for: at about 35 ms per 4K frame, a 15 minute recording is about an hour
+per camera, one camera after another. Card 1 limits detection to the trial's range.
+
+### Processing position stops and several takes today
+
+1. One capture with all videos; wand timing analysis over the whole capture.
+2. Camera positions from the stop part only: `posetrak extrinsics wand-video` with `--from-time`
+   and `--to-time`, or "Solve range" in the dialog. Apply the result to the capture. Applying is
+   refused if the capture already refers to another calibration, so do not import or calculate one
+   for it first.
+3. One trial per take, each with its own detection runs, sequences and tracking runs. Coded-marker
+   detection works today (whole file, see above); dots need the cards.
+
+An earlier recording of this form (position stops followed by motion, one file per camera) exists.
+These steps were checked in the code, not rerun on it for this document.
 
 ### Fallback
 
@@ -280,9 +331,9 @@ Can wait:
 
 C++: card 5 only. Schema: none.
 
-Detection time on wand timing until card 10: coded-marker detection costs about 35 ms per 4K frame,
-about 8 minutes per camera and 2 minute take, one camera after another. Dot-only cost on this path
-has not been measured.
+Detection time on wand timing: after card 1, coded-marker detection costs about 8 minutes per
+camera for a 2 minute take (35 ms per 4K frame), one camera after another until card 10, plus
+decoding up to the take's position in the file. Dot-only cost on this path has not been measured.
 
 ## Open questions
 
@@ -296,3 +347,24 @@ has not been measured.
 | 6 | Dots on recordings with several files | Keep refused until a capture needs it |
 | 7 | Several coded props in one take | Detect each separately until card 7 |
 | 8 | Mask gate (choice C): is a result change on manual sync, in steps with two frames of a camera, acceptable? | Yes; report how many steps changed on the references |
+| 9 | Should takes recorded as separate captures be able to share one wand calibration? | Not needed for the first capture. Later, one command and the matching control of the capture page, below |
+
+### Question 9: what separate captures would need
+
+A wand result is applied to its source capture only, and the screens and commands that link a
+calibration to an existing capture link one they have just calculated or imported. The exception,
+`posetrak capture create --extrinsics ID`, links an existing calibration when it creates the
+capture; videos then added with `capture add-video` get no camera mode or intrinsics, and a
+wand-timed marker job needs the mode's image size, so this is not a usable route (read, not run).
+
+Suggested command, about 100 changed lines with tests:
+
+```bash
+posetrak -s SESSION.db extrinsics use --capture CAPTURE --calibration CALIBRATION
+```
+
+It refuses a calibration of another session and a capture that already refers to a different one,
+asks for the same explicit confirmation as `extrinsics apply` for a provisional result, and states
+that the cameras must not have moved, which nothing checks. Its tests include a session export of
+only the second capture, which is untested today. The capture page design already plans "use an
+existing calibration"; the command and that control should share one database function.

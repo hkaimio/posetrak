@@ -6,12 +6,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from collections import Counter
+import json
 from pathlib import Path
 import sqlite3
 from itertools import combinations
 from typing import Mapping, Sequence
 
 from math import isfinite
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -28,6 +30,7 @@ from posetrak.calibration.wand_ground_frame import (
     DEFAULT_MINIMUM_CAMERAS as DEFAULT_GROUND_MINIMUM_CAMERAS,
     DEFAULT_MINIMUM_HOLD_S as DEFAULT_GROUND_MINIMUM_HOLD_S,
     DEFAULT_MAX_BODY_FIT_RMS_M,
+    GROUND_FRAME_SCHEMA,
     GroundFrameRefusal,
     build_ground_stop_proposals,
     camera_ground_diagnostics,
@@ -35,6 +38,7 @@ from posetrak.calibration.wand_ground_frame import (
     choose_ground_stop,
     compose_camera_poses,
     compute_ground_from_gauge,
+    evaluate_floor_selection,
     fit_body_pose,
     validate_ground_reference,
 )
@@ -1237,3 +1241,128 @@ def _reference_marker_quality(body_points, gauge_points, marker_ids, rotation, t
             rows[marker_id]["plane_normal_gauge"] = observed_normal.tolist()
             rows[marker_id]["plane_normal_deviation_deg"] = float(np.degrees(np.arccos(cosine)))
     return rows
+
+
+def recompose_floor(
+    session: sqlite3.Connection,
+    candidate_id: str,
+    *,
+    primary: int | None = None,
+    secondaries: Sequence[int] = (),
+    marker_body_definition_id: str | None = None,
+) -> tuple[dict, dict]:
+    """The camera positions of a stored candidate on a floor chosen from its periods.
+
+    No video is read and the cameras do not move relative to each other: the
+    stored corners are triangulated with the candidate's camera poses and the
+    result is a rigid change of frame. *marker_body_definition_id* names the
+    revision that holds the floor offset; it defaults to the one solved with.
+    Without *primary* the earliest usable period stands in for it, to show every
+    period against one floor.
+
+    Returns the review of the selection and the arguments for
+    ``store_wand_candidate``.
+    """
+    from app.setup.box_video import _load_intrinsics
+    from app.setup.fiducial_markers import load_marker_body_yaml
+
+    old_factory = session.row_factory
+    session.row_factory = sqlite3.Row
+    try:
+        parent = session.execute(
+            "SELECT w.*,e.session_id FROM wand_extrinsic_candidates w JOIN extrinsic_calibrations e "
+            "ON e.id=w.extrinsic_calibration_id WHERE w.extrinsic_calibration_id=?",
+            (candidate_id,)).fetchone()
+        if parent is None:
+            raise GroundFrameRefusal("not a wand extrinsics candidate")
+        diagnostics = json.loads(parent["diagnostics_json"])
+        if "floor_observations" not in diagnostics:
+            raise GroundFrameRefusal(
+                "this candidate has no stored stationary periods; run the wand analysis again")
+        body_id = marker_body_definition_id or parent["marker_body_definition_id"]
+        bodies = {}
+        for key in (parent["marker_body_definition_id"], body_id):
+            content = session.execute(
+                "SELECT yaml_content FROM marker_body_definitions WHERE id=?", (key,)).fetchone()
+            if content is None:
+                raise GroundFrameRefusal(f"unknown marker body definition {key}")
+            bodies[key] = (content[0], load_marker_body_yaml(content[0], rig_id=key).marker_corners)
+        entries = session.execute(
+            "SELECT i.label,x.camera_instance_id,x.R,x.t FROM extrinsic_entries x "
+            "JOIN camera_instances i ON i.id=x.camera_instance_id "
+            "WHERE x.extrinsic_calibration_id=? ORDER BY i.label", (candidate_id,)).fetchall()
+        intrinsics = {row["camera_label"]: row["intrinsics_id"] for row in diagnostics["intrinsics"]}
+        cameras = {}
+        for row in entries:
+            lens = _load_intrinsics(session, intrinsics[row["label"]])
+            cameras[row["label"]] = CamCalibState(
+                row["label"], row["label"], lens["K"], lens["K_orig"], lens["dist"],
+                lens["fisheye"], R=np.frombuffer(row["R"], "<f8").reshape(3, 3).copy(),
+                t=np.frombuffer(row["t"], "<f8").reshape(3, 1).copy())
+    finally:
+        session.row_factory = old_factory
+    calibration = SimpleNamespace(cameras=cameras)
+    body_text, corners = bodies[body_id]
+    solved = bodies[parent["marker_body_definition_id"]][1]
+    if corners.keys() != solved.keys() or not all(
+            np.allclose(corners[marker], solved[marker], rtol=0, atol=1e-9) for marker in solved):
+        raise GroundFrameRefusal(
+            "the floor-offset revision has other corner geometry than the body of this solve")
+    record = (yaml.safe_load(body_text) or {}).get("ground_reference")
+    reference = validate_ground_reference(record)
+
+    periods = diagnostics["floor_observations"]["periods"]
+    stops, times, not_checked = {}, {}, []
+    for period in periods:
+        pose = WandPoseInput(period["id"], (period["start_s"] + period["end_s"]) / 2, {
+            label: {marker: np.array([[np.nan] * 2 if xy is None else xy for xy in value])
+                    for marker, value in seen.items()}
+            for label, seen in period["corners"].items()}, {}, {})
+        if period["usable"]:
+            stops[period["id"]] = _wand_body_points(pose, calibration, corners)
+            times[period["id"]] = pose.time_s
+        else:
+            not_checked.append({"kind": "period", "index": period["id"],
+                                "start_s": period["start_s"], "end_s": period["end_s"],
+                                "reason": period["reason"]})
+    if not stops:
+        raise GroundFrameRefusal("no stored stationary period is usable as a floor stop")
+    review = evaluate_floor_selection(
+        reference, stops, min(stops) if primary is None else primary, secondaries,
+        camera_centres={label: -c.R.T @ c.t.reshape(3) for label, c in cameras.items()})
+    transform = {"T_ground_from_gauge": review["T_ground_from_parent"]}
+    floor_check = {
+        **check_poses_above_floor([(times[x], stops[x][1]) for x in stops], transform),
+        "not_checked": not_checked,
+        "scope": "Only the stored stationary periods are checked; shorter stationary moments, "
+                 "such as the solve stops, are not.",
+    }
+    review["warnings"] += [
+        f"Period {row['period_id']} is {-row['height_residual_m'] * 100:.0f} cm below this floor, "
+        "so the selection is probably raised. Consider it as the primary."
+        for row in review["periods"] if row["kind"] == "below this floor"]
+    if "warning" in floor_check:
+        review["warnings"].append(floor_check["warning"])
+    composed = compose_camera_poses(calibration, transform)
+    ground = {
+        "schema": GROUND_FRAME_SCHEMA, "status": "ready", "operator_confirmed_flat": True,
+        "derived_from": candidate_id,
+        "primary_period": review["stops"][0]["period_id"] if primary is None else primary,
+        "secondary_periods": list(secondaries),
+        "floor_reference": {**record, "body_revision_id": body_id},
+        **{key: review[key] for key in
+           ("plane", "T_ground_from_parent", "stops", "stop_spread_m", "warnings")},
+        "floor_check": floor_check,
+        "cameras": camera_ground_diagnostics(composed),
+    }
+    review.update(floor_check=floor_check, cameras=ground["cameras"], observations=periods)
+    return review, {
+        "session_id": parent["session_id"], "capture_id": parent["capture_id"],
+        "sync_config_id": parent["sync_config_id"],
+        "marker_body_definition_id": parent["marker_body_definition_id"],
+        "calibration": composed,
+        "camera_instance_ids": {row["label"]: row["camera_instance_id"] for row in entries},
+        "diagnostics": {**diagnostics, "coordinate_frame": "wand-ground", "ground_frame": ground},
+        "provisional": bool(parent["provisional"]),
+        "start_s": parent["start_s"], "end_s": parent["end_s"],
+    }

@@ -10,10 +10,13 @@ import cv2
 import numpy as np
 import pytest
 import yaml
+from click.testing import CliRunner
 
 from posetrak.calibration import wand_extrinsics as service
-from posetrak.calibration.wand_ground_frame import GROUND_REFERENCE_SCHEMA
+from posetrak.calibration.wand_ground_frame import GROUND_REFERENCE_SCHEMA, GroundFrameRefusal
+from posetrak.cli.main import main
 from posetrak.db.db import create_mocap_session, create_session
+from posetrak.db.wand_candidates import list_wand_candidates, store_wand_candidate
 from tests.calibration.test_wand_extrinsics_service import _fixture
 
 # Up is body -Y. With the wand's axes parallel to the world axes the floor is
@@ -135,9 +138,11 @@ def analyze(tmp_path, monkeypatch, edit_frames):
                         lambda *_: SimpleNamespace(capture_id="cap1", clock=lambda: clock))
     monkeypatch.setattr("app.setup.wand_extrinsics.select_stationary_stop_intersections", select)
     monkeypatch.setattr("app.setup.fiducial_markers.MarkerRigDetector", Detector)
+    corners_by_body = {}  # revisions whose corner geometry differs from the fixture body
     monkeypatch.setattr("app.setup.fiducial_markers.load_marker_body_yaml",
-                        lambda *_, **__: SimpleNamespace(marker_corners=body,
-                                                         marker_dictionaries={}))
+                        lambda *_, rig_id=None: SimpleNamespace(
+                            marker_corners=corners_by_body.get(rig_id, body),
+                            marker_dictionaries={}))
     monkeypatch.setattr("app.setup.box_video._load_intrinsics", lambda *_: {
         "K": cameras[0].K, "K_orig": cameras[0].K, "dist": np.zeros((1, 5)), "fisheye": False})
     # One scan per camera and analysis, in camera order.
@@ -168,7 +173,7 @@ def analyze(tmp_path, monkeypatch, edit_frames):
             session, None, capture_id="cap1", sync_config_id="sync",
             marker_body_definition_id="body", **kwargs)
 
-    run.pixels, run.session = pixels, session
+    run.pixels, run.session, run.corners = pixels, session, corners_by_body
     yield run
     session.close()
 
@@ -326,3 +331,130 @@ def test_overlapping_intervals_are_one_period_unless_the_wand_moved(
     periods = _periods(request.getfixturevalue("analyze")())
 
     assert [(row["start_s"], row["end_s"]) for row in periods] == expected
+
+
+def _stored_analysis(analyze, **kwargs):
+    """Store a synthetic analysis the way the command line and the dialog do."""
+    analysis = analyze(**kwargs)
+    session = analyze.session
+    for camera in analysis.cameras:
+        session.execute(
+            "INSERT OR IGNORE INTO intrinsics_calibrations"
+            "(id,camera_mode_id,fx,fy,cx,cy,distortion_model,calibrated_at) "
+            "VALUES(?,'mode',?,?,?,?,'pinhole','2026-01-01')",
+            (camera.intrinsics_id, camera.K[0, 0], camera.K[1, 1], camera.K[0, 2],
+             camera.K[1, 2]))
+    session.execute("INSERT OR IGNORE INTO sync_configs(id,shot_id) VALUES('sync','cap1')")
+    session.commit()
+    return store_wand_candidate(
+        session, session_id=session.execute("SELECT session_id FROM captures").fetchone()[0],
+        capture_id="cap1", sync_config_id="sync", marker_body_definition_id="body",
+        calibration=analysis.candidate_calibration, provisional=True,
+        camera_instance_ids=analysis.camera_instance_ids,
+        diagnostics={**analysis.diagnostics, "solver": analysis.selected.diagnostics,
+                     "stops": analysis.selected.diagnostics["stops"]},
+    ), analysis
+
+
+def _heights(rows):
+    return {row["camera"]: row["height_m"] for row in rows}
+
+
+def test_choosing_the_floor_of_a_stored_candidate_matches_the_analysis(analyze):
+    parent, grounded = _stored_analysis(analyze, ground_stop="time:2.0")
+    camera_origin, _ = _stored_analysis(analyze)
+    expected = _heights(grounded.diagnostics["ground_frame"]["cameras"])
+
+    review, arguments = service.recompose_floor(analyze.session, camera_origin, primary=1)
+    child = store_wand_candidate(analyze.session, **arguments)
+
+    assert _heights(review["cameras"]) == pytest.approx(expected, abs=1e-6)
+    ground = arguments["diagnostics"]["ground_frame"]
+    assert ground["schema"] == "posetrak.wand-ground-frame.v2"
+    assert (ground["derived_from"], ground["primary_period"]) == (camera_origin, 1)
+    assert ground["floor_reference"]["body_revision_id"] == "body"
+    assert arguments["diagnostics"]["coordinate_frame"] == "wand-ground"
+    assert arguments["provisional"]
+    [summary] = [row for row in list_wand_candidates(analyze.session, "cap1")
+                 if row.candidate_id == child]
+    assert summary.coordinate_frame == "wand-ground" and summary.applied_at is None
+
+    # A recomposed candidate, or one already on a floor, gives the same floor again.
+    for start in (child, parent):
+        again = service.recompose_floor(analyze.session, start, primary=1)[0]
+        assert _heights(again["cameras"]) == pytest.approx(expected, abs=1e-6)
+    unchanged = service.recompose_floor(analyze.session, child, primary=1)[0]
+    assert np.asarray(unchanged["T_ground_from_parent"]["R"]) == pytest.approx(
+        np.eye(3), abs=1e-9)
+
+
+def test_listing_and_choosing_the_raised_period(analyze):
+    candidate, _ = _stored_analysis(analyze)
+
+    listing = service.recompose_floor(analyze.session, candidate)[0]
+    stool = service.recompose_floor(analyze.session, candidate, primary=2)[0]
+
+    assert [row["kind"] for row in listing["periods"]] == ["on this floor", "raised, level"]
+    assert "warning" not in listing["floor_check"]
+    assert any("Consider it as the primary" in text for text in stool["warnings"])
+    assert any("probably not on the floor" in text for text in stool["warnings"])
+    assert stool["floor_check"]["poses_checked"] == 2
+    assert "solve stops, are not" in stool["floor_check"]["scope"]
+    with pytest.raises(GroundFrameRefusal, match="not on one floor"):
+        service.recompose_floor(analyze.session, candidate, primary=1, secondaries=(2,))
+
+
+def test_choosing_a_floor_refuses_other_wand_geometry_and_old_candidates(analyze):
+    candidate, _ = _stored_analysis(analyze)
+    session = analyze.session
+    session.execute(
+        "INSERT INTO marker_body_definitions(id,name,yaml_content,created_at) "
+        "VALUES('higher','wand',?,'2026-01-02')",
+        (yaml.safe_dump({"ground_reference": {**GROUND_REFERENCE, "join_to_floor_m": 0.35}}),))
+    session.commit()
+
+    def choose(**kwargs):
+        return service.recompose_floor(session, candidate, primary=1, **kwargs)[0]
+
+    # The synthetic body loader gives every revision the same corners.
+    raised = _heights(choose(marker_body_definition_id="higher")["cameras"])
+    assert raised["cam-0"] - _heights(choose()["cameras"])["cam-0"] == pytest.approx(0.10)
+
+    body = _fixture(n_cameras=3)[1]
+    analyze.corners["higher"] = {marker: corners * 1.01 for marker, corners in body.items()}
+    with pytest.raises(GroundFrameRefusal, match="other corner geometry"):
+        choose(marker_body_definition_id="higher")
+
+    session.execute(
+        "UPDATE wand_extrinsic_candidates SET diagnostics_json="
+        "json_remove(diagnostics_json,'$.floor_observations')")
+    with pytest.raises(GroundFrameRefusal, match="run the wand analysis again"):
+        choose()
+
+
+def test_set_floor_command_states_what_the_floor_check_covers(analyze):
+    candidate, _ = _stored_analysis(analyze)
+    database = analyze.session.execute("PRAGMA database_list").fetchone()[2]
+
+    def run(*args):
+        return CliRunner().invoke(
+            main, ["--session", database, "extrinsics", "set-floor", candidate, *args])
+
+    def count():
+        return analyze.session.execute(
+            "SELECT count(*) FROM wand_extrinsic_candidates").fetchone()[0]
+
+    listing, dry = run(), run("--primary", "1")
+    assert count() == 1
+    stored = run("--primary", "1", "--store")
+    refused = run("--primary", "1", "--floor", "2", "--store")
+
+    for result in (listing, dry, stored):
+        assert result.exit_code == 0, result.output
+        assert "Floor check judged 2 stop(s)." in result.output
+        assert "such as the solve stops, are not." in result.output
+    assert "Period 2: 30.00-34.00 s" in listing.output and "raised, level" in listing.output
+    assert "Dry run" in dry.output and "not accuracy figures" in dry.output
+    assert "Unapplied candidate:" in stored.output and count() == 2
+    assert refused.exit_code == 1 and "not on one floor" in refused.output
+    assert run("--store").exit_code == 2

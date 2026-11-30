@@ -14,6 +14,7 @@ from scipy.optimize import least_squares
 
 
 GROUND_REFERENCE_SCHEMA = "posetrak.wand-ground-reference.v1"
+GROUND_FRAME_SCHEMA = "posetrak.wand-ground-frame.v2"
 DEFAULT_MINIMUM_HOLD_S = 3.0
 DEFAULT_MINIMUM_CAMERAS = 2  # triangulating the floor pose needs two views
 DEFAULT_MAX_BODY_FIT_RMS_M = 0.015
@@ -225,17 +226,19 @@ def floor_check_coverage(floor_check: Mapping[str, object]) -> str:
     reasons: dict[str, list] = {}
     for row in floor_check.get("not_checked", ()):
         reasons.setdefault(row["reason"], []).append(row)
+    scope = floor_check.get("scope")
+    tail = f" {scope}" if scope else ""
     if not reasons:
-        return f"{text}."
+        return f"{text}.{tail}"
     parts = []
     for reason, rows in reasons.items():
-        names = [f"proposal {row['index']} ({row['start_s']:.2f}-{row['end_s']:.2f} s)"
-                 for row in rows if row["kind"] == "proposal"]
+        names = [f"{row['kind']} {row['index']} ({row['start_s']:.2f}-{row['end_s']:.2f} s)"
+                 for row in rows if row["kind"] != "solve stop"]
         solve = [str(row["index"]) for row in rows if row["kind"] == "solve stop"]
         if solve:
             names.append(f"solve stop{'s' if len(solve) > 1 else ''} {', '.join(solve)}")
         parts.append(f"{' and '.join(names)}: {reason}")
-    return f"{text}. Not judged: {'; '.join(parts)}."
+    return f"{text}. Not judged: {'; '.join(parts)}.{tail}"
 
 
 def floor_kind(height_m: float, tilt_deg: float) -> str:

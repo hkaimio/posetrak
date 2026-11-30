@@ -220,21 +220,35 @@ of periods are a few tens of kilobytes.
 - `samples`: per camera and marker, the number of scanned frames in the period that show the marker;
   a corner may be averaged over fewer.
 
-`ground_frame`, with a new `schema` value `posetrak.wand-ground-frame.v2`:
+`ground_frame`, with a new `schema` value `posetrak.wand-ground-frame.v2`, is written when the
+floor of a stored candidate is chosen. An analysis with a confirmed floor stop records that single
+stop in its own earlier form, with `schema` `posetrak.wand-ground-reference.v1`.
 
-- `derived_from`: parent candidate id, or null for the analysis run itself;
+- `status` (`ready`) and `derived_from`: the parent candidate id;
 - `primary_period`, `secondary_periods`: ids in `floor_observations`;
 - `floor_reference`: the offset record used, and `body_revision_id` of the revision it came from;
 - `plane`: `n` and `d` in the parent frame, the weights `s_h` and `s_n`;
 - `stops`: per selected period its role, kind, height residual, direction difference, rigid fit
   RMS and the leave-one-out changes;
-- `confirmed_raised`: periods selected although classified as raised;
-- `T_ground_from_parent`, camera heights and tilts, `operator_confirmed_flat`.
+- `stop_spread_m` and `warnings`;
+- `floor_check`: the poses below the floor among the usable periods (lowest corner more than 5 cm
+  below), the periods not judged with the reason, and the statement of what is outside the check;
+- `T_ground_from_parent`, `cameras` (heights and tilts), `operator_confirmed_flat`.
 
 The offset revision may differ from the candidate's `marker_body_definition_id` (the offset is
 often measured after the solve), but only if both have the same corner geometry; this is checked.
 
 Candidates without `floor_observations` cannot be recomposed. Their analysis has to be run again.
+
+### Command line
+
+`extrinsics set-floor CANDIDATE` lists the stationary periods, with height and tilt against the
+earliest usable one. `--primary PERIOD [--floor PERIOD ...] [--marker-body REVISION]` computes the
+selection and prints the reported numbers; `--store` writes the new candidate.
+
+Every output states what the floor check judged and what it did not. It covers the stored periods
+only. The check of an analysis also covers the solve stops, which are shorter and not stored, so no
+warning from a recomposition is a weaker statement than none from an analysis.
 
 ## 5. Floor offset in the UI
 

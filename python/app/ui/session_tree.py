@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ui.delete_dialog import confirm_and_delete, report_failure
+from posetrak.db.capture_status import tree_label
 from posetrak.db.deletion import DeletionRefused, Kind, delete
 from posetrak.db.run_status import INTERRUPTED, display_status
 from posetrak.db.seg_revisions import rename_segmentation
@@ -152,8 +153,6 @@ class SessionTreeWidget(QTreeWidget):
     # ------------------------------------------------------------------
 
     def _populate(self) -> None:
-        from app.setup.policy_scrub import OLD_POLICY, capture_sync_config
-
         conn = self._conn
         session_row = conn.execute(
             "SELECT id FROM mocap_sessions ORDER BY recorded_at LIMIT 1"
@@ -170,14 +169,10 @@ class SessionTreeWidget(QTreeWidget):
 
         for cap in captures:
             label = cap["label"] or f"Capture {cap['capture_number']}"
-            timing = capture_sync_config(conn, cap["id"])
-            if timing is None:
-                sync_indicator = "  (no sync)"
-            else:
-                sync_indicator = "  (old timing)" if timing[1] == OLD_POLICY else "  ✓"
-            cap_item = _make_item(ItemKind.CAPTURE, cap["id"], label + sync_indicator)
-            if sync_indicator != "  ✓":
-                _grey(cap_item)
+            state = tree_label(conn, cap["id"])
+            separator = "  " if state == "✓" else "  · "
+            cap_item = _make_item(ItemKind.CAPTURE, cap["id"], label + separator + state)
+            cap_item.setToolTip(0, cap_item.text(0))  # the state of a long name is cut off
             self._add_capture_children(cap_item, cap["id"])
             self.addTopLevelItem(cap_item)
             cap_item.setExpanded(True)
@@ -255,13 +250,13 @@ class SessionTreeWidget(QTreeWidget):
     def _load_detection_runs(self, capture_id: str, trial_id: str | None):
         if trial_id is None:
             return self._conn.execute(
-                "SELECT id, detector_model, status, created_at "
+                "SELECT id, detector_model, status, created_at, time_start_s, time_end_s "
                 "FROM detection_runs "
                 "WHERE shot_id = ? AND trial_id IS NULL ORDER BY created_at",
                 (capture_id,),
             ).fetchall()
         return self._conn.execute(
-            "SELECT id, detector_model, status, created_at "
+            "SELECT id, detector_model, status, created_at, time_start_s, time_end_s "
             "FROM detection_runs "
             "WHERE shot_id = ? AND trial_id = ? ORDER BY created_at",
             (capture_id, trial_id),
@@ -270,10 +265,11 @@ class SessionTreeWidget(QTreeWidget):
     def _make_detection_run_item(self, dr) -> QTreeWidgetItem:
         ts = _fmt_ts(dr["created_at"])
         status = display_status(self._conn, "detection_runs", dr["id"], dr["status"])
-        label = f"Detection [{dr['detector_model']}]  {ts}"
+        label = f"Detection {dr['time_start_s']:.1f}\u2013{dr['time_end_s']:.1f} s"
         if status != "complete":
             label += f"  ({status})"
         item = _make_item(ItemKind.DETECTION_RUN, dr["id"], label)
+        item.setToolTip(0, f"Detector {dr['detector_model']}\nRun {ts}")
         if status in ("failed", INTERRUPTED):
             _grey(item)
         item.setExpanded(True)

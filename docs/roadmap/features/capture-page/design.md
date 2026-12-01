@@ -1,6 +1,6 @@
 # Capture page as three steps
 
-**Status:** parts 1–3 and 13 of section 8 are built; the rest is proposed.
+**Status:** parts 1–6 and 13 of section 8 are built; the rest is proposed.
 
 The screens were reviewed as a browser mockup, which is not part of the repository. State
 letters (A–V and Y; there is no D) and the numbers in parentheses refer to its screens and
@@ -83,9 +83,14 @@ Rules:
 
 Picture sizes with four cameras for the whole design, measured in the browser on the
 mockup, not on Qt widgets. The page this design starts from shows them about
-150 × 87 px at 1366 × 768. With part 1 built and the section closed they measure about
-377 × 212 px at 1366 × 768 and 654 × 368 px at 1920 × 1080 in Qt; later parts add their
-rows to the page.
+150 × 87 px at 1366 × 768. With parts 1–6 built they measure in Qt:
+
+| Screen | Plain | With a message bar | Section below open, with a message bar |
+|---|---|---|---|
+| 1366 × 768 | about 391 × 220 | about 350 × 197 | about 233 × 131 |
+| 1920 × 1080 | about 668 × 376 | about 633 × 356 | about 480 × 270 |
+
+The mockup's figures, for the whole design:
 
 | Screen | Plain | With a message bar | Section below open | Calibration panel open | Floor open |
 |---|---|---|---|---|---|
@@ -318,7 +323,7 @@ tested on real captures.
 ## 5. Where today's controls and information go
 
 "Today" in these tables is the page and wizard that the design starts from. Rows marked
-**Built** describe what is in place now.
+**Built** describe what is in place now; section 8 lists where the built parts differ.
 
 **Kept** = same place and function. **Moved** = same function, new place. **Advanced** =
 the closed Advanced section. **CLI** = command line only. **Removed** = gone, with the
@@ -329,34 +334,34 @@ calibration) are unchanged here; section 7 names the screens that replace them.
 
 | Today | Goes to | Where, or reason |
 |---|---|---|
-| "Timing config:" label and list (wand timings only) | Advanced | "Timing shown on the pictures"; names instead of ids |
-| Camera pictures in a grid; click focuses a camera | Kept | takes all free height |
-| Camera name on an empty picture | Moved | name and frame on every picture |
-| Slider under each picture | Moved / Advanced | shown when there is no timing; with timing, replaced by the footage bar on the picture, and "One slider per camera" brings the sliders back |
-| Line under each picture: camera, frame / last frame | Moved | camera and frame on the picture; last frame in the tooltip |
-| Same line: observed / predicted / unqualified | Moved | per capture in the Timing step ("wand seen / estimated / estimated, long gap"), per frame in the tooltip |
-| Same line: "no frame", "loading", decode refusal, "not in the timing configuration", "no mask" | Moved | text or badge on the picture |
+| "Timing config:" label and list (wand timings only) | Advanced, **Built** | "Timing shown on the pictures"; names instead of ids |
+| Camera pictures in a grid; click focuses a camera | Kept, **Built** | takes all free height |
+| Camera name on an empty picture | Moved, **Built** | name and frame on every picture |
+| Slider under each picture | Moved / Advanced, **Built** | shown when there is no timing; with timing, replaced by the footage bar on the picture, and "One slider per camera" brings the sliders back |
+| Line under each picture: camera, frame / last frame | Moved, **Built** | camera and frame on the picture; last frame in the tooltip |
+| Same line: observed / predicted / unqualified | Moved, **Built** | per capture in the Timing step ("wand seen / estimated / estimated, long gap"), per frame in the tooltip |
+| Same line: "no frame", "loading", decode refusal, "not in the timing configuration", "no mask" | Moved, **Built** | text or badge on the picture |
 | Play button, play speed line, keys Space, arrows, Shift+arrows, Home, End | Kept | time line; speed line only while playing |
 | "Time:" slider and time readout | Kept | time line |
 | Segmentation checkbox | Kept | time line, "Show masks"; hidden when the capture has no masks |
 | "Segmentation not shown. …" line | Moved | line under the time line, only when it applies |
 | "Loading timing…" and timing load refusal | Kept | picture area |
-| "…made by an older version…" with "Create wand sync…" in place of the pictures | Moved | message bar and Timing step; pictures stay, unsynchronised |
-| "Cannot show this capture's timing. …" in place of the pictures | Moved | message bar; pictures stay, unsynchronised |
+| "…made by an older version…" with "Create wand sync…" in place of the pictures | Moved, **Built** | message bar and Timing step; pictures stay, unsynchronised |
+| "Cannot show this capture's timing. …" in place of the pictures | Moved, **Built** | message bar; pictures stay, unsynchronised |
 | "No videos attached to this capture." | Kept | picture area |
-| File check line, "Check files now", "Cancel check" | Moved | one line under the step strip, only while files lack a hash |
+| File check line, "Check files now", "Cancel check" | Moved, **Built** | one line under the step strip, only while files lack a hash |
 | "Default tracker config:" name, "Edit…", "Change…" | Advanced, **Built** | "Default tracker settings" |
 | Persons box: list, "Add…", "Rename…", "Default skeleton…", "Remove", their prompts | Moved, **Built** | persons section, "Add person…" also while closed |
 | Objects box: list, "Add…" (name, marker body), "Rename…", "Remove" | Moved, **Built** | same section, "Add object…" also while closed |
 | "Start: —", "End: —" | Moved | editable start and end values in the range row |
 | "Mark Start", "Mark End" | Kept | "Start here (I)", "End here (O)" beside the values, always visible; also dragging on the time line |
-| "Set up sync…" (manual timing) | Moved | no timing: "Set manually…" in the Timing step; manual timing: "Edit manually…"; wand timing: Advanced, disabled with the reason |
-| "Create wand sync…" | Moved | Timing step: "Find timing from wand…" |
-| "Solutions…" | Moved | Timing step "Details…" and Advanced "Timing details…" |
+| "Set up sync…" (manual timing) | Moved, **Built** | no timing: "Set manually…" in the Timing step; manual timing: "Edit manually…"; wand timing: Advanced, disabled with the reason |
+| "Create wand sync…" | Moved, **Built** | Timing step: "Find timing from wand…" |
+| "Solutions…" | Moved, **Built** | Timing step "Details…" and Advanced "Timing details…" |
 | "Cameras…" (which camera recorded each video) | Advanced, **Built** | "Fix camera assignment…" |
-| "Extrinsics…" button with its n/m status and tooltip | Moved | Camera positions step: calibration name, cameras covered, fit, floor |
+| "Extrinsics…" button with its n/m status and tooltip | Moved, **Built** | Camera positions step: calibration name, cameras covered, fit, floor |
 | Extrinsics window: "Calibrate from wand video…", "Calibrate…", "Calibrate from box video…", "Import TOML…" | Moved | calibration panel, by name: "Wand video", "Control points and markers", "Box video", "Import file (TOML)"; plus "Stage markers" |
-| Extrinsics window: camera table with position and source | Kept | behind "Details…" |
+| Extrinsics window: camera table with position and source | Kept, **Built** | behind "Details…" |
 | "New trial…" and its disabled reasons | Kept | range row; the Trials step states why it is not possible |
 | New trial window: name | Kept | short "New trial" dialog, filled in |
 | New trial window: start, end | Moved | range row |
@@ -364,17 +369,16 @@ calibration) are unchanged here; section 7 names the screens that replace them.
 | New trial window: "Reason" | Removed (CLI) | an optional traceability note that animation work does not need; `posetrak trial sync set --reason` still records one |
 | New trial window: shared time range, per-camera support table, timeline, warnings | Moved | one neutral line at the time line; table behind "Details…" |
 | New trial window: refusal text | Moved | range row; the range is limited to the capture's time span, so a range outside it cannot be entered by dragging |
-| Session tree: "✓", "(no sync)", "(old timing)", grey | Moved | "no timing", "timing cannot be read", "finding timing…", "no calibration", "positions 3/4", "✓" (timing and all positions) |
-| Session tree: detection run named by detector and time | Moved | "Detection 510.9–644.9 s", detector and time in the tooltip |
+| Session tree: "✓", "(no sync)", "(old timing)", grey | Moved, **Built** | "no timing", "timing cannot be read", "finding timing…", "no calibration", "positions 3/4", "✓" (timing and all positions) |
+| Session tree: detection run named by detector and time | Moved, **Built** | "Detection 510.9–644.9 s", detector and time in the tooltip |
 | Session tree: search, "Segmentation" folder, "Delete capture", other context menus; menus and toolbar; status bar; empty pane with "New capture…" | Kept | unchanged |
 
 ### 5.2 New Capture wizard
 
 **Built**, all rows of this table (parts 2 and 3). One warning names every camera without a
 lens calibration. The capture is written only on "Create capture"; cameras and modes made
-in the camera windows stay after "Cancel". Until parts 6 and 9, the editor that the table
-calls "Set manually…" opens with "Set up sync…" and calibrations open with
-"Extrinsics…".
+in the camera windows stay after "Cancel". "Set manually…" is in the Timing step; until
+part 9, calibrations open from the Camera positions step.
 
 The `posetrak-setup` command runs a second wizard (session, videos, synchronisation,
 extrinsics, persons) that has no capture page behind it. It is to start the main
@@ -406,11 +410,11 @@ shares the videos and persons pages, their changes appear there too.
 
 | # | Need | Used by |
 |---|---|---|
-| 1 | One function giving a capture's state: timing (none, unreadable, manual, wand, with support shares) and positions (no calibration, cameras covered, result waiting) | steps, message bar, tree |
-| 2 | Support shares and "wand seen" stretches without freezing the window; the time map is evaluated per frame on the UI thread and takes seconds on long captures | Timing step, time line |
-| 3 | Pictures with own sliders for a capture whose timing cannot be read | unreadable timing |
+| 1 | **Built.** One function giving a capture's state: timing (none, unreadable, manual, wand, with support shares) and positions (no calibration, cameras covered, result waiting) | steps, message bar, tree |
+| 2 | Support shares (**built**, from the stored intervals) and "wand seen" stretches without freezing the window; the time map is evaluated per frame on the UI thread and takes seconds on long captures | Timing step, time line |
+| 3 | **Built.** Pictures with own sliders for a capture whose timing cannot be read | unreadable timing |
 | 4 | A time line widget with a draggable range, trial and segmentation marks and wand stretches | range row |
-| 5 | Opening at the first time at which every camera has a frame | states F, J |
+| 5 | **Built.** Opening at the first time at which every camera has a frame | states F, J |
 | 6 | Create a trial from the chosen range with only a name, for wand and manual timing, and open it | states K, Q |
 | 7 | Next-step state of a trial from its detection runs, person data and tracking runs | state L |
 | 8 | Jobs that belong to the application, not to a window or page, with per-camera progress, remaining time and Stop | state E (wand timing screen) |
@@ -426,7 +430,7 @@ shares the videos and persons pages, their changes appear there too.
 | 18 | A lens calibration chosen per video; a mode has one default calibration | wizard, not proposed here |
 | 19 | Box video on wand timing (section 3) | panel, state F |
 | 20 | **Built.** Person detection from a segmentation leaving object labels out; a segmentation for a capture with only objects (section 4) | trial page, range row |
-| 21 | The recorded span of each camera on the shared time | pictures (V) |
+| 21 | **Built.** The recorded span of each camera on the shared time | pictures (V) |
 | 22 | Checking the selected capture's calibration against saved stage markers in the background, storing the result with the capture's use of it, and reporting a camera that has likely moved | states U, Y |
 | 23 | The tracking runs made with a calibration, named when it is replaced | state S |
 | 24 | Floor data stored by every wand calculation, and a new calibration from a changed floor | state R |
@@ -439,8 +443,8 @@ button, not their content.
 
 - **Wand timing screen:** finding timing inside the Timing step (E), the stored wand model,
   automatic use of the first usable timing, choosing between timings, "Details". Until
-  then "Find timing from wand…" opens the current Create wand sync window and "Details…"
-  opens Solutions, and the user selects the timing there.
+  then "Find timing from wand…" opens the Create wand sync window and "Details…" opens
+  Solutions, and the user selects the timing there.
 - **Camera positions screen:** parts 7, 9 and 16–18 below give the calibration list, the
   entry to every method, replacing, the check and the floor. Still to design: calculating
   inside the page, the result with "Use for this capture" (G), the checkbox for unverified
@@ -457,9 +461,9 @@ the application usable. Tests press the real controls.
 | 1 | built | Persons, objects and segmentations, and Advanced, as closed sections with a divider; add buttons while closed; default tracker settings and camera assignment in Advanced; pictures take the height | `app/ui/content_panels.py` | 280 | page fits 1366 × 768; segmentations visible on the capture |
 | 2 | built | Application wizard without the synchronisation and extrinsics pages; lens calibration warning; new capture opens | `app/ui/main_window.py`, `app/setup/page_shots.py` | 150 | timing and positions through the page buttons |
 | 3 | built | Wizard page "Persons and objects" with rows and marker body import | `app/setup/page_persons.py` | 220 | objects added with the capture |
-| 4 |  | Name and frame on the pictures, footage bar and one slider with timing, open at the first full time, pictures kept when timing cannot be read | `app/setup/multi_video_scrubber.py`, `camera_cell.py`, `policy_scrub.py` | 300 | larger, calmer pictures that show what each camera recorded |
-| 5 |  | Capture state function and tree labels | new `posetrak/db/capture_status.py`, `app/ui/session_tree.py` | 200 | tree says what is missing |
-| 6 |  | Step strip and message bar; they open today's windows; the toolbar buttons for timing, solutions, extrinsics and cameras go | new `app/ui/capture_steps.py`, `content_panels.py` | 300 | the three steps; range still by the mark buttons |
+| 4 | built | Name and frame on the pictures, footage bar and one slider with timing, open at the first full time, pictures kept when timing cannot be read | `app/setup/multi_video_scrubber.py`, `camera_cell.py`, `policy_scrub.py` | 300 | larger, calmer pictures that show what each camera recorded |
+| 5 | built | Capture state function and tree labels | new `posetrak/db/capture_status.py`, `app/ui/session_tree.py` | 200 | tree says what is missing |
+| 6 | built | Step strip and message bar; they open today's windows; the toolbar buttons for timing, solutions, extrinsics and cameras go | new `app/ui/capture_steps.py`, `content_panels.py` | 300 | the three steps; range still by the mark buttons |
 | 7 |  | Calibration record: new columns on `extrinsic_calibrations` (name, source capture and range, fit, floor) with migration and column documentation; every method writes them; list, use and replace functions, with the tracking runs a replacement affects; export | `posetrak/db/`, writers in `app/setup/` | 300 | calibrations carry their origin |
 | 8 |  | Box video on wand-timed captures | `app/setup/box_video.py`, `box_video_dialog.py`, `posetrak/calibration/wand_extrinsics.py` | 250 | wand for timing, another marker body for calibration |
 | 9 |  | Calibration panel: list, five methods by name with reasons, the question about moved cameras where no stage markers exist, the replacement question naming the runs | new `app/ui/calibration_panel.py` | 300 | one calibration serves several captures |
@@ -485,6 +489,30 @@ As built, parts 1 to 3 differ from or add to their rows:
 - The wizard writes the capture only on "Create capture" and shows one lens warning for all
   affected cameras.
 - The "Add object" window can import a marker body too.
+
+As built, parts 4 to 6 differ from or add to their rows:
+
+- A picture's tooltip words the support of its frame as "wand seen", "estimated" or
+  "estimated, long gap". "Segmentation" keeps its label and place until part 10.
+- The tree also says "no timing selected" for a wand timing that is only shown because no
+  timing is selected; the Timing step then says "not selected" and offers "Details…" first.
+  "finding timing…" needs jobs that belong to the application (need 8). The tooltip of a
+  capture holds its whole label.
+- A wand-timed capture keeps "Find again from wand…" on the strip beside "Details…", and
+  every state of the Timing step has "Details…" or offers manual editing as the removed
+  buttons did.
+- Step 2 has one button, "Details and change…", for the window that both "Change…" and
+  "Details…" would open; "Use existing…" comes with part 9. A waiting result is reviewed and
+  applied in Solutions ("Review result…"); the message of state G comes with that part.
+- "Timing shown on the pictures" is in Advanced with the timings' ids until timings have
+  names (need 11). The default tracker settings stand beside it.
+- The range is still set with "Mark Start" and "Mark End"; "New trial…" below the pictures
+  is the filled button once both are marked and a trial is the next thing. The Trials step
+  offers only to open a trial.
+- An open section takes at most a quarter of the page by default, so that the pictures
+  keep their size on a low screen.
+- With a font of 11 pt, long camera names, four file check lines and the section open at
+  once, the page needs more than the height of a 1366 × 768 screen.
 
 Not covered by any part: dot detection on a capture with wand timing (section 4).
 

@@ -83,14 +83,14 @@ request or artifact is mutated to repair a stale result.
 
 ## Create a wand timing in the UI
 
-**Create wand sync…** on the capture page runs the same analysis on the open session. The dialog
+**Find timing from wand…** in the capture page's Timing step opens **Create wand sync**, which runs the same analysis on the open session. The dialog
 takes a wand target file (or a decode request, whose target and options are used) and builds the
 request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
 JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
 chosen; one file per camera is supported. Files are read completely, because the analysis takes no
 time range. No effective sensor readout time is passed, as the session stores none. The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
-result is listed in **Solutions…**; analysis never selects it. An earlier analysis that was not
+result is listed under **Details…** of the Timing step; analysis never selects it. An earlier analysis that was not
 compared is named in the result. To keep the application away from the user's registry, set
 `POSETRAK_REGISTRY` as described under [Analyze](#analyze).
 

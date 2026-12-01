@@ -574,8 +574,9 @@ class WandExtrinsicsDialog(QDialog):
             self._status.setText("Choose a capture to load its selected sync config.")
         elif not self._sync.count():
             self._status.setText(
-                "This capture has no selected timing. Close this window and select one under "
-                "“Solutions…” on the capture page, or make one with “Create wand sync…”.")
+                "This capture has no selected timing. Close this window and, in the Timing "
+                "step of the capture page, select one under “Details…” or find one from the "
+                "wand.")
         elif self._registry_conn is None:
             self._status.setText("The camera registry is not available. Restart PoseTrak.")
         self._update_run_enabled()

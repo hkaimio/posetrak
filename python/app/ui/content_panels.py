@@ -8621,6 +8621,16 @@ class ObjectCropGridWidget(QWidget):
                 row = self._conn.execute('SELECT label FROM camera_instances WHERE id=?',(cid,)).fetchone()
                 self._cameras.append(dict(camera_instance_id=cid, label=row[0] or cid,
                                           review_source=source))
+        elif not repository.is_legacy(seq['sync_config_id']):
+            reason = QLabel(
+                "Video review and corner correction of an object are not available on this "
+                "capture's timing. The stored observations are unchanged: use Run tracker below "
+                "to track the object."
+            )
+            reason.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            reason.setWordWrap(True)
+            root.addWidget(reason)
+            return
         else:
             legacy_timing = repository.load_legacy(seq['sync_config_id'],
                 consumer='Object sequence view OpenCV decoder')

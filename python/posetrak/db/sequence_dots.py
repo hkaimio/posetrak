@@ -12,6 +12,10 @@ person's sequence is made from a pose run and carries none, so the dots worn
 on the person, detected by a separate dots run, are added afterwards with
 :func:`add_dots_to_sequence`.
 
+On a time map a frame number means a frame of one verified file, so a camera's
+dots are copied only if the dots run and the sequence record the same frame
+numbering for it.
+
 The copy is additive: body and hand rows of the sequence are untouched, and
 each copied row records the dots run it came from in
 ``pose_observations.detection_run_id``. Dots from several runs may be added to
@@ -20,11 +24,15 @@ run on another.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import NamedTuple
 
+from posetrak.db.detection_producers import DetectionProducerRepository
 from posetrak.db.sync_lookup import load_sync_table
+from posetrak.db.sync_repository import POLICY, SyncConfigRepository
+from posetrak.db.timed_observations import build_sync_job
 
 
 class AddDotsResult(NamedTuple):
@@ -33,6 +41,38 @@ class AddDotsResult(NamedTuple):
     inserted: int
     skipped_no_camera: int
     skipped_no_timestamp: int
+
+
+def _time_map_times(
+    session: sqlite3.Connection,
+    detection_run_id: str,
+    sequence_id: str,
+    videos: dict[str, str],
+) -> Callable[[int, str], float | None]:
+    """``(frame, video id) -> shared time`` on the sequence's time map, for *videos* (video id
+    to camera name), after checking that run and sequence number their frames alike."""
+    produced = {p.video_id: p for p in DetectionProducerRepository(session).load(detection_run_id)}
+    for video_id, camera in videos.items():
+        bound = session.execute(
+            "SELECT ledger_id,index_space_id,verification_json FROM sync_observation_spaces "
+            "WHERE sequence_id=? AND shot_video_id=?", (sequence_id, video_id)).fetchone()
+        if bound is None:
+            raise ValueError(
+                f"camera {camera}: the sequence records no verified frame numbering for it, so its "
+                "dots cannot be added; leave the camera out (--camera)")
+        run = produced.get(video_id)
+        if run is None or (run.ledger_id, run.index_space_id, run.image_transform_id) != (
+                bound[0], bound[1], json.loads(bound[2]).get("image_transform_id")):
+            raise ValueError(
+                f"camera {camera}: the dots run and the sequence do not number its frames alike")
+    job = build_sync_job(session, sequence_id, video_ids=tuple(videos))
+    clocks = {video_id: job.bind_video(video_id) for video_id in videos}
+
+    def time_of(frame: int, video_id: str) -> float | None:
+        estimate = clocks[video_id].time_for_frame(frame)
+        return estimate.time_s if estimate.usable else None
+
+    return time_of
 
 
 def add_dots_to_sequence(
@@ -116,13 +156,24 @@ def add_dots_to_sequence(
             "`detect run --type dots` (or --dots-camera with --type aruco) first"
         )
 
-    sync_table = load_sync_table(session, sync_config_id)
-    camera_by_video = {
-        r[0]: r[1]
-        for r in session.execute(
-            "SELECT id, camera_instance_id FROM capture_videos WHERE shot_id = ?", (shot_id,)
-        )
-    }
+    camera_by_video = {}
+    camera_names = {}
+    for video_id, camera_id, label in session.execute(
+        "SELECT v.id, v.camera_instance_id, c.label FROM capture_videos v "
+        "LEFT JOIN camera_instances c ON c.id = v.camera_instance_id WHERE v.shot_id = ?", (shot_id,)
+    ):
+        camera_by_video[video_id] = camera_id
+        camera_names[video_id] = label or camera_id
+    timing = SyncConfigRepository(session)
+    config_format = timing._header(sync_config_id)[1]
+    if config_format == POLICY:
+        copied = {
+            row[0]: camera_names[row[0]] for row in kp_rows
+            if row[0] in camera_by_video and (cameras is None or camera_by_video[row[0]] in cameras)
+        }
+        time_of = _time_map_times(session, detection_run_id, sequence_id, copied) if copied else None
+    else:
+        time_of = load_sync_table(session, sync_config_id).frame_to_global_time
 
     obs_rows = []
     skipped_no_camera = skipped_no_timestamp = 0
@@ -133,7 +184,7 @@ def add_dots_to_sequence(
             continue
         if cameras is not None and camera_instance_id not in cameras:
             continue
-        timestamp_s = sync_table.frame_to_global_time(int(video_frame), shot_video_id)
+        timestamp_s = time_of(int(video_frame), shot_video_id)
         if timestamp_s is None:
             skipped_no_timestamp += 1
             continue

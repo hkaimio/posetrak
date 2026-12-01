@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from app.pose.finalise import finalise_object_to_db
+from posetrak.db.sequence_dots import add_dots_to_sequence
 from posetrak.db.timed_observations import build_sync_job
 from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
 from posetrak.detection.frame_source import file_frame_numbers
@@ -199,3 +200,49 @@ def test_file_frame_numbers_differ_for_a_late_start():
 
     assert file_frame_numbers(times).tolist() == [0, 1, 2, 3, 4]
     assert file_frame_numbers(times + 0.4).tolist() == [10, 11, 12, 13, 14]
+
+
+def _coded_sequence_and_dots_run(conn, config_id):
+    """An object sequence without dots, and a separate dots run of the same configuration."""
+    settings = dict(capture_object_id="", marker_body_definition_id="body", dictionary="DICT_4X4_1000")
+    settings["capture_object_id"] = conn.execute("SELECT id FROM capture_objects").fetchone()[0]
+    coded = MarkerDetectionPipeline(conn, "capture", config_id, START_S, END_S,
+                                    marker_ids=["10", "11", "12"], **settings).run().detection_run_id
+    dots, _ = _rows(conn, config_id, detect_coded=False, dot_background_mode="blacklist", **settings)
+    return finalise_object_to_db(conn, coded), dots
+
+
+def test_added_dots_equal_those_of_a_manual_sync_sequence(session):
+    conn, fixture = session
+    manual, manual_dots = _coded_sequence_and_dots_run(conn, "manual")
+    mapped, mapped_dots = _coded_sequence_and_dots_run(conn, fixture.config_id)
+
+    assert add_dots_to_sequence(conn, manual_dots, manual) == add_dots_to_sequence(conn, mapped_dots, mapped)
+
+    rows = _sequence_rows(conn, mapped)
+    assert rows == _sequence_rows(conn, manual)
+    assert sum(r[2] == "dots" for r in rows) == 60
+    assert _times(conn, mapped) == pytest.approx(_times(conn, manual), abs=1e-9)
+    with pytest.raises(RuntimeError, match="already has"):
+        add_dots_to_sequence(conn, mapped_dots, mapped)
+    assert add_dots_to_sequence(conn, mapped_dots, mapped, replace=True).inserted == 60
+
+
+def test_dots_of_a_camera_the_sequence_has_no_frame_numbering_for_are_refused(session):
+    conn, fixture = session
+    mapped, dots = _coded_sequence_and_dots_run(conn, fixture.config_id)
+    # A sequence of the same run that records the first camera only, as a pose sequence
+    # records only the cameras it has observations from.
+    insert_copy = ("INSERT INTO pose_observation_sequences(id,shot_id,sync_config_id,time_start_s,time_end_s,"
+                   "pose_model,pixels_are_undistorted) SELECT 'one-camera',shot_id,sync_config_id,time_start_s,"
+                   "time_end_s,pose_model,pixels_are_undistorted FROM pose_observation_sequences WHERE id=?")
+    conn.execute(insert_copy, (mapped,))
+    conn.execute("INSERT INTO sync_observation_spaces SELECT 'one-camera',shot_video_id,ledger_id,index_space_id,"
+                 "verification_json FROM sync_observation_spaces WHERE sequence_id=? AND shot_video_id='video0'",
+                 (mapped,))
+    conn.commit()
+
+    with pytest.raises(ValueError, match="camera camera1: the sequence records no verified frame numbering"):
+        add_dots_to_sequence(conn, dots, "one-camera")
+    assert conn.execute("SELECT count(*) FROM pose_observations WHERE sequence_id='one-camera'").fetchone()[0] == 0
+    assert add_dots_to_sequence(conn, dots, "one-camera", cameras={"camera0"}).inserted == 30

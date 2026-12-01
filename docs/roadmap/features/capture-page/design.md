@@ -532,6 +532,9 @@ As built, parts 7 and 9 differ from or add to their rows:
   calculated or imported for the capture.
 - "Box video" is offered with manual timing only, until part 8.
 - A calibration that places none of the capture's cameras is listed with "Use" disabled.
+- The list shows four calibrations and scrolls beyond that. With the panel open and four
+  cameras the pictures measure in Qt about 220 × 124 at 1366 × 768 and 498 × 280 at
+  1920 × 1080, with a message bar about 196 × 110 and 478 × 269.
 - "Rename…" below the list names the selected calibration; an empty name returns to method,
   date and time.
 - Every screen that gives a capture a calibration asks the same question before replacing:

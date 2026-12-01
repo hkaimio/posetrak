@@ -207,8 +207,8 @@ CostSupport SegmentationMaskModifier::apply(DotSlotRef const& slot,
 
     double const fraction = tracklet_mask_fraction(slot, candidate, context);
 
-    auto const mask_it = context.seg_masks_by_camera.find(slot.camera_id);
-    if (mask_it != context.seg_masks_by_camera.end()) {
+    auto const mask_it = context.seg_masks_by_frame.find({slot.camera_id, candidate.frame_idx});
+    if (mask_it != context.seg_masks_by_frame.end()) {
         // Far from the subject in this frame: not its dot, whatever the tracklet's
         // history -- a young tracklet (a flickering background light gets a new id
         // every few frames) has none to judge it by. Only when the subject is in
@@ -541,8 +541,9 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             if (context.tracklet_mask_state != nullptr && cand.tracklet_id >= 0) {
                 auto const seg_it = context.seg_mask_subject.find(col.subject_id);
                 if (seg_it != context.seg_mask_subject.end() && seg_it->second.mask_label > 0) {
-                    auto const mask_it = context.seg_masks_by_camera.find(camera_id);
-                    if (mask_it != context.seg_masks_by_camera.end()) {
+                    auto const mask_it =
+                        context.seg_masks_by_frame.find({camera_id, cand.frame_idx});
+                    if (mask_it != context.seg_masks_by_frame.end()) {
                         bool const in_mask = mask_label_present_near(
                             mask_it->second, cand.position_distorted, seg_it->second.mask_label,
                             context.dot_seg_mask_dilate_px);
@@ -727,8 +728,8 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     std::vector<DotAssignmentSubject> const& subjects,
     std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates_by_camera,
     TrackerConfig const& config, int frame_idx, double timestamp, AssignmentTrace* trace,
-    std::unordered_map<int, DecodedSegMask> const& seg_masks_by_camera,
-    TrackletMaskState* tracklet_mask_state, TrackletAssignments const* tracklet_assignments) {
+    SegMasksByFrame const& seg_masks_by_frame, TrackletMaskState* tracklet_mask_state,
+    TrackletAssignments const* tracklet_assignments) {
     std::vector<SubjectDotPredictions> predictions;
     predictions.reserve(subjects.size());
     PrevDotPositions prev_positions;
@@ -809,7 +810,7 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     context.dot_seg_mask_cost_scale_at_zero_fraction =
         config.dot_seg_mask_cost_scale_at_zero_fraction;
     context.seg_mask_subject = std::move(seg_mask_subject);
-    context.seg_masks_by_camera = seg_masks_by_camera;
+    context.seg_masks_by_frame = seg_masks_by_frame;
     context.tracklet_mask_state = tracklet_mask_state;
     context.tracklet_assignments = tracklet_assignments;
     // Fundamental matrices are pure geometry from the calibrated cameras, so any

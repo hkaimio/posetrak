@@ -23,6 +23,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <tuple>
 
 using namespace posetrak;
 
@@ -1491,7 +1492,7 @@ TEST_CASE(
     DotAssignmentContext context = make_context();
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
     context.dot_seg_mask_min_tracklet_fraction = 0.9;  // strict -- would exclude if it applied
-    context.seg_masks_by_camera[0] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
     TrackletMaskState state;  // empty: no history for any tracklet yet
     context.tracklet_mask_state = &state;
 
@@ -1512,7 +1513,7 @@ TEST_CASE("SegmentationMaskModifier: excludes only when off-mask now AND trackle
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
     context.dot_seg_mask_min_tracklet_fraction = 0.3;
     context.dot_seg_mask_dilate_px = 0.0;
-    context.seg_masks_by_camera[0] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
 
     TrackletMaskState state;
     // Tracklet 7's history: mostly out of mask (fraction well below 0.3).
@@ -1543,7 +1544,7 @@ TEST_CASE("SegmentationMaskModifier: hard distance excludes a far candidate with
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
     context.dot_seg_mask_dilate_px = 0.0;
     context.dot_seg_mask_hard_distance_px = 30.0;
-    context.seg_masks_by_camera[0] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/1);
     TrackletMaskState state;  // empty: every tracklet is new
     context.tracklet_mask_state = &state;
 
@@ -1570,7 +1571,7 @@ TEST_CASE("SegmentationMaskModifier: hard distance is skipped when the mask lack
     DotAssignmentContext context = make_context();
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
     context.dot_seg_mask_hard_distance_px = 30.0;
-    context.seg_masks_by_camera[0] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/2);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/2);
     TrackletMaskState state;
     context.tracklet_mask_state = &state;
 
@@ -1652,7 +1653,7 @@ TEST_CASE(
     context.dot_seg_mask_min_tracklet_fraction = 0.3;
     context.dot_seg_mask_dilate_px = 0.0;
     // Mask covers the region around (115,100) but not (90,90).
-    context.seg_masks_by_camera[0] = make_mask(200, 200, 105, 90, 125, 110, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(200, 200, 105, 90, 125, 110, /*label=*/1);
 
     TrackletMaskState state;
     for (int i = 0; i < 10; ++i)
@@ -1681,7 +1682,7 @@ TEST_CASE("resolve_dot_assignment: updates the winning candidate's tracklet mask
     DotAssignmentContext context = make_context();
     context.dot_seg_mask_enabled = true;
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
-    context.seg_masks_by_camera[0] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
     TrackletMaskState state;
     context.tracklet_mask_state = &state;
 
@@ -2034,4 +2035,28 @@ TEST_CASE(
     context.kp_candidate_tracklet_multiplier = 1.0;
     context.dot_tracklet_gate_multiplier = 2.0;
     CHECK(resolve_dot_assignment({subject}, candidates, context).count(0) == 0);
+}
+
+TEST_CASE("SegmentationMaskModifier: each candidate is judged with the mask of its own frame",
+          "[dot_assignment][seg_mask]") {
+    DotAssignmentContext context = make_context();
+    context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
+    context.dot_seg_mask_dilate_px = 0.0;
+    context.dot_seg_mask_hard_distance_px = 5.0;
+    // The subject moves between two frames of one camera.
+    context.seg_masks_by_frame[{0, 7}] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 8}] = make_mask(200, 200, 110, 110, 120, 120, /*label=*/1);
+    TrackletMaskState state;
+    context.tracklet_mask_state = &state;
+    auto pred = make_prediction(0.0, 0.0);
+    SegmentationMaskModifier modifier;
+
+    for (auto const& [frame, position, excluded] :
+         {std::tuple{7, 15.0, false}, std::tuple{7, 115.0, true}, std::tuple{8, 15.0, true},
+          std::tuple{8, 115.0, false}, std::tuple{9, 15.0, false}}) {
+        UnlabeledCandidate cand = make_candidate(0, position, position);
+        cand.frame_idx = frame;
+        CAPTURE(frame, position);
+        REQUIRE(modifier.apply(make_slot(0, 0, 7, pred), cand, context).exclude == excluded);
+    }
 }

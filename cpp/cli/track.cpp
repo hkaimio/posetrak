@@ -34,6 +34,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -1035,6 +1036,9 @@ static int run_track_from_db(
         std::unique_ptr<SessionReader> seg_mask_reader;
         std::unordered_map<int, std::string> camera_shot_video_ids;
         TrackletMaskState tracklet_mask_state;
+        // Assignment steps that read masks, and those holding two or more frames of a camera.
+        int mask_steps = 0;
+        int mask_steps_with_several_frames = 0;
         if (!seg_run_id.empty() && seg_mask_label > 0) {
             seg_mask_subject_config.seg_run_id = seg_run_id;
             seg_mask_subject_config.mask_label = seg_mask_label;
@@ -1123,41 +1127,46 @@ static int run_track_from_db(
                     trace.start_frame = trace_assignment_start;
                     trace.end_frame = trace_assignment_end;
 
-                    // This step's segmentation masks, one per camera with candidates,
-                    // decoded fresh every step at the run's pinned revision
-                    // (segmentation-mask-dot-assignment-design.md §5: no cached
-                    // derivative to go stale when a segmentation is re-edited). Each
-                    // camera's own first candidate's frame_idx stands in for "this
-                    // camera's native frame this step" -- candidates within one bucket
-                    // window are already expected to share a frame_idx in the normal
-                    // one-tracker-step-per-video-frame case.
-                    std::unordered_map<int, DecodedSegMask> seg_masks_by_camera;
+                    // This step's segmentation masks, one per video frame a camera has
+                    // candidates from, decoded fresh every step at the run's pinned
+                    // revision (segmentation-mask-dot-assignment-design.md §5: no cached
+                    // derivative to go stale when a segmentation is re-edited). A step can
+                    // hold two frames of a camera, and a candidate is only comparable with
+                    // the mask of its own frame.
+                    SegMasksByFrame seg_masks_by_frame;
                     if (seg_mask_reader) {
+                        bool several_frames = false;
                         for (auto const& [camera_id, cam_candidates] : candidates_by_camera) {
-                            if (cam_candidates.empty())
-                                continue;
                             auto const svid_it = camera_shot_video_ids.find(camera_id);
                             if (svid_it == camera_shot_video_ids.end() || svid_it->second.empty())
                                 continue;
-                            auto blob = seg_mask_reader->load_seg_mask_blob(
-                                seg_run_id, svid_it->second, cam_candidates.front().frame_idx,
-                                seg_revision);
-                            if (!blob.has_value())
-                                continue;
-                            DecodedSegMask mask;
                             auto const cam_it = ctx->cameras_by_id.find(camera_id);
                             if (cam_it == ctx->cameras_by_id.end())
                                 continue;
-                            mask.native_w = cam_it->second.intrinsics().width;
-                            mask.native_h = cam_it->second.intrinsics().height;
-                            if (decode_seg_mask(*blob, mask))
-                                seg_masks_by_camera[camera_id] = std::move(mask);
+                            std::set<int> frames;
+                            for (auto const& candidate : cam_candidates)
+                                frames.insert(candidate.frame_idx);
+                            several_frames = several_frames || frames.size() > 1;
+                            for (int const frame : frames) {
+                                auto blob = seg_mask_reader->load_seg_mask_blob(
+                                    seg_run_id, svid_it->second, frame, seg_revision);
+                                if (!blob.has_value())
+                                    continue;
+                                DecodedSegMask mask;
+                                mask.native_w = cam_it->second.intrinsics().width;
+                                mask.native_h = cam_it->second.intrinsics().height;
+                                if (decode_seg_mask(*blob, mask))
+                                    seg_masks_by_frame[{camera_id, frame}] = std::move(mask);
+                            }
                         }
+                        ++mask_steps;
+                        if (several_frames)
+                            ++mask_steps_with_several_frames;
                     }
 
                     auto assignment = resolve_shared_dot_assignment(
                         subjects, candidates_by_camera, ctx->tracker_config, step, t_effective,
-                        &trace, seg_masks_by_camera, &tracklet_mask_state,
+                        &trace, seg_masks_by_frame, &tracklet_mask_state,
                         &tracklet_assignments.assignments);
                     frame_step_profile::add_dot_assignment_total_ms(
                         Ms(Clock::now() - t_assign0).count());
@@ -1177,6 +1186,11 @@ static int run_track_from_db(
         }
 
         finalize_person_context(*ctx, smooth_output, quiet, verbose);
+        if (!quiet && seg_mask_reader && ctx->tracker_config.dot_seg_mask_enabled) {
+            fmt::print("Mask gate: {} of {} assignment steps held two or more frames of a camera\n",
+                       mask_steps_with_several_frames, mask_steps);
+        }
+
         dot_predict_profile::print_summary();
         frame_step_profile::print_summary(dot_predict_profile::snapshot().sigma_gen_ms +
                                           dot_predict_profile::snapshot().predict_loop_ms +

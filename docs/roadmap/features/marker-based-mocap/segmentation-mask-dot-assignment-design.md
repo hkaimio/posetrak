@@ -168,7 +168,11 @@ relationship at load time, should be quite cheap." Concretely:
   `_load_mask()` (`pose_worker.py`) already uses, **not** a tracker step. The
   tracker already resolves tracker step → per-camera native frame elsewhere
   (wherever candidate blobs are pulled per camera per step today) — the mask
-  lookup reuses that same resolved frame number, no new mapping needed.
+  lookup reuses that same resolved frame number, no new mapping needed. A
+  tracker step can hold candidates from two or more frames of one camera
+  (cameras are not frame-locked to each other or to the steps), so the tracker
+  decodes one mask per such frame and judges each candidate with the mask of
+  its own frame.
 - Nothing about mask membership is written back to any table. A tracking run
   configured with a `seg_run_id` decodes and tests masks live, every run, from
   whatever `seg_masks` rows exist *at that moment* — editing a segmentation

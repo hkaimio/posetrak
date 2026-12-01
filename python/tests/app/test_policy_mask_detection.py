@@ -178,7 +178,7 @@ def test_dialog_offers_native_segmentations_on_wand_timing(qapp, tmp_path, revie
 
 
 @pytest.mark.parametrize("gate", [False, True])
-def test_track_on_wand_timing_reads_masks_but_refuses_the_dot_assignment_gate(sequence, tmp_path,  # noqa: F811
+def test_track_on_wand_timing_reads_masks_with_and_without_the_dot_assignment_gate(sequence, tmp_path,  # noqa: F811
                                                                              monkeypatch, gate):
     conn, session_path, sequence_id = sequence
     _place_camera_b(conn)
@@ -195,9 +195,5 @@ def test_track_on_wand_timing_reads_masks_but_refuses_the_dot_assignment_gate(se
         "--session", session_path, "track", "run", "--sequence", sequence_id, "--skeleton", "skel",
         "--binary", str(_binary(tmp_path / "opt")), "--output-dir", str(tmp_path / "cli"),
         "--seg-run", "seg", "--seg-label", "1", *(["--strict-mask"] if gate else [])], catch_exceptions=False)
-    if gate:
-        assert result.exit_code != 0 and not calls
-        assert "can test a candidate against the mask of another frame" in result.output
-    else:
-        assert result.exit_code == 0, result.output
-        assert (calls[0]["seg_run_id"], calls[0]["seg_mask_label"]) == ("seg", 1)
+    assert result.exit_code == 0, result.output
+    assert (calls[0]["seg_run_id"], calls[0]["seg_mask_label"]) == ("seg", 1)

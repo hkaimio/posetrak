@@ -28,8 +28,10 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace posetrak {
@@ -56,6 +58,10 @@ struct DecodedSegMask {
         return label > 0 && label < 256 && label_present[static_cast<size_t>(label)];
     }
 };
+
+/// Decoded masks keyed by (camera_id, video frame). A candidate whose camera and frame have
+/// no entry has no mask to be judged by.
+using SegMasksByFrame = std::map<std::pair<int, int>, DecodedSegMask>;
 
 /// @brief Decodes *png_bytes* (a seg_masks.mask_blob value: a plain
 /// single-channel PNG, `cv2.imencode(".png", labeled)`'s own output shape --

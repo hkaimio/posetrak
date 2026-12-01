@@ -244,7 +244,7 @@ struct DotAssignmentContext {
     /// phase (segmentation-mask-dot-assignment-design.md). Shared tunables
     /// (must agree across subjects, same convention as
     /// dot_tracklet_gate_multiplier); per-subject identity
-    /// (seg_mask_subject) and per-frame decoded masks (seg_masks_by_camera)
+    /// (seg_mask_subject) and per-frame decoded masks (seg_masks_by_frame)
     /// do not have to agree and are not TrackerConfig fields -- see
     /// SegMaskSubjectConfig's own doc comment.
     bool dot_seg_mask_enabled = false;
@@ -270,11 +270,8 @@ struct DotAssignmentContext {
     /// subject absent from the map (or present with mask_label<=0) has
     /// segmentation masking disabled regardless of dot_seg_mask_enabled.
     std::unordered_map<int, SegMaskSubjectConfig> seg_mask_subject;
-    /// This frame's already-decoded masks, keyed by camera_id. A camera
-    /// absent from the map means "no mask for this (camera, frame)" -- the
-    /// same "don't know, keep everything" no-penalty treatment
-    /// _make_dot_mask_filter already gives a missing seg_masks row.
-    std::unordered_map<int, DecodedSegMask> seg_masks_by_camera;
+    /// The already-decoded masks of this step's candidates, see SegMasksByFrame.
+    SegMasksByFrame seg_masks_by_frame;
     /// Caller-owned running per-tracklet trust state (TrackletMaskState),
     /// updated in place by resolve_dot_assignment() as candidates resolve.
     /// nullptr (the default) disables SegmentationMaskModifier entirely: with
@@ -473,12 +470,11 @@ class CrossViewCorroborationModifier final : public CostModifier {
 ///
 /// Two independent checks, both against
 /// context.seg_mask_subject[slot.subject_id]:
-///  - this frame's candidate position (context.seg_masks_by_camera[slot.camera_id],
-///    mask_label_present_near() with context.dot_seg_mask_dilate_px) -- a
-///    "hard now" signal, and, because it is tested against *this slot's*
-///    subject label specifically rather than "any subject's" label, the
-///    thing that lets this modifier arbitrate between two subjects
-///    competing for the same shared candidate pool, not only between "the
+///  - the candidate's position in the mask of its own frame
+///    (context.seg_masks_by_frame, mask_label_present_near() with context.dot_seg_mask_dilate_px)
+///    -- a "hard now" signal, and, because it is tested against *this slot's* subject label
+///    specifically rather than "any subject's" label, the thing that lets this modifier arbitrate
+///    between two subjects competing for the same shared candidate pool, not only between "the
 ///    scene" and "off-scene";
 ///  - the candidate's tracklet's running in-mask fraction *for this subject*
 ///    (context.tracklet_mask_state) -- a "soft, over time" signal, built for
@@ -721,8 +717,8 @@ std::string find_dot_config_disagreement(std::vector<TrackerConfig const*> const
 ///       itself (not a case this round's real captures produce).
 /// @param trace Optional decision-trace sink, forwarded unchanged to
 ///        resolve_dot_assignment() -- see that function and AssignmentTrace.
-/// @param seg_masks_by_camera This frame's already-decoded segmentation
-///        masks, forwarded unchanged into DotAssignmentContext::seg_masks_by_camera
+/// @param seg_masks_by_frame The already-decoded segmentation masks of this step's
+///        candidates, forwarded unchanged into DotAssignmentContext::seg_masks_by_frame
 ///        -- reading and decoding the raw seg_masks row is DB work the caller
 ///        (cpp/cli/track.cpp) does, same division of labour as candidates_by_camera
 ///        itself. Empty (the default) is the correct value for a caller with
@@ -737,7 +733,7 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     std::vector<DotAssignmentSubject> const& subjects,
     std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates_by_camera,
     TrackerConfig const& config, int frame_idx, double timestamp, AssignmentTrace* trace = nullptr,
-    std::unordered_map<int, DecodedSegMask> const& seg_masks_by_camera = {},
+    SegMasksByFrame const& seg_masks_by_frame = {},
     TrackletMaskState* tracklet_mask_state = nullptr,
     TrackletAssignments const* tracklet_assignments = nullptr);
 

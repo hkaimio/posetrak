@@ -242,21 +242,6 @@ def window_choice_problem(conn: sqlite3.Connection, config_id: str, *, seg_run: 
     return None
 
 
-def native_mask_gate_problem(conn: sqlite3.Connection, config_id: str) -> str | None:
-    """Why a run on wand timing cannot gate dot assignment with masks.
-
-    The tracker reads one mask per camera and tracker step, that of the step's first candidate.
-    Cameras on wand timing are not frame-locked, so a step can hold a second frame of a camera,
-    which would be tested against the other frame's mask. The windowed keypoint choice reads the
-    mask of each candidate's own frame and is not affected.
-    """
-    row = conn.execute("SELECT dot_seg_mask_enabled FROM tracker_configs WHERE id = ?", (config_id,)).fetchone()
-    if row["dot_seg_mask_enabled"]:
-        return ("The mask gate of dot assignment (--strict-mask, dot_seg_mask_enabled) is not available on "
-                "wand timing: it can test a candidate against the mask of another frame.")
-    return None
-
-
 def prepare_window_choice(
     conn: sqlite3.Connection, sequence_id: str, out_path: Path, model_file: str | None = None,
 ) -> tuple[Path | None, float, str | None]:
@@ -576,13 +561,10 @@ def cmd_run(
             seg_run_id = resolve_id_prefix(conn, "seg_quality_runs", seg_run)
         except ValueError as exc:
             fail(str(exc))
-        from posetrak.db.seg_revisions import FrameIdentity, identity_refusal, timing_identity
+        from posetrak.db.seg_revisions import identity_refusal, timing_identity
 
-        identity = timing_identity(conn, run_sync_config_id)
-        if refusal := identity_refusal(conn, seg_run_id, identity):
+        if refusal := identity_refusal(conn, seg_run_id, timing_identity(conn, run_sync_config_id)):
             fail(refusal)
-        if identity == FrameIdentity.NATIVE_ORDINAL and (problem := native_mask_gate_problem(conn, config_id)):
-            fail(problem)
         if seg_label is None:
             from posetrak.db.manage_subject import seg_mask_label_for_sequence
 

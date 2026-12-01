@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Atomic native marker finalisation with typed coverage diagnostics."""
+"""Atomic finalisation of marker and dot detections on a time map, with coverage diagnostics."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -9,6 +9,12 @@ import logging
 
 from posetrak.calibration.fiducial_markers import load_marker_body_yaml
 from posetrak.sync.job import ProducerBindingError, SyncJobContext
+from app.pose.db_cache import (
+    DOT_REGION_TYPE,
+    DOT_TRACK_ID,
+    MARKER_REGION_TYPE,
+    MARKER_TRACK_ID,
+)
 from .db import generate_id
 from .detection_producers import DetectionProducerRepository
 
@@ -71,8 +77,12 @@ def finalise_policy_markers(connection, run_id, policy, *, notes=""):
     rig = load_marker_body_yaml(body[0])
     settings = json.loads(row[6] or "{}")
     ids = tuple(settings.get("marker_ids") or ())
+    has_dots = connection.execute(
+        "SELECT 1 FROM detection_keypoints WHERE detection_run_id=? AND track_id=? AND region_type=? LIMIT 1",
+        (run_id, DOT_TRACK_ID, DOT_REGION_TYPE),
+    ).fetchone() is not None
     if (
-        not ids
+        not (ids or has_dots)
         or len(set(ids)) != len(ids)
         or not set(ids) <= set(rig.marker_corners)
         or settings.get("marker_body_definition_id", body[2]) != body[2]
@@ -86,7 +96,7 @@ def finalise_policy_markers(connection, run_id, policy, *, notes=""):
         for corner in range(4)
     )
     sequence = generate_id()
-    counts = Counter()
+    reasons = {}  # per (video, frame): a frame's marker and dot rows share its time
     connection.execute("SAVEPOINT finalise_policy_markers")
     try:
         connection.execute(
@@ -126,13 +136,16 @@ def finalise_policy_markers(connection, run_id, policy, *, notes=""):
             job = SyncJobContext.build(policy.clock(), bindings, config_id=policy.config_id)
             clocks = {b.video_id: job.bind_video(b.video_id) for b in bindings}
         cameras = {p.video_id: p.camera_id for p in producers}
-        for vid, frame, blob, noise in connection.execute(
-            "SELECT shot_video_id,video_frame,keypoints,noise_scale FROM detection_keypoints WHERE detection_run_id=? AND track_id=0 AND region_type='markers' ORDER BY shot_video_id,video_frame",
-            (run_id,),
+        for vid, frame, region, blob, noise in connection.execute(
+            "SELECT shot_video_id,video_frame,region_type,keypoints,noise_scale FROM detection_keypoints "
+            "WHERE detection_run_id=? AND ((track_id=? AND region_type=?) OR (track_id=? AND region_type=?)) "
+            "ORDER BY region_type DESC,shot_video_id,video_frame",
+            (run_id, MARKER_TRACK_ID, MARKER_REGION_TYPE, DOT_TRACK_ID, DOT_REGION_TYPE),
         ):
-            if (vid not in clocks and vid not in recording_clocks) or len(blob) != len(names) * 3 * 4:
+            if (vid not in clocks and vid not in recording_clocks) or (
+                    region == MARKER_REGION_TYPE and len(blob) != len(names) * 3 * 4):
                 raise ProducerBindingError(
-                    "Marker row does not match its producer/slot layout",
+                    "Detection row does not match its producer/slot layout",
                     code="producer_identity",
                 )
             output_frame = frame
@@ -156,18 +169,20 @@ def finalise_policy_markers(connection, run_id, policy, *, notes=""):
                     else "outside_window"
                 )
             )
-            counts[vid, reason] += 1
+            reasons[vid, frame] = reason
             if reason != "accepted":
                 continue
+            # The region type of a detection row is the source of its observation.
             connection.execute(
-                "INSERT INTO pose_observations(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,source,detection_run_id,kp_blob,noise_scale) VALUES (?,?,?,?,0,'markers',?,?,?)",
-                (sequence, cameras[vid], output_frame, estimate.time_s, run_id, blob, noise),
+                "INSERT INTO pose_observations(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,source,detection_run_id,kp_blob,noise_scale) VALUES (?,?,?,?,0,?,?,?,?)",
+                (sequence, cameras[vid], output_frame, estimate.time_s, region, run_id, blob, noise),
             )
         connection.execute("RELEASE finalise_policy_markers")
     except BaseException:
         connection.execute("ROLLBACK TO finalise_policy_markers")
         connection.execute("RELEASE finalise_policy_markers")
         raise
+    counts = Counter((vid, reason) for (vid, _), reason in reasons.items())
     report = MarkerFinalisation(
         sequence,
         tuple(

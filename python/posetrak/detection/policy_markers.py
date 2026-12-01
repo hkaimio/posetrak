@@ -89,9 +89,9 @@ def run_native_markers(
     repository = DetectionProducerRepository(connection)
     sources = []
     # A completed scan and exact policy comparison precede any canonical row.
-    # Without a coded-marker pass a camera that detects no dots has nothing to do.
-    videos = [v for v in job.sources if detector is not None or v.camera_id in settings.dot_cameras]
-    for video in videos:
+    # Every camera gets a producer record, also one this run does not decode: a sequence
+    # needs the record of each camera of its timing configuration.
+    for video in job.sources:
         source = NativeSource(video.path, video.video_id, cancelled=cancelled,
                               decoder_config=decoder_config,
                               index_provider=SessionIndexProvider(connection))
@@ -140,7 +140,8 @@ def run_native_markers(
         remaining = {v.camera_id:sum(x.camera_id==v.camera_id for x,_,_ in sources) for v,_,_ in sources}
         for video, source, index in sources:
             ordinals = selected[video.video_id]
-            if ordinals:
+            # Without a coded-marker pass a camera that detects no dots has nothing to decode.
+            if ordinals and (detector is not None or video.camera_id in settings.dot_cameras):
                 # The stride counts from the first frame of the range; across the files of
                 # a recording it counts from the recording's first frame.
                 origin = -global_first.get(video.video_id, 0) if recording else ordinals[0]

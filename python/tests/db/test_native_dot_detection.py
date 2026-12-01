@@ -8,7 +8,10 @@ import sqlite3
 import cv2
 import pytest
 
+from app.pose.finalise import finalise_object_to_db
+from posetrak.db.timed_observations import build_sync_job
 from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
+from posetrak.sync.job import ProducerBindingError
 
 from . import native_marker_fixture as marker_fixture
 from .transfer_fixture import insert
@@ -96,7 +99,56 @@ def test_a_dots_only_run_decodes_only_the_dot_cameras(session):
     assert {(r[0], r[2]) for r in rows} == {("video0", "dots"), ("video1", "dots")}
     assert {r[0] for r in conn.execute(
         "SELECT shot_video_id FROM detection_video_spaces WHERE detection_run_id=?", (run,))
-    } == {"video0", "video1"}
+    } == {"video0", "video1", "video2"}
+
+
+def _sequence_rows(conn, sequence):
+    return [tuple(r) for r in conn.execute(
+        "SELECT camera_instance_id,video_frame,source,person_id,kp_blob,noise_scale FROM pose_observations "
+        "WHERE sequence_id=? ORDER BY 1,3,2", (sequence,))]
+
+
+def _times(conn, sequence):
+    return [r[0] for r in conn.execute(
+        "SELECT timestamp_s FROM pose_observations WHERE sequence_id=? "
+        "ORDER BY camera_instance_id,source,video_frame", (sequence,))]
+
+
+@pytest.mark.parametrize("coded", [True, False])
+def test_finalisation_copies_the_dot_rows_as_a_manual_sync_run_does(session, coded):
+    conn, fixture = session
+    settings = dict(capture_object_id=fixture.object_id, marker_body_definition_id="body",
+                    dot_background_mode="blacklist", dictionary="DICT_4X4_1000")
+    settings.update(marker_ids=["10", "11", "12"] if coded else None, detect_coded=coded)
+    manual_run, _ = _rows(conn, "manual", **settings)
+    mapped_run, detected = _rows(conn, fixture.config_id, **settings)
+    reports = []
+
+    manual = finalise_object_to_db(conn, manual_run)
+    mapped = finalise_object_to_db(conn, mapped_run, timing_report=reports.append)
+
+    rows = _sequence_rows(conn, mapped)
+    assert rows == _sequence_rows(conn, manual)
+    assert sum(r[2] == "dots" for r in rows) == sum(r[2] == "dots" for r in detected) == 60
+    assert sum(r[2] == "markers" for r in rows) == (90 if coded else 0)
+    assert _times(conn, mapped) == pytest.approx(_times(conn, manual), abs=1e-9)
+    # A frame counts once, whatever rows it has.
+    assert sum(c.frames for c in reports[0].counts) == (90 if coded else 60)
+    assert {c.reason for c in reports[0].counts} == {"accepted"}
+    # Every camera of the timing configuration is bound, so readers can admit the sequence.
+    assert len(build_sync_job(conn, mapped).producers) == 3
+
+
+def test_finalisation_refuses_a_run_with_neither_marker_ids_nor_dots(session):
+    conn, fixture = session
+    run, _ = _rows(conn, fixture.config_id, capture_object_id=fixture.object_id,
+                   marker_body_definition_id="body", detect_coded=False)
+    conn.execute("DELETE FROM detection_keypoints WHERE detection_run_id=?", (run,))
+    conn.commit()
+
+    with pytest.raises(ProducerBindingError, match="slot order"):
+        finalise_object_to_db(conn, run)
+    assert conn.execute("SELECT count(*) FROM pose_observation_sequences").fetchone()[0] == 0
 
 
 def test_a_range_without_frames_creates_no_run(session):

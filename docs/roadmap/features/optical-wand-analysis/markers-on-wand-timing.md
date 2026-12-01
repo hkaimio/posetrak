@@ -1,6 +1,6 @@
 # Marker and reflective dot capture on wand timing
 
-Status: design accepted. Built: card 1. "What fails today" describes the application before
+Status: design accepted. Built: cards 1 and 2. "What fails today" describes the application before
 the cards.
 
 Coded-marker (ArUco) detection works on a wand-timed capture. Reflective dots do not: detection
@@ -333,9 +333,10 @@ the sequence's registered one (same ledger, index space and transform); times co
 sequence's timing. A camera the sequence has no registration for is refused by name. The existing
 rules for replacing dots stay.
 
-**F. Dot-only objects.** Finalisation requires producers for the cameras that have rows rather than
-for every camera of the configuration, and accepts a run without marker ids when it holds dots.
-Recordings with several files keep the current requirement.
+**F. Dot-only objects.** A run without coded markers decodes its dot cameras only, and still records
+a producer for every camera of the timing configuration: the tracker and the other readers admit a
+sequence only with the record of each camera. Finalisation accepts a run without marker ids when it
+holds dots.
 
 **G. Review decoding.** The review window addresses frames as the manual path does. For one file
 with evenly spaced time stamps starting at zero this equals the verified numbering. Recommended:

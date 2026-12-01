@@ -1186,7 +1186,9 @@ producer rows. Finalisation creates a new sequence, preserves corner bytes and
 native ordinals, copies the exact producer verification, and reports timing
 exclusions. Native distorted pixels are supported. Reflective-dot detection runs
 on the same verified frames and is refused for a recording with several files per
-camera; masks numbered by unqualified frames are refused. A run processes the
+camera; finalisation copies dot rows with the frame times of their camera, and
+every camera of the configuration gets a producer row even if the run decodes only
+some of them. Masks numbered by unqualified frames are refused. A run processes the
 frames timed within its range. The parallel entry point uses the cancellable sequential
 native implementation until a qualified parallel producer is available. The
 generated-video gate includes an optimized tracker run and fresh-process DB-only

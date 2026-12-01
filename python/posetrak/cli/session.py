@@ -12,6 +12,7 @@ from pathlib import Path
 
 import click
 
+from posetrak.db.calibrations import calibration_name
 from posetrak.db.db import (
     add_capture_video,
     add_session_camera,
@@ -773,7 +774,7 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
     conn = _open_session_required(obj)
     try:
         q = ("SELECT e.id, e.session_id, e.calibrated_at, e.method, w.start_s, w.end_s, "
-             "w.extrinsic_calibration_id FROM extrinsic_calibrations e "
+             "w.extrinsic_calibration_id, e.name, e.source_capture_label FROM extrinsic_calibrations e "
              "LEFT JOIN wand_extrinsic_candidates w ON w.extrinsic_calibration_id=e.id")
         params: list = []
         if session:
@@ -796,8 +797,9 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
         [{"id": r[0], "session_id": r[1], "calibrated_at": r[2], "method": r[3] or "",
           "solve_range": (f"[{r[4]:g}, {r[5]:g}) s" if r[4] is not None
                           else "whole take" if r[6] is not None else ""),
-          "start_s": r[4], "end_s": r[5]} for r in rows],
-        columns=["id", "session_id", "calibrated_at", "method", "solve_range"],
+          "start_s": r[4], "end_s": r[5],
+          "name": calibration_name(r[3], r[2], r[7]), "calculated_from": r[8] or ""} for r in rows],
+        columns=["id", "session_id", "name", "method", "calculated_from", "solve_range"],
         json_mode=obj["json_mode"],
     )
 

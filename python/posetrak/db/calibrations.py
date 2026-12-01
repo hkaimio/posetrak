@@ -205,3 +205,141 @@ def calibration_for_capture(
     if not found:
         raise ValueError(f"calibration {calibration_id!r} is not in the capture's session")
     return found[0]
+
+
+@dataclass(frozen=True)
+class AffectedRun:
+    """A tracking run of a capture, made with the calibration being replaced."""
+
+    run_id: str
+    name: str | None
+    subjects: tuple[str, ...]
+    trial: str | None
+    ran_at: str
+
+    def describe(self) -> str:
+        what = self.name or ", ".join(self.subjects) or f"run {self.run_id[:8]}"
+        return " · ".join(part for part in (what, self.trial, local_time(self.ran_at)) if part)
+
+
+def runs_using(
+    conn: sqlite3.Connection, capture_id: str, calibration_id: str
+) -> tuple[AffectedRun, ...]:
+    """The tracking runs of the capture that used the calibration, oldest first."""
+    rows = conn.execute(
+        "SELECT r.id, r.name, t.name, r.ran_at FROM tracking_runs r"
+        " JOIN pose_observation_sequences s ON s.id = r.observation_sequence_id"
+        " LEFT JOIN trials t ON t.id = r.trial_id"
+        " WHERE s.shot_id = ? AND r.extrinsic_calibration_id = ? ORDER BY r.ran_at, r.rowid",
+        (capture_id, calibration_id)).fetchall()
+    return tuple(AffectedRun(run, name, tuple(r[0] for r in conn.execute(
+        "SELECT s.name FROM tracking_run_persons p JOIN capture_subjects s ON s.id = p.subject_id"
+        " WHERE p.run_id = ? ORDER BY p.person_id", (run,))), trial, ran_at)
+        for run, name, trial, ran_at in rows)
+
+
+@dataclass(frozen=True)
+class UsePlan:
+    """What has to be asked before a capture uses a calibration."""
+
+    capture_id: str
+    new: Calibration
+    current: Calibration | None         # the calibration it replaces
+    ask_moved: bool                     # calculated elsewhere: have the cameras moved?
+    affected_runs: tuple[AffectedRun, ...]  # runs of this capture made with ``current``
+    session_has_stage_markers: bool
+    current_has_stage_markers: bool
+    needs_consent: bool                 # unverified lens calibration
+
+    @property
+    def asks(self) -> bool:
+        return self.ask_moved or self.current is not None or self.needs_consent
+
+
+def replaces_another(conn: sqlite3.Connection, capture_id: str, calibration_id: str) -> bool:
+    """Whether the capture uses a calibration other than this one."""
+    return _capture(conn, capture_id)[1] not in (None, calibration_id)
+
+
+def plan_use(conn: sqlite3.Connection, capture_id: str, calibration_id: str) -> UsePlan:
+    session_id, in_use = _capture(conn, capture_id)
+    new = calibration_for_capture(conn, capture_id, calibration_id)
+    if new.in_use:  # nothing changes, so there is nothing to ask
+        return UsePlan(capture_id, new, None, False, (), False, False, False)
+    current = None if in_use is None else calibration_for_capture(conn, capture_id, in_use)
+    markers = "SELECT 1 FROM scene_marker_bodies WHERE session_id = ?"
+    return UsePlan(
+        capture_id, new, current,
+        ask_moved=new.source_capture_id != capture_id,
+        affected_runs=() if current is None else runs_using(conn, capture_id, in_use),
+        session_has_stage_markers=conn.execute(markers, (session_id,)).fetchone() is not None,
+        current_has_stage_markers=conn.execute(
+            f"{markers} AND source_extrinsic_calibration_id = ?",
+            (session_id, in_use)).fetchone() is not None,
+        needs_consent=bool(new.provisional))
+
+
+class UseRefused(ValueError):
+    """A capture may not use the calibration yet; *code* says which consent is missing:
+    ``no_cameras``, ``cameras_moved``, ``replace`` or ``provisional``."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def use_calibration(
+    conn: sqlite3.Connection,
+    capture_id: str,
+    calibration_id: str,
+    *,
+    cameras_not_moved: bool = False,
+    replace: bool = False,
+    allow_provisional: bool = False,
+) -> UsePlan:
+    """Make the capture use a calibration of its session; no row is copied.
+
+    Each argument is the user's answer to one question of :func:`plan_use`, and a question
+    that applies and was not answered refuses the change. ``cameras_not_moved`` is needed for
+    a calibration not calculated from this capture, ``replace`` where the capture uses another
+    one (tracking runs made with that one keep it) and ``allow_provisional`` for one with an
+    unverified lens calibration. Returns the plan that was carried out.
+    """
+    plan = plan_use(conn, capture_id, calibration_id)
+    if plan.new.in_use:
+        return plan
+    if not plan.new.covered:
+        raise UseRefused("no_cameras", "the calibration places none of this capture's cameras")
+    if plan.current is not None and not replace:
+        runs = "".join(f"\n  {run.describe()}" for run in plan.affected_runs)
+        raise UseRefused(
+            "replace",
+            f"the capture uses {plan.current.name}; "
+            + (f"these tracking runs were made with it and keep it:{runs}" if runs
+               else "no tracking run of this capture was made with it"))
+    if plan.ask_moved and not cameras_not_moved:
+        source = plan.new.source_capture or "a capture that is not recorded"
+        raise UseRefused(
+            "cameras_moved",
+            f"{plan.new.name} was not calculated from this capture (source: {source}); "
+            "confirm that the cameras have not moved since")
+    if plan.needs_consent and not allow_provisional:
+        raise UseRefused("provisional", "the calibration uses an unverified lens calibration")
+    with conn:
+        conn.execute("UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
+                     (calibration_id, capture_id))
+        # A wand result records that its own capture has used it.
+        conn.execute(
+            "UPDATE wand_extrinsic_candidates SET applied_at = ?, provisional_confirmation = ?"
+            " WHERE extrinsic_calibration_id = ? AND capture_id = ?",
+            (datetime.datetime.now(datetime.timezone.utc).isoformat(), int(plan.needs_consent),
+             calibration_id, capture_id))
+    return plan
+
+
+def rename_calibration(conn: sqlite3.Connection, calibration_id: str, name: str) -> None:
+    """Name a calibration; an empty name returns to the method, date and time."""
+    with conn:
+        if not conn.execute("UPDATE extrinsic_calibrations SET name = ? WHERE id = ?",
+                            (name.strip() or None, calibration_id)).rowcount:
+            raise ValueError(f"unknown calibration {calibration_id!r}")

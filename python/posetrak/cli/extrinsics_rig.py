@@ -63,7 +63,11 @@ from posetrak.db.manage_marker_body import (
 )
 from posetrak.cli.session import extrinsics_group, _open_session_required, _open_registry, _resolve
 from posetrak.cli._output import print_table
-from posetrak.db.calibrations import CalibrationOrigin
+from posetrak.db.calibrations import (
+    CalibrationOrigin,
+    UseRefused,
+    use_calibration,
+)
 from posetrak.db.db import set_capture_extrinsics
 from posetrak.calibration.wand_extrinsics import (
     WandCalibrationRefusal,
@@ -989,6 +993,43 @@ def _echo_floor_review(review, *, listing):
         if not (listing and warning.startswith("One stop only")):
             click.echo(f"Warning: {warning}", err=True)
     click.echo(floor_check_coverage(review["floor_check"]))
+
+
+@extrinsics_group.command("use")
+@click.argument("calibration", metavar="ID_OR_PREFIX")
+@click.option("--capture", required=True, metavar="ID_OR_PREFIX", help="captures.id")
+@click.option("--cameras-not-moved", is_flag=True,
+              help="Confirm that the cameras have not moved since the calibration was made "
+                   "(needed when it was not calculated from this capture).")
+@click.option("--replace", is_flag=True,
+              help="Replace the calibration the capture uses; its tracking runs keep that one.")
+@click.option("--allow-provisional", is_flag=True,
+              help="Confirm that a calibration based on an unverified lens calibration may be used.")
+@click.pass_obj
+def extrinsics_use(obj, calibration, capture, cameras_not_moved, replace, allow_provisional):
+    """Make a capture use a calibration of its session, from whichever capture it came."""
+    conn = _open_session_required(obj)
+    try:
+        calibration_id = _resolve(conn, "extrinsic_calibrations", calibration)
+        capture_id = _resolve(conn, "captures", capture)
+        try:
+            plan = use_calibration(
+                conn, capture_id, calibration_id, cameras_not_moved=cameras_not_moved,
+                replace=replace, allow_provisional=allow_provisional)
+        except UseRefused as exc:
+            flag = {"cameras_moved": "--cameras-not-moved", "replace": "--replace",
+                    "provisional": "--allow-provisional"}.get(exc.code)
+            raise click.ClickException(f"{exc}" + (f"\nPass {flag} to go on." if flag else "")) from exc
+        except (ValueError, sqlite3.Error) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"Capture {capture_id} uses {plan.new.name} ({calibration_id}); "
+                   f"it places {plan.new.covered} of {plan.new.cameras} cameras.")
+        if plan.affected_runs:
+            click.echo(f"Tracking runs that keep {plan.current.name}:")
+            for run in plan.affected_runs:
+                click.echo(f"  {run.describe()}")
+    finally:
+        conn.close()
 
 
 @extrinsics_group.command("apply")

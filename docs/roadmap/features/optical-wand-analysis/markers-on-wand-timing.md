@@ -338,10 +338,15 @@ a producer for every camera of the timing configuration: the tracker and the oth
 sequence only with the record of each camera. Finalisation accepts a run without marker ids when it
 holds dots.
 
-**G. Review decoding.** The review window addresses frames as the manual path does. For one file
-with evenly spaced time stamps starting at zero this equals the verified numbering. Recommended:
-check that against the frame ledger when the window opens and refuse otherwise, instead of building
-a second decoder. Verify on a file of each camera model.
+**G. Review decoding.** The review window finds a frame by its number counted from the first frame
+of the file. For one file with evenly spaced time stamps this equals the verified numbering, wherever
+the time stamps start. The window checks that against the frame ledger when it opens, and that every
+frame has a shared time, and refuses the capture otherwise, instead of building a second decoder.
+
+The detector's file reader differs in one case. In a file whose first frame comes one frame period
+after zero (one phone model does this), a detection that starts in the middle of the file numbers its
+frames one higher than their position, because it numbers by time stamp there. `compare_detection_runs
+numbering` reports such files, and its row comparison matches rows by time stamp.
 
 Out of this work: dot controls in the application (absent on both timings), and dots on recordings
 with several files (tracklet ids restart per file; stays refused).

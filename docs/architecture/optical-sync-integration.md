@@ -1184,8 +1184,10 @@ a broad expected failure to existing working gates.
 Policy marker jobs use the verified native source and immutable detection/video
 producer rows. Finalisation creates a new sequence, preserves corner bytes and
 native ordinals, copies the exact producer verification, and reports timing
-exclusions. Native distorted pixels are supported; unqualified optional dot/mask
-paths are refused. The parallel entry point uses the cancellable sequential
+exclusions. Native distorted pixels are supported. Reflective-dot detection runs
+on the same verified frames and is refused for a recording with several files per
+camera; masks numbered by unqualified frames are refused. A run processes the
+frames timed within its range. The parallel entry point uses the cancellable sequential
 native implementation until a qualified parallel producer is available. The
 generated-video gate includes an optimized tracker run and fresh-process DB-only
 comparison. Existing-recording spatial validation remains subject to its explicit

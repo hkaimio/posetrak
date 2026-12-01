@@ -1,6 +1,7 @@
 # Marker and reflective dot capture on wand timing
 
-Status: proposal for review. Nothing described under "Design" is built.
+Status: design accepted. Built: card 1. "What fails today" describes the application before
+the cards.
 
 Coded-marker (ArUco) detection works on a wand-timed capture. Reflective dots do not: detection
 refuses them, and the steps after detection (finalisation, adding dots to a person, the review

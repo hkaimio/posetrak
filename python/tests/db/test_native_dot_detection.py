@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Reflective-dot detection on a time map: the same rows as on manual sync points."""
+
+import json
+import sqlite3
+
+import cv2
+import pytest
+
+from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
+
+from . import native_marker_fixture as marker_fixture
+from .transfer_fixture import insert
+
+# Frames 10 to 39 of the 25 fps videos.
+START_S, END_S = 0.4, 1.6
+
+
+@pytest.fixture(scope="module")
+def media(tmp_path_factory):
+    """Videos whose frame numbers are the same for both readers: evenly spaced from zero. A dot
+    moves over each, a second one stays in place."""
+    render = marker_fixture.image
+
+    def with_dots(camera, sample, seconds):
+        pixels, projected = render(camera, sample, seconds)
+        pixels = pixels // 4
+        cv2.circle(pixels, (60 + 9 * sample, 650), 6, (255, 255, 255), -1)
+        cv2.circle(pixels, (880, 60), 6, (255, 255, 255), -1)
+        return pixels, projected
+
+    root = tmp_path_factory.mktemp("dot-media")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(marker_fixture, "image", with_dots)
+        return tuple(marker_fixture.render_video(root / f"video{n}.mkv", n, origin=0, vfr=False, omit=())
+                     for n in range(3))
+
+
+@pytest.fixture
+def session(tmp_path, media):
+    """The wand-timed capture with an equivalent manual-sync configuration beside it."""
+    fixture = marker_fixture.seed_session(tmp_path, media)
+    conn = sqlite3.connect(fixture.path)
+    conn.row_factory = sqlite3.Row
+    insert(conn, "sync_configs", id="manual", shot_id="capture")
+    for n in range(3):
+        for frame in (0, 50):
+            insert(conn, "sync_points", sync_config_id="manual", camera_instance_id=f"camera{n}",
+                   shot_video_id=f"video{n}", video_frame=frame, timestamp_s=frame / 25)
+    conn.commit()
+    yield conn, fixture
+    conn.close()
+
+
+def _rows(conn, config_id, **settings):
+    result = MarkerDetectionPipeline(conn, "capture", config_id, START_S, END_S,
+                                     detect_dots_for_cameras={"camera0", "camera1"}, **settings).run()
+    assert result.status == "complete"
+    rows = conn.execute(
+        "SELECT shot_video_id,video_frame,region_type,keypoints,noise_scale FROM detection_keypoints "
+        "WHERE detection_run_id=? ORDER BY 1,3,2", (result.detection_run_id,)).fetchall()
+    return result.detection_run_id, [tuple(r) for r in rows]
+
+
+@pytest.mark.parametrize("mode", [
+    dict(dot_background_mode="blacklist"),
+    dict(dot_bg_subtract=True, dot_threshold=40),
+    dict(dot_threshold_by_camera={"camera1": 200}),
+])
+@pytest.mark.parametrize("step", [1, 3])
+def test_a_time_map_run_stores_the_rows_of_a_manual_sync_run(session, mode, step):
+    conn, fixture = session
+    settings = dict(marker_ids=["10", "11", "12"], dictionary="DICT_4X4_1000", frame_step=step, **mode)
+    _, manual = _rows(conn, "manual", **settings)
+    run, mapped = _rows(conn, fixture.config_id, **settings)
+
+    assert mapped == manual
+    dots = {(r[0], r[1]) for r in mapped if r[2] == "dots"}
+    assert dots == {(f"video{n}", frame) for n in (0, 1) for frame in range(10, 40, step)}
+    # At least the moving dot is found in every frame.
+    assert all(len(r[3]) > 4 for r in mapped if r[2] == "dots")
+    stored = json.loads(conn.execute("SELECT config_json FROM detection_runs WHERE id=?", (run,)).fetchone()[0])
+    assert stored["dot_detection"]["cameras"] == ["camera0", "camera1"]
+    assert stored["dot_detection"]["bg_sample_count"] == 40
+    assert "native_decoder" in stored
+    assert {r[0] for r in conn.execute(
+        "SELECT shot_video_id FROM detection_video_spaces WHERE detection_run_id=?", (run,))
+    } == {"video0", "video1", "video2"}
+
+
+def test_a_dots_only_run_decodes_only_the_dot_cameras(session):
+    conn, fixture = session
+    run, rows = _rows(conn, fixture.config_id, detect_coded=False, dot_background_mode="blacklist")
+
+    assert {(r[0], r[2]) for r in rows} == {("video0", "dots"), ("video1", "dots")}
+    assert {r[0] for r in conn.execute(
+        "SELECT shot_video_id FROM detection_video_spaces WHERE detection_run_id=?", (run,))
+    } == {"video0", "video1"}
+
+
+def test_a_range_without_frames_creates_no_run(session):
+    conn, fixture = session
+    pipeline = MarkerDetectionPipeline(conn, "capture", fixture.config_id, 100.0, 101.0, detect_coded=False,
+                                       detect_dots_for_cameras={"camera0"})
+    with pytest.raises(ValueError, match="No video frames"):
+        pipeline.run()
+    assert conn.execute("SELECT count(*) FROM detection_runs").fetchone()[0] == 0

@@ -187,3 +187,13 @@ def test_second_marker_run_uses_the_stored_frame_lists_and_detects_the_same(tmp_
         assert detect()==first!=[]
         assert 'using stored frame list' in said
         assert 'checking video' not in said
+
+
+def test_dots_are_refused_for_a_camera_with_several_files(tmp_path):
+    f=seed_recording_session(tmp_path)
+    with sqlite3.connect(f.path) as conn:
+        conn.row_factory=sqlite3.Row
+        with pytest.raises(ValueError,match='one video file per camera'):
+            MarkerDetectionPipeline(conn,'capture',f.config_id,0,2.39,detect_coded=False,
+                                    detect_dots_for_cameras={'camera0'})
+        assert conn.execute('SELECT count(*) FROM detection_runs').fetchone()[0]==0

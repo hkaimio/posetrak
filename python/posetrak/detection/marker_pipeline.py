@@ -416,8 +416,11 @@ class MarkerDetectionPipeline:
         self._decoder_config = require_decoder_configuration(
             DecoderConfiguration.for_machine() if decoder_config is None else decoder_config)
         self._policy_job = prepare_marker_job(session, shot_id, sync_config_id)
-        if self._policy_job is not None and (not detect_coded or detect_dots_for_cameras):
-            raise ValueError("Policy marker jobs require native full-frame ArUco detection; optional dot/mask/cache paths need qualified producer identity")
+        job = self._policy_job
+        if (job is not None and detect_dots_for_cameras
+                and len(job.sources) != len({s.camera_id for s in job.sources})):
+            raise ValueError("Reflective-dot detection on a time map needs one video file per camera: "
+                             "dot tracklets would restart at each file.")
         if not detect_coded:
             if not detect_dots_for_cameras:
                 raise ValueError(

@@ -328,19 +328,9 @@ def test_unusable_clock_preserves_local_detections_without_fps_filling(fixture):
         assert sum(c.frames for c in reports[0].counts) == 186
 
 
-def test_incompatible_optional_cache_paths_are_refused(fixture):
+def test_frame_numbered_masks_are_refused_at_finalisation(fixture):
     with sqlite3.connect(fixture.path) as conn:
         conn.row_factory = sqlite3.Row
-        with pytest.raises(ValueError, match="dot/mask/cache"):
-            MarkerDetectionPipeline(
-                conn,
-                "capture",
-                fixture.config_id,
-                0,
-                2.39,
-                marker_ids=["10"],
-                detect_dots_for_cameras={"camera0"},
-            )
         result = detect(conn, fixture)
         with pytest.raises(ValueError, match="ordinal-only masks"):
             finalise_object_to_db(

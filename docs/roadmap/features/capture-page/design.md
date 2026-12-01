@@ -312,10 +312,9 @@ Marker detection is run per trial, as today.
 | Coded markers | one row per camera and frame with a fixed slot for each marker id listed for the run; other tags seen in the frame are not kept | `app/pose/db_cache.py` (`MarkerKeypointWriter`) |
 | What the wand timing analysis detects | with the analysis files; the session holds their manifest, not observation rows | `posetrak/db/wand_analysis.py` |
 
-On a capture timed by a time map, dot detection is refused ("Policy marker jobs require
-native full-frame ArUco detection"), so only coded markers can be detected there
-(`posetrak/detection/marker_pipeline.py`). No part of section 8 covers this: dots worn by
-a person or fixed to a prop cannot be detected on a capture with wand timing.
+On a capture timed by a time map, dot detection needs one video file per camera
+(`posetrak/detection/marker_pipeline.py`). What still does not work with dots there is
+listed in [markers on wand timing](../optical-wand-analysis/markers-on-wand-timing.md).
 
 No new storage is proposed. A change to marker or dot detection reuses this design and is
 tested on real captures.

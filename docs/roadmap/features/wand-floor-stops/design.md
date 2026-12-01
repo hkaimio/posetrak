@@ -41,9 +41,13 @@ samples of its whole span; the single proposal list shows only the best-covered 
 creep can chain two positions, so a group is split when the triangulated wand moves by more than
 30 mm inside it.
 
-Corner pixels are averaged per camera and marker over the stationary samples of the period, from
-every solve camera that has such samples in its span. A single frame carries the full detection
-noise (up to 5 px has been seen on a distant marker). The split compares the mean displacement of
+Corner pixels are averaged per camera and marker over the stationary samples of the period, for
+the cameras that are in one of its intervals. This is the rule of the single floor stop, so
+choosing one placement alone gives the same camera heights. A camera that saw the wand still for
+less than the minimum hold is left out although it has samples in the span: on a reference take,
+including one such camera with a single marker moved the camera heights by 4 to 22 mm, and neither
+result is known to be more accurate. A single frame carries the full detection noise (up to 5 px
+has been seen on a distant marker). The split compares the mean displacement of
 the triangulated corners an interval shares with the first judged interval of its group; an interval
 that shares none stays in the group. Periods split from a creep can overlap in time.
 

@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS wand_extrinsic_candidates (
     -- Canonical JSON with selected stops, support mix, guard provenance, intrinsics, gauge and checks.
     -- Key floor_observations.periods lists the stationary wand periods of the take. Per period: id
     -- (1-based, time order), start_s and end_s (seconds on sync_config_id), usable and, when false,
-    -- reason; and per camera label: frames (ledger frame ordinal and native pts of the scanned frame
+    -- reason; and per label of each camera in one of the period's intervals: frames (ledger frame ordinal and native pts of the scanned frame
     -- nearest the middle), corners (per marker id four [x, y] distorted pixels of the oriented
     -- frame, averaged over the period, null for a corner that was not still, no entry for a marker
     -- without a still corner) and samples (per marker id, scanned frames showing it). A candidate

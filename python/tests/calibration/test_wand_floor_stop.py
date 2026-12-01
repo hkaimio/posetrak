@@ -84,7 +84,7 @@ def analyze(tmp_path, monkeypatch, edit_frames):
                     SimpleNamespace(px=x, py=y) for x, y in corners])
                 for marker, corners in pixels[label, frame].items()])
                 for frame in range(ordinal, ordinal + SAMPLES)])
-            for ordinal, (_, seen_by, _) in FLOOR_STOPS.items() if label in seen_by]
+            for ordinal in FLOOR_STOPS if (label, ordinal) in pixels]
     solve_stops = [_stop(10.0 + pose.time_s, 10.5 + pose.time_s, pose.frame_ordinals)
                    for pose in poses]
     floor_stops = [_stop(start, start + 4.0, dict.fromkeys(seen_by, ordinal))
@@ -458,3 +458,21 @@ def test_set_floor_command_states_what_the_floor_check_covers(analyze):
     assert "Unapplied candidate:" in stored.output and count() == 2
     assert refused.exit_code == 1 and "not on one floor" in refused.output
     assert run("--store").exit_code == 2
+
+
+def test_a_camera_outside_every_interval_of_a_period_is_not_averaged(analyze, edit_frames):
+    # cam-2 sees one marker of the floor placement, a few pixels off, but is in no
+    # interval of it.
+    def one_marker_in_cam_2(pixels):
+        for frame in range(FLOOR, FLOOR + SAMPLES):
+            pixels["cam-2", frame] = {"51": pixels["cam-0", frame]["51"] + 8.0}
+
+    edit_frames.append(one_marker_in_cam_2)
+
+    candidate, grounded = _stored_analysis(analyze, ground_stop="time:2.0")
+    floor = _periods(grounded)[0]
+    review = service.recompose_floor(analyze.session, candidate, primary=1)[0]
+
+    assert sorted(floor["corners"]) == sorted(floor["frames"]) == ["cam-0", "cam-1"]
+    assert _heights(review["cameras"]) == pytest.approx(
+        _heights(grounded.diagnostics["ground_frame"]["cameras"]), abs=1e-6)

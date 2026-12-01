@@ -1096,10 +1096,11 @@ def _stationary_periods(intersections, scan_runs, clock, video_ids, markers, cal
     """The wand placements of a take, in time order, as stored for choosing floor stops.
 
     Corner pixels are the still positions over the whole span of the period, per
-    camera and marker; a corner without one is null. ``samples`` counts the
-    scanned frames that show the marker and ``frames`` names, per camera, the
-    scanned frame nearest the middle of the period. A period is usable when its
-    corners give a pose of the wand body.
+    marker and per camera that is in one of the period's intervals, which is the
+    rule for the pose of a single floor stop; a corner without a still position
+    is null. ``samples`` counts the scanned frames that show the marker and
+    ``frames`` names, per camera, the scanned frame nearest the middle of the
+    period. A period is usable when its corners give a pose of the wand body.
     """
     def still_pose(cameras, start_s, end_s):
         interval = {"cameras": cameras, "start_s": start_s, "end_s": end_s,
@@ -1117,14 +1118,16 @@ def _stationary_periods(intersections, scan_runs, clock, video_ids, markers, cal
             if row.start_s <= group["end_s"] and not moved:
                 group["end_s"] = max(group["end_s"], row.end_s)
                 group["points"] = group["points"] or points
+                group["cameras"].update(row.cameras)
                 break
         else:
-            groups.append({"start_s": row.start_s, "end_s": row.end_s, "points": points})
+            groups.append({"start_s": row.start_s, "end_s": row.end_s, "points": points,
+                           "cameras": set(row.cameras)})
 
     periods = []
     for number, group in enumerate(sorted(groups, key=lambda item: item["start_s"]), 1):
         start_s, end_s = group["start_s"], group["end_s"]
-        pose, note = still_pose(sorted(scan_runs), start_s, end_s)
+        pose, note = still_pose(sorted(group["cameras"]), start_s, end_s)
         frames, corners, counts = {}, {}, {}
         for label, seen in pose.observations.items():
             samples = [sample for run in scan_runs[label] for sample in run.samples]

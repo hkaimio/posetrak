@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Native ArUco production for source-qualified policy marker jobs."""
+"""Marker and reflective-dot detection on a time map, from verified native frames."""
 
 from contextlib import closing
 from dataclasses import dataclass
+
+import numpy as np
 
 from posetrak.analysis.native_source import NativeSource
 from posetrak.analysis.video_index import SessionIndexProvider
@@ -12,8 +14,16 @@ from posetrak.analysis.decoder_configuration import (
     require_decoder_configuration,
 )
 from posetrak.db.detection_producers import DetectionProducerRepository, MarkerJob
+from posetrak.detection.marker_pipeline import (
+    DotDetectionConfig,
+    FrameSource,
+    MarkerCameraInfo,
+    dot_run_record,
+    process_camera,
+)
+from posetrak.sync.policy_frames import camera_timing
+from posetrak.sync.time_map import TimeMap
 from app.pose.db_cache import (
-    MarkerKeypointWriter,
     create_marker_detection_run,
     mark_run_complete,
 )
@@ -30,6 +40,8 @@ class MarkerRunSettings:
     trial_id: str | None
     object_id: str | None
     body_id: str | None
+    dot_cameras: frozenset[str] = frozenset()  # camera instance ids that also detect dots
+    dot_config: DotDetectionConfig | None = None  # required with dot_cameras
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +50,23 @@ class NativeMarkerResult:
     cameras: tuple[str, ...]
     frames: int
     status: str
+
+
+def _frames_in_range(timeline, video_id: str, start_s: float, end_s: float) -> tuple[int, ...]:
+    """Frames of a file timed within [start_s, end_s), and every frame the clock gives no
+    time: such a frame cannot be placed outside the range, so it keeps its detections."""
+    times = camera_timing(timeline, video_id).times_s
+    return tuple(map(int, np.flatnonzero(np.isnan(times) | ((times >= start_s) & (times < end_s)))))
+
+
+def _native_frames(source, index, ordinals, origin: int) -> FrameSource:
+    """Every n-th of *ordinals*, counted from frame *origin*, read from the verified source."""
+    def every(n: int):
+        wanted = [o for o in ordinals if (o - origin) % n == 0]
+        with closing(source.selected(index, wanted)) as frames:
+            for frame in frames:
+                yield frame.reference.ordinal, frame.image.bgr()
+    return every
 
 
 def run_native_markers(
@@ -60,7 +89,9 @@ def run_native_markers(
     repository = DetectionProducerRepository(connection)
     sources = []
     # A completed scan and exact policy comparison precede any canonical row.
-    for video in job.sources:
+    # Without a coded-marker pass a camera that detects no dots has nothing to do.
+    videos = [v for v in job.sources if detector is not None or v.camera_id in settings.dot_cameras]
+    for video in videos:
         source = NativeSource(video.path, video.video_id, cancelled=cancelled,
                               decoder_config=decoder_config,
                               index_provider=SessionIndexProvider(connection))
@@ -68,6 +99,12 @@ def run_native_markers(
                             prepare and prepare(camera, text))
         repository.verify_index(job, index)
         sources.append((video, source, index))
+    timeline = TimeMap.from_snapshot(job.policy.configuration)
+    selected = {video.video_id: _frames_in_range(timeline, video.video_id,
+                                                 settings.first_time_s, settings.end_time_s)
+                for video, _, _ in sources}
+    if not any(selected.values()):
+        raise ValueError("No video frames in the requested shared-time range")
     if cancelled():
         raise InterruptedError("Marker detection cancelled before run creation")
     run = create_marker_detection_run(
@@ -84,6 +121,8 @@ def run_native_markers(
         capture_object_id=settings.object_id,
         marker_body_definition_id=settings.body_id,
         decoder_configuration=decoder_config,
+        dot_detection_config=(dot_run_record(settings.dot_cameras, settings.dot_config)
+                              if settings.dot_cameras else None),
     )
     processed = []
     count = 0
@@ -100,26 +139,23 @@ def run_native_markers(
                         if recording else {})
         remaining = {v.camera_id:sum(x.camera_id==v.camera_id for x,_,_ in sources) for v,_,_ in sources}
         for video, source, index in sources:
-            writer = MarkerKeypointWriter(
-                connection, run, video.video_id, list(settings.marker_ids)
-            )
-            try:
-                ordinals = range((-global_first.get(video.video_id,0)) % settings.frame_step, len(index.identities), settings.frame_step)
-                with closing(source.selected(index, ordinals)) as frames:
-                    for done, frame in enumerate(frames, 1):
-                        if cancelled():
-                            raise InterruptedError("Marker detection cancelled")
-                        corners = detector.detect(
-                            frame.image.bgr(),
-                            video_id=video.camera_id,
-                            frame_idx=frame.reference.ordinal,
-                        )
-                        writer.add_frame(frame.reference.ordinal, corners)
-                        count += 1
-                        if progress:
-                            progress(done, len(ordinals), video.camera_id)
-            finally:
-                writer.finalise()
+            ordinals = selected[video.video_id]
+            if ordinals:
+                # The stride counts from the first frame of the range; across the files of
+                # a recording it counts from the recording's first frame.
+                origin = -global_first.get(video.video_id, 0) if recording else ordinals[0]
+                count += process_camera(
+                    connection, detector, run,
+                    MarkerCameraInfo(video.video_id, video.camera_id, video.path, 0.0, 0, 0.0,
+                                     video.camera_id),
+                    list(settings.marker_ids), settings.frame_step, cancelled,
+                    video.camera_id in settings.dot_cameras, settings.dot_config,
+                    _native_frames(source, index, ordinals, origin),
+                    ordinals[-1] + 1 - ordinals[0],
+                    sum((o - origin) % settings.frame_step == 0 for o in ordinals), progress,
+                )
+            if cancelled():
+                raise InterruptedError("Marker detection cancelled")
             remaining[video.camera_id] -= 1
             if remaining[video.camera_id] == 0:
                 processed.append(video.camera_id)

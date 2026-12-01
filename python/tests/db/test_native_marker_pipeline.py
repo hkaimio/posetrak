@@ -143,7 +143,7 @@ def test_actual_marker_pipeline_three_cameras_and_gap(fixture, tmp_path):
         sequence = finalise_object_to_db(
             conn, result.detection_run_id, timing_report=reports.append
         )
-        assert result.status == "complete" and result.frames_processed == 186
+        assert result.status == "complete" and result.frames_processed == 154
         assert set(result.cameras_processed) == {"camera0", "camera1", "camera2"}
         assert sum(c.frames for c in reports[0].counts if c.reason == "unsupported_interval") == 0
         assert {c.video_id for c in reports[0].counts if c.reason == "accepted"} == {
@@ -260,14 +260,18 @@ def test_selected_stride_and_parallel_entry_use_native_identity(fixture):
     with sqlite3.connect(fixture.path) as conn:
         conn.row_factory = sqlite3.Row
         result = detect(conn, fixture, step=2, parallel=True)
-        assert result.frames_processed == 93
-        assert {
-            r[0]
-            for r in conn.execute(
-                "SELECT video_frame FROM detection_keypoints WHERE detection_run_id=?",
-                (result.detection_run_id,),
-            )
-        } == set(range(0, 62, 2))
+        assert result.frames_processed == 77
+        for v in fixture.videos:
+            frames = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT video_frame FROM detection_keypoints WHERE detection_run_id=? "
+                    "AND shot_video_id=? ORDER BY video_frame",
+                    (result.detection_run_id, f"video{v.camera}"),
+                )
+            ]
+            inside = sum((tick - v.origin) / 1000 < 2.39 for tick in v.ticks)
+            assert frames == list(range(0, inside, 2))
         finalise_object_to_db(conn, result.detection_run_id)
 
 

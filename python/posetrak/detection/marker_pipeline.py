@@ -49,10 +49,12 @@ from pathlib import Path
 from posetrak.db.db import _connect
 import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, field
-from typing import Callable
+from contextlib import closing
+from dataclasses import asdict, dataclass, field
+from typing import Callable, Iterator
 
 import cv2
+import numpy as np
 
 from posetrak.analysis.decoder_configuration import (
     DecoderConfiguration,
@@ -75,6 +77,9 @@ from posetrak.db.manage_capture_object import get_capture_object
 _log = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[int, int, str], None]  # done, total, camera_id
+# Called with n, yields (frame number, upright BGR image) for every n-th frame of one camera's
+# range, in order.
+FrameSource = Callable[[int], Iterator[tuple[int, "np.ndarray"]]]
 
 
 @dataclass
@@ -97,7 +102,7 @@ class MarkerPipelineResult:
 
 
 @dataclass
-class _DotDetectionConfig:
+class DotDetectionConfig:
     """Plain-data snapshot of MarkerDetectionPipeline's dot-detection
     settings -- picklable, so a ProcessPoolExecutor worker (run_parallel(),
     below) can carry it across the process boundary unchanged, unlike the
@@ -113,6 +118,11 @@ class _DotDetectionConfig:
     max_saturation_by_camera: dict[str, float]
     bg_subtract: bool
     bg_sample_count: int
+
+
+def dot_run_record(cameras, cfg: DotDetectionConfig) -> dict:
+    """The dot-detection settings as stored in a run's ``config_json["dot_detection"]``."""
+    return {"cameras": sorted(cameras), **asdict(cfg)}
 
 
 @dataclass
@@ -136,50 +146,46 @@ def _build_detector(spec: _DetectorSpec | None):
     return ArucoDetector(dictionary=spec.dictionary, min_marker_perimeter_rate=spec.min_marker_perimeter_rate)
 
 
-def _compute_dot_background_for(file_path: str, first_frame: int, last_frame: int, bg_sample_count: int):
-    """Module-level twin of MarkerDetectionPipeline._compute_dot_background --
-    see that method's own docstring for the sequential-decode-not-per-sample-
-    seek reasoning. Free-standing (not a method) so a ProcessPoolExecutor
-    worker can call it without a pipeline instance."""
-    span = last_frame - first_frame
-    stride = max(1, span // bg_sample_count)
-    frames = []
-    for video_frame, img in iter_frames(file_path, first_frame, last_frame):
-        if (video_frame - first_frame) % stride == 0:
-            frames.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
-    if not frames:
-        _log.warning("_compute_dot_background_for: %s -- no frames sampled, dot detection for "
-                     "this camera will run without a background", file_path)
+def _file_frames(file_path: str, first_frame: int, last_frame: int) -> FrameSource:
+    """The frames [first_frame, last_frame) of a video file, numbered by ``iter_frames``."""
+    def every(n: int):
+        return ((frame, img) for frame, img in iter_frames(file_path, first_frame, last_frame)
+                if (frame - first_frame) % n == 0)
+    return every
+
+
+def _compute_dot_background(frames: FrameSource, span: int, bg_sample_count: int, name: str):
+    """Median background of about *bg_sample_count* frames spread over a range of *span* frames,
+    read in one sequential pass."""
+    with closing(frames(max(1, span // bg_sample_count))) as stream:
+        samples = [cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) for _, img in stream]
+    if not samples:
+        _log.warning("%s: no frames sampled, dot detection for this camera will run without a background", name)
         return None
-    return compute_background(frames)
+    return compute_background(samples)
 
 
-def _process_camera_core(
+def process_camera(
     conn,
     detector,
     run_id: str,
     cam: "MarkerCameraInfo",
     marker_ids: list[str],
     frame_step: int,
-    stop_event: threading.Event,
+    cancelled: Callable[[], bool],
     detect_dots: bool,
-    dot_cfg: _DotDetectionConfig,
-    first_frame: int,
-    last_frame: int,
+    dot_cfg: DotDetectionConfig | None,
+    frames: FrameSource,
+    span: int,
+    total: int,
     on_progress: ProgressCallback | None,
 ) -> int:
-    """The actual per-camera decode+detect+write loop -- shared, unchanged
-    logic between MarkerDetectionPipeline._process_camera() (sequential,
-    one connection/detector reused across every camera) and run_parallel()'s
-    worker function (one fresh connection/detector per camera, run in its
-    own process). Takes every dependency as an explicit argument rather
-    than reading `self` so it works identically either way."""
-    total = max(1, (last_frame - first_frame + frame_step - 1) // frame_step)
-    _log.info(
-        "_process_camera_core: %s (%s)  file=%s  frames %d-%d (frame_step=%d)",
-        cam.label or cam.camera_instance_id, cam.camera_instance_id,
-        cam.file_path, first_frame, last_frame, frame_step,
-    )
+    """The per-camera detect and write loop, whatever supplies the frames. *span* is the
+    number of frames from the first to the last of the camera's range, *total* the number of
+    frames to process. Returns the number processed."""
+    name = cam.label or cam.camera_instance_id
+    _log.info("process_camera: %s (%s)  file=%s  %d frames (frame_step=%d)",
+              name, cam.camera_instance_id, cam.file_path, total, frame_step)
 
     writer = None
     if detector is not None:
@@ -197,49 +203,57 @@ def _process_camera_core(
         # alone, so choosing background_mode='blacklist' without separately setting
         # bg_subtract=True doesn't silently run with background=None instead.
         if dot_cfg.bg_subtract or dot_cfg.background_mode == "blacklist":
-            dot_background = _compute_dot_background_for(
-                cam.file_path, first_frame, last_frame, dot_cfg.bg_sample_count,
-            )
+            dot_background = _compute_dot_background(frames, span, dot_cfg.bg_sample_count, cam.file_path)
 
     frames_done = 0
     try:
-        for video_frame, img in iter_frames(cam.file_path, first_frame, last_frame):
-            if stop_event.is_set():
-                break
-            if (video_frame - first_frame) % frame_step != 0:
-                continue
+        with closing(frames(frame_step)) as stream:
+            for video_frame, img in stream:
+                if cancelled():
+                    break
 
-            if writer is not None:
-                detections = detector.detect(img, video_id=cam.camera_instance_id, frame_idx=video_frame)
-                writer.add_frame(video_frame, detections)
+                if writer is not None:
+                    detections = detector.detect(img, video_id=cam.camera_instance_id, frame_idx=video_frame)
+                    writer.add_frame(video_frame, detections)
 
-            if dot_writer is not None:
-                gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                dot_threshold = dot_cfg.threshold_by_camera.get(cam.camera_instance_id, dot_cfg.threshold)
-                dot_max_sat = dot_cfg.max_saturation_by_camera.get(cam.camera_instance_id, dot_cfg.max_saturation)
-                dot_frac = dot_cfg.blacklist_frac_by_camera.get(cam.camera_instance_id, dot_cfg.blacklist_frac)
-                blobs = detect_blobs(
-                    gray, threshold=dot_threshold, background=dot_background,
-                    background_mode=dot_cfg.background_mode,
-                    blacklist_frac=dot_frac,
-                    blacklist_radius_px=dot_cfg.blacklist_radius_px,
-                    bgr=img, max_saturation=dot_max_sat,
-                )
-                dot_linker.link_frame(video_frame, blobs)
-                dot_writer.add_frame(video_frame, blobs)
+                if dot_writer is not None:
+                    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                    camera = cam.camera_instance_id
+                    blobs = detect_blobs(
+                        gray, threshold=dot_cfg.threshold_by_camera.get(camera, dot_cfg.threshold),
+                        background=dot_background,
+                        background_mode=dot_cfg.background_mode,
+                        blacklist_frac=dot_cfg.blacklist_frac_by_camera.get(camera, dot_cfg.blacklist_frac),
+                        blacklist_radius_px=dot_cfg.blacklist_radius_px,
+                        bgr=img,
+                        max_saturation=dot_cfg.max_saturation_by_camera.get(camera, dot_cfg.max_saturation),
+                    )
+                    dot_linker.link_frame(video_frame, blobs)
+                    dot_writer.add_frame(video_frame, blobs)
 
-            frames_done += 1
+                frames_done += 1
 
-            if on_progress:
-                on_progress(frames_done, total, cam.label or cam.camera_instance_id)
+                if on_progress:
+                    on_progress(frames_done, total, name)
     finally:
         if writer is not None:
             writer.finalise()
         if dot_writer is not None:
             dot_writer.finalise()
 
-    _log.info("_process_camera_core: %s done -- %d frames", cam.label or cam.camera_instance_id, frames_done)
+    _log.info("process_camera: %s done -- %d frames", name, frames_done)
     return frames_done
+
+
+def _process_file_camera(conn, detector, run_id, cam, marker_ids, frame_step, cancelled, detect_dots,
+                         dot_cfg, first_frame, last_frame, on_progress) -> int:
+    """``process_camera`` over a frame range of the camera's file."""
+    span = last_frame - first_frame
+    return process_camera(
+        conn, detector, run_id, cam, marker_ids, frame_step, cancelled, detect_dots, dot_cfg,
+        _file_frames(cam.file_path, first_frame, last_frame), span,
+        max(1, (span + frame_step - 1) // frame_step), on_progress,
+    )
 
 
 @dataclass
@@ -254,7 +268,7 @@ class _CameraJob:
     frame_step: int
     detector_spec: _DetectorSpec | None   # None: no coded-marker detection
     detect_dots: bool
-    dot_cfg: _DotDetectionConfig
+    dot_cfg: DotDetectionConfig
     first_frame: int
     last_frame: int
 
@@ -273,9 +287,9 @@ def _run_camera_job(job: _CameraJob) -> tuple[str, int]:
     conn = _connect(Path(job.session_path))
     detector = _build_detector(job.detector_spec)
     try:
-        frames_done = _process_camera_core(
+        frames_done = _process_file_camera(
             conn, detector, job.run_id, job.cam, job.marker_ids, job.frame_step,
-            threading.Event(), job.detect_dots, job.dot_cfg, job.first_frame, job.last_frame,
+            threading.Event().is_set, job.detect_dots, job.dot_cfg, job.first_frame, job.last_frame,
             on_progress=None,
         )
     finally:
@@ -489,27 +503,13 @@ class MarkerDetectionPipeline:
         if self._policy_job is not None:
             from .policy_markers import MarkerRunSettings, run_native_markers
             settings=MarkerRunSettings(tuple(self._marker_ids),self._dictionary,self._time_start_s,self._time_end_s,
-                self._frame_step,self._min_marker_perimeter_rate,self._trial_id,self._capture_object_id,self._marker_body_definition_id)
+                self._frame_step,self._min_marker_perimeter_rate,self._trial_id,self._capture_object_id,self._marker_body_definition_id,
+                frozenset(self._detect_dots_for_cameras),self._dot_config())
             result=run_native_markers(self._session,self._policy_job,self._detector,settings,
                 decoder_config=self._decoder_config,
                 cancelled=self._stop_event.is_set,progress=on_progress,camera_done=on_camera_done,
                 prepare=on_prepare)
             return MarkerPipelineResult(result.run_id,list(result.cameras),result.frames,result.status)
-        dot_detection_config = None
-        if self._detect_dots_for_cameras:
-            dot_detection_config = {
-                "cameras": sorted(self._detect_dots_for_cameras),
-                "bg_subtract": self._dot_bg_subtract,
-                "background_mode": self._dot_background_mode,
-                "threshold": self._dot_threshold,
-                "threshold_by_camera": dict(self._dot_threshold_by_camera),
-                "blacklist_frac": self._dot_blacklist_frac,
-                "blacklist_frac_by_camera": dict(self._dot_blacklist_frac_by_camera),
-                "blacklist_radius_px": self._dot_blacklist_radius_px,
-                "max_saturation": self._dot_max_saturation,
-                "max_saturation_by_camera": dict(self._dot_max_saturation_by_camera),
-                "bg_sample_count": self._dot_bg_sample_count,
-            }
         run_id = create_marker_detection_run(
             self._session,
             shot_id=self._shot_id,
@@ -523,7 +523,7 @@ class MarkerDetectionPipeline:
             trial_id=self._trial_id,
             capture_object_id=self._capture_object_id,
             marker_body_definition_id=self._marker_body_definition_id,
-            dot_detection_config=dot_detection_config,
+            dot_detection_config=self._dot_record(),
         )
 
         result = MarkerPipelineResult(detection_run_id=run_id)
@@ -635,8 +635,13 @@ class MarkerDetectionPipeline:
         first = max(0, first)
         return first, last
 
-    def _dot_config(self) -> _DotDetectionConfig:
-        return _DotDetectionConfig(
+    def _dot_record(self) -> dict | None:
+        if not self._detect_dots_for_cameras:
+            return None
+        return dot_run_record(self._detect_dots_for_cameras, self._dot_config())
+
+    def _dot_config(self) -> DotDetectionConfig:
+        return DotDetectionConfig(
             threshold=self._dot_threshold,
             threshold_by_camera=self._dot_threshold_by_camera,
             background_mode=self._dot_background_mode,
@@ -677,9 +682,9 @@ class MarkerDetectionPipeline:
         on_progress: ProgressCallback | None,
     ) -> int:
         first_frame, last_frame = self._frame_range(cam)
-        return _process_camera_core(
+        return _process_file_camera(
             self._session, self._detector, run_id, cam, self._marker_ids, self._frame_step,
-            self._stop_event, cam.camera_instance_id in self._detect_dots_for_cameras,
+            self._stop_event.is_set, cam.camera_instance_id in self._detect_dots_for_cameras,
             self._dot_config(), first_frame, last_frame, on_progress,
         )
 
@@ -727,21 +732,6 @@ class MarkerDetectionPipeline:
             _log.info("Policy marker jobs use the cancellable sequential native source")
             return self.run(on_camera_done=on_camera_done, on_prepare=on_prepare)
         session_path = self._resolve_session_path()
-        dot_detection_config = None
-        if self._detect_dots_for_cameras:
-            dot_detection_config = {
-                "cameras": sorted(self._detect_dots_for_cameras),
-                "bg_subtract": self._dot_bg_subtract,
-                "background_mode": self._dot_background_mode,
-                "threshold": self._dot_threshold,
-                "threshold_by_camera": dict(self._dot_threshold_by_camera),
-                "blacklist_frac": self._dot_blacklist_frac,
-                "blacklist_frac_by_camera": dict(self._dot_blacklist_frac_by_camera),
-                "blacklist_radius_px": self._dot_blacklist_radius_px,
-                "max_saturation": self._dot_max_saturation,
-                "max_saturation_by_camera": dict(self._dot_max_saturation_by_camera),
-                "bg_sample_count": self._dot_bg_sample_count,
-            }
         run_id = create_marker_detection_run(
             self._session,
             shot_id=self._shot_id,
@@ -755,7 +745,7 @@ class MarkerDetectionPipeline:
             trial_id=self._trial_id,
             capture_object_id=self._capture_object_id,
             marker_body_definition_id=self._marker_body_definition_id,
-            dot_detection_config=dot_detection_config,
+            dot_detection_config=self._dot_record(),
         )
 
         detector_spec = self._detector_spec()

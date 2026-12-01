@@ -37,11 +37,11 @@ def test_encoded_producer_and_finaliser_keep_distinct_index_spaces(tmp_path,mixe
         assert public._policy_job.policy.config_id == f.config_id
         assert conn.execute('SELECT count(*) FROM detection_runs').fetchone()[0]==0
         result,job=run(conn,f)
-        assert result.status=='complete' and result.frames==39
+        assert result.status=='complete' and result.frames==36
         assert result.cameras==('camera0','camera1','camera2')
         assert conn.execute('SELECT count(*) FROM detection_recording_spaces').fetchone()[0]==(2 if mixed else 3)
         right=[r[0] for r in conn.execute("SELECT video_frame FROM detection_keypoints WHERE shot_video_id='video0-right' ORDER BY video_frame")]
-        assert right==[3,8,13,18,23,28]
+        assert right==[3,8,13,18,23]
         seq=finalise_object_to_db(conn,result.run_id)
         assert conn.execute('SELECT count(*) FROM sync_recording_spaces WHERE sequence_id=?',(seq,)).fetchone()[0]==(2 if mixed else 3)
         for camera in range(3):

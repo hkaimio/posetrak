@@ -7,7 +7,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import FrozenInstanceError
-from threading import Event
+from threading import Event, Thread
 
 import cv2
 import pytest
@@ -15,6 +15,7 @@ from app.pose.finalise import finalise_object_to_db
 from posetrak.analysis.decoder_configuration import (
     DecoderConfiguration,
     DecoderConfigurationError,
+    opencv_thread_budget,
 )
 from posetrak.analysis.native_source import NativeSource, NativeSourceError
 from posetrak.analysis.native_video import VideoFrames
@@ -310,3 +311,19 @@ def test_unconfigured_low_level_reader_keeps_legacy_pool_policy(tmp_path):
         next(stream)
         assert cv2.getNumThreads() == previous
     assert cv2.getNumThreads() == previous
+
+
+def test_only_the_main_thread_changes_the_opencv_pool(monkeypatch):
+    changes = []
+    monkeypatch.setattr(cv2, "setNumThreads", changes.append)
+
+    def use():
+        with opencv_thread_budget(threaded()):
+            pass
+
+    worker = Thread(target=use)
+    worker.start()
+    worker.join()
+    assert changes == []
+    use()
+    assert changes == [threaded().opencv_threads, cv2.getNumThreads()]

@@ -1,0 +1,176 @@
+# Release notes
+
+What behaves differently after this update, for someone who used the previous version. Read
+[Before you start](#before-you-start) first.
+
+## Before you start
+
+**Run `uv sync`** (or reinstall the package). The `posetrak-setup` command points at a new
+entry point; an environment that is not updated fails to start it.
+
+**Rebuild the tracker.** Use a `posetrak-tracker` built from the same version as the Python
+applications. A binary in `~/.posetrak/` is used before the one in `optbuild/`, so replace or
+remove an older copy there. An old binary rejects a run whose timing configuration differs from
+the one its person or object data was built on. It also lacks the changes under
+[Tracking](#tracking), and counts [camera numbers](#cameras) in tracker settings differently
+from the applications.
+
+**Databases are upgraded when first opened, one way.** Older versions refuse an upgraded session
+or registry.
+
+- Before the upgrade, a copy of the file is saved beside it:
+  `<name>.v<old version>-backup.db`, with a number added if that name is taken. An existing file
+  is never overwritten.
+- The command line prints where the copy is; the applications show it in a message.
+- If the copy cannot be made, nothing is upgraded. The folder must be writable and have free
+  space of about the size of the database. Copying a 620 MB session took under a second on a
+  local disk; a slow or network disk takes longer.
+- To go back, use the copy with the older version. Work done after the upgrade is not in it.
+  Delete the copy when you no longer need it.
+- `posetrak import` upgrades an older destination session (and registry, with
+  `--sync-registry`) in the same way. A dry run upgrades nothing, and does not compare the
+  rows against an older destination.
+
+## Tracking
+
+### Default settings
+
+`posetrak track run` without `--config` now uses the trial's default configuration, else the
+capture's, else the factory default, as the application does. Before, it used fixed values of
+its own, so **the same command gives different results**:
+
+| Setting | Before | Factory default now |
+|---|---|---|
+| Process noise | 0.1 | 0.3 |
+| Velocity process noise | 0.5 | 1.0 |
+| Measurement noise | 60 px | 25 px |
+| Pose estimation noise | 0 px | 13 px |
+| Outlier threshold | 4 | 6 |
+| Relative observations | off | on |
+
+The factory default also turns on spine pose regularisation, soft upper arm limits, noise
+adaptation, a separate noise for edited keypoints and, in multi-person runs, cross-person
+anchoring. For a skeleton with hand groups, it tracks the hands in separate stages
+(hierarchical). `--use-relative-obs` can switch relative observations on, but not off.
+
+With `--config`, settings the stored configuration leaves empty are no longer filled with the
+old command line values; the tracker's own fallbacks apply.
+
+The Run Tracker window also chooses the hierarchical default for a skeleton with hand groups
+when neither the trial nor the capture has a default of its own.
+
+### Cameras
+
+- A run loads only the cameras that have observations in it. A camera of the capture without a
+  calibration or position no longer stops a run it does not take part in.
+- All persons and objects of one run number the cameras alike.
+- **Camera numbers in stored tracker settings** (velocity-mode cameras, cameras left out of the
+  keypoint choice, per-camera dot noise) count the cameras that have observations in the run, in
+  label order. Before, they counted all cameras of the capture. If a camera that sorts before a
+  selected one has no observations, a stored number now means another camera: check these
+  settings in older configurations. The same configuration can name different cameras in runs
+  with different persons. `--velocity-cameras` and `--kp-skip-camera` take labels and are not
+  affected.
+
+### Results and limits
+
+- A hand stage that never tracks is no longer stored as complete. The run still finishes; the
+  run panel says "Not tracked: …". The tracker log also reports a body that never tracked.
+- Hands of SOMA-77 pose data can be tracked when the skeleton's wrist reference marker belongs
+  to another pose model: a nearby observed marker on the same joint is used.
+- The bundled default skeletons allow more spine flexion (45° per joint) and more upper arm
+  twist (±90°) and movement across the body (45°). **Only newly created sessions and registries
+  get them.** To add them to an existing one, run `posetrak --session X.db skeleton
+  add-defaults` and choose the new "Default male" or "Default female" (the older one keeps the
+  same name; the date tells them apart). Skeletons you scaled or edited keep their limits.
+- When detection finds two boxes of one person in a frame, finalisation keeps the one that
+  continues the neighbouring frames, else the more confident one. Before, the later one won, so
+  finalised keypoints differ. The choice can still be wrong.
+- BVH, glTF and USD exports take the frame rate from the tracked step times (for example 120
+  steps per second on 119.88 fps video), not from the video. `--fps` still overrides it.
+
+## Video files and detection
+
+- Videos are shown and processed upright according to the rotation stated in an MP4 or MOV
+  file.
+- Refused with the reason: a mirrored or skewed picture, a rotation that is not a multiple of
+  90°, a rotation in another container than MP4/MOV, and a calibration or camera mode whose
+  width and height are those of the video exchanged.
+- The application checks (hashes) video files in the background after they are added, and
+  writes `verified-files.db` beside the registry so that unchanged files are not read again.
+- Persons are detected only from segmentation labels that belong to a person. A segmentation
+  without any person label is refused, and a mask label without a person is no longer detected.
+- A new capture finds the default lens calibration of a camera mode also when the session
+  already has a copy of the mode.
+
+## Moving and deleting data
+
+- `export` and `import` carry every row that belongs to what is selected at the chosen scope,
+  including persons, objects, segmentations and stored video indexes (the frame cache only with
+  `--include-cache`). Rows that cannot be carried, or that the destination keeps as it had them,
+  are listed.
+- Each destination database is written completely or not at all. A damaged table stops the
+  export instead of producing a partial file; `--skip-tables` leaves it out. With
+  `--sync-registry`, the registry is written separately from the session.
+- Deleting in the session tree now also deletes what depends on the item. The question lists it,
+  names the manual work that goes with it, and defaults to **No**. A running tracking run, and
+  anything that includes data of a chaptered recording, cannot be deleted.
+
+## The application
+
+### Starting and sessions
+
+- The setup wizard is gone; `posetrak-setup [session.db]` starts the main application.
+- The application no longer has fields for a session's **location and notes**, or a summary of a
+  session when it is opened. Use `posetrak --session NEW.db session create --location "…"
+  --notes "…"` when creating one, and `posetrak --session X.db session list` / `session show` /
+  `capture list` to read them.
+- A registry cannot be chosen or created in a window. The application uses the file named by
+  `POSETRAK_REGISTRY` (new: before, the application ignored it), else the default, and creates it
+  if missing.
+
+### Screens
+
+- **New capture** has two pages, videos and then persons and objects; nothing is written before
+  "Create capture". Timing and camera positions are set on the capture page.
+- The **capture page** shows three steps (timing, camera positions, trials) with their state and
+  next action. The buttons "Set up sync…", "Extrinsics…" and "Cameras…" are replaced by these
+  steps and the "Advanced" section ("Set up manually…", "Fix camera assignment…", "Default
+  tracker settings"). Persons, objects and segmentations are sections that open on demand.
+- The session tree says what a capture is missing. Menu entries that were always greyed out are
+  gone; those actions are on the item's page. Right-clicking an item no longer switches to it.
+- "Save assignments" is now **"Confirm persons"**, and Ctrl+S works.
+- **Run Tracker** preselects the skeleton of the person's last run in the capture, else the
+  person's default. Without either you must choose one before the run can start. A run can be
+  cancelled, and closing the window during a run asks first.
+- Numeric fields accept "." and "," as the decimal separator. Text they cannot use is refused
+  instead of being read as another number. In a number box with arrows, clicking a button after
+  typing refused text runs the action with the previous value.
+
+## New: wand timing and camera positions
+
+A capture can take its timing and camera positions from a recorded wand; see
+[wand sync](user-guide/wand-sync.md) and [wand extrinsics](user-guide/wand-extrinsics.md).
+Wand analysis needs the separate `sync-device` decoder package, which `uv sync` does not
+install.
+
+Manual timing is still available. The following do **not** work on a capture with wand timing:
+
+- more than one video file per camera (long recordings split into chapters), for pose detection
+  and wand analysis;
+- box video calibration, `trial export-video`, `pose import` (OpenPose JSON), the pose preview
+  window and the visualisation tools that read a session's timing;
+- changing which camera a video belongs to: set the cameras before the wand analysis;
+- reflective dot detection, dot review and marker body calibration from a capture; on objects,
+  corner review and correction are available only for chaptered recordings;
+- confirming the persons of a detection run a second time: run detection again on the trial;
+- refreshing stale detections (`detect stale --refresh`);
+- the tracker's segmentation mask filter for dots (`--strict-mask`);
+- segmentations painted before the capture had wand timing: paint them again.
+
+## Other additions
+
+- Camera modes can have names and capture settings (`camera-mode add --name/--settings`,
+  `camera-mode set`).
+- `posetrak video index` stores a verified frame list of video files.
+- `posetrak-capture` controls cameras during capture (install with `uv sync --group capture`).

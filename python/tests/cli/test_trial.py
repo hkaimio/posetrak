@@ -14,7 +14,14 @@ import pytest
 from click.testing import CliRunner
 
 from posetrak.cli.main import main
-from posetrak.db.db import create_session, generate_id, open_session
+from posetrak.db.db import (
+    REGISTRY_SCHEMA_VERSION,
+    SESSION_SCHEMA_VERSION,
+    create_registry,
+    create_session,
+    generate_id,
+    open_session,
+)
 from posetrak.db.trial_export import (
     AnchorSpec,
     ExportScope,
@@ -595,6 +602,19 @@ class TestExportCommand:
         assert result.exit_code != 0
 
 
+def _make_older(conn: sqlite3.Connection, version: int) -> None:
+    """Make a new database one an older version wrote, then close it."""
+    if version == 82:  # a session from before the video index tables
+        conn.executescript(
+            "DROP TABLE capture_video_indexes; DROP TABLE video_index_frames;"
+            "DROP TABLE video_stream_indexes; DROP TABLE video_source_locations;"
+            "DROP TABLE video_source_assets;"
+        )
+    conn.execute(f"PRAGMA user_version = {version}")
+    conn.commit()
+    conn.close()
+
+
 # ---------------------------------------------------------------------------
 # CLI: import
 # ---------------------------------------------------------------------------
@@ -666,6 +686,37 @@ class TestImportCommand:
         conn = sqlite3.connect(target)
         assert conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0] == 0
         conn.close()
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_import_upgrades_an_older_destination(
+        self, cli_runner: CliRunner, tmp_path: Path, caplog, dry_run: bool
+    ) -> None:
+        src = tmp_path / "src.db"
+        _make_full_session(src)
+        export_path = tmp_path / "export.db"
+        self._export_full(src, export_path)
+        target, registry = tmp_path / "target.db", tmp_path / "reg.db"
+        _make_older(create_session(target), 82)
+        older_registry = REGISTRY_SCHEMA_VERSION - 1
+        _make_older(create_registry(registry), older_registry)
+        copies = [tmp_path / "target.v82-backup.db",
+                  tmp_path / f"reg.v{older_registry}-backup.db"]
+
+        result = cli_runner.invoke(main, [
+            "--session", str(target), "--registry", str(registry),
+            "import", str(export_path), "--sync-registry",
+            *(["--dry-run"] if dry_run else []),
+        ])
+
+        assert result.exit_code == 0, result.output
+        conn = sqlite3.connect(target)
+        version, captures = (conn.execute(q).fetchone()[0] for q in
+                             ("PRAGMA user_version", "SELECT COUNT(*) FROM captures"))
+        conn.close()
+        assert [p.exists() for p in copies] == [not dry_run] * 2
+        assert (version, captures) == ((82, 0) if dry_run else (SESSION_SCHEMA_VERSION, 1))
+        for copy in copies:
+            assert (str(copy) in caplog.text) == (not dry_run)
 
     def test_import_idempotent(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         src = tmp_path / "src.db"

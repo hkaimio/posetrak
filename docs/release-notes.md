@@ -128,10 +128,10 @@ when neither the trial nor the capture has a default of its own.
   `posetrak --session X.db session edit ID --location "…" --notes "…"`.
 - **Choosing the registry.** The application uses the one given with `--registry PATH`, else
   the one named by `POSETRAK_REGISTRY` (new: before, the application ignored it), else the one
-  you chose before. **Without any of these it asks at start**: use the default
-  `~/.posetrak/registry.db`, open an existing file or create one. The answer is remembered per
-  user; Cancel ends the program and writes nothing. A remembered file that cannot be opened is
-  asked about again.
+  you chose before, else the default `~/.posetrak/registry.db`. It asks at start only when
+  there is no default registry either, or the remembered or default file cannot be opened: use
+  the default, open an existing file or create one. The answer is remembered per user; Cancel
+  ends the program and writes nothing.
 - The status bar names the registry in use. File > Registry changes it, unless `--registry` or
   `POSETRAK_REGISTRY` set it. A session database picked as a registry is refused. The
   `posetrak` command does not read the choice made in the application.

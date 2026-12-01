@@ -15,11 +15,13 @@ There are two primary entry points:
 
 The application uses one registry at a time and names it in the status bar. It takes
 the one given with `--registry PATH`, else the one in `POSETRAK_REGISTRY`, else the
-one the user chose before, which is remembered per user. Without any of these, or when
-the remembered file cannot be opened, it asks: use the default
-`~/.posetrak/registry.db`, open an existing file or create one; cancelling ends the
-program and writes nothing. File > Registry changes the choice, unless `--registry` or
-the variable set the registry. The choice is the application's: the `posetrak` command
+one the user chose before, which is remembered per user, else the default
+`~/.posetrak/registry.db` if it exists. When there is no default either, or the
+remembered or default file cannot be opened, it asks: use the default (created if it
+is missing), open an existing file or create one; cancelling ends the program and
+writes nothing. A remembered file that is missing is not replaced by the default
+without asking. File > Registry changes the choice, unless `--registry` or the
+variable set the registry. The choice is the application's: the `posetrak` command
 reads only its own `--registry` option, the variable and the default. Processes the
 application starts get the registry in use through `POSETRAK_REGISTRY`.
 

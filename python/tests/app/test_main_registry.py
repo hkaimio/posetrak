@@ -84,6 +84,32 @@ def test_argument_then_variable_then_choice(user, monkeypatch):
     assert asked == [] and _remembered() == str(chosen)
 
 
+def test_an_existing_default_registry_is_used_without_asking(user, monkeypatch):
+    default = main_window.DEFAULT_REGISTRY_PATH
+    assert user in default.parents  # never the user's own
+    _registry(default)
+    asked, _ = _answer(monkeypatch)
+
+    conn, source = startup_registry()
+
+    assert (_used(conn), source) == (_same(default), "")
+    assert asked == [] and _remembered() is None
+    conn.close()
+
+
+def test_an_unusable_default_registry_is_asked_about(user, monkeypatch):
+    default = main_window.DEFAULT_REGISTRY_PATH
+    default.parent.mkdir()
+    create_session(default).close()
+    content = default.read_bytes()
+    asked, _ = _answer(monkeypatch, "Cancel")
+
+    assert startup_registry() is None
+
+    assert "default registry" in asked[0] and str(default) in asked[0]
+    assert default.read_bytes() == content and _remembered() is None
+
+
 def test_cancelling_the_first_question_writes_nothing(user, monkeypatch):
     asked, _ = _answer(monkeypatch, "Cancel")
     before = sorted(user.rglob("*.db"))
@@ -112,7 +138,11 @@ def test_the_choice_is_used_and_remembered(user, monkeypatch, button, name):
     again.close()
 
 
-def test_a_missing_chosen_registry_is_asked_about_not_recreated(user, monkeypatch):
+@pytest.mark.parametrize("default_exists", [False, True])
+def test_a_missing_chosen_registry_is_asked_about_not_recreated(
+        user, monkeypatch, default_exists):
+    if default_exists:
+        _registry(main_window.DEFAULT_REGISTRY_PATH)
     gone = user / "gone.db"
     main_window.QSettings().setValue("registry_path", str(gone))
     asked, _ = _answer(monkeypatch, "Cancel")
@@ -120,7 +150,7 @@ def test_a_missing_chosen_registry_is_asked_about_not_recreated(user, monkeypatc
     assert startup_registry() is None
 
     assert str(gone) in asked[0]
-    assert not gone.exists() and not (user / "home").exists()
+    assert not gone.exists() and (user / "home").exists() == default_exists
 
 
 @pytest.mark.parametrize("button", ["Open existing\u2026", "Create new\u2026"])
@@ -238,15 +268,23 @@ def _notices(monkeypatch):
     return shown
 
 
-@pytest.mark.parametrize("how", ["argument", "remembered", "asked"])
+def _older_for(how, user):
+    """An older registry, where *how* the application comes to open it expects it."""
+    if how != "default":
+        return _older_registry(user / "old.db")
+    main_window.DEFAULT_REGISTRY_PATH.parent.mkdir()
+    return _older_registry(main_window.DEFAULT_REGISTRY_PATH)
+
+
+@pytest.mark.parametrize("how", ["argument", "remembered", "default", "asked"])
 def test_start_says_where_the_copy_of_an_upgraded_registry_is(user, monkeypatch, how):
-    old = _older_registry(user / "old.db")
+    old = _older_for(how, user)
     argv = ["posetrak-ui"]
     if how == "argument":
         argv += ["--registry", str(old)]
     elif how == "remembered":
         main_window.QSettings().setValue("registry_path", str(old))
-    _answer(monkeypatch, "Open existing\u2026", file=old)
+    asked, _ = _answer(monkeypatch, "Open existing\u2026", file=old)
     monkeypatch.setattr("PySide6.QtWidgets.QApplication", lambda argv: _Application())
     monkeypatch.setattr(sys, "argv", argv)
     windows = []
@@ -256,6 +294,7 @@ def test_start_says_where_the_copy_of_an_upgraded_registry_is(user, monkeypatch,
     assert ui_main.main() == 0
 
     assert len(notices) == 1 and _copy_of(old) in notices[0]
+    assert len(asked) == (how == "asked")
     windows[0].close()
 
 
@@ -271,13 +310,14 @@ def test_the_menu_says_where_the_copy_of_an_upgraded_registry_is(user, monkeypat
     window.close()
 
 
-@pytest.mark.parametrize("how", ["argument", "remembered", "asked"])
+@pytest.mark.parametrize("how", ["argument", "remembered", "default", "asked"])
 def test_a_failed_upgrade_names_the_copy_with_the_error(user, monkeypatch, how):
-    old = _older_registry(user / "old.db")
+    old = _older_for(how, user)
     argument = str(old) if how == "argument" else None
     if how == "remembered":
         main_window.QSettings().setValue("registry_path", str(old))
-    buttons = {"argument": [], "remembered": ["Cancel"], "asked": ["Open existing\u2026", "Cancel"]}
+    buttons = {"argument": [], "remembered": ["Cancel"], "default": ["Cancel"],
+               "asked": ["Open existing\u2026", "Cancel"]}
     asked, errors = _answer(monkeypatch, *buttons[how], file=old)
 
     def broken(conn):
@@ -295,7 +335,7 @@ def test_a_failed_upgrade_names_the_copy_with_the_error(user, monkeypatch, how):
         assert [str(p) for p in announced] == [_copy_of(old)]
     else:
         assert startup_registry(on_backup=announced.append) is None
-        told = asked[0] if how == "remembered" else errors[0]
+        told = errors[0] if how == "asked" else asked[0]
         assert announced == [] and _copy_of(old) in told
     assert "disk I/O error" in told
 

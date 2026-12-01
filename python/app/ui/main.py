@@ -6,7 +6,7 @@
 
 The registry is the one named by ``--registry``, else by the ``POSETRAK_REGISTRY``
 environment variable, else the one chosen in the application (File > Registry),
-which is asked for at the first start.
+else ``~/.posetrak/registry.db``. Without that file either, it is asked for.
 
 ``posetrak-setup`` starts the same application.
 """

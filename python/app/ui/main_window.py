@@ -771,8 +771,9 @@ def startup_registry(
     """The registry to start with, and what set it ("" for the user's own choice).
 
     ``--registry`` (*argument*) comes first, then ``POSETRAK_REGISTRY``, then the
-    registry the user chose earlier. With none of these, or when the chosen one
-    cannot be opened, the user is asked; None means that nothing was chosen.
+    registry the user chose earlier, then the default one if it exists. When there
+    is none of these, or the chosen or default one cannot be opened, the user is
+    asked; None means that nothing was chosen.
     *on_backup* gets the path of the copy made before an older registry is upgraded.
     """
     for source, named in (("--registry", argument),
@@ -785,11 +786,14 @@ def startup_registry(
                 raise ValueError(f"{path} (set by {source})\n{exc}") from exc
     message = "Choose the registry for posetrak to use."
     chosen = QSettings(_SETTINGS_ORG, _SETTINGS_APP).value(_REGISTRY_SETTING)
-    if chosen:
+    # A chosen registry that is gone is asked about, not replaced by the default.
+    if chosen or DEFAULT_REGISTRY_PATH.exists():
+        path = Path(chosen or DEFAULT_REGISTRY_PATH)
         try:
-            return _reporting_copies(_open_existing_registry, Path(chosen), on_backup), ""
+            return _reporting_copies(_open_existing_registry, path, on_backup), ""
         except Exception as exc:
-            message = f"The registry you chose cannot be opened:\n{chosen}\n{exc}"
+            which = "registry you chose" if chosen else "default registry"
+            message = f"The {which} cannot be opened:\n{path}\n{exc}"
     conn = ask_registry(None, message, on_backup=on_backup)
     return None if conn is None else (conn, "")
 

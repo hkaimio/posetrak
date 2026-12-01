@@ -776,7 +776,8 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
     """List extrinsic calibrations in a session database."""
     conn = _open_session_required(obj)
     try:
-        q = ("SELECT e.id, e.session_id, e.calibrated_at, e.method, w.start_s, w.end_s, "
+        q = ("SELECT e.id, e.session_id, e.calibrated_at, e.method, "
+             "COALESCE(e.source_start_s, w.start_s), COALESCE(e.source_end_s, w.end_s), "
              "w.extrinsic_calibration_id, e.name, e.source_capture_label FROM extrinsic_calibrations e "
              "LEFT JOIN wand_extrinsic_candidates w ON w.extrinsic_calibration_id=e.id")
         params: list = []

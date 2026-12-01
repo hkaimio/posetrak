@@ -200,6 +200,9 @@ def test_deleting_a_capture_keeps_all_its_calibrations(conn):
             "Calibration take", False, 2.0, 5.0)
         assert (kept.floor, kept.provisional, kept.fit_px) == (floor, True, 4.0)
     assert unknown_up_warning(conn, "r1")
+    listed = CliRunner().invoke(main, [
+        "--session", conn.execute("PRAGMA database_list").fetchone()[2], "extrinsics", "list"])
+    assert listed.output.count("[2, 5) s") == 2, listed.output
     use_calibration(conn, "b", unused, replace=True, cameras_not_moved=True,
                     allow_provisional=True)
     assert not conn.execute("PRAGMA foreign_key_check").fetchall()

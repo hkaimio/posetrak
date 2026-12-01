@@ -56,8 +56,8 @@ def confirmation_text(kind: Kind, name: str, plan: Deletion) -> str:
         parts.append("\n".join(["Camera calibrations kept, for any capture to use:", *lines]))
         if plan.deleted.get("wand_extrinsic_candidates"):
             parts.append("The records of this capture's wand solves are deleted: the floor of "
-                         "those calibrations can then no longer be chosen again, and the details "
-                         "of the solves are lost.")
+                         "the calibrations calculated from it can then no longer be chosen again, "
+                         "and the details of their solves are lost.")
     parts.append("This cannot be undone.")
     return "\n\n".join(parts)
 

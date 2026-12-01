@@ -148,7 +148,7 @@ def test_deleting_a_capture_names_the_calibrations_it_keeps(window):
     text = asked[0]
     kept = text.split("Camera calibrations kept, for any capture to use:")[1]
     assert kept.count("• ") == 2  # its wand result and the calibration it uses
-    assert "the floor of those calibrations can then no longer be chosen again" in kept
+    assert "the floor of the calibrations calculated from it can then no longer" in kept
     assert "wand calibration results" not in text
     assert _count(window, "extrinsic_calibrations", "A-wand") == 1
 

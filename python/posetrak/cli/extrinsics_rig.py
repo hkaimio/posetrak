@@ -63,6 +63,7 @@ from posetrak.db.manage_marker_body import (
 )
 from posetrak.cli.session import extrinsics_group, _open_session_required, _open_registry, _resolve
 from posetrak.cli._output import print_table
+from posetrak.db.calibrations import CalibrationOrigin
 from posetrak.db.db import set_capture_extrinsics
 from posetrak.calibration.wand_extrinsics import (
     WandCalibrationRefusal,
@@ -323,10 +324,12 @@ def extrinsics_anchor_rig(
             click.echo(f"WARNING: {len(result.unsolved)} camera(s) unsolved: {result.unsolved}",
                        err=True)
 
-        calib_id = write_extrinsics_to_db(result, conn, session_id, label_to_instance, method=method)
+        capture_id = _resolve(conn, "captures", capture) if capture else None
+        calib_id = write_extrinsics_to_db(
+            result, conn, session_id, label_to_instance, method=method,
+            origin=CalibrationOrigin(capture_id))
 
-        if capture:
-            capture_id = _resolve(conn, "captures", capture)
+        if capture_id:
             set_capture_extrinsics(conn, capture_id, calib_id)
 
         # The rig defines the world frame for this solve, by construction --
@@ -473,6 +476,8 @@ def extrinsics_box_video(
         if write:
             calib_id = write_extrinsics_to_db(
                 res.calibration, conn, session_id, _label_to_instance_id(conn), method=method,
+                origin=CalibrationOrigin(capture_id, params.time_start_s, params.time_end_s),
+                fit_px={row.label: row.median_px for row in res.rows},
             )
             set_capture_extrinsics(conn, capture_id, calib_id)
             click.echo(f"\nextrinsic_calibration_id: {calib_id} (linked to capture {capture_id})")
@@ -589,10 +594,12 @@ def extrinsics_reanchor(
             click.echo(f"WARNING: {len(result.unsolved)} camera(s) unsolved: {result.unsolved}",
                        err=True)
 
-        calib_id = write_extrinsics_to_db(result, conn, session_id, label_to_instance, method=method)
+        capture_id = _resolve(conn, "captures", capture) if capture else None
+        calib_id = write_extrinsics_to_db(
+            result, conn, session_id, label_to_instance, method=method,
+            origin=CalibrationOrigin(capture_id))
 
-        if capture:
-            capture_id = _resolve(conn, "captures", capture)
+        if capture_id:
             set_capture_extrinsics(conn, capture_id, calib_id)
 
     finally:

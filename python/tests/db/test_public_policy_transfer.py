@@ -306,7 +306,7 @@ def test_scene_and_extrinsic_soft_registry_links_are_in_the_closure(source, tmp_
             calibrated_at="fixture",
         )
         src.execute(
-            "INSERT INTO extrinsic_entries VALUES (?,?,?,?)",
+            "INSERT INTO extrinsic_entries(extrinsic_calibration_id,camera_instance_id,R,t) VALUES (?,?,?,?)",
             ("scene-calibration", "external", rotation, translation),
         )
         insert(

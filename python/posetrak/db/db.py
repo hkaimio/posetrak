@@ -32,7 +32,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 23
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 83
+SESSION_SCHEMA_VERSION: Final[int] = 84
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -2448,6 +2448,32 @@ def _migrate_session_v82_to_v83(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _migrate_session_v83_to_v84(conn: sqlite3.Connection) -> None:
+    """Add each calibration's name and origin, and fill the origin of stored wand results."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        present = {(table, row[1]) for table in ("extrinsic_calibrations", "extrinsic_entries")
+                   for row in conn.execute(f"PRAGMA table_info({table})")}
+        sql = (_DB_DIR / "migrations" / "044_calibration_origin.sql").read_text(encoding="utf-8")
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for statement in _split_statements(sql):
+            words = statement.split()
+            if words[:2] == ["ALTER", "TABLE"]:
+                if (words[2], words[5]) in present:
+                    continue
+            # A session from before the camera tables has no stored wand result to fill from.
+            elif not {"camera_instances", "wand_extrinsic_candidates"} <= tables:
+                continue
+            conn.execute(statement)
+        _set_schema_version(conn, 84)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate_session_v77_to_v78(conn: sqlite3.Connection) -> None:
     """Install wand manifests and explicit capture selections under one migration-owned transaction."""
     if conn.in_transaction:
@@ -3060,6 +3086,9 @@ def open_session(path: Path) -> sqlite3.Connection:
         actual = 82
     if actual == 82:
         _migrate_session_v82_to_v83(conn)
+        actual = 83
+    if actual == 83:
+        _migrate_session_v83_to_v84(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

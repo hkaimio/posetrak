@@ -38,6 +38,7 @@ from app.setup.box_video import (
 from app.setup.extrinsics_solver import write_extrinsics_to_db
 from app.setup.fiducial_markers import load_marker_body_yaml
 from app.ui.numeric_input import DecimalSpinBox
+from posetrak.db.calibrations import CalibrationOrigin
 from posetrak.db.db import set_capture_extrinsics
 
 
@@ -96,6 +97,7 @@ class BoxVideoDialog(QDialog):
         self.setMinimumSize(720, 560)
         self._conn, self._session_id, self._capture_id = conn, session_id, capture_id
         self._result: BoxVideoResult | None = None
+        self._used_range: tuple[float | None, float | None] = (None, None)  # of the run
         self._worker: _Worker | None = None
 
         self._body = QComboBox()
@@ -172,6 +174,7 @@ class BoxVideoDialog(QDialog):
             QMessageBox.warning(self, "Calibrate from box video", "Exclude windows must be numbers.")
             return
         body_id = self._body.currentData()
+        self._used_range = (params.time_start_s, params.time_end_s)
         yaml_content = self._conn.execute(
             "SELECT yaml_content FROM marker_body_definitions WHERE id = ?", (body_id,)).fetchone()[0]
         self._result = None
@@ -202,7 +205,9 @@ class BoxVideoDialog(QDialog):
             return
         labels = {r[1]: r[0] for r in self._conn.execute("SELECT id, label FROM camera_instances")}
         calib_id = write_extrinsics_to_db(
-            self._result.calibration, self._conn, self._session_id, labels, method="moving-box-anchor")
+            self._result.calibration, self._conn, self._session_id, labels, method="moving-box-anchor",
+            origin=CalibrationOrigin(self._capture_id, self._used_range[0], self._used_range[1]),
+            fit_px={row.label: row.median_px for row in self._result.rows})
         set_capture_extrinsics(self._conn, self._capture_id, calib_id)
         self.imported.emit(calib_id)
         self.accept()

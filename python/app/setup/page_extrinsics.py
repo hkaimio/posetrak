@@ -105,6 +105,7 @@ from app.setup.fiducial_markers import (
 )
 from app.setup.video_scrub_bar import VideoScrubBar
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit
+from posetrak.db.calibrations import CalibrationOrigin
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.manage_marker_body import (
     delete_marker_body,
@@ -4559,7 +4560,9 @@ class ExtrinsicsAutoCalibDialog(QDialog):
 
         try:
             calib_id = write_extrinsics_to_db(
-                self._result, self._conn, self._session_id, label_to_id
+                self._result, self._conn, self._session_id, label_to_id,
+                origin=CalibrationOrigin(
+                    self._shot_ids[0] if len(self._shot_ids) == 1 else None),
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Write failed", str(exc))

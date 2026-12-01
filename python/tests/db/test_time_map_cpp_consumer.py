@@ -31,7 +31,7 @@ def test_native_database_consumer_filters_policy(session_db, tmp_path, mode):
                  "VALUES ('intrinsics','mode','test',100,100,50,50,100,100)")
     conn.execute("INSERT INTO extrinsic_calibrations(id,session_id,calibrated_at) VALUES ('extrinsics','session','test')")
     conn.execute("UPDATE captures SET extrinsic_calibration_id='extrinsics' WHERE id='capture'")
-    conn.execute("INSERT INTO extrinsic_entries VALUES ('extrinsics','camera',?,?)",
+    conn.execute("INSERT INTO extrinsic_entries(extrinsic_calibration_id,camera_instance_id,R,t) VALUES ('extrinsics','camera',?,?)",
                  (struct.pack('<9d',1,0,0,0,1,0,0,0,1),struct.pack('<3d',0,0,0)))
     conn.execute("INSERT INTO capture_videos(id,shot_id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,camera_mode_id,intrinsics_calibration_id) "
                  "VALUES ('video','capture','camera','missing.mp4',0,99,999,'mode','intrinsics')")

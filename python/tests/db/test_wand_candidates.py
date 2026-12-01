@@ -21,25 +21,26 @@ def _database():
     conn.executescript("""
         CREATE TABLE mocap_sessions(id TEXT PRIMARY KEY);
         CREATE TABLE captures(id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-            extrinsic_calibration_id TEXT);
+            extrinsic_calibration_id TEXT, label TEXT);
         CREATE TABLE sync_configs(id TEXT PRIMARY KEY, shot_id TEXT NOT NULL);
         CREATE TABLE marker_body_definitions(id TEXT PRIMARY KEY);
         CREATE TABLE extrinsic_calibrations(id TEXT PRIMARY KEY, session_id TEXT,
             calibrated_at TEXT, method TEXT);
         CREATE TABLE extrinsic_entries(extrinsic_calibration_id TEXT, camera_instance_id TEXT,
             R BLOB, t BLOB, PRIMARY KEY(extrinsic_calibration_id,camera_instance_id));
-        CREATE TABLE camera_instances(id TEXT PRIMARY KEY);
+        CREATE TABLE camera_instances(id TEXT PRIMARY KEY, label TEXT);
     """)
     from pathlib import Path
     from posetrak.db.db import _DB_DIR
 
     conn.executescript((_DB_DIR / "migrations" / "040_wand_extrinsic_candidates.sql").read_text())
     conn.executescript((_DB_DIR / "migrations" / "041_wand_extrinsic_range.sql").read_text())
+    conn.executescript((_DB_DIR / "migrations" / "044_calibration_origin.sql").read_text())
     conn.execute("INSERT INTO mocap_sessions VALUES ('session')")
-    conn.execute("INSERT INTO captures VALUES ('capture','session',NULL)")
+    conn.execute("INSERT INTO captures VALUES ('capture','session',NULL,'Capture')")
     conn.execute("INSERT INTO sync_configs VALUES ('clock','capture')")
     conn.execute("INSERT INTO marker_body_definitions VALUES ('body')")
-    conn.executemany("INSERT INTO camera_instances VALUES (?)", [("cam-a",), ("cam-b",)])
+    conn.executemany("INSERT INTO camera_instances(id) VALUES (?)", [("cam-a",), ("cam-b",)])
     conn.commit()
     return conn
 
@@ -151,7 +152,7 @@ def test_v80_session_migration_adds_nullable_range(tmp_path, existing_columns):
     db.execute("PRAGMA user_version=80")
     db.close()
     with open_session(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 83
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 84
         columns = {row[1]: row[2] for row in db.execute("PRAGMA table_info(wand_extrinsic_candidates)")}
         assert columns["start_s"] == columns["end_s"] == "REAL"
         # Isolate the range CHECK from the unrelated fixture foreign keys.
@@ -198,7 +199,6 @@ def store_listable_candidate(conn, session_id, capture_id, sync_config_id, *, di
 
 def test_candidates_are_listed_with_unknowns_left_unknown():
     conn = _database()
-    conn.execute("ALTER TABLE camera_instances ADD COLUMN label TEXT")
     conn.executemany("INSERT INTO camera_instances VALUES (?,?)",
                      [("camera0", "front"), ("camera1", None)])
     full = store_listable_candidate(conn, "session", "capture", "clock")

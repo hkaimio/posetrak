@@ -48,6 +48,14 @@ COLUMN_EXCEPTIONS = {
         "id",
     ): "Polymorphic person/object identity; capture-owned parents and tombstones are copied together.",
     (
+        "extrinsic_calibrations",
+        "source_capture_id",
+    ): "Provenance only, not followed: the stored label names the capture where it is absent.",
+    (
+        "extrinsic_calibrations",
+        "source_capture_label",
+    ): "Label snapshot that names the source capture where it is absent.",
+    (
         "detection_keypoints",
         "noise_scale",
     ): "Scalar crop/noise factor used to produce observations, not an observation row ID.",

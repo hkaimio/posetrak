@@ -8,7 +8,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from app.ui.capture_steps import Action, CaptureSteps, calibration_name, page_state
+from app.ui.capture_steps import Action, CaptureSteps, page_state
+from posetrak.db.calibrations import calibration_name
 from posetrak.db.capture_status import (
     CaptureStatus,
     PositionsStatus,
@@ -21,8 +22,8 @@ from posetrak.db.capture_status import (
 _WAND = TimingStatus(TimingKind.WAND, "w", "policy-time-map-v2",
                      SupportShares(0.115, 0.019, 0.866), True, 4, 4)
 _NONE = TimingStatus(TimingKind.NONE, cameras=4)
-_NO_POSITIONS = PositionsStatus(None, None, None, 0, 4, (), None, None, None)
-_ALL = PositionsStatus("cal", "wand-video-candidate", "2026-01-02", 4, 4, (), 3.14, True, None)
+_NO_POSITIONS = PositionsStatus(None, None, 0, 4, (), None, None, None)
+_ALL = PositionsStatus("cal", "Wand, 2026-01-02", 4, 4, (), 3.14, True, None)
 _THREE = replace(_ALL, cameras_covered=3, missing=("cam 4",))
 _TRIAL = TrialSummary("t1", "Walk", 12.0, 30.0)
 

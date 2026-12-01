@@ -20,6 +20,8 @@ NOT_REFERENCES = {
     "tracklet_id", "tracklet_ids", "model_id", "track_id", "person_id", "index_space_id",
     "image_transform_id", "transform_id", "ledger_id", "active_camera_ids", "velocity_mode_camera_ids",
     "kp_choice_skip_camera_ids",
+    # A calibration outlives the capture it was calculated from and keeps naming it.
+    "source_capture_id",
 }
 # Referred rows that a deletion leaves, or removes only when nothing else uses them.
 KEPT_PARENTS = {"extrinsic_calibrations"}

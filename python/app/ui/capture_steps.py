@@ -10,7 +10,6 @@ the user may need to act, red that something cannot be used.
 
 from __future__ import annotations
 
-import datetime
 from dataclasses import dataclass, replace
 from enum import Enum
 from html import escape
@@ -80,31 +79,6 @@ class PageState:
 
 
 _FINE, _ATTENTION = "✓", "⚠"
-_METHODS = {
-    "wand-video-candidate": "Wand",
-    "moving-box-anchor": "Box video",
-    "rig-anchor": "Rig",
-    "reanchor": "Stage markers",
-    "pose2sim": "Imported file",
-    "auto-sift": "Control points and markers",
-}
-
-
-def calibration_name(method: str | None, calibrated_at: str | None) -> str:
-    """Method and local date and time of a calibration, as far as they are stored."""
-    name = _METHODS.get(method, method or "Calibration")
-    when = calibrated_at or ""
-    try:
-        stamp = datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))
-    except ValueError:
-        pass
-    else:
-        if len(when) > 10:  # a bare date has no time of day to show
-            stamp = stamp.astimezone() if stamp.tzinfo else stamp
-            when = stamp.strftime("%Y-%m-%d %H:%M")
-    return f"{name}, {when}" if when else name
-
-
 def _mark(fine: bool) -> str:
     return _FINE if fine else _ATTENTION
 
@@ -162,7 +136,7 @@ def _positions_step(positions: PositionsStatus) -> Step:
         return Step("Camera positions", "no calibration", "Make a new one, or import one.", (new,))
     covered, cameras = positions.cameras_covered, positions.cameras
     every = covered >= cameras
-    facts = [calibration_name(positions.method, positions.calibrated_at)]
+    facts = [positions.name]
     if positions.fit_px is not None:
         facts.append(f"fit error up to {positions.fit_px:.1f} px")
     if positions.floor:

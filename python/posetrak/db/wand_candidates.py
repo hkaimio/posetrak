@@ -11,7 +11,13 @@ from math import isfinite
 import sqlite3
 import struct
 
-from posetrak.db.db import generate_id
+from posetrak.db.calibrations import (
+    CalibrationOrigin,
+    CameraPosition,
+    frame_has_floor,
+    held_out_px,
+    insert_calibration,
+)
 
 
 def store_wand_candidate(
@@ -46,32 +52,27 @@ def store_wand_candidate(
     if not diagnostics.get("stops"):
         raise ValueError("candidate diagnostics must identify selected stops")
 
-    rows = []
+    fits = held_out_px(diagnostics)
+    positions = []
     for label, camera in calibration.cameras.items():
         if camera.R is None or camera.t is None:
             raise ValueError(f"camera {label!r} has no solved pose")
         instance_id = camera_instance_ids.get(label)
         if not instance_id:
             raise ValueError(f"camera {label!r} has no camera instance identity")
-        rows.append((instance_id, struct.pack("<9d", *camera.R.reshape(-1)),
-                     struct.pack("<3d", *camera.t.reshape(-1))))
-    if len(rows) < 2:
+        positions.append(CameraPosition(
+            instance_id, struct.pack("<9d", *camera.R.reshape(-1)),
+            struct.pack("<3d", *camera.t.reshape(-1)), fits.get(label)))
+    if len(positions) < 2:
         raise ValueError("a candidate requires at least two solved cameras")
     metadata = json.dumps(diagnostics, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    candidate_id = generate_id()
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    origin = CalibrationOrigin(capture_id, start_s, end_s,
+                               frame_has_floor(diagnostics), bool(provisional))
 
     with conn:
-        conn.execute(
-            "INSERT INTO extrinsic_calibrations (id,session_id,calibrated_at,method) VALUES (?,?,?,?)",
-            (candidate_id, session_id, now, "wand-video-candidate"),
-        )
-        conn.executemany(
-            "INSERT INTO extrinsic_entries (extrinsic_calibration_id,camera_instance_id,R,t) "
-            "VALUES (?,?,?,?)",
-            [(candidate_id, camera_id, rotation, translation)
-             for camera_id, rotation, translation in rows],
-        )
+        candidate_id = insert_calibration(
+            conn, session_id=session_id, method="wand-video-candidate",
+            positions=positions, origin=origin)
         conn.execute(
             "INSERT INTO wand_extrinsic_candidates "
             "(extrinsic_calibration_id,capture_id,sync_config_id,marker_body_definition_id,"
@@ -109,15 +110,21 @@ def _coordinate_frame(diagnostics: dict) -> str | None:
 def unknown_up_warning(conn: sqlite3.Connection, run_id: str) -> str | None:
     """Warning for exporting a run whose camera poses have no ground frame, else None.
 
-    Only wand candidates record their coordinate frame; for other calibrations
-    nothing is known and None is returned.
+    Where a calibration does not record whether it has a floor, nothing is known
+    and None is returned.
     """
     row = conn.execute(
-        "SELECT w.diagnostics_json FROM tracking_runs r JOIN wand_extrinsic_candidates w "
-        "ON w.extrinsic_calibration_id=r.extrinsic_calibration_id WHERE r.id=?",
+        "SELECT e.floor,w.diagnostics_json FROM tracking_runs r "
+        "JOIN extrinsic_calibrations e ON e.id=r.extrinsic_calibration_id "
+        "LEFT JOIN wand_extrinsic_candidates w ON w.extrinsic_calibration_id=e.id WHERE r.id=?",
         (run_id,),
     ).fetchone()
-    if row is None or _coordinate_frame(json.loads(row[0])) != "camera-origin":
+    if row is None:
+        return None
+    floor = row[0]
+    if floor is None and row[1] is not None:
+        floor = frame_has_floor(json.loads(row[1]))
+    if floor is None or floor:
         return None
     return ("Up and ground are unknown: this run used camera positions relative to one "
             "camera, with no floor alignment. The export assumes Z is up, so the result "

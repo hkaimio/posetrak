@@ -585,11 +585,18 @@ class PoseExtractionWindow(QMainWindow):
 
     def _load_session(self, path: str) -> None:
         from posetrak.db.db import open_session
+
+        from app.ui.upgrade_notice import backup_text, show_upgrade_notice
+        backups: list[Path] = []
         try:
-            conn = open_session(Path(path))
+            conn = open_session(Path(path), on_backup=backups.append)
         except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to open session:\n{e}")
+            QMessageBox.critical(
+                self, "Error",
+                f"Failed to open session:\n{e}\n\n{backup_text(backups)}".rstrip(),
+            )
             return
+        show_upgrade_notice(self, backups)
 
         self._session = conn
         self._session_path = path

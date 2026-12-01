@@ -47,6 +47,7 @@ nav:
   - Home: index.md
   - Background: background.md
   - Setup: setup.md
+  - Release notes: release-notes.md
   - User Guide:
       - "Tutorial: tracking a capture": user-guide/tutorial1.md
       - Your first capture: user-guide/first-capture.md

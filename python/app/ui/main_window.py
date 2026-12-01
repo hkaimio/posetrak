@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
 
@@ -41,6 +42,7 @@ from posetrak.db.db import (
 )
 from app.ui.about import show_about
 from app.ui.session_tree import SessionTreeWidget
+from app.ui.upgrade_notice import backup_text, show_upgrade_notice
 
 _MAX_RECENT = 8
 _SETTINGS_ORG = "posetrak"
@@ -103,17 +105,19 @@ class MainWindow(QMainWindow):
             self._remove_recent(str(path))
             return False
 
+        backups: list[Path] = []
         try:
-            conn = open_session(path)
+            conn = open_session(path, on_backup=backups.append)
         except Exception as exc:
             QMessageBox.critical(
                 self,
                 "Cannot open session",
-                f"Failed to open session database:\n{exc}",
+                f"Failed to open session database:\n{exc}\n\n{backup_text(backups)}".rstrip(),
             )
             return False
 
         self._set_session(conn, path)
+        show_upgrade_notice(self, backups)
         return True
 
     # ------------------------------------------------------------------
@@ -612,9 +616,14 @@ def _path_key(path: Path) -> str:
     return hashlib.sha1(str(path).encode()).hexdigest()[:16]
 
 
-def open_or_create_registry(path: Path) -> sqlite3.Connection:
-    """Open the registry at *path*, creating it (and parent dirs) if absent."""
+def open_or_create_registry(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
+    """Open the registry at *path*, creating it (and parent dirs) if absent.
+
+    *on_backup* gets the path of the copy made before an older registry is upgraded.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        return open_registry(path)
+        return open_registry(path, on_backup=on_backup)
     return create_registry(path)

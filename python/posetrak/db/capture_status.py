@@ -114,10 +114,8 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
         return TimingStatus(TimingKind.NONE, cameras=cameras)
     config_id, fmt = config
     if fmt == LEGACY:
-        timed = conn.execute(
-            "SELECT COUNT(DISTINCT p.shot_video_id) FROM sync_points p "
-            "JOIN capture_videos v ON v.id = p.shot_video_id "
-            "WHERE p.sync_config_id = ? AND v.shot_id = ?", (config_id, capture_id)).fetchone()[0]
+        stored = SyncConfigRepository(conn).load_legacy(config_id, consumer="capture status")
+        timed = sum(video.capture_id == capture_id for video in stored.videos)
         kind = TimingKind.MANUAL if timed else TimingKind.NONE
         return TimingStatus(kind, config_id, fmt, cameras_timed=timed, cameras=cameras)
     if fmt != POLICY:

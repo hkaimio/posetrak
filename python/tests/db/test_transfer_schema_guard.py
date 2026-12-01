@@ -6,6 +6,7 @@ SQLite supplies tables, columns and declared FKs. The line-oriented schema
 comment scan recognizes qualified/bare SQL table references beside columns and
 named header comments. New SQL formatting/reference conventions need a parser
 test; this does not infer IDs hidden inside arbitrary JSON or application code.
+A JSON column whose ids the transfer follows (JSON_PARENTS) counts as classified.
 Exceptions are exact names with reasons, never wildcard table/column patterns.
 """
 
@@ -15,7 +16,7 @@ import re
 import pytest
 
 from posetrak.db.deletion import RULES, _Delete
-from posetrak.db.transfer_plan import CHILDREN, REGISTRY_TABLES, SOFT_PARENTS
+from posetrak.db.transfer_plan import CHILDREN, JSON_PARENTS, REGISTRY_TABLES, SOFT_PARENTS
 
 SQL_DIR = Path(__file__).resolve().parents[2] / "posetrak/db/sql"
 
@@ -261,6 +262,7 @@ def inventory_errors(
     sources=None,
     children=CHILDREN,
     soft=SOFT_PARENTS,
+    packed=JSON_PARENTS,
     registry=REGISTRY_TABLES,
 ):
     docs, declared_registry = schema_comments(
@@ -289,6 +291,11 @@ def inventory_errors(
             errors.append(f"stale soft link: {child}.{column}")
         if "id" not in columns.get(parent, set()):
             errors.append(f"stale soft parent: {parent}.id")
+    for child, column, _, parent in packed:
+        if column not in columns.get(child, set()):
+            errors.append(f"stale JSON link: {child}.{column}")
+        if "id" not in columns.get(parent, set()):
+            errors.append(f"stale JSON parent: {parent}.id")
     for table, reason in TABLE_EXCEPTIONS.items():
         if table not in tables or not reason.strip() or "\n" in reason:
             errors.append(f"stale/undocumented table exception: {table}")
@@ -313,12 +320,13 @@ def inventory_errors(
     while True:
         parents = {fk[2] for t in handled & tables for fk in fks[t]}
         parents |= {parent for child, _, parent in soft if child in handled}
+        parents |= {parent for child, _, _, parent in packed if child in handled}
         if parents <= handled:
             break
         handled |= parents
     for table in tables - handled - OMITTED_TABLES:
         errors.append(f"unclassified table: {table}")
-    soft_columns = {(t, c) for t, c, _ in soft}
+    soft_columns = {(t, c) for t, c, _ in soft} | {(t, c) for t, c, _, _ in packed}
     for table in tables:
         declared = {fk[3] for fk in fks[table]}
         for column in columns[table]:
@@ -420,6 +428,13 @@ def test_removing_a_known_soft_link_is_detected(session_db):
     assert (
         "unclassified reference: captures.default_tracker_config_id"
         in inventory_errors(session_db, soft=soft)
+    )
+
+
+def test_removing_the_json_links_is_detected(session_db):
+    assert (
+        "unclassified reference: wand_extrinsic_candidates.diagnostics_json"
+        in inventory_errors(session_db, packed=())
     )
 
 

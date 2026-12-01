@@ -5,7 +5,7 @@
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
-from threading import RLock
+from threading import RLock, current_thread, main_thread
 from typing import Literal
 
 import cv2
@@ -84,8 +84,18 @@ _opencv_pool_lock = RLock()
 
 @contextmanager
 def opencv_thread_budget(configuration: DecoderConfiguration):
+    """Run one iterator at a time, with the OpenCV pool of *configuration* on the main thread.
+
+    ``cv2.setNumThreads`` while another thread is inside an OpenCV call makes a
+    call raise ``cv2.error`` or crashes the process. A worker thread runs beside
+    others that may use OpenCV, such as a user interface, so it leaves the pool
+    as it is.
+    """
     configuration = require_decoder_configuration(configuration)
     with _opencv_pool_lock:
+        if current_thread() is not main_thread():
+            yield
+            return
         previous = cv2.getNumThreads()
         try:
             cv2.setNumThreads(configuration.opencv_threads)

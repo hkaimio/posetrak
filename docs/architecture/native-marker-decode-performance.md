@@ -282,6 +282,18 @@ callbacks consuming yielded images; completion, exception, cancellation and earl
 iterator close release the codec and restore OpenCV. The lock is synchronization
 state, not a configuration interface. No parallel camera/GOP producer is added.
 
+The OpenCV limit applies only to iterators on the main thread. Changing the
+pool while another thread is inside an OpenCV call makes that call raise
+`cv2.error: Unknown exception` or crashes the process (seen with the Windows
+Concurrency backend), and a worker thread, for instance a frame reader or a job
+beside a user interface, cannot know that no such call is running. Worker-thread
+iterators still take the lock and use their codec thread count, with the pool
+left as it is. Pose detection from a policy capture decodes on its own threads,
+beside the inference thread, and therefore has no OpenCV limit, nor has anything
+the user interface decodes. The main-thread rule assumes that nothing else uses
+OpenCV while a main-thread iterator starts or ends, which holds for marker
+detection and for spawned wand workers.
+
 The effective mode/counts/cap are stored only in
 `detection_runs.config_json.native_decoder`. They are audit data, not producer,
 ledger, index-space or binding identity. Decoder semantic/version identity remains

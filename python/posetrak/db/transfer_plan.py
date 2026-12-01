@@ -10,6 +10,7 @@ from the source as it copies them, and what cannot be carried is listed.
 
 from dataclasses import dataclass
 from functools import cache
+import json
 import math
 import sqlite3
 import struct
@@ -172,6 +173,16 @@ SOFT_PARENTS = (
     ("sequence_persons", "subject_id", "capture_subjects"),
     ("seg_quality_run_subjects", "subject_id", "capture_subjects"),
 )
+# Row ids inside JSON columns: (child, column, path of keys, parent). None in a path
+# takes every element of a list.
+JSON_PARENTS = (
+    # The revision that holds the offset of a chosen floor may differ from the one solved with.
+    ("wand_extrinsic_candidates", "diagnostics_json",
+     ("ground_frame", "floor_reference", "body_revision_id"), "marker_body_definitions"),
+    # The lenses of the solve; the capture videos may have been given others since.
+    ("wand_extrinsic_candidates", "diagnostics_json",
+     ("intrinsics", None, "intrinsics_id"), "intrinsics_calibrations"),
+)
 
 
 # Capture-level data that belongs to detection; a narrower table copy leaves it out.
@@ -215,6 +226,20 @@ def _select(conn, table, predicate="1", values=(), columns=None):
     from .trial_export import _snapshot_rows
 
     return _snapshot_rows(conn, table, predicate, values, columns)
+
+
+def _json_ids(text, path):
+    """The ids at ``path`` of a JSON document; a document that cannot be parsed names none."""
+    try:
+        found = [json.loads(text)]
+    except (ValueError, TypeError):
+        return set()
+    for key in path:
+        if key is None:
+            found = [item for value in found if isinstance(value, list) for item in value]
+        else:
+            found = [value[key] for value in found if isinstance(value, dict) and key in value]
+    return {value for value in found if isinstance(value, str)}
 
 
 class _Closure:
@@ -334,6 +359,10 @@ class _Closure:
                 # Unlinked cache entries use an empty-string sentinel, not NULL.
                 values.discard("")
             for value in sorted(values, key=repr):
+                self.refer(child, parent, ("id",), (value,))
+        for child, field, path, parent in JSON_PARENTS:
+            ids = set().union(*(_json_ids(text, path) for text in self.values(child, field)))
+            for value in sorted(ids):
                 self.refer(child, parent, ("id",), (value,))
 
     def size(self):

@@ -79,6 +79,9 @@ CREATE TABLE IF NOT EXISTS wand_extrinsic_candidates (
     -- Immutable wand target geometry revision; references marker_body_definitions.id.
     marker_body_definition_id TEXT NOT NULL REFERENCES marker_body_definitions(id),
     -- Canonical JSON with selected stops, support mix, guard provenance, intrinsics, gauge and checks.
+    -- A transfer carries the rows named by the ids in it that no column repeats (transfer_plan.py,
+    -- JSON_PARENTS): add new ones there. Key intrinsics lists per solved camera camera_label,
+    -- intrinsics_id (intrinsics_calibrations.id used by the solve) and provisional.
     -- Key floor_observations.periods lists the stationary wand periods of the take. Per period: id
     -- (1-based, time order), start_s and end_s (seconds on sync_config_id), usable and, when false,
     -- reason; and per label of each camera in one of the period's intervals: frames (ledger frame ordinal and native pts of the scanned frame

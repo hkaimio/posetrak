@@ -62,6 +62,15 @@ def held_out_px(diagnostics: dict) -> dict[str, float | None]:
             for label, metrics in splits[0].get("held_out", {}).get("reprojection_px", {}).items()}
 
 
+def _solve(diagnostics: str) -> dict:
+    """The stored record of a wand solve; empty where it cannot be read."""
+    try:
+        found = json.loads(diagnostics)
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 @dataclass(frozen=True)
 class CameraPosition:
     camera_instance_id: str
@@ -176,7 +185,7 @@ def _read(conn: sqlite3.Connection, capture_id: str, where: str, params: tuple) 
             "SELECT camera_instance_id FROM extrinsic_entries WHERE extrinsic_calibration_id = ?",
             (key,))}
         if diagnostics is not None:  # a wand result also records these with its solve
-            solve = json.loads(diagnostics)
+            solve = _solve(diagnostics)
             if floor is None:
                 floor = frame_has_floor(solve)
             if fit_px is None:
@@ -205,6 +214,39 @@ def calibration_for_capture(
     if not found:
         raise ValueError(f"calibration {calibration_id!r} is not in the capture's session")
     return found[0]
+
+
+def calibrations_of_capture(conn: sqlite3.Connection, capture_id: str) -> list[Calibration]:
+    """The calibrations calculated from the capture, and the one it uses; newest first."""
+    return _read(
+        conn, capture_id,
+        "COALESCE(e.source_capture_id, w.capture_id) = ? OR e.id = "
+        "(SELECT extrinsic_calibration_id FROM captures WHERE id = ?)",
+        (capture_id, capture_id))
+
+
+def keep_origin(conn: sqlite3.Connection, capture_id: str) -> None:
+    """Write onto the calibrations of a capture what is read from the capture and from its
+    wand solve records, so that it stays when they are deleted. The caller commits."""
+    for found in calibrations_of_capture(conn, capture_id):
+        if found.source_capture_id != capture_id:
+            continue
+        conn.execute(
+            "UPDATE extrinsic_calibrations SET source_capture_id = ?, source_capture_label = ?,"
+            " source_start_s = ?, source_end_s = ?, floor = ?, provisional = ? WHERE id = ?",
+            (capture_id, found.source_capture, found.start_s, found.end_s, found.floor,
+             found.provisional, found.calibration_id))
+        record = conn.execute(
+            "SELECT diagnostics_json FROM wand_extrinsic_candidates"
+            " WHERE extrinsic_calibration_id = ?", (found.calibration_id,)).fetchone()
+        if record is None:
+            continue
+        for label, fit in held_out_px(_solve(record[0])).items():
+            conn.execute(
+                "UPDATE extrinsic_entries SET fit_px = ? WHERE fit_px IS NULL"
+                " AND extrinsic_calibration_id = ? AND camera_instance_id IN"
+                " (SELECT id FROM camera_instances WHERE label = ?)",
+                (fit, found.calibration_id, label))
 
 
 @dataclass(frozen=True)

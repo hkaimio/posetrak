@@ -171,11 +171,13 @@ def _resolve_plan(
     p.detection_run_ids = set(anchor.detection_ids)
     p.tracking_run_ids  = set(anchor.tracking_run_ids)
 
-    # Empty anchor = export everything reachable
+    # Empty anchor = export everything: also the calibrations that no capture or run refers to
     if anchor.is_empty():
         for table, ids in (("captures", p.capture_ids), ("trials", p.trial_ids),
                            ("detection_runs", p.detection_run_ids),
-                           ("tracking_runs", p.tracking_run_ids)):
+                           ("tracking_runs", p.tracking_run_ids),
+                           ("mocap_sessions", p.session_ids),
+                           ("extrinsic_calibrations", p.extrinsic_cal_ids)):
             ids |= {r[0] for r in _read(src, table, f"SELECT id FROM {table}", set(), skip)}
 
     # ── Phase 1: Walk DOWN from captures/trials based on scope ──────────────
@@ -390,6 +392,8 @@ def prepare_transfer(src, anchor, scope, *, skip_tables=frozenset(), include_cac
 
     selection = _resolve_plan(src, anchor, scope, frozenset(skip_tables))
     fields = [("captures", "capture_ids")]
+    if anchor.is_empty():
+        fields += [("mocap_sessions", "session_ids"), ("extrinsic_calibrations", "extrinsic_cal_ids")]
     if scope != ExportScope.CAPTURE_ONLY:
         fields.append(("trials", "trial_ids"))
     if scope in (ExportScope.DETECTION_ONLY, ExportScope.FULL):

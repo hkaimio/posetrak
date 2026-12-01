@@ -23,7 +23,7 @@ NOT_REFERENCES = {
     # A calibration outlives the capture it was calculated from and keeps naming it.
     "source_capture_id",
 }
-# Referred rows that a deletion leaves, or removes only when nothing else uses them.
+# Referred rows that a deletion always leaves.
 KEPT_PARENTS = {"extrinsic_calibrations"}
 
 
@@ -125,11 +125,13 @@ def test_deletes_what_belongs_to_the_item_and_nothing_else(conn, kind, item):
     assert done == planned and done.deleted[kind.value] >= 1
     assert _dangling(conn) == []
     assert _of_capture(after, "B") == _of_capture(before, "B")
+    for table in ("extrinsic_calibrations", "extrinsic_entries"):
+        assert len(after[table]) == len(before[table]), table
     removed = {t: len(before[t]) - len(after[t]) for t in before if len(before[t]) != len(after[t])}
     if kind == Kind.CAPTURE:
-        # The wand result's camera positions go with it; shared rows stay.
-        assert removed.pop("extrinsic_calibrations") == 1 and removed.pop("extrinsic_entries") == 1
-        assert all(rows == [] for rows in _of_capture(after, "A").values())
+        # Camera calibrations stay and keep naming the capture; shared rows stay too.
+        left = {t for t, rows in _of_capture(after, "A").items() if rows}
+        assert left == {"extrinsic_calibrations", "extrinsic_entries"}
     assert removed == {t: n for t, n in done.deleted.items() if n}
 
 
@@ -168,16 +170,6 @@ def test_a_detection_run_keeps_what_others_took_from_it(conn):
     assert _column(conn, "SELECT detection_run_id FROM pose_observations"
                          " WHERE sequence_id='A-sequence2'") == [None]
     assert "A-seg" in _column(conn, "SELECT id FROM seg_quality_runs")
-
-
-def test_camera_positions_in_use_elsewhere_stay(conn):
-    conn.execute("UPDATE captures SET extrinsic_calibration_id='A-wand' WHERE id='B-capture'")
-    conn.commit()
-
-    delete(conn, Kind.CAPTURE, "A-capture")
-
-    assert "A-wand" in _column(conn, "SELECT id FROM extrinsic_calibrations")
-    assert _dangling(conn) == []
 
 
 @pytest.mark.parametrize("kind, item, words", [

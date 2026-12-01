@@ -24,7 +24,7 @@ from posetrak.db.trial_export import (
 )
 from posetrak.db.wand_candidates import store_wand_candidate, unknown_up_warning
 
-from .transfer_fixture import insert
+from .transfer_fixture import insert, make_fixture
 
 _POSE = (struct.pack("<9d", *np.eye(3).reshape(-1)), struct.pack("<3d", 0, 0, 0))
 
@@ -173,19 +173,70 @@ def test_an_imported_file_has_a_time_and_no_source(conn, tmp_path):
     assert (found.source_capture, found.floor, found.provisional, found.fit_px) == (None,) * 4
 
 
-def test_deleting_the_source_capture_keeps_a_calibration_in_use_elsewhere(conn):
+def test_deleting_a_capture_keeps_all_its_calibrations(conn):
     used, unused = _wand(conn, frame="camera-origin"), _wand(conn)
+    imported = _imported(conn)  # no source: only the capture that uses it refers to it
+    use_calibration(conn, "a", imported, cameras_not_moved=True)
     use_calibration(conn, "b", used, cameras_not_moved=True, allow_provisional=True)
     _run(conn, "r1", "b", used)
-    delete(conn, Kind.CAPTURE, "a")
-    assert [c.calibration_id for c in calibrations_for_capture(conn, "b")] == [used]
-    found = calibration_for_capture(conn, "b", used)
-    assert (found.source_capture, found.source_present, found.start_s) == ("Capture A", False, 2.0)
-    assert (found.floor, found.provisional, found.fit_px) == (False, True, 4.0)
+    # As a result imported from an older database: its origin is in the solve record only.
+    conn.execute("UPDATE extrinsic_calibrations SET source_capture_id=NULL,"
+                 " source_capture_label=NULL, source_start_s=NULL, source_end_s=NULL, floor=NULL,"
+                 " provisional=NULL WHERE id=?", (unused,))
+    conn.execute("UPDATE extrinsic_entries SET fit_px=NULL WHERE extrinsic_calibration_id=?",
+                 (unused,))
+    conn.execute("UPDATE captures SET label='Calibration take' WHERE id='a'")
+    conn.commit()
+
+    planned = delete(conn, Kind.CAPTURE, "a", dry_run=True)
+    assert len(planned.kept_calibrations) == 3
+    assert delete(conn, Kind.CAPTURE, "a") == planned
+
+    found = {c.calibration_id: c for c in calibrations_for_capture(conn, "b")}
+    assert set(found) == {used, unused, imported}
+    for key, floor in ((used, False), (unused, True)):
+        kept = found[key]
+        assert (kept.source_capture, kept.source_present, kept.start_s, kept.end_s) == (
+            "Calibration take", False, 2.0, 5.0)
+        assert (kept.floor, kept.provisional, kept.fit_px) == (floor, True, 4.0)
     assert unknown_up_warning(conn, "r1")
-    assert conn.execute("SELECT COUNT(*) FROM extrinsic_entries "
-                        "WHERE extrinsic_calibration_id=?", (unused,)).fetchone()[0] == 0
+    use_calibration(conn, "b", unused, replace=True, cameras_not_moved=True,
+                    allow_provisional=True)
     assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_an_export_of_everything_carries_calibrations_nothing_refers_to(conn, path, tmp_path):
+    key = _wand(conn)
+    delete(conn, Kind.CAPTURE, "a")
+    source = open_source_readonly(path)
+    exported = create_session(tmp_path / "exported.db")
+    export_trials(source, exported, AnchorSpec(), scope=ExportScope.FULL)
+    imported = create_session(tmp_path / "imported.db")
+    import_trials(exported, imported)
+    for result in (exported, imported):
+        found = calibration_for_capture(result, "b", key)
+        assert (found.source_capture, found.fit_px, found.covered) == ("Capture A", 4.0, 2)
+        assert not result.execute("PRAGMA foreign_key_check").fetchall()
+        result.close()
+    source.close()
+
+
+def test_a_wand_timed_export_of_everything_carries_them_too(tmp_path):
+    fixture = make_fixture(tmp_path / "source.db")
+    conn = open_session(fixture.path)
+    with conn:
+        unused = insert_calibration(
+            conn, session_id="session", method="auto-sift",
+            positions=[CameraPosition("camera0", *_POSE)])
+    conn.close()
+    source = open_source_readonly(fixture.path)
+    exported = create_session(tmp_path / "exported.db")
+    export_trials(source, exported, AnchorSpec(), scope=ExportScope.FULL)
+    assert exported.execute("SELECT COUNT(*) FROM extrinsic_entries "
+                            "WHERE extrinsic_calibration_id=?", (unused,)).fetchone()[0] == 1
+    assert not exported.execute("PRAGMA foreign_key_check").fetchall()
+    exported.close()
+    source.close()
 
 
 def test_export_of_the_capture_that_uses_it_carries_the_origin(conn, path, tmp_path):

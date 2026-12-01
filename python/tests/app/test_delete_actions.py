@@ -142,6 +142,17 @@ def test_no_deletes_nothing_and_yes_deletes_the_item(window, item_id, action, ta
     assert _count(window, "captures", "B-capture") == 1
 
 
+def test_deleting_a_capture_names_the_calibrations_it_keeps(window):
+    asked = _menu_delete(window, "A-capture", "Delete capture", QMessageBox.StandardButton.Yes)
+
+    text = asked[0]
+    kept = text.split("Camera calibrations kept, for any capture to use:")[1]
+    assert kept.count("• ") == 2  # its wand result and the calibration it uses
+    assert "the floor of those calibrations can then no longer be chosen again" in kept
+    assert "wand calibration results" not in text
+    assert _count(window, "extrinsic_calibrations", "A-wand") == 1
+
+
 def test_a_failure_is_told_in_the_window(window):
     window.session_conn.execute(
         "CREATE TRIGGER refuse BEFORE DELETE ON tracking_runs BEGIN SELECT RAISE(ABORT, 'not today'); END")

@@ -22,7 +22,6 @@ _ALSO_DELETED = {
     "pose_observation_sequences": "persons and objects of detection runs",
     "tracking_runs": "tracking runs",
     "sync_configs": "timing solutions",
-    "wand_extrinsic_candidates": "wand calibration results",
     "capture_persons": "persons of the capture",
     "capture_objects": "objects of the capture",
 }
@@ -52,6 +51,13 @@ def confirmation_text(kind: Kind, name: str, plan: Deletion) -> str:
         lines = [f"• {noun}: {found[table]}" for table, noun in nouns.items() if found.get(table)]
         if lines:
             parts.append("\n".join([heading, *lines]))
+    if plan.kept_calibrations:
+        lines = [f"• {name}" for name in plan.kept_calibrations]
+        parts.append("\n".join(["Camera calibrations kept, for any capture to use:", *lines]))
+        if plan.deleted.get("wand_extrinsic_candidates"):
+            parts.append("The records of this capture's wand solves are deleted: the floor of "
+                         "those calibrations can then no longer be chosen again, and the details "
+                         "of the solves are lost.")
     parts.append("This cannot be undone.")
     return "\n\n".join(parts)
 

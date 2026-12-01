@@ -395,7 +395,8 @@ CREATE TABLE IF NOT EXISTS tracking_runs (
     ran_at                   TEXT NOT NULL,
     -- version and build time of the tracker binary that produced the run
     posetrak_version         TEXT NOT NULL,
-    -- JSON array of the camera labels that took part in the run (the order is the camera index in the result blobs)
+    -- JSON array of the run's camera labels, sorted: the cameras with observations for any subject tracked
+    -- together (the order is the camera index in the result blobs and in the tracker config's camera lists)
     active_camera_ids        TEXT NOT NULL,
     -- JSON array of the marker names of the skeleton (the column order of the marker-indexed blobs)
     marker_names             TEXT NOT NULL,

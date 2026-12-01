@@ -952,7 +952,10 @@ this by 60–70% in practice given the NaN-heavy sparse structure.
 - BLOB byte layout is under application control → explicit, self-documenting
 - Foreign key constraints enforce referential integrity
 - WAL mode gives safe concurrent reads (e.g. GUI + tracker at same time)
-- `PRAGMA user_version` enables forward-compatible schema migration
+- `PRAGMA user_version` enables forward-compatible schema migration. Migrations are one way, so
+  before the first one the opener copies the database beside itself
+  (`<name>.v<old version>-backup.db`, numbered if that name is taken), logs the path, and does not
+  upgrade if the copy fails
 
 **Cons:**
 - obs_result BLOBs are large for high-fps multi-camera runs; compression recommended

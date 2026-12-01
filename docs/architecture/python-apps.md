@@ -78,7 +78,7 @@ Key command groups:
 
 | Command | Purpose |
 |---|---|
-| `posetrak session` | Create sessions, import a project YAML, clone camera intrinsics from another session/registry (`add-camera`) |
+| `posetrak session` | Create sessions, edit their location and notes, import a project YAML, clone camera intrinsics from another session/registry (`add-camera`) |
 | `posetrak trial` | Create, list, show trials; extract per-camera video clips for a time range (`export-video`) |
 | `posetrak capture` | List and show captures |
 | `posetrak video` | List, locate, and relocate video files |

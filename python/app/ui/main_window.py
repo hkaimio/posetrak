@@ -14,12 +14,16 @@ from typing import Optional
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -37,7 +41,9 @@ from posetrak.db.db import (
     create_session,
     open_registry,
     open_session,
+    read_mocap_session,
     seed_bundled_defaults,
+    update_mocap_session,
 )
 from app.ui.about import show_about
 from app.ui.session_tree import SessionTreeWidget
@@ -45,6 +51,36 @@ from app.ui.session_tree import SessionTreeWidget
 _MAX_RECENT = 8
 _SETTINGS_ORG = "posetrak"
 _SETTINGS_APP = "posetrak-ui"
+
+
+class SessionDetailsDialog(QDialog):
+    """Location and notes of a session."""
+
+    def __init__(self, parent=None, *, title: str, location: str = "", notes: str = "") -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(480, 260)
+        self.location_edit = QLineEdit(location)
+        self.location_edit.setPlaceholderText("Studio, gym, outdoors… (optional)")
+        self.notes_edit = QPlainTextEdit(notes)
+        self.notes_edit.setPlaceholderText("Optional notes about this session")
+        self.notes_edit.setTabChangesFocus(True)
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        form = QFormLayout(self)
+        form.addRow("Location:", self.location_edit)
+        form.addRow("Notes:", self.notes_edit)
+        form.addRow(self.buttons)
+
+    @property
+    def location(self) -> str:
+        return self.location_edit.text().strip()
+
+    @property
+    def notes(self) -> str:
+        return self.notes_edit.toPlainText().strip()
 
 
 class MainWindow(QMainWindow):
@@ -219,6 +255,11 @@ class MainWindow(QMainWindow):
         self._new_capture_act.triggered.connect(self._launch_capture_wizard)
         session_menu.addAction(self._new_capture_act)
 
+        self._session_details_act = QAction("Session &details…", self)
+        self._session_details_act.setEnabled(False)
+        self._session_details_act.triggered.connect(self._on_session_details)
+        session_menu.addAction(self._session_details_act)
+
         self._manage_skeletons_act = QAction("Manage &skeletons…", self)
         self._manage_skeletons_act.setEnabled(False)
         self._manage_skeletons_act.triggered.connect(self._on_manage_skeletons)
@@ -289,15 +330,33 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             ) != QMessageBox.StandardButton.Yes:
                 return
-            p.unlink()
+        details = SessionDetailsDialog(self, title="New session")
+        if details.exec() != QDialog.DialogCode.Accepted:
+            return
         try:
+            p.unlink(missing_ok=True)
             conn = create_session(p)
-            create_mocap_session(conn)
+            create_mocap_session(conn, location=details.location, notes=details.notes)
             seed_bundled_defaults(conn)
         except Exception as exc:
             QMessageBox.critical(self, "Cannot create session", str(exc))
             return
         self._set_session(conn, p)
+
+    def _on_session_details(self) -> None:
+        if self._session_conn is None or self._session_id is None:
+            return
+        info = read_mocap_session(self._session_conn, self._session_id)
+        dlg = SessionDetailsDialog(
+            self, title="Session details", location=info.location, notes=info.notes)
+        # A failed write brings the dialog back with what was typed.
+        while dlg.exec() == QDialog.DialogCode.Accepted:
+            try:
+                update_mocap_session(self._session_conn, self._session_id,
+                                     location=dlg.location, notes=dlg.notes)
+                return
+            except (sqlite3.Error, ValueError) as exc:
+                QMessageBox.critical(self, "Cannot save session details", str(exc))
 
     def _on_open_session(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -325,6 +384,7 @@ class MainWindow(QMainWindow):
         self._reload_act.setEnabled(True)
         self._new_capture_act.setEnabled(True)
         self._manage_skeletons_act.setEnabled(True)
+        self._session_details_act.setEnabled(self._session_id is not None)
         self._empty_label.setText(
             "Select a capture, trial or run in the list on the left, or add a new capture.")
         self._empty_capture_btn.show()

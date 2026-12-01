@@ -18,6 +18,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -3434,6 +3435,48 @@ def create_mocap_session(
             (session_id, recorded_at, location, notes),
         )
     return session_id
+
+
+@dataclass(frozen=True)
+class MocapSession:
+    """What a ``mocap_sessions`` row says about a session."""
+
+    recorded_at: str  # ISO date or datetime
+    location: str  # "" when none is stored
+    notes: str  # "" when none are stored
+
+
+def read_mocap_session(session: sqlite3.Connection, session_id: str) -> MocapSession:
+    """Return the session *session_id*; raise ValueError if there is none."""
+    row = session.execute(
+        "SELECT recorded_at, location, notes FROM mocap_sessions WHERE id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Session not found: {session_id}")
+    return MocapSession(row[0], row[1] or "", row[2] or "")
+
+
+def update_mocap_session(
+    session: sqlite3.Connection,
+    session_id: str,
+    *,
+    location: str | None = None,
+    notes: str | None = None,
+) -> None:
+    """Change the location and notes of a session.
+
+    An argument left as None keeps the stored value; "" clears it. Raises
+    ValueError if there is no session *session_id*.
+    """
+    with session:
+        changed = session.execute(
+            "UPDATE mocap_sessions SET location = COALESCE(?, location), "
+            "notes = COALESCE(?, notes) WHERE id = ?",
+            (location, notes, session_id),
+        ).rowcount
+    if not changed:
+        raise ValueError(f"Session not found: {session_id}")
 
 
 def add_session_camera(

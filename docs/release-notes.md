@@ -113,8 +113,9 @@ when neither the trial nor the capture has a default of its own.
   export instead of producing a partial file; `--skip-tables` leaves it out. With
   `--sync-registry`, the registry is written separately from the session.
 - Deleting in the session tree now also deletes what depends on the item. The question lists it,
-  names the manual work that goes with it, and defaults to **No**. A running tracking run, and
-  anything that includes data of a chaptered recording, cannot be deleted.
+  names the manual work that goes with it, and defaults to **No**. Anything that includes a
+  detection or tracking run that is still running, or data of a chaptered recording, cannot be
+  deleted.
 
 ## The application
 

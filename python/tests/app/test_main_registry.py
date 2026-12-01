@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Which registry the application uses, and choosing one in it."""
 import os
+import sqlite3
 import sys
 
 import pytest
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import QMessageBox
 from app.ui import main as ui_main
 from app.ui import main_window
 from app.ui.main_window import MainWindow, startup_registry
+from posetrak.db import db
 from posetrak.db.db import create_mocap_session, create_registry, create_session
 
 ENV = "POSETRAK_REGISTRY"
@@ -216,6 +218,86 @@ def test_a_named_registry_is_not_replaced_in_the_window(user, monkeypatch):
     assert "It is set by --registry" in told[0]
     assert "first.db" in window._registry_label.text() and _remembered() is None
     window.close()
+
+
+def _older_registry(path):
+    conn = create_registry(path)
+    conn.execute(f"PRAGMA user_version = {db.REGISTRY_SCHEMA_VERSION - 1}")
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _copy_of(path):
+    return str(path.with_name(f"{path.stem}.v{db.REGISTRY_SCHEMA_VERSION - 1}-backup.db"))
+
+
+def _notices(monkeypatch):
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: shown.append(a[2]))
+    return shown
+
+
+@pytest.mark.parametrize("how", ["argument", "remembered", "asked"])
+def test_start_says_where_the_copy_of_an_upgraded_registry_is(user, monkeypatch, how):
+    old = _older_registry(user / "old.db")
+    argv = ["posetrak-ui"]
+    if how == "argument":
+        argv += ["--registry", str(old)]
+    elif how == "remembered":
+        main_window.QSettings().setValue("registry_path", str(old))
+    _answer(monkeypatch, "Open existing\u2026", file=old)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication", lambda argv: _Application())
+    monkeypatch.setattr(sys, "argv", argv)
+    windows = []
+    monkeypatch.setattr(MainWindow, "show", lambda self: windows.append(self))
+    notices = _notices(monkeypatch)
+
+    assert ui_main.main() == 0
+
+    assert len(notices) == 1 and _copy_of(old) in notices[0]
+    windows[0].close()
+
+
+def test_the_menu_says_where_the_copy_of_an_upgraded_registry_is(user, monkeypatch):
+    old = _older_registry(user / "old.db")
+    window = MainWindow(create_registry(user / "first.db"))
+    _answer(monkeypatch, "Open existing\u2026", file=old)
+    notices = _notices(monkeypatch)
+
+    _menu(window)
+
+    assert len(notices) == 1 and _copy_of(old) in notices[0]
+    window.close()
+
+
+@pytest.mark.parametrize("how", ["argument", "remembered", "asked"])
+def test_a_failed_upgrade_names_the_copy_with_the_error(user, monkeypatch, how):
+    old = _older_registry(user / "old.db")
+    argument = str(old) if how == "argument" else None
+    if how == "remembered":
+        main_window.QSettings().setValue("registry_path", str(old))
+    buttons = {"argument": [], "remembered": ["Cancel"], "asked": ["Open existing\u2026", "Cancel"]}
+    asked, errors = _answer(monkeypatch, *buttons[how], file=old)
+
+    def broken(conn):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    last = db.REGISTRY_SCHEMA_VERSION
+    monkeypatch.setattr(db, f"_migrate_registry_v{last - 1}_to_v{last}", broken)
+    announced = []
+
+    if how == "argument":
+        with pytest.raises(ValueError) as stop:
+            startup_registry(argument, on_backup=announced.append)
+        told = str(stop.value)
+        # the caller appends the copies to the message itself
+        assert [str(p) for p in announced] == [_copy_of(old)]
+    else:
+        assert startup_registry(on_backup=announced.append) is None
+        told = asked[0] if how == "remembered" else errors[0]
+        assert announced == [] and _copy_of(old) in told
+    assert "disk I/O error" in told
 
 
 class _Application:

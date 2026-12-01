@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
 
@@ -50,6 +51,7 @@ from posetrak.db.db import (
 )
 from app.ui.about import show_about
 from app.ui.session_tree import SessionTreeWidget
+from app.ui.upgrade_notice import backup_text, show_upgrade_notice
 
 _MAX_RECENT = 8
 _SETTINGS_ORG = "posetrak"
@@ -151,17 +153,19 @@ class MainWindow(QMainWindow):
             self._remove_recent(str(path))
             return False
 
+        backups: list[Path] = []
         try:
-            conn = open_session(path)
+            conn = open_session(path, on_backup=backups.append)
         except Exception as exc:
             QMessageBox.critical(
                 self,
                 "Cannot open session",
-                f"Failed to open session database:\n{exc}",
+                f"Failed to open session database:\n{exc}\n\n{backup_text(backups)}".rstrip(),
             )
             return False
 
         self._set_session(conn, path)
+        show_upgrade_notice(self, backups)
         return True
 
     # ------------------------------------------------------------------
@@ -337,7 +341,8 @@ class MainWindow(QMainWindow):
                 f"{in_use}\n\nIt is set by {self._registry_source}, which takes priority "
                 "over a choice made here. Start posetrak without it to choose another.")
             return
-        conn = ask_registry(self, in_use)
+        backups: list[Path] = []
+        conn = ask_registry(self, in_use, on_backup=backups.append)
         if conn is None:
             return
         from app.ui.content_panels import CapturePanel
@@ -353,6 +358,7 @@ class MainWindow(QMainWindow):
         self._show_registry()
         if capture_id:
             self._show_capture(capture_id)
+        show_upgrade_notice(self, backups)
 
     # ------------------------------------------------------------------
     # Private — save
@@ -727,16 +733,27 @@ def _path_key(path: Path) -> str:
     return hashlib.sha1(str(path).encode()).hexdigest()[:16]
 
 
-def open_or_create_registry(path: Path) -> sqlite3.Connection:
-    """Open the registry at *path*, creating it (and parent dirs) if absent."""
+def open_or_create_registry(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
+    """Open the registry at *path*, creating it (and parent dirs) if absent.
+
+    *on_backup* gets the path of the copy made before an older registry is upgraded.
+    """
     if path.exists():
-        return _open_existing_registry(path)
+        return _open_existing_registry(path, on_backup=on_backup)
     return create_registry(path)
 
 
-def _open_existing_registry(path: Path) -> sqlite3.Connection:
+def _open_existing_registry(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
     check_registry_file(path)
-    return open_registry(path)
+    return open_registry(path, on_backup=on_backup)
+
+
+def _create_new_registry(path: Path, *, on_backup=None) -> sqlite3.Connection:
+    return create_registry(path)  # nothing older to copy
 
 
 def _registry_file(conn: sqlite3.Connection) -> str:
@@ -748,33 +765,58 @@ def follow_registry(conn: sqlite3.Connection) -> None:
     os.environ[_REGISTRY_ENV] = _registry_file(conn)
 
 
-def startup_registry(argument: str | None = None) -> tuple[sqlite3.Connection, str] | None:
+def startup_registry(
+    argument: str | None = None, *, on_backup: Callable[[Path], None] | None = None
+) -> tuple[sqlite3.Connection, str] | None:
     """The registry to start with, and what set it ("" for the user's own choice).
 
     ``--registry`` (*argument*) comes first, then ``POSETRAK_REGISTRY``, then the
     registry the user chose earlier. With none of these, or when the chosen one
     cannot be opened, the user is asked; None means that nothing was chosen.
+    *on_backup* gets the path of the copy made before an older registry is upgraded.
     """
     for source, named in (("--registry", argument),
                           (_REGISTRY_ENV, os.environ.get(_REGISTRY_ENV))):
         if named:
             path = Path(named).absolute()
             try:
-                return open_or_create_registry(path), source
+                return open_or_create_registry(path, on_backup=on_backup), source
             except Exception as exc:
                 raise ValueError(f"{path} (set by {source})\n{exc}") from exc
     message = "Choose the registry for posetrak to use."
     chosen = QSettings(_SETTINGS_ORG, _SETTINGS_APP).value(_REGISTRY_SETTING)
     if chosen:
         try:
-            return _open_existing_registry(Path(chosen)), ""
+            return _reporting_copies(_open_existing_registry, Path(chosen), on_backup), ""
         except Exception as exc:
             message = f"The registry you chose cannot be opened:\n{chosen}\n{exc}"
-    conn = ask_registry(None, message)
+    conn = ask_registry(None, message, on_backup=on_backup)
     return None if conn is None else (conn, "")
 
 
-def ask_registry(parent: QWidget | None, message: str) -> sqlite3.Connection | None:
+def _reporting_copies(opener, path: Path, on_backup) -> sqlite3.Connection:
+    """Open a registry, passing on the copies made only if that succeeds.
+
+    The message of a failure names them, so that a copy is not announced as that of
+    an upgraded database when the database could not be opened.
+    """
+    copies: list[Path] = []
+    try:
+        conn = opener(path, on_backup=copies.append)
+    except Exception as exc:
+        if not copies:
+            raise
+        raise ValueError(f"{exc}\n\n{backup_text(copies)}") from exc
+    for copy in copies:
+        if on_backup is not None:
+            on_backup(copy)
+    return conn
+
+
+def ask_registry(
+    parent: QWidget | None, message: str, *,
+    on_backup: Callable[[Path], None] | None = None,
+) -> sqlite3.Connection | None:
     """Let the user choose or create a registry; open it and remember the choice.
 
     Returns None, having written nothing, when the user cancels.
@@ -805,13 +847,13 @@ def ask_registry(parent: QWidget | None, message: str) -> sqlite3.Connection | N
                 parent, "Create registry database", str(Path.home() / "registry.db"),
                 "SQLite databases (*.db);;All files (*)",
                 options=QFileDialog.Option.DontConfirmOverwrite)
-            opener = create_registry
+            opener = _create_new_registry
         else:
             return None
         if not name:
             continue
         try:
-            conn = opener(Path(name).absolute())
+            conn = _reporting_copies(opener, Path(name).absolute(), on_backup)
         except Exception as exc:
             QMessageBox.critical(parent, "Cannot use this registry", f"{name}\n{exc}")
             continue

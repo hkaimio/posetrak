@@ -39,8 +39,8 @@ the same instant.
   rate, which is what lets that camera line up with the others.
 - **A video is labelled with the wrong camera** — do not swap the file
   paths between the capture's videos: the sync points belong to each video
-  row and would stay with the wrong file. Use the capture panel's
-  **Cameras…** button (or `posetrak capture reassign-camera --capture ID
+  row and would stay with the wrong file. Use **Fix camera assignment…** in the
+  capture page's **Advanced** section (or `posetrak capture reassign-camera --capture ID
   --assign VIDEO=CAMERA`, repeated to exchange two videos' cameras). The
   video keeps its file, frame range and sync points; the camera and, for a
   camera of another model, its mode and intrinsics change. If detection or

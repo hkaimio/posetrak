@@ -22,7 +22,16 @@ import click
 
 from posetrak.cli._camera import resolve_camera_instance
 from posetrak.cli._output import fail, print_table
-from posetrak.db.db import create_session, generate_id, open_session, resolve_id_prefix
+from posetrak.db.db import (
+    REGISTRY_SCHEMA_VERSION,
+    SESSION_SCHEMA_VERSION,
+    create_session,
+    generate_id,
+    get_schema_version,
+    open_registry,
+    open_session,
+    resolve_id_prefix,
+)
 from posetrak.db.trial_export import (
     AnchorSpec,
     ExportScope,
@@ -691,6 +700,10 @@ def cmd_import(
     is imported (full scope) unless anchor flags narrow the selection.
     Anchor IDs accept a unique prefix (first 8 characters suffice).
 
+    A session (and, with --sync-registry, a registry) made by an older version
+    is upgraded first, after a copy of it is saved beside it. A dry run
+    upgrades nothing.
+
     Examples:
 
         posetrak -s session.db import backup.db --dry-run
@@ -713,9 +726,11 @@ def cmd_import(
     dst_registry = None
     try:
         anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, ())
-        dst_session = _open_transfer_destination(session_path, readonly=dry_run)
+        dst_session = _open_import_destination(
+            session_path, open_session, SESSION_SCHEMA_VERSION, dry_run=dry_run)
         if sync_registry:
-            dst_registry = _open_transfer_destination(registry_path, readonly=dry_run)
+            dst_registry = _open_import_destination(
+                registry_path, open_registry, REGISTRY_SCHEMA_VERSION, dry_run=dry_run)
         click.echo(f"Source:  {source}", err=True)
         click.echo(f"Session: {session_path}", err=True)
         if sync_registry:
@@ -755,14 +770,36 @@ def _echo_notes(result) -> None:
             click.echo(f"  {note}", err=True)
 
 
-def _open_transfer_destination(path, *, readonly=False):
-    """Inspect or write an existing DB without implicit migrations or journal changes."""
+def _open_import_destination(path, upgrading_open, current_version, *, dry_run):
+    """Open an existing database to import into, upgrading an older one first.
+
+    A database that needs no upgrade keeps its journal mode. A dry run writes
+    nothing, so for an older database it returns None: the rows are then only
+    counted.
+    """
     import sqlite3
-    uri = Path(path).resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rw")
-    connection = sqlite3.connect(uri, uri=True)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys=ON")
-    return connection
+    uri = Path(path).resolve().as_uri() + ("?mode=ro" if dry_run else "?mode=rw")
+
+    def connect():
+        connection = sqlite3.connect(uri, uri=True)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        return connection
+
+    connection = connect()
+    version = get_schema_version(connection)
+    if not 1 <= version < current_version:
+        return connection
+    connection.close()
+    if dry_run:
+        click.echo(
+            f"{path} has schema version {version}: import saves a copy of it and upgrades "
+            f"it to {current_version}. This dry run does not compare against its rows.",
+            err=True,
+        )
+        return None
+    upgrading_open(Path(path)).close()
+    return connect()
 
 
 def _publish_export(connection, staged, destination):

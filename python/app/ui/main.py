@@ -60,16 +60,20 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from app.ui.main_window import MainWindow, follow_registry, startup_registry
+    from app.ui.upgrade_notice import backup_text, show_upgrade_notice
 
     app = QApplication(sys.argv)
     app.setApplicationName("posetrak-ui")
     app.setOrganizationName("posetrak")
     args, _ = _parser("posetrak-ui").parse_known_args()
 
+    backups: list[Path] = []
     try:
-        registry = startup_registry(args.registry)
+        registry = startup_registry(args.registry, on_backup=backups.append)
     except ValueError as exc:
-        QMessageBox.critical(None, "Cannot open the registry", str(exc))
+        QMessageBox.critical(
+            None, "Cannot open the registry", f"{exc}\n\n{backup_text(backups)}".rstrip()
+        )
         return 1
     if registry is None:
         return 0
@@ -77,6 +81,7 @@ def main() -> int:
     window = MainWindow(*registry)
 
     window.show()
+    show_upgrade_notice(window, backups)
 
     # CLI arg takes priority; otherwise reopen the last-used session.
     if args.session:

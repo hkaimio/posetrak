@@ -122,13 +122,19 @@ when neither the trial nor the capture has a default of its own.
 ### Starting and sessions
 
 - The setup wizard is gone; `posetrak-setup [session.db]` starts the main application.
-- The application no longer has fields for a session's **location and notes**, or a summary of a
-  session when it is opened. Use `posetrak --session NEW.db session create --location "…"
-  --notes "…"` when creating one, and `posetrak --session X.db session list` / `session show` /
-  `capture list` to read them.
-- A registry cannot be chosen or created in a window. The application uses the file named by
-  `POSETRAK_REGISTRY` (new: before, the application ignored it), else the default, and creates it
-  if missing.
+- Creating a session database asks for the session's **location and notes**. Session >
+  Session details shows them with the recorded date and the number of captures, and changes
+  them. It is not shown by itself when a session is opened. On the command line:
+  `posetrak --session X.db session edit ID --location "…" --notes "…"`.
+- **Choosing the registry.** The application uses the one given with `--registry PATH`, else
+  the one named by `POSETRAK_REGISTRY` (new: before, the application ignored it), else the one
+  you chose before, else the default `~/.posetrak/registry.db`. It asks at start only when
+  there is no default registry either, or the remembered or default file cannot be opened: use
+  the default, open an existing file or create one. The answer is remembered per user; Cancel
+  ends the program and writes nothing.
+- The status bar names the registry in use. File > Registry changes it, unless `--registry` or
+  `POSETRAK_REGISTRY` set it. A session database picked as a registry is refused. The
+  `posetrak` command does not read the choice made in the application.
 
 ### Screens
 

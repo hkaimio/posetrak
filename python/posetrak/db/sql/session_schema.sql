@@ -79,6 +79,24 @@ CREATE TABLE IF NOT EXISTS wand_extrinsic_candidates (
     -- Immutable wand target geometry revision; references marker_body_definitions.id.
     marker_body_definition_id TEXT NOT NULL REFERENCES marker_body_definitions(id),
     -- Canonical JSON with selected stops, support mix, guard provenance, intrinsics, gauge and checks.
+    -- Key floor_observations.periods lists the stationary wand periods of the take. Per period: id
+    -- (1-based, time order), start_s and end_s (seconds on sync_config_id), usable and, when false,
+    -- reason; and per label of each camera in one of the period's intervals: frames (ledger frame ordinal and native pts of the scanned frame
+    -- nearest the middle), corners (per marker id four [x, y] distorted pixels of the oriented
+    -- frame, averaged over the period, null for a corner that was not still, no entry for a marker
+    -- without a still corner) and samples (per marker id, scanned frames showing it). A candidate
+    -- without floor_observations cannot have its floor chosen; its analysis has to be run again.
+    -- Key ground_frame with schema posetrak.wand-ground-frame.v2 (candidates made by choosing the
+    -- floor of a stored one): status "ready"; derived_from (parent candidate id);
+    -- operator_confirmed_flat; primary_period and secondary_periods (period ids); floor_reference
+    -- (the offset record and body_revision_id, the marker_body_definitions.id it came from);
+    -- plane (unit normal n and offset d in metres in the parent frame, height_sigma_m,
+    -- direction_sigma_deg); T_ground_from_parent (R, t in metres); stops (per selected period:
+    -- period_id, role, kind, height_residual_m, direction_difference_deg, rigid_fit_rms_m, flagged,
+    -- leave_one_out with up_change_deg and largest_camera_height_change_m, null for a single stop);
+    -- stop_spread_m (null for a single stop); warnings; floor_check (over the usable periods:
+    -- margin_m, poses_checked, below, warning, not_checked, scope); cameras (heights in metres and
+    -- optical-axis tilts in the ground frame).
     diagnostics_json TEXT NOT NULL,
     -- True when one or more camera intrinsics lack per-unit calibration.
     provisional INTEGER NOT NULL CHECK (provisional IN (0, 1)),

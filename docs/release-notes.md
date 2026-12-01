@@ -104,8 +104,13 @@ when neither the trial nor the capture has a default of its own.
   without asking, and a wand result could not replace another calibration.
 - The command `posetrak extrinsics use` does the same, with `--cameras-not-moved`, `--replace`
   and `--allow-provisional` as confirmations. `extrinsics list` shows each calibration's name and
-  source capture; its columns changed. `extrinsics import --shot`, `box-video --write`,
-  `anchor-rig --capture` and `reanchor --capture` still replace without asking.
+  source capture; its columns changed.
+- **`extrinsics import --shot`, `box-video --write`, `anchor-rig --capture` and
+  `reanchor --capture` take the same confirmations** and no longer replace a calibration
+  silently. Without a needed option the command stores the calibration, leaves the capture
+  unchanged, says so and exits with an error. Scripts that replace need `--replace`;
+  `import --shot` also needs `--cameras-not-moved`, because a file does not say when its
+  cameras were measured.
 - A calibration records the fit error of each camera, and a new one the time of day as well as
   the date. Older calibrations other than wand results show their source capture, fit error and
   floor as unknown.
@@ -137,10 +142,12 @@ when neither the trial nor the capture has a default of its own.
   names the manual work that goes with it, and defaults to **No**. Anything that includes a
   detection or tracking run that is still running, or data of a chaptered recording, cannot be
   deleted.
-- A calibration that another capture or a tracking run uses stays when the capture it was
-  calculated from is deleted. The floor of such a wand result can then no longer be chosen
-  again. Exporting a capture that uses a wand result of another capture also exports that
-  capture.
+- **Deleting a capture keeps its camera calibrations**, used or not, for other captures; the
+  question names them. For a wand result the record of its solve is deleted with the capture:
+  its floor can then no longer be chosen again, and the details of the solve (wand pauses,
+  checks other than the fit error per camera) are lost.
+- Exporting a capture that uses a wand result of another capture also exports that capture.
+  An export of everything carries every calibration, also those no capture uses.
 
 ## The application
 

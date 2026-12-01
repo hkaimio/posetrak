@@ -52,11 +52,17 @@ places only some of the cameras can be used, and tracking then uses those.
 On the command line, `posetrak extrinsics list` shows the calibrations and
 `posetrak extrinsics use ID --capture ID` gives a capture one; it asks for
 `--cameras-not-moved`, `--replace` and `--allow-provisional` where they apply.
+The commands that import or calculate a calibration for a capture (`import
+--shot`, `box-video --write`, `anchor-rig --capture`, `reanchor --capture`)
+take the same options. Without a needed one they store the calibration, leave
+the capture unchanged and print the command that assigns it.
 
-Deleting the capture a calibration was calculated from keeps it while another
-capture or a tracking run uses it. The floor of such a wand result can then no
-longer be chosen again. Exporting a capture that uses a wand result of another
-capture also exports that other capture.
+Deleting a capture keeps its calibrations, used or not, and the question names
+them. For a wand result the record of its solve is deleted with the capture, so
+its floor can no longer be chosen again and the details of the solve are lost.
+Exporting a capture that uses a wand result of another capture also exports that
+other capture. An export of everything (no `--capture`, `--trial` or other
+selection) carries every calibration.
 
 ## Concepts
 
@@ -370,7 +376,7 @@ posetrak --session session.db extrinsics box-video \
 
 This is a dry run: the table is printed and the exit status is non-zero on
 failure. Add `--write` to store the result as a new calibration and link it
-to the capture. Other options: `--world-z-offset METRES`,
+to the capture; if the capture already has one, add `--replace` too. Other options: `--world-z-offset METRES`,
 `--exclude-window-ts S,S,...` (times from a previous run's window list),
 `--min-window-corners N`, `--max-median-error PX`, `--rig-dict` (ArUco
 dictionary for box markers whose definition names none) and

@@ -131,7 +131,8 @@ A capture refers to the existing calibration; no copy and no new calibration is 
 - Without saved stage markers the application cannot tell whether the cameras have moved,
   so using the calibration asks one question that names the capture it was calculated from
   and the date (T).
-- With saved stage markers it does not ask. The application checks on its own.
+- With saved stage markers it does not ask. The application checks on its own. Until that
+  check exists, the question is asked also where stage markers are saved.
 
 ### The stage marker check
 
@@ -203,21 +204,23 @@ needs. Every method uses the same question.
   session any of its calibrations.
 - `tracking_runs.extrinsic_calibration_id` stores the calibration each run used, and the
   viewers read that one. Replacing a capture's calibration leaves earlier runs with theirs.
-- Deleting data keeps a calibration that a capture, a tracking run or a saved stage marker
-  still refers to. Deleting the source capture of a wand result that another capture uses
-  keeps the calibration with its origin and removes the solve record
-  (`wand_extrinsic_candidates`), so its floor can no longer be chosen again. A wand result
-  of the deleted capture that nothing refers to is deleted with it.
-- Session export carries the calibrations of captures and runs. Exporting a capture that
-  uses a wand result of another capture also carries that other capture, because the solve
-  record refers to it; a calibration of any other method travels without its source capture.
+- Deleting data never deletes a calibration: they are made for reuse. Deleting a capture
+  writes the origin of its calibrations onto them, names them in the question and removes
+  their wand solve records (`wand_extrinsic_candidates`): the floor of those results can no
+  longer be chosen again, and the wand pauses, held-out checks other than the per-camera
+  fit and the solve's timing and wand body are lost.
+- An export of everything carries every calibration. An export of a selection carries the
+  calibrations its captures and runs use, and those of its captures' wand results.
+  Exporting a capture that uses a wand result of another capture also carries that other
+  capture, because the solve record refers to it; a calibration of any other method travels
+  without its source capture.
 
 ### What is missing
 
 | Missing | Detail |
 |---|---|
 | Floor of other methods | only wand results record whether there is a floor; the others show "unknown" |
-| Replacing on the command line | `extrinsics use` and `extrinsics apply` ask for confirmation; `extrinsics import --shot`, `box-video --write`, `anchor-rig --capture`, `reanchor --capture` and `capture create --extrinsics` set a capture's calibration without asking |
+| Questions for a new capture | `capture create --extrinsics` gives a new capture a calibration without asking whether the cameras moved |
 | Confirmation of unverified lens calibration | asked each time a screen or command gives a capture such a calibration; only the source capture of a wand result records the answer |
 | Per-run choice | the tracker takes the capture's calibration at run time |
 | Names in an imported session | importing into a session where the same calibration has another name is refused for a wand-timed transfer, as for other edited rows |
@@ -575,7 +578,9 @@ The numbers are those the questions had.
 | 22 | With "segment first", the trial is created before the segmentation |
 | 23 | No new storage for marker or dot detections; a change to their detection reuses the existing design and is tested on real captures |
 | — | The floor screens are part of the camera positions step |
-| — | Replacing a calibration asks for confirmation and names the affected tracking runs |
+| — | Replacing a calibration asks for confirmation and names the affected tracking runs; commands take the confirmations as options |
+| — | Deleting a capture keeps every calibration |
+| — | An export keeps bringing the capture a wand result was solved from |
 
 ## 10. Open questions
 

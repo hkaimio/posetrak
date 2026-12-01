@@ -42,6 +42,14 @@ data and live outside the repository.
 These stay tools, not `posetrak` commands: they operate on labeled sets that
 only exist while a capture is being tuned.
 
+## Comparing detection runs
+
+`compare_detection_runs.py` compares the marker and dot rows of two runs per video and frame of the
+file (`rows`: before and after a change, or manual sync against a time map), detects a run's frame
+ranges again through both frame readers (`sources`), and says whether both readers number the frames
+of each timed video alike (`numbering`). Run it as `python -m tools.gt.compare_detection_runs` from
+`python/`.
+
 ## Keypoint candidates and pose-model picks
 
 A second harness scores the keypoints a pose pipeline picked per (camera, frame, keypoint), and tracking runs

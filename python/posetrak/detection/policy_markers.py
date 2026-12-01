@@ -59,7 +59,7 @@ def _frames_in_range(timeline, video_id: str, start_s: float, end_s: float) -> t
     return tuple(map(int, np.flatnonzero(np.isnan(times) | ((times >= start_s) & (times < end_s)))))
 
 
-def _native_frames(source, index, ordinals, origin: int) -> FrameSource:
+def native_frames(source, index, ordinals, origin: int) -> FrameSource:
     """Every n-th of *ordinals*, counted from frame *origin*, read from the verified source."""
     def every(n: int):
         wanted = [o for o in ordinals if (o - origin) % n == 0]
@@ -151,7 +151,7 @@ def run_native_markers(
                                      video.camera_id),
                     list(settings.marker_ids), settings.frame_step, cancelled,
                     video.camera_id in settings.dot_cameras, settings.dot_config,
-                    _native_frames(source, index, ordinals, origin),
+                    native_frames(source, index, ordinals, origin),
                     ordinals[-1] + 1 - ordinals[0],
                     sum((o - origin) % settings.frame_step == 0 for o in ordinals), progress,
                 )

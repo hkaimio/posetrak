@@ -6,12 +6,15 @@ import json
 import sqlite3
 
 import cv2
+import numpy as np
 import pytest
 
 from app.pose.finalise import finalise_object_to_db
 from posetrak.db.timed_observations import build_sync_job
 from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
+from posetrak.detection.frame_source import file_frame_numbers
 from posetrak.sync.job import ProducerBindingError
+from tools.gt.compare_detection_runs import check_numbering, compare, compare_sources, run_rows
 
 from . import native_marker_fixture as marker_fixture
 from .transfer_fixture import insert
@@ -158,3 +161,41 @@ def test_a_range_without_frames_creates_no_run(session):
     with pytest.raises(ValueError, match="No video frames"):
         pipeline.run()
     assert conn.execute("SELECT count(*) FROM detection_runs").fetchone()[0] == 0
+
+
+def test_the_comparison_tool_finds_the_readers_and_runs_alike(session):
+    conn, fixture = session
+    settings = dict(marker_ids=["10", "11", "12"], dictionary="DICT_4X4_1000", dot_background_mode="blacklist")
+    manual_run, _ = _rows(conn, "manual", **settings)
+    mapped_run, _ = _rows(conn, fixture.config_id, **settings)
+    said = []
+
+    assert compare(run_rows(conn, manual_run), run_rows(conn, mapped_run), out=said.append)
+    assert compare_sources(conn, mapped_run, out=said.append)
+    assert compare_sources(conn, manual_run, out=said.append)
+    assert check_numbering(conn, out=said.append)
+    assert sum("number 0 of 64 frames differently" in line for line in said) == 6
+
+
+def test_the_comparison_tool_reports_a_moved_dot_and_a_missing_frame(session):
+    conn, fixture = session
+    run, _ = _rows(conn, fixture.config_id, detect_coded=False, dot_background_mode="blacklist")
+    before = run_rows(conn, run)
+    after = dict(before)
+    first, second = sorted(after)[:2]
+    moved = np.frombuffer(after[first], dtype=np.float32).copy()
+    moved[1] += 0.5  # x of the first candidate, after the candidate count
+    after[first] = moved.tobytes()
+    del after[second]
+    said = []
+
+    assert not compare(before, after, out=said.append)
+    assert "1 only in A, 0 only in B, 1 differ" in said[0]
+    assert "position 1 up to 0.500 px, tracklet id 0" in said[0]
+
+
+def test_file_frame_numbers_differ_for_a_late_start():
+    times = np.arange(5) / 25
+
+    assert file_frame_numbers(times).tolist() == [0, 1, 2, 3, 4]
+    assert file_frame_numbers(times + 0.4).tolist() == [10, 11, 12, 13, 14]

@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 
 import av
+import numpy as np
 
 from posetrak.analysis.native_video import frame_rotation, rotate
 
@@ -34,6 +35,19 @@ def iter_frames(path: str, first_frame: int, last_frame: int, step: int = 1):
     _log.debug("iter_frames: opening %s", path)
     yield from _iter_frames_av(path, first_frame, last_frame, step)
     _log.debug("iter_frames: closed %s", path)
+
+
+def file_frame_numbers(times_s: np.ndarray) -> np.ndarray:
+    """The number ``iter_frames`` addresses each frame of a file by, from the time stamps of all
+    its frames in presentation order: the time stamp in frame periods of the average rate.
+
+    Equal to the position of the frame in the file only if the time stamps are evenly spaced and
+    start at zero.
+    """
+    if len(times_s) < 2:
+        return np.zeros(len(times_s), dtype=np.int64)
+    rate = (len(times_s) - 1) / (times_s[-1] - times_s[0])
+    return np.rint(times_s * rate).astype(np.int64)
 
 
 def _open_av_stream(container):

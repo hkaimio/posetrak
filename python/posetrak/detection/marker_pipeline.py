@@ -146,7 +146,7 @@ def _build_detector(spec: _DetectorSpec | None):
     return ArucoDetector(dictionary=spec.dictionary, min_marker_perimeter_rate=spec.min_marker_perimeter_rate)
 
 
-def _file_frames(file_path: str, first_frame: int, last_frame: int) -> FrameSource:
+def file_frames(file_path: str, first_frame: int, last_frame: int) -> FrameSource:
     """The frames [first_frame, last_frame) of a video file, numbered by ``iter_frames``."""
     def every(n: int):
         return ((frame, img) for frame, img in iter_frames(file_path, first_frame, last_frame)
@@ -251,7 +251,7 @@ def _process_file_camera(conn, detector, run_id, cam, marker_ids, frame_step, ca
     span = last_frame - first_frame
     return process_camera(
         conn, detector, run_id, cam, marker_ids, frame_step, cancelled, detect_dots, dot_cfg,
-        _file_frames(cam.file_path, first_frame, last_frame), span,
+        file_frames(cam.file_path, first_frame, last_frame), span,
         max(1, (span + frame_step - 1) // frame_step), on_progress,
     )
 

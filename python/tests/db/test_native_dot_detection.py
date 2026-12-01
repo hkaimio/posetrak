@@ -4,17 +4,26 @@
 
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
 from app.pose.finalise import finalise_object_to_db
+from app.ui.dot_review import ReviewData
+from posetrak.calibration.session_cameras import (
+    frame_range,
+    load_run_timing,
+    load_sync_table,
+    require_file_numbering,
+)
 from posetrak.db.sequence_dots import add_dots_to_sequence
 from posetrak.db.timed_observations import build_sync_job
 from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
 from posetrak.detection.frame_source import file_frame_numbers
 from posetrak.sync.job import ProducerBindingError
+from posetrak.sync.policy_frames import PolicyFrames
 from tools.gt.compare_detection_runs import check_numbering, compare, compare_sources, run_rows
 
 from . import native_marker_fixture as marker_fixture
@@ -246,3 +255,58 @@ def test_dots_of_a_camera_the_sequence_has_no_frame_numbering_for_are_refused(se
         add_dots_to_sequence(conn, dots, "one-camera")
     assert conn.execute("SELECT count(*) FROM pose_observations WHERE sequence_id='one-camera'").fetchone()[0] == 0
     assert add_dots_to_sequence(conn, dots, "one-camera", cameras={"camera0"}).inserted == 30
+
+
+def _newer_manual_config(conn):
+    """A manual sync configuration newer than the others, on another time origin."""
+    insert(conn, "sync_configs", id="newer", shot_id="capture")
+    for n in range(3):
+        for frame in (0, 50):
+            insert(conn, "sync_points", sync_config_id="newer", camera_instance_id=f"camera{n}",
+                   shot_video_id=f"video{n}", video_frame=frame, timestamp_s=100 + frame / 25)
+    conn.commit()
+
+
+@pytest.mark.parametrize("config", ["manual", "time map"])
+def test_marker_tools_use_the_timing_of_the_detection_run(session, config):
+    conn, fixture = session
+    run, _ = _rows(conn, "manual" if config == "manual" else fixture.config_id, detect_coded=False,
+                   dot_background_mode="blacklist")
+    _newer_manual_config(conn)
+
+    timing, videos = load_run_timing(conn, run)
+
+    assert videos == {f"camera{n}": f"video{n}" for n in range(3)}
+    assert timing.frame_to_global_time(10, "video0") == pytest.approx(0.4)
+    assert timing.lookup(0.4, "video0") == 10
+    assert frame_range(timing, "video0", START_S, END_S) == (10, 40)
+    assert load_sync_table(conn, "capture")[0].frame_to_global_time(10, "video0") == pytest.approx(100.4)
+
+
+@pytest.mark.parametrize("config", ["manual", "time map"])
+def test_review_data_maps_times_and_frames_on_either_timing(session, tmp_path, config):
+    conn, fixture = session
+    run, _ = _rows(conn, "manual" if config == "manual" else fixture.config_id, detect_coded=False,
+                   dot_background_mode="blacklist")
+    insert(conn, "trials", id="trial", capture_id="capture", name="take", time_start_s=START_S, time_end_s=END_S)
+    conn.commit()
+    attachment = tmp_path / "markers.yaml"
+    attachment.write_text("markers: []\n")
+
+    data = ReviewData(conn, "trial", run, str(attachment))
+
+    assert data.time_of("camera0", 10) == pytest.approx(0.4)
+    assert data.frame_at("camera0", 0.4) == 10
+    assert data.time_of("camera0", 64) == pytest.approx(2.56)  # one past the last frame
+    if config == "time map":
+        assert (data.frame_at("camera0", -5.0), data.frame_at("camera0", 50.0)) == (0, 63)
+
+
+def test_review_refuses_a_video_with_uneven_time_stamps():
+    frames = [SimpleNamespace(pts=pts, time_base="1/1000") for pts in (0, 40, 60, 120, 200)]
+    video = SimpleNamespace(video_id="video0", camera_id="camera0", ledger=SimpleNamespace(frames=frames))
+    timing = PolicyFrames.__new__(PolicyFrames)
+    timing.policy = SimpleNamespace(configuration=SimpleNamespace(videos=[video]))
+
+    with pytest.raises(ValueError, match="camera left: the time stamps of its video are not evenly spaced"):
+        require_file_numbering(timing, {"camera0": "left"})

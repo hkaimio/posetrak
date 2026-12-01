@@ -31,7 +31,7 @@ import sqlite3
 
 import numpy as np
 
-from posetrak.calibration.session_cameras import load_camera_states, load_sync_table
+from posetrak.calibration.session_cameras import load_camera_states, load_run_timing
 from posetrak.markers.evaluate import load_frozen
 from posetrak.markers.review import NOT_A_MARKER, OTHER_SUBJECT
 from posetrak.markers.tracklets import collect_tracklets
@@ -48,7 +48,7 @@ def score_run(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth,
 
     conn.row_factory = sqlite3.Row
     states = load_camera_states(conn, shot_id)
-    sync, svid = load_sync_table(conn, shot_id)
+    sync, svid = load_run_timing(conn, detection_run)
     labels = {r["id"]: r["label"] for r in conn.execute("SELECT id, label FROM camera_instances")}
     run = conn.execute("SELECT id, active_camera_ids, marker_names FROM tracking_runs WHERE id LIKE ?",
                        (run_prefix + "%",)).fetchone()
@@ -77,6 +77,8 @@ def score_run(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth,
         ci, real = cams.index(labels[cam]), label not in (NOT_A_MARKER, OTHER_SUBJECT)
         for frame in [f for f in sorted(tracklets[cam].get(tid, {})) if first <= f <= last][::SAMPLE_EVERY]:
             t = sync.frame_to_global_time(frame, svid[cam])
+            if t is None:
+                continue
             k = min(max(bisect.bisect_left(times, t), 0), len(times) - 1)
             observed = blob(steps[k][0])
             if observed is None or abs(times[k] - t) > MAX_STEP_SKEW_S:

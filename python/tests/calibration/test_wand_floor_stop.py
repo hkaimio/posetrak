@@ -4,6 +4,7 @@
 
 import itertools
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -15,9 +16,12 @@ from click.testing import CliRunner
 from posetrak.calibration import wand_extrinsics as service
 from posetrak.calibration.wand_ground_frame import GROUND_REFERENCE_SCHEMA, GroundFrameRefusal
 from posetrak.cli.main import main
-from posetrak.db.db import create_mocap_session, create_session
+from posetrak.db.db import create_mocap_session, create_session, open_session
+from posetrak.db.trial_export import (AnchorSpec, ExportScope, export_trials,
+                                      open_source_readonly, prepare_transfer)
 from posetrak.db.wand_candidates import list_wand_candidates, store_wand_candidate
 from tests.calibration.test_wand_extrinsics_service import _fixture
+from tests.db.transfer_fixture import insert, make_fixture
 
 # Up is body -Y. With the wand's axes parallel to the world axes the floor is
 # therefore towards world +Y, and the lowest marker corners are 5 cm above it.
@@ -430,6 +434,58 @@ def test_choosing_a_floor_refuses_other_wand_geometry_and_old_candidates(analyze
         "json_remove(diagnostics_json,'$.floor_observations')")
     with pytest.raises(GroundFrameRefusal, match="run the wand analysis again"):
         choose()
+
+
+@pytest.mark.parametrize("timing", ["recorded", "policy"])
+def test_a_chosen_floor_travels_with_its_capture(analyze, tmp_path, timing):
+    parent, analysis = _stored_analysis(analyze)
+    source, capture = analyze.session, "cap1"
+    if timing == "policy":
+        diagnostics = json.loads(source.execute(
+            "SELECT diagnostics_json FROM wand_extrinsic_candidates").fetchone()[0])
+        fixture = make_fixture(tmp_path / "policy.db")
+        source, capture = open_session(fixture.path), "capture"
+        for number, camera in enumerate(analysis.cameras):
+            source.execute("UPDATE camera_instances SET label=? WHERE id=?",
+                           (camera.label, f"camera{number}"))
+        insert(source, "marker_body_definitions", id="body", name="wand", created_at="fixture",
+               yaml_content=yaml.safe_dump({"ground_reference": GROUND_REFERENCE}))
+        source.commit()
+        parent = store_wand_candidate(
+            source, session_id="session", capture_id=capture, sync_config_id=fixture.config_id,
+            marker_body_definition_id="body", calibration=analysis.candidate_calibration,
+            camera_instance_ids={camera.label: f"camera{number}"
+                                 for number, camera in enumerate(analysis.cameras)},
+            diagnostics=diagnostics, provisional=True)
+    # The videos have been given another lens since the solve with "intrinsics".
+    insert(source, "intrinsics_calibrations", id="later", camera_mode_id="mode", fx=600.0,
+           fy=600.0, cx=640.0, cy=360.0, distortion_model="radtan", calibrated_at="later")
+    source.execute("UPDATE capture_videos SET intrinsics_calibration_id='later'")
+    insert(source, "marker_body_definitions", id="higher", name="wand", created_at="2026-01-02",
+           yaml_content=yaml.safe_dump(
+               {"ground_reference": {**GROUND_REFERENCE, "join_to_floor_m": 0.35}}))
+    source.commit()
+    review, arguments = service.recompose_floor(
+        source, parent, primary=1, marker_body_definition_id="higher")
+    child = store_wand_candidate(source, **arguments)
+    path = source.execute("PRAGMA database_list").fetchone()[2]
+
+    reader = open_source_readonly(Path(path))
+    destination = create_session(tmp_path / "destination.db")
+    anchor = AnchorSpec(capture_ids=[capture])
+    assert prepare_transfer(reader, anchor, ExportScope.CAPTURE_ONLY).table_copy == (
+        timing == "recorded")
+    assert export_trials(reader, destination, anchor, scope=ExportScope.CAPTURE_ONLY).success
+
+    assert destination.execute(
+        "SELECT count(*) FROM intrinsics_calibrations WHERE id='intrinsics'").fetchone()[0] == 1
+    for start in (parent, child):
+        again = service.recompose_floor(
+            destination, start, primary=1, marker_body_definition_id="higher")[0]
+        assert _heights(again["cameras"]) == pytest.approx(
+            _heights(review["cameras"]), abs=1e-6)
+    reader.close()
+    destination.close()
 
 
 def test_set_floor_command_states_what_the_floor_check_covers(analyze):

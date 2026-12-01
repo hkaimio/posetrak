@@ -8,6 +8,31 @@ tools) refuse or ignore them too. The proposal feeds the existing dot pipeline f
 wand-timed frame source. It adds no second detector, no new table and no schema change. One
 C++ change is needed for the mask gate of dot assignment.
 
+## Requirements before the merge to main
+
+- Reflective dot and marker capture work on wand-timed captures (this document).
+- **A camera calibration made in one capture can be used in other captures.** Production use needs
+  it. The cards here do not provide it, and the first recording does without it: it is one capture.
+
+The limit on calibration reuse is in the application and in how wand calibrations are stored. A
+capture refers to a calibration (`captures.extrinsic_calibration_id`), and several captures may
+refer to the same one. What is missing:
+
+- No screen or command gives an existing capture an existing calibration. The exception,
+  `posetrak capture create --extrinsics ID`, links one when it creates the capture; videos then
+  added with `capture add-video` get no camera mode or intrinsics, and a wand-timed marker job needs
+  the mode's image size (read, not run).
+- A wand result is tied to its source capture (`wand_extrinsic_candidates.capture_id`) and can be
+  applied to that capture only. Its record, with fit and range, is deleted with that capture.
+- The confirmation of unverified lens calibration is stored once, on the wand result, not for each
+  capture that uses it.
+- Exporting only a capture that uses a calibration calculated from another one is untested.
+
+The [capture page design](../capture-page/design.md) covers this in its implementation parts 7
+(calibration record with name and source, list, use and replace functions, export) and 9
+(calibration panel with the question whether cameras have moved). Part 9 also needs parts 5 and 6.
+A command-line form of "use", if wanted, can call the function of part 7.
+
 ## Recording and validation plan
 
 ### What the recording must contain
@@ -16,13 +41,14 @@ One recording that can be processed twice, on wand timing and on manual sync poi
 same videos, intrinsics and extrinsics.
 
 **One long recording: one file per camera, one capture.** It holds the wand position stops and then
-all the marker takes; each take becomes a trial, a time range of that capture. A wand camera
+all the marker takes; each take becomes a trial, a time range of that capture. Today a wand camera
 calibration can be applied only to the capture it was calculated from, so takes recorded as
-separate captures could not use the stops of another one.
+separate captures could not use the stops of another one (see the requirements above).
 
 Order of the recording:
 
-1. Start all cameras, then the wand (timing preset). Neither is stopped until the end.
+1. Start the wand (timing preset) and all cameras, in either order. Neither is stopped until the
+   end.
 2. Wand flat and still on the floor for at least 5 s, seen by at least three cameras.
 3. 15 to 25 position stops of about 1 s, rotating the wand between them, each seen by at least
    three cameras (see the [wand capture protocol](../../../user-guide/wand-capture-protocol.md)).
@@ -48,8 +74,16 @@ Cameras:
 
 Wand:
 
-- One continuous run over the whole recording; a restart begins a new run that does not continue
-  the previous one.
+- One continuous run over the whole recording. The timing preset runs until it is stopped, and the
+  decoder finds its place in the code from any stretch of the run, so the cameras need not see the
+  start.
+- A restart begins the code again from zero and does not continue the previous run. A button press
+  stops a running wand, and the wand stops itself if it cannot keep its timing: see that it still
+  blinks at the end.
+- **End the recording within 69 minutes of starting the wand.** The code repeats after 131,071
+  symbols of 32 ms (4,194 s), and each camera's time is found within one repetition, with nothing
+  that joins cameras across the end of one. A recording that spans it is expected to fail the timing
+  check between cameras (from the code, not tried).
 - Before the first take, after the last, and as much of the time between as possible: standing
   still, fully visible to every camera, tags readable, for at least 20 s at a time.
 - Placed away from the subject's volume: lit LEDs are small bright spots that the dot detector may
@@ -211,7 +245,7 @@ covered by earlier work, not exercised in this audit.
 |---|---|---|
 | Tracker reading a sequence with dot rows | accepts it. Dot assignment itself was not exercised: the synthetic skeleton has no dot markers | run |
 | `track run --strict-mask` / `dot_seg_mask_enabled` | **refused** | run |
-| Tracker program called directly with `--seg-run-id` | no such refusal: a step holding two frames of a camera tests the second against the first one's mask. The same can happen on manual sync | read |
+| Tracker program called directly with `--seg-run-id` | no such refusal: when one tracker step holds two frames of a camera, the dots of the second are judged with the mask of the first (choice C). Manual sync does the same | read |
 | Mask terms of the windowed keypoint choice | unaffected (reads each candidate's own frame) | read |
 | Several subjects together (`track run-persons`) | untried | |
 | Object sequence review in the application, one file per camera | **refused** ("Object sequence view OpenCV decoder requires...") | run |
@@ -268,14 +302,24 @@ come from, and where their times come from. That both sources deliver identical 
 2. Keep the whole file. The background then includes the setup phase and differs from the manual
    path's.
 
-**C. Mask gate of dot assignment.**
+**C. Which mask is used to judge a dot.** Dot assignment can use segmentation masks: a dot far
+outside a person's mask is not given to that person. A mask belongs to one video frame.
 
-1. Recommended: the tracker looks up the mask of each candidate's own frame (C++), and the refusal
-   goes. This also corrects the manual path in steps holding two frames of a camera; results change
-   only in those steps. How often that happens has not been measured.
-2. Keep one frame per camera and step and drop the others. Loses observations.
-3. Keep the refusal. The best recorded person-marker runs use the gate, so person results on wand
-   timing would be weaker by an unmeasured amount.
+The tracker works in steps, short equal slices of time, and handles together everything seen within
+one slice. A slice usually holds one frame from each camera, but it can hold two frames of the same
+camera: cameras do not take their pictures at exactly the same moments as each other or as the
+slices, and with fewer steps per second than the cameras' frame rate it happens regularly. Today the
+tracker loads one mask per camera per step, that of the first frame, and judges the dots of both
+frames with it. The dots of the second frame are then compared with where the person was one frame
+earlier, and a fast limb can fall outside. This is why the application refuses the mask gate on
+wand timing.
+
+1. Recommended: judge each dot with the mask of the frame the dot was seen in (a C++ change), and
+   remove the refusal. Manual sync has the same fault, so its results change too, but only in steps
+   that hold two frames of one camera. How many steps that is has not been measured.
+2. Use only one frame per camera in each step and ignore the dots of the other. Loses observations.
+3. Keep the refusal. The best recorded person-marker runs use the mask gate, so person results on
+   wand timing would be weaker by an unmeasured amount.
 
 **D. Timing in the tools.**
 
@@ -312,7 +356,7 @@ Needed to process the first capture:
 | 2 | db: dots in wand-timed object sequences | finalisation copies dot rows with the frame clock; choice F; a run's dots are never dropped silently | 200 |
 | 3 | db: add dots to a wand-timed sequence | choice E | 150 |
 | 4 | tools: compare dot and marker runs | comparison of two frame sources and runs by file time stamp; before and after on the regression references; check of choice G | 180 |
-| 5 | tracker: mask of each candidate's frame | choice C (C++), the Python refusal removed | 250 |
+| 5 | tracker: mask of each dot's own frame | choice C (C++), the Python refusal removed | 250 |
 | 6 | markers: tools use the run's timing | choices D and G for proposals, review, calibration, refit and evaluation | 220 |
 
 Cards 1 and 2 suffice for tracking a prop. Cards 3, 5 and 6 are needed for a person wearing dots
@@ -346,25 +390,92 @@ decoding up to the take's position in the file. Dot-only cost on this path has n
 | 5 | Pass limits for the tracking comparison | Median root position difference under 10 mm, joint angles under 2 degrees, marker precision and recall within 2 points. Proposed values with nothing measured behind them |
 | 6 | Dots on recordings with several files | Keep refused until a capture needs it |
 | 7 | Several coded props in one take | Detect each separately until card 7 |
-| 8 | Mask gate (choice C): is a result change on manual sync, in steps with two frames of a camera, acceptable? | Yes; report how many steps changed on the references |
-| 9 | Should takes recorded as separate captures be able to share one wand calibration? | Not needed for the first capture. Later, one command and the matching control of the capture page, below |
+| 8 | Mask gate (choice C): the fix also changes manual-sync results, in the steps that hold two frames of one camera. Acceptable? | Yes; report how many steps changed on the references |
 
-### Question 9: what separate captures would need
+## Follow-up design: fast dots and rolling shutter
 
-A wand result is applied to its source capture only, and the screens and commands that link a
-calibration to an existing capture link one they have just calculated or imported. The exception,
-`posetrak capture create --extrinsics ID`, links an existing calibration when it creates the
-capture; videos then added with `capture add-video` get no camera mode or intrinsics, and a
-wand-timed marker job needs the mode's image size, so this is not a usable route (read, not run).
+Not part of the cards above. Nothing here is built or measured. It concerns small fast markers,
+such as dots on a sword blade.
 
-Suggested command, about 100 changed lines with tests:
+### The problem
 
-```bash
-posetrak -s SESSION.db extrinsics use --capture CAPTURE --calibration CALIBRATION
-```
+- A camera reads its image row by row (rolling shutter), so rows are exposed at different moments.
+  The wand-timed frame time is that of the centre row at the middle of its exposure. A dot higher or
+  lower in the picture was seen earlier or later, by up to half the readout time.
+- The tracker takes everything seen within one step and treats it as seen at the middle of the
+  step. A frame can be off from that by up to half a step (4.2 ms at 120 steps per second).
 
-It refuses a calibration of another session and a capture that already refers to a different one,
-asks for the same explicit confirmation as `extrinsics apply` for a provisional result, and states
-that the cameras must not have moved, which nothing checks. Its tests include a session export of
-only the second capture, which is untested today. The capture page design already plans "use an
-existing calibration"; the command and that control should share one database function.
+The position error is speed times time error: at an assumed 10 m/s for a blade tip, 4 ms is 40 mm.
+The readout time of the cameras used here has not been verified.
+
+For vertical motion (more exactly, motion across the sensor rows; a rotated recording turns that
+direction) the streak also changes length, because the dot moves while the rows are exposed one
+after another: about `v * exposure / (1 - v * t_row)`, with `v` the speed across the rows in pixels
+per second, positive in the readout direction, and `t_row` the time between two rows. With 8 ms
+readout over 2160 rows and 5,000 px/s the change is about 2 %, small beside the time offset of the
+rows. Giving each end of the streak the time of its own row accounts for it.
+
+### What exists
+
+| Piece | State | Basis |
+|---|---|---|
+| Time of an image position | `time_for_observation` exists in Python and C++. It corrects for the position only if the clock model carries a readout calibration, and no product code writes one | read |
+| Readout and exposure estimate | the wand decoder fits an effective readout (within 0 to 12 ms) and exposure (0.5 to 11.5 ms) per camera and keeps them with the clock (`effective_image_response`), marked as without independent sensor calibration. They are not used as a calibration | read |
+| Time used by the tracker | one per frame (`time_for_frame`); nothing that reads observations calls `time_for_observation` | read |
+| Measurement model | all observations of a step are predicted from one state; an observation's own time is not used | read |
+| Streak per frame | stored: centre, long and short axis, axis direction without sign, tracklet id. The ends are not stored but follow: centre plus and minus direction times half of (long minus short axis), in distorted pixels | read |
+| Streak in the tracker, noise | a longer streak gets a larger position noise | read |
+| Streak in the tracker, velocity | built, off by default: a second measurement, streak length divided by the exposure share of a frame period, which is estimated per camera from resolved motion. It compares with the previous step's state, so it assumes one frame of the camera per step. Its first real comparison was worse than without it (79.1 % against 80.5 % of steps tracked; 83.5 % against 84.2 % with a higher outlier threshold), cause not established ([streak velocity design](../marker-based-mocap/streak-velocity-design.md)) | read |
+
+The state already holds velocities, and process noise grows with the length of a step.
+
+### Three options
+
+1. **Move the dot to the step time** before the filter sees it:
+   `p + v_image * (step time - dot time)`. The image velocity comes from the neighbouring frames of
+   the tracklet, or from streak length over exposure with the tracklet giving the direction.
+2. **Shorter filter steps around fast motion**, so that each dot is close to its step time, with the
+   streak used within the time span of its exposure.
+3. **Each measurement carries its own time**, and the measurement model predicts the marker at that
+   time from the state velocity. A streak is two measurements, the marker's positions at the start
+   and the end of the exposure, each with the time of its own row.
+
+| | 1. Move the dot | 2. Shorter steps | 3. Time per measurement |
+|---|---|---|---|
+| Row time offset | yes, with per-position times | only to the step length | yes |
+| Streak gives velocity | only to move the dot | needs a new velocity measurement; the built one assumes one frame per step | yes, directly from the two ends |
+| Filter change | none | variable step length; assignment, smoother and outputs per step | measurement model and assignment gate |
+| Computing cost | negligible | grows with the number of steps | see below |
+| Main weakness | assumes constant image velocity over the shift; neighbouring frames are used twice, so errors the filter treats as independent are linked; a wrong tracklet link shifts wrongly; no tracklet and no streak, no shift | time stays quantised; each short step sees few cameras, weakening assignment and outlier rejection; needs a rule for "fast" | largest change in the part where a second measurement per marker and camera has caused faults before |
+
+Notes on option 3:
+
+- Computing the skeleton pose once per distinct dot time and sigma point is too costly with a
+  different time for every dot. Two evaluations per sigma point give each marker's velocity; the
+  prediction is then `position + velocity * (dot time - step time)`. Offsets stay within half a step
+  plus half the readout, and at an assumed 100 m/s2 over 5 ms the constant-velocity error is about
+  1 mm.
+- Feed a streak as its midpoint and its end-to-end vector. This carries the same information as the
+  two ends, and the two have unrelated noise when both ends are equally uncertain.
+- Which end came first is not visible in the blob. The predicted velocity decides; near a reversal
+  it can be wrong, but the streak is then short.
+- The same model serves keypoints and marker corners.
+
+### What every option needs
+
+- Readout time per camera and mode, verified, written into the time map as its readout calibration.
+  The decoder's estimate is a candidate source of unknown accuracy.
+- For any use of streak length, the exposure time: the camera setting, a calibration, the decoder's
+  estimate, or the tracker's running estimate.
+- The tracker reading the time of each dot's position instead of its frame's.
+- These apply to wand timing. Manual sync points give no time per position.
+
+### Suggestion
+
+1. Measure first, on a wand-timed take with fast swings of a dotted prop, high and low in the
+   picture, shutter setting noted. In a tracked run, divide the reprojection error along the motion
+   by the image speed to get an apparent time error, and plot it against image row and against
+   frame time minus step time. This shows whether the effect matters, and the slope over rows is an
+   independent estimate of the readout time.
+2. If it matters: readout calibration, then option 3 for dots. Option 1 only if a result is needed
+   before the C++ work. Option 2 is not suggested.

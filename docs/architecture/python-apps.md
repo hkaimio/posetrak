@@ -64,9 +64,9 @@ The person-detector implementation itself (`YOLOXDetector`, rtmlib's YOLOX +
 a lightweight IoU tracker) lives in `python/posetrak/detection/backends_rtmdet.py`,
 shared with the `posetrak-pose`/`posetrak` CLIs rather than being GUI-specific.
 
-### Setup wizard modules — `python/app/setup/`
+### Setup modules — `python/app/setup/`
 
-Wizard pages for camera hardware, intrinsics, extrinsics, and sync.  Entry via `page_*.py` modules orchestrated from `setup/main.py`.
+Widgets, dialogs and New capture wizard pages for cameras, videos, intrinsics, sync, extrinsics and skeletons, opened from the main window.  `posetrak-setup` is an alias of `posetrak-ui`.
 
 ---
 
@@ -125,7 +125,7 @@ python/
 │   │   ├── run_tracker.py
 │   │   └── cutie_*.py
 │   │
-│   ├── setup/              Setup wizard (embedded in posetrak-ui)
+│   ├── setup/              Capture setup (embedded in posetrak-ui)
 │   │   └── page_*.py
 │   │
 │   ├── analysis/           Marimo analysis scripts

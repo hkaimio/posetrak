@@ -380,10 +380,12 @@ lens calibration. The capture is written only on "Create capture"; cameras and m
 in the camera windows stay after "Cancel". "Set manually…" is in the Timing step; until
 part 9, calibrations open from the Camera positions step.
 
-The `posetrak-setup` command runs a second wizard (session, videos, synchronisation,
-extrinsics, persons) that has no capture page behind it. It is to start the main
-application instead, as a separate change; until then it keeps its pages, and since it
-shares the videos and persons pages, their changes appear there too.
+The `posetrak-setup` command starts the main application and takes the same optional
+session database path. The application does not ask for a session's location and notes,
+does not show them when a session is opened, and has no control for choosing a registry
+file. `posetrak --session NEW.db session create --location … --notes …` creates a
+database with them to open in the application, `session show` prints them, and the
+`POSETRAK_REGISTRY` environment variable names the registry.
 
 | Today | Goes to | Where, or reason |
 |---|---|---|

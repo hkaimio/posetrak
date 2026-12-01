@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""CameraCell — single-camera video display widget for the setup wizard.
+"""CameraCell — single-camera video display widget.
 
 Displays one decoded video frame as a scaled image, then calls each
 registered ``Overlay.paint()`` on top.  Mouse events are forwarded to

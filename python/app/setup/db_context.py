@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""DBContext — session-DB access layer for the setup wizard.
+"""DBContext — session-DB access layer for the setup pages.
 
 All wizard pages read and write through this object; they do not open their
 own connections.  A single transaction is held open within each page so that
@@ -79,7 +79,7 @@ ShotVideoInfo = CaptureVideoInfo  # backwards-compat alias
 _SYNC_METHOD_RANK: dict[str, int] = {"led-graph": 0, "led-auto": 1, "manual-rough": 2}
 
 class DBContext:
-    """Session-DB write gateway for the setup wizard.
+    """Session-DB write gateway for the setup pages.
 
     Parameters
     ----------

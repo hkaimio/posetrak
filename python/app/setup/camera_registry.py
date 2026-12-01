@@ -4,7 +4,7 @@
 
 """camera_registry.py — Camera model / mode / instance management dialog.
 
-Opened from the setup wizard via the "Manage Cameras…" button.  Provides full
+Opened from the Cameras menu and the New capture wizard.  Provides full
 CRUD for camera_models, camera_modes, intrinsics_calibrations, and
 camera_instances in a registry (or session-local) SQLite database.
 

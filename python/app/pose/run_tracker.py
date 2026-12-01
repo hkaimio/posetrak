@@ -2453,13 +2453,14 @@ class RunTrackerWidget(QWidget):
         if not row["sync_config_id"]:
             return (
                 f"Capture \"{shot}\" has no sync configuration.\n\n"
-                "Run the setup wizard and complete the Camera Synchronisation step "
-                "before tracking."
+                "Set the timing in the capture page of the main application before "
+                "tracking."
             )
         if not row["extrinsic_calibration_id"]:
             return (
                 f"Capture \"{shot}\" has no extrinsic calibration.\n\n"
-                "Run the setup wizard and complete the Extrinsics step before tracking."
+                "Set the camera positions in the capture page of the main application "
+                "before tracking."
             )
         return None
 

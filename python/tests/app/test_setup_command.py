@@ -16,7 +16,7 @@ def test_command_points_at_the_main_application():
     assert project["project"]["scripts"]["posetrak-setup"] == "app.ui.main:setup_main"
 
 
-@pytest.mark.parametrize("args", [[], ["session.db"]])
+@pytest.mark.parametrize("args", [[], ["session.db"], ["--registry", "r.db", "session.db"]])
 def test_starts_the_application_with_the_same_arguments(monkeypatch, args):
     seen = []
     monkeypatch.setattr(sys, "argv", ["posetrak-setup", *args])
@@ -25,11 +25,11 @@ def test_starts_the_application_with_the_same_arguments(monkeypatch, args):
     assert seen == [args]
 
 
-@pytest.mark.parametrize("args", [["a.db", "b.db"], ["--registry", "r.db"], ["-x"]])
+@pytest.mark.parametrize("args", [["a.db", "b.db"], ["--registry"], ["-x"]])
 def test_refuses_other_arguments_with_a_message(monkeypatch, capsys, args):
     monkeypatch.setattr(sys, "argv", ["posetrak-setup", *args])
     monkeypatch.setattr(ui_main, "main", lambda: pytest.fail("the application started"))
     with pytest.raises(SystemExit) as stop:
         ui_main.setup_main()
     assert stop.value.code != 0
-    assert "unrecognized arguments" in capsys.readouterr().err
+    assert "error:" in capsys.readouterr().err

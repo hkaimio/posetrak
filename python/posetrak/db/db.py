@@ -18,6 +18,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -277,6 +278,35 @@ def seed_bundled_defaults(conn: sqlite3.Connection) -> None:
     seed_default_skeletons(conn)
     from posetrak.db.manage_config import seed_baseline_tracker_config
     seed_baseline_tracker_config(conn)
+
+
+def check_registry_file(path: Path) -> None:
+    """Verify, without writing to it, that *path* is a registry database.
+
+    To be called on a file somebody picked before :func:`open_registry`, which
+    migrates what it opens. A session database has the registry's tables too, and
+    is told apart by its sessions table.
+
+    Raises
+    ------
+    FileNotFoundError
+        If *path* does not exist.
+    ValueError
+        If the file is not a registry database.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"Registry database not found: {path}")
+    uri = path.absolute().as_uri()
+    if not uri.startswith("file:///"):  # a network share: SQLite takes no host name
+        uri = "file:////" + uri.removeprefix("file://")
+    try:
+        with closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as conn:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.Error as exc:
+        raise ValueError(f"Not a registry database: {path} ({exc})") from exc
+    if "camera_models" not in tables or "mocap_sessions" in tables:
+        raise ValueError(f"Not a registry database: {path}")
 
 
 def open_registry(path: Path) -> sqlite3.Connection:

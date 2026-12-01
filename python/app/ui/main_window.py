@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from pathlib import Path
 from typing import Optional
@@ -37,6 +38,7 @@ from PySide6.QtCore import Qt
 from posetrak.db.db import (
     DEFAULT_REGISTRY_PATH,
     MocapSession,
+    check_registry_file,
     create_mocap_session,
     create_registry,
     create_session,
@@ -52,6 +54,8 @@ from app.ui.session_tree import SessionTreeWidget
 _MAX_RECENT = 8
 _SETTINGS_ORG = "posetrak"
 _SETTINGS_APP = "posetrak-ui"
+_REGISTRY_SETTING = "registry_path"  # the registry the user chose
+_REGISTRY_ENV = "POSETRAK_REGISTRY"
 
 
 class SessionDetailsDialog(QDialog):
@@ -97,12 +101,14 @@ class MainWindow(QMainWindow):
     Left pane: SessionTreeWidget. Right pane: QStackedWidget (filled by T3.4).
     """
 
-    def __init__(self, registry_conn: sqlite3.Connection) -> None:
+    def __init__(self, registry_conn: sqlite3.Connection, registry_source: str = "") -> None:
+        """*registry_source* names what set the registry, "" for the user's own choice."""
         super().__init__()
         self.setWindowTitle("posetrak")
         self.resize(1200, 800)
 
         self._registry_conn: sqlite3.Connection = registry_conn
+        self._registry_source = registry_source
         self._session_conn: Optional[sqlite3.Connection] = None
         self._session_path: Optional[Path] = None
         self._session_id: Optional[str] = None
@@ -242,6 +248,12 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
+        registry_act = QAction("Re&gistry…", self)
+        registry_act.triggered.connect(self._on_registry)
+        file_menu.addAction(registry_act)
+
+        file_menu.addSeparator()
+
         quit_act = QAction("&Quit", self)
         quit_act.setShortcut(QKeySequence.StandardKey.Quit)
         quit_act.triggered.connect(self.close)
@@ -303,6 +315,44 @@ class MainWindow(QMainWindow):
         self.setStatusBar(bar)
         self._status_label = QLabel("No session open")
         bar.addWidget(self._status_label)
+        self._registry_label = QLabel()
+        bar.addPermanentWidget(self._registry_label)
+        self._show_registry()
+
+    # ------------------------------------------------------------------
+    # Private — registry
+    # ------------------------------------------------------------------
+
+    def _show_registry(self) -> None:
+        if self._registry_conn is None:
+            return
+        set_by = f" (set by {self._registry_source})" if self._registry_source else ""
+        self._registry_label.setText(f"Registry: {_registry_file(self._registry_conn)}{set_by}")
+
+    def _on_registry(self) -> None:
+        in_use = f"Registry in use:\n{_registry_file(self._registry_conn)}"
+        if self._registry_source:
+            QMessageBox.information(
+                self, "Registry",
+                f"{in_use}\n\nIt is set by {self._registry_source}, which takes priority "
+                "over a choice made here. Start posetrak without it to choose another.")
+            return
+        conn = ask_registry(self, in_use)
+        if conn is None:
+            return
+        from app.ui.content_panels import CapturePanel
+
+        # A capture page holds the registry connection it was made with.
+        panel = self._content.widget(1)
+        capture_id = panel._capture_id if isinstance(panel, CapturePanel) else None
+        if capture_id:
+            self._remove_content()
+        self._registry_conn.close()
+        self._registry_conn = conn
+        follow_registry(conn)
+        self._show_registry()
+        if capture_id:
+            self._show_capture(capture_id)
 
     # ------------------------------------------------------------------
     # Private — save
@@ -679,7 +729,91 @@ def _path_key(path: Path) -> str:
 
 def open_or_create_registry(path: Path) -> sqlite3.Connection:
     """Open the registry at *path*, creating it (and parent dirs) if absent."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        return open_registry(path)
+        return _open_existing_registry(path)
     return create_registry(path)
+
+
+def _open_existing_registry(path: Path) -> sqlite3.Connection:
+    check_registry_file(path)
+    return open_registry(path)
+
+
+def _registry_file(conn: sqlite3.Connection) -> str:
+    return conn.execute("PRAGMA database_list").fetchone()[2]
+
+
+def follow_registry(conn: sqlite3.Connection) -> None:
+    """Make processes started from here, and what is kept beside the registry, use it too."""
+    os.environ[_REGISTRY_ENV] = _registry_file(conn)
+
+
+def startup_registry(argument: str | None = None) -> tuple[sqlite3.Connection, str] | None:
+    """The registry to start with, and what set it ("" for the user's own choice).
+
+    ``--registry`` (*argument*) comes first, then ``POSETRAK_REGISTRY``, then the
+    registry the user chose earlier. With none of these, or when the chosen one
+    cannot be opened, the user is asked; None means that nothing was chosen.
+    """
+    for source, named in (("--registry", argument),
+                          (_REGISTRY_ENV, os.environ.get(_REGISTRY_ENV))):
+        if named:
+            path = Path(named).absolute()
+            try:
+                return open_or_create_registry(path), source
+            except Exception as exc:
+                raise ValueError(f"{path} (set by {source})\n{exc}") from exc
+    message = "Choose the registry for posetrak to use."
+    chosen = QSettings(_SETTINGS_ORG, _SETTINGS_APP).value(_REGISTRY_SETTING)
+    if chosen:
+        try:
+            return _open_existing_registry(Path(chosen)), ""
+        except Exception as exc:
+            message = f"The registry you chose cannot be opened:\n{chosen}\n{exc}"
+    conn = ask_registry(None, message)
+    return None if conn is None else (conn, "")
+
+
+def ask_registry(parent: QWidget | None, message: str) -> sqlite3.Connection | None:
+    """Let the user choose or create a registry; open it and remember the choice.
+
+    Returns None, having written nothing, when the user cancels.
+    """
+    while True:
+        box = QMessageBox(parent)
+        box.setWindowTitle("Registry")
+        box.setText(message)
+        box.setInformativeText(
+            "The registry holds the cameras, calibrations, skeletons and tracker settings "
+            f"that sessions share.\nThe default one is {DEFAULT_REGISTRY_PATH}")
+        default = box.addButton("Use default", QMessageBox.ButtonRole.ActionRole)
+        existing = box.addButton("Open existing…", QMessageBox.ButtonRole.ActionRole)
+        new = box.addButton("Create new…", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is default:
+            name, opener = str(DEFAULT_REGISTRY_PATH), open_or_create_registry
+        elif clicked is existing:
+            name, _ = QFileDialog.getOpenFileName(
+                parent, "Open registry database", str(Path.home()),
+                "SQLite databases (*.db);;All files (*)")
+            opener = _open_existing_registry
+        elif clicked is new:
+            # create_registry refuses an existing file, so nothing is overwritten.
+            name, _ = QFileDialog.getSaveFileName(
+                parent, "Create registry database", str(Path.home() / "registry.db"),
+                "SQLite databases (*.db);;All files (*)",
+                options=QFileDialog.Option.DontConfirmOverwrite)
+            opener = create_registry
+        else:
+            return None
+        if not name:
+            continue
+        try:
+            conn = opener(Path(name).absolute())
+        except Exception as exc:
+            QMessageBox.critical(parent, "Cannot use this registry", f"{name}\n{exc}")
+            continue
+        QSettings(_SETTINGS_ORG, _SETTINGS_APP).setValue(_REGISTRY_SETTING, _registry_file(conn))
+        return conn

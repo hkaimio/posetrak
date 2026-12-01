@@ -64,8 +64,12 @@ from posetrak.db.manage_marker_body import (
 from posetrak.cli.session import extrinsics_group, _open_session_required, _open_registry, _resolve
 from posetrak.cli._output import print_table
 from posetrak.db.db import set_capture_extrinsics
-from posetrak.calibration.wand_extrinsics import WandCalibrationRefusal, analyze_wand_capture
-from posetrak.calibration.wand_ground_frame import floor_check_coverage
+from posetrak.calibration.wand_extrinsics import (
+    WandCalibrationRefusal,
+    analyze_wand_capture,
+    recompose_floor,
+)
+from posetrak.calibration.wand_ground_frame import GroundFrameRefusal, floor_check_coverage
 from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
 
 
@@ -897,6 +901,87 @@ def extrinsics_wand_set_floor_offset(obj, marker_body, join_body, leg_axis_body,
     finally:
         session.close()
         registry.close()
+
+
+@extrinsics_group.command("set-floor")
+@click.argument("candidate", metavar="ID_OR_PREFIX")
+@click.option("--primary", type=int, metavar="PERIOD",
+              help="Period that sets the origin and X direction. Without it the periods are listed.")
+@click.option("--floor", "secondaries", type=int, multiple=True, metavar="PERIOD",
+              help="Further period with the wand on the same floor (repeatable).")
+@click.option("--marker-body", metavar="ID_OR_PREFIX",
+              help="Wand revision holding the floor offset; default is the one solved with.")
+@click.option("--store", is_flag=True,
+              help="Store the result as a new unapplied candidate.")
+@click.pass_obj
+def extrinsics_wand_set_floor(obj, candidate, primary, secondaries, marker_body, store):
+    """Choose the floor of a stored wand candidate from its stationary periods."""
+    if primary is None and (secondaries or store):
+        raise click.UsageError("--floor and --store need --primary")
+    conn = _open_session_required(obj)
+    try:
+        candidate_id = _resolve(conn, "extrinsic_calibrations", candidate)
+        body_id = marker_body and _resolve(conn, "marker_body_definitions", marker_body)
+        try:
+            review, arguments = recompose_floor(
+                conn, candidate_id, primary=primary, secondaries=secondaries,
+                marker_body_definition_id=body_id)
+        except GroundFrameRefusal as exc:
+            raise click.ClickException(str(exc)) from exc
+        _echo_floor_review(review, listing=primary is None)
+        if store:
+            try:
+                new_id = store_wand_candidate(conn, **arguments)
+            except (ValueError, sqlite3.Error) as exc:
+                raise click.ClickException(f"candidate storage failed atomically: {exc}") from exc
+            click.echo(f"Unapplied candidate: {new_id}")
+        elif primary is not None:
+            click.echo("Dry run; pass --store to create an unapplied candidate.")
+    finally:
+        conn.close()
+
+
+def _echo_floor_review(review, *, listing):
+    rows = {row["period_id"]: row for row in review["periods"]}
+    if listing:
+        click.echo(f"Heights and tilts are against period {review['stops'][0]['period_id']}, "
+                   "the earliest usable one. Choose with --primary and --floor.")
+    for period in review["observations"]:
+        markers = sorted({marker for seen in period["corners"].values() for marker in seen})
+        text = (f"Period {period['id']}: {period['start_s']:.2f}-{period['end_s']:.2f} s; "
+                f"cameras {', '.join(sorted(period['corners'])) or 'none'}; "
+                f"markers {', '.join(markers) or 'none'}")
+        row = rows.get(period["id"])
+        if row is None:
+            click.echo(f"{text}; not usable: {period['reason']}")
+            continue
+        role = "" if listing else f", {row['role']}"
+        click.echo(f"{text}; height {row['height_residual_m'] * 100:+.1f} cm, "
+                   f"tilt {row['direction_difference_deg']:.2f} deg, {row['kind']}{role}")
+    if not listing:
+        click.echo(f"Selected stops: {len(review['stops'])}"
+                   + ("" if review["stop_spread_m"] is None
+                      else f", up to {review['stop_spread_m']:.2f} m apart"))
+        for row in review["stops"]:
+            text = (f"  period {row['period_id']}: height residual "
+                    f"{row['height_residual_m'] * 1000:+.1f} mm, direction difference "
+                    f"{row['direction_difference_deg']:.2f} deg, rigid fit RMS "
+                    f"{row['rigid_fit_rms_m'] * 1000:.1f} mm")
+            left_out = row["leave_one_out"]
+            if left_out:
+                text += (f"; left out: up {left_out['up_change_deg']:.2f} deg, camera height up to "
+                         f"{left_out['largest_camera_height_change_m'] * 1000:.1f} mm")
+            click.echo(text)
+        for camera in review["cameras"]:
+            click.echo(f"Ground camera {camera['camera']}: height={camera['height_m']:.3f}m "
+                       f"axis tilt={camera['optical_axis_tilt_deg']:.2f}deg")
+        click.echo("These numbers show how well the stops agree with each other and with the "
+                   "camera solve. They are not accuracy figures.")
+    for warning in review["warnings"]:
+        # A single stop is what a listing computes, not a choice to warn about.
+        if not (listing and warning.startswith("One stop only")):
+            click.echo(f"Warning: {warning}", err=True)
+    click.echo(floor_check_coverage(review["floor_check"]))
 
 
 @extrinsics_group.command("apply")

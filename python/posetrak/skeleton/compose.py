@@ -12,6 +12,7 @@ The tracker consumes one resolved skeleton YAML. It is composed from one layer o
 * **marker sets** — the markers of one pose model: the parent joint, the offset in that joint's frame and the
   keypoint the marker is bound to. Files: ``layers/marker-sets/coco133.yaml`` and ``hand21.yaml`` (bundled) and
   ``catalog/pose-models/soma77.marker-offsets.yaml`` (the catalog, with the offsets fitted to a reference run).
+  The opt-in set ``soma77-fingers`` beside it tracks fingers from the body model's keypoints.
 * **dimensions** — the offset and bone tip of every joint, i.e. the segment lengths. Files:
   ``layers/dimensions-male.yaml`` and ``-female.yaml``.
 

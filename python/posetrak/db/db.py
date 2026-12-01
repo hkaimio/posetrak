@@ -266,8 +266,8 @@ def seed_bundled_defaults(conn: sqlite3.Connection) -> None:
     create_registry() always calls this. create_session() deliberately
     does *not* -- it's also used internally for exports/round-trips that
     need a genuinely empty session (see e.g. trial_export.py), so callers
-    that create a session a person will actually start using (the setup
-    wizard, `session create`, `session add-camera`, ...) call this
+    that create a session a person will actually start using (the main
+    window, `session create`, `session add-camera`, ...) call this
     themselves right after create_session() instead. Idempotent
     (INSERT OR IGNORE, keyed by content hash / a fixed ID), so safe to
     call on an already-seeded connection.

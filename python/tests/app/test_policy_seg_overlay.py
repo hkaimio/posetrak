@@ -27,6 +27,8 @@ from tests.app.test_policy_person_review import _grid, _seek
 from tests.app.test_policy_scrub import _import_policy, _session, _wait_frames
 from tests.app.test_policy_tracking import _stored_run, sequence  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.usefixtures("no_sam2_model")
+
 NATIVE, VIDEO = sr.FrameIdentity.NATIVE_ORDINAL, sr.FrameIdentity.VIDEO_INDEX
 
 

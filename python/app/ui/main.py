@@ -6,10 +6,13 @@
 
 The registry is ``~/.posetrak/registry.db``; the ``POSETRAK_REGISTRY`` environment
 variable names another one, as for the ``posetrak`` command.
+
+``posetrak-setup`` starts the same application.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 import logging.handlers
 import os
@@ -71,6 +74,17 @@ def main() -> int:
         window.auto_open_last_session()
 
     return app.exec()
+
+
+def setup_main() -> int:
+    """``posetrak-setup``: the application, refusing arguments it would not act on."""
+    parser = argparse.ArgumentParser(
+        prog="posetrak-setup", allow_abbrev=False,
+        description="Start the posetrak application.",
+    )
+    parser.add_argument("session", nargs="?", help="session database to open")
+    parser.parse_args()  # exits with a message on anything else
+    return main()
 
 
 if __name__ == "__main__":

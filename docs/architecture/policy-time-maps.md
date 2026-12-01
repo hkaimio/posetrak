@@ -79,7 +79,7 @@ Session schema 78 distinguishes `legacy-anchors` from `policy-time-map-v2`.
 envelopes. Neither path imports the decoder or application package. The
 [wire contract](time-map-contract.md) specifies structural and semantic validation.
 Both bind outcomes to capture-video/camera IDs and verify source hashes
-by default. They do not select or replace a previous configuration.
+by default ([file verification](../roadmap/features/video-ingest-index/design.md#verification-of-a-file-on-this-computer)). They do not select or replace a previous configuration.
 
 Models, support intervals, policies, immutable ledgers and qualified translations
 have separate tables. Cameras with no usable model remain explicit outcomes.

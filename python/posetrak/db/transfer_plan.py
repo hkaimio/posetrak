@@ -10,6 +10,7 @@ from the source as it copies them, and what cannot be carried is listed.
 
 from dataclasses import dataclass
 from functools import cache
+import json
 import math
 import sqlite3
 import struct
@@ -172,6 +173,16 @@ SOFT_PARENTS = (
     ("sequence_persons", "subject_id", "capture_subjects"),
     ("seg_quality_run_subjects", "subject_id", "capture_subjects"),
 )
+# Row ids inside JSON columns: (child, column, path of keys, parent). None in a path
+# takes every element of a list.
+JSON_PARENTS = (
+    # The revision that holds the offset of a chosen floor may differ from the one solved with.
+    ("wand_extrinsic_candidates", "diagnostics_json",
+     ("ground_frame", "floor_reference", "body_revision_id"), "marker_body_definitions"),
+    # The lenses of the solve; the capture videos may have been given others since.
+    ("wand_extrinsic_candidates", "diagnostics_json",
+     ("intrinsics", None, "intrinsics_id"), "intrinsics_calibrations"),
+)
 
 
 # Capture-level data that belongs to detection; a narrower table copy leaves it out.
@@ -215,6 +226,20 @@ def _select(conn, table, predicate="1", values=(), columns=None):
     from .trial_export import _snapshot_rows
 
     return _snapshot_rows(conn, table, predicate, values, columns)
+
+
+def _json_ids(text, path):
+    """The ids at ``path`` of a JSON document; a document that cannot be parsed names none."""
+    try:
+        found = [json.loads(text)]
+    except (ValueError, TypeError):
+        return set()
+    for key in path:
+        if key is None:
+            found = [item for value in found if isinstance(value, list) for item in value]
+        else:
+            found = [value[key] for value in found if isinstance(value, dict) and key in value]
+    return {value for value in found if isinstance(value, str)}
 
 
 class _Closure:
@@ -335,6 +360,10 @@ class _Closure:
                 values.discard("")
             for value in sorted(values, key=repr):
                 self.refer(child, parent, ("id",), (value,))
+        for child, field, path, parent in JSON_PARENTS:
+            ids = set().union(*(_json_ids(text, path) for text in self.values(child, field)))
+            for value in sorted(ids):
+                self.refer(child, parent, ("id",), (value,))
 
     def size(self):
         return sum(map(len, self.rows.values())) + sum(map(len, self.named.values()))
@@ -439,6 +468,18 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                 "SELECT camera_instance_id,camera_mode_id,intrinsics_calibration_id FROM capture_videos WHERE shot_id=?",
                 (capture,),
             ).fetchall()
+            # Only a camera with observations in a transferred sequence needs a position:
+            # nothing else is triangulated or projected with it.
+            contributing = {
+                camera
+                for key in sequence_ids
+                for camera, in conn.execute(
+                    "SELECT DISTINCT o.camera_instance_id FROM pose_observations o "
+                    "JOIN pose_observation_sequences s ON s.id=o.sequence_id "
+                    "WHERE s.id=? AND s.shot_id=?",
+                    (key, capture),
+                )
+            }
             for camera, mode, intrinsics in videos:
                 row = conn.execute(
                     "SELECT camera_mode_id,fx,fy FROM intrinsics_calibrations WHERE id=?",
@@ -454,7 +495,7 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                         table="intrinsics_calibrations",
                         key=intrinsics,
                     )
-                if cal and cal[0]:
+                if cal and cal[0] and camera in contributing:
                     entry = conn.execute(
                         "SELECT R,t FROM extrinsic_entries WHERE extrinsic_calibration_id=? AND camera_instance_id=?",
                         (cal[0], camera),
@@ -471,12 +512,15 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                             for x in struct.unpack(f"<{len(blob) // 8}d", blob)
                         )
                     ):
+                        label = conn.execute(
+                            "SELECT label FROM camera_instances WHERE id=?", (camera,)
+                        ).fetchone()
                         raise TransferError(
-                            f"Missing or invalid extrinsic entry for {camera}",
+                            f"Missing or invalid extrinsic entry for {label and label[0] or camera}",
                             table="extrinsic_entries",
                             key=(cal[0], camera),
                         )
-                elif sequence_ids:
+                elif camera in contributing:
                     raise TransferError(
                         f"Missing extrinsic calibration for capture {capture}",
                         table="extrinsic_calibrations",

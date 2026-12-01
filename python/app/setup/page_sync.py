@@ -2,13 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""page_sync.py — Wizard page for camera synchronisation.
+"""page_sync.py — Camera synchronisation widget and dialog.
 
 Workflow
 --------
-1.  The user selects a shot from the combo box.  The MultiVideoScrubber shows
-    all camera feeds independently.
-2.  **Rough sync** (this page) — the user scrolls each camera to the same
+1.  The widget shows the camera feeds of one capture.
+2.  **Rough sync** (this widget) — the user scrolls each camera to the same
     physical event and presses "Set anchor" for each.  Per-camera fps overrides
     are available here to handle slow-motion clips whose container fps differs
     from the actual capture rate.  "Apply rough sync" writes a
@@ -24,7 +23,7 @@ Design notes
 -----------
 - The rough sync panel is always visible; the LED sync dialog is modal and
   opened on demand so the scrubber behind it remains accessible as a reference.
-- Per-camera fps overrides are stored on the page and forwarded to the LED sync
+- Per-camera fps overrides are stored on the widget and forwarded to the LED sync
   dialog; changing them here before applying rough sync also affects the anchor
   timestamp calculation.
 - In synced mode, per-cell sliders convert the dragged frame to a global
@@ -58,7 +57,6 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
-    QWizardPage,
 )
 
 from app.setup.camera_cell import CameraCell
@@ -1603,7 +1601,7 @@ class SyncWidget(QWidget):
         self._tgt_combo.blockSignals(False)
 
         # Always re-solve from anchor observations.  The anchor observations are
-        # the authoritative input for the setup wizard; DB sync configs (LED,
+        # the authoritative input here; DB sync configs (LED,
         # manual-graph) are written outputs read by the detection dialog.
         # Loading a DB config here would replay stale data and miss anchors
         # added since the last "Solve && apply sync".
@@ -2297,110 +2295,6 @@ class SyncWidget(QWidget):
 
     def shutdown(self) -> None:
         self._pair.shutdown()
-
-
-# ---------------------------------------------------------------------------
-# SyncPage — wizard page wrapper
-# ---------------------------------------------------------------------------
-
-
-class SyncPage(QWizardPage):
-    """Wizard page — camera synchronisation."""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setTitle("Camera Synchronisation")
-        self.setSubTitle(
-            "Record sync anchor pairs between cameras using the pair scrubber, "
-            "then click 'Solve & apply sync' to build a shared timeline.  "
-            "Use 'LED sync…' for more accurate automated alignment."
-        )
-        self._shots: list[_ShotMeta] = []
-        self._widget: Optional[SyncWidget] = None
-
-        self._shot_combo = QComboBox()
-        self._shot_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._shot_combo.currentIndexChanged.connect(self._on_shot_changed)
-
-        self._container = QWidget()
-        self._container_layout = QVBoxLayout(self._container)
-        self._container_layout.setContentsMargins(0, 0, 0, 0)
-
-        shot_row = QHBoxLayout()
-        shot_row.addWidget(QLabel("Capture:"))
-        shot_row.addWidget(self._shot_combo)
-        shot_row.addStretch()
-        self._shot_row_w = QWidget()
-        self._shot_row_w.setLayout(shot_row)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(self._shot_row_w)
-        layout.addWidget(self._container, stretch=1)
-
-    def initializePage(self) -> None:  # noqa: N802
-        ctx: DBContext = self.wizard().db_context
-        raw = getattr(self.wizard(), "new_shot_ids", None)
-        new_ids: list[str] = raw if isinstance(raw, list) and raw else []
-
-        try:
-            if new_ids:
-                placeholders = ",".join("?" * len(new_ids))
-                rows = ctx._conn.execute(
-                    f"SELECT id, capture_number, label FROM captures "
-                    f"WHERE id IN ({placeholders})",
-                    new_ids,
-                ).fetchall()
-            else:
-                rows = ctx._conn.execute(
-                    "SELECT id, capture_number, label FROM captures "
-                    "WHERE session_id = ? ORDER BY capture_number",
-                    (ctx._session_id,),
-                ).fetchall()
-        except Exception as exc:  # noqa: BLE001
-            _log.error("Could not read captures: %s", exc)
-            return
-
-        self._shots = [
-            _ShotMeta(
-                shot_id=r["id"],
-                label=r["label"] or f"Capture {r['capture_number']}",
-                videos=[],
-            )
-            for r in rows
-        ]
-
-        self._shot_combo.blockSignals(True)
-        self._shot_combo.clear()
-        for s in self._shots:
-            self._shot_combo.addItem(s.label, s.shot_id)
-        self._shot_row_w.setVisible(len(self._shots) > 1)
-        self._shot_combo.blockSignals(False)
-
-        if self._shots:
-            self._shot_combo.setCurrentIndex(0)
-            self._on_shot_changed(0)
-
-    def cleanupPage(self) -> None:  # noqa: N802
-        self._teardown_widget()
-
-    def isComplete(self) -> bool:  # noqa: N802
-        return True
-
-    def _on_shot_changed(self, index: int) -> None:
-        self._teardown_widget()
-        if index < 0 or index >= len(self._shots):
-            return
-        ctx: DBContext = self.wizard().db_context
-        shot_id = self._shots[index].shot_id
-        self._widget = SyncWidget(ctx, shot_id, self._container)
-        self._container_layout.addWidget(self._widget)
-
-    def _teardown_widget(self) -> None:
-        if self._widget is not None:
-            self._widget.shutdown()
-            self._container_layout.removeWidget(self._widget)
-            self._widget.deleteLater()
-            self._widget = None
 
 
 # ---------------------------------------------------------------------------

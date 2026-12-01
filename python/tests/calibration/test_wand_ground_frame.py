@@ -3,6 +3,7 @@
 
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 
@@ -14,7 +15,9 @@ from posetrak.calibration.wand_ground_frame import (
     choose_ground_stop,
     compose_camera_poses,
     compute_ground_from_gauge,
+    evaluate_floor_selection,
     fit_body_pose,
+    floor_kind,
     validate_ground_reference,
 )
 
@@ -164,3 +167,143 @@ def test_ground_stop_proposals_refuse_no_common_hold_and_too_few_cameras():
         "a": [short_binding], "b": [short_binding], "c": [short_binding],
     })
     assert no_long_hold["refusal_reason"] == "no_interval_meets_minimum_hold"
+
+
+def _rotation(axis, angle_deg):
+    return cv2.Rodrigues(np.asarray(axis, float) * np.radians(angle_deg))[0]
+
+
+# The parent frame of the stops, deliberately aligned with nothing on the floor.
+PARENT_FROM_FLOOR = (_rotation([0.6, -0.48, 0.64], 112.0), np.array([0.4, -1.3, 3.0]))
+CAMERAS_ON_FLOOR = {"cam-a": np.array([3.0, 0.0, 1.9]), "cam-b": np.array([0.0, 4.0, 2.2])}
+BODY = np.random.default_rng(7).uniform(-0.4, 0.4, (12, 3))
+
+
+def _to_parent(points):
+    rotation, translation = PARENT_FROM_FLOOR
+    return points @ rotation.T + translation
+
+
+def _stop(x=0.0, y=0.0, heading=0.0, raised=0.0, tilt=0.0):
+    """Corners of the wand resting at a floor position, in the parent frame."""
+    reference = _reference()
+    # With the body's up axis vertical: heading about it, then a tilt about floor X.
+    floor_from_body = _rotation([1, 0, 0], tilt) @ _rotation([0, 0, 1], heading)
+    join = np.array([x, y, reference.join_to_floor_m + raised])
+    return BODY, _to_parent((BODY - reference.join_body_xyz_m) @ floor_from_body.T + join)
+
+
+def _evaluate(stops, primary=1, secondaries=()):
+    return evaluate_floor_selection(
+        _reference(), stops, primary, secondaries,
+        camera_centres={label: _to_parent(c) for label, c in CAMERAS_ON_FLOOR.items()})
+
+
+def _floor_frame(result, points):
+    transform = result["T_ground_from_parent"]
+    return points @ np.asarray(transform["R"]).T + np.asarray(transform["t"])
+
+
+def test_floor_selection_recovers_the_floor_with_origin_and_x_from_the_primary():
+    stops = {1: _stop(1.0, 0.5, heading=30.0), 2: _stop(3.5, 0.0, heading=140.0),
+             3: _stop(0.0, 3.0, heading=-80.0)}
+
+    result = _evaluate(stops, secondaries=(2, 3))
+
+    cameras = _floor_frame(result, _to_parent(np.array(list(CAMERAS_ON_FLOOR.values()))))
+    assert cameras[:, 2] == pytest.approx([1.9, 2.2], abs=1e-8)
+    # The primary's join is above the origin, its leg axis along +X.
+    join = _to_parent(np.array([[1.0, 0.5, 0.12]]))
+    assert _floor_frame(result, join)[0] == pytest.approx([0.0, 0.0, 0.12], abs=1e-8)
+    tip = _to_parent(np.array([1.0, 0.5, 0.12])
+                     + _rotation([0, 0, 1], 30.0) @ [1.0, 0.0, 0.0])
+    assert _floor_frame(result, tip[None])[0] == pytest.approx([1.0, 0.0, 0.12], abs=1e-8)
+    assert np.linalg.det(result["T_ground_from_parent"]["R"]) == pytest.approx(1.0)
+    for row in result["stops"]:
+        assert row["height_residual_m"] == pytest.approx(0.0, abs=1e-8)
+        assert not row["flagged"]
+        assert row["leave_one_out"]["largest_camera_height_change_m"] < 1e-7
+    assert result["stop_spread_m"] > 2.0
+    assert result["warnings"] == []
+
+
+def test_floor_selection_of_one_stop_is_the_single_stop_transform():
+    body, points = _stop(1.0, 0.5, heading=30.0, tilt=1.3)
+    points = points + np.random.default_rng(1).normal(0.0, 0.003, points.shape)
+    rotation, translation, residuals = fit_body_pose(body, points)
+    single = compute_ground_from_gauge(
+        _reference(), rotation, translation,
+        fit_residuals_m=np.linalg.norm(residuals, axis=1))
+
+    result = _evaluate({1: (body, points)})
+
+    for key, value in result["T_ground_from_parent"].items():
+        assert np.asarray(value) == pytest.approx(
+            np.asarray(single["T_ground_from_gauge"][key]), abs=1e-9)
+    assert result["stops"][0]["leave_one_out"] is None
+    assert result["stop_spread_m"] is None
+    assert result["warnings"] == ["One stop only: no cross-check."]
+
+
+def test_distant_stops_correct_the_tilt_of_the_primary():
+    # 1.5 degrees of error in the primary puts a floor stop 3 m away 8 cm off its floor.
+    stops = {1: _stop(tilt=1.5), 2: _stop(0.0, 3.0), 3: _stop(0.0, -3.0, heading=90.0)}
+    alone = {row["period_id"]: row for row in _evaluate(stops)["periods"]}
+    assert alone[2]["kind"] == "below this floor" and alone[3]["kind"] == "raised, level"
+
+    result = _evaluate(stops, secondaries=(2, 3))
+
+    up = np.asarray(result["plane"]["n"])
+    truth = PARENT_FROM_FLOOR[0][:, 2]
+    assert np.degrees(np.arccos(up @ truth)) < 0.2
+    assert {row["kind"] for row in result["stops"]} == {"on this floor"}
+
+
+def test_a_raised_stop_among_floor_stops_is_refused_and_listed_first():
+    stops = {1: _stop(), 2: _stop(2.0, 0.0), 3: _stop(0.0, 2.0),
+             4: _stop(1.0, 1.0, raised=0.49)}
+
+    with pytest.raises(GroundFrameRefusal, match=r"furthest first: period 4 \+"):
+        _evaluate(stops, secondaries=(2, 3, 4))
+    # One floor stop and the stool: neither is on the plane between them.
+    with pytest.raises(GroundFrameRefusal, match="period 4.*period 1|period 1.*period 4"):
+        _evaluate(stops, secondaries=(4,))
+
+
+@pytest.mark.parametrize("secondaries, match", [
+    ((2,), "not on one floor"),                    # held: tilted
+    ((3,), "not a usable stationary period: 3"),
+    ((1,), "selected once"),
+])
+def test_floor_selection_refuses(secondaries, match):
+    with pytest.raises(GroundFrameRefusal, match=match):
+        _evaluate({1: _stop(), 2: _stop(2.0, 0.0, tilt=12.0)}, secondaries=secondaries)
+
+
+def test_floor_selection_classifies_the_unused_periods_against_the_floor():
+    stops = {1: _stop(), 2: _stop(1.0, raised=0.49), 3: _stop(2.0, raised=-0.3),
+             4: _stop(3.0, tilt=10.0), 5: _stop(4.0, raised=0.02)}
+
+    rows = {row["period_id"]: row for row in _evaluate(stops)["periods"]}
+
+    assert [rows[x]["kind"] for x in range(1, 6)] == [
+        "on this floor", "raised, level", "below this floor", "not flat", "on this floor"]
+    assert rows[2]["height_residual_m"] == pytest.approx(0.49, abs=1e-8)
+    assert rows[1]["role"] == "primary" and rows[2]["role"] == "unused"
+    assert floor_kind(-0.3, 10.0) == "not flat"
+
+
+def test_floor_selection_flags_a_disagreeing_stop_and_a_narrow_spread():
+    stops = {1: _stop(), 2: _stop(0.4, 0.0, tilt=2.6)}
+
+    result = _evaluate(stops, secondaries=(2,))
+    far = _evaluate({1: _stop(), 2: _stop(3.0, 0.0, raised=0.08)}, secondaries=(2,))
+    step = _evaluate({1: _stop(), 2: _stop(0.4, 0.0, raised=0.08)}, secondaries=(2,))
+
+    assert any("do not check the floor tilt" in text for text in result["warnings"])
+    assert result["stop_spread_m"] == pytest.approx(0.4, abs=0.05)
+    assert result["stops"][0]["leave_one_out"]["up_change_deg"] > 0.5
+    # A tilt of the plane takes up 8 cm over 3 m, but not over 0.4 m.
+    assert far["warnings"] == []
+    assert [row["flagged"] for row in step["stops"]] == [True, True]
+    assert any("Period 2 differs" in text for text in step["warnings"])

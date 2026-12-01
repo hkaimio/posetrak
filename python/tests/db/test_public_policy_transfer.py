@@ -341,6 +341,50 @@ def test_scene_and_extrinsic_soft_registry_links_are_in_the_closure(source, tmp_
         dst.close()
 
 
+def _unplace_camera(path, *, observed):
+    """Take one camera's position away; unless *observed*, its observations too."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE camera_instances SET label='side camera' WHERE id='camera2'")
+        conn.execute("DELETE FROM extrinsic_entries WHERE camera_instance_id='camera2'")
+        if not observed:
+            conn.execute("DELETE FROM pose_observation_edits WHERE camera_instance_id='camera2'")
+            conn.execute("DELETE FROM pose_observations WHERE camera_instance_id='camera2'")
+
+
+@pytest.mark.parametrize("scope", list(ExportScope), ids=lambda s: s.value)
+def test_camera_without_observations_needs_no_position(source, tmp_path, scope):
+    _unplace_camera(source.path, observed=False)
+    exported = create_session(tmp_path / "exported.db")
+    imported = create_session(tmp_path / "imported.db")
+    with sqlite3.connect(source.path) as src:
+        src.row_factory = sqlite3.Row
+        assert export_trials(src, exported, AnchorSpec(trial_ids=["trial"]), scope=scope).success
+    assert import_trials(exported, imported, anchor=AnchorSpec(capture_ids=["capture"])).success
+    for conn in (exported, imported):
+        assert conn.execute("SELECT count(*) FROM capture_videos").fetchone()[0] == 3
+        assert conn.execute("SELECT count(*) FROM extrinsic_entries").fetchone()[0] == 2
+        conn.close()
+
+
+@pytest.mark.parametrize("scope", list(ExportScope), ids=lambda s: s.value)
+def test_observing_camera_without_position_is_refused_by_name_when_its_sequence_goes(source, tmp_path, scope):
+    _unplace_camera(source.path, observed=True)
+    destination = create_session(tmp_path / "destination.db")
+    with sqlite3.connect(source.path) as src:
+        src.row_factory = sqlite3.Row
+
+        def export():
+            return export_trials(src, destination, AnchorSpec(trial_ids=["trial"]), scope=scope)
+
+        # These two scopes take no sequence, so no camera contributes.
+        if scope in (ExportScope.CAPTURE_ONLY, ExportScope.TRIAL_ONLY):
+            assert export().success
+        else:
+            with pytest.raises(TransferError, match="extrinsic entry for side camera"):
+                export()
+    destination.close()
+
+
 def test_capture_and_trial_tracker_defaults_transfer_without_prior_runs(
     source, tmp_path
 ):

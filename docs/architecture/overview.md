@@ -19,7 +19,7 @@ Posetrak is a multi-camera motion capture suite that estimates full-body 3-D ske
 
 ```mermaid
 flowchart TD
-    Setup["Setup wizard\npython/app/setup/\nCamera hardware · intrinsics\nextrinsics · sync"]
+    Setup["Capture setup\npython/app/setup/\nCamera hardware · intrinsics\nextrinsics · sync"]
     UI["Main app + CLI\npython/app/ui/ · python/posetrak/cli/\nSession tree · crop grid · keypoint editing\npose extraction · tracker invocation\ntrial/capture/video management"]
     Tracker["C++ tracker\nposetrak-tracker track\nTriangulation → IK → UKF\n(internal component)"]
     RegDB[("Registry DB\ncameras · skeletons\ncalibrations · configs")]

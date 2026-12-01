@@ -13,6 +13,7 @@ def import_bundle(session, capture_id: str, bundle: Path, camera_instances: dict
     it for the capture. The caller owns that separate application decision.
     """
     from posetrak.db.import_sync_json import import_sync_json
+    from posetrak.db.video_hashes import verified_sha256
 
     payload = (bundle / "sync.json").read_bytes()
     quality = json.loads((bundle / "quality.json").read_text(encoding="utf-8"))
@@ -56,9 +57,9 @@ def import_bundle(session, capture_id: str, bundle: Path, camera_instances: dict
         video_id, first, last, fps, file_path = rows[0]
         if Path(file_path).resolve() != Path(quality["cameras"][camera]["file"]).resolve():
             raise ValueError(f"Capture video path mismatch for {camera}")
-        with Path(file_path).open("rb") as source:
-            if hashlib.file_digest(source, "sha256").hexdigest() != quality["cameras"][camera]["source_sha256"]:
-                raise ValueError(f"Capture source fingerprint mismatch for {camera}")
+        expected = quality["cameras"][camera]["source_sha256"]
+        if verified_sha256(file_path, expected) != expected:
+            raise ValueError(f"Capture source fingerprint mismatch for {camera}")
         points = sync[camera]["syncpoints"]
         if not points or first > points[0]["frame"] or last < points[-1]["frame"] or not math.isclose(fps, sync[camera]["fps"], rel_tol=1e-6):
             raise ValueError(f"Capture video frame bounds or FPS mismatch for {camera}")

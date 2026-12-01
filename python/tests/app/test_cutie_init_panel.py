@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("no_sam2_model")
+
 
 @pytest.fixture()
 def capture_db(tmp_path):

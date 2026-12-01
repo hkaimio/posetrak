@@ -68,7 +68,7 @@ posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE
 
 A bundle with existing validation evidence needs no decoding or optimization. Otherwise numeric
 validation is computed from retained traces without reopening the videos for decoding. Source
-media are still hashed to authenticate their current bytes. Outputs must be outside the immutable
+media are still verified against their hashes ([file verification](../roadmap/features/video-ingest-index/design.md#verification-of-a-file-on-this-computer)). Outputs must be outside the immutable
 input bundle. A camera failure publishes no database analysis and changes no selection. Existing
 native diagnostics or failed scratch directories remain for diagnosis; retry failed runs with a
 new output directory. There is no automatic recovery that promotes incomplete camera results.
@@ -83,14 +83,14 @@ request or artifact is mutated to repair a stale result.
 
 ## Create a wand timing in the UI
 
-**Create wand sync…** on the capture page runs the same analysis on the open session. The dialog
+**Find timing from wand…** in the capture page's Timing step opens **Create wand sync**, which runs the same analysis on the open session. The dialog
 takes a wand target file (or a decode request, whose target and options are used) and builds the
 request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
 JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
 chosen; one file per camera is supported. Files are read completely, because the analysis takes no
 time range. No effective sensor readout time is passed, as the session stores none. The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
-result is listed in **Solutions…**; analysis never selects it. An earlier analysis that was not
+result is listed under **Details…** of the Timing step; analysis never selects it. An earlier analysis that was not
 compared is named in the result. To keep the application away from the user's registry, set
 `POSETRAK_REGISTRY` as described under [Analyze](#analyze).
 

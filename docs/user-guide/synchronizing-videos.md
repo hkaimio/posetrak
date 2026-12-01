@@ -11,7 +11,8 @@ the same instant.
 
 ## Setting up sync points
 
-- Each capture has a **Set up sync…** button. For every video, you set
+- The capture page's Timing step offers **Set manually…** (**Edit
+  manually…** once set). For every video, you set
   at least 2 (frame, shared timestamp) points — Posetrak interpolates
   between them, and can flag drift if you set more than 2.
 - Picking frames that are easy to identify precisely in every camera is
@@ -50,6 +51,29 @@ the same instant.
 - *(TBD: what it looks like when sync is off in other ways — warnings at
   trial creation? bad triangulation later on? how to tell sync is the
   actual cause rather than, say, extrinsics.)*
+
+## When video files are checked
+
+Posetrak identifies a video by the SHA-256 of its content and refuses a file
+that differs from the one the timing, a frame index or an analysis was made
+from. Reading a large file for this takes a while, so each computer notes the
+files it has read. A file is read again only when its path, size, modification
+time or file identity has changed. A session or video that came from another
+computer is always read once here.
+
+This trusts your media folder: a file rewritten with the same size and
+modification time in place is not noticed. To force a full check:
+
+- set the environment variable `POSETRAK_FULL_HASH=1` before starting the
+  application or a command; every check then reads the whole file;
+- `posetrak --session SESSION video index VIDEO_OR_CAPTURE_ID --check` always
+  reads the files it checks (it needs a stored frame index, and also decodes
+  them completely).
+
+The notes are in `verified-files.db`, in the folder of your registry
+(`~/.posetrak`, or the folder of `POSETRAK_REGISTRY` if that is set; the
+`--registry` option does not move it). It is not part of a session or of an
+export. Deleting it is safe: files are then read again.
 
 ## See also
 

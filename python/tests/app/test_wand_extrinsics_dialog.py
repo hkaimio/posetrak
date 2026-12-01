@@ -559,7 +559,7 @@ def test_missing_timing_names_the_buttons_that_make_one(qapp, dialog_inputs):
 
     dialog = _dialog(qapp, dialog_inputs)
 
-    assert "Solutions" in dialog._status.text() and "Create wand sync" in dialog._status.text()
+    assert "Details…" in dialog._status.text() and "from the wand" in dialog._status.text()
     assert "sync page" not in dialog._status.text()
     dialog.close()
 

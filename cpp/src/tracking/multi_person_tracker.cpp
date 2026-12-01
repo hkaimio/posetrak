@@ -35,6 +35,26 @@ Eigen::MatrixXd diag_to_covariance_matrix(Eigen::VectorXd const& diag) {
     return cov;
 }
 
+/// @brief Every camera with observations in any subject's sequence, numbered in label order
+/// (BuildPersonContextOptions::run_cameras).
+std::map<std::string, Camera> load_run_cameras(std::vector<PersonSpec> const& specs,
+                                               BuildPersonContextOptions const& opts) {
+    SessionReader reader(opts.db_path);
+    std::map<std::string, Camera> result;
+    for (auto const& spec : specs) {
+        std::optional<std::string> sync_config;
+        if (!opts.sync_config_id.empty())
+            sync_config = opts.sync_config_id;
+        auto cameras = reader.load_cameras_for_sequence(
+            reader.resolve_id("pose_observation_sequences", spec.sequence_id), sync_config);
+        result.merge(cameras);
+    }
+    int id = 0;
+    for (auto& [name, camera] : result)
+        camera.set_id(id++);
+    return result;
+}
+
 }  // namespace
 
 std::string hand_stage_cost_warning(Skeleton const& skeleton, TrackerConfig const& config,
@@ -289,6 +309,10 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
         fmt::print("Loading cameras for sequence '{}'\n", full_sequence_id);
     }
     ctx->cameras_by_name = reader.load_cameras_for_sequence(full_sequence_id, run_sync_config_id);
+    if (!opts.run_cameras.empty()) {
+        for (auto& [name, camera] : ctx->cameras_by_name)
+            camera.set_id(opts.run_cameras.at(name).id());
+    }
     ctx->timing_job =
         reader.build_sync_job(full_sequence_id, ctx->cameras_by_name, {}, run_sync_config_id);
     if (!quiet) {
@@ -506,8 +530,12 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // Create output directory
     std::filesystem::create_directories(spec.output_dir);
 
-    // Convert cameras to ID-keyed map for Tracker
-    for (auto const& [name, cam] : ctx->cameras_by_name) {
+    // Convert cameras to ID-keyed map for Tracker: the run's cameras, with this sequence's own
+    // entry (and so its timing) for those it has observations in.
+    auto run_cameras = opts.run_cameras;
+    for (auto const& [name, cam] : ctx->cameras_by_name)
+        run_cameras.insert_or_assign(name, cam);
+    for (auto const& [name, cam] : run_cameras) {
         ctx->cameras_by_id.emplace(cam.id(), cam);
     }
 
@@ -515,7 +543,7 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     ctx->result_writer =
         std::make_unique<ResultWriter>(db_path, full_sequence_id, full_skeleton_id, full_config_id,
                                        seq_meta.extrinsic_calibration_id, run_sync_config_id,
-                                       spec.person_id, ctx->cameras_by_name, ctx->skeleton);
+                                       spec.person_id, run_cameras, ctx->skeleton);
 
     // Create tracker
     if (!quiet) {
@@ -1101,6 +1129,10 @@ void finalize_person_context(PersonContext& ctx, bool smooth_output, bool quiet,
         }
         fmt::print("\nResults exported to: {}\n", ctx.spec.output_dir.string());
     }
+
+    int const tracked_after_init = ctx.frames_tracked - (ctx.frame0_tracked ? 1 : 0);
+    if (auto const failure = never_tracked_message("main", tracked_after_init, ctx.num_steps - 1))
+        fmt::print(stderr, "Error: {}\n", *failure);
 }
 
 // ---------------------------------------------------------------------------
@@ -1347,6 +1379,8 @@ MultiPersonTracker::MultiPersonTracker(std::vector<PersonSpec> const& specs,
     : opts_(opts), verbose_(verbose) {
     if (specs.size() > 64)
         throw std::runtime_error("At most 64 subjects can be tracked together");
+    if (specs.size() > 1)
+        opts_.run_cameras = load_run_cameras(specs, opts_);
     persons_.reserve(specs.size());
     for (auto const& spec : specs) {
         persons_.push_back(build_person_context(spec, opts_, verbose_));

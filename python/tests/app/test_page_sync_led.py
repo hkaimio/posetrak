@@ -16,7 +16,7 @@ import pytest
 from app.setup.db_context import DBContext, SyncTable
 from app.setup.led_sync import CameraSyncResult, LedPairwiseResult, LedSyncResult, PairMatchResult, ROI
 from app.setup.page_sync import (
-    SyncPage,
+    SyncWidget,
     _LedSyncDialog,
     _LedSyncJob,
     _ShotMeta,
@@ -69,14 +69,6 @@ def _make_shot_meta(conn, session_id: str, shot_idx: int = 0) -> _ShotMeta:
     label = row["label"] or f"Shot {row['capture_number']}"
     videos = ctx.get_shot_videos(row["id"])
     return _ShotMeta(shot_id=row["id"], label=label, videos=list(videos))
-
-
-def _attach_wizard(page: SyncPage, conn, session_id: str):
-    ctx = DBContext(conn, session_id)
-    wiz = MagicMock()
-    wiz.db_context = ctx
-    page.wizard = MagicMock(return_value=wiz)
-    return ctx
 
 
 def _make_led_result(cam_ids=("cam1", "cam2"), video_ids=("v1", "v2"), fps=30.0) -> LedPairwiseResult:
@@ -316,42 +308,16 @@ def test_accept_led_sync_disables_accept_btn(loaded_dlg) -> None:
 
 
 # ---------------------------------------------------------------------------
-# SyncPage LED sync button state
+# SyncWidget LED sync button state
 # ---------------------------------------------------------------------------
 
 
 def test_led_sync_btn_disabled_initially(qapp, tmp_path) -> None:
     conn, session_id = _make_session(tmp_path)
-    page = SyncPage()
-    _attach_wizard(page, conn, session_id)
-    page.initializePage()
-    assert not page._widget._led_btn.isEnabled()
-    page.cleanupPage()
-    conn.close()
-
-
-def test_led_sync_btn_disabled_after_cleanup(qapp, tmp_path) -> None:
-    conn, session_id = _make_session(tmp_path)
-    page = SyncPage()
-    _attach_wizard(page, conn, session_id)
-    page.initializePage()
-    page._widget._led_btn.setEnabled(True)
-    page.cleanupPage()
-    # cleanupPage() tears the whole sync widget down (and its LED button with it)
-    assert page._widget is None
-    conn.close()
-
-
-@pytest.mark.skip(reason="SyncPage no longer has a per-shot combo; shot selection was removed")
-def test_led_sync_btn_disabled_after_shot_switch(qapp, tmp_path) -> None:
-    conn, session_id = _make_session(tmp_path, n_shots=2)
-    page = SyncPage()
-    _attach_wizard(page, conn, session_id)
-    page.initializePage()
-    page._led_btn.setEnabled(True)
-    page._shot_combo.setCurrentIndex(1)
-    assert not page._led_btn.isEnabled()
-    page.cleanupPage()
+    shot_id = _make_shot_meta(conn, session_id).shot_id
+    widget = SyncWidget(DBContext(conn, session_id), shot_id)
+    assert not widget._led_btn.isEnabled()
+    widget.shutdown()
     conn.close()
 
 

@@ -24,10 +24,13 @@ import time
 import av
 
 from posetrak.db import video_indexes as storage
+from posetrak.db.video_hashes import file_state
 from posetrak.ffmpeg_log import silent_ffmpeg_log
 
 from .decoder_configuration import DecoderConfiguration
-from .native_source import PRODUCER, NativeIndex, NativeView, ledger_of, source_hash
+from .native_source import (
+    PRODUCER, NativeIndex, NativeSourceError, NativeView, ledger_of, source_hash,
+)
 from .native_video import (
     FrameIdentity, NoPresentationTime, VideoFrames, frame_rotation, upright_size,
 )
@@ -62,7 +65,7 @@ class BuildResult:
     file: storage.FileState
     # Frames whose packet and decoder key-frame flags differ; the index holds the decoder's.
     keyframe_disagreements: int
-    hash_seconds: float  # both complete hashes
+    hash_seconds: float  # both hash checks
     decode_seconds: float
 
 
@@ -102,12 +105,6 @@ class ParityReport:
     @property
     def matches(self):
         return self.first_mismatch is None and not any(ledger.mismatches for ledger in self.ledgers)
-
-
-def file_state(path) -> storage.FileState:
-    stat = Path(path).stat()
-    identity = f"{stat.st_dev}:{stat.st_ino}" if stat.st_ino else None
-    return storage.FileState(str(path), identity, stat.st_size, stat.st_mtime_ns)
 
 
 def _boxes(stream, start, end):
@@ -173,9 +170,13 @@ def edit_list_kind(path) -> storage.EditList:
     return storage.EditList.NON_IDENTITY
 
 
-def _hash(path, cancelled):
+def _hash(path, cancelled, expected):
     started = time.monotonic()
-    return source_hash(path, cancelled), time.monotonic() - started
+    try:
+        sha256 = source_hash(path, cancelled, expected)
+    except NativeSourceError as error:
+        raise VideoIndexRefused(Refusal.SOURCE_CHANGED, str(error)) from error
+    return sha256, time.monotonic() - started
 
 
 class _Observation:
@@ -218,7 +219,7 @@ class _Observation:
 
 def build_index(path, *, expected_sha256=None, cancelled=lambda: False,
                 progress=lambda phase, done, total: None) -> BuildResult:
-    """Index a video file by hashing it, decoding it completely and hashing it again.
+    """Index a video file by decoding it completely between two checks of its hash.
 
     *progress* receives a phase name and, while decoding, the frames done and the
     container's frame count (0 if it states none).
@@ -235,7 +236,7 @@ def build_index(path, *, expected_sha256=None, cancelled=lambda: False,
     try:
         observation = _Observation(path)
         progress("hashing", 0, 0)
-        sha256, first_hash = _hash(path, cancelled)
+        sha256, first_hash = _hash(path, cancelled, expected_sha256)
         if expected_sha256 not in (None, sha256):
             raise VideoIndexRefused(
                 Refusal.HASH_MISMATCH, "File differs from the SHA-256 recorded for the video")
@@ -260,7 +261,7 @@ def build_index(path, *, expected_sha256=None, cancelled=lambda: False,
     except ValueError as error:  # the native decoder refuses unsupported orientations
         raise VideoIndexRefused(Refusal.UNSUPPORTED_VIEW, str(error)) from error
     progress("hashing", 0, 0)
-    after_sha256, second_hash = _hash(path, cancelled)
+    after_sha256, second_hash = _hash(path, cancelled, sha256)
     if after_sha256 != sha256:
         raise VideoIndexRefused(Refusal.SOURCE_CHANGED, "File changed while it was being indexed")
     index, disagreements = observation.index(sha256, source.index, keys, source.transform_id)
@@ -302,13 +303,16 @@ def _prove(rows, keys, packets, expected):
     return offsets, sum(bool(p[2]) != key for p, key in zip(ordered, keys))
 
 
-def verified_index(session, video_id, *, evidence=False, cancelled=lambda: False) -> IndexLookup:
+def verified_index(session, video_id, *, evidence=False, full=False,
+                   cancelled=lambda: False) -> IndexLookup:
     """The stored index of a capture video, if its file still is the indexed one.
 
     The default check compares the path, file identity, size and modification
     time. That is enough to display frames but not to admit new evidence,
-    because content can change without changing any of these. With *evidence*
-    the whole file is also hashed.
+    because the session's location may describe a file on another computer. With
+    *evidence* this computer must also have the content's hash for the file's
+    present state, and hashes the whole file if it has not; *full* hashes it in
+    any case.
     """
     def stale(reason):
         return IndexLookup(IndexStatus.STALE, reason)
@@ -330,9 +334,11 @@ def verified_index(session, video_id, *, evidence=False, cancelled=lambda: False
     try:
         if file_state(path) != location:
             return stale("file identity, size or modification time changed")
-        if evidence and (source_hash(path, cancelled) != index.sha256
+        if evidence and (source_hash(path, cancelled, index.sha256, full=full) != index.sha256
                          or file_state(path) != location):
             return stale("file content differs from the indexed content")
+    except NativeSourceError as error:
+        return stale(str(error))
     except InterruptedError:  # an OSError, but says nothing about the file
         raise
     except OSError as error:
@@ -342,7 +348,8 @@ def verified_index(session, video_id, *, evidence=False, cancelled=lambda: False
 
 def reuse_index(session, video_id, *, cancelled=lambda: False) -> bool:
     """Accept a video's stored index for the file the video names now, after a move
-    or a copy: the whole file is hashed and nothing is decoded.
+    or a copy: the file's hash is verified (``source_hash``) and nothing is
+    decoded.
 
     Returns False, writing nothing, if the index is verified already.
 
@@ -380,7 +387,7 @@ def reuse_index(session, video_id, *, cancelled=lambda: False) -> bool:
     if not Path(path).is_absolute() or not Path(path).is_file():
         refuse(Refusal.MISSING_FILE, f"No file at the absolute path {path}")
     before = file_state(path)
-    sha256 = source_hash(path, cancelled)
+    sha256, _ = _hash(path, cancelled, index.sha256)
     if file_state(path) != before:
         refuse(Refusal.SOURCE_CHANGED, "File changed while it was being hashed")
     if sha256 != index.sha256:

@@ -92,6 +92,22 @@ def resolve_run_timing(
     )
 
 
+def sync_config_argument(
+    conn: sqlite3.Connection, sync_config_id: str | None, sequence_ids: list[str]
+) -> str | None:
+    """*sync_config_id* as the tracker's ``--sync-config`` value: None when every sequence was
+    built on it.
+
+    The tracker uses a sequence's own configuration without the option, and a tracker binary
+    that does not define the option rejects any command line that has it.
+    """
+    from posetrak.db.trial_sync import sequence_run_info
+
+    if all(sequence_run_info(conn, s)["sync_config_id"] == sync_config_id for s in sequence_ids):
+        return None
+    return sync_config_id
+
+
 def _get_sequence_cameras(conn: sqlite3.Connection, sync_config_id: str, sequence_id: str) -> list[str]:
     """Return contributing camera labels in tracker index order."""
     rows = conn.execute(
@@ -482,6 +498,7 @@ def cmd_run(
     run_sync_config_id = timing.sync_config_id
     if run_sync_config_id:
         click.echo(f"Sync configuration: {run_sync_config_id}", err=True)
+    sync_argument = sync_config_argument(conn, run_sync_config_id, [sequence_id])
     models = missing_pose_models(
         conn, sequence_id, conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone()[0])
     if models:
@@ -641,7 +658,7 @@ def cmd_run(
         skeleton_id,
         config_id,
         out_path,
-        sync_config_id=run_sync_config_id,
+        sync_config_id=sync_argument,
         binary_path=binary_path,
         person_id=person_id,
         start_time=timing.start_s,
@@ -994,6 +1011,7 @@ def cmd_run_persons(
         out_path = Path(session_path).parent / "posetrak_results" / capture_label / trial_label / "tracking"
 
     out_path.mkdir(parents=True, exist_ok=True)
+    sync_argument = sync_config_argument(conn, run_sync_config_id, [r.sequence_id for r in resolved])
     conn.close()
 
     binary_path = Path(binary) if binary else default_binary_path()
@@ -1023,7 +1041,7 @@ def cmd_run_persons(
         start_time=range_start,
         end_time=range_end,
         smooth=not no_smooth,
-        sync_config_id=run_sync_config_id,
+        sync_config_id=sync_argument,
         on_progress=lambda line: click.echo(line, err=True),
     )
 

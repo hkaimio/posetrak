@@ -6,7 +6,6 @@ Workers own decoders and marker caches. Only the parent compiles and publishes a
 complete diagnostic bundle; this module has no database or selection authority.
 """
 from dataclasses import asdict
-import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -16,24 +15,15 @@ import tempfile
 import time
 
 from .decoder_configuration import DecoderConfiguration, opencv_thread_budget
+from .native_source import source_hash
 from .reusable_wand import NativeWandFrames, NativeWandMarkers, analyze_reusable_wand_video, _decoder_api
 
 PRODUCER = 'posetrak.pyav-native-order.v1'
 
 
-def source_hash(path, cancelled=lambda: False):
-    digest = hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        while block := stream.read(1024*1024):
-            if cancelled():
-                raise InterruptedError('Wand source authentication cancelled')
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def authenticate(path, expected, cancelled=lambda: False):
     before = Path(path).stat()
-    digest = source_hash(path, cancelled)
+    digest = source_hash(path, cancelled, expected)
     after = Path(path).stat()
     identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
     if digest != expected or identity(before) != identity(after):

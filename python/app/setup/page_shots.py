@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""page_shots.py — Wizard page 2: define a single shot and add video files.
+"""page_shots.py — Wizard page "Videos": define a single shot and add video files.
 
 The user defines one shot (take) and assigns video files to it.  After the
 user picks a file, a background probe (cv2 + optional exiftool) fills in
@@ -10,8 +10,8 @@ camera metadata automatically.
 
 Wizard fields read by this page
 ---------------------------------
-``db_context`` / ``session_conn`` — set by page 1, accessed via
-``wizard().db_context``.
+``db_context`` / ``session_conn`` — set by the code that creates the wizard,
+accessed via ``wizard().db_context``.
 
 Behaviour
 ---------
@@ -623,7 +623,7 @@ class _ShotPanel(QWidget):
 
 
 class ShotsPage(QWizardPage):
-    """Wizard page 2 — define one shot and add video files."""
+    """Wizard page — define one shot and add video files."""
 
     def __init__(self, parent=None, *, write_on_finish: bool = False) -> None:
         super().__init__(parent)

@@ -1,17 +1,16 @@
 # Capture page as three steps
 
-**Status:** Proposed
+**Status:** parts 1–6 and 13 of section 8 are built; the rest is proposed.
 
-[mockup.html](mockup.html) shows the screens. Open it in a browser; pick a state (A–X; there
-is no D) and a screen size. Each element has a number, so a comment can name it as state
-and number, for example `H-5`. "Today's screen below" shows the matching screen of the
-current application.
+The screens were reviewed as a browser mockup, which is not part of the repository. State
+letters (A–V and Y; there is no D) and the numbers in parentheses refer to its screens and
+their elements; the table of states in section 2 says what each state is.
 
 ## 1. Purpose
 
-The capture page and the New Capture wizard show tool names (sync, solutions, extrinsics)
-in no work order, give the camera pictures a fraction of the height, and do not fit a
-1366 × 768 screen. The work on a capture is three steps, each with a state and one next
+The capture page and the New Capture wizard that this design starts from show tool names
+(sync, solutions, extrinsics) in no work order, give the camera pictures a fraction of the
+height, and do not fit a 1366 × 768 screen. The work on a capture is three steps, each with a state and one next
 action: **timing**, **camera positions** (use a calibration or calculate one),
 **trials**.
 
@@ -52,15 +51,16 @@ Rules:
   its own slider, and the Timing step offers to find the timing again.
 - The page opens at the first time at which every camera has a picture, or, if there is
   none, at the first time with the most pictures.
-- The open section and its height are remembered per user.
+- The open section and its height are remembered per user. It cannot be made lower than
+  its boxes with their buttons; the lists scroll inside them.
 - Trial page: one primary button that moves along Detect people → Confirm persons → Track →
   Export BVH.
 
 ### States
 
-| Mockup | State | Primary action |
+| State | What it shows | Primary action |
 |---|---|---|
-| A, B | New capture wizard: videos; persons and objects | Next, Create capture |
+| A, B | New capture wizard: videos; persons and objects (built) | Next, Create capture |
 | C | no timing (video files may still be being checked) | Find timing from wand |
 | E | job running | none; Stop |
 | F | timing in use, no calibration | Wand video (new calibration) |
@@ -77,11 +77,20 @@ Rules:
 | R | floor of a calibration | Save as new calibration |
 | S | replacing the calibration in use | Replace |
 | T | reusing another capture's calibration, no stage markers | Not moved: use it |
-| U | the same, checked against stage markers; a camera has moved | New calibration from stage markers |
-| V, W, X | cameras started far apart: three ways to show what each recorded | none |
+| U | the stage marker check finds that a camera has likely moved | New calibration from stage markers |
+| V | cameras started far apart | none |
+| Y | the stage marker check finds the cameras where expected | choose a range |
 
-Picture sizes with four cameras, measured in the browser on the mockup (not on Qt
-widgets). Today's page shows them about 150 × 87 px at 1366 × 768.
+Picture sizes with four cameras for the whole design, measured in the browser on the
+mockup, not on Qt widgets. The page this design starts from shows them about
+150 × 87 px at 1366 × 768. With parts 1–6 built they measure in Qt:
+
+| Screen | Plain | With a message bar | Section below open, with a message bar |
+|---|---|---|---|
+| 1366 × 768 | about 391 × 220 | about 350 × 197 | about 233 × 131 |
+| 1920 × 1080 | about 668 × 376 | about 633 × 356 | about 480 × 270 |
+
+The mockup's figures, for the whole design:
 
 | Screen | Plain | With a message bar | Section below open | Calibration panel open | Floor open |
 |---|---|---|---|---|---|
@@ -91,22 +100,17 @@ widgets). Today's page shows them about 150 × 87 px at 1366 × 768.
 ### What each camera recorded
 
 Cameras started one after another cover different parts of the capture. With a slider under
-each picture this can be read from the slider; with one time slider it has to be shown
-otherwise, and the time line already carries wand stretches, trials, segmentations and the
-chosen range. The per-camera sliders are replaced only together with one of these. A
-picture outside its camera's recording says when the camera starts or when it ended, in all
-three.
+each picture this can be read from the slider; with one time slider each picture carries a
+bar for the whole capture, filled where its camera recorded, with a mark at the shown time
+(18; every timed state, and V for cameras started far apart). A picture outside its
+camera's recording says when the camera starts or when it ended. The per-camera sliders are
+replaced only together with the bar.
 
-| Mockup | Option | For | Against |
-|---|---|---|---|
-| V | a bar on each picture: the whole capture, filled where the camera recorded, with a mark at the shown time | next to the picture it describes; no height; nothing added to the time line | cameras are compared across pictures; covers a strip of the picture |
-| W | one lane per camera under the time line | cameras and time line compared directly | takes height (pictures about 318 × 179 instead of 357 × 201 at 1366 × 768, with four cameras; more with more cameras); more bars where there are many |
-| X | the recorded span as text on each picture | smallest change | no overview; times have to be compared by reading |
-
-**Recommended: V.** The mark moves with the time slider, so a camera about to start or just
-ended is seen without reading, and the cost does not grow with the number of cameras. A
-click on the bar would go to that time. The span is that of the first and last frame with a
-shared time (from the time map, or from the manual sync points).
+The bar sits next to the picture it describes, takes no height, adds nothing to the time
+line, which already carries wand stretches, trials, segmentations and the chosen range, and
+does not grow with the number of cameras. A click on it goes to that time. The span is that
+of the first and last frame with a shared time (from the time map, or from the manual sync
+points).
 
 ## 3. Camera calibrations
 
@@ -122,24 +126,45 @@ the panel shows which capture it was calculated from.
 
 ### Using a calibration from another capture
 
-Using it asks one question that names that capture and its date: have the cameras moved
-since? Without saved stage markers the application cannot check the answer (T). With them
-it can (U). Checking and calibrating from the same markers are different actions:
+A capture refers to the existing calibration; no copy and no new calibration is made.
 
-| | Check against stage markers | New calibration from stage markers |
+- Without saved stage markers the application cannot tell whether the cameras have moved,
+  so using the calibration asks one question that names the capture it was calculated from
+  and the date (T).
+- With saved stage markers it does not ask. The application checks on its own.
+
+### The stage marker check
+
+For the selected capture, the application compares where the saved stage markers appear in
+each camera with where the capture's calibration expects them, and tells the user when a
+camera has likely moved (U). Without a finding, step 2 says so and nothing else happens
+(Y).
+
+- It runs when a capture is selected that has a calibration, saved stage markers in the
+  calibration's world frame, and no stored result for that calibration and those markers;
+  again when either changes, and on request from "Details…".
+- It reads one frame per camera, at the time the page opens on, in the background; it waits
+  while another video job runs. Step 2 says that it is running.
+- Per camera it measures the median distance in pixels. A camera above 5 px is marked as
+  likely moved: that is the limit the control points window uses for its errors, and it is
+  not validated for this purpose, so the distance is always shown.
+- The result is stored with the capture's use of the calibration. The capture keeps the
+  calibration whatever the result.
+- A new calibration from the stage markers is made only when the user asks for it.
+
+| | The check | New calibration from stage markers |
 |---|---|---|
-| Camera positions | those of the chosen calibration, unchanged | calculated anew |
-| Reads | one frame per camera | one frame per camera |
+| Camera positions | those of the capture's calibration, unchanged | calculated anew |
+| Started by | the application | the user |
 | Needs | in a camera, at least one saved marker in the calibration's world frame | enough saved markers in each camera to place it |
-| Result | per camera, how far the markers appear from where the calibration puts them | a new calibration in the session |
-| Stores | the result, with the capture's use of the calibration | the calibration |
+| Result | per camera, how far the markers appear from where expected | a new calibration in the session |
 
-Limits of the check: a camera that sees no saved marker is not checked, and says so; a
-marker that was moved looks like a moved camera, which only several cameras disagreeing
-about the same marker can suggest; markers must be in the same world frame as the
-calibration (`scene_marker_bodies.source_extrinsic_calibration_id` names the one they were
-solved with, and a calibration with a changed floor is another frame). No distance that
-means "moved" has been validated, so the distance is shown.
+Limits: a camera that sees no saved marker is not checked, and "Details…" says so; a marker
+that was moved looks like a moved camera, which only several cameras disagreeing about the
+same marker can suggest; one frame is checked, so a camera moved later in the capture is not
+noticed; markers must be in the same world frame as the calibration
+(`scene_marker_bodies.source_extrinsic_calibration_id` names the one they were solved with,
+and a calibration with a changed floor is another frame).
 
 Nothing does this check today. The control points window shows the error of a loaded
 calibration only against control points placed manually with world positions, not against
@@ -246,30 +271,26 @@ control points window.
 
 ## 4. Persons, objects and segmentations
 
-| Thing | Belongs to | Used by | Today |
+| Thing | Belongs to | Used by | In the application |
 |---|---|---|---|
 | Person (name, skeleton) | capture | all its trials | capture page and wizard |
-| Object tracked with markers (name, marker body) | capture | all its trials | capture page; not in the wizard. Needs a marker body in the session; the "Add object" window cannot import one |
-| Segmentation (masks of persons and objects) | capture (`seg_quality_runs.shot_id`; the trial it was opened from is only provenance) | any trial whose range it covers; one can serve several trials, overlapping or not | created from the trial page; reached from the session tree; nothing on the capture page |
+| Object tracked with markers (name, marker body) | capture | all its trials | capture page and wizard; both can import the marker body it needs |
+| Segmentation (masks of persons and objects) | capture (`seg_quality_runs.shot_id`; the trial it was opened from is only provenance) | any trial whose range it covers; one can serve several trials, overlapping or not | created from the trial page; listed on the capture page (open, rename, delete) and in the session tree |
 | Marker detection of an object | a time range; the application offers it per trial | that trial's object data | "Run detection → Run for: object" on a trial, finalised automatically; the command line can run a range without a trial |
 
-**A segmentation can hold objects today.** Persons and objects of a capture share one
+**A segmentation holds persons and objects.** Persons and objects of a capture share one
 registry of mask labels (`capture_subjects`, kind person or object), and the segmentation
-window offers every one of them as a target. Two things do not follow through:
-
-- Detecting people with such a segmentation as the source takes every label as a person:
-  the object's region goes through pose detection, and saving its result as a person fails
-  because a person and an object of one capture cannot share a name. The saving step fails
-  this way on an empty test database; a whole detection run with an object mask has not been
-  tried. Detection has to leave object labels out.
-- The trial page creates a segmentation only when the capture has a person, so a capture
-  with only objects has no button for it.
+window offers every one of them as a target. Person detection from a segmentation makes
+boxes for person labels only. A segmentation without a person label is refused for it, and
+when the masks show none of the labelled persons the run completes without person
+sequences and says that no person was found. The trial page creates a segmentation for a
+capture that has persons or objects.
 
 Consequences for the screens:
 
-- The capture page lists segmentations beside persons and objects, draws their ranges on
-  the time line, and starts one for the chosen range ("New segmentation…"), whether the
-  capture has persons, objects or both.
+- The capture page lists segmentations beside persons and objects (built), draws their
+  ranges on the time line (part 10), and starts one for the chosen range ("New
+  segmentation…", part 12), whether the capture has persons, objects or both.
 - The trial page offers two sources for finding people: a segmentation, preselected when
   one covers the trial (its person labels give the persons, so no confirmation step follows), or
   automatic person detection, after which persons are confirmed. A segmentation that covers
@@ -281,18 +302,28 @@ Consequences for the screens:
   wand-timed trial has not been tried in the application, and the corner review view
   refuses wand timing.
 
-### Marker detections belong to one run
+### How marker and dot detections are stored
 
-Marker detection is run per trial, as today. The data model is weak here. Marker
-observations are stored under a detection run that is made for one object, or for a listed
-set of marker ids, over one time range (`detection_runs`, `detection_keypoints`). A pass
-that reads every frame, to find timing or to calculate positions, also sees other ArUco
-markers, among them stage markers and the markers of objects, and could find reflective
-dots at little extra cost. There is no place for a detection that belongs to the capture
-rather than to a person, an object or a trial: such passes keep what they need with their
-own result or nothing, and a later pass reads the video again.
+Marker detection is run per trial, as today.
+
+| Detection | Stored | Source |
+|---|---|---|
+| Reflective dots | anonymously, one row per camera and frame with however many dots were found (`detection_keypoints`, region `dots`), by a marker run; a dots-only run needs no object. They are copied into a subject's observation sequence, and which marker each dot is gets decided during tracking | `app/pose/db_cache.py` (`DotCandidateWriter`), `posetrak/db/sequence_dots.py` |
+| Coded markers | one row per camera and frame with a fixed slot for each marker id listed for the run; other tags seen in the frame are not kept | `app/pose/db_cache.py` (`MarkerKeypointWriter`) |
+| What the wand timing analysis detects | with the analysis files; the session holds their manifest, not observation rows | `posetrak/db/wand_analysis.py` |
+
+On a capture timed by a time map, dot detection is refused ("Policy marker jobs require
+native full-frame ArUco detection"), so only coded markers can be detected there
+(`posetrak/detection/marker_pipeline.py`). No part of section 8 covers this: dots worn by
+a person or fixed to a prop cannot be detected on a capture with wand timing.
+
+No new storage is proposed. A change to marker or dot detection reuses this design and is
+tested on real captures.
 
 ## 5. Where today's controls and information go
+
+"Today" in these tables is the page and wizard that the design starts from. Rows marked
+**Built** describe what is in place now; section 8 lists where the built parts differ.
 
 **Kept** = same place and function. **Moved** = same function, new place. **Advanced** =
 the closed Advanced section. **CLI** = command line only. **Removed** = gone, with the
@@ -303,34 +334,34 @@ calibration) are unchanged here; section 7 names the screens that replace them.
 
 | Today | Goes to | Where, or reason |
 |---|---|---|
-| "Timing config:" label and list (wand timings only) | Advanced | "Timing shown on the pictures"; names instead of ids |
-| Camera pictures in a grid; click focuses a camera | Kept | takes all free height |
-| Camera name on an empty picture | Moved | name and frame on every picture |
-| Slider under each picture | Moved / Advanced | shown when there is no timing; with timing, replaced by the footage bar on the picture, and "One slider per camera" brings the sliders back |
-| Line under each picture: camera, frame / last frame | Moved | camera and frame on the picture; last frame in the tooltip |
-| Same line: observed / predicted / unqualified | Moved | per capture in the Timing step ("wand seen / estimated / estimated, long gap"), per frame in the tooltip |
-| Same line: "no frame", "loading", decode refusal, "not in the timing configuration", "no mask" | Moved | text or badge on the picture |
+| "Timing config:" label and list (wand timings only) | Advanced, **Built** | "Timing shown on the pictures"; names instead of ids |
+| Camera pictures in a grid; click focuses a camera | Kept, **Built** | takes all free height |
+| Camera name on an empty picture | Moved, **Built** | name and frame on every picture |
+| Slider under each picture | Moved / Advanced, **Built** | shown when there is no timing; with timing, replaced by the footage bar on the picture, and "One slider per camera" brings the sliders back |
+| Line under each picture: camera, frame / last frame | Moved, **Built** | camera and frame on the picture; last frame in the tooltip |
+| Same line: observed / predicted / unqualified | Moved, **Built** | per capture in the Timing step ("wand seen / estimated / estimated, long gap"), per frame in the tooltip |
+| Same line: "no frame", "loading", decode refusal, "not in the timing configuration", "no mask" | Moved, **Built** | text or badge on the picture |
 | Play button, play speed line, keys Space, arrows, Shift+arrows, Home, End | Kept | time line; speed line only while playing |
 | "Time:" slider and time readout | Kept | time line |
 | Segmentation checkbox | Kept | time line, "Show masks"; hidden when the capture has no masks |
 | "Segmentation not shown. …" line | Moved | line under the time line, only when it applies |
 | "Loading timing…" and timing load refusal | Kept | picture area |
-| "…made by an older version…" with "Create wand sync…" in place of the pictures | Moved | message bar and Timing step; pictures stay, unsynchronised |
-| "Cannot show this capture's timing. …" in place of the pictures | Moved | message bar; pictures stay, unsynchronised |
+| "…made by an older version…" with "Create wand sync…" in place of the pictures | Moved, **Built** | message bar and Timing step; pictures stay, unsynchronised |
+| "Cannot show this capture's timing. …" in place of the pictures | Moved, **Built** | message bar; pictures stay, unsynchronised |
 | "No videos attached to this capture." | Kept | picture area |
-| File check line, "Check files now", "Cancel check" | Moved | one line under the step strip, only while files lack a hash |
-| "Default tracker config:" name, "Edit…", "Change…" | Advanced | "Default tracker settings" |
-| Persons box: list, "Add…", "Rename…", "Default skeleton…", "Remove", their prompts | Moved | persons section, "Add person…" also while closed |
-| Objects box: list, "Add…" (name, marker body), "Rename…", "Remove" | Moved | same section, "Add object…" also while closed |
+| File check line, "Check files now", "Cancel check" | Moved, **Built** | one line under the step strip, only while files lack a hash |
+| "Default tracker config:" name, "Edit…", "Change…" | Advanced, **Built** | "Default tracker settings" |
+| Persons box: list, "Add…", "Rename…", "Default skeleton…", "Remove", their prompts | Moved, **Built** | persons section, "Add person…" also while closed |
+| Objects box: list, "Add…" (name, marker body), "Rename…", "Remove" | Moved, **Built** | same section, "Add object…" also while closed |
 | "Start: —", "End: —" | Moved | editable start and end values in the range row |
 | "Mark Start", "Mark End" | Kept | "Start here (I)", "End here (O)" beside the values, always visible; also dragging on the time line |
-| "Set up sync…" (manual timing) | Moved | no timing: "Set manually…" in the Timing step; manual timing: "Edit manually…"; wand timing: Advanced, disabled with the reason |
-| "Create wand sync…" | Moved | Timing step: "Find timing from wand…" |
-| "Solutions…" | Moved | Timing step "Details…" and Advanced "Timing details…" |
-| "Cameras…" (which camera recorded each video) | Advanced | "Fix camera assignment…" |
-| "Extrinsics…" button with its n/m status and tooltip | Moved | Camera positions step: calibration name, cameras covered, fit, floor |
+| "Set up sync…" (manual timing) | Moved, **Built** | no timing: "Set manually…" in the Timing step; manual timing: "Edit manually…"; wand timing: Advanced, disabled with the reason |
+| "Create wand sync…" | Moved, **Built** | Timing step: "Find timing from wand…" |
+| "Solutions…" | Moved, **Built** | Timing step "Details…" and Advanced "Timing details…" |
+| "Cameras…" (which camera recorded each video) | Advanced, **Built** | "Fix camera assignment…" |
+| "Extrinsics…" button with its n/m status and tooltip | Moved, **Built** | Camera positions step: calibration name, cameras covered, fit, floor |
 | Extrinsics window: "Calibrate from wand video…", "Calibrate…", "Calibrate from box video…", "Import TOML…" | Moved | calibration panel, by name: "Wand video", "Control points and markers", "Box video", "Import file (TOML)"; plus "Stage markers" |
-| Extrinsics window: camera table with position and source | Kept | behind "Details…" |
+| Extrinsics window: camera table with position and source | Kept, **Built** | behind "Details…" |
 | "New trial…" and its disabled reasons | Kept | range row; the Trials step states why it is not possible |
 | New trial window: name | Kept | short "New trial" dialog, filled in |
 | New trial window: start, end | Moved | range row |
@@ -338,16 +369,23 @@ calibration) are unchanged here; section 7 names the screens that replace them.
 | New trial window: "Reason" | Removed (CLI) | an optional traceability note that animation work does not need; `posetrak trial sync set --reason` still records one |
 | New trial window: shared time range, per-camera support table, timeline, warnings | Moved | one neutral line at the time line; table behind "Details…" |
 | New trial window: refusal text | Moved | range row; the range is limited to the capture's time span, so a range outside it cannot be entered by dragging |
-| Session tree: "✓", "(no sync)", "(old timing)", grey | Moved | "no timing", "timing cannot be read", "finding timing…", "no calibration", "positions 3/4", "✓" (timing and all positions) |
-| Session tree: detection run named by detector and time | Moved | "Detection 510.9–644.9 s", detector and time in the tooltip |
+| Session tree: "✓", "(no sync)", "(old timing)", grey | Moved, **Built** | "no timing", "timing cannot be read", "finding timing…", "no calibration", "positions 3/4", "✓" (timing and all positions) |
+| Session tree: detection run named by detector and time | Moved, **Built** | "Detection 510.9–644.9 s", detector and time in the tooltip |
 | Session tree: search, "Segmentation" folder, "Delete capture", other context menus; menus and toolbar; status bar; empty pane with "New capture…" | Kept | unchanged |
 
 ### 5.2 New Capture wizard
 
-The `posetrak-setup` command runs a second wizard (session, videos, synchronisation,
-extrinsics, persons) that has no capture page behind it. It is to start the main
-application instead, as a separate change; until then it keeps its pages, and since it
-shares the videos and persons pages, their changes appear there too.
+**Built**, all rows of this table (parts 2 and 3). One warning names every camera without a
+lens calibration. The capture is written only on "Create capture"; cameras and modes made
+in the camera windows stay after "Cancel". "Set manually…" is in the Timing step; until
+part 9, calibrations open from the Camera positions step.
+
+The `posetrak-setup` command starts the main application and takes the same optional
+session database path. The application does not ask for a session's location and notes,
+does not show them when a session is opened, and has no control for choosing a registry
+file. `posetrak --session NEW.db session create --location … --notes …` creates a
+database with them to open in the application, `session show` prints them, and the
+`POSETRAK_REGISTRY` environment variable names the registry.
 
 | Today | Goes to | Where, or reason |
 |---|---|---|
@@ -374,11 +412,11 @@ shares the videos and persons pages, their changes appear there too.
 
 | # | Need | Used by |
 |---|---|---|
-| 1 | One function giving a capture's state: timing (none, unreadable, manual, wand, with support shares) and positions (no calibration, cameras covered, result waiting) | steps, message bar, tree |
-| 2 | Support shares and "wand seen" stretches without freezing the window; the time map is evaluated per frame on the UI thread and takes seconds on long captures | Timing step, time line |
-| 3 | Pictures with own sliders for a capture whose timing cannot be read | unreadable timing |
+| 1 | **Built.** One function giving a capture's state: timing (none, unreadable, manual, wand, with support shares) and positions (no calibration, cameras covered, result waiting) | steps, message bar, tree |
+| 2 | Support shares (**built**, from the stored intervals) and "wand seen" stretches without freezing the window; the time map is evaluated per frame on the UI thread and takes seconds on long captures | Timing step, time line |
+| 3 | **Built.** Pictures with own sliders for a capture whose timing cannot be read | unreadable timing |
 | 4 | A time line widget with a draggable range, trial and segmentation marks and wand stretches | range row |
-| 5 | Opening at the first time at which every camera has a frame | states F, J |
+| 5 | **Built.** Opening at the first time at which every camera has a frame | states F, J |
 | 6 | Create a trial from the chosen range with only a name, for wand and manual timing, and open it | states K, Q |
 | 7 | Next-step state of a trial from its detection runs, person data and tracking runs | state L |
 | 8 | Jobs that belong to the application, not to a window or page, with per-camera progress, remaining time and Stop | state E (wand timing screen) |
@@ -390,27 +428,26 @@ shares the videos and persons pages, their changes appear there too.
 | 14 | Per camera, why a calculation could not place it. The solver refuses a whole calculation with a message listing cameras, and a camera left out leaves no reason. Needs typed storage | states H, I |
 | 15 | Opening the wand and box calculations, and the segmentation window, with the chosen range (today none takes a range; the segmentation window takes a trial) | range row |
 | 16 | Segmentation coverage of a trial per camera, from the masks | trial page |
-| 17 | Importing a marker body from where an object is added | wizard, persons section |
+| 17 | **Built.** Importing a marker body from where an object is added | wizard, persons section |
 | 18 | A lens calibration chosen per video; a mode has one default calibration | wizard, not proposed here |
 | 19 | Box video on wand timing (section 3) | panel, state F |
-| 20 | Person detection from a segmentation leaving object labels out; a segmentation for a capture with only objects (section 4) | trial page, range row |
-| 21 | The recorded span of each camera on the shared time | pictures (V) |
-| 22 | Checking a calibration against saved stage markers, and storing the result with the capture's use of it | states T, U |
+| 20 | **Built.** Person detection from a segmentation leaving object labels out; a segmentation for a capture with only objects (section 4) | trial page, range row |
+| 21 | **Built.** The recorded span of each camera on the shared time | pictures (V) |
+| 22 | Checking the selected capture's calibration against saved stage markers in the background, storing the result with the capture's use of it, and reporting a camera that has likely moved | states U, Y |
 | 23 | The tracking runs made with a calibration, named when it is replaced | state S |
 | 24 | Floor data stored by every wand calculation, and a new calibration from a changed floor | state R |
 | 25 | Segmenting the range of a trial being created, and returning to the trial | state Q |
-| 26 | A store for marker detections that belong to the capture (section 4) | not proposed here |
 
 ## 7. Follow-on screens (placeholders)
 
-The mockup marks these steps with a dashed purple outline. This design fixes their place on
-the page and their entry button, not their content.
+These screens are placeholders. This design fixes their place on the page and their entry
+button, not their content.
 
 - **Wand timing screen:** finding timing inside the Timing step (E), the stored wand model,
   automatic use of the first usable timing, choosing between timings, "Details". Until
-  then "Find timing from wand…" opens the current Create wand sync window and "Details…"
-  opens Solutions, and the user selects the timing there.
-- **Camera positions screen:** parts 7, 9, 16 and 17 below give the calibration list, the
+  then "Find timing from wand…" opens the Create wand sync window and "Details…" opens
+  Solutions, and the user selects the timing there.
+- **Camera positions screen:** parts 7, 9 and 16–18 below give the calibration list, the
   entry to every method, replacing, the check and the floor. Still to design: calculating
   inside the page, the result with "Use for this capture" (G), the checkbox for unverified
   lens calibration, and per-camera failure reasons (I). Until then each method button opens
@@ -421,35 +458,69 @@ the page and their entry button, not their content.
 Each part is at most about 300 changed lines without tests, is done in order, and leaves
 the application usable. Tests press the real controls.
 
-| # | Part | Main files (`python/`) | Lines | After it |
-|---|---|---|---|---|
-| 1 | Persons, objects and segmentations, and Advanced, as closed sections with a divider; add buttons while closed; default tracker settings and camera assignment in Advanced; pictures take the height | `app/ui/content_panels.py` | 280 | page fits 1366 × 768; segmentations visible on the capture |
-| 2 | Application wizard without the synchronisation and extrinsics pages; lens calibration warning; new capture opens | `app/ui/main_window.py`, `app/setup/page_shots.py` | 150 | timing and positions through the page buttons |
-| 3 | Wizard page "Persons and objects" with rows and marker body import | `app/setup/page_persons.py` | 220 | objects added with the capture |
-| 4 | Name and frame on the pictures, footage bar and one slider with timing, open at the first full time, pictures kept when timing cannot be read | `app/setup/multi_video_scrubber.py`, `camera_cell.py`, `policy_scrub.py` | 300 | larger, calmer pictures that show what each camera recorded |
-| 5 | Capture state function and tree labels | new `posetrak/db/capture_status.py`, `app/ui/session_tree.py` | 200 | tree says what is missing |
-| 6 | Step strip and message bar; they open today's windows; the toolbar buttons for timing, solutions, extrinsics and cameras go | new `app/ui/capture_steps.py`, `content_panels.py` | 300 | the three steps; range still by the mark buttons |
-| 7 | Calibration record: new columns on `extrinsic_calibrations` (name, source capture and range, fit, floor) with migration and column documentation; every method writes them; list, use and replace functions, with the tracking runs a replacement affects; export | `posetrak/db/`, writers in `app/setup/` | 300 | calibrations carry their origin |
-| 8 | Box video on wand-timed captures | `app/setup/box_video.py`, `box_video_dialog.py`, `posetrak/calibration/wand_extrinsics.py` | 250 | wand for timing, another marker body for calibration |
-| 9 | Calibration panel: list, five methods by name with reasons, the question about moved cameras, the replacement question naming the runs | new `app/ui/calibration_panel.py` | 300 | one calibration serves several captures |
-| 10 | Time line with range, trial and segmentation marks, wand stretches | new `app/ui/capture_timeline.py`, scrubbers | 300 | range by dragging or keys; the old window still creates the trial |
-| 11 | Range row: "Start here" and "End here" with editable values; "New trial…" with the name-only dialog, opening the trial; old window removed | `content_panels.py`, `main_window.py` | 250 | two clicks and a name from range to trial |
-| 12 | "New segmentation…" and "New calibration…" in the row, starting from the chosen range; segmenting first from the new trial dialog | segmentation panel, calibration windows, `content_panels.py` | 250 | one range for every use |
-| 13 | Object labels left out of person detection from a segmentation; segmentation offered to captures with only objects | `posetrak/detection/box_sources.py`, `posetrak/db/manage_person.py`, `content_panels.py` | 100 | segmentations with objects are safe to use for people |
-| 14 | Trial page: header, four-step bar, one primary button, neutral timing line; today's sections below, closed | `content_panels.py` | 280 | the first step on a trial |
-| 15 | Trial page: source of the people with coverage; marker detection per object | `content_panels.py`, `app/pose/run_detection_dialog.py` | 280 | both routes and objects visible |
-| 16 | Check a calibration against stage markers when using it on another capture, and store the result (schema change, to be named with its migration) | new `posetrak/calibration/stage_check.py`, `calibration_panel.py` | 300 | reuse can be verified |
-| 17 | Floor panel in the camera positions step | new `app/ui/floor_panel.py` | 300 | floor chosen and changed on the page |
+| # | State | Part | Main files (`python/`) | Lines | After it |
+|---|---|---|---|---|---|
+| 1 | built | Persons, objects and segmentations, and Advanced, as closed sections with a divider; add buttons while closed; default tracker settings and camera assignment in Advanced; pictures take the height | `app/ui/content_panels.py` | 280 | page fits 1366 × 768; segmentations visible on the capture |
+| 2 | built | Application wizard without the synchronisation and extrinsics pages; lens calibration warning; new capture opens | `app/ui/main_window.py`, `app/setup/page_shots.py` | 150 | timing and positions through the page buttons |
+| 3 | built | Wizard page "Persons and objects" with rows and marker body import | `app/setup/page_persons.py` | 220 | objects added with the capture |
+| 4 | built | Name and frame on the pictures, footage bar and one slider with timing, open at the first full time, pictures kept when timing cannot be read | `app/setup/multi_video_scrubber.py`, `camera_cell.py`, `policy_scrub.py` | 300 | larger, calmer pictures that show what each camera recorded |
+| 5 | built | Capture state function and tree labels | new `posetrak/db/capture_status.py`, `app/ui/session_tree.py` | 200 | tree says what is missing |
+| 6 | built | Step strip and message bar; they open today's windows; the toolbar buttons for timing, solutions, extrinsics and cameras go | new `app/ui/capture_steps.py`, `content_panels.py` | 300 | the three steps; range still by the mark buttons |
+| 7 |  | Calibration record: new columns on `extrinsic_calibrations` (name, source capture and range, fit, floor) with migration and column documentation; every method writes them; list, use and replace functions, with the tracking runs a replacement affects; export | `posetrak/db/`, writers in `app/setup/` | 300 | calibrations carry their origin |
+| 8 |  | Box video on wand-timed captures | `app/setup/box_video.py`, `box_video_dialog.py`, `posetrak/calibration/wand_extrinsics.py` | 250 | wand for timing, another marker body for calibration |
+| 9 |  | Calibration panel: list, five methods by name with reasons, the question about moved cameras where no stage markers exist, the replacement question naming the runs | new `app/ui/calibration_panel.py` | 300 | one calibration serves several captures |
+| 10 |  | Time line with range, trial and segmentation marks, wand stretches | new `app/ui/capture_timeline.py`, scrubbers | 300 | range by dragging or keys; the old window still creates the trial |
+| 11 |  | Range row: "Start here" and "End here" with editable values; "New trial…" with the name-only dialog, opening the trial; old window removed | `content_panels.py`, `main_window.py` | 250 | two clicks and a name from range to trial |
+| 12 |  | "New segmentation…" and "New calibration…" in the row, starting from the chosen range; segmenting first from the new trial dialog | segmentation panel, calibration windows, `content_panels.py` | 250 | one range for every use |
+| 13 | built | Object labels left out of person detection from a segmentation; segmentation offered to captures with only objects | `posetrak/detection/box_sources.py`, `posetrak/db/manage_person.py`, `content_panels.py` | 100 | segmentations with objects are safe to use for people |
+| 14 |  | Trial page: header, four-step bar, one primary button, neutral timing line; today's sections below, closed | `content_panels.py` | 280 | the first step on a trial |
+| 15 |  | Trial page: source of the people with coverage; marker detection per object | `content_panels.py`, `app/pose/run_detection_dialog.py` | 280 | both routes and objects visible |
+| 16 |  | Stage marker check of a capture's calibration, and its stored result (schema change, to be named with its migration) | new `posetrak/calibration/stage_check.py`, `posetrak/db/` | 220 | the check exists and keeps what it found |
+| 17 |  | Floor panel in the camera positions step | new `app/ui/floor_panel.py` | 300 | floor chosen and changed on the page |
+| 18 |  | The check runs by itself for the selected capture: background job, state in step 2, message and picture badge for a camera that has likely moved, details | `app/ui/capture_steps.py`, `content_panels.py` | 200 | a moved camera is reported without being asked |
 
 Order: 6 needs 5; 9 needs 6 and 7, and offers box video on wand timing once 8 is in; 10
-needs 4; 11 needs 10; 12 needs 9 and 11; 15 needs 13 and 14; 16 and 17 need 9. Parts 1–4,
+needs 4; 11 needs 10; 12 needs 9 and 11; 15 needs 13 and 14; 16 needs 7; 17 needs 9; 18 needs 6 and 16. Parts 1–4,
 8 and 13 are independent of each other. The line counts are estimates from reading the
 code.
+
+As built, parts 1 to 3 differ from or add to their rows:
+
+- The segmentations box lists name and range, with "Open…", "Rename…" and "Delete"; "New
+  segmentation…" comes with part 12, and the names of the subjects are not listed.
+- The wizard writes the capture only on "Create capture" and shows one lens warning for all
+  affected cameras.
+- The "Add object" window can import a marker body too.
+
+As built, parts 4 to 6 differ from or add to their rows:
+
+- A picture's tooltip words the support of its frame as "wand seen", "estimated" or
+  "estimated, long gap". "Segmentation" keeps its label and place until part 10.
+- The tree also says "no timing selected" for a wand timing that is only shown because no
+  timing is selected; the Timing step then says "not selected" and offers "Details…" first.
+  "finding timing…" needs jobs that belong to the application (need 8). The tooltip of a
+  capture holds its whole label.
+- A wand-timed capture keeps "Find again from wand…" on the strip beside "Details…", and
+  every state of the Timing step has "Details…" or offers manual editing as the removed
+  buttons did.
+- Step 2 has one button, "Details and change…", for the window that both "Change…" and
+  "Details…" would open; "Use existing…" comes with part 9. A waiting result is reviewed and
+  applied in Solutions ("Review result…"); the message of state G comes with that part.
+- "Timing shown on the pictures" is in Advanced with the timings' ids until timings have
+  names (need 11). The default tracker settings stand beside it.
+- The range is still set with "Mark Start" and "Mark End"; "New trial…" below the pictures
+  is the filled button once both are marked and a trial is the next thing. The Trials step
+  offers only to open a trial.
+- An open section takes at most a quarter of the page by default, so that the pictures
+  keep their size on a low screen.
+- With a font of 11 pt, long camera names, four file check lines and the section open at
+  once, the page needs more than the height of a 1366 × 768 screen.
+
+Not covered by any part: dot detection on a capture with wand timing (section 4).
 
 Part 17 is the dialog section of the floor design, built on this page instead. It needs
 that design's stored floor data, plane fit and new-candidate step first; its floor offset
 form is independent, and its replacement confirmation is covered by parts 7 and 9.
-
 ## 9. Decisions
 
 The numbers are those the questions had.
@@ -468,20 +539,19 @@ The numbers are those the questions had.
 | 10 | `posetrak-setup` starts the main application, and its synchronisation and extrinsics pages are deleted, as a separate change |
 | 11 | A calibration's default name is method, date and time; editable |
 | 12 | Calibrations are listed in the calibration panel only |
-| 13 | Using another capture's calibration asks whether the cameras moved; with stage markers the application checks |
+| 13 | Using another capture's calibration asks whether the cameras moved, where no stage markers exist to check it |
 | 14 | Calibrations covering only some cameras are offered, with the count |
 | 15 | A segmentation covering part of a trial is not offered; the reason is shown, with "Extend" |
 | 16 | Missing calibration capabilities in this order: box video on wand timing, stage markers from a wand or box result, control points in the wand calculation |
-| 17 | Marker detection per trial; the data model's weakness is recorded in section 4 |
+| 17 | Marker detection per trial |
+| 19 | Each picture shows what its camera recorded with a bar |
+| 20 | The capture keeps the existing calibration and the check result is stored; the application runs the check on its own for the selected capture and tells the user when a camera has likely moved |
+| 21 | The check shows the distance and marks a camera above 5 px; the limit is not validated |
+| 22 | With "segment first", the trial is created before the segmentation |
+| 23 | No new storage for marker or dot detections; a change to their detection reuses the existing design and is tested on real captures |
 | — | The floor screens are part of the camera positions step |
 | — | Replacing a calibration asks for confirmation and names the affected tracking runs |
 
 ## 10. Open questions
 
-| # | Question | Suggestion |
-|---|---|---|
-| 19 | How is each camera's recorded span shown: bar on each picture (V), lanes (W) or text (X)? | Bar on each picture |
-| 20 | When the stage marker check passes, does the capture refer to the existing calibration, or get a new one calculated from the markers? | Refer to the existing one and store the check result; a calculation from markers only when asked for |
-| 21 | When does the check call a camera moved? | Show the distance; mark above 5 px, the limit the control points window uses for its errors. Not validated |
-| 22 | With "segment first" ticked, is the trial created before or after the segmentation? | Before, so that closing the segmentation window loses nothing |
-| 23 | Should marker detections that belong to the capture get a store of their own? | Yes, designed separately, before more passes that see markers are added |
+None.

@@ -18,9 +18,11 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QCheckBox, QComboBox
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QPushButton
 
 from posetrak.db.db import create_session
+from posetrak.db.manage_config import BASELINE_CONFIG_ID
 from posetrak.db.manage_person import create_person
 
 
@@ -427,3 +429,104 @@ def test_free_text_person_change_changes_the_preselection(qapp, session_db) -> N
 
     assert skeleton.currentData() == "skel-m" and w._run_btn.isEnabled()
     assert w._skeleton_source_label.text().startswith("Bob: skeleton of the last tracking run")
+
+
+# ---------------------------------------------------------------------------
+# Velocity-mode cameras
+# ---------------------------------------------------------------------------
+
+
+def _two_people_with_different_cameras(conn):
+    """Capture cameras A-D: Alice is observed by B and C, Bob by A and C, nobody by D."""
+    _make_trial(conn)
+    _skeletons(conn)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    for label in "ABCD":
+        conn.execute(
+            "INSERT INTO camera_instances (id, camera_model_id, label) VALUES (?, 'model', ?)",
+            (f"cam-{label}", label))
+        conn.execute(
+            "INSERT INTO capture_videos (id, shot_id, camera_instance_id, file_path,"
+            " first_video_frame, last_video_frame, actual_fps)"
+            " VALUES (?, 'cap1', ?, 'x.mp4', 0, 100, 30.0)", (f"video-{label}", f"cam-{label}"))
+    for number, (name, cameras) in enumerate((("Alice", "BC"), ("Bob", "AC")), start=1):
+        person_id = create_person(conn, "cap1", name, default_skeleton_id="skel-m")
+        _make_detection_run_with_sequence(
+            conn, detection_run_id=f"dr{number}", seq_id=f"seq{number}", capture_id="cap1",
+            trial_id="trial1", person_name=name, capture_person_id=person_id)
+        for label in cameras:
+            conn.execute(
+                "INSERT INTO pose_observations (sequence_id, camera_instance_id, video_frame,"
+                " timestamp_s, person_id, kp_blob) VALUES (?, ?, 0, 0.0, 0, x'00')",
+                (f"seq{number}", f"cam-{label}"))
+    conn.commit()
+
+
+def _edit_velocity_cameras(widget, *clicks: str) -> list[str]:
+    """Press "Edit…", click the named cameras in the dialog and accept it.
+    Returns the cameras the dialog offered."""
+    offered: list[str] = []
+
+    def _use_dialog() -> None:
+        dialog = QApplication.activeModalWidget()
+        boxes = {box.text(): box for box in dialog.findChildren(QCheckBox)}
+        offered.extend(boxes)
+        for name in clicks:
+            boxes[name].click()
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+
+    [button] = [b for b in widget._config_widget.findChildren(QPushButton) if b.text() == "Edit…"]
+    QTimer.singleShot(0, _use_dialog)
+    button.click()
+    return offered
+
+
+def _velocity(widget) -> tuple[list[int], str]:
+    config = widget._config_widget
+    return config._collect_config_overrides()["velocity_mode_camera_ids"], config._vel_cam_label.text()
+
+
+def test_velocity_cameras_are_numbered_over_the_included_sequences(qapp, session_db) -> None:
+    _two_people_with_different_cameras(session_db)
+    w = _widget(session_db)
+    _select_trial(w)
+    bob = w._people_table.cellWidget(1, 0)
+    assert bob.text() == "Bob"
+
+    assert _edit_velocity_cameras(w, "C") == ["A", "B", "C"]
+    assert _velocity(w) == ([2], "C")
+
+    bob.click()  # Alice alone: her cameras, numbered from 0
+    assert _velocity(w) == ([1], "C")
+    assert _edit_velocity_cameras(w) == ["B", "C"]
+
+    bob.click()
+    assert _velocity(w) == ([2], "C")
+
+
+def test_velocity_camera_returns_with_the_sequence_that_has_it(qapp, session_db) -> None:
+    _two_people_with_different_cameras(session_db)
+    w = _widget(session_db)
+    _select_trial(w)
+    bob = w._people_table.cellWidget(1, 0)
+    _edit_velocity_cameras(w, "A", "C")
+
+    bob.click()
+    assert _velocity(w) == ([1], "C")
+    bob.click()
+    assert _velocity(w) == ([0, 2], "A, C")
+
+
+def test_stored_velocity_index_names_the_camera_of_the_runs_numbering(qapp, session_db) -> None:
+    from posetrak.db.manage_config import edit_config, seed_baseline_tracker_config
+
+    _two_people_with_different_cameras(session_db)
+    seed_baseline_tracker_config(session_db)
+    config_id = edit_config(session_db, BASELINE_CONFIG_ID, velocity_mode_camera_ids=[1])
+    session_db.execute(
+        "UPDATE trials SET default_tracker_config_id = ? WHERE id = 'trial1'", (config_id,))
+    session_db.commit()
+    w = _widget(session_db)
+    _select_trial(w)
+
+    assert _velocity(w) == ([1], "B")

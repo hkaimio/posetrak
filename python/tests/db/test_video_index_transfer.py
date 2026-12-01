@@ -175,8 +175,8 @@ def test_reuse_refuses_another_decoder_and_a_change_while_hashing(
     before = rows(source)
     hashed = service.source_hash
 
-    def touching(path, cancelled=lambda: False):
-        digest = hashed(path, cancelled)
+    def touching(path, *args, **kwargs):
+        digest = hashed(path, *args, **kwargs)
         os.utime(path, ns=(1, 1))
         return digest
 

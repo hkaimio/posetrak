@@ -41,8 +41,15 @@ samples of its whole span; the single proposal list shows only the best-covered 
 creep can chain two positions, so a group is split when the triangulated wand moves by more than
 30 mm inside it.
 
-Corner pixels are averaged per camera and marker over the stationary samples of the period. A
-single frame carries the full detection noise (up to 5 px has been seen on a distant marker).
+Corner pixels are averaged per camera and marker over the stationary samples of the period, for
+the cameras that are in one of its intervals. This is the rule of the single floor stop, so
+choosing one placement alone gives the same camera heights. A camera that saw the wand still for
+less than the minimum hold is left out although it has samples in the span: on a reference take,
+including one such camera with a single marker moved the camera heights by 4 to 22 mm, and neither
+result is known to be more accurate. A single frame carries the full detection noise (up to 5 px
+has been seen on a distant marker). The split compares the mean displacement of
+the triangulated corners an interval shares with the first judged interval of its group; an interval
+that shares none stays in the group. Periods split from a creep can overlap in time.
 
 ### What each stop shows
 
@@ -59,16 +66,29 @@ single frame carries the full detection noise (up to 5 px has been seen on a dis
 Before anything is chosen the earliest usable stop is preselected as the primary, and height and
 tilt are relative to it. They are recomputed whenever the selection changes.
 
+Raised surfaces are not used, even level ones: nothing shows that a raised surface is level.
+The limits above, the 2 s minimum hold and the flag limits of section 2 are adjustable values.
+
 | Kind | Rule (against the current floor) | Meaning and treatment |
 |---|---|---|
-| on this floor | height within 5 cm, tilt within 3° | can be selected |
-| raised, level | height above 5 cm, tilt within 3° | a stool, table or step; shown with its height, selectable only after a confirmation |
 | not flat | tilt above 3° | held or leaning; cannot be selected |
-| below this floor | height below -5 cm | the current selection is raised; a banner names the stop and offers to make it the primary |
+| raised, level | tilt within 3°, height above 5 cm | a stool, table or step; shown with its height, cannot be selected |
+| below this floor | tilt within 3°, height below -5 cm | the current selection is raised; a banner names the stop and offers to make it the primary |
+| on this floor | height within 5 cm, tilt within 3° | can be selected |
 
-The classification is relative, so it is only as good as the primary. It never selects or removes a
-stop by itself: video cannot show which surface is the floor, nor a tilt of the resting wand as a
-whole.
+The current floor is the plane fitted to the whole selection (section 2); with only the primary
+selected it is the primary's own floor. A selection is accepted when every selected stop, the
+primary included, is on the floor fitted to all of them; otherwise it is refused, naming each
+selected stop with its height and tilt, furthest from the fit first. Judging a secondary against the
+primary alone would refuse good floor stops: 1° of error in the direction of one stop is 5 cm at
+3 m, which the fit over stops that far apart removes. The refusal order cannot say which of two
+stops is the odd one, since two stops are about equally far from the plane between them; computing
+with one of them alone shows the other against it.
+
+The classification is relative, so it is only as good as the selection. It never selects or removes
+a stop by itself: video cannot show which surface is the floor, nor a tilt of the resting wand as a
+whole. A raised primary is only visible through other periods below it. That is warned about, and
+the result can still be stored.
 
 ## 2. Geometry
 
@@ -90,7 +110,7 @@ The height condition uses observed points and their own mean height, so a tilt e
 pose is not extrapolated out to the join.
 All observed corners are used rather than only the lower ones of each marker: with one offset and
 one up axis for the body, every corner's height follows from the same two quantities. If the heights
-of the lower corners are measured individually (open question 3), the condition uses those corners.
+of the lower corners are measured individually (open question 1), the condition uses those corners.
 
 ### What a single stop constrains
 
@@ -198,21 +218,41 @@ range and provisional flag.
 Pixels are in the coordinates the solve uses (distorted image pixels of the oriented frame). Tens
 of periods are a few tens of kilobytes.
 
-`ground_frame`, with a new `schema` value `posetrak.wand-ground-frame.v2`:
+- `frames`: per camera, the scanned frame nearest the middle of the period, for a picture of it.
+- `corners`: a corner without a resting position (mean of the positions within 3 px of their median,
+  needing at least 3 frames and more than half of them) is `null`; a marker with none is left out.
+- `samples`: per camera and marker, the number of scanned frames in the period that show the marker;
+  a corner may be averaged over fewer.
 
-- `derived_from`: parent candidate id, or null for the analysis run itself;
+`ground_frame`, with a new `schema` value `posetrak.wand-ground-frame.v2`, is written when the
+floor of a stored candidate is chosen. An analysis with a confirmed floor stop records that single
+stop in its own earlier form, with `schema` `posetrak.wand-ground-reference.v1`.
+
+- `status` (`ready`) and `derived_from`: the parent candidate id;
 - `primary_period`, `secondary_periods`: ids in `floor_observations`;
 - `floor_reference`: the offset record used, and `body_revision_id` of the revision it came from;
 - `plane`: `n` and `d` in the parent frame, the weights `s_h` and `s_n`;
 - `stops`: per selected period its role, kind, height residual, direction difference, rigid fit
   RMS and the leave-one-out changes;
-- `confirmed_raised`: periods selected although classified as raised;
-- `T_ground_from_parent`, camera heights and tilts, `operator_confirmed_flat`.
+- `stop_spread_m` and `warnings`;
+- `floor_check`: the poses below the floor among the usable periods (lowest corner more than 5 cm
+  below), the periods not judged with the reason, and the statement of what is outside the check;
+- `T_ground_from_parent`, `cameras` (heights and tilts), `operator_confirmed_flat`.
 
 The offset revision may differ from the candidate's `marker_body_definition_id` (the offset is
 often measured after the solve), but only if both have the same corner geometry; this is checked.
 
 Candidates without `floor_observations` cannot be recomposed. Their analysis has to be run again.
+
+### Command line
+
+`extrinsics set-floor CANDIDATE` lists the stationary periods, with height and tilt against the
+earliest usable one. `--primary PERIOD [--floor PERIOD ...] [--marker-body REVISION]` computes the
+selection and prints the reported numbers; `--store` writes the new candidate.
+
+Every output states what the floor check judged and what it did not. It covers the stored periods
+only. The check of an analysis also covers the solve stops, which are shorter and not stored, so no
+warning from a recomposition is a weaker statement than none from an analysis.
 
 ## 5. Floor offset in the UI
 
@@ -289,15 +329,9 @@ fit. All figures are agreement within one solve, not accuracy.
 
 ## Open questions
 
-1. May a level raised surface ever count? Its direction is useful if the surface is level, but
-   nothing shows that it is. Proposed: not in the first version.
-2. Are the thresholds acceptable: 2 s minimum hold; 5 cm and 3° for "on this floor"; flags at
-   30 mm and 2°?
-3. How is the floor offset measured: one join height, or the heights of the lower marker corners
+1. How is the floor offset measured: one join height, or the heights of the lower marker corners
    above the floor, from which both the height and the up axis follow? In one take the plane through
    such measured heights was 0.85° from the body's nominal up axis.
-4. Should the capture protocol ask for several floor placements (for example three, spread over the
+2. Should the capture protocol ask for several floor placements (for example three, spread over the
    area, with different headings)?
-5. Should older candidates get their floor observations from a short re-scan of the video, or is
-   running the analysis again acceptable?
-6. Should replacing positions be refused, rather than confirmed, when tracking runs exist?
+3. Should replacing positions be refused, rather than confirmed, when tracking runs exist?

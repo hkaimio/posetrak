@@ -22,6 +22,8 @@ from tests.app.conftest import REVIEW_VIDEO_RATE as _RATE
 from tests.app.conftest import wait_until
 from tests.app.test_policy_scrub import _OFFSET_B, _import_policy, _session
 
+pytestmark = pytest.mark.usefixtures("no_sam2_model")
+
 torch = pytest.importorskip("torch")
 
 

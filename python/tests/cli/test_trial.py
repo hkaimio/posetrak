@@ -422,6 +422,12 @@ class TestExportCommand:
         video.update(camera_id=ids["camera_inst"], mode_id=ids["camera_mode"])
         document["videos"] = {ids["video"]: video}
         config = import_time_map(conn, ids["capture"], document, verify_sources=False)
+        # The camera has observations, so the export needs its position.
+        conn.execute(
+            "INSERT INTO pose_observations (sequence_id, camera_instance_id, video_frame, person_id,"
+            " source, timestamp_s, kp_blob) VALUES (?,?,0,0,'dots',5.0,x'00000000')",
+            (ids["sequence"], ids["camera_inst"]),
+        )
         conn.commit()
         conn.close()
         connections = []

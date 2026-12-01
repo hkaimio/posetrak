@@ -231,6 +231,10 @@ mechanism is separately designed and tested. Hash overlap alone cannot justify
 accepting a replacement or weakening source verification. Its upper-bound benefit
 is the measured hashing cost; it does not reduce decode or ArUco work.
 
+These checks read a file only when its state differs from one this computer has hashed
+([file verification](../roadmap/features/video-ingest-index/design.md#verification-of-a-file-on-this-computer)). That accepts
+a replacement which keeps path, identity, size and modification time.
+
 ### Parallel cameras and parallel GOPs
 
 Camera workers can own independent decoders/detectors and spool results under a
@@ -277,6 +281,18 @@ OpenCV limit and restores the previous setting in `finally`. The scope covers
 callbacks consuming yielded images; completion, exception, cancellation and early
 iterator close release the codec and restore OpenCV. The lock is synchronization
 state, not a configuration interface. No parallel camera/GOP producer is added.
+
+The OpenCV limit applies only to iterators on the main thread. Changing the
+pool while another thread is inside an OpenCV call makes that call raise
+`cv2.error: Unknown exception` or crashes the process (seen with the Windows
+Concurrency backend), and a worker thread, for instance a frame reader or a job
+beside a user interface, cannot know that no such call is running. Worker-thread
+iterators still take the lock and use their codec thread count, with the pool
+left as it is. Pose detection from a policy capture decodes on its own threads,
+beside the inference thread, and therefore has no OpenCV limit, nor has anything
+the user interface decodes. The main-thread rule assumes that nothing else uses
+OpenCV while a main-thread iterator starts or ends, which holds for marker
+detection and for spawned wand workers.
 
 The effective mode/counts/cap are stored only in
 `detection_runs.config_json.native_decoder`. They are audit data, not producer,

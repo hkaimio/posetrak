@@ -36,6 +36,7 @@ class PolicyDetectionView(PolicyScrubber):
 
     can_play = False
     can_show_segmentation = False
+    on_pictures = False
 
     def __init__(self, conn, span, parent=None):
         job = prepare_marker_job(conn, span.capture_id, span.config_id)

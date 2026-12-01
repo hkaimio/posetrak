@@ -75,6 +75,9 @@ def _box():
 def _menu_delete(window, item_id, action_text, answer):
     """Right-click the item, press *action_text* in the menu, then *answer*; the texts of the boxes shown."""
     seen = []
+    # An unexpected failure box must not block the test. The timer is stopped on return: left
+    # running, it would close the failure box of a later test.
+    unexpected = QTimer(interval=1000, singleShot=True)
 
     def press_action(menu):
         action = next((a for a in menu.actions() if a.text() == action_text), None)
@@ -87,7 +90,7 @@ def _menu_delete(window, item_id, action_text, answer):
 
     def press_answer(box):
         seen.append(box.text())
-        QTimer.singleShot(1000, dismiss_failure)  # an unexpected failure box must not block the test
+        unexpected.start()
         QTest.mouseClick(box.button(answer), LEFT)
 
     def dismiss_failure():
@@ -100,8 +103,10 @@ def _menu_delete(window, item_id, action_text, answer):
         menu = QApplication.activePopupWidget()
         return menu if isinstance(menu, QMenu) else None
 
+    unexpected.timeout.connect(dismiss_failure)
     _when(popup, press_action)
-    _click_item(window, item_id, RIGHT)
+    _click_item(window, item_id, RIGHT)  # returns when the menu and every box after it are closed
+    unexpected.stop()
     return seen
 
 
@@ -156,6 +161,19 @@ def test_a_failure_is_told_in_the_window(window):
 
     assert told and told[0].startswith("Nothing was deleted.") and "not today" in told[0]
     assert _count(window, "tracking_runs", "A-run") == 1
+
+
+def test_the_delete_helper_leaves_nothing_that_closes_a_later_box(window):
+    _menu_delete(window, "A-run", "Delete run", QMessageBox.StandardButton.No)
+    later = QMessageBox(window)
+    later.setWindowTitle("Not deleted")
+    later.setModal(True)
+    later.show()
+
+    QTest.qWait(1200)  # past the helper's wait for an unexpected failure box
+
+    assert later.isVisible()
+    later.close()
 
 
 def test_deleting_the_shown_item_closes_its_panel(window):

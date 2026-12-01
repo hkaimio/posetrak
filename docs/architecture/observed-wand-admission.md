@@ -144,7 +144,8 @@ configuration ID, qualification ID, status and full excluded interval list. Read
 selection retains its configuration-ID return unless `return_details=True` is
 requested. Needs-attention records always refuse.
 
-Selection re-qualifies from stored proof and rechecks every required source hash,
+Selection re-qualifies from stored proof and rechecks every required source hash
+(for videos under [file verification](../roadmap/features/video-ingest-index/design.md#verification-of-a-file-on-this-computer)),
 complete capture membership, camera/mode metadata, exact analyzed intrinsics and
 all artifact identities. No numeric decoder work is run. A mismatch in any camera
 or a missing acknowledgement leaves the previous selection untouched. Loading a

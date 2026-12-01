@@ -89,6 +89,27 @@ when neither the trial nor the capture has a default of its own.
 - BVH, glTF and USD exports take the frame rate from the tracked step times (for example 120
   steps per second on 119.88 fps video), not from the video. `--fps` still overrides it.
 
+### Camera calibrations
+
+- **One calibration serves several captures.** The capture page lists the session's calibrations
+  with the capture each was calculated from, the cameras it places, the fit error and the floor.
+  **Use** gives the capture one without copying it. It asks whether the cameras have moved (the
+  application cannot check that) when the calibration was not calculated from the capture.
+  **Rename…** names a calibration. See
+  [Using one calibration for several captures](user-guide/extrinsics-calibration.md#using-one-calibration-for-several-captures).
+- The ways to make a calibration are listed beside that list ("Change…" in the camera positions
+  step opens both). "Details…" shows the camera positions in use.
+- **Replacing a capture's calibration asks first** and names the tracking runs made with the one
+  in use; they keep it. Before, the control points, box video and import windows replaced it
+  without asking, and a wand result could not replace another calibration.
+- The command `posetrak extrinsics use` does the same, with `--cameras-not-moved`, `--replace`
+  and `--allow-provisional` as confirmations. `extrinsics list` shows each calibration's name and
+  source capture; its columns changed. `extrinsics import --shot`, `box-video --write`,
+  `anchor-rig --capture` and `reanchor --capture` still replace without asking.
+- A calibration records the fit error of each camera, and a new one the time of day as well as
+  the date. Older calibrations other than wand results show their source capture, fit error and
+  floor as unknown.
+
 ## Video files and detection
 
 - Videos are shown and processed upright according to the rotation stated in an MP4 or MOV
@@ -116,6 +137,10 @@ when neither the trial nor the capture has a default of its own.
   names the manual work that goes with it, and defaults to **No**. Anything that includes a
   detection or tracking run that is still running, or data of a chaptered recording, cannot be
   deleted.
+- A calibration that another capture or a tracking run uses stays when the capture it was
+  calculated from is deleted. The floor of such a wand result can then no longer be chosen
+  again. Exporting a capture that uses a wand result of another capture also exports that
+  capture.
 
 ## The application
 

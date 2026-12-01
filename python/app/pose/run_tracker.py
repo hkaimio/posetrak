@@ -446,6 +446,8 @@ class TrackerConfigWidget(QWidget):
         vel_cam_row.addWidget(vel_cam_edit_btn)
         self._sequence_cameras: list[str] = []
         self._velocity_cam_indices: set[int] = set()
+        # Selected cameras that are not in the run at the moment.
+        self._velocity_cams_left_out: set[str] = set()
 
         self._use_relative = QCheckBox()
         self._use_relative.setToolTip(
@@ -782,12 +784,25 @@ class TrackerConfigWidget(QWidget):
                     return f"'{label}' {field.error()}."
         return self._validate_stage_overrides()
 
-    def edit_velocity_cameras_context(self, sequence_cameras: list[str]) -> None:
-        """Supply the current trial's camera labels, for the velocity-mode
-        camera picker -- pushed by RunTrackerWidget whenever the selected
-        trial changes, mirroring set_skeleton_ids() above."""
-        self._sequence_cameras = sequence_cameras
+    def clear_velocity_cameras(self) -> None:
+        """Forget the cameras and the selection, when another trial is selected."""
+        self._sequence_cameras = []
         self._velocity_cam_indices = set()
+        self._velocity_cams_left_out = set()
+        self._update_velocity_cam_label()
+
+    def follow_run_cameras(self, cameras: list[str]) -> None:
+        """Supply the labels of the run's cameras in the tracker's index order, for the
+        velocity-mode camera picker -- pushed by RunTrackerWidget whenever the included
+        sequences change. Selected cameras stay selected by label; one that leaves the run
+        is selected again when it returns."""
+        old = self._sequence_cameras
+        named = {i for i in self._velocity_cam_indices if i < len(old)}
+        selected = {old[i] for i in named} | self._velocity_cams_left_out
+        self._velocity_cam_indices = (self._velocity_cam_indices - named) | {
+            i for i, label in enumerate(cameras) if label in selected}
+        self._velocity_cams_left_out = selected - set(cameras)
+        self._sequence_cameras = cameras
         self._update_velocity_cam_label()
 
     @property
@@ -841,6 +856,7 @@ class TrackerConfigWidget(QWidget):
 
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._velocity_cam_indices = {i for i, cb in enumerate(checkboxes) if cb.isChecked()}
+            self._velocity_cams_left_out = set()
             self._update_velocity_cam_label()
 
     # ------------------------------------------------------------------
@@ -1003,6 +1019,7 @@ class TrackerConfigWidget(QWidget):
 
         vel_cam_json = g("velocity_mode_camera_ids")
         self._velocity_cam_indices = set(json.loads(vel_cam_json)) if vel_cam_json else set()
+        self._velocity_cams_left_out = set()
         self._update_velocity_cam_label()
 
     def _collect_config_overrides(self) -> dict:
@@ -1313,7 +1330,7 @@ class PolicyRunPlan:
     """What a run on a time-map sequence is pinned to, and why it cannot start."""
 
     timing: RunTiming
-    cameras: tuple[str, ...]  # contributing camera labels, in tracker index order
+    cameras: tuple[str, ...]  # labels of the sequence's contributing cameras, sorted
     summary: str
     refusals: tuple[str, ...]
 
@@ -1481,7 +1498,6 @@ class RunTrackerWidget(QWidget):
         self._run_id: str | None = None
         self._thread: _TrackerThread | _MultiPersonTrackerThread | None = None
         self._bvh_process = None
-        self._sequence_cameras: list[str] = []
         # (skeleton_id, display name), refreshed once per set_session() and
         # shared by every person row's skeleton combo.
         self._all_skeletons: list[tuple[str, str]] = []
@@ -1865,10 +1881,17 @@ class RunTrackerWidget(QWidget):
             plan.summary if len(timed) == 1 else f"{name}\n{plan.summary}" for name, plan in timed))
         self._refusal_label.setText("\n".join(refusals))
         self._refusal_label.setVisible(bool(refusals))
-        if list(first.cameras) != self._sequence_cameras:
-            # Velocity-mode camera indices count the contributing cameras only.
-            self._sequence_cameras = list(first.cameras)
-            self._config_widget.edit_velocity_cameras_context(self._sequence_cameras)
+
+    def _refresh_run_cameras(self) -> None:
+        """Give the velocity-mode picker the cameras as the tracker numbers them: those with
+        observations in any included sequence, in label order."""
+        labels: set[str] = set()
+        for row in range(self._people_table.rowCount()):
+            data = self._row_detection_run_data(row)
+            if self._conn is not None and self._row_included(row) and data is not None:
+                timing = resolve_run_timing(self._conn, data[0])
+                labels.update(_get_sequence_cameras(self._conn, timing.sync_config_id, data[0]))
+        self._config_widget.follow_run_cameras(sorted(labels))
 
     # ------------------------------------------------------------------
     # Data refresh
@@ -1995,25 +2018,6 @@ class RunTrackerWidget(QWidget):
             label += f"  ⚠ {r['status']}"
         return label
 
-    def _cameras_for_trial(self, trial_id: str) -> list[str]:
-        row = self._conn.execute(
-            "SELECT sync_config_id FROM detection_runs WHERE trial_id = ? LIMIT 1",
-            (trial_id,),
-        ).fetchone()
-        if not row or not row["sync_config_id"]:
-            return []
-        rows = self._conn.execute(
-            "SELECT ci.label"
-            " FROM capture_videos sv"
-            " JOIN captures sh ON sh.id = sv.shot_id"
-            " JOIN sync_configs scfg ON scfg.shot_id = sh.id"
-            " JOIN camera_instances ci ON ci.id = sv.camera_instance_id"
-            " WHERE scfg.id = ?"
-            " ORDER BY ci.label ASC",
-            (row["sync_config_id"],),
-        ).fetchall()
-        return [r["label"] for r in rows]
-
     def _make_skeleton_combo(self) -> QComboBox:
         combo = QComboBox()
         for skel_id, name in self._all_skeletons:
@@ -2107,6 +2111,7 @@ class RunTrackerWidget(QWidget):
         self._people_table.setCellWidget(row, 0, person_combo)
 
         dr_combo = QComboBox()
+        dr_combo.currentIndexChanged.connect(self._update_run_btn)
         self._people_table.setCellWidget(row, 1, dr_combo)
         skeleton_combo = self._make_skeleton_combo()
         self._people_table.setCellWidget(row, 2, skeleton_combo)
@@ -2233,6 +2238,7 @@ class RunTrackerWidget(QWidget):
             for row in range(self._people_table.rowCount())
         )
         self._refresh_plan()
+        self._refresh_run_cameras()
         blocked = self._plan is not None and bool(self._plan.refusals)
         missing = self._show_skeleton_notes()
         self._run_btn.setEnabled(ok and not blocked and not missing and self._thread is None)
@@ -2243,10 +2249,10 @@ class RunTrackerWidget(QWidget):
         data = self._trial_combo.currentData()
         without_trial = isinstance(data, dict) and "sequence_id" in data
         self._config_widget.forget_default()
+        self._config_widget.clear_velocity_cameras()
         self._people_table.setRowCount(0)
         self._set_trial_default_chk.setEnabled(not without_trial)
         if without_trial:
-            self._sequence_cameras = []
             self._add_person_btn.setVisible(False)
             self._insert_sequence_row(data)
         elif trial_id is not None:
@@ -2263,10 +2269,6 @@ class RunTrackerWidget(QWidget):
                 # them via CapturePanel's Persons section.
                 self._insert_person_row(trial_id, used_names=set(), removable=False)
                 self._add_person_btn.setVisible(True)
-            self._sequence_cameras = self._cameras_for_trial(trial_id)
-        else:
-            self._sequence_cameras = []
-        self._config_widget.edit_velocity_cameras_context(self._sequence_cameras)
         self._update_run_btn()
         if without_trial:
             self._config_widget.load_default(

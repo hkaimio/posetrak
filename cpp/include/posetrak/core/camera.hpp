@@ -98,6 +98,10 @@ class Camera {
     /// @return Camera ID
     int id() const { return id_; }
 
+    /// @brief Renumber the camera
+    /// @param id Camera numeric identifier
+    void set_id(int id) { id_ = id; }
+
     /// @brief Get camera name
     /// @return Camera name
     std::string const& name() const { return name_; }

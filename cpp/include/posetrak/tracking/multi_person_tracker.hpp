@@ -129,6 +129,11 @@ struct BuildPersonContextOptions {
     bool debug_init = false;
     bool smooth_output = false;
     bool quiet = true;
+    /// The cameras of a run that tracks several subjects, by label: every camera with
+    /// observations in any subject's sequence, numbered in label order. Camera ids are matched
+    /// across subjects, so all of them use this numbering; a camera a subject has no
+    /// observations in is one it never sees. Empty: the cameras of the subject's own sequence.
+    std::map<std::string, Camera> run_cameras;
 };
 
 /// @brief Owns everything needed to track one person through a sequence and record
@@ -148,6 +153,8 @@ struct PersonContext {
 
     // Loaded once in build_person_context().
     Skeleton skeleton;
+    /// The cameras with observations in this subject's sequence, which its observations are
+    /// read with. cameras_by_id holds all cameras of the run (BuildPersonContextOptions).
     std::map<std::string, Camera> cameras_by_name;
     std::shared_ptr<SyncJobContext const> timing_job;
     std::vector<TimingReport> timing_reports;

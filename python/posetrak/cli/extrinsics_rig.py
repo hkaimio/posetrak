@@ -63,12 +63,8 @@ from posetrak.db.manage_marker_body import (
 )
 from posetrak.cli.session import extrinsics_group, _open_session_required, _open_registry, _resolve
 from posetrak.cli._output import print_table
-from posetrak.db.calibrations import (
-    CalibrationOrigin,
-    UseRefused,
-    use_calibration,
-)
-from posetrak.db.db import set_capture_extrinsics
+from posetrak.cli._calibration import consent_options, give_capture
+from posetrak.db.calibrations import CalibrationOrigin, calibration_for_capture
 from posetrak.calibration.wand_extrinsics import (
     WandCalibrationRefusal,
     analyze_wand_capture,
@@ -246,6 +242,7 @@ def _label_to_instance_id(conn: sqlite3.Connection) -> dict[str, str]:
                    "capture can pick it by name via 'reanchor --name' or the GUI's "
                    "\"Load Markers…\". Required -- matches the GUI's Save Markers flow, "
                    "which always asks for a name (see extrinsics-ux-redesign.md, UX Phase 5).")
+@consent_options
 @click.pass_obj
 def extrinsics_anchor_rig(
     obj: dict,
@@ -259,6 +256,7 @@ def extrinsics_anchor_rig(
     method: str,
     capture: str | None,
     group_name: str,
+    **consent: bool,
 ) -> None:
     """Anchor a capture's cameras from a portable calibration rig.
 
@@ -333,9 +331,6 @@ def extrinsics_anchor_rig(
             result, conn, session_id, label_to_instance, method=method,
             origin=CalibrationOrigin(capture_id))
 
-        if capture_id:
-            set_capture_extrinsics(conn, capture_id, calib_id)
-
         # The rig defines the world frame for this solve, by construction --
         # its own anchor pose is the identity transform (see
         # anchor_from_marker_rig's docstring).
@@ -363,16 +358,17 @@ def extrinsics_anchor_rig(
                 f"given -- they helped the solve but were not persisted to scene_marker_bodies."
             )
 
+        click.echo(f"\nextrinsic_calibration_id: {calib_id}")
+        for s in result.cameras.values():
+            if s.R is None:
+                continue
+            C = -s.R.T @ s.t.flatten()
+            click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
+        click.echo(f"scene_marker_bodies: 1 rig anchor + {n_tags_saved} tag(s) saved")
+        if capture_id:
+            give_capture(conn, capture_id, calib_id, stored=True, **consent)
     finally:
         conn.close()
-
-    click.echo(f"\nextrinsic_calibration_id: {calib_id}")
-    for s in result.cameras.values():
-        if s.R is None:
-            continue
-        C = -s.R.T @ s.t.flatten()
-        click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
-    click.echo(f"scene_marker_bodies: 1 rig anchor + {n_tags_saved} tag(s) saved")
 
 
 # ---------------------------------------------------------------------------
@@ -410,6 +406,7 @@ def extrinsics_anchor_rig(
               help="Store the calibration as a new extrinsic_calibrations row and link it to the "
                    "capture. Without it nothing is written (dry run).")
 @click.option("--method", default="moving-box-anchor", show_default=True)
+@consent_options
 @click.pass_obj
 def extrinsics_box_video(
     obj: dict,
@@ -427,6 +424,7 @@ def extrinsics_box_video(
     residuals_csv: str | None,
     write: bool,
     method: str,
+    **consent: bool,
 ) -> None:
     """Calibrate a capture's cameras from a video of a handheld calibration box.
 
@@ -483,8 +481,9 @@ def extrinsics_box_video(
                 origin=CalibrationOrigin(capture_id, params.time_start_s, params.time_end_s),
                 fit_px={row.label: row.median_px for row in res.rows},
             )
-            set_capture_extrinsics(conn, capture_id, calib_id)
-            click.echo(f"\nextrinsic_calibration_id: {calib_id} (linked to capture {capture_id})")
+            click.echo(f"\nextrinsic_calibration_id: {calib_id}")
+            give_capture(conn, capture_id, calib_id, stored=True, **consent)
+            click.echo(f"linked to capture {capture_id}")
         else:
             click.echo("\n(dry run -- pass --write to store this calibration)")
     finally:
@@ -510,6 +509,7 @@ def extrinsics_box_video(
                    "and 'extrinsics scene-marker groups'). Required -- matches the GUI's "
                    "Load Markers… flow, which always picks a named config (see "
                    "extrinsics-ux-redesign.md, UX Phase 5).")
+@consent_options
 @click.pass_obj
 def extrinsics_reanchor(
     obj: dict,
@@ -520,6 +520,7 @@ def extrinsics_reanchor(
     method: str,
     capture: str | None,
     group_name: str,
+    **consent: bool,
 ) -> None:
     """Re-anchor a capture's cameras from previously-solved scattered tags.
 
@@ -603,18 +604,16 @@ def extrinsics_reanchor(
             result, conn, session_id, label_to_instance, method=method,
             origin=CalibrationOrigin(capture_id))
 
+        click.echo(f"\nextrinsic_calibration_id: {calib_id}")
+        for s in result.cameras.values():
+            if s.R is None:
+                continue
+            C = -s.R.T @ s.t.flatten()
+            click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
         if capture_id:
-            set_capture_extrinsics(conn, capture_id, calib_id)
-
+            give_capture(conn, capture_id, calib_id, stored=True, **consent)
     finally:
         conn.close()
-
-    click.echo(f"\nextrinsic_calibration_id: {calib_id}")
-    for s in result.cameras.values():
-        if s.R is None:
-            continue
-        C = -s.R.T @ s.t.flatten()
-        click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
 
 
 # ---------------------------------------------------------------------------
@@ -998,36 +997,18 @@ def _echo_floor_review(review, *, listing):
 @extrinsics_group.command("use")
 @click.argument("calibration", metavar="ID_OR_PREFIX")
 @click.option("--capture", required=True, metavar="ID_OR_PREFIX", help="captures.id")
-@click.option("--cameras-not-moved", is_flag=True,
-              help="Confirm that the cameras have not moved since the calibration was made "
-                   "(needed when it was not calculated from this capture).")
-@click.option("--replace", is_flag=True,
-              help="Replace the calibration the capture uses; its tracking runs keep that one.")
-@click.option("--allow-provisional", is_flag=True,
-              help="Confirm that a calibration based on an unverified lens calibration may be used.")
+@consent_options
 @click.pass_obj
-def extrinsics_use(obj, calibration, capture, cameras_not_moved, replace, allow_provisional):
+def extrinsics_use(obj, calibration, capture, **consent):
     """Make a capture use a calibration of its session, from whichever capture it came."""
     conn = _open_session_required(obj)
     try:
         calibration_id = _resolve(conn, "extrinsic_calibrations", calibration)
         capture_id = _resolve(conn, "captures", capture)
-        try:
-            plan = use_calibration(
-                conn, capture_id, calibration_id, cameras_not_moved=cameras_not_moved,
-                replace=replace, allow_provisional=allow_provisional)
-        except UseRefused as exc:
-            flag = {"cameras_moved": "--cameras-not-moved", "replace": "--replace",
-                    "provisional": "--allow-provisional"}.get(exc.code)
-            raise click.ClickException(f"{exc}" + (f"\nPass {flag} to go on." if flag else "")) from exc
-        except (ValueError, sqlite3.Error) as exc:
-            raise click.ClickException(str(exc)) from exc
-        click.echo(f"Capture {capture_id} uses {plan.new.name} ({calibration_id}); "
-                   f"it places {plan.new.covered} of {plan.new.cameras} cameras.")
-        if plan.affected_runs:
-            click.echo(f"Tracking runs that keep {plan.current.name}:")
-            for run in plan.affected_runs:
-                click.echo(f"  {run.describe()}")
+        give_capture(conn, capture_id, calibration_id, **consent)
+        used = calibration_for_capture(conn, capture_id, calibration_id)
+        click.echo(f"Capture {capture_id} uses {used.name} ({calibration_id}); "
+                   f"it places {used.covered} of {used.cameras} cameras.")
     finally:
         conn.close()
 

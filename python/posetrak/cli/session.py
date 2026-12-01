@@ -12,6 +12,7 @@ from pathlib import Path
 
 import click
 
+from posetrak.cli._calibration import consent_options, give_capture
 from posetrak.db.calibrations import calibration_name
 from posetrak.db.db import (
     add_capture_video,
@@ -23,7 +24,6 @@ from posetrak.db.db import (
     open_session,
     resolve_id_prefix,
     seed_bundled_defaults,
-    set_capture_extrinsics,
 )
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.import_session_yaml import import_session_yaml
@@ -721,6 +721,7 @@ def extrinsics_group() -> None:
 @click.option("--method", default="pose2sim", metavar="S")
 @click.option("--shot", default=None, metavar="UUID",
               help="captures.id to link after import (sets extrinsic_calibration_id)")
+@consent_options
 @click.pass_obj
 def extrinsics_import(
     obj: dict,
@@ -729,6 +730,7 @@ def extrinsics_import(
     camera_instance: tuple[str, ...],
     method: str,
     shot: str | None,
+    **consent: bool,
 ) -> None:
     """Import extrinsic calibration from a Pose2Sim TOML file."""
     cam_inst = _parse_camera_instances(camera_instance)
@@ -738,31 +740,32 @@ def extrinsics_import(
     registry = _open_registry(obj)
     conn = _open_session_required(obj)
     try:
-        session_id = _resolve(conn, "mocap_sessions", session)
-        result = import_extrinsics(
-            conn,
-            session_id,
-            Path(calib),
-            cam_inst,
-            registry=registry,
-            method=method or "pose2sim",
-        )
-        if shot:
-            shot_id = _resolve(conn, "captures", shot)
-            set_capture_extrinsics(conn, shot_id, result.extrinsic_calibration_id)
-    except Exception as exc:  # noqa: BLE001
-        conn.close()
-        registry.close()
-        raise click.ClickException(f"Error importing extrinsics: {exc}") from exc
+        # Resolved first, so that a mistyped capture stores nothing.
+        shot_id = _resolve(conn, "captures", shot) if shot else None
+        try:
+            session_id = _resolve(conn, "mocap_sessions", session)
+            result = import_extrinsics(
+                conn,
+                session_id,
+                Path(calib),
+                cam_inst,
+                registry=registry,
+                method=method or "pose2sim",
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise click.ClickException(f"Error importing extrinsics: {exc}") from exc
+
+        click.echo(f"extrinsic_calibration_id: {result.extrinsic_calibration_id}")
+        for cam_key, iid in result.camera_instance_ids.items():
+            click.echo(f"  {cam_key}  instance={iid}")
+        if result.skipped:
+            click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
+        if shot_id:
+            give_capture(conn, shot_id, result.extrinsic_calibration_id, stored=True, **consent)
+            click.echo(f"linked to capture {shot_id}")
     finally:
         conn.close()
         registry.close()
-
-    click.echo(f"extrinsic_calibration_id: {result.extrinsic_calibration_id}")
-    for cam_key, iid in result.camera_instance_ids.items():
-        click.echo(f"  {cam_key}  instance={iid}")
-    if result.skipped:
-        click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
 
 
 @extrinsics_group.command("list")

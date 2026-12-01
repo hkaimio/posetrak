@@ -97,7 +97,7 @@ pose_observation_sequences
 
 | Database | Default location | Contains |
 |---|---|---|
-| **Registry DB** | `~/.posetrak/registry.db` | Camera hardware definitions, intrinsics calibrations, skeleton YAML files, tracker configs |
+| **Registry DB** | `~/.posetrak/registry.db`, or one [chosen by the user](python-apps.md#posetrak-ui--gui-application) | Camera hardware definitions, intrinsics calibrations, skeleton YAML files, tracker configs |
 | **Session DB** | one per recording session | All session-specific data: captures, videos, detections, observations, tracking results |
 
 The session DB is **self-contained** — it mirrors the registry rows it needs at creation time, so a session can be moved to another machine without the registry.

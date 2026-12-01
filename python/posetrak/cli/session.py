@@ -23,6 +23,7 @@ from posetrak.db.db import (
     resolve_id_prefix,
     seed_bundled_defaults,
     set_capture_extrinsics,
+    update_mocap_session,
 )
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.import_session_yaml import import_session_yaml
@@ -192,6 +193,26 @@ def session_show(obj: dict, session_id: str) -> None:
         {"id": row[0], "recorded_at": row[1], "location": row[2] or "", "notes": row[3] or ""},
         json_mode=obj["json_mode"],
     )
+
+
+@session_group.command("edit")
+@click.argument("session_id", metavar="ID_OR_PREFIX")
+@click.option("--location", default=None, metavar="S", help='"" clears the location.')
+@click.option("--notes", default=None, metavar="S", help='"" clears the notes.')
+@click.pass_obj
+def session_edit(obj: dict, session_id: str, location: str | None, notes: str | None) -> None:
+    """Change the location or notes of a mocap session."""
+    if location is None and notes is None:
+        raise click.UsageError("Give --location, --notes or both.")
+    conn = _open_session_required(obj)
+    try:
+        resolved = _resolve(conn, "mocap_sessions", session_id)
+        update_mocap_session(conn, resolved, location=location, notes=notes)
+    except (sqlite3.Error, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        conn.close()
+    click.echo(f"session_id: {resolved}")
 
 
 @session_group.command("import-yaml")

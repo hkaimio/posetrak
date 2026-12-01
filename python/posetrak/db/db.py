@@ -13,11 +13,17 @@ This module handles:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.resources
 import json
 import logging
+import os
+import shutil
 import sqlite3
+import tempfile
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -197,6 +203,66 @@ def _check_schema_version(
         )
 
 
+def _claim_backup_name(path: Path, version: int) -> Path:
+    """Create an empty file beside *path* under a backup name that was free."""
+    number = 1
+    while True:
+        suffix = f"-{number}" if number > 1 else ""
+        candidate = path.with_name(f"{path.stem}.v{version}-backup{suffix}{path.suffix}")
+        try:
+            candidate.open("xb").close()
+        except FileExistsError:
+            number += 1
+        else:
+            return candidate
+
+
+def _back_up_before_upgrade(
+    conn: sqlite3.Connection,
+    path: Path,
+    version: int,
+    kind: str,
+    on_backup: Callable[[Path], None] | None,
+) -> None:
+    """Save a copy of the database beside it, as it is before its first migration.
+
+    The copy is made through SQLite, so it holds what is still in the write-ahead
+    log. It gets its name only when complete, and no existing file is replaced.
+
+    Raises
+    ------
+    ValueError
+        If the copy cannot be made; the database must then not be upgraded.
+    """
+    partial = backup = None
+    try:
+        handle, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".partial")
+        os.close(handle)
+        partial = Path(name)
+        with contextlib.closing(sqlite3.connect(partial)) as copy:
+            conn.backup(copy)
+        shutil.copymode(path, partial)
+        backup = _claim_backup_name(path, version)
+        os.replace(partial, backup)  # replaces only the empty file claimed above
+    except (OSError, sqlite3.Error) as exc:
+        if backup is not None:
+            backup.unlink(missing_ok=True)
+        raise ValueError(
+            f"The {kind} database {path} was not upgraded, because it could not first "
+            f"be copied to {path.parent} ({exc}). The copy needs write access to that "
+            f"folder and free space of about the size of the database."
+        ) from exc
+    finally:
+        if partial is not None:
+            partial.unlink(missing_ok=True)
+    _log.warning(
+        "Upgrading the %s database %s from schema version %d. A copy from before the "
+        "upgrade is saved as %s", kind, path, version, backup,
+    )
+    if on_backup is not None:
+        on_backup(backup)
+
+
 # ---------------------------------------------------------------------------
 # Registry database
 # ---------------------------------------------------------------------------
@@ -278,13 +344,50 @@ def seed_bundled_defaults(conn: sqlite3.Connection) -> None:
     seed_baseline_tracker_config(conn)
 
 
-def open_registry(path: Path) -> sqlite3.Connection:
-    """Open an existing registry database and verify its schema version.
+def check_registry_file(path: Path) -> None:
+    """Verify, without writing to it, that *path* is a registry database.
+
+    To be called on a file somebody picked before :func:`open_registry`, which
+    migrates what it opens. A session database has the registry's tables too, and
+    is told apart by its sessions table.
+
+    Raises
+    ------
+    FileNotFoundError
+        If *path* does not exist.
+    ValueError
+        If the file is not a registry database.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"Registry database not found: {path}")
+    uri = path.absolute().as_uri()
+    if not uri.startswith("file:///"):  # a network share: SQLite takes no host name
+        uri = "file:////" + uri.removeprefix("file://")
+    try:
+        with contextlib.closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as conn:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.Error as exc:
+        raise ValueError(f"Not a registry database: {path} ({exc})") from exc
+    if "camera_models" not in tables or "mocap_sessions" in tables:
+        raise ValueError(f"Not a registry database: {path}")
+
+
+def open_registry(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
+    """Open an existing registry database, upgrading one of an older schema version.
+
+    Before an upgrade the file is copied beside itself and the copy's path is
+    logged as a warning.
 
     Parameters
     ----------
     path:
         Path to an existing registry ``.db`` file.
+    on_backup:
+        Called with the path of the copy, before the upgrade starts. Not called
+        when nothing is upgraded.
 
     Returns
     -------
@@ -296,12 +399,19 @@ def open_registry(path: Path) -> sqlite3.Connection:
     FileNotFoundError
         If *path* does not exist.
     ValueError
-        If the schema version does not match :data:`REGISTRY_SCHEMA_VERSION`.
+        If the schema version does not match :data:`REGISTRY_SCHEMA_VERSION`, or an
+        older database cannot be copied before its upgrade.
     """
     if not path.exists():
         raise FileNotFoundError(f"Registry database not found: {path}")
     conn = _connect(path)
     actual = get_schema_version(conn)
+    if 1 <= actual < REGISTRY_SCHEMA_VERSION:
+        try:
+            _back_up_before_upgrade(conn, path, actual, "registry", on_backup)
+        except BaseException:
+            conn.close()
+            raise
     if actual == 1:
         _migrate_registry_v1_to_v2(conn)
         actual = 2
@@ -2791,13 +2901,21 @@ def _migrate_session_v59_to_v60(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def open_session(path: Path) -> sqlite3.Connection:
-    """Open an existing session database and verify its schema version.
+def open_session(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
+    """Open an existing session database, upgrading one of an older schema version.
+
+    Before an upgrade the file is copied beside itself and the copy's path is
+    logged as a warning.
 
     Parameters
     ----------
     path:
         Path to an existing session ``.db`` file.
+    on_backup:
+        Called with the path of the copy, before the upgrade starts. Not called
+        when nothing is upgraded.
 
     Returns
     -------
@@ -2809,12 +2927,19 @@ def open_session(path: Path) -> sqlite3.Connection:
     FileNotFoundError
         If *path* does not exist.
     ValueError
-        If the schema version does not match :data:`SESSION_SCHEMA_VERSION`.
+        If the schema version does not match :data:`SESSION_SCHEMA_VERSION`, or an
+        older database cannot be copied before its upgrade.
     """
     if not path.exists():
         raise FileNotFoundError(f"Session database not found: {path}")
     conn = _connect(path)
     actual = get_schema_version(conn)
+    if 1 <= actual < SESSION_SCHEMA_VERSION:
+        try:
+            _back_up_before_upgrade(conn, path, actual, "session", on_backup)
+        except BaseException:
+            conn.close()
+            raise
     if actual == 1:
         _migrate_session_v1_to_v2(conn)
         actual = 2
@@ -3434,6 +3559,51 @@ def create_mocap_session(
             (session_id, recorded_at, location, notes),
         )
     return session_id
+
+
+@dataclass(frozen=True)
+class MocapSession:
+    """What a ``mocap_sessions`` row says about a session."""
+
+    recorded_at: str  # ISO date or datetime
+    location: str  # "" when none is stored
+    notes: str  # "" when none are stored
+    capture_count: int  # captures of this session
+
+
+def read_mocap_session(session: sqlite3.Connection, session_id: str) -> MocapSession:
+    """Return the session *session_id*; raise ValueError if there is none."""
+    row = session.execute(
+        "SELECT recorded_at, location, notes, "
+        "(SELECT COUNT(*) FROM captures WHERE session_id = s.id) "
+        "FROM mocap_sessions s WHERE id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Session not found: {session_id}")
+    return MocapSession(row[0], row[1] or "", row[2] or "", row[3])
+
+
+def update_mocap_session(
+    session: sqlite3.Connection,
+    session_id: str,
+    *,
+    location: str | None = None,
+    notes: str | None = None,
+) -> None:
+    """Change the location and notes of a session.
+
+    An argument left as None keeps the stored value; "" clears it. Raises
+    ValueError if there is no session *session_id*.
+    """
+    with session:
+        changed = session.execute(
+            "UPDATE mocap_sessions SET location = COALESCE(?, location), "
+            "notes = COALESCE(?, notes) WHERE id = ?",
+            (location, notes, session_id),
+        ).rowcount
+    if not changed:
+        raise ValueError(f"Session not found: {session_id}")
 
 
 def add_session_camera(

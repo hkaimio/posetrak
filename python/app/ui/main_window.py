@@ -7,19 +7,25 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -32,19 +38,61 @@ from PySide6.QtCore import Qt
 
 from posetrak.db.db import (
     DEFAULT_REGISTRY_PATH,
+    MocapSession,
+    check_registry_file,
     create_mocap_session,
     create_registry,
     create_session,
     open_registry,
     open_session,
+    read_mocap_session,
     seed_bundled_defaults,
+    update_mocap_session,
 )
 from app.ui.about import show_about
 from app.ui.session_tree import SessionTreeWidget
+from app.ui.upgrade_notice import backup_text, show_upgrade_notice
 
 _MAX_RECENT = 8
 _SETTINGS_ORG = "posetrak"
 _SETTINGS_APP = "posetrak-ui"
+_REGISTRY_SETTING = "registry_path"  # the registry the user chose
+_REGISTRY_ENV = "POSETRAK_REGISTRY"
+
+
+class SessionDetailsDialog(QDialog):
+    """Location and notes of a session, with a summary of one that exists."""
+
+    def __init__(self, parent=None, session: MocapSession | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Session details" if session else "New session")
+        self.resize(480, 260)
+        self.location_edit = QLineEdit(session.location if session else "")
+        self.location_edit.setPlaceholderText("Studio, gym, outdoors… (optional)")
+        self.notes_edit = QPlainTextEdit(session.notes if session else "")
+        self.notes_edit.setPlaceholderText("Optional notes about this session")
+        self.notes_edit.setTabChangesFocus(True)
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        form = QFormLayout(self)
+        if session:
+            self.recorded_label = QLabel(session.recorded_at)
+            self.captures_label = QLabel(str(session.capture_count))
+            form.addRow("Recorded:", self.recorded_label)
+            form.addRow("Captures:", self.captures_label)
+        form.addRow("Location:", self.location_edit)
+        form.addRow("Notes:", self.notes_edit)
+        form.addRow(self.buttons)
+
+    @property
+    def location(self) -> str:
+        return self.location_edit.text().strip()
+
+    @property
+    def notes(self) -> str:
+        return self.notes_edit.toPlainText().strip()
 
 
 class MainWindow(QMainWindow):
@@ -55,12 +103,14 @@ class MainWindow(QMainWindow):
     Left pane: SessionTreeWidget. Right pane: QStackedWidget (filled by T3.4).
     """
 
-    def __init__(self, registry_conn: sqlite3.Connection) -> None:
+    def __init__(self, registry_conn: sqlite3.Connection, registry_source: str = "") -> None:
+        """*registry_source* names what set the registry, "" for the user's own choice."""
         super().__init__()
         self.setWindowTitle("posetrak")
         self.resize(1200, 800)
 
         self._registry_conn: sqlite3.Connection = registry_conn
+        self._registry_source = registry_source
         self._session_conn: Optional[sqlite3.Connection] = None
         self._session_path: Optional[Path] = None
         self._session_id: Optional[str] = None
@@ -103,17 +153,19 @@ class MainWindow(QMainWindow):
             self._remove_recent(str(path))
             return False
 
+        backups: list[Path] = []
         try:
-            conn = open_session(path)
+            conn = open_session(path, on_backup=backups.append)
         except Exception as exc:
             QMessageBox.critical(
                 self,
                 "Cannot open session",
-                f"Failed to open session database:\n{exc}",
+                f"Failed to open session database:\n{exc}\n\n{backup_text(backups)}".rstrip(),
             )
             return False
 
         self._set_session(conn, path)
+        show_upgrade_notice(self, backups)
         return True
 
     # ------------------------------------------------------------------
@@ -200,6 +252,12 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
+        registry_act = QAction("Re&gistry…", self)
+        registry_act.triggered.connect(self._on_registry)
+        file_menu.addAction(registry_act)
+
+        file_menu.addSeparator()
+
         quit_act = QAction("&Quit", self)
         quit_act.setShortcut(QKeySequence.StandardKey.Quit)
         quit_act.triggered.connect(self.close)
@@ -218,6 +276,11 @@ class MainWindow(QMainWindow):
         self._new_capture_act.setEnabled(False)
         self._new_capture_act.triggered.connect(self._launch_capture_wizard)
         session_menu.addAction(self._new_capture_act)
+
+        self._session_details_act = QAction("Session &details…", self)
+        self._session_details_act.setEnabled(False)
+        self._session_details_act.triggered.connect(self._on_session_details)
+        session_menu.addAction(self._session_details_act)
 
         self._manage_skeletons_act = QAction("Manage &skeletons…", self)
         self._manage_skeletons_act.setEnabled(False)
@@ -256,6 +319,46 @@ class MainWindow(QMainWindow):
         self.setStatusBar(bar)
         self._status_label = QLabel("No session open")
         bar.addWidget(self._status_label)
+        self._registry_label = QLabel()
+        bar.addPermanentWidget(self._registry_label)
+        self._show_registry()
+
+    # ------------------------------------------------------------------
+    # Private — registry
+    # ------------------------------------------------------------------
+
+    def _show_registry(self) -> None:
+        if self._registry_conn is None:
+            return
+        set_by = f" (set by {self._registry_source})" if self._registry_source else ""
+        self._registry_label.setText(f"Registry: {_registry_file(self._registry_conn)}{set_by}")
+
+    def _on_registry(self) -> None:
+        in_use = f"Registry in use:\n{_registry_file(self._registry_conn)}"
+        if self._registry_source:
+            QMessageBox.information(
+                self, "Registry",
+                f"{in_use}\n\nIt is set by {self._registry_source}, which takes priority "
+                "over a choice made here. Start posetrak without it to choose another.")
+            return
+        backups: list[Path] = []
+        conn = ask_registry(self, in_use, on_backup=backups.append)
+        if conn is None:
+            return
+        from app.ui.content_panels import CapturePanel
+
+        # A capture page holds the registry connection it was made with.
+        panel = self._content.widget(1)
+        capture_id = panel._capture_id if isinstance(panel, CapturePanel) else None
+        if capture_id:
+            self._remove_content()
+        self._registry_conn.close()
+        self._registry_conn = conn
+        follow_registry(conn)
+        self._show_registry()
+        if capture_id:
+            self._show_capture(capture_id)
+        show_upgrade_notice(self, backups)
 
     # ------------------------------------------------------------------
     # Private — save
@@ -289,15 +392,32 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             ) != QMessageBox.StandardButton.Yes:
                 return
-            p.unlink()
+        details = SessionDetailsDialog(self)
+        if details.exec() != QDialog.DialogCode.Accepted:
+            return
         try:
+            p.unlink(missing_ok=True)
             conn = create_session(p)
-            create_mocap_session(conn)
+            create_mocap_session(conn, location=details.location, notes=details.notes)
             seed_bundled_defaults(conn)
         except Exception as exc:
             QMessageBox.critical(self, "Cannot create session", str(exc))
             return
         self._set_session(conn, p)
+
+    def _on_session_details(self) -> None:
+        if self._session_conn is None or self._session_id is None:
+            return
+        dlg = SessionDetailsDialog(
+            self, read_mocap_session(self._session_conn, self._session_id))
+        # A failed write brings the dialog back with what was typed.
+        while dlg.exec() == QDialog.DialogCode.Accepted:
+            try:
+                update_mocap_session(self._session_conn, self._session_id,
+                                     location=dlg.location, notes=dlg.notes)
+                return
+            except (sqlite3.Error, ValueError) as exc:
+                QMessageBox.critical(self, "Cannot save session details", str(exc))
 
     def _on_open_session(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -325,6 +445,7 @@ class MainWindow(QMainWindow):
         self._reload_act.setEnabled(True)
         self._new_capture_act.setEnabled(True)
         self._manage_skeletons_act.setEnabled(True)
+        self._session_details_act.setEnabled(self._session_id is not None)
         self._empty_label.setText(
             "Select a capture, trial or run in the list on the left, or add a new capture.")
         self._empty_capture_btn.show()
@@ -612,9 +733,133 @@ def _path_key(path: Path) -> str:
     return hashlib.sha1(str(path).encode()).hexdigest()[:16]
 
 
-def open_or_create_registry(path: Path) -> sqlite3.Connection:
-    """Open the registry at *path*, creating it (and parent dirs) if absent."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+def open_or_create_registry(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
+    """Open the registry at *path*, creating it (and parent dirs) if absent.
+
+    *on_backup* gets the path of the copy made before an older registry is upgraded.
+    """
     if path.exists():
-        return open_registry(path)
+        return _open_existing_registry(path, on_backup=on_backup)
     return create_registry(path)
+
+
+def _open_existing_registry(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
+    check_registry_file(path)
+    return open_registry(path, on_backup=on_backup)
+
+
+def _create_new_registry(path: Path, *, on_backup=None) -> sqlite3.Connection:
+    return create_registry(path)  # nothing older to copy
+
+
+def _registry_file(conn: sqlite3.Connection) -> str:
+    return conn.execute("PRAGMA database_list").fetchone()[2]
+
+
+def follow_registry(conn: sqlite3.Connection) -> None:
+    """Make processes started from here, and what is kept beside the registry, use it too."""
+    os.environ[_REGISTRY_ENV] = _registry_file(conn)
+
+
+def startup_registry(
+    argument: str | None = None, *, on_backup: Callable[[Path], None] | None = None
+) -> tuple[sqlite3.Connection, str] | None:
+    """The registry to start with, and what set it ("" for the user's own choice).
+
+    ``--registry`` (*argument*) comes first, then ``POSETRAK_REGISTRY``, then the
+    registry the user chose earlier, then the default one if it exists. When there
+    is none of these, or the chosen or default one cannot be opened, the user is
+    asked; None means that nothing was chosen.
+    *on_backup* gets the path of the copy made before an older registry is upgraded.
+    """
+    for source, named in (("--registry", argument),
+                          (_REGISTRY_ENV, os.environ.get(_REGISTRY_ENV))):
+        if named:
+            path = Path(named).absolute()
+            try:
+                return open_or_create_registry(path, on_backup=on_backup), source
+            except Exception as exc:
+                raise ValueError(f"{path} (set by {source})\n{exc}") from exc
+    message = "Choose the registry for posetrak to use."
+    chosen = QSettings(_SETTINGS_ORG, _SETTINGS_APP).value(_REGISTRY_SETTING)
+    # A chosen registry that is gone is asked about, not replaced by the default.
+    if chosen or DEFAULT_REGISTRY_PATH.exists():
+        path = Path(chosen or DEFAULT_REGISTRY_PATH)
+        try:
+            return _reporting_copies(_open_existing_registry, path, on_backup), ""
+        except Exception as exc:
+            which = "registry you chose" if chosen else "default registry"
+            message = f"The {which} cannot be opened:\n{path}\n{exc}"
+    conn = ask_registry(None, message, on_backup=on_backup)
+    return None if conn is None else (conn, "")
+
+
+def _reporting_copies(opener, path: Path, on_backup) -> sqlite3.Connection:
+    """Open a registry, passing on the copies made only if that succeeds.
+
+    The message of a failure names them, so that a copy is not announced as that of
+    an upgraded database when the database could not be opened.
+    """
+    copies: list[Path] = []
+    try:
+        conn = opener(path, on_backup=copies.append)
+    except Exception as exc:
+        if not copies:
+            raise
+        raise ValueError(f"{exc}\n\n{backup_text(copies)}") from exc
+    for copy in copies:
+        if on_backup is not None:
+            on_backup(copy)
+    return conn
+
+
+def ask_registry(
+    parent: QWidget | None, message: str, *,
+    on_backup: Callable[[Path], None] | None = None,
+) -> sqlite3.Connection | None:
+    """Let the user choose or create a registry; open it and remember the choice.
+
+    Returns None, having written nothing, when the user cancels.
+    """
+    while True:
+        box = QMessageBox(parent)
+        box.setWindowTitle("Registry")
+        box.setText(message)
+        box.setInformativeText(
+            "The registry holds the cameras, calibrations, skeletons and tracker settings "
+            f"that sessions share.\nThe default one is {DEFAULT_REGISTRY_PATH}")
+        default = box.addButton("Use default", QMessageBox.ButtonRole.ActionRole)
+        existing = box.addButton("Open existing…", QMessageBox.ButtonRole.ActionRole)
+        new = box.addButton("Create new…", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is default:
+            name, opener = str(DEFAULT_REGISTRY_PATH), open_or_create_registry
+        elif clicked is existing:
+            name, _ = QFileDialog.getOpenFileName(
+                parent, "Open registry database", str(Path.home()),
+                "SQLite databases (*.db);;All files (*)")
+            opener = _open_existing_registry
+        elif clicked is new:
+            # create_registry refuses an existing file, so nothing is overwritten.
+            name, _ = QFileDialog.getSaveFileName(
+                parent, "Create registry database", str(Path.home() / "registry.db"),
+                "SQLite databases (*.db);;All files (*)",
+                options=QFileDialog.Option.DontConfirmOverwrite)
+            opener = _create_new_registry
+        else:
+            return None
+        if not name:
+            continue
+        try:
+            conn = _reporting_copies(opener, Path(name).absolute(), on_backup)
+        except Exception as exc:
+            QMessageBox.critical(parent, "Cannot use this registry", f"{name}\n{exc}")
+            continue
+        QSettings(_SETTINGS_ORG, _SETTINGS_APP).setValue(_REGISTRY_SETTING, _registry_file(conn))
+        return conn

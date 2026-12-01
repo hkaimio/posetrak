@@ -13,6 +13,18 @@ There are two primary entry points:
 
 ## `posetrak-ui` — GUI application
 
+The application uses one registry at a time and names it in the status bar. It takes
+the one given with `--registry PATH`, else the one in `POSETRAK_REGISTRY`, else the
+one the user chose before, which is remembered per user, else the default
+`~/.posetrak/registry.db` if it exists. When there is no default either, or the
+remembered or default file cannot be opened, it asks: use the default (created if it
+is missing), open an existing file or create one; cancelling ends the program and
+writes nothing. A remembered file that is missing is not replaced by the default
+without asking. File > Registry changes the choice, unless `--registry` or the
+variable set the registry. The choice is the application's: the `posetrak` command
+reads only its own `--registry` option, the variable and the default. Processes the
+application starts get the registry in use through `POSETRAK_REGISTRY`.
+
 The single GUI entry point covers everything a user does interactively:
 
 - **Setup** — camera registration, intrinsics, extrinsics, sync configuration
@@ -78,7 +90,7 @@ Key command groups:
 
 | Command | Purpose |
 |---|---|
-| `posetrak session` | Create sessions, import a project YAML, clone camera intrinsics from another session/registry (`add-camera`) |
+| `posetrak session` | Create sessions, edit their location and notes, import a project YAML, clone camera intrinsics from another session/registry (`add-camera`) |
 | `posetrak trial` | Create, list, show trials; extract per-camera video clips for a time range (`export-video`) |
 | `posetrak capture` | List and show captures |
 | `posetrak video` | List, locate, and relocate video files |

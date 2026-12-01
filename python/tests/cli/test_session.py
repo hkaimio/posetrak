@@ -42,6 +42,42 @@ def registry_with_cameras(tmp_path: Path):
     return db_path, model_id, mode_id, instance_id
 
 
+class TestSessionEdit:
+    @pytest.fixture()
+    def session(self, cli_runner: CliRunner, session_db_path_new: Path):
+        """(runner of ``session`` commands, session id) with a location and notes stored."""
+        def run(*args):
+            return cli_runner.invoke(
+                main, ["--session", str(session_db_path_new), "--json", "session", *args])
+
+        created = run("create", "--location", "gym", "--notes", "first")
+        return run, created.output.split()[-1]
+
+    def test_changes_only_what_is_given(self, session) -> None:
+        run, session_id = session
+
+        result = run("edit", session_id[:8], "--location", "hall")
+
+        assert result.exit_code == 0, result.output
+        shown = json.loads(run("show", session_id).output)
+        assert (shown["location"], shown["notes"]) == ("hall", "first")
+
+    def test_empty_text_clears(self, session) -> None:
+        run, session_id = session
+
+        assert run("edit", session_id, "--notes", "").exit_code == 0
+        assert json.loads(run("show", session_id).output)["notes"] == ""
+
+    @pytest.mark.parametrize("known, args", [(True, ()), (False, ("--location", "x"))])
+    def test_refuses_nothing_to_change_and_unknown_ids(self, session, known, args) -> None:
+        run, session_id = session
+
+        result = run("edit", session_id if known else "ffffffff-none", *args)
+
+        assert result.exit_code != 0
+        assert json.loads(run("show", session_id).output)["location"] == "gym"
+
+
 class TestSessionCreate:
     def test_creates_session_in_new_db(
         self,

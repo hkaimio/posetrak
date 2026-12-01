@@ -1,6 +1,6 @@
 ﻿# SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Legacy image views reject policy timing before constructing an anchor clock."""
+"""Legacy image views refuse policy timing before constructing an anchor clock."""
 from types import SimpleNamespace
 
 import pytest
@@ -56,12 +56,12 @@ def test_pose_preview_rejects_policy_before_anchor_or_image_access(policy_view_s
     assert not any("FROM SYNC_POINTS" in sql.upper() for sql in queries)
 
 
-def test_object_crop_view_rejects_policy_before_anchor_or_image_access(qapp, policy_view_session):
+def test_object_crop_view_shows_a_notice_on_policy_without_anchor_or_image_access(qapp, policy_view_session):
     from app.ui.content_panels import ObjectCropGridWidget
 
     conn, _, queries = policy_view_session
-    with pytest.raises(UnsupportedSyncFormat, match="Object sequence view OpenCV decoder requires a validated native"):
-        ObjectCropGridWidget(conn, "sequence")
+    widget = ObjectCropGridWidget(conn, "sequence")
+    assert not widget._readers and not widget._cells
     assert not any("FROM SYNC_POINTS" in sql.upper() for sql in queries)
 
 

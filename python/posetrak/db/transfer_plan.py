@@ -468,6 +468,18 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                 "SELECT camera_instance_id,camera_mode_id,intrinsics_calibration_id FROM capture_videos WHERE shot_id=?",
                 (capture,),
             ).fetchall()
+            # Only a camera with observations in a transferred sequence needs a position:
+            # nothing else is triangulated or projected with it.
+            contributing = {
+                camera
+                for key in sequence_ids
+                for camera, in conn.execute(
+                    "SELECT DISTINCT o.camera_instance_id FROM pose_observations o "
+                    "JOIN pose_observation_sequences s ON s.id=o.sequence_id "
+                    "WHERE s.id=? AND s.shot_id=?",
+                    (key, capture),
+                )
+            }
             for camera, mode, intrinsics in videos:
                 row = conn.execute(
                     "SELECT camera_mode_id,fx,fy FROM intrinsics_calibrations WHERE id=?",
@@ -483,7 +495,7 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                         table="intrinsics_calibrations",
                         key=intrinsics,
                     )
-                if cal and cal[0]:
+                if cal and cal[0] and camera in contributing:
                     entry = conn.execute(
                         "SELECT R,t FROM extrinsic_entries WHERE extrinsic_calibration_id=? AND camera_instance_id=?",
                         (cal[0], camera),
@@ -500,12 +512,15 @@ def validate_inputs(conn, config_ids, sequence_ids, capture_ids):
                             for x in struct.unpack(f"<{len(blob) // 8}d", blob)
                         )
                     ):
+                        label = conn.execute(
+                            "SELECT label FROM camera_instances WHERE id=?", (camera,)
+                        ).fetchone()
                         raise TransferError(
-                            f"Missing or invalid extrinsic entry for {camera}",
+                            f"Missing or invalid extrinsic entry for {label and label[0] or camera}",
                             table="extrinsic_entries",
                             key=(cal[0], camera),
                         )
-                elif sequence_ids:
+                elif camera in contributing:
                     raise TransferError(
                         f"Missing extrinsic calibration for capture {capture}",
                         table="extrinsic_calibrations",

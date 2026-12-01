@@ -36,6 +36,7 @@ from PySide6.QtCore import Qt
 
 from posetrak.db.db import (
     DEFAULT_REGISTRY_PATH,
+    MocapSession,
     create_mocap_session,
     create_registry,
     create_session,
@@ -54,15 +55,15 @@ _SETTINGS_APP = "posetrak-ui"
 
 
 class SessionDetailsDialog(QDialog):
-    """Location and notes of a session."""
+    """Location and notes of a session, with a summary of one that exists."""
 
-    def __init__(self, parent=None, *, title: str, location: str = "", notes: str = "") -> None:
+    def __init__(self, parent=None, session: MocapSession | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle(title)
+        self.setWindowTitle("Session details" if session else "New session")
         self.resize(480, 260)
-        self.location_edit = QLineEdit(location)
+        self.location_edit = QLineEdit(session.location if session else "")
         self.location_edit.setPlaceholderText("Studio, gym, outdoors… (optional)")
-        self.notes_edit = QPlainTextEdit(notes)
+        self.notes_edit = QPlainTextEdit(session.notes if session else "")
         self.notes_edit.setPlaceholderText("Optional notes about this session")
         self.notes_edit.setTabChangesFocus(True)
         self.buttons = QDialogButtonBox(
@@ -70,6 +71,11 @@ class SessionDetailsDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         form = QFormLayout(self)
+        if session:
+            self.recorded_label = QLabel(session.recorded_at)
+            self.captures_label = QLabel(str(session.capture_count))
+            form.addRow("Recorded:", self.recorded_label)
+            form.addRow("Captures:", self.captures_label)
         form.addRow("Location:", self.location_edit)
         form.addRow("Notes:", self.notes_edit)
         form.addRow(self.buttons)
@@ -330,7 +336,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             ) != QMessageBox.StandardButton.Yes:
                 return
-        details = SessionDetailsDialog(self, title="New session")
+        details = SessionDetailsDialog(self)
         if details.exec() != QDialog.DialogCode.Accepted:
             return
         try:
@@ -346,9 +352,8 @@ class MainWindow(QMainWindow):
     def _on_session_details(self) -> None:
         if self._session_conn is None or self._session_id is None:
             return
-        info = read_mocap_session(self._session_conn, self._session_id)
         dlg = SessionDetailsDialog(
-            self, title="Session details", location=info.location, notes=info.notes)
+            self, read_mocap_session(self._session_conn, self._session_id))
         # A failed write brings the dialog back with what was typed.
         while dlg.exec() == QDialog.DialogCode.Accepted:
             try:

@@ -3444,17 +3444,20 @@ class MocapSession:
     recorded_at: str  # ISO date or datetime
     location: str  # "" when none is stored
     notes: str  # "" when none are stored
+    capture_count: int  # captures of this session
 
 
 def read_mocap_session(session: sqlite3.Connection, session_id: str) -> MocapSession:
     """Return the session *session_id*; raise ValueError if there is none."""
     row = session.execute(
-        "SELECT recorded_at, location, notes FROM mocap_sessions WHERE id = ?",
+        "SELECT recorded_at, location, notes, "
+        "(SELECT COUNT(*) FROM captures WHERE session_id = s.id) "
+        "FROM mocap_sessions s WHERE id = ?",
         (session_id,),
     ).fetchone()
     if row is None:
         raise ValueError(f"Session not found: {session_id}")
-    return MocapSession(row[0], row[1] or "", row[2] or "")
+    return MocapSession(row[0], row[1] or "", row[2] or "", row[3])
 
 
 def update_mocap_session(

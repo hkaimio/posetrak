@@ -109,6 +109,29 @@ def test_details_are_edited_later(window, tmp_path, monkeypatch):
     assert (_stored(path).location, _stored(path).notes) == ("Hall", "")
 
 
+def test_the_summary_is_that_of_the_open_session(window, tmp_path, monkeypatch):
+    path = _saved_session(tmp_path / "session.db", recorded_at="2025-03-04", location="Gym")
+    conn = open_session(path)
+    [(session_id,)] = conn.execute("SELECT id FROM mocap_sessions").fetchall()
+    for number in (1, 2):
+        conn.execute("INSERT INTO captures(id,session_id,capture_number) VALUES (?,?,?)",
+                     (f"c{number}", session_id, number))
+    conn.commit()
+    conn.close()
+    window.open_session_file(path)
+    seen = []
+
+    def run(dialog):
+        seen.append((dialog.windowTitle(), dialog.recorded_label.text(),
+                     dialog.captures_label.text(), dialog.location))
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(main_window.SessionDetailsDialog, "exec", run)
+    window._session_details_act.trigger()
+
+    assert seen == [("Session details", "2025-03-04", "2", "Gym")]
+
+
 def test_a_failed_write_keeps_the_typed_text(window, tmp_path, monkeypatch):
     window.open_session_file(_saved_session(tmp_path / "session.db"))
     errors, shown = [], []

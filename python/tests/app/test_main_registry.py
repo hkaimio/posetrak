@@ -20,7 +20,7 @@ def test_registry_path(monkeypatch, tmp_path, variable):
     class _Stop(Exception):
         pass
 
-    def open_registry(path):
+    def open_registry(path, on_backup=None):
         opened.append(path)
         raise _Stop
 

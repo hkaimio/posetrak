@@ -16,6 +16,7 @@ import argparse
 import logging
 import logging.handlers
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -50,22 +51,32 @@ print(f"Logging to {_LOG_PATH}", file=sys.stderr)
 def main() -> int:
     from pathlib import Path
 
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
     from posetrak.db.db import DEFAULT_REGISTRY_PATH
 
     from app.ui.main_window import MainWindow, open_or_create_registry
+    from app.ui.upgrade_notice import backup_text, show_upgrade_notice
 
     app = QApplication(sys.argv)
     app.setApplicationName("posetrak-ui")
     app.setOrganizationName("posetrak")
 
-    registry_conn = open_or_create_registry(
-        Path(os.environ.get("POSETRAK_REGISTRY") or DEFAULT_REGISTRY_PATH)
-    )
+    backups: list[Path] = []
+    try:
+        registry_conn = open_or_create_registry(
+            Path(os.environ.get("POSETRAK_REGISTRY") or DEFAULT_REGISTRY_PATH),
+            on_backup=backups.append,
+        )
+    except (ValueError, sqlite3.Error) as exc:
+        QMessageBox.critical(
+            None, "Cannot open registry", f"{exc}\n\n{backup_text(backups)}".rstrip()
+        )
+        return 1
     window = MainWindow(registry_conn)
 
     window.show()
+    show_upgrade_notice(window, backups)
 
     # CLI arg takes priority; otherwise reopen the last-used session.
     if len(sys.argv) > 1:

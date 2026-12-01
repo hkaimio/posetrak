@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for ExtrinsicsStatusDialog and _open_auto_calibrate_dialog
+"""Tests for ExtrinsicsStatusDialog and open_calibration_window
 (UX Phase 2, see docs/roadmap/features/extrinsics-improvements/
 extrinsics-ux-redesign.md): the status-first entry point that replaced
 unconditionally launching a TOML-editing screen.
@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from app.setup.page_extrinsics import ExtrinsicsStatusDialog, _open_auto_calibrate_dialog
+from app.setup.page_extrinsics import ExtrinsicsStatusDialog, open_calibration_window
 from posetrak.db.db import create_session
 
 
@@ -268,23 +268,23 @@ def test_camera_list_scoped_to_this_capture_not_whole_session(qapp, fake_conn) -
 
 
 # ---------------------------------------------------------------------------
-# _open_auto_calibrate_dialog (shared launcher, guard clauses)
+# open_calibration_window (shared launcher, guard clauses)
 # ---------------------------------------------------------------------------
 
 
-def test_open_auto_calibrate_dialog_no_shot_ids_warns(qapp, fake_conn, monkeypatch) -> None:
+def testopen_calibration_window_no_shot_ids_warns(qapp, fake_conn, monkeypatch) -> None:
     warned = []
     monkeypatch.setattr(
         "app.setup.page_extrinsics.QMessageBox.warning",
         lambda *a, **kw: warned.append(a),
     )
     called = []
-    _open_auto_calibrate_dialog(None, fake_conn, "sess1", [], lambda cid: called.append(cid))
+    open_calibration_window(None, fake_conn, "sess1", [], lambda cid: called.append(cid))
     assert len(warned) == 1
     assert called == []
 
 
-def test_open_auto_calibrate_dialog_no_cameras_warns(qapp, fake_conn, monkeypatch) -> None:
+def testopen_calibration_window_no_cameras_warns(qapp, fake_conn, monkeypatch) -> None:
     _seed_session(fake_conn)
     conn2 = fake_conn
     conn2.execute(
@@ -297,6 +297,6 @@ def test_open_auto_calibrate_dialog_no_cameras_warns(qapp, fake_conn, monkeypatc
         lambda *a, **kw: warned.append(a),
     )
     called = []
-    _open_auto_calibrate_dialog(None, fake_conn, "sess1", ["cap1"], lambda cid: called.append(cid))
+    open_calibration_window(None, fake_conn, "sess1", ["cap1"], lambda cid: called.append(cid))
     assert len(warned) == 1  # no capture_videos rows -> no states -> "No cameras"
     assert called == []

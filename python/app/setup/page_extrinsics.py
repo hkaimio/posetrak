@@ -304,7 +304,7 @@ def _load_states_from_capture(
         conn.row_factory = old_factory
 
 
-def _open_auto_calibrate_dialog(
+def open_calibration_window(
     parent: QWidget,
     conn: sqlite3.Connection,
     session_id: str,
@@ -4791,7 +4791,7 @@ class ExtrinsicsStatusDialog(QDialog):
             self._table.setItem(i, 2, QTableWidgetItem(source))
 
     def _on_calibrate(self) -> None:
-        _open_auto_calibrate_dialog(
+        open_calibration_window(
             self, self._conn, self._session_id, self._shot_ids,
             lambda _calib_id: self._refresh(),
         )
@@ -4850,7 +4850,7 @@ class ExtrinsicsImportWidget(QWidget):
         # workflow used to also launch from here ("Auto-calibrate…"), but
         # now routes exclusively through ExtrinsicsStatusDialog's
         # "Calibrate…" button (UX Phase 2), the same shared
-        # _open_auto_calibrate_dialog() helper either way.
+        # open_calibration_window() helper either way.
         self._path_label = QLabel("No file selected.")
         self._path_label.setStyleSheet("color: grey;")
         browse_btn = QPushButton("Browse TOML…")

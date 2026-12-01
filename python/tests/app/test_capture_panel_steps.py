@@ -99,13 +99,11 @@ def _filled(panel):
 
 @pytest.mark.parametrize("timing, presses", [
     ("none", {"Find timing from wand…": "wand", "Set manually…": "manual",
-              "Details…": "solutions", "New calibration…": "extrinsics"}),
+              "Details…": "solutions"}),
     ("manual", {"Find from wand instead…": "wand", "Edit manually…": "manual",
-                "Details…": "solutions", "New calibration…": "extrinsics"}),
-    ("wand", {"Find again from wand…": "wand", "Details…": "solutions",
-              "New calibration…": "extrinsics"}),
-    ("old", {"Find timing from wand…": "wand", "Details…": "solutions",
-             "New calibration…": "extrinsics"}),
+                "Details…": "solutions"}),
+    ("wand", {"Find again from wand…": "wand", "Details…": "solutions"}),
+    ("old", {"Find timing from wand…": "wand", "Details…": "solutions"}),
 ])
 def test_every_window_opens_from_the_strip(
         qapp, conn, videos, open_panel, opened, timing, presses):
@@ -133,14 +131,20 @@ def test_page_follows_a_calibration_made_in_the_window(
     changes = []
     panel.data_changed.connect(lambda: changes.append(1))
     assert panel._steps.state.positions.state == "no calibration"
-    assert _filled(panel) == ["New calibration…"]
+    assert _filled(panel) == ["Control points and markers…"]  # no registry for the wand
 
-    _stand_in(monkeypatch, "extrinsics", lambda: _calibrate(conn, "ab"))
-    _press(qapp, panel, "New calibration…")
+    monkeypatch.setattr(page_extrinsics, "open_calibration_window",
+                        lambda *_args: _calibrate(conn, "ab"))
+    _press(qapp, panel, "Control points and markers…")
 
     assert panel._steps.state.positions.state == "✓ 2 of 2 cameras"
     assert changes == [1] and _filled(panel) == []
-    _button(panel, "Details and change…")
+    assert not panel._calibrations.isVisible()
+
+    _press(qapp, panel, "Change…")
+    assert panel._calibrations.isVisible()
+    _press(qapp, panel, "Close")
+    assert not panel._calibrations.isVisible()
 
 
 def test_message_about_a_missing_camera_is_dismissed_per_calibration(

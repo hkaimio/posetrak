@@ -104,6 +104,7 @@ from app.setup.fiducial_markers import (
     merge_detections_into_groups,
 )
 from app.setup.video_scrub_bar import VideoScrubBar
+from app.ui.calibration_panel import use_with_question
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit
 from posetrak.db.calibrations import CalibrationOrigin
 from posetrak.db.import_extrinsics import import_extrinsics
@@ -4578,12 +4579,10 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         # result directly), in which case this stays whatever it was.
         self._last_calib_id = calib_id
 
-        if self._shot_ids:
+        used = [sid for sid in self._shot_ids
+                if use_with_question(self, self._conn, sid, calib_id, made_here=True)]
+        if used:
             with self._conn:
-                self._conn.executemany(
-                    "UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
-                    [(calib_id, sid) for sid in self._shot_ids],
-                )
                 # Persist any per-camera intrinsics selection changes.
                 for state in self._states:
                     combo = self._intrinsics_combos.get(state.video_id)
@@ -4592,7 +4591,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
                     selected_calib_id = combo.currentData()
                     if not selected_calib_id:
                         continue
-                    for shot_id in self._shot_ids:
+                    for shot_id in used:
                         self._conn.execute(
                             "UPDATE capture_videos SET intrinsics_calibration_id = ?"
                             " WHERE shot_id = ? AND camera_instance_id = ("
@@ -5142,10 +5141,5 @@ class ExtrinsicsImportDialog(QDialog):
         layout.addWidget(buttons)
 
     def _on_imported(self, calib_id: str) -> None:
-        if not self._shot_ids:
-            return
-        with self._conn:
-            self._conn.executemany(
-                "UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
-                [(calib_id, sid) for sid in self._shot_ids],
-            )
+        for capture_id in self._shot_ids:
+            use_with_question(self, self._conn, capture_id, calib_id, made_here=True)

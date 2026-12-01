@@ -47,9 +47,13 @@ earlier stop exclusions.
 ## Applying
 
 Storing a candidate writes nothing to the capture's calibration. Applying is a separate,
-explicit step with a confirmation that lists the provisional flags.
+explicit step with a confirmation that lists the provisional flags. If the capture already
+has a calibration, the confirmation also names the tracking runs made with it, which keep it.
+A stored result can also be used by other captures of the session, see
+[Using one calibration for several captures](extrinsics-calibration.md#using-one-calibration-for-several-captures).
 
 ## Command line
 
-`posetrak extrinsics wand-video`, `posetrak extrinsics apply`, `posetrak extrinsics set-floor-offset`.
+`posetrak extrinsics wand-video`, `posetrak extrinsics apply`, `posetrak extrinsics use`,
+`posetrak extrinsics set-floor-offset`.
 *Reference to be generated from the command help.*

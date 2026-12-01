@@ -38,8 +38,8 @@ from app.setup.box_video import (
 from app.setup.extrinsics_solver import write_extrinsics_to_db
 from app.setup.fiducial_markers import load_marker_body_yaml
 from app.ui.numeric_input import DecimalSpinBox
+from app.ui.calibration_panel import use_with_question
 from posetrak.db.calibrations import CalibrationOrigin
-from posetrak.db.db import set_capture_extrinsics
 
 
 def _db_path(conn: sqlite3.Connection) -> str:
@@ -208,7 +208,7 @@ class BoxVideoDialog(QDialog):
             self._result.calibration, self._conn, self._session_id, labels, method="moving-box-anchor",
             origin=CalibrationOrigin(self._capture_id, self._used_range[0], self._used_range[1]),
             fit_px={row.label: row.median_px for row in self._result.rows})
-        set_capture_extrinsics(self._conn, self._capture_id, calib_id)
+        use_with_question(self, self._conn, self._capture_id, calib_id, made_here=True)
         self.imported.emit(calib_id)
         self.accept()
 

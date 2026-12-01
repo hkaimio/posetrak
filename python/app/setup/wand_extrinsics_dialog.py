@@ -41,6 +41,8 @@ from posetrak.calibration.wand_extrinsics import (
     analyze_wand_capture,
 )
 from posetrak.calibration.wand_ground_frame import floor_check_coverage, validate_ground_reference
+from app.ui.calibration_panel import use_with_question
+from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import ApplyRefused, apply_wand_candidate, store_wand_candidate
 from posetrak.db.db import resolve_path
 
@@ -270,6 +272,9 @@ def _floor_text(diagnostics: dict, offset_recorded: bool = True) -> str:
     return _exclusion_label(str(ground.get("message", reason))) if reason else ""
 
 
+TIMING_NOTE = "The 15 ms timing guard is provisional; no independent timing bound was measured."
+
+
 class WandApplyConfirmationDialog(QDialog):
     """Explicit apply confirmation that names the candidate's provisional inputs."""
 
@@ -283,7 +288,7 @@ class WandApplyConfirmationDialog(QDialog):
         else:
             flags.append("Intrinsics are not marked provisional.")
         if provisional_timing:
-            flags.append("The 15 ms timing guard is provisional; no independent timing bound was measured.")
+            flags.append(TIMING_NOTE)
         else:
             flags.append("The timing guard is not marked provisional.")
         self._provisional_intrinsics = provisional_intrinsics
@@ -957,6 +962,14 @@ class WandExtrinsicsDialog(QDialog):
         if self._candidate_id is None or self._analysis is None:
             return
         guard = self._analysis.diagnostics.get("guard_source", "unknown")
+        capture_id = self._analysis.capture_id
+        if replaces_another(self._conn, capture_id, self._candidate_id):
+            if use_with_question(self, self._conn, capture_id, self._candidate_id,
+                                 note=TIMING_NOTE if "provisional" in guard.lower() else ""):
+                self._status.setText(
+                    f"Applied candidate {self._candidate_id} to capture {capture_id}.")
+                self._apply_button.setEnabled(False)
+            return
         dialog = WandApplyConfirmationDialog(
             provisional_intrinsics=self._analysis.selected.provisional,
             provisional_timing="provisional" in guard.lower(), parent=self,

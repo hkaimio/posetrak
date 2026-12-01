@@ -228,3 +228,20 @@ def test_methods_say_why_they_cannot_be_used():
     assert usable(none, **plain) == {Method.CONTROL_POINTS, Method.IMPORT}
     assert method_refusals(none, **plain)[Method.STAGE_MARKERS] == (
         "no stage markers saved in this session")
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_an_import_asks_before_replacing_but_not_whether_cameras_moved(
+        qapp, conn, accept):
+    _calibration(conn, "old", source="capture")
+    _calibration(conn, "imported", source=None, at="2026-01-03")
+    conn.execute("UPDATE captures SET extrinsic_calibration_id='old' WHERE id='capture'")
+    conn.commit()
+    dialog = page_extrinsics.ExtrinsicsImportDialog(conn, "session", ["capture"])
+    seen = []
+    _answer(qapp, lambda d: d.accept_button if accept else d.cancel_button, seen)
+    dialog._widget.imported.emit("imported")
+    assert _in_use(conn) == ("imported" if accept else "old")
+    assert "Replace the camera calibration?" in seen[0]
+    assert "moved" not in seen[0] and "saved in the session either way" in seen[0]
+    dialog.close()

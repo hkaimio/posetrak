@@ -22,11 +22,13 @@ from PySide6.QtWidgets import (
 )
 
 from app.setup.job_runner import BackgroundJob
+from app.ui.calibration_panel import use_with_question
 from app.ui.numeric_input import parse_decimal
 from posetrak.analysis import wand_demonstrator, wand_refinement
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
+from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
 from posetrak.sync.policy_frames import camera_timing, shared_range
 
@@ -627,9 +629,16 @@ class SolutionsDialog(QDialog):
 
     def _apply(self):
         from app.setup.wand_extrinsics_dialog import (
-            WandApplyConfirmationDialog, apply_refusal_text)
+            TIMING_NOTE, WandApplyConfirmationDialog, apply_refusal_text)
 
         candidate = self._candidates[self.candidate_table.currentRow()]
+        key = candidate.candidate_id
+        if replaces_another(self._conn, self._capture_id, key):
+            if use_with_question(self, self._conn, self._capture_id, key,
+                                 note=TIMING_NOTE if candidate.provisional_timing else ""):
+                self.extrinsics_status.setText(f"Applied candidate {key[:8]} to the capture.")
+                self._reload_candidates()
+            return
         confirm = WandApplyConfirmationDialog(
             provisional_intrinsics=candidate.provisional,
             provisional_timing=bool(candidate.provisional_timing), parent=self)

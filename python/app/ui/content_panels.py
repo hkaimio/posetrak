@@ -4264,17 +4264,38 @@ class _CropCell(QWidget):
 _ACTIVE_LOADERS: set["_TrackingRunLoader"] = set()
 
 
-class _TrackingRunLoader(QThread):
-    """Loads tracking run overlay data (obs blobs + FK projections) on a background thread.
+class _LazySteps(dict):
+    """tracker_step -> overlay value, computed on the first get() and kept.
 
-    All expensive work — blob deserialization, undistortion, forward kinematics — runs
-    here so the UI thread stays responsive while the page opens.
-
-    Emits ``loaded`` with the four result dicts when complete, or with empty dicts if
-    loading fails.
+    Only get() computes; use no other accessor.
     """
 
-    loaded = Signal(list, dict, dict, list, dict, dict, dict)
+    def __init__(self, steps, make) -> None:
+        super().__init__()
+        self._steps = steps
+        self._make = make
+
+    def get(self, step, default=None):
+        if step not in self:
+            if step not in self._steps:
+                return default
+            self[step] = self._make(step)
+        return self[step]
+
+
+class _TrackingRunLoader(QThread):
+    """Loads tracking run overlay data (obs blobs, states, cameras) on a background thread.
+
+    The database reads run here. Forward kinematics and projection run per tracker step,
+    when the step is first shown (_LazySteps): done for a whole run up front they take
+    minutes for a few thousand steps of a skeleton with marker slots, during which the
+    run has no overlay.
+
+    Emits ``loaded`` with the results when complete, or with empty ones if loading fails.
+    The per-camera mappings are passed as ``object`` so that Qt does not copy them.
+    """
+
+    loaded = Signal(list, object, object, list, object, object, object)
     # args: tracking_timestamps, marker_proj, joint_proj, bone_pairs, outlier_masks,
     #       resolved_markers, cam_intrinsics
 
@@ -4424,43 +4445,57 @@ class _TrackingRunLoader(QThread):
         # what PersonCropGridWidget._apply_overlay correlates raw dot_xy
         # candidates against to decide each one's assigned/inlier/unassigned
         # colour -- see that method and _ImageCanvas's dot_xy drawing block.
-        outlier_masks: dict[str, dict[int, object]] = {}
-        resolved_markers: dict[str, dict[int, dict[str, tuple]]] = {}
-        obs_rows = conn.execute(
-            "SELECT tracker_step, obs_blob FROM tracking_obs_results "
-            "WHERE run_id=? AND person_id=0 ORDER BY tracker_step",
-            (run_id,),
-        ).fetchall()
-        expected_obs = n_cams * n_markers * 8
-        for obs_row in obs_rows:
-            step = obs_row["tracker_step"]
-            blob = np.frombuffer(bytes(obs_row["obs_blob"]), dtype="<f4")
-            if len(blob) != expected_obs:
-                continue
-            obs = blob.reshape(n_cams, n_markers, 8)
-            for ci, label in enumerate(cam_labels):
-                cam_id = label_to_cam_id.get(label)
-                if cam_id is None:
-                    continue
-                if mi_to_coco:
-                    mask = np.zeros(n_coco_kp, dtype=bool)
-                    for mi, coco_id in mi_to_coco.items():
-                        is_out = obs[ci, mi, 6]
-                        if np.isfinite(is_out) and is_out != 0.0:
-                            mask[coco_id] = True
-                    outlier_masks.setdefault(cam_id, {})[step] = mask
-                by_marker: dict[str, tuple] = {}
-                for mi, marker_name in enumerate(marker_names):
-                    u, v, is_out = obs[ci, mi, 0], obs[ci, mi, 1], obs[ci, mi, 6]
-                    if np.isfinite(u) and np.isfinite(v):
-                        by_marker[marker_name] = (float(u), float(v), bool(is_out != 0.0))
-                # Recorded even when empty: an obs_blob row exists for this step, so
+        obs_size = n_cams * n_markers * 8 * 4
+        obs_blobs: dict[int, bytes] = {
+            r["tracker_step"]: bytes(r["obs_blob"])
+            for r in conn.execute(
+                "SELECT tracker_step, obs_blob FROM tracking_obs_results "
+                "WHERE run_id=? AND person_id=0",
+                (run_id,),
+            )
+            if len(r["obs_blob"]) == obs_size
+        }
+
+        def _obs(step, ci):
+            return np.frombuffer(obs_blobs[step], dtype="<f4").reshape(n_cams, n_markers, 8)[ci]
+
+        def _outliers(ci):
+            def make(step):
+                obs = _obs(step, ci)
+                mask = np.zeros(n_coco_kp, dtype=bool)
+                for mi, coco_id in mi_to_coco.items():
+                    is_out = obs[mi, 6]
+                    if np.isfinite(is_out) and is_out != 0.0:
+                        mask[coco_id] = True
+                return mask
+            return make
+
+        def _resolved(ci):
+            def make(step):
+                obs = _obs(step, ci)
+                found = np.flatnonzero(np.isfinite(obs[:, 0]) & np.isfinite(obs[:, 1]))
+                # Empty when no marker resolved: an obs_blob row exists for this step, so
                 # "zero markers resolved for this camera" is a real, known answer (every
                 # candidate is unassigned), not "no data" -- collapsing the two here
                 # would make _classify_dot_candidates fall back to its no-data default
                 # (undifferentiated magenta) on exactly the frames most worth marking
                 # blue: the ones where assignment failed for every slot on this camera.
-                resolved_markers.setdefault(cam_id, {})[step] = by_marker
+                return {
+                    marker_names[mi]: (float(obs[mi, 0]), float(obs[mi, 1]),
+                                       bool(obs[mi, 6] != 0.0))
+                    for mi in found
+                }
+            return make
+
+        outlier_masks: dict[str, dict[int, object]] = {}
+        resolved_markers: dict[str, dict[int, dict[str, tuple]]] = {}
+        for ci, label in enumerate(cam_labels):
+            cam_id = label_to_cam_id.get(label)
+            if cam_id is None or not obs_blobs:
+                continue
+            if mi_to_coco:
+                outlier_masks[cam_id] = _LazySteps(obs_blobs, _outliers(ci))
+            resolved_markers[cam_id] = _LazySteps(obs_blobs, _resolved(ci))
 
         # State blobs → joint + marker projections via FK, both from the same
         # posterior (corrected) state. Prefer the RTS-smoothed state (uses
@@ -4475,70 +4510,81 @@ class _TrackingRunLoader(QThread):
         # is_smoothed=0 since NIS/inlier-count/condition-number describe the
         # forward filter's own per-step update and aren't recomputed by
         # smoothing at all).
-        joint_proj: dict[str, dict[int, dict]] = {}
-        marker_proj: dict[str, dict[int, object]] = {}
-        state_rows = conn.execute(
+        state_sql = (
             "SELECT tracker_step, state FROM tracking_results "
-            "WHERE run_id=? AND person_id=0 AND is_smoothed=1 ORDER BY tracker_step",
-            (run_id,),
-        ).fetchall()
-        if not state_rows:
-            state_rows = conn.execute(
-                "SELECT tracker_step, state FROM tracking_results "
-                "WHERE run_id=? AND person_id=0 AND is_smoothed=0 ORDER BY tracker_step",
-                (run_id,),
-            ).fetchall()
-        for state_row in state_rows:
-            step = state_row["tracker_step"]
+            "WHERE run_id=? AND person_id=0 AND is_smoothed=?"
+        )
+        state_rows = (conn.execute(state_sql, (run_id, 1)).fetchall()
+                      or conn.execute(state_sql, (run_id, 0)).fetchall())
+        states = {r["tracker_step"]: bytes(r["state"]) for r in state_rows}
+
+        def _pose(step):
+            """(joint transforms, marker positions) in the world, or None."""
             try:
-                decoded = layout.decode_state_blob(bytes(state_row["state"]))
-                transforms = layout.compute_joint_transforms(decoded)
-                marker_world = layout.compute_marker_positions(decoded)
+                decoded = layout.decode_state_blob(states[step])
+                return (layout.compute_joint_transforms(decoded),
+                        layout.compute_marker_positions(decoded))
             except Exception:
-                continue
-            for label in cam_labels:
-                cam_id = label_to_cam_id.get(label)
-                if cam_id is None:
-                    continue
-                ext = cam_extrinsics.get(cam_id)
-                intr = cam_intrinsics.get(cam_id)
-                if ext is None or intr is None:
-                    continue
-                R, t = ext
-                K_orig = intr.get("K_orig")
-                dist_c = intr.get("dist")
-                fx, fy, cx_k, cy_k = intr["fx"], intr["fy"], intr["cx"], intr["cy"]
-                use_distortion = K_orig is not None and dist_c is not None
+                return None
 
-                def _project(p_world):
-                    if use_distortion:
-                        return _project_point_distorted(p_world, R, t, K_orig, dist_c)
-                    p_cam = R @ p_world + t
-                    if p_cam[2] <= 1e-3:
-                        return None
-                    return (
-                        fx * p_cam[0] / p_cam[2] + cx_k,
-                        fy * p_cam[1] / p_cam[2] + cy_k,
-                    )
+        poses = _LazySteps(states, _pose)  # shared by every camera
 
+        def _projector(R, t, intr):
+            K_orig = intr.get("K_orig")
+            dist_c = intr.get("dist")
+            fx, fy, cx_k, cy_k = intr["fx"], intr["fy"], intr["cx"], intr["cy"]
+
+            def project(p_world):
+                if K_orig is not None and dist_c is not None:
+                    return _project_point_distorted(p_world, R, t, K_orig, dist_c)
+                p_cam = R @ p_world + t
+                if p_cam[2] <= 1e-3:
+                    return None
+                return (
+                    fx * p_cam[0] / p_cam[2] + cx_k,
+                    fy * p_cam[1] / p_cam[2] + cy_k,
+                )
+
+            return project
+
+        def _joints(project):
+            def make(step):
+                pose = poses.get(step)
+                if pose is None:
+                    return None
                 joint_xy: dict[str, object] = {}
-                for jname, T in transforms.items():
-                    uv = _project(T[:3, 3])
-                    if uv is None:
-                        continue
-                    joint_xy[jname] = np.array(uv)
-                joint_proj.setdefault(cam_id, {})[step] = joint_xy
+                for jname, T in pose[0].items():
+                    uv = project(T[:3, 3])
+                    if uv is not None:
+                        joint_xy[jname] = np.array(uv)
+                return joint_xy
+            return make
 
+        def _markers(project):
+            def make(step):
+                pose = poses.get(step)
+                if pose is None:
+                    return None
                 marker_xy = np.full((n_markers, 2), np.nan, dtype=np.float64)
                 for mi, mname in enumerate(marker_names):
-                    p_world = marker_world.get(mname)
+                    p_world = pose[1].get(mname)
                     if p_world is None:
                         continue
-                    uv = _project(p_world)
-                    if uv is None:
-                        continue
-                    marker_xy[mi] = uv
-                marker_proj.setdefault(cam_id, {})[step] = marker_xy
+                    uv = project(p_world)
+                    if uv is not None:
+                        marker_xy[mi] = uv
+                return marker_xy
+            return make
+
+        joint_proj: dict[str, dict[int, dict]] = {}
+        marker_proj: dict[str, dict[int, object]] = {}
+        for label in cam_labels:
+            cam_id = label_to_cam_id.get(label)
+            if cam_id not in cam_extrinsics or cam_id not in cam_intrinsics:
+                continue
+            project = _projector(*cam_extrinsics[cam_id], cam_intrinsics[cam_id])
+            joint_proj[cam_id] = _LazySteps(states, _joints(project))
+            marker_proj[cam_id] = _LazySteps(states, _markers(project))
 
         self.loaded.emit(
             tracking_timestamps, marker_proj, joint_proj, bone_pairs, outlier_masks,

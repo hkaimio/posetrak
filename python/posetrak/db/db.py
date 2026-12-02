@@ -3955,8 +3955,31 @@ def resolve_path(path_str: str, registry: sqlite3.Connection) -> Path:
     return project_root / p
 
 
+def matching_ids(conn: sqlite3.Connection, table: str, prefix: str) -> list[str]:
+    """The ids of *table* that *prefix* selects.
+
+    A row whose id is exactly *prefix* wins, then the only row whose ``name`` is exactly
+    *prefix*, then every row whose id starts with it. Without the exact matches an id
+    that begins another one (``factory-defaults`` and ``factory-defaults-hierarchical``)
+    could not be selected at all. Several rows of that name and no id match returns them
+    all, so that the caller reports the ambiguity.
+    """
+    def ids(where: str) -> list[str]:
+        rows = conn.execute(f"SELECT id FROM {table} WHERE {where}", (prefix,))  # noqa: S608
+        return [r[0] for r in rows]
+
+    if exact := ids("id = ?"):
+        return exact
+    named: list[str] = []
+    if any(column[1] == "name" for column in conn.execute(f"PRAGMA table_info({table})")):
+        named = ids("name = ?")
+    if len(named) == 1:
+        return named
+    return ids("id LIKE ? || '%'") or named
+
+
 def resolve_id_prefix(conn: sqlite3.Connection, table: str, prefix: str) -> str:
-    """Resolve a UUID prefix to a full ID, raising if ambiguous or not found.
+    """Resolve an id, name or id prefix to a full ID, raising if ambiguous or not found.
 
     Parameters
     ----------
@@ -3965,26 +3988,24 @@ def resolve_id_prefix(conn: sqlite3.Connection, table: str, prefix: str) -> str:
     table:
         Table name to search (must have an ``id`` TEXT PRIMARY KEY column).
     prefix:
-        Full UUID or a unique prefix thereof.
+        Full ID, exact name, or a unique prefix of an ID (precedence: ``matching_ids``).
 
     Returns
     -------
     str
-        The full UUID matching *prefix*.
+        The full ID matching *prefix*.
 
     Raises
     ------
     ValueError
         If zero or more than one row matches *prefix*.
     """
-    rows = conn.execute(
-        f"SELECT id FROM {table} WHERE id LIKE ? || '%'", (prefix,)  # noqa: S608
-    ).fetchall()
+    rows = matching_ids(conn, table, prefix)
     if len(rows) == 0:
         raise ValueError(f"No {table} record found with id prefix '{prefix}'")
     if len(rows) > 1:
-        matches = ", ".join(r[0] for r in rows)
+        matches = ", ".join(rows)
         raise ValueError(
             f"Ambiguous prefix '{prefix}' matches {len(rows)} {table} records: {matches}"
         )
-    return rows[0][0]
+    return rows[0]

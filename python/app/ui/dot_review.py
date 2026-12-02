@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from app.pose.frame_service import FrameService
 from posetrak.calibration.session_cameras import load_run_timing, require_file_numbering
+from posetrak.db.db import resolve_id_prefix
 from posetrak.markers.review import (
     NOT_A_MARKER, OTHER_SUBJECT, Edit, Proposal, add_edit, effective_slot, load_edits, load_proposals, remove_edit, segments,
 )
@@ -665,8 +666,8 @@ def main() -> int:
     import sqlite3
     conn = open_session(Path(session_db))
     conn.row_factory = sqlite3.Row
-    trial = conn.execute("SELECT id FROM trials WHERE id LIKE ?", (trial + "%",)).fetchone()[0]
-    detection_run = conn.execute("SELECT id FROM detection_runs WHERE id LIKE ?", (detection_run + "%",)).fetchone()[0]
+    trial = resolve_id_prefix(conn, "trials", trial)
+    detection_run = resolve_id_prefix(conn, "detection_runs", detection_run)
     app = QApplication(sys.argv)
     window = ReviewWindow(ReviewData(conn, trial, detection_run, attachment))
     window.show()

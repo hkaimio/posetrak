@@ -432,6 +432,10 @@ static void create_fixture_db() {
              "(id,name,created_at,alpha,beta,process_noise_std,measurement_noise_std,tracker_fps) "
              "VALUES ('tc1','test','2024-01-01',0.5,2.0,0.15,20.0,120.0);");
     exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at) VALUES "
+             "('factory-defaults','(factory defaults)','2024-01-01'),"
+             "('factory-defaults-hierarchical','(factory defaults, hierarchical)','2024-01-01');");
+    exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,active_joint_groups) "
              "VALUES ('tc_main','parent main','2024-01-01',120.0,'[\"main\"]');");
     exec_sql(db,
@@ -891,6 +895,21 @@ TEST_CASE("SessionReader load_skeleton_yaml", "[session_reader]") {
 
     auto yaml = reader.load_skeleton_yaml("skel1");
     REQUIRE(yaml == "name: test\njoints: []");
+}
+
+TEST_CASE("SessionReader resolve_id prefers an exact id or name to the prefix",
+          "[session_reader]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+
+    auto resolve = [&](char const* given) { return reader.resolve_id("tracker_configs", given); };
+    CHECK(resolve("factory-defaults") == "factory-defaults");
+    CHECK(resolve("factory-defaults-hierarchical") == "factory-defaults-hierarchical");
+    CHECK(resolve("factory-defaults-h") == "factory-defaults-hierarchical");
+    CHECK(resolve("(factory defaults)") == "factory-defaults");
+    CHECK_THROWS_WITH(resolve("factory"), Catch::Matchers::ContainsSubstring("Ambiguous"));
+    CHECK_THROWS_WITH(resolve("nothing"), Catch::Matchers::ContainsSubstring("No tracker_configs"));
+    CHECK(reader.resolve_id("skeletons", "skel1") == "skel1");
 }
 
 TEST_CASE("SessionReader load_tracker_config", "[session_reader]") {

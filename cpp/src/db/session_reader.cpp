@@ -452,17 +452,32 @@ SessionReader& SessionReader::operator=(SessionReader&& other) noexcept {
 
 std::string SessionReader::resolve_id(std::string const& table, std::string const& prefix) {
     // Use a dynamic query â€” table name cannot be parameterised in SQLite
-    std::string sql = "SELECT id FROM " + table + " WHERE id LIKE ? || '%'";
-    Stmt stmt(db_, sql.c_str());
-    sqlite3_bind_text(stmt.ptr, 1, prefix.c_str(), -1, SQLITE_STATIC);
-
+    // An exact id wins, then the only row of that exact name, then the id prefix: an id
+    // that begins another one would otherwise be unselectable.
     std::string first;
     int count = 0;
-    while (stmt.step()) {
-        if (count == 0)
-            first = reinterpret_cast<char const*>(sqlite3_column_text(stmt.ptr, 0));
-        ++count;
-    }
+    auto find = [&](std::string const& where) {
+        std::string const sql = "SELECT id FROM " + table + " WHERE " + where;
+        Stmt stmt(db_, sql.c_str());
+        sqlite3_bind_text(stmt.ptr, 1, prefix.c_str(), -1, SQLITE_STATIC);
+        count = 0;
+        while (stmt.step()) {
+            if (count == 0)
+                first = reinterpret_cast<char const*>(sqlite3_column_text(stmt.ptr, 0));
+            ++count;
+        }
+        return count;
+    };
+
+    if (find("id = ?") == 1)
+        return first;
+    Stmt column(db_, "SELECT 1 FROM pragma_table_info(?) WHERE name = 'name'");
+    sqlite3_bind_text(column.ptr, 1, table.c_str(), -1, SQLITE_STATIC);
+    int const named = column.step() ? find("name = ?") : 0;
+    if (named == 1)
+        return first;
+    if (find("id LIKE ? || '%'") == 0)
+        count = named;
 
     if (count == 0)
         throw std::runtime_error("No " + table + " record found with id prefix '" + prefix + "'");

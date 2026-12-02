@@ -142,11 +142,10 @@ def cmd_ui(session_db):
 
 def _resolve_id(session, table: str, prefix: str) -> str:
     """Resolve a full or prefix ID from a table."""
-    row = session.execute(
-        f"SELECT id FROM {table} WHERE id = ? OR id LIKE ?",
-        (prefix, f"{prefix}%"),
-    ).fetchone()
-    if row is None:
-        click.echo(f"Error: no row in {table!r} matching {prefix!r}", err=True)
+    from posetrak.db.db import resolve_id_prefix
+
+    try:
+        return resolve_id_prefix(session, table, prefix)
+    except ValueError as exc:
+        click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
-    return row["id"]

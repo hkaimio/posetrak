@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from posetrak.calibration.session_cameras import frame_range, load_camera_states, load_run_timing
+from posetrak.db.db import resolve_id_prefix
 from posetrak.markers.autolabel import (
     Predictor, assign, check_consistency, load_placements, score_tracklets,
 )
@@ -32,7 +33,7 @@ MAX_COST_PX = 120.0      # a looser limit than autolabel's: the confidence tag, 
 
 
 def _full_id(conn: sqlite3.Connection, table: str, prefix: str) -> str:
-    return conn.execute(f"SELECT id FROM {table} WHERE id LIKE ?", (prefix + "%",)).fetchone()[0]
+    return resolve_id_prefix(conn, table, prefix)
 
 
 def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run: str, pose_run: str,

@@ -7,8 +7,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations
 from typing import Mapping, Sequence
 
@@ -643,8 +646,7 @@ def analyze_wand_capture(
     scan_ranges = _scan_ranges(clock, {label: by_label[label] for label in labels}, start_s, end_s)
     cameras = []
     video_paths = {}
-    scan_runs = {}
-    bindings = {}
+    periods = {}
     body_corners = {marker: np.asarray(corners, dtype=np.float64)
                     for marker, corners in target.marker_corners.items()}
     detectors = {}
@@ -684,15 +686,32 @@ def analyze_wand_capture(
         fps = float(row["actual_fps"] or row["nominal_fps"] or 0)
         if fps <= 0:
             raise WandCalibrationRefusal(f"no frame rate is available for {label}")
-        period = 1.0 / fps
-        report(f"Scanning stationary wand runs: {label}")
-        runs = _scan_selected_runs(scan_stationary_runs, str(path), detector, scan_ranges[label],
-                                   workers, lambda message: report(f"{label}: {message}"))
-        scan_runs[label] = runs
-        ledger_id = clock.videos[video_id].ledger.id
-        bindings[label] = [CameraRunBinding(label, video_id, ledger_id, run, period) for run in runs]
+        periods[label] = 1.0 / fps
 
-    selected_runs = {label: bindings[label] for label in labels}
+    report_lock = threading.Lock()
+
+    def locked_report(message):
+        with report_lock:
+            report(message)
+
+    def scan_camera(label):
+        locked_report(f"Scanning stationary wand runs: {label}")
+        return _scan_selected_runs(scan_stationary_runs, str(video_paths[label]), detectors[label],
+                                   scan_ranges[label], workers,
+                                   lambda message: locked_report(f"{label}: {message}"))
+
+    # Cameras are independent, and each scan splits its own range into the same chunks
+    # however many cameras run at once.
+    concurrent = max(1, (os.cpu_count() or 1) // max(1, min(4, workers)))
+    with ThreadPoolExecutor(max_workers=min(len(labels), concurrent)) as pool:
+        scan_runs = dict(zip(labels, pool.map(scan_camera, labels)))
+
+    selected_runs = {}
+    for label in labels:
+        video_id = by_label[label]["video_id"]
+        ledger_id = clock.videos[video_id].ledger.id
+        selected_runs[label] = [CameraRunBinding(label, video_id, ledger_id, run, periods[label])
+                                for run in scan_runs[label]]
     guards = {label: ClockGuard(None, "provisional 15 ms engineering guard; independent bound unknown")
               for label in labels}
     selection = select_stationary_stop_intersections(

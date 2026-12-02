@@ -714,7 +714,8 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
 @click.option("--camera", "camera_labels", multiple=True, metavar="LABEL",
               help="Camera label to include (repeatable); default is every capture camera.")
 @click.option("--workers", type=click.IntRange(1, 24), default=4, show_default=True,
-              help="Maximum concurrent marker-scan workers per video.")
+              help="Marker-scan workers per video (at most 4 are used); videos are scanned side by side "
+                   "while the CPU cores last.")
 @click.option("--from-time", "start_s", type=float, help="Inclusive start on the pinned shared clock, in seconds.")
 @click.option("--to-time", "end_s", type=float, help="Exclusive end on the pinned shared clock, in seconds.")
 @click.option("--minimum-poses", type=click.IntRange(10), default=10, show_default=True)

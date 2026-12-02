@@ -19,6 +19,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from posetrak.db.db import matching_ids
 from posetrak.sync.legacy import SyncPoint, SyncTable
 from app.setup.extrinsics_solver import CamCalibState
 
@@ -150,9 +151,8 @@ def load_intrinsics(conn: sqlite3.Connection, calibration_id: str) -> Intrinsics
     ValueError
         If the prefix matches several calibrations.
     """
-    rows = conn.execute(
-        "SELECT * FROM intrinsics_calibrations WHERE id LIKE ? || '%'", (calibration_id,)
-    ).fetchall()
+    rows = [conn.execute("SELECT * FROM intrinsics_calibrations WHERE id = ?", (i,)).fetchone()
+            for i in matching_ids(conn, "intrinsics_calibrations", calibration_id)]
     if not rows:
         raise IntrinsicsNotFoundError(f"no intrinsics calibration {calibration_id!r}")
     if len(rows) > 1:

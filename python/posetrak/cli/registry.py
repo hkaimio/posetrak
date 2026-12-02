@@ -824,9 +824,11 @@ def calib_show(obj: dict, calibration_id: str) -> None:
             " FROM intrinsics_calibrations ic"
             " LEFT JOIN camera_modes cm ON cm.id = ic.camera_mode_id"
             " LEFT JOIN camera_models m ON m.id = cm.camera_model_id"
-            " WHERE ic.id LIKE ? || '%'",
-            (calibration_id,),
+            " WHERE ic.id LIKE ? || '%' ORDER BY ic.id != ?",
+            (calibration_id, calibration_id),
         ).fetchall()
+        if rows and rows[0]["id"] == calibration_id:
+            rows = rows[:1]
     finally:
         conn.close()
     if not rows:

@@ -23,8 +23,8 @@ API, so a live WAL is included) into a work directory and migrated to the
 current schema there; all tracking runs are written to the copy.
 
 The tracker binary is always the repository's ``optbuild`` build, never the
-one ``posetrak.tracker.runner.default_binary_path()`` prefers, which is a
-possibly stale install under ``~/.posetrak``.
+one ``posetrak.tracker.runner.default_binary_path()`` returns, which follows
+``$POSETRAK_TRACKER`` and falls back to a possibly stale install under ``~/.posetrak``.
 
 Usage:
     python scripts/validate_marker_mocap.py --cases /path/to/cases.json

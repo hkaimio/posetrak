@@ -27,6 +27,7 @@
 #include "posetrak/tracking/multi_person_tracker.hpp"
 #include "posetrak/tracking/tracker.hpp"
 #include "posetrak/tracking/tracklet_assignment.hpp"
+#include "posetrak/version.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1305,6 +1306,7 @@ static int run_multi_person_track_from_db(
 int main(int argc, char* argv[]) {
     CLI::App app{"Posetrak - Motion Capture Tracker"};
     app.require_subcommand(1);
+    app.set_version_flag("--version", version_string());
 
     // ---- 'track' subcommand ---------------------------------------------
     auto* track_cmd = app.add_subcommand("track", "Run the UKF tracker on a capture sequence.");

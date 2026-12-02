@@ -331,7 +331,7 @@ def run_tracker(
     config_id: str,
     output_dir: Path,
     *,
-    binary_path: Path | None = None,  # defaults to ~/.posetrak/posetrak-tracker
+    binary_path: Path | None = None,  # default: $POSETRAK_TRACKER, repo optbuild, ~/.posetrak
     person_id: int = 0,
     on_progress: Callable[[str], None] | None = None,
 ) -> int:  # returns exit code

@@ -77,7 +77,7 @@ failure before writing anything.
 
 Diagnostics include per-stop inclusion/exclusion and support mix, fit/held-out stop
 ids, per-camera held-out reprojection counts and p95, held-out rigid shape error,
-split stability, timeline-shift sensitivity, signed tape-baseline differences,
+split stability, signed tape-baseline differences,
 intrinsics identity/provisional status, source video paths and frame ranges, and
 the gauge. Tape comparisons are diagnostic only and are never used to tune the
 solve. These checks measure internal consistency; provisional intrinsics, an

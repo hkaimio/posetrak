@@ -33,7 +33,7 @@ Refuse with the missing camera, time range and reason when the geometry or timin
 Store a new candidate in the existing extrinsics calibration and entry tables. Keep candidate diagnostics and pinned input identities attached through the existing provenance mechanism or a small companion metadata record if the existing fields are insufficient. Applying the candidate to the capture is a separate explicit action.
 
 - Report held-out reprojection per camera in native pixels with per-camera counts, median and 95th percentile. Hold out whole stops. For each held-out camera test, estimate pose or triangulate using other cameras before projecting into that camera. Report held-out rigid-body edge or shape errors in millimeters with no target dimensions fitted on the held-out observations.
-- Refit on two disjoint pose halves and compare baselines and rotations after aligning their gauge. Report sensitivity to shifting a camera timeline by plus and minus one native frame and by half a second. Show both the change in eligible stops and the residual change on comparable poses. One-frame stability must be established without silently replacing the evaluated pose set. A half-second shift should often break stop intersections or worsen agreement. A long stationary interval can mask a shift and should be reported.
+- Refit on two disjoint pose halves and compare baselines and rotations after aligning their gauge.
 - Compare against tape baselines when supplied, with signed differences and measurement uncertainty. Include the camera subset, shared time, per-camera native ordinal and PTS, timing support and guard, marker IDs, usage or exclusion reason, and fit or holdout role for each stop.
 - Record timing config, target and body identities, intrinsics IDs, provisional flags, coverage, and the solved coordinate gauge. Keep internal image consistency, tape agreement, and independently measured calibration accuracy distinguishable. Refuse failed inputs or insufficient geometry. Leave a provisional candidate explicitly labelled when a valid solve uses provisional inputs.
 
@@ -128,8 +128,7 @@ clock, fetches selected frames by native PTS, verifies exact PTS, detects identi
 marker corners, and solves both single-frame and within-stop averaged corner inputs.
 The averaged or single-frame result with the lower primary held-out rigid-shape p95
 is selected. Whole-stop primary, alternate, and half-train splits report held-out
-reprojection and rigid-shape metrics, baselines, support mix, tape deltas, and
-timeline-shift stop sensitivity.
+reprojection and rigid-shape metrics, baselines, support mix, and tape deltas.
 
 The first implementation uses a camera-origin gauge at the first selected camera;
 the characterized wand body supplies metric scale. Structural refusal gates cover

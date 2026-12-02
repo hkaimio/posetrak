@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
+import random
+from itertools import combinations, product
 from types import SimpleNamespace
 
 import pytest
@@ -267,3 +269,41 @@ def test_scan_splits_real_translation_and_rotation(monkeypatch, transform):
     assert len(runs) == 2
     assert [s.frame_idx for s in runs[0].samples] == [0, 6, 12]
     assert [s.frame_idx for s in runs[1].samples] == [18, 24, 30, 36, 42, 48, 54]
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_pruned_search_equals_trying_every_combination_of_runs(seed):
+    rng = random.Random(seed)
+    clock = _Clock(unsupported=set(rng.sample(range(100), 3)),
+                   camera_offsets={f"v{i}": rng.uniform(-0.01, 0.01) for i in range(4)})
+    runs = {}
+    for index in range(4):
+        camera = f"cam{index}"
+        runs[camera] = []
+        for _ in range(rng.randint(1, 4)):
+            first = rng.randrange(0, 70)
+            frames = (first, first + rng.randint(2, 29))
+            run = StationaryRun(tuple(StationarySample(f, (), (0.0, 0.0)) for f in frames))
+            runs[camera].append(CameraRunBinding(camera, f"v{index}", f"space{index}", run, 1 / 120))
+    result = select_stationary_stop_intersections(runs, clock, minimum_cameras=2)
+
+    # Reference: every combination searched on its own, in the search order.
+    exclusions, eligible = [], {}
+    for camera, rows in runs.items():
+        eligible[camera] = []
+        for row in rows:
+            alone = select_stationary_stop_intersections({camera: [row]}, clock, minimum_cameras=2).exclusions
+            exclusions.extend(alone)
+            if not alone:
+                eligible[camera].append(row)
+    intersections = []
+    for size in range(2, 5):
+        for subset in combinations(sorted(runs), size):
+            for rows in product(*(eligible[c] for c in subset)):
+                one = select_stationary_stop_intersections(
+                    {c: [row] for c, row in zip(subset, rows)}, clock, minimum_cameras=size)
+                intersections.extend(one.intersections)
+                exclusions.extend(one.exclusions)
+    intersections.sort(key=lambda x: (x.start_s, x.end_s, x.cameras))
+    assert result.intersections == tuple(intersections)
+    assert result.exclusions == tuple(exclusions)

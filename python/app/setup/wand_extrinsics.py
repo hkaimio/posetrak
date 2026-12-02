@@ -158,14 +158,16 @@ def select_stationary_stop_intersections(
             # A single physical interval can intersect multiple stationary runs if a
             # dropped detection split one camera's scan; enumerate only overlapping tuples.
             def visit(i, chosen):
+                # Adding a run can only shorten the common overlap, and nothing is
+                # recorded before that test, so a short partial tuple ends its branch.
+                if chosen and min(r[1] for r in chosen) - max(r[0] for r in chosen) < minimum_run_s:
+                    return
                 if i < len(subset):
                     for row in combinations_of_runs[i]:
                         visit(i + 1, chosen + [row])
                     return
                 start = max(row[0] for row in chosen)
                 end = min(row[1] for row in chosen)
-                if end - start < minimum_run_s:
-                    return
                 representative = (start + end) / 2
                 selected = []
                 for camera, row in zip(subset, chosen):

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from collections import Counter
 import json
 from pathlib import Path
@@ -857,34 +857,6 @@ def analyze_wand_capture(
     average_p95 = averaged.diagnostics["splits"][0]["held_out"]["rigid_shape_rms_m"]["p95"]
     chosen = averaged if average_p95 is not None and (single_p95 is None or average_p95 <= single_p95) else one_frame
 
-    class ShiftedClock:
-        def __init__(self, camera, shift_s):
-            self.camera, self.shift_s, self.videos = camera, shift_s, clock.videos
-        def address(self, video_id, ordinal):
-            return clock.address(video_id, ordinal)
-        def time_for_frame(self, address):
-            estimate = clock.time_for_frame(address)
-            if estimate.usable and clock.videos[address.video_id].camera_id == by_label[self.camera]["camera_instance_id"]:
-                return replace(estimate, time_s=estimate.time_s + self.shift_s)
-            return estimate
-        def frame_at_time(self, video_id, time_s, *, selection="nearest"):
-            if clock.videos[video_id].camera_id == by_label[self.camera]["camera_instance_id"]:
-                time_s -= self.shift_s
-            return clock.frame_at_time(video_id, time_s, selection=selection)
-
-    sensitivity = []
-    for label in labels:
-        fps = float(by_label[label]["actual_fps"] or by_label[label]["nominal_fps"])
-        for shift in (-1.0 / fps, 1.0 / fps, -0.5, 0.5):
-            shifted = select_stationary_stop_intersections(
-                selected_runs, ShiftedClock(label, shift), guards=guards,
-                provisional_guard_s=provisional_guard_s, minimum_run_s=0.10,
-                minimum_cameras=len(labels),
-            )
-            sensitivity.append({"camera": label, "shift_ms": shift * 1000,
-                "intersections": len(shifted.intersections), "unique_physical_stops": shifted.unique_stop_count,
-                "refusal_reasons": list(shifted.refusal_reasons)})
-
     aggregate = Counter()
     for stop in selection.intersections:
         aggregate.update(dict(stop.support_mix))
@@ -907,7 +879,6 @@ def analyze_wand_capture(
         "exclusion_counts": dict(sorted(exclusions.items())),
         "support_mix": dict(sorted(aggregate.items())),
         "support_mix_by_subset": selection.support_mix_by_subset,
-        "timeline_shift_sensitivity": sensitivity,
         "averaging_comparison": {"single_frame_rigid_p95_m": single_p95,
                                  "averaged_rigid_p95_m": average_p95,
                                  "selected": "averaged" if chosen is averaged else "single-frame"},

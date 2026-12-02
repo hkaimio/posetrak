@@ -77,7 +77,7 @@ from posetrak.db.trial_sync import (
 )
 from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
 from posetrak.tracker.runner import MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
-from posetrak.tracker.runner import binary_build_type, is_debug_build
+from posetrak.tracker.runner import binary_build_type, binary_problem, describe_version, is_debug_build
 from posetrak.tracker.runner import run_multi_person_tracker as _run_multi_person_tracker
 from posetrak.tracker.runner import run_tracker as _run_tracker
 
@@ -1366,6 +1366,19 @@ def policy_run_plan(conn: sqlite3.Connection, sequence_id: str, skeleton_id: str
     return PolicyRunPlan(timing, cameras, "\n".join(lines), tuple(refusals))
 
 
+def _binary_info_text(binary: Path) -> str:
+    """One line on the chosen tracker binary: its build type and version."""
+    if not binary.is_file():
+        return "Not found. Build an optimized tracker or browse to one."
+    build = binary_build_type(binary)
+    if build is None:
+        kind = "Build type unknown (no meson build directory around it)."
+    else:
+        note = " — debug build, too slow for tracking" if is_debug_build(build) else ""
+        kind = f"Meson build type '{build[0]}', optimization {build[1]}{note}"
+    return f"{kind} · {describe_version(binary)}"
+
+
 # ---------------------------------------------------------------------------
 # Background thread
 # ---------------------------------------------------------------------------
@@ -1848,16 +1861,7 @@ class RunTrackerWidget(QWidget):
         self._people_table.setCellWidget(0, 2, skeletons)
 
     def _show_binary_info(self) -> None:
-        binary = Path(self._binary_edit.text())
-        if not binary.is_file():
-            self._binary_info.setText("Not found. Build an optimized tracker or browse to one.")
-            return
-        build = binary_build_type(binary)
-        if build is None:
-            self._binary_info.setText("Build type unknown (no meson build directory around it).")
-        else:
-            note = " — debug build, too slow for tracking" if is_debug_build(build) else ""
-            self._binary_info.setText(f"Meson build type '{build[0]}', optimization {build[1]}{note}")
+        self._binary_info.setText(_binary_info_text(Path(self._binary_edit.text())))
 
     def _refresh_plan(self) -> None:
         """Show the timing and cameras of a run on a time map, and what blocks it."""
@@ -2345,6 +2349,11 @@ class RunTrackerWidget(QWidget):
             )
             return
 
+        problem = binary_problem(binary, Path(self._session_path), [p[0] for p in people])
+        if problem:
+            QMessageBox.critical(self, "Cannot run tracker", problem)
+            return
+
         primary_seq_id, primary_skel_id, time_start_s, time_end_s, _ = people[0]
 
         self._refresh_plan()
@@ -2818,11 +2827,16 @@ class ObjectRunTrackerDialog(QDialog):
         bin_row.addWidget(self._binary_edit, 1)
         bin_row.addWidget(bin_browse_btn)
 
+        self._binary_info = QLabel()
+        self._binary_edit.textChanged.connect(self._show_binary_info)
+        self._show_binary_info()
+
         form = QFormLayout()
         form.addRow("Skeleton:", self._skeleton_combo)
         form.addRow("Time range:", time_widget)
         form.addRow("Output directory:", out_row)
         form.addRow("Tracker binary:", bin_row)
+        form.addRow("", self._binary_info)
         top_box = QGroupBox("Run")
         top_box.setLayout(form)
 
@@ -2880,6 +2894,9 @@ class ObjectRunTrackerDialog(QDialog):
         if path:
             self._out_dir_edit.setText(path)
 
+    def _show_binary_info(self) -> None:
+        self._binary_info.setText(_binary_info_text(Path(self._binary_edit.text())))
+
     def _browse_binary(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Select posetrak binary", "", "All files (*)")
         if path:
@@ -2921,6 +2938,11 @@ class ObjectRunTrackerDialog(QDialog):
                 "  meson setup optbuild --buildtype=release\n"
                 "  meson compile -C optbuild",
             )
+            return
+
+        problem = binary_problem(binary, Path(self._session_path), [self._sequence_id])
+        if problem:
+            QMessageBox.critical(self, "Cannot run tracker", problem)
             return
 
         config_err = self._config_widget.validation_error()

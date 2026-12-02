@@ -414,7 +414,8 @@ CREATE TABLE IF NOT EXISTS tracking_runs (
     sync_config_id           TEXT NOT NULL REFERENCES sync_configs(id),
     -- when the run was made: UTC timestamp, ISO 8601 with a trailing Z
     ran_at                   TEXT NOT NULL,
-    -- version and build time of the tracker binary that produced the run
+    -- version (git commit), build time and path of the tracker binary that produced the run; for a binary
+    -- without --version the Python runner adds its path and file time; older rows hold no path
     posetrak_version         TEXT NOT NULL,
     -- JSON array of the run's camera labels, sorted: the cameras with observations for any subject tracked
     -- together (the order is the camera index in the result blobs and in the tracker config's camera lists)

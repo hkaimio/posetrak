@@ -33,8 +33,8 @@ python scripts/validate_marker_mocap.py --cases cases.json --reuse-copies --reus
   for a 7 GB database and 5 minutes for a 21 GB one.
 - **The tracker is the repository's `optbuild` build.** Build it with
   `meson compile -C optbuild posetrak-tracker`. The driver deliberately does
-  not use `default_binary_path()`, which prefers an installed copy under
-  `~/.posetrak` that can be older than the source.
+  not use `default_binary_path()`, which follows `$POSETRAK_TRACKER` and falls
+  back to an installed copy under `~/.posetrak` that can be older than the source.
 - **Overriding a setting.** A case may carry `config_overrides`, a map of
   `tracker_configs` columns that are set on a copy of the baseline's tracker
   config, to exercise a setting the recorded runs leave at its default.

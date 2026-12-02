@@ -226,4 +226,4 @@ def run_tracking(
         tail = "\n".join(lines[-20:])
         return f"Tracker exited with code {result.exit_code}.\n\nLast output:\n{tail}"
 
-    return f"Tracking complete. tracking_run_id: {result.run_id}"
+    return f"Tracking complete. tracking_run_id: {result.run_id}\nTracker binary: {binary}"

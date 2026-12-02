@@ -109,7 +109,12 @@ builddir/cpp/cli/posetrak-tracker track config.toml
 
 # Post-process bone-length calibration run
 builddir/cpp/cli/posetrak-tracker scale config.toml
+
+# Git commit and build time of a binary
+builddir/cpp/cli/posetrak-tracker --version
 ```
+
+The Python CLI, GUI and MCP server choose the tracker binary in this order: an explicit choice (`--binary`, the dialog's "Tracker binary" field), `$POSETRAK_TRACKER`, the repository's `optbuild/cpp/cli/posetrak-tracker`, the installed `~/.posetrak/posetrak-tracker`. A binary too old to read a sequence's dot or keypoint-candidate rows is refused before it starts. Each run's binary (version, build time, path) is in `tracking_runs.posetrak_version`. Session DB ids given to the tracker or the CLI resolve as: exact id, else exact name, else unique id prefix.
 
 Performacne between debug & optimized builds is big; therefore before executing actual tracking tests with posetrak CLI create another meson build environmnet to `optbuild/` directory and use it. For unit testing and debugging it is ok to use the debug build in `builddir/`.
 

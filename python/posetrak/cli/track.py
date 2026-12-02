@@ -320,7 +320,7 @@ def _apply_assignment_options(
 @click.option("--start-time", default=None, type=float, help="Override sequence start time (s).")
 @click.option("--end-time", default=None, type=float, help="Override sequence end time (s).")
 @click.option("--no-smooth", is_flag=True, default=False, help="Disable RTS smoothing.")
-@click.option("--binary", default=None, help="Path to posetrak-tracker binary.")
+@click.option("--binary", default=None, help="Path to posetrak-tracker binary. Default: $POSETRAK_TRACKER, else the repository's optbuild, else ~/.posetrak.")
 @click.option("--seg-run", "seg_run", default=None, help="Segmentation (seg_quality_runs) ID (prefix accepted) whose masks gate dot-assignment trust for the tracked subject; needs the tracker config's dot_seg_mask_enabled. The subject's mask label is looked up in the subject registry.")
 @click.option("--seg-revision", "seg_revision", default=None, type=int, help="Revision of --seg-run's masks to read (default: the newest saved revision at the start of the run). Pass the revision a tracking run recorded to reproduce it after the masks were edited.")
 @click.option("--trace-steps", "trace_steps", nargs=2, type=int, default=None, metavar="FIRST LAST", help="Record the full dot-assignment decision trace (every candidate considered per marker slot, its cost, what excluded it, whether it won) for tracker steps FIRST..LAST (inclusive) into tracking_assignment_trace. Keep the range narrow. Step 0 is the run's start time; steps follow the tracker frame rate.")
@@ -858,7 +858,7 @@ def resolve_trial_objects(
               help="Immutable timing config for this run (defaults to each sequence's build-time config).")
 @click.option("--output-dir", default=None, help="Output directory. Default: <session-dir>/posetrak_results/<capture>/<trial>/tracking")
 @click.option("--no-smooth", is_flag=True, default=False, help="Disable RTS smoothing.")
-@click.option("--binary", default=None, help="Path to posetrak-tracker binary.")
+@click.option("--binary", default=None, help="Path to posetrak-tracker binary. Default: $POSETRAK_TRACKER, else the repository's optbuild, else ~/.posetrak.")
 @click.pass_context
 def cmd_run_persons(
     ctx: click.Context,

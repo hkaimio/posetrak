@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from posetrak.analysis.native_source import NativeSource
+from posetrak.analysis.native_source import NativeSource, scan_all
 from posetrak.analysis.video_index import SessionIndexProvider
 from posetrak.analysis.decoder_configuration import (
     DecoderConfiguration,
@@ -91,12 +91,14 @@ def run_native_markers(
     # A completed scan and exact policy comparison precede any canonical row.
     # Every camera gets a producer record, also one this run does not decode: a sequence
     # needs the record of each camera of its timing configuration.
-    for video in job.sources:
-        source = NativeSource(video.path, video.video_id, cancelled=cancelled,
-                              decoder_config=decoder_config,
-                              index_provider=SessionIndexProvider(connection))
-        index = source.scan(report=lambda text, camera=video.camera_id:
-                            prepare and prepare(camera, text))
+    readers = [NativeSource(video.path, video.video_id, cancelled=cancelled,
+                            decoder_config=decoder_config,
+                            index_provider=SessionIndexProvider(connection))
+               for video in job.sources]
+    cameras = {video.video_id: video.camera_id for video in job.sources}
+    indexes = scan_all(readers, report=lambda source, text:
+                       prepare and prepare(cameras[source.video_id], text))
+    for video, source, index in zip(job.sources, readers, indexes):
         repository.verify_index(job, index)
         sources.append((video, source, index))
     timeline = TimeMap.from_snapshot(job.policy.configuration)

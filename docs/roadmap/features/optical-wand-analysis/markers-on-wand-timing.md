@@ -130,8 +130,9 @@ The durations and the 60 s event spacing are recommendations, not measured limit
 Suggestion: plan at most 15 minutes, and rely on the full-length check rather than on these
 figures. The same check shows whether batteries and temperature last.
 
-A long recording also costs processing time. A file is read, and decoded from its start up to the
-last frame wanted. On wand timing, coded-marker detection today processes every frame of the file
+A long recording also costs processing time. A file without a stored frame list is decoded
+completely once (files side by side, so the slowest file sets the time); with one, a range is read
+from the key frame before it. On wand timing, coded-marker detection today processes every frame of the file
 whatever range is asked for: at about 35 ms per 4K frame, a 15 minute recording is about an hour
 per camera, one camera after another. Card 1 limits detection to the trial's range.
 

@@ -6,6 +6,7 @@ Pictures, sizes and pixel coordinates are those of the upright picture: the deco
 clockwise by the rotation the file states (docs/roadmap/features/rotated-video/design.md). Only
 MP4/MOV files may state one.
 """
+from bisect import bisect_left
 from contextlib import nullcontext
 from dataclasses import dataclass
 from fractions import Fraction
@@ -29,6 +30,10 @@ from .decoder_configuration import (
 
 class NoPresentationTime(ValueError):
     """A decoded frame carries no PTS or time base."""
+
+
+class SeekMissed(ValueError):
+    """A seek did not land on a listed key frame at or before the wanted frame."""
 
 
 _log = logging.getLogger(__name__)
@@ -239,11 +244,22 @@ class VideoFrames:
 
     ``on_packet`` is called with every non-empty demuxed packet before it is
     decoded, so that one read of the file serves both.
+
+    ``resume=(identities, seek, wanted)`` seeks to the key frame before ordinal *seek* of a
+    file whose frames are listed in *identities*, with strictly increasing PTS in one segment.
+    The first decoded frame must be a key frame found in that list by its PTS, which gives its
+    ordinal, at or before ordinal *wanted*; otherwise ``SeekMissed`` is raised before anything
+    is yielded. Such a read never sets ``complete``.
+
+    ``own_opencv_pool=False`` leaves OpenCV's process-wide pool alone, so that several readers
+    that only decode can run side by side.
     """
 
     def __init__(self, path, video_id, *, cancelled=lambda: False, metrics=None,
-                 decoder_config: DecoderConfiguration | None = None, on_packet=None):
+                 decoder_config: DecoderConfiguration | None = None, on_packet=None,
+                 resume=None, own_opencv_pool=True):
         self.on_packet = on_packet
+        self.resume, self.own_opencv_pool = resume, own_opencv_pool
         self.decoder_config = (
             require_decoder_configuration(decoder_config)
             if decoder_config is not None else None
@@ -264,7 +280,7 @@ class VideoFrames:
         # Unconfigured low-level readers retain their independent legacy policy.
         budget = (
             opencv_thread_budget(self.decoder_config)
-            if self.decoder_config is not None else nullcontext()
+            if self.decoder_config is not None and self.own_opencv_pool else nullcontext()
         )
         with budget, av.open(self.path) as container, silent_ffmpeg_log():
             stream = container.streams.video[0]
@@ -274,17 +290,28 @@ class VideoFrames:
             stream.codec_context.thread_count = (
                 self.decoder_config.thread_count if self.decoder_config else 4
             )
-            previous, shape, segment, graphs = None, None, 0, {}
+            previous, shape, segment, graphs, first = None, None, 0, {}, 0
+            if self.resume is not None:
+                identities, seek, wanted = self.resume
+                container.seek(identities[seek].pts, stream=stream, backward=True,
+                               any_frame=False)
             decoded = (container.decode(stream) if self.on_packet is None
                        else self._observed(container, stream))
-            for ordinal, frame in enumerate(decoded):
+            for count, frame in enumerate(decoded):
                 if self.cancelled():
                     raise InterruptedError("Video analysis cancelled")
                 if frame.pts is None or frame.time_base is None:
                     raise NoPresentationTime(
-                        f"Native ordinal range [{ordinal}, {ordinal + 1}) has no PTS/time base")
+                        f"Native ordinal range [{first + count}, {first + count + 1}) "
+                        "has no PTS/time base")
+                if self.resume is not None and not count:
+                    first = bisect_left(identities, frame.pts, key=lambda r: r.pts)
+                    if not (frame.key_frame and first <= wanted
+                            and identities[first].pts == frame.pts):
+                        raise SeekMissed(f"{self.path}: seek to ordinal {seek} missed")
+                ordinal = first + count
                 rotation = frame_rotation(container, stream, frame, self.path)
-                if ordinal and rotation != self.rotation:
+                if count and rotation != self.rotation:
                     raise UnsupportedOrientation(f"{self.path}: unsupported picture orientation: "
                                                  "rotation changes within the file")
                 self.rotation = rotation
@@ -301,7 +328,7 @@ class VideoFrames:
                 previous, shape = current, size
                 yield NativeFrame(ref, NativeImage(frame, graphs, self.metrics, rotation),
                                   changed, bool(frame.key_frame))
-            self.complete = True
+            self.complete = self.resume is None
 
     def _observed(self, container, stream):
         for packet in container.demux(stream):

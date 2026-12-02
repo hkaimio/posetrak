@@ -5,6 +5,7 @@
 from fractions import Fraction
 import json
 import os
+from types import SimpleNamespace
 
 import av
 from click.testing import CliRunner
@@ -13,8 +14,8 @@ import pytest
 
 from posetrak.analysis import video_index as service
 from posetrak.analysis.decoder_configuration import DecoderConfiguration
-from posetrak.analysis.native_source import NativeSource
-from posetrak.analysis.native_video import FrameIdentity
+from posetrak.analysis.native_source import NativeSource, scan_all
+from posetrak.analysis.native_video import FrameIdentity, VideoFrames
 from posetrak.analysis.video_index import IndexStatus, Refusal, VideoIndexRefused
 from posetrak.cli.main import main
 from posetrak.db import video_indexes as storage
@@ -350,3 +351,81 @@ def test_cancel_during_the_evidence_hash(good_video, tmp_path, monkeypatch):
     forbid_decoding(monkeypatch)
     with pytest.raises(InterruptedError):
         scan_with_provider(conn, good_video, cancelled=lambda: True)
+
+
+def read(source, index, ordinals):
+    return [(f.reference, f.image.bgr().copy()) for f in source.selected(index, ordinals)]
+
+
+@pytest.mark.parametrize("codec", ["libx264", "libx265"])
+@pytest.mark.parametrize("options", [{"use_editlist": "0"}, {}], ids=["b-frames", "edit-list"])
+def test_selected_range_equals_a_read_from_the_start_without_decoding_it(
+        tmp_path, monkeypatch, codec, options):
+    # Open GOPs: frames shown before a key frame may be coded after it.
+    params = ({"bf": "2", "g": "10"} if codec == "libx264"
+              else {"x265-params": "keyint=10:min-keyint=10:open-gop=1:bframes=3:log-level=none"})
+    path = write_video(tmp_path / "v.mp4", codec=codec, options=options, codec_options=params)
+    source = NativeSource(path, "video0")
+    index = source.scan()
+    whole = read(source, index, range(FRAMES))
+    for first in range(FRAMES):
+        part = read(source, index, [first, FRAMES - 1])
+        assert [r for r, _ in part] == [index.identities[first], index.identities[-1]][first == FRAMES - 1:]
+        assert np.array_equal(part[0][1], whole[first][1])
+        assert np.array_equal(part[-1][1], whole[-1][1])
+
+    decoded = []
+    original = VideoFrames.__iter__
+
+    def counting(self):
+        for frame in original(self):
+            decoded.append(frame.reference.ordinal)
+            yield frame
+
+    monkeypatch.setattr(VideoFrames, "__iter__", counting)
+    read(source, index, [35, 36])
+    assert decoded[0] > 0 and decoded[-1] == 36
+
+
+def test_a_missed_seek_reads_from_the_start(good_video, monkeypatch):
+    source = NativeSource(good_video, "video0")
+    index = source.scan()
+    expected = read(source, index, [25])
+    opened = av.open
+
+    class Late:
+        """A container whose every seek lands past the wanted frame."""
+
+        def __init__(self, path):
+            self.container = opened(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.container.close()
+
+        def __getattr__(self, name):
+            return getattr(self.container, name)
+
+        def seek(self, offset, **kwargs):
+            self.container.seek(index.identities[-5].pts, **kwargs)
+
+    monkeypatch.setattr("posetrak.analysis.native_video.av",
+                        SimpleNamespace(open=Late, FFmpegError=av.FFmpegError))
+    got = read(source, index, [25])
+    assert got[0][0] == expected[0][0] and np.array_equal(got[0][1], expected[0][1])
+
+
+def test_scan_all_equals_one_scan_per_file_and_stores_each(good_video, tmp_path):
+    paths = [good_video, write_video(tmp_path / "other.mp4", pts=range(0, 2 * FRAMES, 2))]
+    conn = session_with(tmp_path, *paths)
+    sources = [NativeSource(p, f"video{i}", index_provider=service.SessionIndexProvider(conn))
+               for i, p in enumerate(paths)]
+    said = []
+    found = scan_all(sources, report=lambda source, text: said.append((source.video_id, text)))
+    assert found == [NativeSource(p, f"video{i}").scan() for i, p in enumerate(paths)]
+    for i in range(2):
+        assert (f"video{i}", "frame list stored for next time") in said
+        assert storage.load_index(conn, f"video{i}").index == service.build_index(paths[i]).index
+    assert scan_all(sources) == found

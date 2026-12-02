@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Source-qualified presentation ordinals with an exact sequential seek fallback."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -11,7 +12,7 @@ from typing import Protocol
 
 import av
 
-from .native_video import FrameIdentity, VideoFrames
+from .native_video import FrameIdentity, SeekMissed, VideoFrames
 from .decoder_configuration import (
     DecoderConfiguration,
     require_decoder_configuration,
@@ -23,6 +24,10 @@ from posetrak.sync.values import FrameLedger, NativeFrame
 _log = logging.getLogger(__name__)
 
 DECODER = "posetrak.pyav-presentation-order.v1"
+# A demuxer may place a seek by decode time, which runs ahead of presentation time by the
+# reorder delay (at most 16 frames in H.264 and HEVC). Seeking this far before the wanted
+# frame keeps it from landing on a key frame past it.
+_SEEK_LEAD = 16
 PRODUCER = f"{DECODER}/pyav-{av.__version__}"
 
 
@@ -109,9 +114,12 @@ def ledger_of(source_sha256, identities, transform_id="native-v1"):
 class NativeSource:
     """Borrow frame images only until iterator advance; never guess post-seek indices.
 
-    Selected reads decode from file start and compare each identity with the
-    completed index. This also resolves duplicate/reset PTS through actual
-    sequential ordinals; a timestamp-only request remains ambiguous.
+    Selected reads compare each decoded frame's identity with the completed index.
+    Where the index's PTS strictly increase in one segment, the read starts at the
+    key frame before the first wanted frame, whose PTS gives its ordinal. A seek
+    that cannot be placed that way, and a file with duplicate or reset PTS, is read
+    from its start, which resolves them through actual sequential ordinals; a
+    timestamp-only request remains ambiguous.
     """
 
     def __init__(self, path, video_id, *, cancelled=lambda: False,
@@ -131,23 +139,35 @@ class NativeSource:
         provider, *report* receives short texts saying which of these happens,
         and why.
         """
-        def say(text):
-            _log.info("%s: %s", self.path.name, text)
-            report(text)
+        index, recording = self._stored_index(report)
+        if index is not None:
+            return index
+        return self._publish(self._decode_index(recording), recording, report)
 
-        recording = None
-        if self.index_provider is not None:
-            say("checking for a stored frame list")
-            index, why = self.index_provider.load(self.video_id, self.path, self.cancelled)
-            if index is not None:
-                say("using stored frame list")
-                return index
-            say(f"stored frame list not used: {why}; checking video" if why
-                else "checking video")
-            recording = self.index_provider.record(self.video_id, self.path)
+    def _say(self, report, text):
+        _log.info("%s: %s", self.path.name, text)
+        report(text)
+
+    def _stored_index(self, report):
+        """The provider's verified index, or None and the recording a decode feeds."""
+        if self.index_provider is None:
+            return None, None
+        self._say(report, "checking for a stored frame list")
+        index, why = self.index_provider.load(self.video_id, self.path, self.cancelled)
+        if index is not None:
+            self._say(report, "using stored frame list")
+            return index, None
+        self._say(report, f"stored frame list not used: {why}; checking video" if why
+                  else "checking video")
+        return None, self.index_provider.record(self.video_id, self.path)
+
+    def _decode_index(self, recording, decoder_config=None):
+        """Decode the whole file; uses neither the provider nor, given a
+        *decoder_config* of its own, anything shared with another file's decode."""
         before = source_hash(self.path, self.cancelled)
         source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled,
-                             decoder_config=self.decoder_config,
+                             decoder_config=decoder_config or self.decoder_config,
+                             own_opencv_pool=decoder_config is None,
                              on_packet=None if recording is None else recording.on_packet)
         key_frames = []
         try:
@@ -172,10 +192,15 @@ class NativeSource:
             self.video_id, ledger_of(before, rows, source.transform_id),
             NativeView(rows[0].width, rows[0].height, source.transform_id), rows
         )
+        return index, key_frames
+
+    def _publish(self, decoded, recording, report):
+        index, key_frames = decoded
         if recording is not None:
-            why = recording.publish(before, rows, key_frames, source.transform_id)
-            say(f"frame list not stored: {why}; the video is checked again next run" if why
-                else "frame list stored for next time")
+            why = recording.publish(index.ledger.source_sha256, index.identities, key_frames,
+                                    index.view.transform_id)
+            self._say(report, f"frame list not stored: {why}; the video is checked again next run"
+                      if why else "frame list stored for next time")
         return index
 
     def selected(self, index, ordinals):
@@ -200,8 +225,26 @@ class NativeSource:
         if not wanted:
             return
         targets = set(wanted)
+        rows = index.identities
+        if wanted[0] > _SEEK_LEAD and all(a.pts_segment == b.pts_segment and a.pts < b.pts
+                             for a, b in zip(rows, rows[1:])):
+            yielded = False
+            try:
+                for frame in self._matching(index, targets, (rows, wanted[0] - _SEEK_LEAD, wanted[0])):
+                    yielded = True
+                    yield frame
+                return
+            except (NativeSourceError, SeekMissed, av.FFmpegError) as error:
+                if yielded:
+                    raise
+                _log.info("%s: reading from the start: %s", self.path.name, error)
+        yield from self._matching(index, targets, None)
+
+    def _matching(self, index, targets, resume):
+        """Yield the frames of *targets*, removing each, from one read whose every
+        frame must equal the index."""
         source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled,
-                             decoder_config=self.decoder_config)
+                             decoder_config=self.decoder_config, resume=resume)
         with closing(iter(source)) as frames:
             for frame in frames:
                 n = frame.reference.ordinal
@@ -217,3 +260,30 @@ class NativeSource:
         raise NativeSourceError(
             "Source ended before a requested native frame", "incomplete_decode"
         )
+
+
+def scan_all(sources, *, report=lambda source, text: None):
+    """``NativeSource.scan`` of several files, decoding those without a stored index
+    side by side and sharing the decoder threads of the first one's configuration.
+
+    Providers and *report* are used on the calling thread only.
+    """
+    results, missing = [None] * len(sources), []
+    for i, source in enumerate(sources):
+        say = lambda text, s=source: report(s, text)
+        results[i], recording = source._stored_index(say)
+        if results[i] is None:
+            missing.append((i, source, recording, say))
+    if not missing:
+        return results
+    budget = missing[0][1].decoder_config.resource_cap
+    side_by_side = min(len(missing), budget)
+    threads = max(1, min(12, budget // side_by_side))
+    config = DecoderConfiguration("AUTO", threads, 1, budget) if side_by_side > 1 else None
+    with ThreadPoolExecutor(max_workers=side_by_side) as pool:
+        jobs = {pool.submit(source._decode_index, recording, config): (i, source, recording, say)
+                for i, source, recording, say in missing}
+        for job in as_completed(jobs):
+            i, source, recording, say = jobs[job]
+            results[i] = source._publish(job.result(), recording, say)
+    return results

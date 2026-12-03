@@ -732,7 +732,7 @@ class MarkerDetectionPipeline:
         briefly on lock contention rather than failing immediately).
         """
         if self._policy_job is not None:
-            _log.info("Policy marker jobs use the cancellable sequential native source")
+            _log.info("Time map marker runs use the cancellable verified source, not worker processes")
             return self.run(on_camera_done=on_camera_done, on_prepare=on_prepare)
         session_path = self._resolve_session_path()
         run_id = create_marker_detection_run(

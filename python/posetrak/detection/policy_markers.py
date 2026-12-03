@@ -2,8 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Marker and reflective-dot detection on a time map, from verified native frames."""
 
+import queue
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -11,8 +15,10 @@ from posetrak.analysis.native_source import NativeSource, scan_all
 from posetrak.analysis.video_index import SessionIndexProvider
 from posetrak.analysis.decoder_configuration import (
     DecoderConfiguration,
+    opencv_thread_budget,
     require_decoder_configuration,
 )
+from posetrak.db.db import _connect
 from posetrak.db.detection_producers import DetectionProducerRepository, MarkerJob
 from posetrak.detection.marker_pipeline import (
     DotDetectionConfig,
@@ -59,14 +65,71 @@ def _frames_in_range(timeline, video_id: str, start_s: float, end_s: float) -> t
     return tuple(map(int, np.flatnonzero(np.isnan(times) | ((times >= start_s) & (times < end_s)))))
 
 
-def native_frames(source, index, ordinals, origin: int) -> FrameSource:
+def native_frames(source, index, ordinals, origin: int, *, own_opencv_pool=True) -> FrameSource:
     """Every n-th of *ordinals*, counted from frame *origin*, read from the verified source."""
     def every(n: int):
         wanted = [o for o in ordinals if (o - origin) % n == 0]
-        with closing(source.selected(index, wanted)) as frames:
+        with closing(source.selected(index, wanted, own_opencv_pool=own_opencv_pool)) as frames:
             for frame in frames:
                 yield frame.reference.ordinal, frame.image.bgr()
     return every
+
+
+# Share of the machine's decoder thread budget per video that is detected at the same time.
+_THREADS_PER_VIDEO = 4
+
+
+def _detect_side_by_side(path, jobs, workers, decoder_config, cancelled, progress, done):
+    """Run several videos' detection at a time, each on a connection of its own to the session
+    file *path*. *jobs* are ``(camera id, frame total, detect(conn, cancelled, on_progress))``.
+    *progress* and *done* are called on the calling thread; *progress* counts the frames of all
+    videos together. A failure or cancellation stops the other videos. Returns the number of
+    frames processed."""
+    stop = threading.Event()
+    updates = queue.SimpleQueue()
+    counts = [0] * len(jobs)
+    total = sum(job[1] for job in jobs)
+
+    def stopped():
+        return stop.is_set() or cancelled()
+
+    def work(i):
+        if stopped():
+            return 0
+        try:
+            with closing(_connect(Path(path))) as conn:
+                return jobs[i][2](conn, stopped, lambda n, *_: updates.put((i, n)))
+        except InterruptedError:
+            stop.set()
+            return 0
+        except BaseException:
+            stop.set()
+            raise
+
+    def report():
+        while not updates.empty():
+            i, n = updates.get()
+            counts[i] = n
+            if progress:
+                progress(sum(counts), total, f"{len(jobs)} videos")
+
+    frames = 0
+    # OpenCV's pool is set once for all readers; they leave it alone.
+    with opencv_thread_budget(decoder_config), ThreadPoolExecutor(max_workers=workers) as pool:
+        running = {pool.submit(work, i): i for i in range(len(jobs))}
+        try:
+            while running:
+                finished, _ = wait(running, timeout=0.1, return_when=FIRST_COMPLETED)
+                report()
+                for future in finished:
+                    i = running.pop(future)
+                    frames += future.result()
+                    if not stopped():
+                        done(jobs[i][0])
+        except BaseException:
+            stop.set()
+            raise
+    return frames
 
 
 def run_native_markers(
@@ -140,30 +203,60 @@ def run_native_markers(
                          for part in selected.index.split_range(0,selected.index.recording.frame_count)}
                         if recording else {})
         remaining = {v.camera_id:sum(x.camera_id==v.camera_id for x,_,_ in sources) for v,_,_ in sources}
-        for video, source, index in sources:
-            ordinals = selected[video.video_id]
-            # Without a coded-marker pass a camera that detects no dots has nothing to decode.
-            if ordinals and (detector is not None or video.camera_id in settings.dot_cameras):
-                # The stride counts from the first frame of the range; across the files of
-                # a recording it counts from the recording's first frame.
-                origin = -global_first.get(video.video_id, 0) if recording else ordinals[0]
-                count += process_camera(
-                    connection, detector, run,
-                    MarkerCameraInfo(video.video_id, video.camera_id, video.path, 0.0, 0, 0.0,
-                                     video.camera_id),
-                    list(settings.marker_ids), settings.frame_step, cancelled,
-                    video.camera_id in settings.dot_cameras, settings.dot_config,
-                    native_frames(source, index, ordinals, origin),
-                    ordinals[-1] + 1 - ordinals[0],
-                    sum((o - origin) % settings.frame_step == 0 for o in ordinals), progress,
-                )
-            if cancelled():
-                raise InterruptedError("Marker detection cancelled")
-            remaining[video.camera_id] -= 1
-            if remaining[video.camera_id] == 0:
-                processed.append(video.camera_id)
+        def done(camera_id):
+            remaining[camera_id] -= 1
+            if remaining[camera_id] == 0:
+                processed.append(camera_id)
                 if camera_done:
                     camera_done(len(processed), len(remaining))
+
+        def job(video, source, index, own_opencv_pool):
+            """(camera id, frames to process, detect) of one video; detect is None if the
+            video need not be decoded."""
+            ordinals = selected[video.video_id]
+            # Without a coded-marker pass a camera that detects no dots has nothing to decode.
+            if not ordinals or (detector is None and video.camera_id not in settings.dot_cameras):
+                return video.camera_id, 0, None
+            # The stride counts from the first frame of the range; across the files of
+            # a recording it counts from the recording's first frame.
+            origin = -global_first.get(video.video_id, 0) if recording else ordinals[0]
+            total = sum((o - origin) % settings.frame_step == 0 for o in ordinals)
+
+            def detect(conn, stopped, on_progress):
+                return process_camera(
+                    conn, detector, run,
+                    MarkerCameraInfo(video.video_id, video.camera_id, video.path, 0.0, 0, 0.0,
+                                     video.camera_id),
+                    list(settings.marker_ids), settings.frame_step, stopped,
+                    video.camera_id in settings.dot_cameras, settings.dot_config,
+                    native_frames(source, index, ordinals, origin, own_opencv_pool=own_opencv_pool),
+                    ordinals[-1] + 1 - ordinals[0], total, on_progress,
+                )
+            return video.camera_id, total, detect
+
+        # Dot-only runs take several videos at a time. A coded-marker detector is one object
+        # that is not known to be safe to share between threads, and other connections
+        # need a session that is a file.
+        session_path = connection.execute("PRAGMA database_list").fetchone()[2]
+        jobs = [job(*s, False) for s in sources]
+        decoding = [j for j in jobs if j[2]]
+        workers = min(len(decoding), decoder_config.resource_cap // _THREADS_PER_VIDEO)
+        if detector is None and session_path and workers > 1:
+            for camera_id, _, detect in jobs:
+                if detect is None:
+                    done(camera_id)
+            count = _detect_side_by_side(session_path, decoding, workers, decoder_config,
+                                         cancelled, progress, done)
+            if cancelled():
+                raise InterruptedError("Marker detection cancelled")
+        else:
+            for video, source, index in sources:
+                camera_id, _, detect = job(video, source, index, True)
+                if detect is not None:
+                    count += detect(connection, cancelled, progress)
+                if cancelled():
+                    raise InterruptedError("Marker detection cancelled")
+                done(camera_id)
     except InterruptedError:
         status = "failed"
     except BaseException:

@@ -4,6 +4,7 @@
 
 import json
 import sqlite3
+import threading
 from types import SimpleNamespace
 
 import cv2
@@ -12,6 +13,7 @@ import pytest
 
 from app.pose.finalise import finalise_object_to_db
 from app.ui.dot_review import ReviewData
+from posetrak.analysis.decoder_configuration import DecoderConfiguration
 from posetrak.calibration.session_cameras import (
     frame_range,
     load_run_timing,
@@ -20,6 +22,7 @@ from posetrak.calibration.session_cameras import (
 )
 from posetrak.db.sequence_dots import add_dots_to_sequence
 from posetrak.db.timed_observations import build_sync_job
+from posetrak.detection import marker_pipeline
 from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
 from posetrak.detection.frame_source import file_frame_numbers
 from posetrak.sync.job import ProducerBindingError
@@ -310,3 +313,34 @@ def test_review_refuses_a_video_with_uneven_time_stamps():
 
     with pytest.raises(ValueError, match="camera left: the time stamps of its video are not evenly spaced"):
         require_file_numbering(timing, {"camera0": "left"})
+
+
+@pytest.mark.parametrize("cap", [1, 24])  # one video at a time, and side by side
+def test_progress_failure_and_cancellation_of_a_dots_run(session, monkeypatch, cap):
+    conn, fixture = session
+    config = DecoderConfiguration.for_machine(resource_cap=cap if cap > 1 else 2)
+    settings = dict(detect_coded=False, detect_dots_for_cameras={"camera0", "camera1"},
+                    decoder_config=config)
+    frames, cameras = [], []
+
+    def pipeline(**extra):
+        return MarkerDetectionPipeline(conn, "capture", fixture.config_id, START_S, END_S, **settings, **extra)
+
+    result = pipeline().run(on_progress=lambda done, total, name: frames.append((done, total)),
+                            on_camera_done=lambda n, total: cameras.append((n, total)))
+    assert (result.status, result.frames_processed, len(result.cameras_processed)) == ("complete", 60, 3)
+    assert cameras == [(1, 3), (2, 3), (3, 3)]
+    assert frames[-1][0] == frames[-1][1]
+
+    stop = threading.Event()
+    stopped = pipeline(stop_event=stop).run(on_progress=lambda *_: stop.set())
+    assert stopped.status == "failed"
+
+    def broken(gray, **_):
+        raise RuntimeError("detector broke")
+
+    monkeypatch.setattr(marker_pipeline, "detect_blobs", broken)
+    with pytest.raises(RuntimeError, match="detector broke"):
+        pipeline().run()
+    assert [r[0] for r in conn.execute("SELECT status FROM detection_runs ORDER BY rowid")] == [
+        "complete", "failed", "failed"]

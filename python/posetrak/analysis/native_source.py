@@ -203,7 +203,9 @@ class NativeSource:
                       if why else "frame list stored for next time")
         return index
 
-    def selected(self, index, ordinals):
+    def selected(self, index, ordinals, *, own_opencv_pool=True):
+        """The frames of *ordinals* in ascending order. *own_opencv_pool* is that of
+        :class:`~posetrak.analysis.native_video.VideoFrames`."""
         if not isinstance(index, NativeIndex) or index.video_id != self.video_id:
             raise NativeSourceError(
                 "Native index belongs to another video", "source_mismatch"
@@ -230,7 +232,8 @@ class NativeSource:
                              for a, b in zip(rows, rows[1:])):
             yielded = False
             try:
-                for frame in self._matching(index, targets, (rows, wanted[0] - _SEEK_LEAD, wanted[0])):
+                resume = rows, wanted[0] - _SEEK_LEAD, wanted[0]
+                for frame in self._matching(index, targets, resume, own_opencv_pool):
                     yielded = True
                     yield frame
                 return
@@ -238,13 +241,14 @@ class NativeSource:
                 if yielded:
                     raise
                 _log.info("%s: reading from the start: %s", self.path.name, error)
-        yield from self._matching(index, targets, None)
+        yield from self._matching(index, targets, None, own_opencv_pool)
 
-    def _matching(self, index, targets, resume):
+    def _matching(self, index, targets, resume, own_opencv_pool):
         """Yield the frames of *targets*, removing each, from one read whose every
         frame must equal the index."""
         source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled,
-                             decoder_config=self.decoder_config, resume=resume)
+                             decoder_config=self.decoder_config, resume=resume,
+                             own_opencv_pool=own_opencv_pool)
         with closing(iter(source)) as frames:
             for frame in frames:
                 n = frame.reference.ordinal

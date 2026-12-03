@@ -153,7 +153,8 @@ def _camera_labels(session, run_id: str) -> dict[str, str]:
               help="Frames sampled to build each camera's background model.")
 @click.option("--parallel", is_flag=True, default=False,
               help="Marker runs: process cameras concurrently, one process each. No cancellation "
-                   "and per-camera rather than per-frame progress.")
+                   "and per-camera rather than per-frame progress. Not used on a time map, where "
+                   "dot-only runs always detect several cameras at a time.")
 @click.option("--max-workers", type=int, default=None, help="With --parallel: worker process cap.")
 @click.pass_context
 def cmd_run(

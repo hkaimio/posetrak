@@ -28,7 +28,13 @@ from scipy.optimize import linear_sum_assignment
 
 from app.setup.extrinsics_solver import CamCalibState
 from posetrak.calibration.session_cameras import frame_range, load_camera_states, load_run_timing
-from posetrak.markers.bones import BodyPose, fit_bones, marker_observations, marker_track_with_cameras
+from posetrak.markers.bones import (
+    BodyPose,
+    camera_residuals,
+    fit_bones,
+    marker_observations,
+    marker_track_with_cameras,
+)
 from posetrak.markers.catalog import MarkerModule, Slot
 from posetrak.markers.reference import bone_frame, rest_bones
 from posetrak.markers.grouping import build_groups
@@ -73,6 +79,8 @@ class GroupTrack:
     times: np.ndarray
     points: np.ndarray
     cameras: list | None = None     # the cameras that saw the marker at each sample, if known
+    # per member camera, its median distance (px) from the track's points (bones.camera_residuals)
+    camera_residual_px: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -131,7 +139,8 @@ def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples:
         observations = marker_observations(group["members"], filtered, ctx.sync_table, ctx.svid_by_cam)
         times, points, cameras = marker_track_with_cameras(observations, ctx.states)
         if len(times) >= min_samples:
-            out.append(GroupTrack((t0, t1), group["members"], times, points, cameras))
+            out.append(GroupTrack((t0, t1), group["members"], times, points, cameras,
+                                  camera_residuals(observations, ctx.states)))
     return out
 
 
@@ -145,6 +154,9 @@ class SlotTest:
     anchor_dist_m: float
     offset: np.ndarray
     samples: int
+    # per member camera of the track, its median distance (px) from the track's points; a camera
+    # far off it means the group holds something that is not this marker
+    camera_residual_px: dict[str, float] = field(default_factory=dict)
 
     @property
     def cost(self) -> float:
@@ -206,7 +218,8 @@ def test_track(ctx: CalibrationContext, track: GroupTrack) -> list[SlotTest]:
             if violations > MAX_VIOLATIONS:
                 continue
         # being seen now and then from behind the normal costs a little, like a position error
-        tests.append(SlotTest(slot.name, slot.parent_joint, fit.spread_m, dist + 0.1 * violations, fit.offset, fit.n))
+        tests.append(SlotTest(slot.name, slot.parent_joint, fit.spread_m, dist + 0.1 * violations, fit.offset, fit.n,
+                              track.camera_residual_px))
     return sorted(tests, key=lambda t: t.cost)
 
 

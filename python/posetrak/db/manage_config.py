@@ -337,11 +337,11 @@ def skeleton_has_hand_stages(conn: sqlite3.Connection, skeleton_id: str) -> bool
     return any(isinstance(g, dict) and g.get("freeflyer_joint") for g in groups)
 
 
-#: Checked-in default for runs that track only rigid objects with reflective dots: the baseline
-#: with tight settings. With the baseline's loose ones a marked prop takes unrelated dots as
-#: inliers, rejects its coded-marker corners and drifts for seconds. The values are the general
-#: ones, so they hold for the corners too; a run with persons wants the object_dot_* settings
-#: instead.
+#: Checked-in config to choose for a run that tracks only rigid objects with reflective dots: the
+#: baseline with tight settings. With the baseline's loose ones a marked prop takes unrelated dots
+#: as inliers, rejects its coded-marker corners and drifts for seconds. The values are the general
+#: ones, so they hold for every subject of a run; a run with persons wants the object_dot_*
+#: settings instead. Never resolved as a default.
 DOT_OBJECT_CONFIG_ID = "factory-defaults-dot-objects"
 DOT_OBJECT_CONFIG_NAME = "(factory defaults, rigid objects with dots)"
 DOT_OBJECT_OVERRIDES: dict[str, object] = {
@@ -351,23 +351,9 @@ DOT_OBJECT_OVERRIDES: dict[str, object] = {
 }
 
 
-def skeleton_is_dot_object(conn: sqlite3.Connection, skeleton_id: str) -> bool:
-    """True for a rigid body with reflective dots: no joint but the root, and an
-    ``unlabeled_points`` input track."""
-    import yaml
-
-    row = conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone()
-    if row is None:
-        return False
-    doc = yaml.safe_load(row[0]) or {}
-    joints = doc.get("joints") or []
-    return bool(joints) and all(j.get("type") == "root" for j in joints) and any(
-        t.get("type") == "unlabeled_points" for t in doc.get("input_tracks") or [])
-
-
 def seed_dot_object_tracker_config(conn: sqlite3.Connection) -> str:
-    """Insert the default for rigid objects with dots (:data:`DOT_OBJECT_CONFIG_ID`) if absent,
-    on demand like :func:`seed_hierarchical_tracker_config`."""
+    """Insert the config for rigid objects with dots (:data:`DOT_OBJECT_CONFIG_ID`) and the
+    baseline it derives from, if absent."""
     seed_baseline_tracker_config(conn)
     _insert_checked_in_config(
         conn, DOT_OBJECT_CONFIG_ID, DOT_OBJECT_CONFIG_NAME, BASELINE_CONFIG_ID,
@@ -556,9 +542,8 @@ def resolve_default_tracker_config(
     """Resolve the effective default ``tracker_configs`` id for a trial or capture.
 
     Resolution order: the trial's own ``default_tracker_config_id`` (if
-    *trial_id* given), else its capture's, else a checked-in default -- the one
-    for rigid objects with dots (:data:`DOT_OBJECT_CONFIG_ID`) when every one of
-    *skeleton_ids* is such a body, the hierarchical one (:data:`HIERARCHICAL_CONFIG_ID`) when any of *skeleton_ids* has
+    *trial_id* given), else its capture's, else a checked-in default -- the
+    hierarchical one (:data:`HIERARCHICAL_CONFIG_ID`) when any of *skeleton_ids* has
     hand groups, otherwise the baseline config (:data:`BASELINE_CONFIG_ID`) --
     seeded into *session* on demand if not already present, so this always
     resolves to a row that actually exists in *session* even for a session DB
@@ -577,8 +562,8 @@ def resolve_default_tracker_config(
         that trial has its own default set; otherwise used as the trial's
         fallback if *trial_id* was given, or resolved directly if not.
     skeleton_ids:
-        Skeletons the run will track. Picks among the checked-in defaults when no
-        scope sets its own default.
+        Skeletons the run will track. Picks the hierarchical default over the
+        baseline when no scope sets its own default.
 
     Returns
     -------
@@ -612,8 +597,6 @@ def resolve_default_tracker_config(
         if crow is not None and crow["default_tracker_config_id"]:
             return crow["default_tracker_config_id"]
 
-    if skeleton_ids and all(skeleton_is_dot_object(session, sid) for sid in skeleton_ids):
-        return seed_dot_object_tracker_config(session)
     if skeleton_ids and any(skeleton_has_hand_stages(session, sid) for sid in skeleton_ids):
         return seed_hierarchical_tracker_config(session)
     seed_baseline_tracker_config(session)

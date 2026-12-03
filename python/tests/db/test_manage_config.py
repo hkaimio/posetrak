@@ -16,6 +16,8 @@ import pytest
 from posetrak.db.manage_config import (
     BASELINE_CONFIG_ID,
     BASELINE_CONFIG_NAME,
+    DOT_OBJECT_CONFIG_ID,
+    DOT_OBJECT_CONFIG_NAME,
     create_config_from_toml,
     edit_config,
     list_configs,
@@ -364,7 +366,8 @@ def test_refresh_baseline_tracker_config_noop_if_missing(
     own idempotency), rather than raising."""
     from posetrak.db.manage_config import refresh_baseline_tracker_config
 
-    registry_db.execute("DELETE FROM tracker_configs WHERE id = ?", (BASELINE_CONFIG_ID,))
+    for config_id in (DOT_OBJECT_CONFIG_ID, BASELINE_CONFIG_ID):  # the child first
+        registry_db.execute("DELETE FROM tracker_configs WHERE id = ?", (config_id,))
     registry_db.commit()
     assert refresh_baseline_tracker_config(registry_db) is False  # must not raise
     count = registry_db.execute(
@@ -544,20 +547,19 @@ def test_create_config_from_toml_reads_post_v21_field(
 
 
 def test_list_configs_empty(registry_db: sqlite3.Connection) -> None:
-    """A fresh registry contains only the seeded baseline config."""
-    rows = list_configs(registry_db)
-    assert len(rows) == 1
-    assert rows[0]["name"] == BASELINE_CONFIG_NAME
+    """A fresh registry contains only the seeded checked-in configs."""
+    names = {row["name"] for row in list_configs(registry_db)}
+    assert names == {BASELINE_CONFIG_NAME, DOT_OBJECT_CONFIG_NAME}
 
 
 def test_list_configs_returns_all(registry_db: sqlite3.Connection, tmp_path: Path) -> None:
     """list_configs() returns all rows when no name filter is given (plus the
-    seeded baseline config)."""
+    seeded checked-in configs)."""
     toml_path = _write_toml(tmp_path)
     create_config_from_toml(registry_db, "config_a", toml_path)
     create_config_from_toml(registry_db, "config_b", toml_path)
     rows = list_configs(registry_db)
-    assert len(rows) == 3
+    assert len(rows) == 4
 
 
 def test_list_configs_filter_by_name(registry_db: sqlite3.Connection, tmp_path: Path) -> None:
@@ -611,39 +613,28 @@ def test_resolve_default_tracker_config_falls_back_to_baseline(
     ).fetchone()[0] == 1
 
 
-def test_resolve_default_tracker_config_picks_the_dot_object_default_for_marked_props_alone(
-    session_db: sqlite3.Connection,
+def test_the_dot_object_config_is_selectable_but_never_the_resolved_default(
+    tmp_path: Path,
 ) -> None:
-    from posetrak.db.manage_config import DOT_OBJECT_CONFIG_ID
+    from posetrak.db.db import create_session, seed_bundled_defaults
 
-    _, trial_id = _make_capture_and_trial(session_db)
-    dots = "input_tracks: [{id: d, type: unlabeled_points}]"
-    for sid, joints, tracks in (
-        ("prop", "[{name: prop_root, type: root}]", dots),
-        ("plain_prop", "[{name: prop_root, type: root}]", ""),
-        ("dotted_person", "[{name: pelvis, type: root}, {name: knee, type: revolute}]", dots),
-    ):
-        session_db.execute(
-            "INSERT INTO skeletons (id, name, yaml_content, created_at) VALUES (?, ?, ?, '2026-01-01')",
-            (sid, sid, f"name: s\njoints: {joints}\n{tracks}\n"),
-        )
-    session_db.commit()
-
-    def resolve(*ids: str) -> str:
-        return resolve_default_tracker_config(session_db, trial_id=trial_id, skeleton_ids=list(ids))
-
-    assert resolve("prop") == DOT_OBJECT_CONFIG_ID
-    for others in (["plain_prop"], ["dotted_person"], ["prop", "dotted_person"]):
-        assert resolve(*others) == BASELINE_CONFIG_ID, others
-    row = session_db.execute(
+    conn = create_session(tmp_path / "s.db")
+    seed_bundled_defaults(conn)
+    row = conn.execute(
         "SELECT * FROM tracker_configs WHERE id = ?", (DOT_OBJECT_CONFIG_ID,)).fetchone()
-    assert (row["measurement_noise_std"], row["outlier_threshold"],
-            row["dot_assignment_gate_mahalanobis"], row["process_noise_std"]) == (5.0, 20.0, 1.0, 0.3)
+    assert (row["is_named"], row["measurement_noise_std"], row["outlier_threshold"],
+            row["dot_assignment_gate_mahalanobis"], row["process_noise_std"]) == (1, 5.0, 20.0, 1.0, 0.3)
 
-    # A default the user set wins.
-    own = seed_baseline_tracker_config(session_db)
-    set_default_tracker_config(session_db, own, trial_id=trial_id)
-    assert resolve("prop") == own
+    _, trial_id = _make_capture_and_trial(conn)
+    conn.execute(
+        "INSERT INTO skeletons (id, name, yaml_content, created_at) VALUES ('prop', 'prop', ?, '2026-01-01')",
+        ("name: s\njoints: [{name: prop_root, type: root}]\n"
+         "input_tracks: [{id: d, type: unlabeled_points}]\n",),
+    )
+    conn.commit()
+    assert resolve_default_tracker_config(
+        conn, trial_id=trial_id, skeleton_ids=["prop"]) == BASELINE_CONFIG_ID
+    conn.close()
 
 
 _SUBJECT_DOT_COLUMNS = [
@@ -677,7 +668,9 @@ def test_an_older_database_gains_the_subject_dot_columns(tmp_path: Path, kind: s
     conn = reopen(path)
     row = conn.execute(
         "SELECT * FROM tracker_configs WHERE id = ?", (BASELINE_CONFIG_ID,)).fetchone()
-    assert [row[c] for c in _SUBJECT_DOT_COLUMNS] == [None] * 6
+    assert [row[c] for c in _SUBJECT_DOT_COLUMNS] == [None] * len(_SUBJECT_DOT_COLUMNS)
+    assert conn.execute(
+        "SELECT 1 FROM tracker_configs WHERE id = ?", (DOT_OBJECT_CONFIG_ID,)).fetchone()
     copy = edit_config(conn, BASELINE_CONFIG_ID, object_dot_noise_std=5.0)
     assert conn.execute(
         "SELECT object_dot_noise_std FROM tracker_configs WHERE id = ?", (copy,)).fetchone()[0] == 5.0

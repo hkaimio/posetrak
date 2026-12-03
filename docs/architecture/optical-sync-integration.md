@@ -895,19 +895,12 @@ or caller-preserving savepoint covers validation, all writes and hydration;
 any refusal or late failure rolls it back. Only copies of recorded imports
 are used for conversion verification.
 
-The integration base is `origin/feature/camera-control-update` (`f447d63`),
-which has session schema 74 and is an ancestor of the feature branch. Policy
-storage uses schema 75 and native detection producer ownership uses schema 76.
-Both migrations are unpublished; the merge owner may renumber or fold them when
-integrating the branch. Refreshed remote refs did not contain the policy
-introduction, and the published optical-wand branch had schema 74 at that check.
-The migration
+Policy storage uses session schema 75 and native detection producer ownership
+uses schema 76. The migration
 installs tables and converts any existing prototype bodies using individual
 statements in the migration owner's transaction. No live path rewrites DDL or
 uses `executescript`. The historical format-column helper is frozen and is not
-an active upgrade path; new conversion code does not call it. The assigned
-version applies to this verified integration lineage, not arbitrary databases
-with a numerically matching `user_version`.
+an active upgrade path; new conversion code does not call it.
 
 ### Database-only transfer fixture and comparison
 

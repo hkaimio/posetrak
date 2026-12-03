@@ -9,11 +9,16 @@ What behaves differently after this update, for someone who used the previous ve
 entry point; an environment that is not updated fails to start it.
 
 **Rebuild the tracker.** Use a `posetrak-tracker` built from the same version as the Python
-applications. A binary in `~/.posetrak/` is used before the one in `optbuild/`, so replace or
-remove an older copy there. An old binary rejects a run whose timing configuration differs from
-the one its person or object data was built on. It also lacks the changes under
-[Tracking](#tracking), and counts [camera numbers](#cameras) in tracker settings differently
-from the applications.
+applications. The command line, the application and the MCP server take the first of: the binary
+you name (`--binary`, the "Tracker binary" field), `$POSETRAK_TRACKER` (set it before starting
+the application), `optbuild/` in the repository, `~/.posetrak/posetrak-tracker`. Before, the copy
+in `~/.posetrak/` came first. Without a build in `optbuild/`, an older installed copy is still
+used. An old binary rejects a run whose timing configuration differs from the one its person or
+object data was built on, and a binary too old to read reflective dots or keypoint candidates is
+refused before it starts on data that has them. It also lacks the changes under
+[Tracking](#tracking), and counts [camera numbers](#cameras) in tracker settings differently from
+the applications. `posetrak-tracker --version` prints its commit and build time, and each
+tracking run records which binary made it.
 
 **Databases are upgraded when first opened, one way.** Older versions refuse an upgraded session
 or registry.
@@ -74,6 +79,12 @@ when neither the trial nor the capture has a default of its own.
 
 ### Results and limits
 
+- When dots are limited to segmentation masks, each dot is now judged with the mask of the video
+  frame it was seen in. Before, a step holding two frames of one camera judged both with the mask
+  of the first, so results can differ in such steps.
+- A tracker configuration, or another record named by id on the command line, is found by exact
+  id, else exact name, else a unique id prefix. A name that is also the start of another name no
+  longer fails as ambiguous.
 - A hand stage that never tracks is no longer stored as complete. The run still finishes; the
   run panel says "Not tracked: …". The tracker log also reports a body that never tracked.
 - Hands of SOMA-77 pose data can be tracked when the skeleton's wrist reference marker belongs
@@ -91,6 +102,9 @@ when neither the trial nor the capture has a default of its own.
 
 ## Video files and detection
 
+- Reflective dot detection on a wand-timed capture runs several videos at a time and needs much
+  memory: on six 4K cameras it peaked at about 14 GB, and at about 21 GB with the background
+  blacklist. The number of videos follows the processor count, not the free memory.
 - Videos are shown and processed upright according to the rotation stated in an MP4 or MOV
   file.
 - Refused with the reason: a mirrored or skewed picture, a rotation that is not a multiple of
@@ -161,6 +175,17 @@ A capture can take its timing and camera positions from a recorded wand; see
 Wand analysis needs the separate `sync-device` decoder package, which `uv sync` does not
 install.
 
+Coded-marker and reflective dot detection, adding dots to a person sequence
+(`sequence add-dots`), dot proposals and review, and the mask filter for dots work on wand
+timing. Dot detection needs one video file per camera.
+
+`posetrak extrinsics set-floor` chooses the floor of a stored wand result again from one or more
+of the times the wand lay still, without a new analysis. Results made before this update have to
+be analysed again first.
+
+A camera calibration calculated from a wand can be applied only to the capture it was calculated
+from. Record the position stops and all takes as one capture, and make the takes trials.
+
 Manual timing is still available. The following do **not** work on a capture with wand timing:
 
 - more than one video file per camera (long recordings split into chapters), for pose detection
@@ -168,11 +193,12 @@ Manual timing is still available. The following do **not** work on a capture wit
 - box video calibration, `trial export-video`, `pose import` (OpenPose JSON), the pose preview
   window and the visualisation tools that read a session's timing;
 - changing which camera a video belongs to: set the cameras before the wand analysis;
-- reflective dot detection, dot review and marker body calibration from a capture; on objects,
-  corner review and correction are available only for chaptered recordings;
+- marker body calibration from a capture (`marker-body calibrate`), `detect import-2d`, and
+  dividing one marker detection run between several objects: detect each object separately;
+- limiting dots to a segmentation mask when finalising an object;
+- corner review and correction on objects, which are available only for chaptered recordings;
 - confirming the persons of a detection run a second time: run detection again on the trial;
 - refreshing stale detections (`detect stale --refresh`);
-- the tracker's segmentation mask filter for dots (`--strict-mask`);
 - segmentations painted before the capture had wand timing: paint them again.
 
 ## Other additions

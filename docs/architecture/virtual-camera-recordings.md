@@ -133,8 +133,7 @@ flattening/resetting their domains. A recording binding is unique per camera/job
 relaxing the current uniqueness check into first-file-wins is prohibited.
 
 Migration `037_camera_recordings.sql` installs schema 77 on top of migration
-036 (schema 76). These migrations are unpublished; the merge owner may renumber
-or fold them before publication. The migration owner runs individual SQL
+036 (schema 76). The migration owner runs individual SQL
 statements inside its own transaction, including the version update and rollback.
 No helper commits or nested executescript transaction.
 The seven tables add capture-to-recording, recording-to-chapter/proof,

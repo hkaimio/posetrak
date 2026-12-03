@@ -101,6 +101,25 @@ markers:
     center: [0.05, 0.4, 0.01]
 ```
 
+**Which way a dot faces.** A camera cannot see a dot on the far side of the prop, and the
+tracker uses the dot's facing direction to leave such dots out. A dot **on a marker's card**
+(within 10 mm of the marker's plane, and no farther from the marker's centre than 1.25 times
+its side) takes that marker's direction. Any other dot, for instance one on a blade or a
+shaft, gets none and is never left out. To give one, add to the dot either
+`same_face_as: <marker name>` or `normal: [x, y, z]`, a direction in the prop's frame,
+pointing away from the surface the dot is glued on. These always win. A wrong direction hides
+the dot from most of the cameras that see it, so leave it out if you are unsure.
+
+```yaml
+  - name: tip_dot
+    type: reflective_dot
+    center: [0.47, -0.02, 0.46]
+    normal: [-0.707, 0.0, 0.707]
+```
+
+A skeleton keeps the directions it was generated with: after changing the body, import it
+again and generate a new skeleton.
+
 **Solve it from several fixed cameras** when the prop is in your normal capture:
 
 ```bash
@@ -396,7 +415,37 @@ posetrak -s session.db track run-persons --trial <trial> \
 - All subjects are stepped together over one time range. The default is where every
   subject's sequence overlaps; `--start-time` and `--end-time` set it explicitly.
 - `--config` gives one tracker configuration to every subject, which is what subjects that
-  share dot detections need: they must agree on the dot settings.
+  share dot detections need: they must agree on the dot settings. To give the dots of props
+  and of persons different settings in such a run, use the settings of each kind, below.
+
+## Tracker settings for dots
+
+A run that tracks only rigid objects with reflective dots uses **(factory defaults, rigid
+objects with dots)** unless the trial or capture has a default of its own, or you choose
+another configuration: measurement noise 5 px, dot assignment gate 1 and outlier threshold
+20. The ordinary factory default is far looser and lets such a prop take unrelated dots, in
+the room or on a person, as its own.
+
+Those are general settings, so they hold for marker corners and keypoints too. In a run with
+persons, set the dots of one kind of subject instead, in a configuration derived from the one
+the run would use:
+
+```bash
+posetrak --session session.db config edit --id factory-defaults \
+    --object-dot-noise-std 5 --object-dot-gate-mahalanobis 1 --object-dot-outlier-threshold 20
+# new tracker_config_id: <config>
+```
+
+A setting you leave out takes the general one. These replace the general settings for dots
+only: an object's marker corners keep `measurement_noise_std` and `outlier_threshold`, so in
+a run with persons a prop does not follow as closely as it does tracked on its own with the
+configuration for rigid objects. Compare both on your footage.
+
+| Setting | Replaces, for reflective dots only |
+|---|---|
+| `person_dot_noise_std`, `object_dot_noise_std` | `measurement_noise_std` (pixels) |
+| `person_dot_gate_mahalanobis`, `object_dot_gate_mahalanobis` | `dot_assignment_gate_mahalanobis` |
+| `person_dot_outlier_threshold`, `object_dot_outlier_threshold` | `outlier_threshold` |
 
 ## Solving a marker body from video
 

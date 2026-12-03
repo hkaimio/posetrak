@@ -152,6 +152,10 @@ def test_migrate_registry_v6_to_v7_catches_up_stale_columns_and_adds_is_named(
         "INSERT INTO tracker_configs (id, name, parent_id, created_at, alpha, is_named) "
         "VALUES ('cfg1', 'old-config', NULL, '2020-01-01', 0.5, 1)"
     )
+    # A v6 registry has no config derived from the baseline, and one would trip the foreign key
+    # of the table rebuild below.
+    from posetrak.db.manage_config import DOT_OBJECT_CONFIG_ID
+    conn.execute("DELETE FROM tracker_configs WHERE id = ?", (DOT_OBJECT_CONFIG_ID,))
     conn.commit()
 
     # Downgrade to a pre-v22 tracker_configs shape (drop every column added

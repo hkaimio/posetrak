@@ -38,6 +38,23 @@ or registry.
 
 ## Tracking
 
+### Marked props
+
+- **A skeleton generated from a marker body gives a reflective dot a facing direction only
+  when the dot is on a marker's card** (within 10 mm of the marker's plane and 1.25 marker
+  sides of its centre) or the body declares one (`same_face_as`, `normal`). Before, every dot
+  took the nearest marker plane's, which hid dots on a blade or a shaft from most of the
+  cameras that saw them. Generate the skeleton again to get the change.
+- **A new tracker configuration, "(factory defaults, rigid objects with dots)"**:
+  measurement noise 5 px, dot assignment gate 1, outlier threshold 20, everything else as the
+  factory default. Choose it for a run that tracks only marked props. It is never preselected
+  and the command line does not use it without `--config`.
+- A tracker configuration can set, separately from the general values, the measurement noise,
+  assignment gate and outlier limit of reflective dots for persons and for objects
+  (`person_dot_*`, `object_dot_*`) and the measurement noise and outlier limit of an object's
+  marker corners (`object_corner_*`), all in `posetrak config edit`. Unset ones take the
+  general value, so existing configurations behave as before.
+
 ### Default settings
 
 `posetrak track run` without `--config` now uses the trial's default configuration, else the

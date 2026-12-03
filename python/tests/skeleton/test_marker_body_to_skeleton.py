@@ -75,7 +75,7 @@ markers:
     up: [0.0, 1.0, 0.0]
   - name: mid_dot
     type: reflective_dot
-    center: [0.0, 0.5, 0.0]
+    center: [0.0, 0.96, 0.0]
 """
 
 _EMPTY_BODY_YAML = "name: test-empty\nunits: meters\nmarkers: []\n"
@@ -185,7 +185,7 @@ def test_aruco_marker_gets_its_own_computed_normal():
         assert np.allclose(m["normal"], [0.0, 0.0, 1.0], atol=1e-9)
 
 
-def test_dot_inherits_the_nearest_tags_normal():
+def test_dot_on_a_tags_card_inherits_its_normal():
     config = load_marker_body_yaml(_MIXED_BODY_WITH_SYMMETRY_YAML)
     doc = generate_prop_skeleton(config)
 
@@ -204,20 +204,10 @@ def test_dot_only_body_has_no_normal_at_all():
 
 
 def test_dot_picks_the_correct_face_even_when_closer_to_the_other_tags_center():
-    # A dot far out along a long, thin two-tag prop must be assigned
-    # whichever tag's *face plane* it actually sits on, even when the
-    # *other* tag's center happens to be nearer in raw 3D distance --
-    # exactly the sword's real dot2/dot6 situation (near the tip, both
-    # tags clustered close together near the handle, tens of cm away) that
-    # motivated using signed plane-distance instead of nearest-center.
-    # Geometry here is deliberately picked so the two heuristics disagree:
-    # tip_dot is 0.9004m from "near"'s center but 0.9101m from "far"'s
-    # (raw distance favors "near"), while its distance along "far"'s own
-    # plane normal is 0.002m against "near"'s 0.028m (plane distance
-    # favors "far", correctly, since a dot at z=-0.028 physically belongs
-    # on the z=-0.03 face, not the z=0 one).
-    yaml_body = """\
-name: test-long-prop
+    # A dot on a thin two-sided card must be assigned the tag whose face plane it is on, even
+    # when the other tag's centre is nearer in raw 3D distance: here "near"'s centre is 0.041 m
+    # away and "far"'s 0.060 m, but the dot lies 2 mm from "far"'s plane and 9 mm from "near"'s.
+    yaml_body = """name: test-two-sided-card
 units: meters
 markers:
   - name: near
@@ -233,18 +223,45 @@ markers:
     dictionary: DICT_4X4_50
     id: "2"
     size: 0.05
-    center: [0.01, -0.01, -0.03]
+    center: [0.0, -0.02, -0.011]
     normal: [0.0, 0.0, -1.0]
     up: [0.0, 1.0, 0.0]
-  - name: tip_dot
+  - name: dot
     type: reflective_dot
-    center: [0.0, 0.9, -0.028]
+    center: [0.0, 0.04, -0.009]
 """
-    config = load_marker_body_yaml(yaml_body)
-    doc = generate_prop_skeleton(config)
+    doc = generate_prop_skeleton(load_marker_body_yaml(yaml_body))
 
-    tip_dot = next(m for m in doc["markers"] if m["name"] == "tip_dot")
-    assert np.allclose(tip_dot["normal"], [0.0, 0.0, -1.0], atol=1e-6)
+    dot = next(m for m in doc["markers"] if m["name"] == "dot")
+    assert np.allclose(dot["normal"], [0.0, 0.0, -1.0], atol=1e-6)
+
+
+@pytest.mark.parametrize("center, on_card", [
+    ([0.0, 0.06, 0.009], True),    # beyond the printed square, still on the card
+    ([0.0, 0.06, 0.011], False),   # off the tag's plane
+    ([0.0, 0.07, 0.0], False),     # in the tag's plane, but past the card
+    ([0.0, 0.9, 0.001], False),    # far out along the prop, close to the plane by chance
+])
+def test_a_dot_off_every_card_gets_no_normal(center, on_card):
+    yaml_body = f"""name: test-card-reach
+units: meters
+markers:
+  - name: card
+    type: aruco
+    dictionary: DICT_4X4_50
+    id: "1"
+    size: 0.05
+    center: [0.0, 0.0, 0.0]
+    normal: [0.0, 0.0, 1.0]
+    up: [0.0, 1.0, 0.0]
+  - name: dot
+    type: reflective_dot
+    center: {center}
+"""
+    doc = generate_prop_skeleton(load_marker_body_yaml(yaml_body))
+
+    dot = next(m for m in doc["markers"] if m["name"] == "dot")
+    assert ("normal" in dot) is on_card
 
 
 def test_explicit_same_face_as_overrides_geometric_inference():

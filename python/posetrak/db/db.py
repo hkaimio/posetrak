@@ -33,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 23
+REGISTRY_SCHEMA_VERSION: Final[int] = 24
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 84
+SESSION_SCHEMA_VERSION: Final[int] = 85
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -327,7 +327,7 @@ def create_registry(path: Path) -> sqlite3.Connection:
 
 
 def seed_bundled_defaults(conn: sqlite3.Connection) -> None:
-    """Seed the bundled default skeletons and baseline tracker config.
+    """Seed the bundled default skeletons and checked-in tracker configs.
 
     create_registry() always calls this. create_session() deliberately
     does *not* -- it's also used internally for exports/round-trips that
@@ -340,8 +340,8 @@ def seed_bundled_defaults(conn: sqlite3.Connection) -> None:
     """
     from posetrak.db.manage_skeleton import seed_default_skeletons
     seed_default_skeletons(conn)
-    from posetrak.db.manage_config import seed_baseline_tracker_config
-    seed_baseline_tracker_config(conn)
+    from posetrak.db.manage_config import seed_dot_object_tracker_config
+    seed_dot_object_tracker_config(conn)  # seeds the baseline, its parent, too
 
 
 def check_registry_file(path: Path) -> None:
@@ -477,6 +477,9 @@ def open_registry(
         actual = 22
     if actual == 22:
         _migrate_registry_v22_to_v23(conn)
+        actual = 23
+    if actual == 23:
+        _migrate_registry_v23_to_v24(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1041,6 +1044,40 @@ def _add_camera_mode_columns(conn: sqlite3.Connection) -> None:
     """Give camera_modes its name and capture settings, and the index that keeps a model's names unique."""
     _add_missing_columns(conn, "camera_modes", [("name", "TEXT"), ("capture_settings", "TEXT")])
     conn.executescript((_DB_DIR / "migrations" / "034_camera_mode_capture_settings.sql").read_text(encoding="utf-8"))
+
+
+def _add_subject_dot_config_columns(conn: sqlite3.Connection) -> None:
+    """Add the settings per subject kind to tracker_configs where they are missing, and the
+    selectable config for rigid objects with dots."""
+    existing = _tracker_config_columns(conn)
+    sql = (_DB_DIR / "migrations" / "045_subject_dot_settings.sql").read_text(encoding="utf-8")
+    for statement in _split_statements(sql):
+        # ALTER TABLE tracker_configs ADD COLUMN <name> <type>;
+        if statement.split()[5] not in existing:
+            conn.execute(statement)
+    from posetrak.db.manage_config import seed_dot_object_tracker_config
+    seed_dot_object_tracker_config(conn)
+
+
+def _migrate_registry_v23_to_v24(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 23 to 24.
+
+    v24 adds the tracker_configs settings per subject kind (mirroring session v84->v85).
+    """
+    _add_subject_dot_config_columns(conn)
+    _set_schema_version(conn, 24)
+    conn.commit()
+
+
+def _migrate_session_v84_to_v85(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 84 to 85.
+
+    v85 adds the tracker_configs settings per subject kind. A configuration from before keeps
+    NULL, which means the general settings.
+    """
+    _add_subject_dot_config_columns(conn)
+    _set_schema_version(conn, 85)
+    conn.commit()
 
 
 def _migrate_registry_v22_to_v23(conn: sqlite3.Connection) -> None:
@@ -3214,6 +3251,9 @@ def open_session(
         actual = 83
     if actual == 83:
         _migrate_session_v83_to_v84(conn)
+        actual = 84
+    if actual == 84:
+        _migrate_session_v84_to_v85(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

@@ -391,6 +391,10 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
         std::vector<double> extra(cost.size(), 0.0);
         double min_extra = 0.0;
         double max_extra = 0.0;
+        // The largest gate of any pair of this camera: the solver's one gate, and the cost of
+        // every pair that failed its own.
+        double camera_gate = 0.0;
+        std::vector<size_t> hopeless;
         size_t const trace_start = tracing ? trace->entries.size() : 0;
         for (int r = 0; r < n_rows; ++r) {
             UnlabeledCandidate const& row_cand = candidates[static_cast<size_t>(r)];
@@ -401,6 +405,12 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                 Eigen::Vector2d const diff = cand_pos - pred.position;
                 Eigen::Matrix2d covariance = pred.covariance;
                 double nll_extra = 0.0;
+                double pair_gate = gate_mahalanobis;
+                if (row_cand.keypoint_idx < 0) {
+                    if (auto const it = context.subject_dot.find(col.subject_id);
+                        it != context.subject_dot.end())
+                        pair_gate = it->second.gate_mahalanobis.value_or(gate_mahalanobis);
+                }
                 if (row_cand.keypoint_idx >= 0) {
                     // A keypoint's detection error is not part of the state's uncertainty: add it
                     // the way the filter's innovation covariance does for a fixed observation.
@@ -463,14 +473,17 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                 // that camera at all). Clamping removes the incentive: every hopeless pairing
                 // now costs the same regardless of which specific row it lands on, so the
                 // solver has nothing left to gain by disturbing a pairing that already beats
-                // the gate on its own merits.
-                if (mahal_sq > gate_mahalanobis && mahal_sq < kExcludedCost) {
-                    mahal_sq = gate_mahalanobis + 1.0;
-                }
+                // the gate on its own merits. Subjects may have different gates; the shared cost is
+                // set once the largest is known, below.
                 size_t const cell =
                     static_cast<size_t>(r) * static_cast<size_t>(n_cols) + static_cast<size_t>(c);
                 cost[cell] = mahal_sq;
-                if (nll_extra != 0.0 && mahal_sq <= gate_mahalanobis) {
+                if (mahal_sq < kExcludedCost) {
+                    camera_gate = std::max(camera_gate, pair_gate);
+                    if (mahal_sq > pair_gate)
+                        hopeless.push_back(cell);
+                }
+                if (nll_extra != 0.0 && mahal_sq <= pair_gate) {
                     extra[cell] = nll_extra;
                     min_extra = std::min(min_extra, nll_extra);
                     max_extra = std::max(max_extra, nll_extra);
@@ -478,15 +491,20 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             }
         }
 
+        if (camera_gate == 0.0)
+            camera_gate = gate_mahalanobis;
+        for (size_t const cell : hopeless)
+            cost[cell] = camera_gate + 1.0;
+
         // The gate above tested the distance alone. The extra terms can be negative, and the solver
         // takes non-negative costs below one gate: shift every pair that passed by the smallest
         // extra and widen the gate by the spread, so the pairs that passed stay below the gate and
         // the hopeless and excluded ones above it. Without keypoint candidates both are zero and
         // the matrix is untouched.
-        double const solver_gate = gate_mahalanobis + (max_extra - min_extra);
-        if (solver_gate != gate_mahalanobis) {
+        double const solver_gate = camera_gate + (max_extra - min_extra);
+        if (solver_gate != camera_gate) {
             for (size_t i = 0; i < cost.size(); ++i) {
-                if (cost[i] <= gate_mahalanobis)
+                if (cost[i] <= camera_gate)
                     cost[i] += extra[i] - min_extra;
                 else if (cost[i] < kExcludedCost)
                     cost[i] = solver_gate + 1.0;
@@ -561,6 +579,19 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             // alone should dominate Observation::measurement_noise_std(). (A keypoint candidate
             // keeps the crop scale set above.)
 
+            // The subject's own dot noise and outlier limit, where it has them.
+            double dot_noise_std = calib_noise_std;
+            if (cand.keypoint_idx < 0) {
+                if (auto const it = context.subject_dot.find(col.subject_id);
+                    it != context.subject_dot.end()) {
+                    obs.outlier_threshold_override = it->second.outlier_threshold.value_or(0.0);
+                    if (it->second.noise_std) {
+                        dot_noise_std = *it->second.noise_std;
+                        obs.noise_std_override = dot_noise_std;
+                    }
+                }
+            }
+
             // Motion-blur streak (dot_blob_detector.py's elongated-blob
             // acceptance path): its centroid is genuinely less precise than
             // a round dot's, roughly in proportion to how far the dot moved
@@ -576,7 +607,7 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             // round dot, where major_axis == minor_axis.
             double const elongation = cand.major_axis - cand.minor_axis;
             if (elongation > 1.0) {
-                obs.noise_std_override = calib_noise_std + elongation / std::sqrt(12.0);
+                obs.noise_std_override = dot_noise_std + elongation / std::sqrt(12.0);
             }
             // Per-camera trust: scales whatever noise this observation would otherwise
             // get (the streak-inflated value above, or the base calibration noise), not
@@ -585,7 +616,7 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             // this camera) leaves noise_std_override exactly as set above.
             if (camera_noise_scale != 1.0) {
                 double const base =
-                    obs.noise_std_override > 0.0 ? obs.noise_std_override : calib_noise_std;
+                    obs.noise_std_override > 0.0 ? obs.noise_std_override : dot_noise_std;
                 obs.noise_std_override = base * camera_noise_scale;
             }
 
@@ -640,6 +671,8 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                                     vel_obs.prev_position = cand.position - frame_equiv_disp;
                                     vel_obs.crop_scale = 0.0;
                                     vel_obs.noise_std_override = streak_config.velocity_noise_std;
+                                    vel_obs.outlier_threshold_override =
+                                        obs.outlier_threshold_override;
                                     if (camera_noise_scale != 1.0) {
                                         vel_obs.noise_std_override *= camera_noise_scale;
                                     }
@@ -781,6 +814,13 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
 
     DotAssignmentContext context;
     context.gate_mahalanobis = config.dot_assignment_gate_mahalanobis;
+    // Each subject's own, from its tracker's config: unlike the settings read from *config*, they
+    // may differ between the subjects of one solve.
+    for (auto const& subject : subjects) {
+        SubjectDotSettings const& own = subject.tracker->config().subject_dot();
+        if (own.noise_std || own.gate_mahalanobis || own.outlier_threshold)
+            context.subject_dot[subject.subject_id] = own;
+    }
     context.frame_idx = frame_idx;
     context.timestamp = timestamp;
     context.calib_noise_std = config.calib_noise_std;

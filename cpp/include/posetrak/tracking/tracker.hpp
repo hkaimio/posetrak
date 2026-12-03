@@ -113,6 +113,9 @@ class Tracker {
             std::unordered_map<int, Camera> const& cameras,
             TrackerConfig const& config = TrackerConfig{});
 
+    /// @brief The configuration this Tracker was constructed with.
+    TrackerConfig const& config() const { return config_; }
+
     /**
      * @brief The calibrated cameras this Tracker was constructed against.
      *

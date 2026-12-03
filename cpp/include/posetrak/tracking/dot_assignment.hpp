@@ -175,6 +175,10 @@ struct DotAssignmentContext {
     /// chi-squared 99% for 2 DOF). A pairing above it is dropped, not forced
     /// ("ambiguity policy: drop, don't guess", marker-detection-analysis.md).
     double gate_mahalanobis = 9.21;
+    /// Dot settings of the subjects that have their own (subject_id -> settings); a dot of any
+    /// other subject, and every keypoint candidate, takes gate_mahalanobis, calib_noise_std and
+    /// the filter's outlier threshold.
+    std::unordered_map<int, SubjectDotSettings> subject_dot;
     int frame_idx = 0;       ///< Stamped onto every resolved Observation.
     double timestamp = 0.0;  ///< Stamped onto every resolved Observation.
     /// Base calibration noise (TrackerConfig::calib_noise_std) a resolved

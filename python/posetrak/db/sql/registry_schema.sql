@@ -311,7 +311,25 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     -- its best score on its own.
     kp_choice_switch_penalty          REAL,
     -- Box heights between consecutive frames above which a move of the pick counts as a change; NULL = 0.04.
-    kp_choice_jump_box                REAL
+    kp_choice_jump_box                REAL,
+    -- Added in schema migration v85 (session)/v24 (registry): settings of reflective dots by the kind of the
+    -- tracked subject, a person or a capture object (the sequence's detection run names an object). Only dots read
+    -- them: keypoints, coded-marker corners and keypoint candidates keep the general settings. Unlike the general
+    -- dot settings, they may differ between subjects that share one dot assignment.
+    -- Measurement noise of a person's assigned dots, pixels in the original video (a streak's elongation is added
+    -- and dot_camera_noise_scale multiplies it); NULL = measurement_noise_std.
+    person_dot_noise_std              REAL,
+    -- Chi-square gate on the assignment cost of a person's dots; NULL = dot_assignment_gate_mahalanobis.
+    person_dot_gate_mahalanobis       REAL,
+    -- Outlier limit of a person's assigned dots, in the units of outlier_threshold; NULL = outlier_threshold.
+    person_dot_outlier_threshold      REAL,
+    -- Measurement noise of an object's assigned dots, pixels in the original video, as person_dot_noise_std;
+    -- NULL = measurement_noise_std.
+    object_dot_noise_std              REAL,
+    -- Chi-square gate on the assignment cost of an object's dots; NULL = dot_assignment_gate_mahalanobis.
+    object_dot_gate_mahalanobis       REAL,
+    -- Outlier limit of an object's assigned dots, in the units of outlier_threshold; NULL = outlier_threshold.
+    object_dot_outlier_threshold      REAL
 );
 
 -- Added in schema migration v37: hierarchical body/hand solver -- per-stage

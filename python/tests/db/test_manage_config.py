@@ -611,6 +611,79 @@ def test_resolve_default_tracker_config_falls_back_to_baseline(
     ).fetchone()[0] == 1
 
 
+def test_resolve_default_tracker_config_picks_the_dot_object_default_for_marked_props_alone(
+    session_db: sqlite3.Connection,
+) -> None:
+    from posetrak.db.manage_config import DOT_OBJECT_CONFIG_ID
+
+    _, trial_id = _make_capture_and_trial(session_db)
+    dots = "input_tracks: [{id: d, type: unlabeled_points}]"
+    for sid, joints, tracks in (
+        ("prop", "[{name: prop_root, type: root}]", dots),
+        ("plain_prop", "[{name: prop_root, type: root}]", ""),
+        ("dotted_person", "[{name: pelvis, type: root}, {name: knee, type: revolute}]", dots),
+    ):
+        session_db.execute(
+            "INSERT INTO skeletons (id, name, yaml_content, created_at) VALUES (?, ?, ?, '2026-01-01')",
+            (sid, sid, f"name: s\njoints: {joints}\n{tracks}\n"),
+        )
+    session_db.commit()
+
+    def resolve(*ids: str) -> str:
+        return resolve_default_tracker_config(session_db, trial_id=trial_id, skeleton_ids=list(ids))
+
+    assert resolve("prop") == DOT_OBJECT_CONFIG_ID
+    for others in (["plain_prop"], ["dotted_person"], ["prop", "dotted_person"]):
+        assert resolve(*others) == BASELINE_CONFIG_ID, others
+    row = session_db.execute(
+        "SELECT * FROM tracker_configs WHERE id = ?", (DOT_OBJECT_CONFIG_ID,)).fetchone()
+    assert (row["measurement_noise_std"], row["outlier_threshold"],
+            row["dot_assignment_gate_mahalanobis"], row["process_noise_std"]) == (5.0, 20.0, 1.0, 0.3)
+
+    # A default the user set wins.
+    own = seed_baseline_tracker_config(session_db)
+    set_default_tracker_config(session_db, own, trial_id=trial_id)
+    assert resolve("prop") == own
+
+
+_SUBJECT_DOT_COLUMNS = [
+    f"{kind}_dot_{name}" for kind in ("person", "object")
+    for name in ("noise_std", "gate_mahalanobis", "outlier_threshold")
+]
+
+
+@pytest.mark.parametrize("kind, old", [("session", 84), ("registry", 23)])
+def test_an_older_database_gains_the_subject_dot_columns(tmp_path: Path, kind: str, old: int) -> None:
+    from posetrak.db.db import create_registry, create_session, open_registry, open_session
+
+    create, reopen = ((create_session, open_session) if kind == "session"
+                      else (create_registry, open_registry))
+    path = tmp_path / "old.db"
+    conn = create(path)
+    seed_baseline_tracker_config(conn)
+    # Rebuild tracker_configs without the columns: SQLite's DROP COLUMN cannot rewrite a table
+    # definition whose last column is followed by comments.
+    kept = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)")
+                     if r[1] not in _SUBJECT_DOT_COLUMNS)
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"CREATE TABLE older AS SELECT {kept} FROM tracker_configs")
+    conn.execute("DROP TABLE tracker_configs")
+    conn.execute("ALTER TABLE older RENAME TO tracker_configs")
+    conn.execute(f"PRAGMA user_version = {old}")
+    conn.commit()
+    conn.close()
+
+    conn = reopen(path)
+    row = conn.execute(
+        "SELECT * FROM tracker_configs WHERE id = ?", (BASELINE_CONFIG_ID,)).fetchone()
+    assert [row[c] for c in _SUBJECT_DOT_COLUMNS] == [None] * 6
+    copy = edit_config(conn, BASELINE_CONFIG_ID, object_dot_noise_std=5.0)
+    assert conn.execute(
+        "SELECT object_dot_noise_std FROM tracker_configs WHERE id = ?", (copy,)).fetchone()[0] == 5.0
+    conn.close()
+
+
 def test_resolve_default_tracker_config_picks_the_hierarchical_default_for_hand_groups(
     session_db: sqlite3.Connection,
 ) -> None:

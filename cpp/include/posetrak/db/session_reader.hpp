@@ -305,6 +305,10 @@ class SessionReader {
     /// @return SequenceInfo with start and end timestamps
     SequenceInfo load_sequence_info(std::string const& sequence_id);
 
+    /// @brief True when the sequence's detection run was made for a capture object, false for a
+    /// person's sequence (and for one without a detection run)
+    bool sequence_tracks_object(std::string const& sequence_id);
+
     /// @brief Load key IDs (session, extrinsic calibration, sync config) for a sequence
     /// @param sequence_id Primary key of the pose_observation_sequences record
     /// @return SequenceMetadata containing associated IDs

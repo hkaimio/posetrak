@@ -234,7 +234,10 @@ static void create_fixture_db() {
             kp_choice_skip_camera_ids TEXT, kp_strict_filter INTEGER,
             kp_strict_filter_window_frames INTEGER, kp_strict_filter_min_fraction REAL,
             kp_mask_term_weight REAL, kp_mask_term_window_s REAL, kp_mask_term_classes TEXT, kp_strict_filter_classes TEXT,
-            kp_choice_switch_penalty REAL, kp_choice_jump_box REAL
+            kp_choice_switch_penalty REAL, kp_choice_jump_box REAL,
+            person_dot_noise_std REAL, person_dot_gate_mahalanobis REAL,
+            person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
+            object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL
         );
     )");
 
@@ -451,6 +454,14 @@ static void create_fixture_db() {
              "kp_choice_switch_penalty,kp_choice_jump_box) "
              "VALUES ('tc_win','window','2024-01-01',120.0,1,'window',1.5,0.5,0.4,0.1,2,'[3,4]',"
              "1,8,0.6,0.3,2.5,'body,feet','body,hands',0.7,0.06);");
+
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,person_dot_noise_std,"
+             "object_dot_gate_mahalanobis,object_dot_outlier_threshold) "
+             "VALUES ('tc_dots','per kind','2024-01-01',120.0,3.0,1.0,20.0);");
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,object_dot_noise_std) "
+             "VALUES ('tc_bad_dots','zero noise','2024-01-01',120.0,0.0);");
 
     // Pose observation sequence
     exec_sql(db,
@@ -956,6 +967,53 @@ TEST_CASE("SessionReader load_tracker_config reads the parent stage's joint grou
     REQUIRE(reader.load_tracker_config("tc1").tracker.active_joint_groups.empty());
     REQUIRE(reader.load_tracker_config("tc_main").tracker.active_joint_groups ==
             std::vector<std::string>{"main"});
+}
+
+TEST_CASE("SessionReader load_tracker_config reads the dot settings of each subject kind",
+          "[session_reader]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+
+    auto const plain = reader.load_tracker_config("tc1").tracker;
+    for (auto const* dot : {&plain.person_dot, &plain.object_dot}) {
+        REQUIRE_FALSE(dot->noise_std.has_value());
+        REQUIRE_FALSE(dot->gate_mahalanobis.has_value());
+        REQUIRE_FALSE(dot->outlier_threshold.has_value());
+    }
+
+    auto config = reader.load_tracker_config("tc_dots").tracker;
+    REQUIRE(config.subject_dot().noise_std == 3.0);  // a person unless said otherwise
+    REQUIRE_FALSE(config.subject_dot().gate_mahalanobis.has_value());
+    config.subject_is_object = true;
+    REQUIRE_FALSE(config.subject_dot().noise_std.has_value());
+    REQUIRE(config.subject_dot().gate_mahalanobis == 1.0);
+    REQUIRE(config.subject_dot().outlier_threshold == 20.0);
+
+    REQUIRE_THROWS(reader.load_tracker_config("tc_bad_dots"));
+}
+
+TEST_CASE("SessionReader sequence_tracks_object follows the detection run's capture object",
+          "[session_reader]") {
+    auto const path = std::filesystem::temp_directory_path() / "posetrak_test_subject_kind.db";
+    std::filesystem::remove(path);
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db, "CREATE TABLE detection_runs (id TEXT PRIMARY KEY, capture_object_id TEXT);");
+    exec_sql(
+        db,
+        "CREATE TABLE pose_observation_sequences (id TEXT PRIMARY KEY, detection_run_id TEXT);");
+    exec_sql(db, "INSERT INTO detection_runs VALUES ('dr_person', NULL), ('dr_object', 'sword');");
+    exec_sql(db,
+             "INSERT INTO pose_observation_sequences VALUES ('p','dr_person'), ('o','dr_object'),"
+             " ('none', NULL);");
+    sqlite3_close(db);
+    {
+        SessionReader reader(path.string());
+        REQUIRE(reader.sequence_tracks_object("o"));
+        REQUIRE_FALSE(reader.sequence_tracks_object("p"));
+        REQUIRE_FALSE(reader.sequence_tracks_object("none"));
+    }
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("SessionReader load_tracker_config reads kp_candidates_enabled", "[session_reader]") {

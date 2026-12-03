@@ -34,6 +34,19 @@ struct VelocityNoiseScope {
     double vel_ref = 1.0;                  ///< Reference velocity (rad/s).
 };
 
+/// @brief Dot settings of one kind of subject (person or object). An unset member takes the
+/// general setting.
+struct SubjectDotSettings {
+    /// Measurement noise of an assigned dot, pixels in the original video; unset =
+    /// TrackerConfig::calib_noise_std. A streak's elongation is still added to it, and
+    /// TrackerConfig::dot_camera_noise_scale still multiplies it.
+    std::optional<double> noise_std;
+    /// unset = TrackerConfig::dot_assignment_gate_mahalanobis
+    std::optional<double> gate_mahalanobis;
+    /// Outlier limit of an assigned dot; unset = TrackerConfig::outlier_threshold.
+    std::optional<double> outlier_threshold;
+};
+
 /**
  * @brief Configuration parameters for Tracker
  */
@@ -95,6 +108,18 @@ struct TrackerConfig {
     /// could otherwise have used. Same chi-squared-threshold units and
     /// 2-DOF convention as outlier_threshold's own default.
     double dot_assignment_gate_mahalanobis = 9.21;  ///< Chi-squared threshold (99% for 2-DOF)
+
+    /// @brief Dot settings that replace the general ones when this config tracks a person, or an
+    /// object (a rigid prop). Only reflective dots read them: keypoints, coded-marker corners and
+    /// keypoint candidates keep the general settings.
+    SubjectDotSettings person_dot;
+    SubjectDotSettings object_dot;
+    /// The tracked subject is a capture object. Set from the subject's observation sequence,
+    /// not stored with a config.
+    bool subject_is_object = false;
+    SubjectDotSettings const& subject_dot() const {
+        return subject_is_object ? object_dot : person_dot;
+    }
 
     /// @brief Divides a candidate-to-slot pairing's squared-Mahalanobis cost when the
     /// candidate's own tracklet_id (dot_tracklet.MotionGatedLinker) matches the

@@ -2060,3 +2060,78 @@ TEST_CASE("SegmentationMaskModifier: each candidate is judged with the mask of i
         REQUIRE(modifier.apply(make_slot(0, 0, 7, pred), cand, context).exclude == excluded);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Dot settings of one subject (DotAssignmentContext::subject_dot).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("resolve_dot_assignment: each subject's dots pass its own gate", "[dot_assignment]") {
+    // Each candidate lies 4 px from its slot (std 2 px): squared Mahalanobis distance 4.
+    SubjectDotPredictions person{0, {}};
+    person.predictions_by_camera[0][1] = make_prediction(100.0, 200.0);
+    SubjectDotPredictions object{1, {}};
+    object.predictions_by_camera[0][2] = make_prediction(500.0, 200.0);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {make_candidate(0, 104.0, 200.0), make_candidate(0, 504.0, 200.0)};
+
+    DotAssignmentContext context = make_context();  // general gate 9.21
+    context.subject_dot[1].gate_mahalanobis = 1.0;
+    auto result = resolve_dot_assignment({person, object}, candidates, context);
+    REQUIRE(result[0].resolved.size() == 1);
+    REQUIRE(result[1].resolved.empty());
+
+    // A looser gate of its own, with the general one tight.
+    context.gate_mahalanobis = 1.0;
+    context.subject_dot[1].gate_mahalanobis = 9.21;
+    result = resolve_dot_assignment({person, object}, candidates, context);
+    REQUIRE(result[0].resolved.empty());
+    REQUIRE(result[1].resolved.size() == 1);
+}
+
+TEST_CASE("resolve_dot_assignment: a tight-gated slot does not take a candidate past its gate",
+          "[dot_assignment]") {
+    // One candidate, squared distance 4 from the object's slot and 6.25 from the person's. The
+    // object's is nearer but fails its gate, so the person's slot gets it.
+    SubjectDotPredictions person{0, {}};
+    person.predictions_by_camera[0][1] = make_prediction(109.0, 200.0);
+    SubjectDotPredictions object{1, {}};
+    object.predictions_by_camera[0][2] = make_prediction(100.0, 200.0);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {make_candidate(0, 104.0, 200.0)};
+
+    DotAssignmentContext context = make_context();
+    context.subject_dot[1].gate_mahalanobis = 1.0;
+    auto result = resolve_dot_assignment({person, object}, candidates, context);
+    REQUIRE(result[0].resolved.size() == 1);
+    REQUIRE(result[1].resolved.empty());
+}
+
+TEST_CASE("resolve_dot_assignment: a subject's dot noise and outlier limit mark its observations",
+          "[dot_assignment]") {
+    SubjectDotPredictions person{0, {}};
+    person.predictions_by_camera[0][1] = make_prediction(100.0, 200.0);
+    SubjectDotPredictions object{1, {}};
+    object.predictions_by_camera[0][2] = make_prediction(500.0, 200.0);
+    object.predictions_by_camera[0][3] = make_prediction(900.0, 200.0);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {make_candidate(0, 100.0, 200.0), make_candidate(0, 500.0, 200.0),
+                     make_streak_candidate(0, 900.0, 200.0, 6.0, 1.0, 0.0)};
+
+    DotAssignmentContext context = make_context();
+    context.calib_noise_std = 25.0;
+    context.subject_dot[1].noise_std = 5.0;
+    context.subject_dot[1].outlier_threshold = 20.0;
+    context.dot_camera_noise_scale[0] = 2.0;
+    auto result = resolve_dot_assignment({person, object}, candidates, context);
+
+    REQUIRE(result[0].resolved.size() == 1);
+    CHECK(result[0].resolved[0].noise_std_override == Catch::Approx(50.0));
+    CHECK(result[0].resolved[0].outlier_threshold_override == 0.0);
+
+    REQUIRE(result[1].resolved.size() == 2);
+    for (Observation const& obs : result[1].resolved) {
+        double const expected = obs.marker_id == 2 ? 10.0 : 2.0 * (5.0 + 6.0 / std::sqrt(12.0));
+        CHECK(obs.noise_std_override == Catch::Approx(expected));
+        CHECK(obs.outlier_threshold_override == 20.0);
+    }
+}

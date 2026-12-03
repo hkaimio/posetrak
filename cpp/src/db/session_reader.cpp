@@ -578,7 +578,9 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
         "       kp_choice_gamma, kp_choice_rounds, kp_choice_skip_camera_ids, kp_strict_filter,"
         "       kp_strict_filter_window_frames, kp_strict_filter_min_fraction, kp_mask_term_weight,"
         "       kp_mask_term_window_s, kp_mask_term_classes, kp_strict_filter_classes,"
-        "       kp_choice_switch_penalty, kp_choice_jump_box"
+        "       kp_choice_switch_penalty, kp_choice_jump_box,"
+        "       person_dot_noise_std, person_dot_gate_mahalanobis, person_dot_outlier_threshold,"
+        "       object_dot_noise_std, object_dot_gate_mahalanobis, object_dot_outlier_threshold"
         " FROM tracker_configs WHERE id = ?");
     sqlite3_bind_text(stmt.ptr, 1, config_id.c_str(), -1, SQLITE_STATIC);
 
@@ -890,6 +892,25 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
         apply_real(88, choice.jump_box);
     }
 
+    {
+        auto positive = [&](int col, std::optional<double>& field) {
+            if (sqlite3_column_type(stmt.ptr, col) == SQLITE_NULL)
+                return;
+            double const value = sqlite3_column_double(stmt.ptr, col);
+            if (!(value > 0.0))
+                throw std::runtime_error(std::string("tracker_configs.") +
+                                         sqlite3_column_name(stmt.ptr, col) +
+                                         " must be above 0 or NULL");
+            field = value;
+        };
+        int col = 89;
+        for (SubjectDotSettings* dot : {&out.tracker.person_dot, &out.tracker.object_dot}) {
+            positive(col++, dot->noise_std);
+            positive(col++, dot->gate_mahalanobis);
+            positive(col++, dot->outlier_threshold);
+        }
+    }
+
     // active_joint_groups: stored as a JSON string array, e.g. ["main"]; NULL or [] tracks the
     // whole skeleton.
     if (sqlite3_column_type(stmt.ptr, 69) != SQLITE_NULL) {
@@ -998,6 +1019,23 @@ SequenceInfo SessionReader::load_sequence_info(std::string const& sequence_id) {
 }
 
 // ---------------------------------------------------------------------------
+
+bool SessionReader::sequence_tracks_object(std::string const& sequence_id) {
+    // A database without detection runs or capture objects has no object sequences.
+    sqlite3_stmt* stmt = nullptr;
+    char const* sql =
+        "SELECT dr.capture_object_id IS NOT NULL"
+        " FROM pose_observation_sequences pos"
+        " JOIN detection_runs dr ON dr.id = pos.detection_run_id"
+        " WHERE pos.id = ?";
+    bool object = false;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, sequence_id.c_str(), -1, SQLITE_STATIC);
+        object = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) != 0;
+    }
+    sqlite3_finalize(stmt);
+    return object;
+}
 
 SequenceMetadata SessionReader::load_sequence_metadata(std::string const& sequence_id) {
     Stmt stmt(db_,

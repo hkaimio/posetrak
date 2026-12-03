@@ -285,6 +285,7 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     }
     auto db_cfg = reader.load_tracker_config(full_config_id);
     ctx->tracker_config = db_cfg.tracker;
+    ctx->tracker_config.subject_is_object = reader.sequence_tracks_object(full_sequence_id);
     ctx->tracker_fps = db_cfg.tracker_fps;
 
     // Apply active_joint_groups override from CLI

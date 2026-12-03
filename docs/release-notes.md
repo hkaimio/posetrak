@@ -128,6 +128,8 @@ when neither the trial nor the capture has a default of its own.
 
 ## Video files and detection
 
+- The marker catalog expects the front shoulder markers (`clavicle_R`/`clavicle_L`) half way
+  along the collarbone, not at its inner end.
 - Reflective dots: `detect run --dot-mask-segmentation <segmentation>` builds the background of
   the fixed-light filter only from sampled frames in which the segmented subject does not cover the
   pixel, so that a subject standing still no longer loses their own markers to it. Without the

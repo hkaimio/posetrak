@@ -314,8 +314,8 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     kp_choice_jump_box                REAL,
     -- Added in schema migration v85 (session)/v24 (registry): settings of reflective dots by the kind of the
     -- tracked subject, a person or a capture object (the sequence's detection run names an object). Only dots read
-    -- them: keypoints, coded-marker corners and keypoint candidates keep the general settings. Unlike the general
-    -- dot settings, they may differ between subjects that share one dot assignment.
+    -- the *_dot_* columns. Unlike the general dot settings, they may differ between subjects that share one dot
+    -- assignment.
     -- Measurement noise of a person's assigned dots, pixels in the original video (a streak's elongation is added
     -- and dot_camera_noise_scale multiplies it); NULL = measurement_noise_std.
     person_dot_noise_std              REAL,
@@ -329,7 +329,13 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     -- Chi-square gate on the assignment cost of an object's dots; NULL = dot_assignment_gate_mahalanobis.
     object_dot_gate_mahalanobis       REAL,
     -- Outlier limit of an object's assigned dots, in the units of outlier_threshold; NULL = outlier_threshold.
-    object_dot_outlier_threshold      REAL
+    object_dot_outlier_threshold      REAL,
+    -- Measurement noise of an object's labelled marker points (coded-marker corners), pixels in the original video;
+    -- it replaces measurement_noise_std in the noise formula; NULL = measurement_noise_std.
+    object_corner_noise_std           REAL,
+    -- Outlier limit of an object's labelled marker points, in the units of outlier_threshold;
+    -- NULL = outlier_threshold.
+    object_corner_outlier_threshold   REAL
 );
 
 -- Added in schema migration v37: hierarchical body/hand solver -- per-stage

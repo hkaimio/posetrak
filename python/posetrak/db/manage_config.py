@@ -340,8 +340,8 @@ def skeleton_has_hand_stages(conn: sqlite3.Connection, skeleton_id: str) -> bool
 #: Checked-in config to choose for a run that tracks only rigid objects with reflective dots: the
 #: baseline with tight settings. With the baseline's loose ones a marked prop takes unrelated dots
 #: as inliers, rejects its coded-marker corners and drifts for seconds. The values are the general
-#: ones, so they hold for every subject of a run; a run with persons wants the object_dot_*
-#: settings instead. Never resolved as a default.
+#: ones, so they hold for every subject of a run; a run with persons wants the object_dot_* and
+#: object_corner_* settings instead. Never resolved as a default.
 DOT_OBJECT_CONFIG_ID = "factory-defaults-dot-objects"
 DOT_OBJECT_CONFIG_NAME = "(factory defaults, rigid objects with dots)"
 DOT_OBJECT_OVERRIDES: dict[str, object] = {

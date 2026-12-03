@@ -640,7 +640,7 @@ def test_the_dot_object_config_is_selectable_but_never_the_resolved_default(
 _SUBJECT_DOT_COLUMNS = [
     f"{kind}_dot_{name}" for kind in ("person", "object")
     for name in ("noise_std", "gate_mahalanobis", "outlier_threshold")
-]
+] + ["object_corner_noise_std", "object_corner_outlier_threshold"]
 
 
 @pytest.mark.parametrize("kind, old", [("session", 84), ("registry", 23)])

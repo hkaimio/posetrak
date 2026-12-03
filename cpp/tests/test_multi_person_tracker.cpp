@@ -250,7 +250,8 @@ void create_fixture_db(fs::path const& path, int num_frames, double dt) {
             kp_strict_filter_classes TEXT, kp_choice_switch_penalty REAL, kp_choice_jump_box REAL,
             person_dot_noise_std REAL, person_dot_gate_mahalanobis REAL,
             person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
-            object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL
+            object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
+            object_corner_noise_std REAL, object_corner_outlier_threshold REAL
         );
     )");
     exec_sql(db, R"(

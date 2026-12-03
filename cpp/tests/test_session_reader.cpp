@@ -237,7 +237,8 @@ static void create_fixture_db() {
             kp_choice_switch_penalty REAL, kp_choice_jump_box REAL,
             person_dot_noise_std REAL, person_dot_gate_mahalanobis REAL,
             person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
-            object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL
+            object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
+            object_corner_noise_std REAL, object_corner_outlier_threshold REAL
         );
     )");
 
@@ -457,8 +458,9 @@ static void create_fixture_db() {
 
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,person_dot_noise_std,"
-             "object_dot_gate_mahalanobis,object_dot_outlier_threshold) "
-             "VALUES ('tc_dots','per kind','2024-01-01',120.0,3.0,1.0,20.0);");
+             "object_dot_gate_mahalanobis,object_dot_outlier_threshold,object_corner_noise_std,"
+             "object_corner_outlier_threshold) "
+             "VALUES ('tc_dots','per kind','2024-01-01',120.0,3.0,1.0,20.0,4.0,15.0);");
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,object_dot_noise_std) "
              "VALUES ('tc_bad_dots','zero noise','2024-01-01',120.0,0.0);");
@@ -988,6 +990,10 @@ TEST_CASE("SessionReader load_tracker_config reads the dot settings of each subj
     REQUIRE_FALSE(config.subject_dot().noise_std.has_value());
     REQUIRE(config.subject_dot().gate_mahalanobis == 1.0);
     REQUIRE(config.subject_dot().outlier_threshold == 20.0);
+    REQUIRE(config.object_corner_noise_std == 4.0);
+    REQUIRE(config.object_corner_outlier_threshold == 15.0);
+    REQUIRE_FALSE(plain.object_corner_noise_std.has_value());
+    REQUIRE_FALSE(plain.object_corner_outlier_threshold.has_value());
 
     REQUIRE_THROWS(reader.load_tracker_config("tc_bad_dots"));
 }

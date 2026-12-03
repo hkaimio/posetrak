@@ -580,7 +580,8 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
         "       kp_mask_term_window_s, kp_mask_term_classes, kp_strict_filter_classes,"
         "       kp_choice_switch_penalty, kp_choice_jump_box,"
         "       person_dot_noise_std, person_dot_gate_mahalanobis, person_dot_outlier_threshold,"
-        "       object_dot_noise_std, object_dot_gate_mahalanobis, object_dot_outlier_threshold"
+        "       object_dot_noise_std, object_dot_gate_mahalanobis, object_dot_outlier_threshold,"
+        "       object_corner_noise_std, object_corner_outlier_threshold"
         " FROM tracker_configs WHERE id = ?");
     sqlite3_bind_text(stmt.ptr, 1, config_id.c_str(), -1, SQLITE_STATIC);
 
@@ -909,6 +910,8 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
             positive(col++, dot->gate_mahalanobis);
             positive(col++, dot->outlier_threshold);
         }
+        positive(col++, out.tracker.object_corner_noise_std);
+        positive(col++, out.tracker.object_corner_outlier_threshold);
     }
 
     // active_joint_groups: stored as a JSON string array, e.g. ["main"]; NULL or [] tracks the

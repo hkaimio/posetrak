@@ -110,10 +110,14 @@ struct TrackerConfig {
     double dot_assignment_gate_mahalanobis = 9.21;  ///< Chi-squared threshold (99% for 2-DOF)
 
     /// @brief Dot settings that replace the general ones when this config tracks a person, or an
-    /// object (a rigid prop). Only reflective dots read them: keypoints, coded-marker corners and
-    /// keypoint candidates keep the general settings.
+    /// object (a rigid prop). Only reflective dots read them.
     SubjectDotSettings person_dot;
     SubjectDotSettings object_dot;
+    /// @brief Measurement noise (pixels in the original video) and outlier limit of an object's
+    /// labelled marker points, such as coded-marker corners; unset = calib_noise_std and
+    /// outlier_threshold. A person's observations always take those.
+    std::optional<double> object_corner_noise_std;
+    std::optional<double> object_corner_outlier_threshold;
     /// The tracked subject is a capture object. Set from the subject's observation sequence,
     /// not stored with a config.
     bool subject_is_object = false;

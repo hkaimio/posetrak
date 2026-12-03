@@ -762,12 +762,30 @@ void Tracker::set_external_root_transform(Eigen::Vector3d const& position,
 
 std::vector<Observation>
 Tracker::build_annotated_observations(std::vector<Observation> const& observations) const {
+    std::vector<Observation> annotated = observations;
+
+    if (config_.subject_is_object &&
+        (config_.object_corner_noise_std || config_.object_corner_outlier_threshold)) {
+        for (Observation& obs : annotated) {
+            Marker const& marker = skeleton_->markers()[static_cast<size_t>(obs.marker_id)];
+            InputTrack const* track =
+                marker.track.empty() ? nullptr : skeleton_->get_input_track(marker.track);
+            if (track != nullptr && track->type == "unlabeled_points")
+                continue;  // a reflective dot: see TrackerConfig::object_dot
+            obs.outlier_threshold_override = config_.object_corner_outlier_threshold.value_or(0.0);
+            // Takes the place of calib_noise_std in Observation::measurement_noise_std(); an
+            // observation that already carries its own noise (a trusted edit) keeps it.
+            if (config_.object_corner_noise_std && obs.noise_std_override == 0.0)
+                obs.noise_std_override =
+                    config_.pose_noise_std * obs.crop_scale + *config_.object_corner_noise_std;
+        }
+    }
+
     if (config_.velocity_mode_camera_ids.empty())
-        return observations;
+        return annotated;
 
     std::unordered_set<int> vel_cams(config_.velocity_mode_camera_ids.begin(),
                                      config_.velocity_mode_camera_ids.end());
-    std::vector<Observation> annotated = observations;
     for (Observation& obs : annotated) {
         if (!vel_cams.count(obs.camera_id))
             continue;

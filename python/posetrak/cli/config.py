@@ -170,18 +170,22 @@ def config_show(obj: dict, config_id: str) -> None:
     )
 
 
-_DOT_SETTINGS = (
+_SUBJECT_SETTINGS = (
     ("dot_assignment_gate_mahalanobis", "Gate on assigning a dot to a marker"),
     *((f"{kind}_dot_{setting}", f"{label} of {whose} dots; unset takes the general one")
       for kind, whose in (("person", "a person's"), ("object", "an object's"))
       for setting, label in (("noise_std", "Measurement noise (px)"),
                              ("gate_mahalanobis", "Assignment gate"),
                              ("outlier_threshold", "Outlier threshold"))),
+    ("object_corner_noise_std",
+     "Measurement noise (px) of an object's marker corners; unset takes the general one"),
+    ("object_corner_outlier_threshold",
+     "Outlier threshold of an object's marker corners; unset takes the general one"),
 )
 
 
-def _dot_options(command):
-    for column, text in reversed(_DOT_SETTINGS):
+def _subject_options(command):
+    for column, text in reversed(_SUBJECT_SETTINGS):
         command = click.option(
             "--" + column.replace("_", "-"), column, default=None,
             type=click.FloatRange(min=0, min_open=True), help=text)(command)
@@ -189,7 +193,7 @@ def _dot_options(command):
 
 
 @config_group.command("edit")
-@_dot_options
+@_subject_options
 @click.option("--global", "global_registry", is_flag=True, default=False)
 @click.option("--id", "config_id", required=True, metavar="UUID",
               help="ID of the existing tracker_configs row to derive from")
@@ -218,7 +222,7 @@ def config_edit(
     outlier_threshold: float | None,
     tracker_fps: float | None,
     notes: str,
-    **dot_settings: float | None,
+    **subject_settings: float | None,
 ) -> None:
     """Derive a new tracker config by overriding selected fields."""
     session_path = obj.get("session")
@@ -239,7 +243,7 @@ def config_edit(
         outlier_threshold=outlier_threshold,
         tracker_fps=tracker_fps,
         notes=notes or None,
-        **dot_settings,
+        **subject_settings,
     )
 
     if global_registry:

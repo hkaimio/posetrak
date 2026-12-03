@@ -45,15 +45,15 @@ or registry.
   sides of its centre) or the body declares one (`same_face_as`, `normal`). Before, every dot
   took the nearest marker plane's, which hid dots on a blade or a shaft from most of the
   cameras that saw them. Generate the skeleton again to get the change.
-- **A trial or capture without a default of its own tracks runs that hold only rigid objects
-  with dots with "(factory defaults, rigid objects with dots)"**: measurement noise 5 px, dot
-  assignment gate 1, outlier threshold 20, everything else as the factory default. It is
-  preselected in the application and used by the command line without `--config`; choosing
-  another configuration works as before.
-- A tracker configuration can set the measurement noise, assignment gate and outlier limit of
-  reflective dots separately for persons and for objects (the `person_dot_*` and
-  `object_dot_*` settings, `posetrak config edit`). Unset ones take the general value, so
-  existing configurations behave as before.
+- **A new tracker configuration, "(factory defaults, rigid objects with dots)"**:
+  measurement noise 5 px, dot assignment gate 1, outlier threshold 20, everything else as the
+  factory default. Choose it for a run that tracks only marked props. It is never preselected
+  and the command line does not use it without `--config`.
+- A tracker configuration can set, separately from the general values, the measurement noise,
+  assignment gate and outlier limit of reflective dots for persons and for objects
+  (`person_dot_*`, `object_dot_*`) and the measurement noise and outlier limit of an object's
+  marker corners (`object_corner_*`), all in `posetrak config edit`. Unset ones take the
+  general value, so existing configurations behave as before.
 
 ### Default settings
 

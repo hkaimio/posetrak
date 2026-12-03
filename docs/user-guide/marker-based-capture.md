@@ -415,37 +415,35 @@ posetrak -s session.db track run-persons --trial <trial> \
 - All subjects are stepped together over one time range. The default is where every
   subject's sequence overlaps; `--start-time` and `--end-time` set it explicitly.
 - `--config` gives one tracker configuration to every subject, which is what subjects that
-  share dot detections need: they must agree on the dot settings. To give the dots of props
-  and of persons different settings in such a run, use the settings of each kind, below.
+  share dot detections need: they must agree on the dot settings. To give props settings of
+  their own in such a run, use the settings of each kind, below.
 
-## Tracker settings for dots
+## Tracker settings for marked props
 
-A run that tracks only rigid objects with reflective dots uses **(factory defaults, rigid
-objects with dots)** unless the trial or capture has a default of its own, or you choose
-another configuration: measurement noise 5 px, dot assignment gate 1 and outlier threshold
-20. The ordinary factory default is far looser and lets such a prop take unrelated dots, in
-the room or on a person, as its own.
+The factory default is loose enough to let a prop with reflective dots take unrelated dots, in
+the room or on a person, as its own, and then to reject its own marker corners. For a run that
+tracks only such props, choose **(factory defaults, rigid objects with dots)**: measurement
+noise 5 px, dot assignment gate 1 and outlier threshold 20. It is never chosen for you: select
+it in the application, pass `--config factory-defaults-dot-objects`, or make it the default of
+a trial or capture.
 
-Those are general settings, so they hold for marker corners and keypoints too. In a run with
-persons, set the dots of one kind of subject instead, in a configuration derived from the one
-the run would use:
+Those are general settings, so they hold for every subject of a run. In a run with persons,
+set them for objects only, in a configuration derived from the one the run would use:
 
 ```bash
-posetrak --session session.db config edit --id factory-defaults \
-    --object-dot-noise-std 5 --object-dot-gate-mahalanobis 1 --object-dot-outlier-threshold 20
+posetrak --session session.db config edit --id factory-defaults     --object-dot-noise-std 5 --object-dot-gate-mahalanobis 1 --object-dot-outlier-threshold 20     --object-corner-noise-std 5 --object-corner-outlier-threshold 20
 # new tracker_config_id: <config>
 ```
 
-A setting you leave out takes the general one. These replace the general settings for dots
-only: an object's marker corners keep `measurement_noise_std` and `outlier_threshold`, so in
-a run with persons a prop does not follow as closely as it does tracked on its own with the
-configuration for rigid objects. Compare both on your footage.
+A setting you leave out takes the general one.
 
-| Setting | Replaces, for reflective dots only |
+| Setting | Replaces |
 |---|---|
-| `person_dot_noise_std`, `object_dot_noise_std` | `measurement_noise_std` (pixels) |
+| `person_dot_noise_std`, `object_dot_noise_std` | `measurement_noise_std` (pixels), for that kind's reflective dots |
 | `person_dot_gate_mahalanobis`, `object_dot_gate_mahalanobis` | `dot_assignment_gate_mahalanobis` |
-| `person_dot_outlier_threshold`, `object_dot_outlier_threshold` | `outlier_threshold` |
+| `person_dot_outlier_threshold`, `object_dot_outlier_threshold` | `outlier_threshold`, for that kind's reflective dots |
+| `object_corner_noise_std` | `measurement_noise_std`, for an object's marker corners |
+| `object_corner_outlier_threshold` | `outlier_threshold`, for an object's marker corners |
 
 ## Solving a marker body from video
 

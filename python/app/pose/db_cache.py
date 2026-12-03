@@ -115,6 +115,8 @@ def create_marker_detection_run(
     marker_body_definition_id: str | None = None,
     dot_detection_config: dict | None = None,
     decoder_configuration: DecoderConfiguration | None = None,
+    seg_quality_run_id: str | None = None,
+    seg_revision: int | None = None,
 ) -> str:
     """Create a detection_runs row for an ArUco marker detection pass.
 
@@ -178,6 +180,8 @@ def create_marker_detection_run(
         trial_id=trial_id,
         detector_type="aruco",
         config_json=json.dumps(config),
+        seg_quality_run_id=seg_quality_run_id,
+        seg_revision=seg_revision,
     )
     if capture_object_id is not None:
         session.execute(

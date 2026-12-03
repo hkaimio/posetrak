@@ -300,3 +300,27 @@ def test_detect_blobs_max_saturation_survives_a_saturated_backdrops_edge_bleed()
 
     assert len(filtered) == 1
     assert filtered[0].cx == pytest.approx(60.0, abs=1.0)
+
+
+def test_background_is_the_median_of_the_samples_that_show_each_pixel():
+    rng = np.random.default_rng(1)
+    frames = [rng.integers(0, 256, (200, 30), dtype=np.uint8) for _ in range(7)]
+    covered = [rng.random((200, 30)) < 0.5 for _ in range(6)] + [None]
+    covered[0][:, :] = True
+    shown = np.stack([f.astype(float) for f in frames])
+    for plane, hidden in zip(shown, covered):
+        if hidden is not None:
+            plane[hidden] = np.nan
+
+    assert np.array_equal(compute_background(frames, covered), np.nanmedian(shown, axis=0).astype(np.uint8))
+    assert np.array_equal(compute_background(frames, [None] * 7), compute_background(frames))
+
+
+def test_a_pixel_covered_in_every_sample_has_no_background():
+    frames = [np.full((4, 4), 200, np.uint8)] * 3
+    hidden = np.zeros((4, 4), bool)
+    hidden[0, 0] = True
+
+    background = compute_background(frames, [hidden] * 3)
+
+    assert background[0, 0] == 0 and background[1, 1] == 200

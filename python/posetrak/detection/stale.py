@@ -42,7 +42,7 @@ def _run_row(conn: sqlite3.Connection, run_id: str) -> sqlite3.Row:
     row = conn.execute("SELECT * FROM detection_runs WHERE id = ?", (run_id,)).fetchone()
     if row is None:
         raise ValueError(f"No detection run {run_id}.")
-    if row["seg_quality_run_id"] is None:
+    if row["seg_quality_run_id"] is None or row["detector_type"] != "pose":
         raise ValueError(f"Detection run {run_id} was not made from segmentation masks.")
     return row
 

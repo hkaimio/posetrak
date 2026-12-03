@@ -128,6 +128,10 @@ when neither the trial nor the capture has a default of its own.
 
 ## Video files and detection
 
+- Reflective dots: `detect run --dot-mask-segmentation <segmentation>` builds the background of
+  the fixed-light filter only from sampled frames in which the segmented subject does not cover the
+  pixel, so that a subject standing still no longer loses their own markers to it. Without the
+  option nothing changes. Not yet offered in the application.
 - Grouping dot tracklets of several cameras into physical markers (marker placement
   calibration) joins pairs best first and refuses a join that would leave a camera's tracklet off
   the group's common point, or put two tracklets of one camera in a group at the same time. Placements

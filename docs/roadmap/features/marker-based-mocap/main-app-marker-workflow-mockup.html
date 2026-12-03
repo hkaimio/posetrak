@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Marker work in the main application: mockup</title>
+<style>
+body{background:#16171a;color:#d6d6d6;font:13px "Segoe UI",sans-serif;margin:24px}
+h1{font-size:20px} h2{font-size:15px;margin:36px 0 6px} p{max-width:900px;color:#a9a9a9}
+a{color:#7fb0ff}
+.win{background:#232428;border:1px solid #44464c;border-radius:6px;width:1320px;overflow:hidden}
+.dlg{width:760px}
+.title{background:#303238;padding:6px 10px;font-weight:600}
+.pad{padding:10px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0}
+.cols{display:flex}
+.main{flex:1;min-width:0;padding:8px}
+.side{width:320px;border-left:1px solid #44464c;padding:8px}
+.box{border:1px solid #44464c;border-radius:4px;padding:6px 8px;margin-bottom:8px}
+.box b.h{display:block;margin-bottom:4px}
+.btn{display:inline-block;background:#3a3d44;border:1px solid #5a5d66;border-radius:3px;padding:2px 9px;white-space:nowrap}
+.pri{background:#2f6fe0;border-color:#2f6fe0;color:#fff}
+.off{opacity:.45}
+.sel{background:#1c1d20;border:1px solid #5a5d66;border-radius:3px;padding:2px 8px}
+.n{display:inline-block;background:#ffcf40;color:#000;border-radius:8px;font:bold 10px sans-serif;padding:0 5px;margin-right:4px}
+.dim{color:#8c8e94}
+table{border-collapse:collapse;width:100%} td,th{border-bottom:1px solid #383a40;padding:3px 8px;text-align:left;font-weight:normal}
+th{color:#8c8e94}
+.warn{color:#ffb347}.bad{color:#ff7060}.ok{color:#66d07e}
+svg text{font:11px "Segoe UI",sans-serif;fill:#d6d6d6}
+.step{display:flex;gap:6px;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid #34363c}
+</style>
+</head>
+<body>
+<h1>Marker work in the main application</h1>
+<p>Mockup for the design in <a href="main-app-marker-workflow-design.md">main-app-marker-workflow-design.md</a>.
+Layout and controls only: pictures are drawn, and numbers are examples, not results. Yellow numbers are for comments.</p>
+<p><a href="#s1">1 Person page with dot timeline</a> · <a href="#s2">2 Detect dots</a> · <a href="#s3">3 Calibrate</a> ·
+<a href="#s4">4 Placements</a> · <a href="#s5">5 Freeze and refit</a> · <a href="#s6">6 Scores</a> · <a href="#s7">7 Track</a></p>
+
+<h2 id="s1">1 Person page: Markers box and dot timeline</h2>
+<div class="win"><div class="title">capture-025 › trial 1 › Person</div>
+<div class="cols"><div class="main">
+ <div class="row"><span>Cameras</span><span class="sel">All ▾</span><label>☑ Dots</label><label>☑ Tracked skeleton</label><label>☐ Segmentation</label></div>
+ <svg width="975" height="230">
+  <g fill="#0f1012" stroke="#44464c"><rect x="0" y="0" width="320" height="225"/><rect x="326" y="0" width="320" height="225" stroke="#ffe040" stroke-width="2"/><rect x="652" y="0" width="320" height="225"/></g>
+  <g stroke="#4cc" stroke-width="2" fill="none"><path d="M160 40V110M120 70H200M160 110L135 200M160 110L185 200"/><path d="M486 40V110M446 70H526M486 110L461 200M486 110L511 200"/><path d="M812 40V110M772 70H852M812 110L787 200M812 110L837 200"/></g>
+  <g fill="none" stroke-width="2"><circle cx="447" cy="162" r="7" stroke="#ffe040" stroke-width="3"/><circle cx="505" cy="165" r="6" stroke="#2f6fe0"/><circle cx="470" cy="75" r="6" stroke="#46a05a"/><circle cx="502" cy="74" r="6" stroke="#c8aa32"/><circle cx="486" cy="30" r="6" stroke="#787878"/><circle cx="147" cy="160" r="6" stroke="#46a05a"/><circle cx="825" cy="158" r="6" stroke="#d25a3c"/></g>
+  <text x="455" y="156">knee_lat_R ?</text><text x="514" y="178">knee_lat_L</text><text x="430" y="68">chest_R</text><text x="495" y="26">unassigned</text>
+  <text x="8" y="16">gopro13_01</text><text x="334" y="16">gopro13_02 (focused)</text><text x="660" y="16">gopro13_03</text>
+ </svg>
+ <div class="row"><span class="n">1.9</span><span class="btn">Keypoints</span><span class="btn pri">Dots</span>
+  <span class="n">1.4</span><span>Show</span><span class="sel">Tracking run “B, proposals” ▾</span>
+  <span class="n">1.2</span><span>Mask</span><span class="sel">All tracklets ▾</span>
+  <span>Edit applies to</span><span class="sel">whole tracklet ▾</span>
+  <span class="btn">Next to review (N)</span><span class="btn">Accept (A)</span><span class="btn">Accept all high</span></div>
+ <svg width="975" height="320">
+  <rect width="975" height="320" fill="#1e1f22"/><rect width="975" height="22" fill="#2b2d31"/>
+  <rect x="420" y="2" width="330" height="18" fill="#2f6fe0" opacity=".35"/>
+  <text x="8" y="15">gopro13_02</text><text x="180" y="15">94</text><text x="300" y="15">98</text><text x="540" y="15">106</text><text x="660" y="15">110</text><text x="780" y="15">114</text>
+  <text x="430" y="15">range 102.0 – 113.0 s</text><text x="760" y="15"><tspan fill="#ffcf40">1.7</tspan></text>
+  <g fill="#2b2d31"><rect y="24" width="975" height="18"/><rect y="132" width="975" height="18"/><rect y="204" width="975" height="18"/><rect y="228" width="975" height="18"/><rect y="252" width="975" height="18"/><rect y="276" width="975" height="18"/></g>
+  <text x="6" y="37">▾ shin.R</text><text x="18" y="57">knee_lat_R</text><text x="18" y="75">knee_med_R  (not placed)</text><text x="18" y="93">knee_front_R</text><text x="18" y="111">ankle_lat_R  (not placed)</text>
+  <text x="6" y="145">▾ Unassigned (3)</text><text x="6" y="217">▸ Filtered out: too short, off mask (212)</text><text x="6" y="241">▸ Not a marker (9)</text><text x="6" y="265">▸ Other subject (0)</text><text x="6" y="289">▸ head · chest · arm.L …</text>
+  <g stroke="#101010"><rect x="180" y="46" width="130" height="14" fill="#46a05a"/><rect x="330" y="46" width="150" height="14" fill="#2f6fe0" stroke="#fff" stroke-width="2"/><rect x="500" y="46" width="190" height="14" fill="#46a05a" stroke="#ffe040" stroke-width="2"/><rect x="500" y="57" width="190" height="3" fill="#ff2fd0"/><rect x="190" y="82" width="300" height="14" fill="#c8aa32"/><rect x="520" y="82" width="200" height="14" fill="#9a6ad0"/><rect x="220" y="154" width="170" height="14" fill="#787878"/><rect x="400" y="154" width="260" height="14" fill="#787878"/><rect x="240" y="172" width="90" height="14" fill="#787878"/></g>
+  <text x="560" y="57">412</text><text x="380" y="57">388</text><text x="520" y="165">455</text>
+  <line x1="560" y1="0" x2="560" y2="320" stroke="#ff5050"/>
+  <text x="170" y="312"><tspan fill="#2f6fe0">■</tspan> your decision (forced)  <tspan fill="#46a05a">■</tspan> proposal high  <tspan fill="#c8aa32">■</tspan> medium  <tspan fill="#d25a3c">■</tspan> review  <tspan fill="#9a6ad0">■</tspan> tracker only  <tspan fill="#787878">■</tspan> none  <tspan fill="#ff2fd0">▬</tspan> tracker disagrees   white border: decided   <tspan fill="#ffcf40">1.3  1.5</tspan></text>
+ </svg>
+ <div class="box"><span class="n">1.8</span><b>Tracklet 412 · gopro13_02 · 104.1–108.6 s · 540 frames</b>
+  <table><tr><td class="dim">Shown source</td><td>Proposal knee_lat_R, followed: 14 px, margin 31 px, corroborated, <span class="ok">high</span></td></tr>
+  <tr><td class="dim">Mask</td><td>on mask 97 % of sampled frames</td></tr>
+  <tr><td class="dim">Tracker, this run</td><td>assigned knee_lat_R 71 % · knee_front_R 18 % <span class="warn">(disagrees)</span> · outside gate 8 % (cost 31, gate 9.2) · slot taken 3 %</td></tr></table>
+  <div class="row"><span class="btn">Assign to ▾</span><span class="btn">Not knee_lat_R</span><span class="btn">Not a marker (Del)</span><span class="btn">Other subject (O)</span><span class="btn">Undo (Ctrl+Z)</span></div></div>
+ <div class="dim">gopro13_02: 297 tracklets in range · 61 decided · 44 left to review · 2 slot overlaps</div>
+</div>
+<div class="side">
+ <div class="box"><span class="n">1.1</span><b class="h">Markers</b>
+  <div class="step"><span><span class="ok">✓</span> Dots<br><span class="dim">blacklist run, 6 cameras</span></span><span class="btn">Detect…</span></div>
+  <div class="step"><span><span class="ok">✓</span> Person mask<br><span class="dim">bb3d5607 rev 0, all frames</span></span><span class="btn">Open…</span></div>
+  <div class="step"><span><span class="ok">✓</span> Pose run<br><span class="dim">6d934b74, no dots</span></span><span class="sel">▾</span></div>
+  <div class="step"><span><span class="ok">✓</span> Placements v3<br><span class="dim">33 of 45 · 12 accepted · 1 locked</span></span><span class="btn">Open…</span></div>
+  <div class="step"><span><span class="ok">✓</span> Proposals<br><span class="dim">from v3 · 90 % have a slot</span></span><span class="btn">Propose…</span></div>
+  <div class="step"><span><span class="warn">●</span> Review<br><span class="dim">44 left in range</span></span><span class="btn">Show</span></div>
+  <div class="step"><span><span class="ok">✓</span> Frozen truth<br><span class="dim">A 20 s · B 10 s</span></span><span class="btn">Freeze range…</span></div>
+  <div class="step"><span><span class="dim">○</span> Scores<br><span class="dim">1 on B</span></span><span class="btn">Show…</span></div>
+  <div class="row"><span class="btn">Calibrate range…</span><span class="btn">Refit from truth…</span></div>
+ </div>
+ <div class="box"><b class="h">Tracking runs</b><div class="dim">A, B, proposals · placements not all accepted<br>pose only 6d934b74</div><div class="row"><span class="btn pri">Run tracker…</span></div></div>
+</div></div></div>
+
+<h2 id="s2">2 Detect dots (in the existing detection dialog)</h2>
+<div class="win dlg"><div class="title">Run detection · trial 1</div><div class="pad">
+ <div class="row"><span>Detect</span><span class="sel">Reflective dots ▾</span><span class="dim">attached to: Person</span></div>
+ <div class="row"><span>Range</span><span class="sel">93.9</span>–<span class="sel">153.9</span> s</div>
+ <table><tr><th><span class="n">2.1</span>Camera</th><th>Threshold</th><th>Background</th><th>Max saturation</th><th>Check at 101.4 s</th></tr>
+ <tr><td>☑ gopro13_01</td><td><span class="sel">235</span></td><td><span class="sel">blacklist ▾</span></td><td><span class="sel">off</span></td><td>11 candidates</td></tr>
+ <tr><td>☑ gopro13_02</td><td><span class="sel">235</span></td><td><span class="sel">blacklist ▾</span></td><td><span class="sel">off</span></td><td>12 candidates</td></tr>
+ <tr><td>☑ gopro11mini_01</td><td><span class="sel">220</span></td><td><span class="sel">blacklist ▾</span></td><td><span class="sel">off</span></td><td class="warn">1 candidate</td></tr></table>
+ <div class="row"><span class="n">2.2</span><span class="btn">Check cameras at time cursor</span><span class="dim">shows the frame with candidates circled</span></div>
+ <svg width="730" height="120"><rect width="730" height="120" fill="#0f1012"/><g fill="none" stroke="#ff2fd0" stroke-width="2"><circle cx="300" cy="40" r="7"/><circle cx="330" cy="70" r="7"/><circle cx="360" cy="95" r="7"/><circle cx="90" cy="30" r="7"/></g><text x="8" y="16">gopro13_02 · 101.4 s</text></svg>
+ <div class="row" style="justify-content:flex-end"><span class="btn">Cancel</span><span class="btn pri">Detect and attach</span></div>
+</div></div>
+
+<h2 id="s3">3 Calibrate placements over a range</h2>
+<div class="win dlg"><div class="title">Calibrate marker placements · Person</div><div class="pad">
+ <table><tr><td>Start from</td><td><span class="sel">Placements v3 ▾</span></td></tr>
+ <tr><td>Marker modules</td><td>☑ torso ☑ arm ☑ leg ☑ head</td></tr>
+ <tr><td>Dots / mask / pose run</td><td><span class="sel">0671af15 ▾</span> <span class="sel">bb3d5607 ▾</span> <span class="sel">6d934b74 ▾</span></td></tr>
+ <tr><td><span class="n">3.1</span>Range</td><td><span class="sel">93.9</span>–<span class="sel">113.9</span> s <span class="dim">(from the timeline selection)</span></td></tr>
+ <tr><td><span class="n">3.2</span>Locked slots</td><td>☐ refit locked slots too <span class="dim">1 locked; otherwise kept, difference reported</span></td></tr></table>
+ <div class="row" style="justify-content:flex-end"><span class="dim">window 2 of 4…</span><span class="btn">Cancel</span><span class="btn pri">Calibrate</span></div>
+</div></div>
+
+<h2 id="s4">4 Placements</h2>
+<div class="win"><div class="title">Placements · Person</div><div class="pad">
+ <div class="row"><span class="n">4.1</span><span>Version</span><span class="sel">v4 · refit from truth A · from v3 ▾</span><span class="dim">pose run 6d934b74 · 34 of 45 placed</span><span class="sel">Filter: all ▾</span></div>
+ <table><tr><th>Slot</th><th>Bone</th><th>Source</th><th><span class="n">4.2</span>State</th><th>Lock</th><th>Samples / windows / cameras</th><th>Spread</th><th>RMS</th><th>Confidence</th><th><span class="n">4.3</span>Move from v3</th></tr>
+ <tr><td>knee_lat_R</td><td>shin.R</td><td>fitted (median)</td><td class="ok">accepted</td><td>☐</td><td>3051 / 5 / 5</td><td>4 mm</td><td>9 px</td><td>high</td><td>3 mm</td></tr>
+ <tr><td>knee_med_R</td><td>shin.R</td><td>fitted (rays)</td><td>not judged</td><td>☐</td><td>210 / – / 1</td><td>–</td><td>14 px</td><td>low</td><td class="warn">new slot</td></tr>
+ <tr><td>forehead</td><td>head</td><td>manual</td><td class="ok">accepted</td><td>🔒</td><td>–</td><td>–</td><td>–</td><td>–</td><td><span class="n">4.4</span><span class="warn">locked; data says 18 mm away</span></td></tr>
+ <tr><td>clavicle_L</td><td>clavicle.L</td><td>fitted (window)</td><td class="bad">rejected</td><td>☐</td><td>351 / 1 / 4</td><td>29 mm</td><td>94 px</td><td>low</td><td>0</td></tr>
+ <tr><td>ankle_lat_R</td><td>shin.R</td><td class="dim">–</td><td class="dim">missing</td><td></td><td class="dim">seen by 1 camera in truth, 12 samples</td><td></td><td></td><td></td><td></td></tr></table>
+ <div class="row"><span class="btn">Accept</span><span class="btn">Reject</span><span class="btn">Lock</span><span class="btn">Edit…</span><span class="n">4.5</span><span class="dim">the selected slot is highlighted in the camera pictures</span></div>
+ <div class="box"><span class="n">4.6</span><b>Dot clusters without a slot</b><table><tr><td>hips (-0.162, 0.038, 0.093)</td><td>2222 samples, 6 windows</td><td><span class="btn">Use for slot ▾</span></td></tr><tr><td>forearm.R (0.060, -0.032, -0.027)</td><td>1543 samples, 5 windows</td><td><span class="btn">Use for slot ▾</span></td></tr></table></div>
+ <div class="row"><span class="btn">Import…</span><span class="btn">Export…</span><span style="flex:1"></span><span class="dim">2 unsaved changes</span><span class="btn pri">Save as new version</span><span class="n">4.7</span><span class="btn">Use for tracking</span><span class="dim">replaces skeleton “Default male + dots v3”</span></div>
+</div></div>
+
+<h2 id="s5">5 Freeze a range, refit from it</h2>
+<div class="win dlg"><div class="title">Freeze reviewed range</div><div class="pad">
+ <div class="row"><span class="n">5.1</span><span>Name</span><span class="sel">B (scoring)</span><span>Range</span><span class="sel">134.0</span>–<span class="sel">144.0</span> s</div>
+ <table><tr><th>Camera</th><th>Decided</th><th>Undecided (not scored)</th></tr><tr><td>gopro13_01</td><td>58</td><td>0</td></tr><tr><td>gopro13_02</td><td>61</td><td class="warn">44</td></tr></table>
+ <div class="row" style="justify-content:flex-end"><span class="btn">Show undecided</span><span class="btn">Cancel</span><span class="btn pri">Freeze</span></div>
+</div></div>
+<br>
+<div class="win dlg"><div class="title">Refit placements from truth</div><div class="pad">
+ <table><tr><td>Start from</td><td><span class="sel">v3 ▾</span></td></tr><tr><td>Truth</td><td>☑ A (95–115 s) ☐ B (134–144 s)</td></tr><tr><td>Pose run</td><td><span class="sel">6d934b74 ▾</span></td></tr><tr><td><span class="n">5.2</span>Options</td><td>☑ add slots found in the truth &nbsp; ☐ refit locked slots too</td></tr></table>
+ <div class="row" style="justify-content:flex-end"><span class="btn">Cancel</span><span class="btn pri">Refit</span></div>
+</div></div>
+
+<h2 id="s6">6 Scores</h2>
+<div class="win"><div class="title">Marker scores · Person</div><div class="pad">
+ <table><tr><th>Truth</th><th>Scored</th><th>Placements</th><th>Precision</th><th>Recall</th><th><span class="n">6.1</span>High-confidence precision</th><th>Unassigned, placed slots</th><th></th></tr>
+ <tr><td>B</td><td>▾ tracking “B, proposals”</td><td>v4</td><td>91 %</td><td>83 %</td><td>–</td><td class="warn">17 %</td><td></td></tr>
+ <tr><td>B</td><td>▸ proposals from v4</td><td>v4</td><td>93 %</td><td>85 %</td><td class="ok">96 %</td><td class="ok">11 %</td><td></td></tr>
+ <tr><td>A</td><td>▸ tracking “A, with decisions”</td><td>v4</td><td>100 %</td><td>98 %</td><td>–</td><td class="ok">2 %</td><td><span class="n">6.2</span><span class="warn">upper bound: followed these decisions</span></td></tr></table>
+ <div class="box" style="margin-top:8px"><span class="n">6.3</span><b>B, tracking: per slot (worst first)</b><table><tr><th>Slot</th><th>Truth frames</th><th>Found</th><th>Most often taken instead</th><th>Cameras in truth</th></tr><tr><td>ankle_med_L</td><td>610</td><td>41 %</td><td>heel_L (88)</td><td>2</td></tr><tr><td>pinky_R</td><td>320</td><td>62 %</td><td>index_R (50)</td><td>3</td></tr><tr><td>wrist_rad_R</td><td>96</td><td>–</td><td>–</td><td class="warn">1: unverified</td></tr></table></div>
+</div></div>
+
+<h2 id="s7">7 Run tracker: Markers group</h2>
+<div class="win dlg"><div class="title">Run tracker · Person</div><div class="pad">
+ <div class="dim">… existing sequence, range and configuration controls …</div>
+ <div class="box"><b class="h">Markers</b><table>
+ <tr><td><span class="n">7.1</span>Placements</td><td><span class="sel">v4 (34 slots) ▾</span> <span class="warn">22 not judged</span></td></tr>
+ <tr><td>Person mask</td><td><span class="sel">bb3d5607 · Person ▾</span> &nbsp; hard distance <span class="sel">70</span> px</td></tr>
+ <tr><td><span class="n">7.2</span>Follow proposals</td><td>☑ <span class="sel">made from v4 ▾</span></td></tr>
+ <tr><td>Follow my review decisions</td><td>☐ <span class="dim">off for scoring a held-out range</span></td></tr></table>
+ <div class="warn"><span class="n">7.3</span>(when ticked) Decisions cover truth B: its score from this run will be an upper bound.</div></div>
+ <div class="row" style="justify-content:flex-end"><span class="btn">Cancel</span><span class="btn pri">Run</span></div>
+</div></div>
+</body>
+</html>

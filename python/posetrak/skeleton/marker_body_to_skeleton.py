@@ -39,6 +39,13 @@ _ROOT_JOINT_NAME = "prop_root"
 _MARKER_INPUT_TRACK_ID = "prop_markers"
 _DOT_INPUT_TRACK_ID = "prop_dots"
 
+# A dot that declares no normal takes a tag's only when it is on that tag's card: this close to the
+# tag's plane, and no farther from the tag's centre along the plane than this many tag sides (a card
+# is larger than the tag printed on it). A wrong normal hides a dot from most of the cameras that see
+# it, while no normal only means the dot is not culled as facing away.
+_CARD_PLANE_TOLERANCE_M = 0.010
+_CARD_REACH_SIDES = 1.25
+
 
 def _corner_landmark_name(marker_name: str, corner_index: int) -> str:
     return f"{marker_name}:c{corner_index}"
@@ -71,6 +78,24 @@ def _plane_normal(corners: np.ndarray) -> np.ndarray:
     if norm < 1e-12:
         raise ValueError("degenerate (near-zero-area) marker corners -- cannot compute a normal")
     return n / norm
+
+
+def _card_normal(
+    point: np.ndarray, tag_planes: list[tuple[np.ndarray, np.ndarray, float]],
+) -> np.ndarray | None:
+    """Normal of the tag whose card *point* is on, or None if it is on none. Of several, the one
+    whose plane is nearest: distance to the plane rather than to the tag's centre tells which face
+    of a thin two-sided card a point is on."""
+    best: tuple[float, np.ndarray] | None = None
+    for center, normal, side in tag_planes:
+        from_center = point - center
+        off_plane = float(np.dot(from_center, normal))
+        in_plane = float(np.linalg.norm(from_center - off_plane * normal))
+        if abs(off_plane) > _CARD_PLANE_TOLERANCE_M or in_plane > _CARD_REACH_SIDES * side:
+            continue
+        if best is None or abs(off_plane) < best[0]:
+            best = (abs(off_plane), normal)
+    return None if best is None else best[1]
 
 
 def generate_prop_skeleton(
@@ -130,15 +155,16 @@ def generate_prop_skeleton(
     # cpp/include/posetrak/core/skeleton.hpp's Marker::normal) -- an ArUco
     # tag's own corner geometry already fully determines it, no new
     # calibration data needed. Also the source a dot's own normal gets
-    # inferred from below: a point has no inherent orientation, so it
-    # inherits whichever tag's face-plane it sits closest to.
-    tag_planes: list[tuple[np.ndarray, np.ndarray]] = []  # (center, normal) per ArUco tag
+    # inferred from below: a point has no inherent orientation, so a dot on a
+    # tag's card inherits that tag's face normal.
+    tag_planes: list[tuple[np.ndarray, np.ndarray, float]] = []  # (center, normal, side) per tag
     tag_normals: dict[str, np.ndarray] = {}
     for marker_id, corners in config.marker_corners.items():
         corners_arr = np.asarray(corners, dtype=np.float64)
         normal = _plane_normal(corners_arr)
         tag_normals[marker_id] = normal
-        tag_planes.append((corners_arr.mean(axis=0), normal))
+        side = float(np.linalg.norm(corners_arr[1] - corners_arr[0]))
+        tag_planes.append((corners_arr.mean(axis=0), normal, side))
 
     markers: list[dict[str, Any]] = []
     for marker_id, corners in config.marker_corners.items():
@@ -185,19 +211,10 @@ def generate_prop_skeleton(
             # because a real prop isn't the flat two-plane shape inference
             # assumes, not from a calibration error.
             entry["normal"] = [float(v) for v in tag_normals[explicit_ref_id]]
-        elif tag_planes:
-            # Nearest tag *plane* (signed distance along that plane's own
-            # normal), not nearest tag *center* -- a dot far out along a
-            # long, thin prop (e.g. one near the tip, tens of cm from
-            # either tag) can be nearly equidistant from both tags by raw
-            # 3D distance while still being unambiguously on one face: its
-            # position projected onto the thickness axis is what actually
-            # says which face it's on, regardless of how far along the
-            # prop's length it sits.
-            plane_center, plane_normal = min(
-                tag_planes, key=lambda cn: abs(np.dot(center_arr - cn[0], cn[1]))
-            )
-            entry["normal"] = [float(v) for v in plane_normal]
+        else:
+            card_normal = _card_normal(center_arr, tag_planes)
+            if card_normal is not None:
+                entry["normal"] = [float(v) for v in card_normal]
         markers.append(entry)
 
     doc: dict[str, Any] = {"name": name or config.rig_id, "units": "meters"}

@@ -12,7 +12,8 @@ how far its automatic proposal can be trusted and gets a white border once a per
 confirmed or changed it. The frame view shows the tracklets of the camera around the
 selected one, with their slots; clicking a ring selects that tracklet. Right-click a bar
 or ring to assign it to a slot, forbid its slot, mark it as not a marker, or clear the
-edits made to it. Edits are stored per trial (posetrak.markers.review).
+edits made to it. Edits are stored per trial (posetrak.markers.review). "Assign to" begins
+with the likely slots (:func:`likely_slots`), followed by every slot under its bone.
 
 Keys: N next tracklet to review, Z whole frame / zoom to the selection, A accept the proposal, Delete not a marker, O marker of another subject, Ctrl+Z undo,
 Left/Right step a frame.
@@ -21,9 +22,11 @@ from __future__ import annotations
 
 import bisect
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import yaml
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPen, QShortcut
@@ -35,6 +38,9 @@ from PySide6.QtWidgets import (
 from app.pose.frame_service import FrameService
 from posetrak.calibration.session_cameras import load_run_timing, require_file_numbering
 from posetrak.db.db import resolve_id_prefix
+from posetrak.markers.bones import BodyPose
+from posetrak.markers.catalog import catalog_dir, load_marker_module
+from posetrak.markers.reference import from_reference, rest_bones
 from posetrak.markers.review import (
     NOT_A_MARKER, OTHER_SUBJECT, Edit, Proposal, add_edit, effective_slot, load_edits, load_proposals, remove_edit, segments,
 )
@@ -71,6 +77,51 @@ def mirror_group(name: str) -> str:
     return name
 
 
+def likely_slots(proposed: str | None, current: str | None, corrections, positions: dict, n: int = 8) -> list[str]:
+    """Up to *n* slots a tracklet proposed as *proposed* and now on *current* is likely to belong to.
+
+    First those chosen before in place of *proposed*, most often first; *corrections* are
+    (proposed slot, chosen slot) pairs, and a pair of the other body side counts mirrored.
+    Then the slots nearest to *current* (without one, to *proposed*) in *positions* (slot ->
+    point on a body in its rest pose), those of the opposite side last.
+    """
+    chosen: Counter = Counter()
+    for was, now in corrections:
+        if was == proposed:
+            chosen[now] += 1
+        elif was is not None and was == mirror_group(proposed or ""):
+            chosen[mirror_group(now)] += 1
+    anchor = current if current in positions else proposed
+    near: list[str] = []
+    if anchor in positions:
+        def rank(s):
+            opposite = mirror_group(s) != s and mirror_group(anchor) != anchor and s[-1] != anchor[-1]
+            return opposite, float(np.linalg.norm(np.subtract(positions[s], positions[anchor])))
+        near = sorted(positions, key=rank)
+    first = sorted(chosen, key=lambda s: (-chosen[s], near.index(s) if s in near else len(near)))
+    return [s for s in dict.fromkeys(first + near) if s != current][:n]
+
+
+def rest_positions(conn, detection_run_id: str, slots) -> dict[str, np.ndarray]:
+    """Where the catalog's markers among *slots* sit on the rest pose of the skeleton the newest
+    proposals were made from; empty without such a skeleton or catalog markers."""
+    row = conn.execute("SELECT pose_run_id FROM dot_assignment_proposals WHERE detection_run_id=?"
+                       " ORDER BY created_at DESC LIMIT 1", (detection_run_id,)).fetchone()
+    placed = [m for path in sorted(catalog_dir().glob("*.marker-module.yaml"))
+              for m in load_marker_module(path.read_text(encoding="utf-8")).slots
+              if m.name in slots and None not in (m.along, m.lateral, m.anterior)]
+    if row is None or row[0] is None or not placed:
+        return {}
+    pose = BodyPose(conn, row[0])
+    if not pose._blobs:
+        return {}
+    bones, _ = rest_bones(pose.layout, pose.layout.decode_state_blob(pose._blobs[0]))
+    front, up = np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
+    return {m.name: from_reference(*bones[m.parent_joint], front, up,
+                                   {"along": m.along, "lateral": m.lateral, "anterior": m.anterior})[0]
+            for m in placed if m.parent_joint in bones}
+
+
 class ReviewData:
     """Proposals, edits and tracklet positions of one trial, and the edits' persistence."""
 
@@ -88,6 +139,7 @@ class ReviewData:
         for m in markers:
             self.groups.setdefault(m["parent_joint"], []).append(m["name"])
         self.group_of = {s: g for g, slots in self.groups.items() for s in slots}
+        self.positions = rest_positions(conn, detection_run_id, self.group_of)
         proposals = {(p.camera_id, p.tracklet_id): p for p in load_proposals(conn, detection_run_id)}
         self.tracklets: dict[str, dict[int, Tracklet]] = {}
         for cam in sorted({c for c, _ in proposals}):
@@ -119,6 +171,13 @@ class ReviewData:
 
     def edits_of(self, t: Tracklet) -> list[Edit]:
         return self.edits.get((t.camera_id, t.tracklet_id), [])
+
+    def likely_slots_of(self, t: Tracklet, current: str | None) -> list[str]:
+        corrections = [(self.tracklets[c][i].proposal.slot, e.slot)
+                       for (c, i), edits in self.edits.items() if i in self.tracklets.get(c, {})
+                       for e in edits if e.kind == "assign" and e.slot != self.tracklets[c][i].proposal.slot]
+        found = likely_slots(t.proposal.slot, current, corrections, self.positions)
+        return [s for s in found if s in self.group_of]
 
     def segments_of(self, t: Tracklet):
         return segments(t.first_frame, t.last_frame, t.proposal, self.edits_of(t))
@@ -634,18 +693,18 @@ class ReviewWindow(QMainWindow):
         if t.proposal.slot and not self.data.edits_of(t):
             menu.addAction(f"Accept {t.proposal.slot}", lambda: (self.data.add(t, "assign", t.proposal.slot), self._changed()))
         assign = menu.addMenu("Assign to")
-        group = self.data.group_of.get(current or t.proposal.slot)
-        near = [g for g in (group, mirror_group(group) if group else None) if g in self.data.groups]
-        for g in dict.fromkeys(near):
-            for s in self.data.groups[g]:
-                assign.addAction(s, lambda s=s: (self.data.add(t, "assign", s, first, last), self._changed()))
+        def add_slot(to: QMenu, s: str) -> None:
+            to.addAction(s, lambda: (self.data.add(t, "assign", s, first, last), self._changed()))
+
+        likely = self.data.likely_slots_of(t, current)
+        for s in likely:
+            add_slot(assign, s)
+        if likely:
             assign.addSeparator()
         for g, slots in self.data.groups.items():
-            if g in near:
-                continue
             sub = assign.addMenu(g)
             for s in slots:
-                sub.addAction(s, lambda s=s: (self.data.add(t, "assign", s, first, last), self._changed()))
+                add_slot(sub, s)
         if current:
             menu.addAction(f"Not {current} (forbid)", lambda: (self.data.add(t, "forbid", current, first, last), self._changed()))
         menu.addAction("Not a marker (clutter)", lambda: (self.data.add(t, "reject", None, first, last), self._changed()))

@@ -100,6 +100,32 @@ when neither the trial nor the capture has a default of its own.
 - BVH, glTF and USD exports take the frame rate from the tracked step times (for example 120
   steps per second on 119.88 fps video), not from the video. `--fps` still overrides it.
 
+### Camera calibrations
+
+- **One calibration serves several captures.** The capture page lists the session's calibrations
+  with the capture each was calculated from, the cameras it places, the fit error and the floor.
+  **Use** gives the capture one without copying it. It asks whether the cameras have moved (the
+  application cannot check that) when the calibration was not calculated from the capture.
+  **Rename…** names a calibration. See
+  [Using one calibration for several captures](user-guide/extrinsics-calibration.md#using-one-calibration-for-several-captures).
+- The ways to make a calibration are listed beside that list ("Change…" in the camera positions
+  step opens both). "Details…" shows the camera positions in use.
+- **Replacing a capture's calibration asks first** and names the tracking runs made with the one
+  in use; they keep it. Before, the control points, box video and import windows replaced it
+  without asking, and a wand result could not replace another calibration.
+- The command `posetrak extrinsics use` does the same, with `--cameras-not-moved`, `--replace`
+  and `--allow-provisional` as confirmations. `extrinsics list` shows each calibration's name and
+  source capture; its columns changed.
+- **`extrinsics import --shot`, `box-video --write`, `anchor-rig --capture` and
+  `reanchor --capture` take the same confirmations** and no longer replace a calibration
+  silently. Without a needed option the command stores the calibration, leaves the capture
+  unchanged, says so and exits with an error. Scripts that replace need `--replace`;
+  `import --shot` also needs `--cameras-not-moved`, because a file does not say when its
+  cameras were measured.
+- A calibration records the fit error of each camera, and a new one the time of day as well as
+  the date. Older calibrations other than wand results show their source capture, fit error and
+  floor as unknown.
+
 ## Video files and detection
 
 - Reflective dot detection on a wand-timed capture runs several videos at a time and needs much
@@ -130,6 +156,12 @@ when neither the trial nor the capture has a default of its own.
   names the manual work that goes with it, and defaults to **No**. Anything that includes a
   detection or tracking run that is still running, or data of a chaptered recording, cannot be
   deleted.
+- **Deleting a capture keeps its camera calibrations**, used or not, for other captures; the
+  question names them. For a wand result the record of its solve is deleted with the capture:
+  its floor can then no longer be chosen again, and the details of the solve (wand pauses,
+  checks other than the fit error per camera) are lost.
+- Exporting a capture that uses a wand result of another capture also exports that capture.
+  An export of everything carries every calibration, also those no capture uses.
 
 ## The application
 
@@ -183,8 +215,8 @@ timing. Dot detection needs one video file per camera.
 of the times the wand lay still, without a new analysis. Results made before this update have to
 be analysed again first.
 
-A camera calibration calculated from a wand can be applied only to the capture it was calculated
-from. Record the position stops and all takes as one capture, and make the takes trials.
+A camera calibration calculated from a wand can be used by other captures of the session while
+the cameras stay in place; see [Camera calibrations](#camera-calibrations).
 
 Manual timing is still available. The following do **not** work on a capture with wand timing:
 

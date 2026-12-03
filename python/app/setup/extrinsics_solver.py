@@ -26,6 +26,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.sparse import lil_matrix
 from posetrak.calibration.marker_domain import ControlPoint, MarkerGroup, ObsPoint, marker_local_corners
+from posetrak.db.calibrations import CalibrationOrigin, CameraPosition, insert_calibration
 
 _log = logging.getLogger(__name__)
 
@@ -1485,6 +1486,8 @@ def write_extrinsics_to_db(
     session_id: str,
     label_to_instance_id: dict[str, str],
     method: str = "auto-sift",
+    origin: CalibrationOrigin = CalibrationOrigin(),
+    fit_px: dict[str, float | None] | None = None,
 ) -> str:
     """Write a solved ``CalibResult`` directly to ``extrinsic_calibrations``/
     ``extrinsic_entries``, bypassing the TOML round-trip
@@ -1512,43 +1515,40 @@ def write_extrinsics_to_db(
     method:
         Stored in ``extrinsic_calibrations.method`` (default
         ``"auto-sift"``, matching the GUI's own default).
+    origin:
+        What the positions were calculated from.
+    fit_px:
+        Camera label -> fit error in pixels. Default: the mean reprojection
+        error the solve reports for the camera, over its control points where
+        it has no others.
 
     Returns
     -------
     str
         The newly created ``extrinsic_calibrations.id``.
     """
-    import datetime
     import struct
 
-    from posetrak.db.db import generate_id
-
-    calib_id = generate_id()
-    calibrated_at = datetime.date.today().isoformat()
-    rows: list[tuple[str, str, bytes, bytes]] = []
+    positions: list[CameraPosition] = []
     for vid, s in result.cameras.items():
         if s.R is None:
             continue
         instance_id = label_to_instance_id.get(s.label) or label_to_instance_id.get(vid)
         if instance_id is None:
             continue
-        R_blob = struct.pack("<9d", *s.R.flatten())
-        t_blob = struct.pack("<3d", *s.t.flatten())
-        rows.append((calib_id, instance_id, R_blob, t_blob))
+        if fit_px is not None:
+            fit = fit_px.get(s.label)
+        else:
+            errors = (result.reprojection_errors.get(vid)
+                      or result.cp_reprojection_errors.get(vid) or {})
+            fit = errors.get("mean")
+        positions.append(CameraPosition(
+            instance_id, struct.pack("<9d", *s.R.flatten()),
+            struct.pack("<3d", *s.t.flatten()), fit))
 
     with conn:
-        conn.execute(
-            "INSERT INTO extrinsic_calibrations (id, session_id, calibrated_at, method)"
-            " VALUES (?, ?, ?, ?)",
-            (calib_id, session_id, calibrated_at, method),
-        )
-        conn.executemany(
-            "INSERT INTO extrinsic_entries"
-            " (extrinsic_calibration_id, camera_instance_id, R, t)"
-            " VALUES (?, ?, ?, ?)",
-            rows,
-        )
-    return calib_id
+        return insert_calibration(
+            conn, session_id=session_id, method=method, positions=positions, origin=origin)
 
 
 # ---------------------------------------------------------------------------

@@ -10,10 +10,11 @@ import collections
 import json
 import logging
 import sqlite3
+from app.ui.calibration_panel import CalibrationPanel, Method
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
 from app.ui.delete_dialog import confirm_and_delete
 from app.ui.numeric_input import DecimalSpinBox
-from posetrak.db.capture_status import TimingKind, capture_status
+from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
 from posetrak.db.deletion import Kind
 from posetrak.db.run_status import display_status
@@ -1131,6 +1132,7 @@ class CapturePanel(QWidget):
         self._shown_timing: tuple[str, str] | None = None  # (config, format) of the view
         self._timing_refusal = ""  # why the pictures are shown without the timing
         self._marked: set[str] = set()  # which ends of the range have been marked
+        self._panel_open = False  # the calibration panel, once there is a calibration
         # The calibration whose missing cameras the user has been told about enough.
         self._dismissed_key = f"capture_page/dismissed_positions/{capture_id}"
         self._dismissed = "" if settings is None else settings.value(self._dismissed_key, "")
@@ -1181,6 +1183,12 @@ class CapturePanel(QWidget):
         self._steps = CaptureSteps()
         self._steps.requested.connect(self._on_step_action)
         root.addWidget(self._steps)
+
+        self._calibrations = CalibrationPanel(
+            self._conn, self._capture_id, registry=self._registry_conn is not None)
+        self._calibrations.used.connect(self._on_calibration_used)
+        self._calibrations.method_requested.connect(self._open_method)
+        root.addWidget(self._calibrations)
 
         if videos:
             from app.setup.video_hash import VideoHashRow, video_hasher
@@ -1360,9 +1368,19 @@ class CapturePanel(QWidget):
         if self._timing_refusal and self._shown_timing[0] == status.timing.config_id:
             status = replace(status, timing=replace(status.timing, kind=TimingKind.UNREADABLE))
         self._calibration_id = status.positions.calibration_id
-        self._steps.show_state(page_state(
+        state = page_state(
             status, refusal=self._timing_refusal,
-            dismissed=self._calibration_id == self._dismissed))
+            dismissed=self._calibration_id == self._dismissed,
+            panel_open=self._panel_open)
+        self._steps.show_state(state)
+        # Open while the capture has no calibration, or after "Change…".
+        shown = bool(status.timing.cameras) and (
+            self._calibration_id is None or self._panel_open)
+        self._calibrations.setVisible(shown)
+        if shown:
+            # The filled button is in the panel where the step has none of its own.
+            self._calibrations.show_capture(status.timing, primary=(
+                state.positions.next and not any(b.primary for b in state.buttons())))
         self._style_new_trial()
 
     def _style_new_trial(self) -> None:
@@ -1374,6 +1392,9 @@ class CapturePanel(QWidget):
     def _on_step_action(self, action: Action, trial_id: str) -> None:
         if action is Action.OPEN_TRIAL:
             self.navigate_trial.emit(trial_id)
+        elif action in (Action.CHANGE_CALIBRATION, Action.OPEN_CALIBRATIONS):
+            self._panel_open = (action is Action.OPEN_CALIBRATIONS) or not self._panel_open
+            self._refresh_state()
         elif action is Action.DISMISS:
             self._dismissed = self._calibration_id
             if self._settings is not None:
@@ -1385,6 +1406,41 @@ class CapturePanel(QWidget):
              Action.TIMING_DETAILS: self._open_solutions,
              Action.REVIEW_RESULT: self._open_solutions,
              Action.CALIBRATE: self._open_extrinsics}[action]()
+
+    def _on_calibration_used(self) -> None:
+        if self._calibration_id != positions_status(
+                self._conn, self._capture_id).calibration_id:
+            self._panel_open = False
+        self._refresh_state()
+        self.data_changed.emit()
+
+    def _open_method(self, method: Method) -> None:
+        """The window of a calibration method; each asks before replacing."""
+        row = self._conn.execute(
+            "SELECT session_id FROM captures WHERE id = ?", (self._capture_id,)).fetchone()
+        if row is None:
+            return
+        session_id = row[0]
+        if method is Method.WAND:
+            from app.setup.wand_extrinsics_dialog import WandExtrinsicsDialog
+            WandExtrinsicsDialog(self._conn, self._registry_conn, session_id,
+                                 [self._capture_id], parent=self).exec()
+        elif method is Method.BOX:
+            from app.setup.box_video_dialog import BoxVideoDialog
+            BoxVideoDialog(self._conn, session_id, self._capture_id, parent=self).exec()
+        elif method is Method.IMPORT:
+            from app.setup.page_extrinsics import ExtrinsicsImportDialog
+            ExtrinsicsImportDialog(
+                self._conn, session_id, [self._capture_id], parent=self).exec()
+        else:  # control points, and stage markers loaded in the same window
+            from app.setup.page_extrinsics import open_calibration_window
+            open_calibration_window(
+                self, self._conn, session_id, [self._capture_id], lambda _calib_id: None)
+        used = self._calibration_id
+        self._after_window()
+        if self._calibration_id != used:
+            self._panel_open = False
+            self._refresh_state()
 
     def _after_window(self) -> None:
         """A window that can change the timing or the positions was closed."""

@@ -69,7 +69,7 @@ def test_migration_marks_existing_segmentations_as_video_index(tmp_path, has_col
     conn.commit()
     conn.close()
     conn = open_session(tmp_path / "s.db")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 83
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 84
     assert sr.identity_refusal(conn, "old", VIDEO) is None
     assert "video frame index" in sr.identity_refusal(conn, "old", NATIVE)
     with pytest.raises(sqlite3.IntegrityError):
@@ -212,6 +212,9 @@ def test_grid_says_why_a_video_index_segmentation_is_not_shown(sequence, tmp_pat
 
 def _capture(qapp, tmp_path, conn):
     panel = CapturePanel(conn, "capture", tmp_path / "session.db")
+    panel.resize(1100, 900)
+    panel.show()  # a hidden page sizes its pictures only while they are being grabbed
+    qapp.processEvents()
     panel._scrubber.load_timing()
     _wait_frames(qapp, panel._scrubber)
     return panel, panel._scrubber

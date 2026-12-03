@@ -10,7 +10,6 @@ the user may need to act, red that something cannot be used.
 
 from __future__ import annotations
 
-import datetime
 from dataclasses import dataclass, replace
 from enum import Enum
 from html import escape
@@ -31,7 +30,9 @@ class Action(Enum):
     FIND_TIMING = "find timing"
     MANUAL_TIMING = "manual timing"
     TIMING_DETAILS = "timing details"
-    CALIBRATE = "calibrate"
+    CALIBRATE = "calibrate"             # the window with the camera positions in use
+    CHANGE_CALIBRATION = "change calibration"  # open or close the calibration panel
+    OPEN_CALIBRATIONS = "open calibrations"    # open it
     REVIEW_RESULT = "review result"
     OPEN_TRIAL = "open trial"
     DISMISS = "dismiss"
@@ -80,31 +81,6 @@ class PageState:
 
 
 _FINE, _ATTENTION = "✓", "⚠"
-_METHODS = {
-    "wand-video-candidate": "Wand",
-    "moving-box-anchor": "Box video",
-    "rig-anchor": "Rig",
-    "reanchor": "Stage markers",
-    "pose2sim": "Imported file",
-    "auto-sift": "Control points and markers",
-}
-
-
-def calibration_name(method: str | None, calibrated_at: str | None) -> str:
-    """Method and local date and time of a calibration, as far as they are stored."""
-    name = _METHODS.get(method, method or "Calibration")
-    when = calibrated_at or ""
-    try:
-        stamp = datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))
-    except ValueError:
-        pass
-    else:
-        if len(when) > 10:  # a bare date has no time of day to show
-            stamp = stamp.astimezone() if stamp.tzinfo else stamp
-            when = stamp.strftime("%Y-%m-%d %H:%M")
-    return f"{name}, {when}" if when else name
-
-
 def _mark(fine: bool) -> str:
     return _FINE if fine else _ATTENTION
 
@@ -151,25 +127,26 @@ def _timing_step(timing: TimingStatus) -> Step:
                 (details, again), tone="ok" if every else "warn")
 
 
-def _positions_step(positions: PositionsStatus) -> Step:
+def _positions_step(positions: PositionsStatus, panel_open: bool) -> Step:
     review = Button("Review result…", Action.REVIEW_RESULT)
-    new = Button("New calibration…", Action.CALIBRATE)
-    if positions.calibration_id is None:
+    if positions.calibration_id is None:  # the calibration panel is open below
         if positions.waiting_id:
             return Step("Camera positions", "result ready",
                         "A new calibration is saved. This capture is unchanged until you use it.",
-                        (review, new))
-        return Step("Camera positions", "no calibration", "Make a new one, or import one.", (new,))
+                        (review,))
+        return Step("Camera positions", "no calibration",
+                    "Use one below, or make a new one.")
     covered, cameras = positions.cameras_covered, positions.cameras
     every = covered >= cameras
-    facts = [calibration_name(positions.method, positions.calibrated_at)]
+    facts = [positions.name]
     if positions.fit_px is not None:
         facts.append(f"fit error up to {positions.fit_px:.1f} px")
     if positions.floor:
         facts.append("floor")
     if positions.waiting_id:
         facts.append("a newer result is waiting")
-    buttons = (Button("Details and change…", Action.CALIBRATE),)
+    buttons = (Button("Close" if panel_open else "Change…", Action.CHANGE_CALIBRATION),
+               Button("Details…", Action.CALIBRATE))
     return Step("Camera positions",
                 f"{_mark(every)} {covered} of {cameras} cameras",
                 " · ".join(facts), buttons + ((review,) if positions.waiting_id else ()),
@@ -209,7 +186,7 @@ def _missing_message(positions: PositionsStatus, primary: bool) -> Message:
     one = len(positions.missing) == 1
     headline = f"{names} {'is' if one else 'are'} not in the calibration in use."
     covered = positions.cameras_covered
-    buttons = [Button("New calibration…", Action.CALIBRATE, primary=primary)]
+    buttons = [Button("New calibration…", Action.OPEN_CALIBRATIONS, primary=primary)]
     if covered < 2:
         detail = ("3D tracking needs at least two cameras with a position. Make a new "
                   "calibration with every camera, or change to another one.")
@@ -222,18 +199,20 @@ def _missing_message(positions: PositionsStatus, primary: bool) -> Message:
     return Message(headline, detail, buttons=tuple(buttons))
 
 
-def page_state(status: CaptureStatus, *, refusal: str = "", dismissed: bool = False) -> PageState:
+def page_state(status: CaptureStatus, *, refusal: str = "", dismissed: bool = False,
+               panel_open: bool = False) -> PageState:
     """What the strip and the message say about *status*.
 
     *refusal* is why the pictures cannot be shown on the timing; *dismissed* hides
-    the message about cameras the calibration in use does not place.
+    the message about cameras the calibration in use does not place; *panel_open*
+    says that the calibration panel is shown for a capture that has a calibration.
     """
     positions = status.positions
     timing_step = _timing_step(status.timing)
     timed = status.timing.kind is TimingKind.MANUAL or (
         status.timing.kind is TimingKind.WAND and status.timing.selected)
     placed = positions.cameras_covered >= 2
-    positions_step = _positions_step(positions)
+    positions_step = _positions_step(positions, panel_open)
     trials_step = _trials_step(status, timed, placed)
     partial = positions.calibration_id is not None and positions.missing and not dismissed
     message = None
@@ -245,7 +224,7 @@ def page_state(status: CaptureStatus, *, refusal: str = "", dismissed: bool = Fa
     if not timed:
         timing_step = replace(timing_step, next=True)
     elif not placed:
-        wanted = Action.REVIEW_RESULT if positions.waiting_id else Action.CALIBRATE
+        wanted = Action.REVIEW_RESULT if positions.waiting_id else Action.CHANGE_CALIBRATION
         positions_step = replace(positions_step, next=True, buttons=tuple(
             replace(b, primary=b.action is wanted) for b in positions_step.buttons))
     elif message is not None and not refusal:

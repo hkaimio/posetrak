@@ -12,6 +12,7 @@ import sqlite3
 from dataclasses import dataclass
 from enum import Enum
 
+from posetrak.db.calibrations import calibration_for_capture
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_candidates import list_wand_candidates
 
@@ -51,8 +52,7 @@ class TimingStatus:
 @dataclass(frozen=True)
 class PositionsStatus:
     calibration_id: str | None  # the calibration the capture uses
-    method: str | None
-    calibrated_at: str | None
+    name: str | None            # what to call it
     cameras_covered: int        # cameras of the capture it places
     cameras: int
     missing: tuple[str, ...]    # labels of the cameras it does not place
@@ -137,17 +137,17 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
 
 
 def _calibration_in_use(conn: sqlite3.Connection, capture_id: str):
-    """((id, method, time) or (None, None, None), camera instance ids it places).
+    """((id, time) or (None, None), camera instance ids it places).
 
     Only the capture's own link counts, because tracking reads
     ``captures.extrinsic_calibration_id``: a calibration of the same cameras
     elsewhere in the session does not give this capture camera positions.
     """
     row = conn.execute(
-        "SELECT e.id, e.method, e.calibrated_at FROM captures c "
+        "SELECT e.id, e.calibrated_at FROM captures c "
         "JOIN extrinsic_calibrations e ON e.id = c.extrinsic_calibration_id WHERE c.id = ?",
         (capture_id,)).fetchone()
-    calibration = tuple(row) if row else (None, None, None)
+    calibration = tuple(row) if row else (None, None)
     return calibration, {r[0] for r in conn.execute(
         "SELECT camera_instance_id FROM extrinsic_entries WHERE extrinsic_calibration_id = ?",
         calibration[:1])}
@@ -155,10 +155,10 @@ def _calibration_in_use(conn: sqlite3.Connection, capture_id: str):
 
 def positions_status(conn: sqlite3.Connection, capture_id: str) -> PositionsStatus:
     cameras = _cameras(conn, capture_id)
-    (calibration_id, method, calibrated_at), placed = _calibration_in_use(conn, capture_id)
+    (calibration_id, calibrated_at), placed = _calibration_in_use(conn, capture_id)
     candidates = list_wand_candidates(conn, capture_id)  # oldest first
-    used = next((c for c in candidates if c.candidate_id == calibration_id), None)
-    fits = [fit for _, fit in used.reprojection_p95_px if fit is not None] if used else []
+    used = None if calibration_id is None else calibration_for_capture(
+        conn, capture_id, calibration_id)
     waiting = None
     if candidates:
         newest = candidates[-1]
@@ -171,15 +171,13 @@ def positions_status(conn: sqlite3.Connection, capture_id: str) -> PositionsStat
             waiting = newest.candidate_id
     return PositionsStatus(
         calibration_id=calibration_id,
-        method=method,
-        calibrated_at=calibrated_at,
+        name=used and used.name,
         cameras_covered=len(placed & cameras.keys()),
         cameras=len(cameras),
         missing=tuple(label for camera, label in cameras.items() if camera not in placed)
         if calibration_id else (),
-        fit_px=max(fits, default=None),
-        floor=None if used is None or used.coordinate_frame is None
-        else used.coordinate_frame != "camera-origin",
+        fit_px=used and used.fit_px,
+        floor=used and used.floor,
         waiting_id=waiting,
     )
 

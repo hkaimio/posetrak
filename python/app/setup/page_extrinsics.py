@@ -104,7 +104,9 @@ from app.setup.fiducial_markers import (
     merge_detections_into_groups,
 )
 from app.setup.video_scrub_bar import VideoScrubBar
+from app.ui.calibration_panel import use_with_question
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit
+from posetrak.db.calibrations import CalibrationOrigin
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.manage_marker_body import (
     delete_marker_body,
@@ -303,7 +305,7 @@ def _load_states_from_capture(
         conn.row_factory = old_factory
 
 
-def _open_auto_calibrate_dialog(
+def open_calibration_window(
     parent: QWidget,
     conn: sqlite3.Connection,
     session_id: str,
@@ -4559,7 +4561,9 @@ class ExtrinsicsAutoCalibDialog(QDialog):
 
         try:
             calib_id = write_extrinsics_to_db(
-                self._result, self._conn, self._session_id, label_to_id
+                self._result, self._conn, self._session_id, label_to_id,
+                origin=CalibrationOrigin(
+                    self._shot_ids[0] if len(self._shot_ids) == 1 else None),
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Write failed", str(exc))
@@ -4575,12 +4579,10 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         # result directly), in which case this stays whatever it was.
         self._last_calib_id = calib_id
 
-        if self._shot_ids:
+        used = [sid for sid in self._shot_ids
+                if use_with_question(self, self._conn, sid, calib_id, made_here=True)]
+        if used:
             with self._conn:
-                self._conn.executemany(
-                    "UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
-                    [(calib_id, sid) for sid in self._shot_ids],
-                )
                 # Persist any per-camera intrinsics selection changes.
                 for state in self._states:
                     combo = self._intrinsics_combos.get(state.video_id)
@@ -4589,7 +4591,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
                     selected_calib_id = combo.currentData()
                     if not selected_calib_id:
                         continue
-                    for shot_id in self._shot_ids:
+                    for shot_id in used:
                         self._conn.execute(
                             "UPDATE capture_videos SET intrinsics_calibration_id = ?"
                             " WHERE shot_id = ? AND camera_instance_id = ("
@@ -4788,7 +4790,7 @@ class ExtrinsicsStatusDialog(QDialog):
             self._table.setItem(i, 2, QTableWidgetItem(source))
 
     def _on_calibrate(self) -> None:
-        _open_auto_calibrate_dialog(
+        open_calibration_window(
             self, self._conn, self._session_id, self._shot_ids,
             lambda _calib_id: self._refresh(),
         )
@@ -4847,7 +4849,7 @@ class ExtrinsicsImportWidget(QWidget):
         # workflow used to also launch from here ("Auto-calibrate…"), but
         # now routes exclusively through ExtrinsicsStatusDialog's
         # "Calibrate…" button (UX Phase 2), the same shared
-        # _open_auto_calibrate_dialog() helper either way.
+        # open_calibration_window() helper either way.
         self._path_label = QLabel("No file selected.")
         self._path_label.setStyleSheet("color: grey;")
         browse_btn = QPushButton("Browse TOML…")
@@ -5139,10 +5141,5 @@ class ExtrinsicsImportDialog(QDialog):
         layout.addWidget(buttons)
 
     def _on_imported(self, calib_id: str) -> None:
-        if not self._shot_ids:
-            return
-        with self._conn:
-            self._conn.executemany(
-                "UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
-                [(calib_id, sid) for sid in self._shot_ids],
-            )
+        for capture_id in self._shot_ids:
+            use_with_question(self, self._conn, capture_id, calib_id, made_here=True)

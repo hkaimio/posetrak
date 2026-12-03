@@ -27,7 +27,7 @@ def create_fixture(path, frames):
     for camera in range(5):
         video = f'video{camera}'; instance = f'camera{camera}'; sha = hashlib.sha256(instance.encode()).hexdigest()
         conn.execute("INSERT INTO camera_instances(id,camera_model_id,label) VALUES (?,'model',?)",(instance,instance))
-        conn.execute("INSERT INTO extrinsic_entries VALUES ('extrinsics',?,?,?)",(instance,struct.pack('<9d',1,0,0,0,1,0,0,0,1),struct.pack('<3d',0,0,0)))
+        conn.execute("INSERT INTO extrinsic_entries(extrinsic_calibration_id,camera_instance_id,R,t) VALUES ('extrinsics',?,?,?)",(instance,struct.pack('<9d',1,0,0,0,1,0,0,0,1),struct.pack('<3d',0,0,0)))
         conn.execute("INSERT INTO capture_videos(id,shot_id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,camera_mode_id,intrinsics_calibration_id) VALUES (?,'capture',?,'missing.mp4',0,?,120,'mode','intrinsics')",(video,instance,frames-1))
         ledger = make_ledger(sha,[dict(ordinal=n,pts=n,time_base='1/120',pts_segment=0) for n in range(frames)],decoder='native-fixture')
         document['videos'][video] = dict(camera_id=instance,source_sha256=sha,mode_id='mode',ledger=ledger,models=[dict(id='clock',pts_segment=0,rate=1.,offset_s=0.,source_kind='manual',reference={'id':'shared-fixture','kind':'beacon_effective','location':[50.,50.]},uncertainty={'covariance':None,'systematic_status':'unknown'})],intervals=[dict(first_frame=0,end_frame=frames,model_id='clock',support='observed-supported',evidence='manual_anchor')])

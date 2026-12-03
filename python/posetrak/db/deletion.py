@@ -14,6 +14,7 @@ import sqlite3
 from enum import Enum
 from typing import NamedTuple
 
+from posetrak.db.calibrations import calibrations_of_capture, keep_origin
 from posetrak.db.run_status import display_status
 
 
@@ -33,6 +34,8 @@ class Deletion(NamedTuple):
 
     deleted: dict[str, int]
     unlinked: dict[str, int]
+    #: Names of the camera calibrations calculated from or used by a deleted capture; all stay.
+    kept_calibrations: tuple[str, ...] = ()
 
 
 class DeletionRefused(Exception):
@@ -198,27 +201,34 @@ def delete(conn: sqlite3.Connection, kind: Kind, item_id: str, *, dry_run: bool 
         The database refused or could not be written. Nothing was deleted.
     """
     if dry_run:
-        return _summary(conn, *_plan(conn, kind.value, item_id))
+        planned = _plan(conn, kind.value, item_id)
+        return _summary(conn, *planned)._replace(
+            kept_calibrations=_calibrations_of(conn, kind, item_id))
     conn.execute("BEGIN IMMEDIATE")
     try:
         # References are checked at the commit, so the order of the statements does not matter to them.
         conn.execute("PRAGMA defer_foreign_keys = ON")
         deletes, unlinks = _plan(conn, kind.value, item_id)
-        result = _summary(conn, deletes, unlinks)
-        calibrations = [] if kind != Kind.CAPTURE else [row[0] for row in conn.execute(
-            "SELECT extrinsic_calibration_id FROM wand_extrinsic_candidates WHERE capture_id = ?", (item_id,))]
+        result = _summary(conn, deletes, unlinks)._replace(
+            kept_calibrations=_calibrations_of(conn, kind, item_id))
+        if kind == Kind.CAPTURE:
+            keep_origin(conn, item_id)
         for rule, where, params in unlinks:
             columns = ", ".join(f"{column} = NULL" for column in (rule.column, *rule.also))
             conn.execute(f"UPDATE {rule.table} SET {columns} WHERE {where}", params)
         for table, where, params in deletes:
             conn.execute(f"DELETE FROM {table} WHERE {where}", params)
-        for calibration in calibrations:
-            _delete_unused_calibration(conn, calibration)
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
     return result
+
+
+def _calibrations_of(conn: sqlite3.Connection, kind: Kind, item_id: str) -> tuple[str, ...]:
+    if kind != Kind.CAPTURE:
+        return ()
+    return tuple(found.name for found in calibrations_of_capture(conn, item_id))
 
 
 def _plan(conn: sqlite3.Connection, root: str, item_id: str):
@@ -282,16 +292,3 @@ def _summary(conn: sqlite3.Connection, deletes, unlinks) -> Deletion:
         if count:
             unlinked[table] = count
     return Deletion(deleted, unlinked)
-
-
-def _delete_unused_calibration(conn: sqlite3.Connection, calibration_id: str) -> None:
-    """Delete the camera positions of a deleted wand result, unless something else uses them."""
-    used = conn.execute(
-        "SELECT 1 FROM captures WHERE extrinsic_calibration_id = ?1"
-        " UNION ALL SELECT 1 FROM tracking_runs WHERE extrinsic_calibration_id = ?1"
-        " UNION ALL SELECT 1 FROM scene_marker_bodies WHERE source_extrinsic_calibration_id = ?1",
-        (calibration_id,),
-    ).fetchone()
-    if used is None:
-        conn.execute("DELETE FROM extrinsic_entries WHERE extrinsic_calibration_id = ?", (calibration_id,))
-        conn.execute("DELETE FROM extrinsic_calibrations WHERE id = ?", (calibration_id,))

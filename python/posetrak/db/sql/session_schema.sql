@@ -48,23 +48,59 @@ CREATE TABLE IF NOT EXISTS session_cameras (
     PRIMARY KEY (session_id, camera_instance_id)
 );
 
--- Extrinsic calibration sets (one per calibration event in the session)
+-- A camera calibration of the session: one set of camera positions (extrinsic_entries) in one
+-- world frame. Written once by a calibration method (posetrak.db.calibrations.insert_calibration);
+-- only the name changes afterwards. Any capture of the session may use it
+-- (captures.extrinsic_calibration_id), whichever capture it was calculated from.
 CREATE TABLE IF NOT EXISTS extrinsic_calibrations (
+    -- uuid of the calibration
     id            TEXT PRIMARY KEY,
+    -- the session it belongs to: mocap_sessions.id
     session_id    TEXT NOT NULL REFERENCES mocap_sessions(id),
+    -- when it was calculated or imported: UTC timestamp, ISO 8601; older rows may hold a date only
     calibrated_at TEXT NOT NULL,
+    -- how it was made: 'wand-video-candidate', 'moving-box-anchor', 'rig-anchor', 'reanchor',
+    -- 'pose2sim' (imported file), 'auto-sift' (control points and markers) or a name given on
+    -- the command line; NULL when not recorded
     method        TEXT,
-    rms_error     REAL
+    -- legacy: no current writer fills it; the fit is stored per camera, in fit_px of the entries
+    rms_error     REAL,
+    -- name given by the user; NULL shows the method with the local date and time
+    name          TEXT,
+    -- the capture whose footage the positions were calculated from: captures.id. Provenance only,
+    -- without a foreign key: that capture may since have been deleted, or have stayed behind in a
+    -- transfer. NULL for an imported file and where it was not recorded
+    source_capture_id    TEXT,
+    -- that capture's label when the calibration was made, which names it when the capture is not
+    -- in this database; NULL when source_capture_id is NULL
+    source_capture_label TEXT,
+    -- start of the footage used, seconds on the shared time of the source capture; NULL when the
+    -- whole take or single frames were used, or it was not recorded
+    source_start_s       REAL,
+    -- end of that footage, seconds, exclusive; NULL exactly when source_start_s is NULL
+    source_end_s         REAL,
+    -- 1: the world frame has a floor (Z up, Z = 0 on the floor); 0: it has none (the frame of one
+    -- camera); NULL: not recorded
+    floor                INTEGER CHECK (floor IN (0, 1)),
+    -- 1: calculated with a lens calibration that is not verified for the camera unit, so using it
+    -- needs consent; 0: verified; NULL: not recorded
+    provisional          INTEGER CHECK (provisional IN (0, 1))
 );
 
--- Per-camera extrinsic entries belonging to an extrinsic_calibration
--- R and t are little-endian float64 blobs (R: 9 elements row-major, t: 3 elements)
--- camera_instance_id -- references registry: camera_instances(id)
+-- The position of one camera in an extrinsic calibration; written with the calibration.
 CREATE TABLE IF NOT EXISTS extrinsic_entries (
+    -- the calibration: extrinsic_calibrations.id
     extrinsic_calibration_id  TEXT NOT NULL REFERENCES extrinsic_calibrations(id),
+    -- the camera placed: camera_instances.id
     camera_instance_id        TEXT NOT NULL, -- references registry: camera_instances(id)
+    -- world to camera rotation, 9 little-endian float64, row-major
     R                         BLOB NOT NULL,
+    -- world to camera translation in metres, 3 little-endian float64
     t                         BLOB NOT NULL,
+    -- reprojection error of this camera in pixels, as its method measures it: wand video, 95th
+    -- percentile of held-out observations; box video, median over the box corners; control points,
+    -- rig and stage markers, mean over the points. NULL: not recorded
+    fit_px                    REAL,
     PRIMARY KEY (extrinsic_calibration_id, camera_instance_id)
 );
 
@@ -103,7 +139,8 @@ CREATE TABLE IF NOT EXISTS wand_extrinsic_candidates (
     diagnostics_json TEXT NOT NULL,
     -- True when one or more camera intrinsics lack per-unit calibration.
     provisional INTEGER NOT NULL CHECK (provisional IN (0, 1)),
-    -- UTC application time; NULL while the candidate has never been applied.
+    -- UTC time it was applied to the capture above; NULL while that capture has never used it
+    -- (another capture using it does not set this).
     applied_at TEXT,
     -- True only when the explicit --allow-provisional option was supplied at application.
     provisional_confirmation INTEGER NOT NULL DEFAULT 0 CHECK (provisional_confirmation IN (0, 1)),

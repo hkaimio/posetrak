@@ -11,21 +11,58 @@ shared 3-D scene.
 
 There are existing external tools for this (Pose2Sim among them); if
 you've already calibrated your camera setup that way, you don't need this guide —
-just import the resulting TOML file ("Import TOML…", below). This guide
+just import the resulting TOML file ("Import file (TOML)…", below). This guide
 covers Posetrak's own native calibration workflow: detecting markers or a
 calibration rig directly in the capture's own video, with no separate
 calibration session or extra software needed.
 
 Extrinsics calibration must be redone every time a camera is moved in any
-way, so it's associated with each capture individually (a set of videos
-shot simultaneously), not automatically shared across the whole session.
-If you know the cameras haven't moved between captures, you can just
-point a new capture at an already-solved calibration instead of
-recalibrating. But if there's any risk they moved anyway — for example,
+way. A calibration belongs to the session, and each capture (a set of videos
+shot simultaneously) is given the one it uses; it is not shared
+automatically. If you know the cameras haven't moved between captures, give
+the new capture an existing calibration instead of recalibrating (see
+[Using one calibration for several captures](#using-one-calibration-for-several-captures)).
+But if there's any risk they moved anyway — for example,
 if starting a camera means pressing a button on it — calibrate every
 capture. This can be largely automated using scene markers, which
 Posetrak can detect and re-anchor from automatically (see "Save markers
 for reuse in later captures," below).
+
+## Using one calibration for several captures
+
+With cameras that stay in place, calibrate once and use the result in every
+capture. Open the capture's calibration panel. The list shows each calibration's
+name, the capture it was calculated from, how many of this capture's cameras it
+places, its largest fit error and whether it has a floor; "unknown" means the
+method did not record it. Press **Use**.
+
+The application asks before it changes anything:
+
+- for a calibration calculated from another capture: **have the cameras moved
+  since then?** The application cannot tell; answer only if you know;
+- when the capture already has a calibration: it names the capture's tracking
+  runs made with that one. They keep it, so old and new results are in different
+  world frames;
+- for a calibration with an unverified lens calibration: your consent.
+
+Nothing is copied; the capture refers to the calibration. A calibration that
+places only some of the cameras can be used, and tracking then uses those.
+**Rename…** replaces the default name (method, date and time).
+
+On the command line, `posetrak extrinsics list` shows the calibrations and
+`posetrak extrinsics use ID --capture ID` gives a capture one; it asks for
+`--cameras-not-moved`, `--replace` and `--allow-provisional` where they apply.
+The commands that import or calculate a calibration for a capture (`import
+--shot`, `box-video --write`, `anchor-rig --capture`, `reanchor --capture`)
+take the same options. Without a needed one they store the calibration, leave
+the capture unchanged and print the command that assigns it.
+
+Deleting a capture keeps its calibrations, used or not, and the question names
+them. For a wand result the record of its solve is deleted with the capture, so
+its floor can no longer be chosen again and the details of the solve are lost.
+Exporting a capture that uses a wand result of another capture also exports that
+other capture. An export of everything (no `--capture`, `--trial` or other
+selection) carries every calibration.
 
 ## Concepts
 
@@ -103,24 +140,29 @@ Before opening extrinsics calibration:
 
 ## Calibration workflow
 
-### 1. Open the Extrinsics dialog
+### 1. Open the calibration panel
 
-Select the capture, then press **New calibration…** in the Camera
-positions step of its page (**Details and change…** once the capture has a
-calibration). This opens a
-status dialog — per-camera solved/not-solved summary — with
-**Calibrate…** (the native workflow this guide covers),
-**Calibrate from box video…** (solve all cameras from one video of a
-handheld box, see [Calibrating from a box video](#calibrating-from-a-box-video)),
-**Calibrate from wand video…** (review a detached candidate from a synchronized
-wand capture, see [Calibrating from a wand video](#calibrating-from-a-wand-video)),
-and **Import TOML…** (import an externally-produced calibration instead).
+Select the capture. While it has no calibration, the calibration panel is open
+below the three steps of its page; with a calibration, press **Change…** in the
+Camera positions step. The panel lists the session's calibrations and, beside
+them, the ways to make a new one. A method that cannot be used says why:
 
-> 📷 **Screenshot 2:** the Extrinsics status dialog, showing a mix of
-> solved and not-solved cameras.
+- **Wand video…** — review a detached candidate from a synchronized wand
+  capture, see [Calibrating from a wand video](#calibrating-from-a-wand-video);
+- **Box video…** — solve all cameras from one video of a handheld box, see
+  [Calibrating from a box video](#calibrating-from-a-box-video);
+- **Control points and markers…** — the native workflow this guide covers;
+- **Stage markers…** — the same window, for re-placing cameras from saved
+  markers with **Load markers…**;
+- **Import file (TOML)…** — an externally produced calibration.
 
-Click **Calibrate…** to open the main calibration dialog: a camera grid
-at the top, a sidebar on the right (Control Points / Calibration rig
+**Details…** in the step shows the position of each camera in the calibration in
+use.
+
+> 📷 **Screenshot 2:** the capture page with the calibration panel open.
+
+Click **Control points and markers…** to open the main calibration dialog: a
+camera grid at the top, a sidebar on the right (Control Points / Calibration rig
 setup / Markers / Solve), and two tabs below the camera grid (Cameras /
 Data) for reviewing results and data points.
 
@@ -334,7 +376,7 @@ posetrak --session session.db extrinsics box-video \
 
 This is a dry run: the table is printed and the exit status is non-zero on
 failure. Add `--write` to store the result as a new calibration and link it
-to the capture. Other options: `--world-z-offset METRES`,
+to the capture; if the capture already has one, add `--replace` too. Other options: `--world-z-offset METRES`,
 `--exclude-window-ts S,S,...` (times from a previous run's window list),
 `--min-window-corners N`, `--max-median-error PX`, `--rig-dict` (ArUco
 dictionary for box markers whose definition names none) and

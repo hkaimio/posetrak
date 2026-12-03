@@ -12,6 +12,8 @@ from pathlib import Path
 
 import click
 
+from posetrak.cli._calibration import consent_options, give_capture
+from posetrak.db.calibrations import calibration_name
 from posetrak.db.db import (
     add_capture_video,
     add_session_camera,
@@ -22,7 +24,6 @@ from posetrak.db.db import (
     open_session,
     resolve_id_prefix,
     seed_bundled_defaults,
-    set_capture_extrinsics,
     update_mocap_session,
 )
 from posetrak.db.import_extrinsics import import_extrinsics
@@ -741,6 +742,7 @@ def extrinsics_group() -> None:
 @click.option("--method", default="pose2sim", metavar="S")
 @click.option("--shot", default=None, metavar="UUID",
               help="captures.id to link after import (sets extrinsic_calibration_id)")
+@consent_options
 @click.pass_obj
 def extrinsics_import(
     obj: dict,
@@ -749,6 +751,7 @@ def extrinsics_import(
     camera_instance: tuple[str, ...],
     method: str,
     shot: str | None,
+    **consent: bool,
 ) -> None:
     """Import extrinsic calibration from a Pose2Sim TOML file."""
     cam_inst = _parse_camera_instances(camera_instance)
@@ -758,31 +761,32 @@ def extrinsics_import(
     registry = _open_registry(obj)
     conn = _open_session_required(obj)
     try:
-        session_id = _resolve(conn, "mocap_sessions", session)
-        result = import_extrinsics(
-            conn,
-            session_id,
-            Path(calib),
-            cam_inst,
-            registry=registry,
-            method=method or "pose2sim",
-        )
-        if shot:
-            shot_id = _resolve(conn, "captures", shot)
-            set_capture_extrinsics(conn, shot_id, result.extrinsic_calibration_id)
-    except Exception as exc:  # noqa: BLE001
-        conn.close()
-        registry.close()
-        raise click.ClickException(f"Error importing extrinsics: {exc}") from exc
+        # Resolved first, so that a mistyped capture stores nothing.
+        shot_id = _resolve(conn, "captures", shot) if shot else None
+        try:
+            session_id = _resolve(conn, "mocap_sessions", session)
+            result = import_extrinsics(
+                conn,
+                session_id,
+                Path(calib),
+                cam_inst,
+                registry=registry,
+                method=method or "pose2sim",
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise click.ClickException(f"Error importing extrinsics: {exc}") from exc
+
+        click.echo(f"extrinsic_calibration_id: {result.extrinsic_calibration_id}")
+        for cam_key, iid in result.camera_instance_ids.items():
+            click.echo(f"  {cam_key}  instance={iid}")
+        if result.skipped:
+            click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
+        if shot_id:
+            give_capture(conn, shot_id, result.extrinsic_calibration_id, stored=True, **consent)
+            click.echo(f"linked to capture {shot_id}")
     finally:
         conn.close()
         registry.close()
-
-    click.echo(f"extrinsic_calibration_id: {result.extrinsic_calibration_id}")
-    for cam_key, iid in result.camera_instance_ids.items():
-        click.echo(f"  {cam_key}  instance={iid}")
-    if result.skipped:
-        click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
 
 
 @extrinsics_group.command("list")
@@ -793,8 +797,9 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
     """List extrinsic calibrations in a session database."""
     conn = _open_session_required(obj)
     try:
-        q = ("SELECT e.id, e.session_id, e.calibrated_at, e.method, w.start_s, w.end_s, "
-             "w.extrinsic_calibration_id FROM extrinsic_calibrations e "
+        q = ("SELECT e.id, e.session_id, e.calibrated_at, e.method, "
+             "COALESCE(e.source_start_s, w.start_s), COALESCE(e.source_end_s, w.end_s), "
+             "w.extrinsic_calibration_id, e.name, e.source_capture_label FROM extrinsic_calibrations e "
              "LEFT JOIN wand_extrinsic_candidates w ON w.extrinsic_calibration_id=e.id")
         params: list = []
         if session:
@@ -817,8 +822,9 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
         [{"id": r[0], "session_id": r[1], "calibrated_at": r[2], "method": r[3] or "",
           "solve_range": (f"[{r[4]:g}, {r[5]:g}) s" if r[4] is not None
                           else "whole take" if r[6] is not None else ""),
-          "start_s": r[4], "end_s": r[5]} for r in rows],
-        columns=["id", "session_id", "calibrated_at", "method", "solve_range"],
+          "start_s": r[4], "end_s": r[5],
+          "name": calibration_name(r[3], r[2], r[7]), "calculated_from": r[8] or ""} for r in rows],
+        columns=["id", "session_id", "name", "method", "calculated_from", "solve_range"],
         json_mode=obj["json_mode"],
     )
 

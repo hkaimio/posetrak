@@ -13,26 +13,11 @@ C++ change is needed for the mask gate of dot assignment.
 
 - Reflective dot and marker capture work on wand-timed captures (this document).
 - **A camera calibration made in one capture can be used in other captures.** Production use needs
-  it. The cards here do not provide it, and the first recording does without it: it is one capture.
-
-The limit on calibration reuse is in the application and in how wand calibrations are stored. A
-capture refers to a calibration (`captures.extrinsic_calibration_id`), and several captures may
-refer to the same one. What is missing:
-
-- No screen or command gives an existing capture an existing calibration. The exception,
-  `posetrak capture create --extrinsics ID`, links one when it creates the capture; videos then
-  added with `capture add-video` get no camera mode or intrinsics, and a wand-timed marker job needs
-  the mode's image size (read, not run).
-- A wand result is tied to its source capture (`wand_extrinsic_candidates.capture_id`) and can be
-  applied to that capture only. Its record, with fit and range, is deleted with that capture.
-- The confirmation of unverified lens calibration is stored once, on the wand result, not for each
-  capture that uses it.
-- Exporting only a capture that uses a calibration calculated from another one is untested.
-
-The [capture page design](../capture-page/design.md) covers this in its implementation parts 7
-(calibration record with name and source, list, use and replace functions, export) and 9
-(calibration panel with the question whether cameras have moved). Part 9 also needs parts 5 and 6.
-A command-line form of "use", if wanted, can call the function of part 7.
+  it. The cards here do not provide it; it is built as parts 7 and 9 of the
+  [capture page design](../capture-page/design.md): the capture page and
+  `posetrak extrinsics use` give any capture of the session any of its calibrations, and a
+  calibration outlives the capture it was calculated from. See
+  [Using one calibration for several captures](../../../user-guide/extrinsics-calibration.md#using-one-calibration-for-several-captures).
 
 ## Recording and validation plan
 
@@ -42,9 +27,9 @@ One recording that can be processed twice, on wand timing and on manual sync poi
 same videos, intrinsics and extrinsics.
 
 **One long recording: one file per camera, one capture.** It holds the wand position stops and then
-all the marker takes; each take becomes a trial, a time range of that capture. Today a wand camera
-calibration can be applied only to the capture it was calculated from, so takes recorded as
-separate captures could not use the stops of another one (see the requirements above).
+all the marker takes; each take becomes a trial, a time range of that capture. Takes recorded as
+separate captures can use the calibration from the stops of another one, but only on the user's
+word that no camera has moved; one capture needs no such assumption.
 
 Order of the recording:
 
@@ -140,9 +125,9 @@ per camera, one camera after another. Card 1 limits detection to the trial's ran
 
 1. One capture with all videos; wand timing analysis over the whole capture.
 2. Camera positions from the stop part only: `posetrak extrinsics wand-video` with `--from-time`
-   and `--to-time`, or "Solve range" in the dialog. Apply the result to the capture. Applying is
-   refused if the capture already refers to another calibration, so do not import or calculate one
-   for it first.
+   and `--to-time`, or "Solve range" in the dialog. Apply the result to the capture. If the
+   capture already refers to another calibration, `posetrak extrinsics apply` refuses; replace it
+   with `posetrak extrinsics use ID --capture ID --replace`.
 3. One trial per take, each with its own detection runs, sequences and tracking runs. Coded-marker
    detection works today (whole file, see above); dots need the cards.
 

@@ -398,6 +398,8 @@ def box_session(tmp_path):
     conn.execute("INSERT INTO captures (id, session_id, capture_number) VALUES ('cap1', ?, 1)", (session_id,))
     conn.execute("INSERT INTO camera_models (id, manufacturer, model_name) VALUES ('m', 'T', 'C')")
     conn.execute("INSERT INTO camera_instances (id, camera_model_id, label) VALUES ('i1', 'm', 'cam1')")
+    conn.execute("INSERT INTO capture_videos (id, shot_id, camera_instance_id, file_path, first_video_frame, "
+                 "last_video_frame, actual_fps) VALUES ('v1', 'cap1', 'i1', 'x.mp4', 0, 9, 30.0)")
     body_id = import_marker_body_str(conn, _BOX_YAML, name="box")
     conn.commit()
     conn.close()

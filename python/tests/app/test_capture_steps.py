@@ -8,7 +8,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from app.ui.capture_steps import Action, CaptureSteps, calibration_name, page_state
+from app.ui.capture_steps import Action, CaptureSteps, page_state
+from posetrak.db.calibrations import calibration_name
 from posetrak.db.capture_status import (
     CaptureStatus,
     PositionsStatus,
@@ -21,8 +22,8 @@ from posetrak.db.capture_status import (
 _WAND = TimingStatus(TimingKind.WAND, "w", "policy-time-map-v2",
                      SupportShares(0.115, 0.019, 0.866), True, 4, 4)
 _NONE = TimingStatus(TimingKind.NONE, cameras=4)
-_NO_POSITIONS = PositionsStatus(None, None, None, 0, 4, (), None, None, None)
-_ALL = PositionsStatus("cal", "wand-video-candidate", "2026-01-02", 4, 4, (), 3.14, True, None)
+_NO_POSITIONS = PositionsStatus(None, None, 0, 4, (), None, None, None)
+_ALL = PositionsStatus("cal", "Wand, 2026-01-02", 4, 4, (), 3.14, True, None)
 _THREE = replace(_ALL, cameras_covered=3, missing=("cam 4",))
 _TRIAL = TrialSummary("t1", "Walk", 12.0, 30.0)
 
@@ -44,7 +45,7 @@ def _primary(state):
     (replace(_WAND, selected=False), _ALL, (), {}, ["Details…"], "timing"),
     (replace(_NONE, kind=TimingKind.UNREADABLE), _ALL, (), {"refusal": "why"},
      ["Find timing from wand…"], "timing"),
-    (_WAND, _NO_POSITIONS, (), {}, ["New calibration…"], "positions"),
+    (_WAND, _NO_POSITIONS, (), {}, [], "positions"),  # the filled button is in the panel
     (_WAND, replace(_NO_POSITIONS, waiting_id="r"), (), {}, ["Review result…"], "positions"),
     (_WAND, _THREE, (), {}, ["New calibration…"], "positions"),
     (_WAND, _THREE, (), {"dismissed": True}, [], "trials"),
@@ -93,13 +94,15 @@ def test_positions_step_words():
     step = _state(positions=_THREE).positions
     assert step.state == "⚠ 3 of 4 cameras"
     assert step.facts == "Wand, 2026-01-02 · fit error up to 3.1 px · floor"
-    assert _labels(step) == ["Details and change…"]
+    assert _labels(step) == ["Change…", "Details…"]
+    opened = _state(positions=_THREE, panel_open=True).positions
+    assert _labels(opened) == ["Close", "Details…"]
     flat = _state(positions=replace(_ALL, floor=False, fit_px=None)).positions
     assert (flat.state, flat.facts, flat.warning) == (
         "✓ 4 of 4 cameras", "Wand, 2026-01-02", "⚠ no floor")
     newer = _state(positions=replace(_ALL, waiting_id="r")).positions
     assert newer.facts.endswith("a newer result is waiting")
-    assert _labels(newer) == ["Details and change…", "Review result…"]
+    assert _labels(newer) == ["Change…", "Details…", "Review result…"]
     assert not any(b.primary for b in newer.buttons)
 
 
@@ -147,11 +150,11 @@ def test_buttons_report_their_action(qapp):
     steps.resize(1000, 200)
     steps.show()
     qapp.processEvents()
-    for text in ("Details…", "Details and change…", "New calibration…", "Dismiss",
-                 "Open Walk"):
-        button, = [b for b in steps.findChildren(QPushButton) if b.text() == text]
-        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-    assert asked == [(Action.TIMING_DETAILS, ""), (Action.CALIBRATE, ""), (Action.CALIBRATE, ""),
+    for text in ("Details…", "Change…", "New calibration…", "Dismiss", "Open Walk"):
+        for button in [b for b in steps.findChildren(QPushButton) if b.text() == text]:
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert asked == [(Action.TIMING_DETAILS, ""), (Action.CALIBRATE, ""),
+                     (Action.CHANGE_CALIBRATION, ""), (Action.OPEN_CALIBRATIONS, ""),
                      (Action.DISMISS, ""), (Action.OPEN_TRIAL, "t1")]
     filled = [b.text() for b in steps.findChildren(QPushButton) if b.property("primary")]
     assert filled == ["New calibration…"]

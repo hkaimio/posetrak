@@ -259,7 +259,7 @@ def seed_session(root, videos):
             label=camera,
         )
         conn.execute(
-            "INSERT INTO extrinsic_entries VALUES (?,?,?,?)",
+            "INSERT INTO extrinsic_entries(extrinsic_calibration_id,camera_instance_id,R,t) VALUES (?,?,?,?)",
             (
                 "extrinsics",
                 camera,

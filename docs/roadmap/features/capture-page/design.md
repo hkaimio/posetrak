@@ -1,6 +1,6 @@
 # Capture page as three steps
 
-**Status:** parts 1–6 and 13 of section 8 are built; the rest is proposed.
+**Status:** parts 1–7, 9 and 13 of section 8 are built; the rest is proposed.
 
 The screens were reviewed as a browser mockup, which is not part of the repository. State
 letters (A–V and Y; there is no D) and the numbers in parentheses refer to its screens and
@@ -131,7 +131,8 @@ A capture refers to the existing calibration; no copy and no new calibration is 
 - Without saved stage markers the application cannot tell whether the cameras have moved,
   so using the calibration asks one question that names the capture it was calculated from
   and the date (T).
-- With saved stage markers it does not ask. The application checks on its own.
+- With saved stage markers it does not ask. The application checks on its own. Until that
+  check exists, the question is asked also where stage markers are saved.
 
 ### The stage marker check
 
@@ -191,31 +192,38 @@ needs. Every method uses the same question.
 
 ### What the data model supports today
 
-- `extrinsic_calibrations` rows belong to the session (method, time of calculation, and an
-  RMS column that no current writer fills); `extrinsic_entries` hold one position per
-  camera.
+- `extrinsic_calibrations` rows belong to the session and hold what a calibration needs to
+  stand on its own: method, time, an optional name, the capture and range it was calculated
+  from (the id and a copy of the label, which names the capture where it is no longer in the
+  database), whether it has a floor and whether its lens calibrations are unverified.
+  `extrinsic_entries` hold one position per camera and that camera's fit error. A value a
+  method does not know stays empty and is shown as unknown. `posetrak/db/calibrations.py`
+  writes, lists, names and applies them.
 - `captures.extrinsic_calibration_id` refers to one calibration; several captures may
-  refer to the same one.
+  refer to the same one. The panel and `posetrak extrinsics use` give any capture of the
+  session any of its calibrations.
 - `tracking_runs.extrinsic_calibration_id` stores the calibration each run used, and the
   viewers read that one. Replacing a capture's calibration leaves earlier runs with theirs.
-- Deleting data keeps a calibration that a capture, a tracking run or a saved stage marker
-  still refers to. Session export carries the calibrations of captures and runs.
-- Wand results (`wand_extrinsic_candidates`) also store the source capture, timing and
-  range, and in their diagnostics the per-camera fit and the coordinate frame.
+- Deleting data never deletes a calibration: they are made for reuse. Deleting a capture
+  writes the origin of its calibrations onto them, names them in the question and removes
+  their wand solve records (`wand_extrinsic_candidates`): the floor of those results can no
+  longer be chosen again, and the wand pauses, held-out checks other than the per-camera
+  fit and the solve's timing and wand body are lost.
+- An export of everything carries every calibration. An export of a selection carries the
+  calibrations its captures and runs use, and those of its captures' wand results.
+  Exporting a capture that uses a wand result of another capture also carries that other
+  capture, because the solve record refers to it; a calibration of any other method travels
+  without its source capture.
 
 ### What is missing
 
 | Missing | Detail |
 |---|---|
-| A name | calibrations are told apart by id, method and date; some methods store a date without a time |
-| Source capture and range | stored only for wand results, and deleted with that capture although the calibration may remain |
-| Fit error and floor | stored only for wand results; the other methods write neither, so the list shows "unknown" |
-| Listing | no screen lists the session's calibrations for use: the control points window loads one for inspection, the TOML import shows a line of ids; the command line has `extrinsics list` |
-| Referring to an existing one | no screen and no command gives an existing capture an existing calibration (`capture create --extrinsics` does it only at creation; a wand result applies only to its own capture) |
-| Replacing | applying a wand result is refused when the capture has a calibration; box video, control points and TOML import replace it without asking |
-| Confirmation of unverified lens calibration | stored once on a wand result, not per capture that uses it |
+| Floor of other methods | only wand results record whether there is a floor; the others show "unknown" |
+| Questions for a new capture | `capture create --extrinsics` gives a new capture a calibration without asking whether the cameras moved |
+| Confirmation of unverified lens calibration | asked each time a screen or command gives a capture such a calibration; only the source capture of a wand result records the answer |
 | Per-run choice | the tracker takes the capture's calibration at run time |
-| Export across captures | exporting only a capture that uses a calibration calculated from another capture is untested; the wand result refers to the source capture |
+| Names in an imported session | importing into a session where the same calibration has another name is refused for a wand-timed transfer, as for other edited rows |
 
 ### Methods
 
@@ -359,7 +367,7 @@ calibration) are unchanged here; section 7 names the screens that replace them.
 | "Solutions…" | Moved, **Built** | Timing step "Details…" and Advanced "Timing details…" |
 | "Cameras…" (which camera recorded each video) | Advanced, **Built** | "Fix camera assignment…" |
 | "Extrinsics…" button with its n/m status and tooltip | Moved, **Built** | Camera positions step: calibration name, cameras covered, fit, floor |
-| Extrinsics window: "Calibrate from wand video…", "Calibrate…", "Calibrate from box video…", "Import TOML…" | Moved | calibration panel, by name: "Wand video", "Control points and markers", "Box video", "Import file (TOML)"; plus "Stage markers" |
+| Extrinsics window: "Calibrate from wand video…", "Calibrate…", "Calibrate from box video…", "Import TOML…" | Moved | calibration panel, by name: "Wand video", "Control points and markers", "Box video", "Import file (TOML)"; plus "Stage markers". **Built** |
 | Extrinsics window: camera table with position and source | Kept, **Built** | behind "Details…" |
 | "New trial…" and its disabled reasons | Kept | range row; the Trials step states why it is not possible |
 | New trial window: name | Kept | short "New trial" dialog, filled in |
@@ -376,8 +384,8 @@ calibration) are unchanged here; section 7 names the screens that replace them.
 
 **Built**, all rows of this table (parts 2 and 3). One warning names every camera without a
 lens calibration. The capture is written only on "Create capture"; cameras and modes made
-in the camera windows stay after "Cancel". "Set manually…" is in the Timing step; until
-part 9, calibrations open from the Camera positions step.
+in the camera windows stay after "Cancel". "Set manually…" is in the Timing step; calibrations are
+in the panel of the Camera positions step.
 
 The `posetrak-setup` command starts the main application and takes the same optional
 session database path. The application does not ask for a session's location and notes,
@@ -465,9 +473,9 @@ the application usable. Tests press the real controls.
 | 4 | built | Name and frame on the pictures, footage bar and one slider with timing, open at the first full time, pictures kept when timing cannot be read | `app/setup/multi_video_scrubber.py`, `camera_cell.py`, `policy_scrub.py` | 300 | larger, calmer pictures that show what each camera recorded |
 | 5 | built | Capture state function and tree labels | new `posetrak/db/capture_status.py`, `app/ui/session_tree.py` | 200 | tree says what is missing |
 | 6 | built | Step strip and message bar; they open today's windows; the toolbar buttons for timing, solutions, extrinsics and cameras go | new `app/ui/capture_steps.py`, `content_panels.py` | 300 | the three steps; range still by the mark buttons |
-| 7 |  | Calibration record: new columns on `extrinsic_calibrations` (name, source capture and range, fit, floor) with migration and column documentation; every method writes them; list, use and replace functions, with the tracking runs a replacement affects; export | `posetrak/db/`, writers in `app/setup/` | 300 | calibrations carry their origin |
+| 7 | built | Calibration record: new columns on `extrinsic_calibrations` (name, source capture and range, fit, floor) with migration and column documentation; every method writes them; list, use and replace functions, with the tracking runs a replacement affects; export | `posetrak/db/`, writers in `app/setup/` | 300 | calibrations carry their origin |
 | 8 |  | Box video on wand-timed captures | `app/setup/box_video.py`, `box_video_dialog.py`, `posetrak/calibration/wand_extrinsics.py` | 250 | wand for timing, another marker body for calibration |
-| 9 |  | Calibration panel: list, five methods by name with reasons, the question about moved cameras where no stage markers exist, the replacement question naming the runs | new `app/ui/calibration_panel.py` | 300 | one calibration serves several captures |
+| 9 | built | Calibration panel: list, five methods by name with reasons, the question about moved cameras where no stage markers exist, the replacement question naming the runs | new `app/ui/calibration_panel.py` | 300 | one calibration serves several captures |
 | 10 |  | Time line with range, trial and segmentation marks, wand stretches | new `app/ui/capture_timeline.py`, scrubbers | 300 | range by dragging or keys; the old window still creates the trial |
 | 11 |  | Range row: "Start here" and "End here" with editable values; "New trial…" with the name-only dialog, opening the trial; old window removed | `content_panels.py`, `main_window.py` | 250 | two clicks and a name from range to trial |
 | 12 |  | "New segmentation…" and "New calibration…" in the row, starting from the chosen range; segmenting first from the new trial dialog | segmentation panel, calibration windows, `content_panels.py` | 250 | one range for every use |
@@ -502,9 +510,7 @@ As built, parts 4 to 6 differ from or add to their rows:
 - A wand-timed capture keeps "Find again from wand…" on the strip beside "Details…", and
   every state of the Timing step has "Details…" or offers manual editing as the removed
   buttons did.
-- Step 2 has one button, "Details and change…", for the window that both "Change…" and
-  "Details…" would open; "Use existing…" comes with part 9. A waiting result is reviewed and
-  applied in Solutions ("Review result…"); the message of state G comes with that part.
+- A waiting result is reviewed and applied in Solutions ("Review result…"); the message of state G comes with that part.
 - "Timing shown on the pictures" is in Advanced with the timings' ids until timings have
   names (need 11). The default tracker settings stand beside it.
 - The range is still set with "Mark Start" and "Mark End"; "New trial…" below the pictures
@@ -514,6 +520,28 @@ As built, parts 4 to 6 differ from or add to their rows:
   keep their size on a low screen.
 - With a font of 11 pt, long camera names, four file check lines and the section open at
   once, the page needs more than the height of a 1366 × 768 screen.
+
+As built, parts 7 and 9 differ from or add to their rows:
+
+- Step 2 has "Change…" ("Close" while the panel is open) and "Details…", which opens the
+  calibration window with the camera positions in use. A capture without a calibration has
+  the panel open and the filled button in it: "Wand video…" with wand timing, otherwise
+  "Control points and markers…". "New calibration…" of the message about missing cameras
+  opens the panel.
+- The question about moved cameras is asked for every calibration that was not calculated
+  from the capture, also where stage markers are saved, because the stage marker check
+  (parts 16 and 18) does not exist. It is not asked for a calibration the user has just
+  calculated or imported for the capture.
+- "Box video" is offered with manual timing only, until part 8.
+- A calibration that places none of the capture's cameras is listed with "Use" disabled.
+- The list shows four calibrations and scrolls beyond that. With the panel open and four
+  cameras the pictures measure in Qt about 220 × 124 at 1366 × 768 and 498 × 280 at
+  1920 × 1080, with a message bar about 196 × 110 and 478 × 269.
+- "Rename…" below the list names the selected calibration; an empty name returns to method,
+  date and time.
+- Every screen that gives a capture a calibration asks the same question before replacing:
+  the panel, the wand, box video, control points and import windows, and Solutions. A new
+  result that is not used stays in the session.
 
 Not covered by any part: dot detection on a capture with wand timing (section 4).
 
@@ -549,7 +577,9 @@ The numbers are those the questions had.
 | 22 | With "segment first", the trial is created before the segmentation |
 | 23 | No new storage for marker or dot detections; a change to their detection reuses the existing design and is tested on real captures |
 | — | The floor screens are part of the camera positions step |
-| — | Replacing a calibration asks for confirmation and names the affected tracking runs |
+| — | Replacing a calibration asks for confirmation and names the affected tracking runs; commands take the confirmations as options |
+| — | Deleting a capture keeps every calibration |
+| — | An export keeps bringing the capture a wand result was solved from |
 
 ## 10. Open questions
 

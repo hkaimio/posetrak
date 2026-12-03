@@ -434,6 +434,28 @@ In a tracking run, `tracking_run_persons.capture_object_id` is non-NULL when tha
 is an object; `person_id` remains a subject index within the run either way, and results
 stay keyed `(run_id, person_id)`.
 
+### Capture control: event log per camera, endpoint per camera instance
+
+Remote capture control (`python/pipeline/capture/`, see
+`docs/roadmap/features/camera-control/`) adds two tables.
+
+- `control_endpoints` (registry, also present in session databases) says how a
+  physical `camera_instances` row is driven: `gopro_cohn`, `gopro_ble`,
+  `insta360_ble`, `adb`, `ble_hid` or `manual`. Cameras without a row are
+  operated manually. Secrets (Hero13 COHN logins) are not stored here; the
+  controller keeps them in a local file under the user config directory so that
+  a copied or shared database never carries camera credentials.
+- `capture_events` (session) holds one row per camera per capture with the
+  controller-clock timestamps of the start and stop commands, their execution
+  and their confirmation, plus a `confidence` level (`confirmed`, `commanded`,
+  `manual`). A camera type that cannot confirm leaves the confirm timestamps
+  NULL; the confidence column is what tells a reader whether NULL means "not
+  confirmed" or "not recorded".
+
+The `captures` row is created by the controller at START, so a capture can exist
+with events and no `capture_videos` yet; the videos are registered when the
+files are collected or added by hand afterwards.
+
 ### `PoseObservationSequence` is the atomic tracking input
 A single run of `posetrak track` consumes exactly one sequence.  All relationships required
 to reproduce a tracking run are reachable from `TrackingRun`:
@@ -479,6 +501,27 @@ index allows one open revision per segmentation run. Only closed revisions are v
 `seg_masks_latest` view returns the current mask of every masked frame, and the helpers in
 `posetrak.db.seg_revisions` (Python) and `SessionReader::load_seg_mask_blob` (C++) read a frame at a
 given revision.
+
+`frame_idx` identifies a frame the same way the capture's observations do: on a capture timed by a
+policy time map it is the native ordinal of the video (`posetrak.db.seg_revisions.NativeMaskFrames`),
+otherwise the OpenCV file frame index. The two are never converted into each other.
+`seg_quality_runs.frame_identity` (`native-ordinal` or `video-index`,
+`posetrak.db.seg_revisions.FrameIdentity`) records which one a run's masks use, because a capture
+can have both kinds of timing. A reader compares it with the identity of its own frames and refuses
+the other one with the reason: the review overlays, the segmentation panel, mask-sourced detection
+boxes, the dot mask filter of object finalisation and `posetrak track --seg-run`.
+
+On a policy time map, masks supply detection boxes (the run reads each frame by native ordinal and takes
+the mask of that ordinal; a frame without one gets no detections, and the run says how many there were),
+the runs are finalised from the mask labels, and the tracker's windowed keypoint choice reads the mask of
+each candidate's own frame. These are refused there:
+- the mask gate of dot assignment (`dot_seg_mask_enabled`, `--strict-mask`): the tracker reads one mask
+  per camera and step, and a step of cameras that are not frame-locked can hold two frames of a camera;
+- the dot mask filter of object finalisation, which has no reader for these masks;
+- refreshing stale frames of a mask-sourced run (`detect stale --refresh`), which reads frames by video
+  index.
+
+The segmentation panel's own pose jobs also read by video index and are not offered there.
 
 Results derived from masks record the revision they read, resolved once when the job starts:
 `detection_runs.seg_quality_run_id` / `seg_revision` for runs whose boxes or heatmap gate come from masks,
@@ -909,7 +952,10 @@ this by 60–70% in practice given the NaN-heavy sparse structure.
 - BLOB byte layout is under application control → explicit, self-documenting
 - Foreign key constraints enforce referential integrity
 - WAL mode gives safe concurrent reads (e.g. GUI + tracker at same time)
-- `PRAGMA user_version` enables forward-compatible schema migration
+- `PRAGMA user_version` enables forward-compatible schema migration. Migrations are one way, so
+  before the first one the opener copies the database beside itself
+  (`<name>.v<old version>-backup.db`, numbered if that name is taken), logs the path, and does not
+  upgrade if the copy fails
 
 **Cons:**
 - obs_result BLOBs are large for high-fps multi-camera runs; compression recommended

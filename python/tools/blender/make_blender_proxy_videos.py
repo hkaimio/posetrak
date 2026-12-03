@@ -246,10 +246,18 @@ def main() -> None:
     sync_config = conn.execute(
         "SELECT id FROM sync_configs WHERE shot_id = ?", (capture_id,)
     ).fetchone()
-    sp_rows = conn.execute(
-        "SELECT shot_video_id, video_frame, timestamp_s FROM sync_points WHERE sync_config_id = ?",
-        (sync_config["id"],),
-    ).fetchall()
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(conn).load_legacy(
+        sync_config['id'],
+        consumer='Blender proxy decoder',
+    )
+    sp_rows = legacy_timing.records(
+        (
+            ('shot_video_id', 'shot_video_id'),
+            ('video_frame', 'video_frame'),
+            ('timestamp_s', 'timestamp_s'),
+        ),
+    )
     sync_points = [
         SyncPoint(camera_instance_id="", shot_video_id=r["shot_video_id"],
                   video_frame=r["video_frame"], timestamp_s=r["timestamp_s"])

@@ -10,18 +10,43 @@ import collections
 import json
 import logging
 import sqlite3
+from app.ui.calibration_panel import CalibrationPanel, Method
+from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
+from app.ui.delete_dialog import confirm_and_delete
+from app.ui.numeric_input import DecimalSpinBox
+from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
+from posetrak.db.deletion import Kind
 from posetrak.db.run_status import display_status
-from posetrak.db.seg_revisions import mask_at
+from posetrak.db.seg_revisions import (
+    FrameIdentity,
+    MaskWindows,
+    capture_segmentations,
+    display_refusal,
+    display_run,
+    identity_refusal,
+    mask_at,
+    rename_segmentation,
+)
+from posetrak.db.sync_repository import POLICY
+from posetrak.db.wand_candidates import unknown_up_warning
+from posetrak.db.trial_sync import (
+    capture_camera_labels,
+    check_trial_range,
+    create_pinned_trial,
+    trial_config_choices,
+    trial_effective_config,
+)
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
 from math import ceil, isfinite, log10
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,7 +54,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -47,6 +71,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QStackedWidget,
+    QTabWidget,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -64,6 +89,8 @@ _USD_TOOLTIP = (
     "USD export requires the 'usd-core' package.\n"
     "Install with:  uv pip install usd-core"
 )
+
+_SUPPORT_LOAD_DELAY_MS = 50  # lets a panel paint before the UI thread is busy
 
 # Target pixel width per camera cell — used to auto-compute column count on resize.
 # Portrait-aspect ROIs need narrower cells; 220 gives 3 cols on ~700 px panels.
@@ -339,6 +366,24 @@ def _stages_text(stage_rows: list[sqlite3.Row]) -> str:
     return "\n".join(f"{r['group_name']}: {r['status']}" for r in stage_rows)
 
 
+_NOTICE_STYLE = "color: #a06000;"
+
+
+def _untracked_stages_notice(conn: sqlite3.Connection, run_id: str) -> str:
+    """What the result of a complete run lacks: its stages, of any person, stored as other
+    than complete. Empty if there are none. A notice rather than a failure, because a
+    stage's markers may never be visible in a recording."""
+    names = [r[0] for r in conn.execute(
+        "SELECT DISTINCT group_name FROM tracking_run_stages "
+        "WHERE run_id=? AND status != 'complete' ORDER BY group_name",
+        (run_id,),
+    )]
+    if not names:
+        return ""
+    return (f"Not tracked: {', '.join(names)}. "
+            "The result holds no tracked motion for these stages.")
+
+
 def _cfg_text(
     cfg: sqlite3.Row | None, cfg_id: str | None, hierarchical_groups: list[str] | None = None
 ) -> str:
@@ -442,6 +487,13 @@ def _fmt_time(s: float | None) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _roster_list() -> QListWidget:
+    """A list that is the first to give up height, and then scrolls inside."""
+    widget = QListWidget()
+    widget.setMinimumHeight(2 * widget.fontMetrics().height())
+    return widget
+
+
 class _AddPersonDialog(QDialog):
     """Name + optional default skeleton, in one step.
 
@@ -501,6 +553,8 @@ class CapturePersonsSection(QWidget):
     widgets already used elsewhere in this file.
     """
 
+    changed = Signal()  # the list was reloaded
+
     def __init__(self, conn: sqlite3.Connection, capture_id: str, parent=None) -> None:
         super().__init__(parent)
         self._conn = conn
@@ -516,7 +570,7 @@ class CapturePersonsSection(QWidget):
         box = QGroupBox("Persons")
         box_layout = QVBoxLayout(box)
 
-        self._list = QListWidget()
+        self._list = _roster_list()
         self._list.setToolTip(
             "Performers defined once for this capture, reusable across all\n"
             "its trials -- Run Tracker's people list is built from this\n"
@@ -526,11 +580,11 @@ class CapturePersonsSection(QWidget):
         box_layout.addWidget(self._list)
 
         btn_row = QHBoxLayout()
-        self._add_btn = QPushButton("Add…")
-        self._add_btn.clicked.connect(self._on_add)
+        self._add_btn = QPushButton("Add person…")
+        self._add_btn.clicked.connect(self.add)
         self._rename_btn = QPushButton("Rename…")
         self._rename_btn.clicked.connect(self._on_rename)
-        self._skeleton_btn = QPushButton("Default skeleton…")
+        self._skeleton_btn = QPushButton("Skeleton…")
         self._skeleton_btn.clicked.connect(self._on_set_default_skeleton)
         self._remove_btn = QPushButton("Remove")
         self._remove_btn.clicked.connect(self._on_remove)
@@ -555,28 +609,27 @@ class CapturePersonsSection(QWidget):
 
     def _refresh(self) -> None:
         from posetrak.db.manage_person import list_persons
-        from posetrak.db.manage_skeleton import skeleton_picker_labels
+        from posetrak.db.manage_skeleton import session_skeleton_labels
 
-        # parent_id/created_at feed skeleton_picker_labels()'s disambiguation
-        # and "newer version exists" flag -- see its docstring.
-        skel_rows = self._conn.execute(
-            "SELECT id, name, parent_id, created_at FROM skeletons"
-        ).fetchall()
-        self._skeleton_names = skeleton_picker_labels(skel_rows)
+        self._skeleton_names = session_skeleton_labels(self._conn)
         selected_id = self._selected_person_id()
         self._list.clear()
         for person in list_persons(self._conn, self._capture_id):
             skel_name = self._skeleton_names.get(person["default_skeleton_id"])
             label = person["name"]
-            label += f"  —  {skel_name}" if skel_name else "  —  (no default skeleton)"
+            label += f"  —  {skel_name or 'no skeleton'}"
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, person["id"])
             self._list.addItem(item)
             if person["id"] == selected_id:
                 self._list.setCurrentItem(item)
         self._update_button_states()
+        self.changed.emit()
 
-    def _on_add(self) -> None:
+    def count(self) -> int:
+        return self._list.count()
+
+    def add(self) -> None:
         from posetrak.db.manage_person import create_person
 
         dlg = _AddPersonDialog(self._skeleton_names, parent=self)
@@ -639,6 +692,26 @@ class CapturePersonsSection(QWidget):
         self._refresh()
 
 
+def choose_marker_body_file(parent: QWidget) -> "MarkerBodyFile | None":
+    """Ask for a marker body definition file and read it; nothing is imported.
+
+    None when no file was chosen or it cannot be used, which is said in a
+    message box.
+    """
+    from posetrak.db.manage_marker_body import read_marker_body_file
+
+    path, _ = QFileDialog.getOpenFileName(
+        parent, "Import marker body", "", "Marker body YAML (*.yaml *.yml);;All files (*)")
+    if not path:
+        return None
+    try:
+        return read_marker_body_file(Path(path))
+    except Exception as error:  # noqa: BLE001 -- unreadable file, YAML or definition
+        QMessageBox.warning(
+            parent, "Not imported", f"{Path(path).name} is not a usable marker body. {error}")
+        return None
+
+
 class _AddObjectDialog(QDialog):
     """Name + marker body definition picker (marker-based-mocap design doc
     §6.2 step 1). Mirrors _AddPersonDialog's shape --
@@ -646,8 +719,11 @@ class _AddObjectDialog(QDialog):
     default skeleton, since an object with no marker body can never be
     detected or tracked."""
 
-    def __init__(self, marker_body_names: dict[str, str], parent=None) -> None:
+    def __init__(self, marker_body_names: dict[str, str], parent=None, *,
+                 conn: sqlite3.Connection | None = None) -> None:
+        """*conn* is the session a marker body file can be imported into."""
         super().__init__(parent)
+        self._conn = conn
         self.setWindowTitle("Add object")
 
         self._name_edit = QLineEdit()
@@ -664,17 +740,41 @@ class _AddObjectDialog(QDialog):
         )
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
+        self._ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
 
         layout = QVBoxLayout(self)
-        if not marker_body_names:
-            layout.addWidget(QLabel(
-                "No marker body definitions in this session yet -- import one "
-                "first (marker-body CLI, or \"Manage rigs…\" in the setup app)."
-            ))
-            self._body_combo.setEnabled(False)
-            buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self._no_bodies = QLabel("This session has no marker bodies yet. Import one below.")
+        layout.addWidget(self._no_bodies)
         layout.addLayout(form)
+        self._import_btn = QPushButton("Import marker body…")
+        self._import_btn.setAutoDefault(False)
+        self._import_btn.setVisible(conn is not None)
+        self._import_btn.clicked.connect(self._on_import)
+        layout.addWidget(self._import_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(buttons)
+        self._update_body_state()
+
+    def _update_body_state(self) -> None:
+        any_body = self._body_combo.count() > 0
+        self._no_bodies.setVisible(not any_body)
+        self._body_combo.setEnabled(any_body)
+        self._ok_btn.setEnabled(any_body)
+
+    def _on_import(self) -> None:
+        from posetrak.db.manage_marker_body import import_marker_body_str
+
+        body = choose_marker_body_file(self)
+        if body is None:
+            return
+        try:
+            import_marker_body_str(self._conn, body.yaml_content, name=body.name)
+        except sqlite3.Error as error:
+            QMessageBox.warning(self, "Not imported", f"Database error: {error}")
+            return
+        if self._body_combo.findData(body.id) < 0:
+            self._body_combo.addItem(body.name, body.id)
+        self._body_combo.setCurrentIndex(self._body_combo.findData(body.id))
+        self._update_body_state()
 
     def _on_accept(self) -> None:
         if not self._name_edit.text().strip():
@@ -697,6 +797,8 @@ class CaptureObjectsSection(QWidget):
     marker body, folded into one label).
     """
 
+    changed = Signal()  # the list was reloaded
+
     def __init__(self, conn: sqlite3.Connection, capture_id: str, parent=None) -> None:
         super().__init__(parent)
         self._conn = conn
@@ -709,10 +811,10 @@ class CaptureObjectsSection(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
 
-        box = QGroupBox("Objects")
+        box = QGroupBox("Objects tracked with markers")
         box_layout = QVBoxLayout(box)
 
-        self._list = QListWidget()
+        self._list = _roster_list()
         self._list.setToolTip(
             "Tracked props defined for this capture (marker-based-mocap) --\n"
             "each carries a marker body definition describing its physical\n"
@@ -723,8 +825,8 @@ class CaptureObjectsSection(QWidget):
         box_layout.addWidget(self._list)
 
         btn_row = QHBoxLayout()
-        self._add_btn = QPushButton("Add…")
-        self._add_btn.clicked.connect(self._on_add)
+        self._add_btn = QPushButton("Add object…")
+        self._add_btn.clicked.connect(self.add)
         self._rename_btn = QPushButton("Rename…")
         self._rename_btn.clicked.connect(self._on_rename)
         self._remove_btn = QPushButton("Remove")
@@ -763,17 +865,20 @@ class CaptureObjectsSection(QWidget):
             if obj["id"] == selected_id:
                 self._list.setCurrentItem(item)
         self._update_button_states()
+        self.changed.emit()
 
-    def _on_add(self) -> None:
+    def count(self) -> int:
+        return self._list.count()
+
+    def add(self) -> None:
         from posetrak.db.manage_capture_object import create_capture_object
 
-        dlg = _AddObjectDialog(self._body_names, parent=self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        create_capture_object(
-            self._conn, self._capture_id, dlg.name(), dlg.marker_body_definition_id(),
-        )
-        self._refresh()
+        dlg = _AddObjectDialog(self._body_names, parent=self, conn=self._conn)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            create_capture_object(
+                self._conn, self._capture_id, dlg.name(), dlg.marker_body_definition_id(),
+            )
+        self._refresh()  # also after Cancel: a marker body may have been imported
 
     def _on_rename(self) -> None:
         from posetrak.db.manage_capture_object import rename_capture_object
@@ -807,29 +912,230 @@ class CaptureObjectsSection(QWidget):
         self._refresh()
 
 
+class CaptureSegmentationsSection(QWidget):
+    """The capture's segmentations: masks of persons and objects, usable by any
+    trial whose range they cover."""
+
+    changed = Signal()  # the list was reloaded
+    edited = Signal()  # a segmentation was renamed or deleted
+    open_requested = Signal(str)  # seg_quality_runs.id
+
+    def __init__(self, conn: sqlite3.Connection, capture_id: str, parent=None) -> None:
+        super().__init__(parent)
+        self._conn = conn
+        self._capture_id = capture_id
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        box = QGroupBox("Segmentations")
+        box_layout = QVBoxLayout(box)
+        self._list = _roster_list()
+        self._list.itemSelectionChanged.connect(self._update_button_states)
+        self._list.itemDoubleClicked.connect(self._on_open)
+        box_layout.addWidget(self._list)
+        self._hint = QLabel("None yet. “Create segmentation” on a trial's page makes one.")
+        self._hint.setWordWrap(True)
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignTop)
+        box_layout.addWidget(self._hint, 1)  # in the list's place while there is none
+        row = QHBoxLayout()
+        self._open_btn = QPushButton("Open…")
+        self._open_btn.clicked.connect(self._on_open)
+        self._rename_btn = QPushButton("Rename…")
+        self._rename_btn.clicked.connect(self._on_rename)
+        self._delete_btn = QPushButton("Delete")
+        self._delete_btn.clicked.connect(self._on_delete)
+        for button in (self._open_btn, self._rename_btn, self._delete_btn):
+            row.addWidget(button)
+        box_layout.addLayout(row)
+        root.addWidget(box)
+        self._refresh()
+
+    def count(self) -> int:
+        return self._list.count()
+
+    def _refresh(self) -> None:
+        self._names = {}
+        self._list.clear()
+        for run in capture_segmentations(self._conn, self._capture_id):
+            self._names[run.run_id] = run.name or f"Segmentation {_fmt_ts(run.created_at)}"
+            item = QListWidgetItem(
+                f"{self._names[run.run_id]}  —  {run.time_start_s:.3f}–{run.time_end_s:.3f} s")
+            item.setData(Qt.ItemDataRole.UserRole, run.run_id)
+            self._list.addItem(item)
+        self._list.setVisible(bool(self._names))
+        self._hint.setVisible(not self._names)
+        self._update_button_states()
+        self.changed.emit()
+
+    def _selected_id(self) -> str | None:
+        item = self._list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def _update_button_states(self) -> None:
+        for button in (self._open_btn, self._rename_btn, self._delete_btn):
+            button.setEnabled(self._selected_id() is not None)
+
+    def _on_open(self) -> None:
+        if self._selected_id() is not None:
+            self.open_requested.emit(self._selected_id())
+
+    def _on_rename(self) -> None:
+        run_id = self._selected_id()
+        if run_id is None:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Rename segmentation", "Name:", text=self._names[run_id])
+        if not ok:
+            return
+        rename_segmentation(self._conn, run_id, name)
+        self._refresh()
+        self.edited.emit()
+
+    def _on_delete(self) -> None:
+        run_id = self._selected_id()
+        if run_id is None:
+            return
+        if confirm_and_delete(self, self._conn, Kind.SEGMENTATION, run_id, self._names[run_id]):
+            self._refresh()
+            self.edited.emit()
+
+
+_SECTION_KEY = "capture_page/section"
+_OWN_SLIDERS_KEY = "capture_page/own_sliders"
+_SECTION_HEIGHT_KEY = "capture_page/section_height"
+# Text lines of height the lists get beyond their smallest, until the user drags the divider.
+_SECTION_EXTRA_LINES = 4
+
+
+class _SectionSplitter(QSplitter):
+    """The capture page above a divider, and below it sections that are closed by
+    default, at most one of them open. The open section and its height are kept
+    in *settings* (None: not kept)."""
+
+    def __init__(self, top: QWidget, settings: QSettings | None, parent=None) -> None:
+        super().__init__(Qt.Orientation.Vertical, parent)
+        self._settings = settings
+        self._toggles: dict[str, QToolButton] = {}
+        self._pages: dict[str, QWidget] = {}
+        self._open: str | None = None
+        self._height: int | None = None  # chosen by the user
+        if settings is not None and settings.contains(_SECTION_HEIGHT_KEY):
+            self._height = int(settings.value(_SECTION_HEIGHT_KEY))
+        self.setStyleSheet(
+            "QSplitter::handle:vertical { border-top: 1px solid palette(mid); }")
+
+        self._bottom = QWidget()
+        layout = QVBoxLayout(self._bottom)
+        layout.setContentsMargins(6, 0, 6, 2)
+        layout.setSpacing(2)
+        self.header = QHBoxLayout()
+        layout.addLayout(self.header)
+        self._body = QStackedWidget()
+        layout.addWidget(self._body, 1)
+        self.addWidget(top)
+        self.addWidget(self._bottom)
+        self.setStretchFactor(0, 1)
+        self.setChildrenCollapsible(False)
+        self.splitterMoved.connect(self._remember_height)
+
+    def add_section(self, key: str, page: QWidget) -> QToolButton:
+        """Add *page* as a section; returns its toggle, to be placed in :attr:`header`."""
+        toggle = QToolButton()
+        toggle.setCheckable(True)
+        toggle.setArrowType(Qt.ArrowType.RightArrow)
+        toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        toggle.setStyleSheet("QToolButton { border: none; font-weight: bold; padding: 2px; }")
+        toggle.clicked.connect(lambda checked: self.open_section(key if checked else None))
+        self._toggles[key] = toggle
+        self._pages[key] = page
+        self._body.addWidget(self._pages[key])
+        return toggle
+
+    def restore(self) -> None:
+        """Open the section that was open last time; call after adding the sections."""
+        key = self._settings.value(_SECTION_KEY, "") if self._settings is not None else ""
+        self.open_section(key if key in self._pages else None)
+
+    def open_section(self, key: str | None) -> None:
+        self._open = key
+        for name, toggle in self._toggles.items():
+            toggle.setChecked(name == key)
+            toggle.setArrowType(Qt.ArrowType.DownArrow if name == key else Qt.ArrowType.RightArrow)
+        self._body.setVisible(key is not None)
+        if key is not None:
+            self._body.setCurrentWidget(self._pages[key])
+        # A closed section is one line without a divider.
+        self.setHandleWidth(0 if key is None else 7)
+        self.handle(1).setEnabled(key is not None)
+        self._bottom.setMaximumHeight(
+            self.header.sizeHint().height() + 2 if key is None else 16777215)
+        self._apply_height()
+        if self._settings is not None:
+            self._settings.setValue(_SECTION_KEY, key or "")
+
+    def _apply_height(self) -> None:
+        if self._open is None:
+            height = self._bottom.maximumHeight()
+        else:
+            self._bottom.layout().activate()
+            smallest = self._bottom.minimumSizeHint().height()
+            # Some rows of the lists beyond the lowest height, but on a low screen
+            # not at the expense of the pictures.
+            default = min(smallest + _SECTION_EXTRA_LINES * self.fontMetrics().height(),
+                          self.height() // 4)
+            height = max(smallest, default if self._height is None else self._height)
+        self.setSizes([max(0, self.height() - height - self.handleWidth()), height])
+
+    def _remember_height(self, *_) -> None:
+        if self._open is not None:
+            self._height = self.sizes()[1]
+            if self._settings is not None:
+                self._settings.setValue(_SECTION_HEIGHT_KEY, self._height)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._apply_height()  # sizes set before the widget has its height are scaled away
+
+
 # ---------------------------------------------------------------------------
 # CapturePanel
 # ---------------------------------------------------------------------------
 
 
 class CapturePanel(QWidget):
-    """Sync scrubber + pose detection launcher for a capture."""
+    """A capture: its three steps, the camera pictures, the range of a new trial and
+    what is tracked in it."""
 
-    data_changed = Signal()  # emitted after a new trial+detection run is created
+    data_changed = Signal()  # emitted after a change that the session tree shows
+    navigate_segmentation = Signal(str)  # seg_quality_runs.id
+    navigate_trial = Signal(str)  # trials.id
 
     def __init__(self, conn: sqlite3.Connection, capture_id: str,
-                 session_path: Path, parent=None) -> None:
+                 session_path: Path, parent=None, *,
+                 registry_conn: sqlite3.Connection | None = None,
+                 settings: QSettings | None = None) -> None:
         super().__init__(parent)
+        self._settings = settings
         self._conn = conn
         self._capture_id = capture_id
         self._session_path = session_path
+        self._registry_conn = registry_conn
         self._scrubber = None
+        self._video_view: QWidget | None = None
+        self._video_cells: list = []
         self._start_s: float = 0.0
         self._end_s: float = 0.0
         self._start_label: QLabel | None = None
         self._end_label: QLabel | None = None
         self._detect_btn: QPushButton | None = None
-        self._ext_btn: QPushButton | None = None
+        self._listed_config: str | None = None  # capture timing the config box lists
+        self._shown_timing: tuple[str, str] | None = None  # (config, format) of the view
+        self._timing_refusal = ""  # why the pictures are shown without the timing
+        self._marked: set[str] = set()  # which ends of the range have been marked
+        self._panel_open = False  # the calibration panel, once there is a calibration
+        # The calibration whose missing cameras the user has been told about enough.
+        self._dismissed_key = f"capture_page/dismissed_positions/{capture_id}"
+        self._dismissed = "" if settings is None else settings.value(self._dismissed_key, "")
         self._build()
 
     def shutdown(self) -> None:
@@ -837,9 +1143,8 @@ class CapturePanel(QWidget):
             self._scrubber.shutdown()
 
     def _build(self) -> None:
-        from app.setup.db_context import SyncPoint, SyncTable
-        from app.setup.frame_cache import FrameCache
-        from app.setup.multi_video_scrubber import CellInfo, MultiVideoScrubber
+        from app.setup.multi_video_scrubber import CellInfo
+        from app.setup.policy_scrub import capture_sync_config
 
         videos = self._conn.execute(
             "SELECT cv.id, cv.file_path, cv.actual_fps, "
@@ -851,13 +1156,12 @@ class CapturePanel(QWidget):
             (self._capture_id,),
         ).fetchall()
 
-        syncs = self._conn.execute(
-            "SELECT id, created_by, notes FROM sync_configs WHERE shot_id = ? ORDER BY rowid",
-            (self._capture_id,),
-        ).fetchall()
-        has_sync = bool(syncs)
+        timing = capture_sync_config(self._conn, self._capture_id)
 
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        top = QWidget()
+        root = QVBoxLayout(top)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
@@ -874,78 +1178,51 @@ class CapturePanel(QWidget):
                     fps=float(v["actual_fps"] or 30.0),
                     label=v["cam_label"],
                 ))
+            self._video_cells = cells
 
-            cache = FrameCache(conn=None)
-            self._scrubber = MultiVideoScrubber(cells, cache)
+        self._steps = CaptureSteps()
+        self._steps.requested.connect(self._on_step_action)
+        root.addWidget(self._steps)
 
-            # Load sync table into the scrubber so global time slider appears
-            if has_sync:
-                sync_id = syncs[0]["id"]
-                sp_rows = self._conn.execute(
-                    "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
-                    "FROM sync_points sp "
-                    "JOIN capture_videos cv ON cv.id = sp.shot_video_id "
-                    "WHERE sp.sync_config_id = ? ORDER BY sp.shot_video_id, sp.video_frame",
-                    (sync_id,),
-                ).fetchall()
-                if sp_rows:
-                    fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0)
-                                    for r in sp_rows}
-                    sync_pts = [
-                        SyncPoint(
-                            camera_instance_id=r["shot_video_id"],
-                            shot_video_id=r["shot_video_id"],
-                            video_frame=int(r["video_frame"]),
-                            timestamp_s=float(r["timestamp_s"]),
-                        )
-                        for r in sp_rows
-                    ]
-                    self._scrubber.reload_sync(SyncTable(sync_pts, fps_by_video))
+        self._calibrations = CalibrationPanel(
+            self._conn, self._capture_id, registry=self._registry_conn is not None)
+        self._calibrations.used.connect(self._on_calibration_used)
+        self._calibrations.method_requested.connect(self._open_method)
+        root.addWidget(self._calibrations)
 
-            root.addWidget(self._scrubber, 1)
+        if videos:
+            from app.setup.video_hash import VideoHashRow, video_hasher
+
+            video_hasher().check(self._conn, self._capture_id)
+            root.addWidget(VideoHashRow(
+                self._conn, self._capture_id,
+                {c.shot_video_id: c.label for c in self._video_cells}, parent=self))
+
+        self._make_config_row()  # placed under Advanced
+        if videos:
+            if timing is not None:
+                timing = (self._list_scrubber_configs(timing), timing[1])
+            root.addWidget(self._make_video_view(timing), 1)
         else:
             root.addWidget(QLabel("No videos attached to this capture."), 1)
 
-        # Default tracker config (config-improvements design doc, phase 3)
-        from app.pose.run_tracker import build_default_config_row
-        root.addWidget(build_default_config_row(self._conn, capture_id=self._capture_id, parent=self))
-
-        # Persons (config-improvements design doc, phase 5)
-        root.addWidget(CapturePersonsSection(self._conn, self._capture_id, parent=self))
-
-        # Objects (marker-based-mocap design doc §7.1)
-        root.addWidget(CaptureObjectsSection(self._conn, self._capture_id, parent=self))
-
-        # Bottom toolbar
+        # Range of a new trial
         toolbar = QHBoxLayout()
         toolbar.setContentsMargins(6, 4, 6, 4)
         toolbar.setSpacing(6)
 
         self._start_label = QLabel("Start: —")
-        mark_start_btn = QPushButton("Mark Start")
+        self._mark_buttons = [QPushButton("Mark Start"), QPushButton("Mark End")]
+        mark_start_btn, mark_end_btn = self._mark_buttons
         mark_start_btn.setMaximumWidth(90)
         mark_start_btn.clicked.connect(self._mark_start)
 
         self._end_label = QLabel("End: —")
-        mark_end_btn = QPushButton("Mark End")
         mark_end_btn.setMaximumWidth(90)
         mark_end_btn.clicked.connect(self._mark_end)
 
-        sync_btn = QPushButton("Set up sync…")
-        sync_btn.clicked.connect(self._open_sync)
-
-        self._ext_btn = QPushButton("Extrinsics…")
-        self._ext_btn.clicked.connect(self._open_extrinsics)
-
-        cameras_btn = QPushButton("Cameras…")
-        cameras_btn.setToolTip("Fix which camera recorded each video (keeps the sync points)")
-        cameras_btn.clicked.connect(self._open_reassign_cameras)
-
         self._detect_btn = QPushButton("New trial…")
         self._detect_btn.clicked.connect(self._open_new_trial_dialog)
-        self._detect_btn.setEnabled(has_sync and bool(videos))
-        if not has_sync:
-            self._detect_btn.setToolTip("Set up sync first")
 
         toolbar.addWidget(self._start_label)
         toolbar.addWidget(mark_start_btn)
@@ -953,58 +1230,252 @@ class CapturePanel(QWidget):
         toolbar.addWidget(self._end_label)
         toolbar.addWidget(mark_end_btn)
         toolbar.addStretch()
-        toolbar.addWidget(sync_btn)
-        toolbar.addWidget(cameras_btn)
-        toolbar.addWidget(self._ext_btn)
         toolbar.addWidget(self._detect_btn)
 
         root.addLayout(toolbar)
-        self._refresh_extrinsics()
+        self._sections = _SectionSplitter(top, self._settings)
+        self._add_sections()
+        outer.addWidget(self._sections)
+        self._update_timing_buttons(capture_sync_config(self._conn, self._capture_id))
+        self._refresh_state()
 
-    def _mark_start(self) -> None:
-        if self._scrubber is not None:
-            self._start_s = self._scrubber.current_timestamp
-            if self._start_label is not None:
-                self._start_label.setText(f"Start: {self._start_s:.3f} s")
+    def _add_sections(self) -> None:
+        """Persons, objects and segmentations, and Advanced, below the divider."""
+        from app.pose.run_tracker import build_default_config_row
 
-    def _mark_end(self) -> None:
-        if self._scrubber is not None:
-            self._end_s = self._scrubber.current_timestamp
-            if self._end_label is not None:
-                self._end_label.setText(f"End: {self._end_s:.3f} s")
+        people = QWidget()
+        row = QHBoxLayout(people)
+        row.setContentsMargins(0, 0, 0, 0)
+        persons = CapturePersonsSection(self._conn, self._capture_id)
+        objects = CaptureObjectsSection(self._conn, self._capture_id)
+        segmentations = CaptureSegmentationsSection(self._conn, self._capture_id)
+        for section in (persons, objects, segmentations):
+            row.addWidget(section, 1)
+        segmentations.open_requested.connect(self.navigate_segmentation)
+        segmentations.edited.connect(self.data_changed)
 
-    def _open_sync(self) -> None:
-        from app.setup.db_context import DBContext
-        from app.setup.page_sync import SyncDialog
-        session_row = self._conn.execute(
-            "SELECT id FROM mocap_sessions LIMIT 1"
-        ).fetchone()
-        if session_row is None:
+        advanced = QWidget()
+        self._add_advanced_rows(advanced)
+
+        splitter = self._sections
+        people_toggle = splitter.add_section("people", people)
+        advanced_toggle = splitter.add_section("advanced", advanced)
+        advanced_toggle.setText("Advanced")
+        splitter.header.addWidget(people_toggle)
+        # Offered while the section is closed; open, its own buttons are in view.
+        adds = [QPushButton("Add person…"), QPushButton("Add object…")]
+        for button, section in zip(adds, (persons, objects)):
+            button.setFlat(True)
+            button.clicked.connect(section.add)
+            splitter.header.addWidget(button)
+        splitter.header.addStretch()
+        splitter.header.addWidget(advanced_toggle)
+        people_toggle.toggled.connect(lambda is_open: [b.setVisible(not is_open) for b in adds])
+
+        def show_counts() -> None:
+            people_toggle.setText(
+                f"Persons ({persons.count()}) · objects ({objects.count()})"
+                f" · segmentations ({segmentations.count()})")
+
+        for section in (persons, objects, segmentations):
+            section.changed.connect(show_counts)
+        show_counts()
+        splitter.restore()
+
+    def _add_advanced_rows(self, advanced: QWidget) -> None:
+        """What is not part of the three steps, in two columns of label and control."""
+        from app.pose.run_tracker import build_default_config_row
+
+        def row_of(*widgets) -> QHBoxLayout:
+            row = QHBoxLayout()  # keeps a control as wide as its text, all of it clickable
+            for widget in widgets:
+                row.addWidget(widget)
+            row.addStretch()
+            return row
+
+        self._sync_btn = QPushButton("Set up manually\u2026")
+        self._sync_btn.clicked.connect(self._open_sync)
+        self._sync_hint = QLabel()
+        self._sync_hint.setWordWrap(True)
+        manual = QHBoxLayout()
+        manual.addWidget(self._sync_btn)
+        manual.addWidget(self._sync_hint, 1)
+        details = QPushButton("Timing details\u2026")
+        details.setToolTip("Review, select and refine this capture's timings and results")
+        details.clicked.connect(self._open_solutions)
+        cameras = QPushButton("Fix camera assignment\u2026")
+        cameras.setToolTip("Fix which camera recorded each video (keeps the timing)")
+        cameras.clicked.connect(self._open_reassign_cameras)
+        sliders = QCheckBox("Show under each picture")
+        sliders.setChecked(self._own_sliders())
+        sliders.toggled.connect(self._set_own_sliders)
+
+        grid = QGridLayout(advanced)
+        grid.setContentsMargins(0, 2, 0, 0)
+        grid.setVerticalSpacing(2)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        grid.addWidget(self._config_row, 0, 0, 1, 2)
+        entries = (("Manual timing:", manual), ("Timings and improvements:", row_of(details)),
+                   ("Camera of each video:", row_of(cameras)),
+                   ("One slider per camera:", row_of(sliders)))
+        for index, (text, control) in enumerate(entries):
+            row, column = 1 + index // 2, 2 * (index % 2)
+            grid.addWidget(QLabel(text), row, column)
+            grid.addLayout(control, row, column + 1)
+        tracker = build_default_config_row(self._conn, capture_id=self._capture_id)
+        grid.addWidget(tracker, 0, 2, 1, 2)
+        grid.setRowStretch(3, 1)
+
+    def _make_video_view(self, timing) -> QWidget:
+        """The camera pictures on *timing*, (config id, format) or None.
+
+        A timing that cannot be shown leaves the pictures, each with its own
+        slider, under a line saying why.
+        """
+        from app.setup.frame_cache import FrameCache
+        from app.setup.multi_video_scrubber import MultiVideoScrubber
+        from app.setup.policy_scrub import PolicyScrubber, timing_refusal
+        from posetrak.db.sync_repository import LEGACY
+
+        self._shown_timing = timing
+        self._timing_refusal = ""
+        if timing is not None and timing[1] == POLICY:
+            view = PolicyScrubber(self._video_cells, self._conn, timing[0])
+            view.timing_refused.connect(self._on_timing_refused)
+        else:
+            view = MultiVideoScrubber(self._video_cells, FrameCache(conn=None))
+        self._scrubber = self._video_view = view
+        view.set_own_sliders(self._own_sliders())
+        if timing is not None and timing[1] == LEGACY:
+            self._load_sync_points(timing[0])
+        elif timing is not None and timing[1] != POLICY:
+            self._timing_refusal = timing_refusal(timing)
+        return view
+
+    def _on_timing_refused(self, reason: str) -> None:
+        """Replace a time map that cannot be loaded by unsynchronised pictures."""
+        timing = self._shown_timing
+        self._replace_video_view(lambda: self._make_video_view(None))
+        self._shown_timing = timing  # not loaded again while the timing is unchanged
+        self._timing_refusal = reason
+        self._update_timing_buttons(timing)
+        self._refresh_state()
+
+    def _refresh_state(self) -> None:
+        """Bring the steps, the message and the filled button up to date."""
+        status = capture_status(self._conn, self._capture_id)
+        if self._timing_refusal and self._shown_timing[0] == status.timing.config_id:
+            status = replace(status, timing=replace(status.timing, kind=TimingKind.UNREADABLE))
+        self._calibration_id = status.positions.calibration_id
+        state = page_state(
+            status, refusal=self._timing_refusal,
+            dismissed=self._calibration_id == self._dismissed,
+            panel_open=self._panel_open)
+        self._steps.show_state(state)
+        # Open while the capture has no calibration, or after "Change…".
+        shown = bool(status.timing.cameras) and (
+            self._calibration_id is None or self._panel_open)
+        self._calibrations.setVisible(shown)
+        if shown:
+            # The filled button is in the panel where the step has none of its own.
+            self._calibrations.show_capture(status.timing, primary=(
+                state.positions.next and not any(b.primary for b in state.buttons())))
+        self._style_new_trial()
+
+    def _style_new_trial(self) -> None:
+        """Fill "New trial\u2026" when a trial is the next thing and its range is marked."""
+        set_primary(self._detect_btn, self._steps.state.trials.next
+                    and self._detect_btn.isEnabled() and self._marked == {"start", "end"}
+                    and self._end_s > self._start_s)
+
+    def _on_step_action(self, action: Action, trial_id: str) -> None:
+        if action is Action.OPEN_TRIAL:
+            self.navigate_trial.emit(trial_id)
+        elif action in (Action.CHANGE_CALIBRATION, Action.OPEN_CALIBRATIONS):
+            self._panel_open = (action is Action.OPEN_CALIBRATIONS) or not self._panel_open
+            self._refresh_state()
+        elif action is Action.DISMISS:
+            self._dismissed = self._calibration_id
+            if self._settings is not None:
+                self._settings.setValue(self._dismissed_key, self._dismissed)
+            self._refresh_state()
+        else:
+            {Action.FIND_TIMING: self._open_create_wand_sync,
+             Action.MANUAL_TIMING: self._open_sync,
+             Action.TIMING_DETAILS: self._open_solutions,
+             Action.REVIEW_RESULT: self._open_solutions,
+             Action.CALIBRATE: self._open_extrinsics}[action]()
+
+    def _on_calibration_used(self) -> None:
+        if self._calibration_id != positions_status(
+                self._conn, self._capture_id).calibration_id:
+            self._panel_open = False
+        self._refresh_state()
+        self.data_changed.emit()
+
+    def _open_method(self, method: Method) -> None:
+        """The window of a calibration method; each asks before replacing."""
+        row = self._conn.execute(
+            "SELECT session_id FROM captures WHERE id = ?", (self._capture_id,)).fetchone()
+        if row is None:
             return
-        ctx = DBContext(self._conn, session_row["id"])
-        dlg = SyncDialog(ctx, self._capture_id, parent=self)
-        dlg.exec()
+        session_id = row[0]
+        if method is Method.WAND:
+            from app.setup.wand_extrinsics_dialog import WandExtrinsicsDialog
+            WandExtrinsicsDialog(self._conn, self._registry_conn, session_id,
+                                 [self._capture_id], parent=self).exec()
+        elif method is Method.BOX:
+            from app.setup.box_video_dialog import BoxVideoDialog
+            BoxVideoDialog(self._conn, session_id, self._capture_id, parent=self).exec()
+        elif method is Method.IMPORT:
+            from app.setup.page_extrinsics import ExtrinsicsImportDialog
+            ExtrinsicsImportDialog(
+                self._conn, session_id, [self._capture_id], parent=self).exec()
+        else:  # control points, and stage markers loaded in the same window
+            from app.setup.page_extrinsics import open_calibration_window
+            open_calibration_window(
+                self, self._conn, session_id, [self._capture_id], lambda _calib_id: None)
+        used = self._calibration_id
+        self._after_window()
+        if self._calibration_id != used:
+            self._panel_open = False
+            self._refresh_state()
+
+    def _after_window(self) -> None:
+        """A window that can change the timing or the positions was closed."""
         self._refresh_sync()
+        self._refresh_state()
+        self.data_changed.emit()
 
-    def _refresh_sync(self) -> None:
+    def _own_sliders(self) -> bool:
+        return self._settings is not None and self._settings.value(
+            _OWN_SLIDERS_KEY, False, type=bool)
+
+    def _set_own_sliders(self, shown: bool) -> None:
+        if self._settings is not None:
+            self._settings.setValue(_OWN_SLIDERS_KEY, shown)
+        if self._scrubber is not None:
+            self._scrubber.set_own_sliders(shown)
+
+    def _load_sync_points(self, sync_id: str) -> None:
+        """Give the pictures the manual sync points of *sync_id*, if it has any."""
         from app.setup.db_context import SyncPoint, SyncTable
-        syncs = self._conn.execute(
-            "SELECT id FROM sync_configs WHERE shot_id = ? ORDER BY rowid",
-            (self._capture_id,),
-        ).fetchall()
-        has_sync = bool(syncs)
-        if self._detect_btn is not None:
-            self._detect_btn.setEnabled(has_sync and self._scrubber is not None)
-        if not has_sync or self._scrubber is None:
-            return
-        sync_id = syncs[0]["id"]
-        sp_rows = self._conn.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos cv ON cv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ? ORDER BY sp.shot_video_id, sp.video_frame",
-            (sync_id,),
-        ).fetchall()
+        from posetrak.db.sync_repository import SyncConfigRepository
+
+        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
+            sync_id,
+            consumer='Capture scrubber OpenCV decoder',
+        )
+        sp_rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+            order_by=('shot_video_id', 'video_frame'),
+        )
         if not sp_rows:
             return
         fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in sp_rows}
@@ -1019,11 +1490,157 @@ class CapturePanel(QWidget):
         ]
         self._scrubber.reload_sync(SyncTable(sync_pts, fps_by_video))
 
+    def _update_timing_buttons(self, timing) -> None:
+        """Enable the buttons that work with the timing shown, and say why not."""
+        from posetrak.db.sync_repository import LEGACY
+
+        if self._detect_btn is None:
+            return
+        shown = self._scrubber is not None and not self._timing_refusal
+        self._detect_btn.setEnabled(timing is not None and shown)
+        self._detect_btn.setToolTip(
+            "A trial needs timing; see step 1 above." if timing is None
+            else "" if shown else "This capture's timing cannot be used; see the message above.")
+        for button in self._mark_buttons:
+            button.setEnabled(shown)
+        # Manual sync points are ignored while another kind of timing is in use.
+        manual = timing is None or timing[1] == LEGACY
+        self._sync_btn.setEnabled(manual)
+        why = ("" if manual else
+               "No effect while the capture uses wand timing." if timing[1] == POLICY else
+               "No effect: this capture has another kind of timing.")
+        self._sync_btn.setToolTip(why)
+        self._sync_hint.setText(why)
+
+    def _make_config_row(self) -> QWidget:
+        """The box choosing which timing configuration the videos are shown on."""
+        self._config_row = QWidget(self)
+        row = QHBoxLayout(self._config_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(QLabel("Timing shown on the pictures:"))
+        self._config_box = QComboBox()
+        self._config_box.currentIndexChanged.connect(self._on_config_chosen)
+        row.addWidget(self._config_box)
+        row.addStretch()
+        self._config_row.hide()
+        return self._config_row
+
+    def _list_scrubber_configs(
+        self, timing: tuple[str, str], wanted: str | None = None
+    ) -> str:
+        """Fill the timing config box and return the configuration to show.
+
+        *timing* is the capture's own (config id, format); the box is visible
+        only for a policy time map. *wanted* is kept if it is still a choice.
+        """
+        from app.setup.solutions_dialog import config_title
+
+        config_id, fmt = timing
+        self._listed_config = config_id
+        self._config_row.setVisible(fmt == POLICY)
+        if fmt != POLICY:
+            return config_id
+        box = self._config_box
+        box.blockSignals(True)
+        box.clear()
+        for config in trial_config_choices(self._conn, self._capture_id):
+            box.addItem(config_title(config), config.config_id)
+        if not box.count():
+            box.addItem(f"{config_id[:8]} · no capture selection", config_id)
+        index = box.findData(wanted)
+        box.setCurrentIndex(index if index >= 0 else box.findData(config_id))
+        box.setEnabled(box.count() > 1)
+        box.blockSignals(False)
+        return box.currentData()
+
+    def _on_config_chosen(self) -> None:
+        config_id = self._config_box.currentData()
+        self._replace_video_view(lambda: self._make_video_view((config_id, POLICY)))
+        self._update_timing_buttons((self._listed_config, POLICY))
+        self._refresh_state()
+        # Arrow keys must step frames, not move through the box.
+        self._video_view.setFocus()
+
+    def _replace_video_view(self, make_view) -> None:
+        old = self._video_view
+        if self._scrubber is not None:
+            self._scrubber.shutdown()
+        layout = old.parentWidget().layout()
+        layout.insertWidget(layout.indexOf(old), make_view(), 1)
+        layout.removeWidget(old)
+        old.hide()
+        old.deleteLater()
+
+    def _mark_start(self) -> None:
+        if self._scrubber is not None:
+            self._start_s = self._scrubber.current_timestamp
+            if self._start_label is not None:
+                self._start_label.setText(f"Start: {self._start_s:.3f} s")
+            self._marked.add("start")
+            self._style_new_trial()
+
+    def _mark_end(self) -> None:
+        if self._scrubber is not None:
+            self._end_s = self._scrubber.current_timestamp
+            if self._end_label is not None:
+                self._end_label.setText(f"End: {self._end_s:.3f} s")
+            self._marked.add("end")
+            self._style_new_trial()
+
+    def _open_sync(self) -> None:
+        from app.setup.db_context import DBContext
+        from app.setup.page_sync import SyncDialog
+        session_row = self._conn.execute(
+            "SELECT id FROM mocap_sessions LIMIT 1"
+        ).fetchone()
+        if session_row is None:
+            return
+        ctx = DBContext(self._conn, session_row["id"])
+        dlg = SyncDialog(ctx, self._capture_id, parent=self)
+        dlg.exec()
+        self._after_window()
+
+    def _refresh_sync(self) -> None:
+        from app.setup.policy_scrub import capture_sync_config
+        from posetrak.db.sync_repository import LEGACY
+
+        timing = capture_sync_config(self._conn, self._capture_id)
+        if timing is not None and self._video_view is not None:
+            # A chosen configuration stays while the capture's own is unchanged.
+            wanted = (self._config_box.currentData()
+                      if timing[0] == self._listed_config else None)
+            view = (self._list_scrubber_configs(timing, wanted), timing[1])
+            was = self._shown_timing
+            if timing[1] == LEGACY and (was is None or was[1] == LEGACY):
+                # The same pictures take sync points that were added or edited.
+                self._shown_timing = view
+                self._load_sync_points(view[0])
+            elif view != was:
+                self._replace_video_view(lambda: self._make_video_view(view))
+        self._update_timing_buttons(timing)
+
+    def _open_solutions(self) -> None:
+        from app.setup.solutions_dialog import SolutionsDialog
+
+        labels = {c.shot_video_id: c.label for c in self._video_cells}
+        SolutionsDialog(self._conn, self._session_path, self._capture_id, labels,
+                        parent=self).exec()
+        self._after_window()
+
+    def _open_create_wand_sync(self) -> None:
+        from app.setup.wand_sync_dialog import CreateWandSyncDialog
+
+        labels = {c.shot_video_id: c.label for c in self._video_cells}
+        CreateWandSyncDialog(self._conn, self._session_path, self._capture_id, labels,
+                             parent=self).exec()
+        self._after_window()
+
     def _open_reassign_cameras(self) -> None:
         from app.ui.reassign_camera_dialog import ReassignCameraDialog
         dlg = ReassignCameraDialog(self._conn, self._capture_id, parent=self)
         dlg.exec()
         if dlg.changed:
+            self._refresh_state()
             self.data_changed.emit()
 
     def _open_extrinsics(self) -> None:
@@ -1036,86 +1653,11 @@ class CapturePanel(QWidget):
         dlg = ExtrinsicsStatusDialog(
             self._conn, session_row["id"],
             shot_ids=[self._capture_id],
+            registry_conn=self._registry_conn,
             parent=self,
         )
         dlg.exec()
-        self._refresh_extrinsics()
-
-    def _refresh_extrinsics(self) -> None:
-        """Update the Extrinsics… button's text/tooltip to reflect whether
-        *this capture* is actually usable for tracking -- mirrors
-        _refresh_sync()'s pattern (query current DB state, update a
-        toolbar control), called on panel build and whenever the status
-        dialog closes. See docs/roadmap/features/extrinsics-improvements/
-        extrinsics-ux-redesign.md, UX Phase 2.
-
-        Gates on captures.extrinsic_calibration_id specifically -- the
-        exact FK run_tracker.py resolves (and already warns "⚠ no
-        extrinsics" against when unset, see _trial_label there) -- not on
-        "does any calibration exist anywhere in the session with entries
-        for cameras this capture happens to use." The two used to be
-        conflated: calibrating one capture links *that* capture's own
-        extrinsic_calibration_id, but a second capture sharing the same
-        physical cameras would still show a ✓ here (its cameras have
-        matching extrinsic_entries somewhere in the session) even though
-        its own link was never set and the tracker would fail on it with
-        "No extrinsic entries found" -- caught live, 2026-08-16. There is
-        no UI action to link a capture to an already-solved calibration
-        from a sibling capture without recalibrating -- ExtrinsicsStatusDialog
-        only offers Calibrate… and Import TOML… -- so this button is only
-        about whether that link has actually happened for *this* capture,
-        however it happened.
-        """
-        if self._ext_btn is None:
-            return
-        cap_row = self._conn.execute(
-            "SELECT extrinsic_calibration_id FROM captures WHERE id = ?",
-            (self._capture_id,),
-        ).fetchone()
-        calib_id = cap_row["extrinsic_calibration_id"] if cap_row else None
-
-        # Scoped to cameras with a video in *this* capture, not every
-        # camera the session has ever registered -- same fix as
-        # ExtrinsicsStatusDialog's own camera query.
-        cam_ids = [
-            r[0] for r in self._conn.execute(
-                "SELECT DISTINCT camera_instance_id FROM capture_videos WHERE shot_id = ?",
-                (self._capture_id,),
-            ).fetchall()
-        ]
-        n_total = len(cam_ids)
-
-        if not calib_id:
-            self._ext_btn.setText("Extrinsics (not set)")
-            self._ext_btn.setToolTip(
-                "No extrinsics calibration linked to this capture yet. Calibrate…"
-            )
-            return
-
-        if cam_ids:
-            placeholders = ",".join("?" for _ in cam_ids)
-            n_solved = self._conn.execute(
-                f"SELECT COUNT(*) FROM extrinsic_entries WHERE extrinsic_calibration_id = ? "
-                f"AND camera_instance_id IN ({placeholders})",
-                [calib_id, *cam_ids],
-            ).fetchone()[0]
-        else:
-            n_solved = 0
-
-        if n_solved == 0:
-            # Linked, but the linked calibration has no entries for any of
-            # this capture's own cameras -- e.g. an attempted-but-not-
-            # completed solve. Same "not usable" state as no link at all.
-            self._ext_btn.setText("Extrinsics (not set)")
-            self._ext_btn.setToolTip(
-                "Extrinsics calibration is linked to this capture but has no "
-                "solved cameras -- the attempt may not have completed. Re-run Calibrate…."
-            )
-            return
-
-        check = "✓" if n_solved == n_total else "⚠"
-        self._ext_btn.setText(f"Extrinsics {check} ({n_solved}/{n_total})")
-        self._ext_btn.setToolTip(f"{n_solved} of {n_total} camera(s) solved for this capture.")
+        self._after_window()
 
     def _open_new_trial_dialog(self) -> None:
         dlg = _NewTrialDialog(
@@ -1124,7 +1666,9 @@ class CapturePanel(QWidget):
             time_start_s=self._start_s if self._start_s > 0 else None,
             time_end_s=self._end_s if self._end_s > 0 else None,
             parent=self,
+            sync_config_id=getattr(self._scrubber, "config_id", None),
         )
+        dlg.trial_created.connect(lambda _tid: self._refresh_state())
         dlg.trial_created.connect(lambda _tid: self.data_changed.emit())
         dlg.exec()
 
@@ -1135,7 +1679,11 @@ class CapturePanel(QWidget):
 
 
 class _NewTrialDialog(QDialog):
-    """Collect trial name and time range; insert a trials row.  No detection."""
+    """Collect trial name and time range; insert a trials row.  No detection.
+
+    On a capture timed by a policy time map the range is in shared seconds of a
+    chosen sync config, which is stored as the trial's effective one.
+    """
 
     trial_created = Signal(str)  # trial_id
 
@@ -1146,12 +1694,20 @@ class _NewTrialDialog(QDialog):
         time_start_s: float | None = None,
         time_end_s: float | None = None,
         parent=None,
+        *,
+        sync_config_id: str | None = None,
     ) -> None:
+        """*sync_config_id* is preselected if the trial can use it."""
         super().__init__(parent)
         self.setWindowTitle("New Trial")
         self.setMinimumWidth(360)
         self._conn = conn
         self._capture_id = capture_id
+        self._preselected_config = sync_config_id
+        from app.setup.policy_scrub import capture_sync_config
+
+        timing = capture_sync_config(conn, capture_id)
+        self._pins_config = timing is not None and timing[1] == POLICY
         self._build_ui(time_start_s, time_end_s)
 
     def _build_ui(self, time_start_s: float | None, time_end_s: float | None) -> None:
@@ -1165,14 +1721,14 @@ class _NewTrialDialog(QDialog):
         self._name = QLineEdit(f"Trial {count + 1}")
         form.addRow("Trial name:", self._name)
 
-        self._start = QDoubleSpinBox()
+        self._start = DecimalSpinBox()
         self._start.setRange(0.0, 100_000.0)
         self._start.setDecimals(3)
         self._start.setSuffix(" s")
         self._start.setValue(time_start_s if time_start_s is not None else 0.0)
         form.addRow("Start time:", self._start)
 
-        self._end = QDoubleSpinBox()
+        self._end = DecimalSpinBox()
         self._end.setRange(0.0, 100_000.0)
         self._end.setDecimals(3)
         self._end.setSuffix(" s")
@@ -1189,11 +1745,82 @@ class _NewTrialDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         btns.addWidget(create_btn)
         btns.addWidget(cancel_btn)
+        if self._pins_config:
+            self._build_sync_ui(layout, form, time_start_s, time_end_s)
+            # Return in a field must not create the trial.
+            create_btn.setDefault(False)
+            for button in (create_btn, cancel_btn):
+                button.setAutoDefault(False)
+            create_btn.setEnabled(self._config.count() > 0)
         layout.addLayout(btns)
+
+    def _build_sync_ui(
+        self, layout: QVBoxLayout, form: QFormLayout,
+        time_start_s: float | None, time_end_s: float | None,
+    ) -> None:
+        from app.setup.solutions_dialog import SupportView, config_title
+
+        self.resize(1000, 650)
+        self._config = QComboBox()
+        for config in trial_config_choices(self._conn, self._capture_id):
+            self._config.addItem(config_title(config), config.config_id)
+            if config.selected:
+                self._config.setCurrentIndex(self._config.count() - 1)
+        preselected = self._config.findData(self._preselected_config)
+        if preselected >= 0:
+            self._config.setCurrentIndex(preselected)
+        form.insertRow(1, "Sync config:", self._config)
+        for spin, value in ((self._start, time_start_s), (self._end, time_end_s)):
+            # The spin box must not clip a value: the range check refuses it.
+            spin.setRange(-100_000.0, 100_000.0)
+            spin.setValue(value if value is not None else 0.0)
+            spin.setKeyboardTracking(False)
+            spin.valueChanged.connect(self._show_support)
+        self._reason = QLineEdit()
+        self._reason.setPlaceholderText("optional: why this sync config")
+        form.addRow("Reason:", self._reason)
+        self._support = SupportView(
+            self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)
+        layout.addWidget(self._support)
+        self._status = QLabel()
+        self._status.setWordWrap(True)
+        layout.addWidget(self._status)
+        self._config.currentIndexChanged.connect(self._show_support)
+        if self._config.count():
+            self._show_support()
+        else:
+            self._status.setText(
+                "Trial capture has no selected synchronization config. "
+                "Select one under “Details…” in the Timing step of the capture page.")
+
+    def _show_support(self) -> None:
+        self._status.clear()
+        self._support.show_config(
+            self._config.currentData(),
+            lambda timing: check_trial_range(timing, self._start.value(), self._end.value()))
+
+    def _create_pinned(self, name: str) -> None:
+        config_id = self._config.currentData()
+        timing = self._support.timing(config_id)
+        if isinstance(timing, str):
+            self._status.setText(timing)
+            return
+        try:
+            trial_id = create_pinned_trial(
+                self._conn, self._capture_id, name, self._start.value(), self._end.value(),
+                config_id, self._reason.text(), timing)
+        except (ValueError, sqlite3.Error) as error:
+            self._status.setText(str(error))
+            return
+        self.trial_created.emit(trial_id)
+        self.accept()
 
     def _on_create(self) -> None:
         from posetrak.db.db import generate_id
         name = self._name.text().strip() or "Trial"
+        if self._pins_config:
+            self._create_pinned(name)
+            return
         trial_id = generate_id()
         start = self._start.value() if self._start.value() > 0 else None
         end = self._end.value() if self._end.value() > 0 else None
@@ -1246,8 +1873,8 @@ class TrialPanel(QWidget):
             return
         self._capture_id = trial["capture_id"]
 
-        from posetrak.db.manage_person import list_persons
-        persons = list_persons(self._conn, self._capture_id)
+        from posetrak.db.manage_subject import list_subjects
+        subjects = list_subjects(self._conn, self._capture_id)
 
         detection_runs = self._conn.execute(
             "SELECT id, detector_model, pose_model, status, created_at "
@@ -1288,7 +1915,15 @@ class TrialPanel(QWidget):
         vbox.addWidget(QLabel(f"<h2>{title}</h2>"))
         info_form = QFormLayout()
         info_form.addRow("Time range:", QLabel(time_str))
+        config_id = trial_effective_config(self._conn, self._trial_id)
+        config_label = QLabel(config_id[:8] if config_id else "no config pinned")
+        if config_id:
+            config_label.setToolTip(config_id)
+            config_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        info_form.addRow("Sync config:", config_label)
         vbox.addLayout(info_form)
+        if config_id:
+            vbox.addWidget(self._make_support_section(config_id, start_s, end_s))
 
         # Default tracker config (config-improvements design doc, phase 3)
         from app.pose.run_tracker import build_default_config_row
@@ -1337,17 +1972,17 @@ class TrialPanel(QWidget):
             seg_box.inner_layout().addWidget(QLabel("No applicable segmentation found."))
 
         self._seg_btn = QPushButton(
-            "Create segmentation" if persons else "Define persons for this capture first"
+            "Create segmentation" if subjects else "Define persons or objects for this capture first"
         )
-        self._seg_btn.setEnabled(bool(persons))
+        self._seg_btn.setEnabled(bool(subjects))
         self._seg_btn.setToolTip(
             "Open interactive Cutie segmentation initialisation. Segmentation "
-            "labels masks by person, so the capture needs at least one person "
-            "defined first (Capture page) -- no detection run needed yet, "
+            "labels masks by person or object, so the capture needs at least one "
+            "of them defined first (Capture page) -- no detection run needed yet, "
             "segmentation can seed pose extraction from scratch."
-            if persons else
-            "Define at least one person for this capture (Capture page) before "
-            "segmentation -- masks are labeled per person."
+            if subjects else
+            "Define at least one person or object for this capture (Capture page) "
+            "before segmentation -- masks are labeled per person or object."
         )
         self._seg_btn.clicked.connect(self._on_open_seg_init)
         seg_box.inner_layout().addWidget(self._seg_btn)
@@ -1407,11 +2042,35 @@ class TrialPanel(QWidget):
         self.layout().setContentsMargins(0, 0, 0, 0)
         self.layout().addWidget(_scrollable(inner))
 
+    def _make_support_section(
+        self, config_id: str, start_s: float | None, end_s: float | None
+    ) -> QWidget:
+        """Per-camera support of the trial range on its pinned sync config."""
+        from app.setup.solutions_dialog import SupportView
+
+        box = _section("Timing support in the trial range")
+        view = SupportView(
+            self._conn, capture_camera_labels(self._conn, self._capture_id), warn=True)
+        view.detail_label.setText("Loading timing…")
+        box.inner_layout().addWidget(view)
+
+        def selection(timing):
+            if start_s is None or end_s is None:
+                return None
+            return check_trial_range(timing, start_s, end_s)
+
+        # Loading takes seconds on long captures, so the panel is painted first.
+        timer = QTimer(view)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: view.show_config(config_id, selection))
+        timer.start(_SUPPORT_LOAD_DELAY_MS)
+        return box
+
     def _on_open_seg_init(self) -> None:
         # Capture-scoped now (see docs/roadmap/features/segmentation-reuse/
         # segmentation-reuse-design.md) -- no detection_runs row required
         # to exist first; the button's own enabled-state already gates on
-        # this capture having at least one person defined.
+        # this capture having at least one person or object defined.
         from app.pose.cutie_init_panel import CutieInitPanel
         win = QWidget(self, Qt.WindowType.Window)
         win.setWindowTitle("Cutie Segmentation Init")
@@ -1556,6 +2215,8 @@ class StandaloneRunPanel(QWidget):
     Reached by clicking a detection run row in TrialPanel or a detection run
     node in the session tree.  Shows a compact breadcrumb header above the
     full-width StitcherPanel (person runs) or the object summary (object runs).
+    A person run on a policy time map has two tabs: the StitcherPanel, and each
+    camera's native frames with their keypoints (PolicyDetectionView).
     """
 
     data_changed = Signal()
@@ -1566,7 +2227,12 @@ class StandaloneRunPanel(QWidget):
         self._conn = conn
         self._run_id = run_id
         self._stitcher_panel = None
+        self._policy_view = None
         self._build()
+
+    def shutdown(self) -> None:
+        if self._policy_view is not None:
+            self._policy_view.shutdown()
 
     def has_unsaved_changes(self) -> bool:
         return self._stitcher_panel is not None and self._stitcher_panel.is_dirty
@@ -1610,12 +2276,72 @@ class StandaloneRunPanel(QWidget):
             self._build_object_summary(vbox, run)
             return
 
+        from posetrak.db.detection_producers import policy_run_span
+
+        span = policy_run_span(self._conn, self._run_id)
+        if span is not None:
+            self._build_policy_run(vbox, span)
+            return
+
+        self._add_stitcher(vbox)
+
+    def _add_stitcher(self, vbox: QVBoxLayout) -> None:
         from app.pose.stitcher_panel import StitcherPanel
 
         panel = StitcherPanel(self._conn, self._run_id, parent=self)
         panel.applied.connect(self.data_changed)
         self._stitcher_panel = panel
         vbox.addWidget(panel, 1)
+
+    def _build_policy_run(self, vbox: QVBoxLayout, span) -> None:
+        note = QLabel()
+        note.setWordWrap(True)
+        vbox.addWidget(note)
+        if span.status != "complete":
+            note.setText(f"Detection run status is “{span.status}”. Only a completed run can be used.")
+            vbox.addStretch()
+            return
+        note.setText(
+            f"{span.start_s:.3f} – {span.end_s:.3f} s on sync config {span.config_id[:8]}. "
+            "Times are the time map's estimates; observed, predicted and unqualified describe their support.")
+
+        assign_page, view_page = QWidget(), QWidget()
+        assign_box, view_box = QVBoxLayout(assign_page), QVBoxLayout(view_page)
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                self._add_stitcher(assign_box)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except ValueError as error:
+            refusal = QLabel(f"Cannot assign persons on this run. {error}")
+            refusal.setWordWrap(True)
+            assign_box.addWidget(refusal)
+            assign_box.addStretch()
+
+        tabs = QTabWidget()
+        tabs.addTab(assign_page, "Assign persons")
+        tabs.addTab(view_page, "Camera views")
+        # The view opens its videos only when first shown.
+        tabs.currentChanged.connect(lambda index: index == 1 and self._open_policy_view(view_box, span))
+        vbox.addWidget(tabs, 1)
+
+    def _open_policy_view(self, vbox: QVBoxLayout, span) -> None:
+        if vbox.count():
+            return
+        from app.setup.policy_detection_view import PolicyDetectionView
+
+        try:
+            self._policy_view = PolicyDetectionView(self._conn, span)
+        except ValueError as error:
+            refusal = QLabel(f"Cannot show this run. {error}")
+            refusal.setWordWrap(True)
+            vbox.addWidget(refusal)
+            vbox.addStretch()
+            return
+        hint = QLabel("Click a camera, then ← / → step its native frames (Shift: ten).")
+        vbox.addWidget(hint)
+        vbox.addWidget(self._policy_view, 1)
 
     def _build_object_summary(self, vbox: QVBoxLayout, run: sqlite3.Row) -> None:
         object_row = self._conn.execute(
@@ -3479,6 +4205,7 @@ class _CropCell(QWidget):
 
     _IMG_H = 300
     maximize_requested = Signal()
+    drawn_frame: "int | None" = None  # frame the overlay shown here belongs to
 
     def __init__(self, label: str, parent=None) -> None:
         super().__init__(parent)
@@ -3508,9 +4235,19 @@ class _CropCell(QWidget):
         vbox.setContentsMargins(2, 2, 2, 2)
         vbox.setSpacing(1)
         vbox.addWidget(title_w)
+        # Which frame is shown, for views that say so (see set_status).
+        self._status_lbl = QLabel("")
+        self._status_lbl.setStyleSheet("font-size: 10px; color: #888;")
+        self._status_lbl.setWordWrap(True)
+        self._status_lbl.hide()
+        vbox.addWidget(self._status_lbl)
         vbox.addWidget(self._canvas, stretch=1)
 
         self.show_empty()
+
+    def set_status(self, text: str) -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.show()
 
     def set_is_maximized(self, maximized: bool) -> None:
         self._max_btn.setText("⤡" if maximized else "⤢")
@@ -3583,17 +4320,38 @@ class _CropCell(QWidget):
 _ACTIVE_LOADERS: set["_TrackingRunLoader"] = set()
 
 
-class _TrackingRunLoader(QThread):
-    """Loads tracking run overlay data (obs blobs + FK projections) on a background thread.
+class _LazySteps(dict):
+    """tracker_step -> overlay value, computed on the first get() and kept.
 
-    All expensive work — blob deserialization, undistortion, forward kinematics — runs
-    here so the UI thread stays responsive while the page opens.
-
-    Emits ``loaded`` with the four result dicts when complete, or with empty dicts if
-    loading fails.
+    Only get() computes; use no other accessor.
     """
 
-    loaded = Signal(list, dict, dict, list, dict, dict, dict)
+    def __init__(self, steps, make) -> None:
+        super().__init__()
+        self._steps = steps
+        self._make = make
+
+    def get(self, step, default=None):
+        if step not in self:
+            if step not in self._steps:
+                return default
+            self[step] = self._make(step)
+        return self[step]
+
+
+class _TrackingRunLoader(QThread):
+    """Loads tracking run overlay data (obs blobs, states, cameras) on a background thread.
+
+    The database reads run here. Forward kinematics and projection run per tracker step,
+    when the step is first shown (_LazySteps): done for a whole run up front they take
+    minutes for a few thousand steps of a skeleton with marker slots, during which the
+    run has no overlay.
+
+    Emits ``loaded`` with the results when complete, or with empty ones if loading fails.
+    The per-camera mappings are passed as ``object`` so that Qt does not copy them.
+    """
+
+    loaded = Signal(list, object, object, list, object, object, object)
     # args: tracking_timestamps, marker_proj, joint_proj, bone_pairs, outlier_masks,
     #       resolved_markers, cam_intrinsics
 
@@ -3743,43 +4501,57 @@ class _TrackingRunLoader(QThread):
         # what PersonCropGridWidget._apply_overlay correlates raw dot_xy
         # candidates against to decide each one's assigned/inlier/unassigned
         # colour -- see that method and _ImageCanvas's dot_xy drawing block.
-        outlier_masks: dict[str, dict[int, object]] = {}
-        resolved_markers: dict[str, dict[int, dict[str, tuple]]] = {}
-        obs_rows = conn.execute(
-            "SELECT tracker_step, obs_blob FROM tracking_obs_results "
-            "WHERE run_id=? AND person_id=0 ORDER BY tracker_step",
-            (run_id,),
-        ).fetchall()
-        expected_obs = n_cams * n_markers * 8
-        for obs_row in obs_rows:
-            step = obs_row["tracker_step"]
-            blob = np.frombuffer(bytes(obs_row["obs_blob"]), dtype="<f4")
-            if len(blob) != expected_obs:
-                continue
-            obs = blob.reshape(n_cams, n_markers, 8)
-            for ci, label in enumerate(cam_labels):
-                cam_id = label_to_cam_id.get(label)
-                if cam_id is None:
-                    continue
-                if mi_to_coco:
-                    mask = np.zeros(n_coco_kp, dtype=bool)
-                    for mi, coco_id in mi_to_coco.items():
-                        is_out = obs[ci, mi, 6]
-                        if np.isfinite(is_out) and is_out != 0.0:
-                            mask[coco_id] = True
-                    outlier_masks.setdefault(cam_id, {})[step] = mask
-                by_marker: dict[str, tuple] = {}
-                for mi, marker_name in enumerate(marker_names):
-                    u, v, is_out = obs[ci, mi, 0], obs[ci, mi, 1], obs[ci, mi, 6]
-                    if np.isfinite(u) and np.isfinite(v):
-                        by_marker[marker_name] = (float(u), float(v), bool(is_out != 0.0))
-                # Recorded even when empty: an obs_blob row exists for this step, so
+        obs_size = n_cams * n_markers * 8 * 4
+        obs_blobs: dict[int, bytes] = {
+            r["tracker_step"]: bytes(r["obs_blob"])
+            for r in conn.execute(
+                "SELECT tracker_step, obs_blob FROM tracking_obs_results "
+                "WHERE run_id=? AND person_id=0",
+                (run_id,),
+            )
+            if len(r["obs_blob"]) == obs_size
+        }
+
+        def _obs(step, ci):
+            return np.frombuffer(obs_blobs[step], dtype="<f4").reshape(n_cams, n_markers, 8)[ci]
+
+        def _outliers(ci):
+            def make(step):
+                obs = _obs(step, ci)
+                mask = np.zeros(n_coco_kp, dtype=bool)
+                for mi, coco_id in mi_to_coco.items():
+                    is_out = obs[mi, 6]
+                    if np.isfinite(is_out) and is_out != 0.0:
+                        mask[coco_id] = True
+                return mask
+            return make
+
+        def _resolved(ci):
+            def make(step):
+                obs = _obs(step, ci)
+                found = np.flatnonzero(np.isfinite(obs[:, 0]) & np.isfinite(obs[:, 1]))
+                # Empty when no marker resolved: an obs_blob row exists for this step, so
                 # "zero markers resolved for this camera" is a real, known answer (every
                 # candidate is unassigned), not "no data" -- collapsing the two here
                 # would make _classify_dot_candidates fall back to its no-data default
                 # (undifferentiated magenta) on exactly the frames most worth marking
                 # blue: the ones where assignment failed for every slot on this camera.
-                resolved_markers.setdefault(cam_id, {})[step] = by_marker
+                return {
+                    marker_names[mi]: (float(obs[mi, 0]), float(obs[mi, 1]),
+                                       bool(obs[mi, 6] != 0.0))
+                    for mi in found
+                }
+            return make
+
+        outlier_masks: dict[str, dict[int, object]] = {}
+        resolved_markers: dict[str, dict[int, dict[str, tuple]]] = {}
+        for ci, label in enumerate(cam_labels):
+            cam_id = label_to_cam_id.get(label)
+            if cam_id is None or not obs_blobs:
+                continue
+            if mi_to_coco:
+                outlier_masks[cam_id] = _LazySteps(obs_blobs, _outliers(ci))
+            resolved_markers[cam_id] = _LazySteps(obs_blobs, _resolved(ci))
 
         # State blobs → joint + marker projections via FK, both from the same
         # posterior (corrected) state. Prefer the RTS-smoothed state (uses
@@ -3794,70 +4566,81 @@ class _TrackingRunLoader(QThread):
         # is_smoothed=0 since NIS/inlier-count/condition-number describe the
         # forward filter's own per-step update and aren't recomputed by
         # smoothing at all).
-        joint_proj: dict[str, dict[int, dict]] = {}
-        marker_proj: dict[str, dict[int, object]] = {}
-        state_rows = conn.execute(
+        state_sql = (
             "SELECT tracker_step, state FROM tracking_results "
-            "WHERE run_id=? AND person_id=0 AND is_smoothed=1 ORDER BY tracker_step",
-            (run_id,),
-        ).fetchall()
-        if not state_rows:
-            state_rows = conn.execute(
-                "SELECT tracker_step, state FROM tracking_results "
-                "WHERE run_id=? AND person_id=0 AND is_smoothed=0 ORDER BY tracker_step",
-                (run_id,),
-            ).fetchall()
-        for state_row in state_rows:
-            step = state_row["tracker_step"]
+            "WHERE run_id=? AND person_id=0 AND is_smoothed=?"
+        )
+        state_rows = (conn.execute(state_sql, (run_id, 1)).fetchall()
+                      or conn.execute(state_sql, (run_id, 0)).fetchall())
+        states = {r["tracker_step"]: bytes(r["state"]) for r in state_rows}
+
+        def _pose(step):
+            """(joint transforms, marker positions) in the world, or None."""
             try:
-                decoded = layout.decode_state_blob(bytes(state_row["state"]))
-                transforms = layout.compute_joint_transforms(decoded)
-                marker_world = layout.compute_marker_positions(decoded)
+                decoded = layout.decode_state_blob(states[step])
+                return (layout.compute_joint_transforms(decoded),
+                        layout.compute_marker_positions(decoded))
             except Exception:
-                continue
-            for label in cam_labels:
-                cam_id = label_to_cam_id.get(label)
-                if cam_id is None:
-                    continue
-                ext = cam_extrinsics.get(cam_id)
-                intr = cam_intrinsics.get(cam_id)
-                if ext is None or intr is None:
-                    continue
-                R, t = ext
-                K_orig = intr.get("K_orig")
-                dist_c = intr.get("dist")
-                fx, fy, cx_k, cy_k = intr["fx"], intr["fy"], intr["cx"], intr["cy"]
-                use_distortion = K_orig is not None and dist_c is not None
+                return None
 
-                def _project(p_world):
-                    if use_distortion:
-                        return _project_point_distorted(p_world, R, t, K_orig, dist_c)
-                    p_cam = R @ p_world + t
-                    if p_cam[2] <= 1e-3:
-                        return None
-                    return (
-                        fx * p_cam[0] / p_cam[2] + cx_k,
-                        fy * p_cam[1] / p_cam[2] + cy_k,
-                    )
+        poses = _LazySteps(states, _pose)  # shared by every camera
 
+        def _projector(R, t, intr):
+            K_orig = intr.get("K_orig")
+            dist_c = intr.get("dist")
+            fx, fy, cx_k, cy_k = intr["fx"], intr["fy"], intr["cx"], intr["cy"]
+
+            def project(p_world):
+                if K_orig is not None and dist_c is not None:
+                    return _project_point_distorted(p_world, R, t, K_orig, dist_c)
+                p_cam = R @ p_world + t
+                if p_cam[2] <= 1e-3:
+                    return None
+                return (
+                    fx * p_cam[0] / p_cam[2] + cx_k,
+                    fy * p_cam[1] / p_cam[2] + cy_k,
+                )
+
+            return project
+
+        def _joints(project):
+            def make(step):
+                pose = poses.get(step)
+                if pose is None:
+                    return None
                 joint_xy: dict[str, object] = {}
-                for jname, T in transforms.items():
-                    uv = _project(T[:3, 3])
-                    if uv is None:
-                        continue
-                    joint_xy[jname] = np.array(uv)
-                joint_proj.setdefault(cam_id, {})[step] = joint_xy
+                for jname, T in pose[0].items():
+                    uv = project(T[:3, 3])
+                    if uv is not None:
+                        joint_xy[jname] = np.array(uv)
+                return joint_xy
+            return make
 
+        def _markers(project):
+            def make(step):
+                pose = poses.get(step)
+                if pose is None:
+                    return None
                 marker_xy = np.full((n_markers, 2), np.nan, dtype=np.float64)
                 for mi, mname in enumerate(marker_names):
-                    p_world = marker_world.get(mname)
+                    p_world = pose[1].get(mname)
                     if p_world is None:
                         continue
-                    uv = _project(p_world)
-                    if uv is None:
-                        continue
-                    marker_xy[mi] = uv
-                marker_proj.setdefault(cam_id, {})[step] = marker_xy
+                    uv = project(p_world)
+                    if uv is not None:
+                        marker_xy[mi] = uv
+                return marker_xy
+            return make
+
+        joint_proj: dict[str, dict[int, dict]] = {}
+        marker_proj: dict[str, dict[int, object]] = {}
+        for label in cam_labels:
+            cam_id = label_to_cam_id.get(label)
+            if cam_id not in cam_extrinsics or cam_id not in cam_intrinsics:
+                continue
+            project = _projector(*cam_extrinsics[cam_id], cam_intrinsics[cam_id])
+            joint_proj[cam_id] = _LazySteps(states, _joints(project))
+            marker_proj[cam_id] = _LazySteps(states, _markers(project))
 
         self.loaded.emit(
             tracking_timestamps, marker_proj, joint_proj, bone_pairs, outlier_masks,
@@ -4038,19 +4821,6 @@ class _KeypointPickerPanel(QWidget):
                     self._active_item = leaf
                     group_item.setExpanded(True)
                     return
-
-
-def _seg_source_for_video(conn: sqlite3.Connection, shot_video_id: str) -> str | None:
-    """The segmentation run whose masks are shown for a video: the run with the
-    most masks for it, the newest one when several have the same number."""
-    row = conn.execute(
-        "SELECT m.seg_quality_run_id, COUNT(*) n FROM seg_masks_latest m "
-        "JOIN seg_quality_runs sq ON sq.id = m.seg_quality_run_id "
-        "WHERE m.shot_video_id=? GROUP BY m.seg_quality_run_id "
-        "ORDER BY n DESC, sq.created_at DESC LIMIT 1",
-        (shot_video_id,),
-    ).fetchone()
-    return row[0] if row else None
 
 
 class PersonCropGridWidget(QWidget):
@@ -4243,13 +5013,36 @@ class PersonCropGridWidget(QWidget):
             (seq["shot_id"],),
         ).fetchall()
 
-        sp_rows = self._conn.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos cv ON cv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (seq["sync_config_id"],),
-        ).fetchall()
+        from posetrak.db.sync_repository import SyncConfigRepository
+        repository = SyncConfigRepository(self._conn)
+        # Legacy sync anchors, or a time map whose frame numbers are native ordinals.
+        self._on_time_map = not repository.is_legacy(seq['sync_config_id'])
+        if self._on_time_map:
+            sp_rows = []
+            try:
+                self._sync_table = self._load_time_map_frames(seq['sync_config_id'])
+            except ValueError as error:
+                reason = QLabel(f"Cannot show video review on this sequence's timing. {error}")
+                reason.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                reason.setWordWrap(True)
+                QVBoxLayout(self).addWidget(reason)
+                return
+            self._timing_config_id = seq['sync_config_id']
+            self._own_frames = self._sync_table
+            from posetrak.db.timed_observations import detected_ordinals
+            self._detected = detected_ordinals(self._conn, self._sequence_id)
+        else:
+            sp_rows = repository.load_legacy(
+                seq['sync_config_id'],
+                consumer='Sequence view OpenCV decoder',
+            ).records(
+                (
+                    ('shot_video_id', 'shot_video_id'),
+                    ('video_frame', 'video_frame'),
+                    ('timestamp_s', 'timestamp_s'),
+                    ('actual_fps', 'actual_fps'),
+                ),
+            )
         if sp_rows:
             points = [
                 SyncPoint(
@@ -4278,9 +5071,14 @@ class PersonCropGridWidget(QWidget):
         # video dimensions for coordinate scaling (masks may be at a lower resolution
         # than the video, e.g. FHD masks on 4K cameras).
         self._video_dims: dict[str, tuple[int, int]] = {}  # svid → (w, h)
+        identity = self._frame_identity()
+        seg_refusals = []
         for cam in self._cameras:
             svid = cam["shot_video_id"]
-            self._seg_sources[svid] = _seg_source_for_video(self._conn, svid)
+            self._seg_sources[svid] = display_run(self._conn, svid, identity)
+            refusal = display_refusal(self._conn, svid, identity)
+            if refusal:
+                seg_refusals.append(f"{cam['label']}: {refusal}")
             dim_row = self._conn.execute(
                 "SELECT COALESCE(ic.image_width, cm.width_px) AS vw, "
                 "       COALESCE(ic.image_height, cm.height_px) AS vh "
@@ -4333,7 +5131,7 @@ class PersonCropGridWidget(QWidget):
                             r["bbox_x"], r["bbox_y"], r["bbox_w"], r["bbox_h"]
                         )
 
-        n_cells = len(self._cameras) + 1  # +1 for 3D placeholder
+        n_cells = len(self._cameras)
         # Start with 3 columns; resizeEvent adjusts when the widget is shown.
         self._ncols = max(2, min(n_cells, 3))
         ncols = self._ncols
@@ -4376,15 +5174,6 @@ class PersonCropGridWidget(QWidget):
             cell._canvas.installEventFilter(self)
             cell.maximize_requested.connect(lambda i=i: self._on_maximize_requested(i))
 
-        r3d, c3d = divmod(len(self._cameras), ncols)
-        ph = QLabel("3D view\n(coming soon)")
-        ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ph.setStyleSheet("color: #888; border: 1px dashed #555;")
-        ph.setMinimumHeight(_CropCell._IMG_H)
-        self._grid.addWidget(ph, r3d, c3d)
-        self._grid.setColumnStretch(c3d, 1)
-        self._3d_ph = ph
-
         nrows = ceil(n_cells / ncols)
         for r in range(nrows):
             self._grid.setRowStretch(r, 1)
@@ -4392,6 +5181,8 @@ class PersonCropGridWidget(QWidget):
         dur_ms = max(1, int((self._t_end - self._t_start) * 1000))
         _fps_vals = [float(r["actual_fps"]) for r in sp_rows if r["actual_fps"]]
         frame_step_ms = max(1, round(1000.0 / max(_fps_vals))) if _fps_vals else 8
+        if self._on_time_map:
+            frame_step_ms = self._time_map_step_ms()
         # Headless value/range holder — the timeline widget is now the only visible
         # scrub control (see _on_timeline_scrub); this keeps _on_slider, seek(),
         # _extend_range_left/right, and _compute_range_highlights unchanged, since
@@ -4586,6 +5377,28 @@ class PersonCropGridWidget(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
         layout.addWidget(self._main_splitter, stretch=1)
+        if seg_refusals:
+            reason = "Segmentation not shown. " + " ".join(seg_refusals)
+            self._show_seg.setToolTip(reason)
+            reason_lbl = QLabel(reason)
+            reason_lbl.setWordWrap(True)
+            reason_lbl.setStyleSheet("font-size: 10px; color: #888;")
+            layout.addWidget(reason_lbl)
+        if self._on_time_map:
+            self._play_status = QLabel()
+            self._play_status.setWordWrap(True)
+            self._play_status.hide()
+            layout.addWidget(self._play_status)
+            self._edit_refusal = QLabel()
+            self._edit_refusal.setWordWrap(True)
+            self._edit_refusal.setStyleSheet("color: #b00020;")
+            self._edit_refusal.hide()
+            layout.addWidget(self._edit_refusal)
+            self._redetect_notice = QLabel()
+            self._redetect_notice.setWordWrap(True)
+            self._redetect_notice.setStyleSheet("color: #b00020;")
+            self._redetect_notice.hide()
+            layout.addWidget(self._redetect_notice)
 
         # Low-res backfill runs regardless of edit mode -- a view-mode cache
         # miss should also eventually resolve instead of leaving a permanent
@@ -4604,7 +5417,7 @@ class PersonCropGridWidget(QWidget):
             return
         if self.width() < 100:
             return  # skip layout during initial sizing before widget is shown
-        new_ncols = max(2, min(len(self._cameras) + 1, self.width() // _TARGET_CELL_W))
+        new_ncols = max(2, min(len(self._cameras), self.width() // _TARGET_CELL_W))
         if new_ncols != self._ncols:
             self._ncols = new_ncols
             self._repopulate_grid()
@@ -4613,7 +5426,6 @@ class PersonCropGridWidget(QWidget):
         """Re-insert all cells into the grid with the current column count."""
         for cell in self._cells:
             self._grid.removeWidget(cell)
-        self._grid.removeWidget(self._3d_ph)
 
         # Reset all column/row stretches in a safe range.
         for c in range(8):
@@ -4628,13 +5440,7 @@ class PersonCropGridWidget(QWidget):
             self._grid.setColumnStretch(col, 1)
             cell.show()
 
-        n_cells = len(self._cameras) + 1
-        r3d, c3d = divmod(len(self._cameras), ncols)
-        self._grid.addWidget(self._3d_ph, r3d, c3d)
-        self._grid.setColumnStretch(c3d, 1)
-        self._3d_ph.show()
-
-        nrows = ceil(n_cells / ncols)
+        nrows = ceil(len(self._cells) / ncols)
         for r in range(nrows):
             self._grid.setRowStretch(r, 1)
 
@@ -4652,10 +5458,9 @@ class PersonCropGridWidget(QWidget):
         big_cell = self._cells[idx]
         big_cell.set_is_maximized(True)
 
-        # Remove all cells and 3D placeholder from grid.
+        # Remove all cells from grid.
         for cell in self._cells:
             self._grid.removeWidget(cell)
-        self._grid.removeWidget(self._3d_ph)
 
         # Big cell → left pane of splitter.
         self._max_splitter.replaceWidget(0, big_cell)
@@ -4667,8 +5472,6 @@ class PersonCropGridWidget(QWidget):
                 continue
             self._thumb_layout.addWidget(cell)
             cell.show()
-        self._thumb_layout.addWidget(self._3d_ph)
-        self._3d_ph.show()
 
         self._stack.setCurrentIndex(1)
 
@@ -4696,6 +5499,8 @@ class PersonCropGridWidget(QWidget):
         self._repopulate_grid()
 
     def _set_edit_mode(self, enabled: bool) -> None:
+        if enabled:
+            self._stop_play()
         self._edit_mode = enabled
         if not enabled:
             self._sel_kp_indices = set()
@@ -4715,13 +5520,7 @@ class PersonCropGridWidget(QWidget):
                 self._wide_crop_mgr = None
             # Idea 3: hand redetection only makes sense while editing --
             # same edit-mode-only lifecycle as the wide-crop cache above.
-            for timer in self._hand_redetect_timers.values():
-                timer.stop()
-            self._hand_redetect_timers.clear()
-            if self._hand_redetect is not None:
-                self._hand_redetect.result_ready.disconnect(self._on_hand_redetect_ready)
-                self._hand_redetect.stop()
-                self._hand_redetect = None
+            self._stop_hand_redetect()
         else:
             if self._backfill is None:
                 self._start_backfill()
@@ -4766,17 +5565,142 @@ class PersonCropGridWidget(QWidget):
         tracked skeleton (_show_service_frame), at the resolution the view needs."""
         if self._frame_service is not None or not self._cameras:
             return
-        from app.pose.frame_service import FrameService
+        if self._on_time_map:
+            from app.setup.policy_scrub import PolicyFrameService
 
-        service = FrameService(self._cameras)
+            service = PolicyFrameService(self._cameras, self._ledgers())
+        else:
+            from app.pose.frame_service import FrameService
+
+            service = FrameService(self._cameras)
+            service.unavailable.connect(lambda _svid: self._load_frame(self._current_t))
         service.frame_ready.connect(self._on_service_frame_ready)
         service.frame_missing.connect(self._on_service_frame_ready)
-        service.unavailable.connect(lambda _svid: self._load_frame(self._current_t))
         self._frame_service = service
-        self._start_proxy_cache()
+        if not self._on_time_map:
+            # The scrub proxy is indexed by frame rate, so a time map goes without it.
+            self._start_proxy_cache()
         # Bound to the service itself, not to this widget, so it still runs
         # after the widget is gone.
         self.destroyed.connect(lambda *_args, svc=service: svc.shutdown())
+
+    # ------------------------------------------------------------------
+    # Timing by a time map: self._sync_table is a PolicyFrames, which answers
+    # lookup() and frame_to_global_time() with native frame ordinals.
+    # ------------------------------------------------------------------
+
+    _on_time_map = False
+
+    def _frame_identity(self) -> FrameIdentity:
+        """What the frame numbers of this view count, and so which segmentations fit it."""
+        return FrameIdentity.NATIVE_ORDINAL if self._on_time_map else FrameIdentity.VIDEO_INDEX
+
+    _timing_config_id: "str | None" = None
+    _detected: dict = {}  # camera instance id -> frames with a stored detection
+    _edit_refusal: "QLabel | None" = None
+
+    def _edit_frame(self, cam_idx: int) -> "int | None":
+        """Frame of camera *cam_idx* that an edit of what is on screen applies to.
+
+        On a time map a frame is decoded after the time moves, and until then the
+        cell still shows the previous one. An edit is refused then, with the
+        reason shown, so that it never lands on a frame that is not visible.
+        """
+        cam = self._cameras[cam_idx]
+        frame_idx = self._sync_table.lookup(self._current_t, cam["shot_video_id"])
+        if not self._on_time_map or frame_idx is None:
+            return frame_idx
+        cell = self._cells[cam_idx]
+        refusal = ""
+        if self._playback is not None and self._playback.is_playing:
+            refusal = "Not edited: pause playback first."
+        elif cell.drawn_frame != frame_idx or cell._canvas._pixmap is None:
+            refusal = (f"Not edited: the image of {cam['label']} frame {frame_idx} "
+                       "is not on screen.")
+        if self._edit_refusal is not None:
+            self._edit_refusal.setText(refusal)
+            self._edit_refusal.setVisible(bool(refusal))
+        return None if refusal else frame_idx
+
+    def _load_time_map_frames(self, config_id: str):
+        from posetrak.db.timed_observations import load_sequence_frames
+
+        return load_sequence_frames(self._conn, self._sequence_id, config_id)
+
+    def _ledgers(self) -> dict:
+        """Frame ledger of every video in the timing configuration, by video id."""
+        return {v.video_id: v.ledger for v in self._sync_table.policy.configuration.videos}
+
+    def _time_map_step_ms(self) -> int:
+        """Duration of the shortest frame at the start of the sequence, in whole ms."""
+        steps = []
+        for cam in self._cameras:
+            svid = cam["shot_video_id"]
+            ordinal = self._sync_table.lookup(self._t_start, svid)
+            if ordinal is None:
+                continue
+            first = self._sync_table.frame_to_global_time(ordinal, svid)
+            second = self._sync_table.frame_to_global_time(ordinal + 1, svid)
+            if second is not None and second > first:
+                steps.append(second - first)
+        return max(1, int(1000.0 * min(steps))) if steps else 8
+
+    def _show_frame_status(self, cell, svid: str, frame_idx: "int | None") -> None:
+        """Say which native frame the cell is for, its timing support and any refusal."""
+        from app.setup.policy_scrub import describe_frame
+
+        if frame_idx is None:
+            cell.set_status("no frame at this time")
+            return
+        ledger = self._ledgers().get(svid)
+        parts = [] if ledger is None else [
+            describe_frame(self._sync_table, svid, frame_idx, len(ledger.frames))]
+        cam_id = next(c["camera_instance_id"] for c in self._cameras
+                      if c["shot_video_id"] == svid)
+        if frame_idx not in self._detected.get(cam_id, ()):
+            parts.append("no stored detection (the tracker reads no edit here)")
+        service = self._frame_service
+        if (self._show_seg is not None and self._show_seg.isChecked()
+                and self._mask_missing(svid, frame_idx)):
+            parts.append("no mask")
+        failure = service.failure(svid, frame_idx) if service else None
+        if failure:
+            parts.append(failure)
+        elif service and service.get(svid, frame_idx) is None:
+            parts.append("loading")
+        cell.set_status(" · ".join(parts))
+
+    def _use_run_timing(self, run_id: str | None) -> "str | None":
+        """Show frames on the timing the tracking run used (without a run, the
+        sequence's own). Returns the reason if that timing cannot be used."""
+        from posetrak.db.run_status import run_sync_configs
+
+        configs = run_sync_configs(self._conn, run_id) if run_id else None
+        own = self._conn.execute(
+            "SELECT sync_config_id FROM pose_observation_sequences WHERE id = ?",
+            (self._sequence_id,),
+        ).fetchone()[0]
+        wanted = configs[0] if configs else own
+        if wanted == self._timing_config_id:
+            return None
+        try:
+            frames = self._load_time_map_frames(wanted)
+        except ValueError as error:
+            return str(error)
+        self._sync_table, self._timing_config_id = frames, wanted
+        self._timeline.set_time_range(
+            self._t_start, self._t_end,
+            self._cameras[self._timeline.active_camera_index()]["shot_video_id"], frames,
+        )
+        return None
+
+    def shutdown(self) -> None:
+        """Stop the frame decoder threads. Safe to call more than once."""
+        self._stop_play()
+        if self._on_time_map:
+            self._stop_hand_redetect()
+        if self._frame_service is not None:
+            self._frame_service.shutdown()
 
     _proxy_cache = None
 
@@ -4895,6 +5819,10 @@ class PersonCropGridWidget(QWidget):
                 return
             proxy = self._nearest_proxy(svid, frame_idx)
             if proxy is None:
+                if self._on_time_map and cell._canvas._pixmap is not None:
+                    # The previous frame stays, with its own overlay, until this
+                    # one is decoded; the status line says that it is loading.
+                    return
                 cell.show_loading()
                 self._apply_overlay(
                     cell, cam_id, svid, frame_idx, tracking_step, show_detected, show_tracked,
@@ -5037,13 +5965,44 @@ class PersonCropGridWidget(QWidget):
         from app.ui.hand_redetect_worker import HandRedetectWorker
 
         try:
-            worker = HandRedetectWorker(db_path, self._sequence_id, 0, self._cameras)
+            worker = HandRedetectWorker(
+                db_path, self._sequence_id, 0, self._cameras,
+                ledgers=self._ledgers() if self._on_time_map else None,
+            )
         except ImportError:
             _log.warning("hand-redetect: rtmlib unavailable, skipping")
             return
         worker.result_ready.connect(self._on_hand_redetect_ready)
+        worker.skipped.connect(self._show_redetect_skipped)
         self._hand_redetect = worker
         worker.start()
+
+    def _stop_hand_redetect(self) -> None:
+        """Drop pending post-edit triggers and end the worker, if there is one."""
+        for timer in self._hand_redetect_timers.values():
+            timer.stop()
+        self._hand_redetect_timers.clear()
+        if self._hand_redetect is not None:
+            self._hand_redetect.result_ready.disconnect(self._on_hand_redetect_ready)
+            self._hand_redetect.stop()
+            self._hand_redetect = None
+
+    _redetect_notice: "QLabel | None" = None
+    _own_frames = None  # the sequence's own time map; None on legacy timing
+
+    def _show_redetect_skipped(self, message: str) -> None:
+        if self._redetect_notice is not None:
+            self._redetect_notice.setText(message)
+            self._redetect_notice.show()
+
+    def _hide_redetect_notice(self) -> None:
+        if self._redetect_notice is not None:
+            self._redetect_notice.hide()
+
+    def _hand_timestamp(self, frame_idx: int, svid: str) -> "float | None":
+        """Time stored with a refined hand row: on the sequence's own timing, as
+        in its other rows, whichever tracking run's timing is shown."""
+        return (self._own_frames or self._sync_table).frame_to_global_time(frame_idx, svid)
 
     def _on_crop_ready(self, svid: str, frame_idx: int) -> None:
         """Called on the main thread when the backfill worker writes a new crop."""
@@ -5064,6 +6023,9 @@ class PersonCropGridWidget(QWidget):
         from app.pose.db_cache import read_observations_with_edits
 
         self._obs_kp[cam_id] = read_observations_with_edits(self._conn, self._sequence_id, cam_id)
+        if self._on_time_map:
+            # A refined row is a stored detection, also on a frame that had none.
+            self._detected[cam_id] = self._detected.get(cam_id, frozenset()) | {frame_idx}
         self._refresh_timeline_status(cam_id)
         if not self._sync_table:
             return
@@ -5137,53 +6099,66 @@ class PersonCropGridWidget(QWidget):
         elbow = None
         if elbow_idx < kp.shape[0] and kp[elbow_idx, 2] > 0.0:
             elbow = (float(kp[elbow_idx, 0]), float(kp[elbow_idx, 1]))
-        timestamp_s = self._sync_table.frame_to_global_time(frame_idx, svid)
+        timestamp_s = self._hand_timestamp(frame_idx, svid)
         if timestamp_s is None:
             _log.info(
                 "hand-redetect: debounce fired but no timestamp for frame"
                 "  cam=%s frame=%d side=%s -- skipping", cam_id, frame_idx, side,
             )
             return
-        self._hand_redetect.request_frame(svid, frame_idx, timestamp_s, side, wrist, elbow)
+        from app.ui.hand_redetect_worker import HandRequest
+
+        self._hide_redetect_notice()
+        self._hand_redetect.request_frame(
+            svid, HandRequest(frame_idx, side, timestamp_s, wrist, elbow))
 
     def _queue_hand_redetect_range(
-        self, cam_id: str, svid: str, side: str, frames: "set[int]",
+        self, cam_id: str, svid: str, frames_by_side: "dict[str, set[int]]",
     ) -> None:
-        """Queue one range redetect request covering *frames* (the
+        """Queue range redetect requests covering *frames_by_side* (the
         interpolation-fill case -- see Idea 3's design doc). Reads the
         just-written wrist/elbow positions from `self._obs_kp` directly
         rather than debouncing, since an interpolation batch is already
-        settled by the time this is called."""
+        settled by the time this is called.
+
+        On a time map both hands go in one request, so that each frame is
+        decoded once; otherwise each hand is its own request."""
         from posetrak.detection.hand_refinement import _ELBOW_IDX, _WRIST_IDX
 
-        if self._hand_redetect is None or not frames or not self._sync_table:
+        if self._hand_redetect is None or not frames_by_side or not self._sync_table:
             return
         if not self._auto_redetect_enabled():
-            _log.debug("hand-redetect: range skipped, auto-detect is off  cam=%s side=%s", cam_id, side)
+            _log.debug("hand-redetect: range skipped, auto-detect is off  cam=%s", cam_id)
             return
+        from app.ui.hand_redetect_worker import HandRequest
+
         kp_by_frame = self._obs_kp.get(cam_id, {})
-        wrist_idx, elbow_idx = _WRIST_IDX[side], _ELBOW_IDX[side]
-        anchor_by_frame: dict[int, tuple] = {}
-        skipped = 0
-        for f in frames:
-            kp = kp_by_frame.get(f)
-            if kp is None or wrist_idx >= kp.shape[0] or kp[wrist_idx, 2] <= 0.0:
-                skipped += 1
-                continue
-            wrist = (float(kp[wrist_idx, 0]), float(kp[wrist_idx, 1]))
-            elbow = None
-            if elbow_idx < kp.shape[0] and kp[elbow_idx, 2] > 0.0:
-                elbow = (float(kp[elbow_idx, 0]), float(kp[elbow_idx, 1]))
-            ts = self._sync_table.frame_to_global_time(f, svid)
-            if ts is None:
-                skipped += 1
-                continue
-            anchor_by_frame[f] = (ts, wrist, elbow)
-        _log.info(
-            "hand-redetect: range candidate  cam=%s side=%s requested=%d usable=%d skipped=%d",
-            cam_id, side, len(frames), len(anchor_by_frame), skipped,
-        )
-        self._hand_redetect.request_range(svid, side, anchor_by_frame)
+        batches: list[list[HandRequest]] = []
+        for side, frames in frames_by_side.items():
+            wrist_idx, elbow_idx = _WRIST_IDX[side], _ELBOW_IDX[side]
+            requests: list[HandRequest] = []
+            for f in sorted(frames):
+                kp = kp_by_frame.get(f)
+                if kp is None or wrist_idx >= kp.shape[0] or kp[wrist_idx, 2] <= 0.0:
+                    continue
+                wrist = (float(kp[wrist_idx, 0]), float(kp[wrist_idx, 1]))
+                elbow = None
+                if elbow_idx < kp.shape[0] and kp[elbow_idx, 2] > 0.0:
+                    elbow = (float(kp[elbow_idx, 0]), float(kp[elbow_idx, 1]))
+                ts = self._hand_timestamp(f, svid)
+                if ts is None:
+                    continue
+                requests.append(HandRequest(f, side, ts, wrist, elbow))
+            _log.info(
+                "hand-redetect: range candidate  cam=%s side=%s requested=%d usable=%d skipped=%d",
+                cam_id, side, len(frames), len(requests), len(frames) - len(requests),
+            )
+            batches.append(requests)
+        if self._on_time_map:
+            batches = [[r for requests in batches for r in requests]]
+        self._hide_redetect_notice()
+        for requests in batches:
+            self._hand_redetect.request_range(svid, requests)
 
     def _on_kp_selected(self, cam_idx: int, kp_idx: int) -> None:
         """Plain left-click on a dot: sole selection."""
@@ -5220,10 +6195,9 @@ class PersonCropGridWidget(QWidget):
         cell = self._cells[cam_idx]
         cam = self._cameras[cam_idx]
         cam_id = cam["camera_instance_id"]
-        svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(cam_idx)
         obs_kp = self._obs_kp.get(cam_id, {}).get(frame_idx) if frame_idx is not None else None
         if obs_kp is None:
             return
@@ -5330,7 +6304,15 @@ class PersonCropGridWidget(QWidget):
         'hand_l'/'hand_r' row (or nothing) provides for that slot instead."""
         from app.pose.db_cache import read_observations_with_edits, revert_hand_refinement
 
+        if self._on_time_map:
+            cam_idx = next(i for i, c in enumerate(self._cameras)
+                           if c["camera_instance_id"] == cam_id)
+            if self._edit_frame(cam_idx) != frame_idx:
+                return
         revert_hand_refinement(self._conn, self._sequence_id, cam_id, frame_idx, 0, side=side)
+        if self._on_time_map:
+            from posetrak.db.timed_observations import detected_ordinals
+            self._detected = detected_ordinals(self._conn, self._sequence_id)
         self._obs_kp[cam_id] = read_observations_with_edits(self._conn, self._sequence_id, cam_id)
         self._refresh_timeline_status(cam_id)
         self._load_frame(self._current_t)
@@ -5359,7 +6341,7 @@ class PersonCropGridWidget(QWidget):
         svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(cam_idx)
         if frame_idx is None:
             return
         update_single_keypoint_edit(
@@ -5460,6 +6442,8 @@ class PersonCropGridWidget(QWidget):
         Chain placement instead re-arms for the next limb keypoint."""
         if self._pending_place_kp_idx is None:
             return
+        if self._on_time_map and self._edit_frame(cam_idx) is None:
+            return  # stays armed for a click on the shown frame
         kp_idx = self._pending_place_kp_idx
         full_x, full_y = self._cells[cam_idx]._canvas._display_to_full(dx, dy)
         if self._chain_limb is not None:
@@ -5497,7 +6481,7 @@ class PersonCropGridWidget(QWidget):
             else:
                 self._range_start_v = None
                 self._range_end_v = None
-                self._slider.setValue(self._slider.value() - self._slider.singleStep())
+                self._slider.setValue(self._neighbour_value(-1))
             return True
         if key == Qt.Key.Key_D and self._slider is not None:
             if self._edit_mode and shift:
@@ -5505,7 +6489,7 @@ class PersonCropGridWidget(QWidget):
             else:
                 self._range_start_v = None
                 self._range_end_v = None
-                self._slider.setValue(self._slider.value() + self._slider.singleStep())
+                self._slider.setValue(self._neighbour_value(1))
             return True
 
         # Stepping and playback work in view mode too. In edit mode the arrows
@@ -5616,10 +6600,9 @@ class PersonCropGridWidget(QWidget):
             return
         cam = self._cameras[self._sel_cam_idx]
         cam_id = cam["camera_instance_id"]
-        svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(self._sel_cam_idx)
         if frame_idx is None:
             return
         kp = self._obs_kp.get(cam_id, {}).get(frame_idx)
@@ -5643,7 +6626,7 @@ class PersonCropGridWidget(QWidget):
         svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(self._clipboard_cam_idx)
         if frame_idx is None:
             return
         for kp_idx, (x, y) in self._clipboard.items():
@@ -5676,6 +6659,14 @@ class PersonCropGridWidget(QWidget):
             if f is not None:
                 frames.add(f)
             v += step
+        if self._on_time_map:
+            # Milliseconds do not fall on frame boundaries: take every native frame
+            # from the one at the range's start to the one at its end.
+            end = self._sync_table.lookup(self._t_start + self._range_end_v / 1000.0, svid)
+            if end is not None:
+                frames.add(end)
+            if frames:
+                return set(range(min(frames), max(frames) + 1))
         return frames
 
     def _compute_range_highlights(
@@ -5706,8 +6697,7 @@ class PersonCropGridWidget(QWidget):
         if self._slider is None:
             return
         cur = self._slider.value()
-        step = self._slider.singleStep()
-        new_val = max(self._slider.minimum(), cur - step)
+        new_val = max(self._slider.minimum(), self._neighbour_value(-1))
         if self._range_start_v is None:
             self._range_start_v = new_val
             self._range_end_v = cur
@@ -5719,8 +6709,7 @@ class PersonCropGridWidget(QWidget):
         if self._slider is None:
             return
         cur = self._slider.value()
-        step = self._slider.singleStep()
-        new_val = min(self._slider.maximum(), cur + step)
+        new_val = min(self._slider.maximum(), self._neighbour_value(1))
         if self._range_end_v is None:
             self._range_start_v = cur
             self._range_end_v = new_val
@@ -5826,8 +6815,7 @@ class PersonCropGridWidget(QWidget):
                     self._conn, self._sequence_id, cam_id
                 )
                 self._refresh_timeline_status(cam_id)
-                for side, frames in touched_frames_by_side.items():
-                    self._queue_hand_redetect_range(cam_id, svid, side, frames)
+                self._queue_hand_redetect_range(cam_id, svid, touched_frames_by_side)
 
         self._range_start_v = None
         self._range_end_v = None
@@ -5844,7 +6832,7 @@ class PersonCropGridWidget(QWidget):
         svid = cam["shot_video_id"]
         if not self._sync_table:
             return
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(self._sel_cam_idx)
         if frame_idx is None:
             return
         kp = self._obs_kp.get(cam_id, {}).get(frame_idx)
@@ -5874,8 +6862,7 @@ class PersonCropGridWidget(QWidget):
             return
         cam = self._cameras[self._sel_cam_idx]
         cam_id = cam["camera_instance_id"]
-        svid = cam["shot_video_id"]
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
+        frame_idx = self._edit_frame(self._sel_cam_idx)
         kp_cur = self._obs_kp.get(cam_id, {}).get(frame_idx) if frame_idx is not None else None
         if kp_cur is None:
             return
@@ -5901,11 +6888,11 @@ class PersonCropGridWidget(QWidget):
             return
         kp_by_frame = self._obs_kp.get(cam_id, {})
 
-        frame_idx = self._sync_table.lookup(self._current_t, svid)
         target_frames: list[int]
         if self._range_start_v is not None:
             target_frames = sorted(self._range_frame_set(svid))
         else:
+            frame_idx = self._edit_frame(self._sel_cam_idx)
             target_frames = [frame_idx] if frame_idx is not None else []
 
         for f in target_frames:
@@ -5991,8 +6978,7 @@ class PersonCropGridWidget(QWidget):
                     self._conn, self._sequence_id, cam_id
                 )
                 self._refresh_timeline_status(cam_id)
-                for side, frames in touched_frames_by_side.items():
-                    self._queue_hand_redetect_range(cam_id, svid, side, frames)
+                self._queue_hand_redetect_range(cam_id, svid, touched_frames_by_side)
 
         self._load_frame(self._current_t)
         n = len(self._sel_kp_indices)
@@ -6009,6 +6995,19 @@ class PersonCropGridWidget(QWidget):
             return
         self._range_start_v = None
         self._range_end_v = None
+        value = self._frames_away_value(n)
+        self._slider.setValue(max(0, min(value, self._slider.maximum())))
+
+    def _neighbour_value(self, direction: int) -> int:
+        """Slider value one frame before (-1) or after (1) the current one, for
+        keyboard stepping in edit mode. On a time map a frame is not a whole
+        number of slider steps, so the neighbouring frame's own time is used."""
+        if self._on_time_map:
+            return self._frames_away_value(direction)
+        return self._slider.value() + direction * self._slider.singleStep()
+
+    def _frames_away_value(self, n: int) -> int:
+        """Slider value *n* video frames away, in the first camera's numbering."""
         value = self._slider.value()
         if self._sync_table and self._cameras:
             svid = self._cameras[0]["shot_video_id"]
@@ -6023,13 +7022,17 @@ class PersonCropGridWidget(QWidget):
                 value += n * self._slider.singleStep()
         else:
             value += n * self._slider.singleStep()
-        self._slider.setValue(max(0, min(value, self._slider.maximum())))
+        return value
 
     def _toggle_play(self) -> None:
         """Play at real-time speed, dropping frames as needed (each tick moves
-        by the wall-clock time since the last one)."""
+        by the wall-clock time since the last one). On a time map every camera's
+        exact frame is shown, see ``PolicyPlayback``."""
         import time
 
+        if self._on_time_map:
+            self._toggle_policy_play()
+            return
         if self._play_timer is not None and self._play_timer.isActive():
             self._play_timer.stop()
             if self._play_btn is not None:
@@ -6062,8 +7065,92 @@ class PersonCropGridWidget(QWidget):
             return
         self._slider.setValue(value)
 
+    # -- playback on a time map -----------------------------------------
+
+    _playback = None  # PolicyPlayback, made at the first Play
+
+    def _toggle_policy_play(self) -> None:
+        from app.setup.policy_scrub import PAUSE_TEXT, PLAY_WIDTH, PolicyPlayback
+
+        if self._playback is not None and self._playback.is_playing:
+            self._playback.pause()
+            return
+        if self._slider is None or self._frame_service is None:
+            return
+        if self._playback is None:
+            self._playback = PolicyPlayback(self._request_play, self._present_play, self)
+            self._playback.status.connect(self._show_play_status)
+            self._playback.stopped.connect(self._on_play_stopped)
+            self._frame_service.frame_ready.connect(self._on_play_frame)
+            self._frame_service.frame_missing.connect(self._on_play_refusal)
+        self._frame_service.set_max_width(PLAY_WIDTH)
+        if self._seg_windows is not None:
+            self._seg_windows.clear()  # masks saved since the last playback
+        self._play_btn.setText(PAUSE_TEXT)
+        self._playback.start(self._current_t, self._t_start + self._slider.maximum() / 1000.0)
+
+    def _play_value(self, time_s: float) -> int:
+        return max(0, min(round((time_s - self._t_start) * 1000), self._slider.maximum()))
+
+    def _request_play(self, time_s: float) -> set:
+        # The slider counts milliseconds: ask for the frames of the time it will show.
+        shown_s = self._t_start + self._play_value(time_s) / 1000.0
+        waiting = set()
+        for cam in self._cameras:
+            svid = cam["shot_video_id"]
+            ordinal = self._sync_table.lookup(shown_s, svid)
+            if ordinal is None or self._frame_service.is_unavailable(svid):
+                continue
+            if self._frame_service.is_missing(svid, ordinal):
+                self._stop_play_refused(svid, ordinal)
+                break
+            if not self._frame_service.request(svid, ordinal):
+                waiting.add((svid, ordinal))
+        return waiting
+
+    def _present_play(self, time_s: float) -> None:
+        self._slider.setValue(self._play_value(time_s))
+
+    def _on_play_frame(self, svid: str, ordinal: int) -> None:
+        self._playback.arrived((svid, ordinal))
+
+    def _on_play_refusal(self, svid: str, ordinal: int) -> None:
+        if self._playback.awaits((svid, ordinal)):
+            self._stop_play_refused(svid, ordinal)
+
+    def _stop_play_refused(self, svid: str, ordinal: int) -> None:
+        label = next(c["label"] for c in self._cameras if c["shot_video_id"] == svid)
+        reason = self._frame_service.failure(svid, ordinal)
+        self._playback.stop(f"{label} frame {ordinal}: {reason}")
+
+    def _show_play_status(self, text: str) -> None:
+        self._play_status.setText(text)
+        self._play_status.setVisible(bool(text))
+
+    def _on_play_stopped(self, reason: str) -> None:
+        """Return to full resolution on the time shown."""
+        from app.setup.policy_scrub import PLAY_TEXT
+
+        self._play_btn.setText(PLAY_TEXT)
+        self._show_play_status(f"Playback stopped: {reason}" if reason else "")
+        self._frame_service.set_max_width(None)
+        self._load_frame(self._current_t)
+
+    def _stop_play(self) -> None:
+        """Stop playback on a time map at once."""
+        if self._playback is not None:
+            self._playback.stop()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._stop_play()
+        super().hideEvent(event)
+
     def _on_slider(self, value: int) -> None:
         self._current_t = self._t_start + value / 1000.0
+        if self._playback is not None and not self._playback.presenting:
+            self._stop_play()  # a seek by the user
+        if self._edit_refusal is not None:
+            self._edit_refusal.hide()
         if self._time_label is not None:
             self._time_label.setText(_fmt_time(self._current_t))
         if self._chain_limb is not None and self._chain_pos != 0:
@@ -6080,6 +7167,7 @@ class PersonCropGridWidget(QWidget):
         """Seek to an absolute timestamp without re-emitting time_changed."""
         if self._slider is None:
             return
+        self._stop_play()
         ms = int((t - self._t_start) * 1000)
         ms = max(0, min(ms, self._slider.maximum()))
         self._slider.blockSignals(True)
@@ -6092,8 +7180,46 @@ class PersonCropGridWidget(QWidget):
 
     def set_tracking_run(self, run_id: str | None) -> None:
         """Load tracking run overlay data; called by PersonPanel when run selection changes."""
+        self._stop_play()
+        if self._on_time_map and self._sync_table is not None:
+            refusal = self._use_run_timing(run_id)
+            if refusal:
+                # Steps timed on another map cannot be placed on the frames shown.
+                self._timing_refusal_label(f"No tracked overlay for this run. {refusal}")
+                run_id = None
+            else:
+                self._timing_refusal_label("")
         self._tracking_seg = self._recorded_seg(run_id)
+        refusal = self._tracking_seg and identity_refusal(
+            self._conn, self._tracking_seg[0], self._frame_identity())
+        if refusal:
+            self._tracking_seg = ("", 0)  # no masks, rather than others than the run read
+        self._seg_refusal_label(f"Segmentation of this run not shown. {refusal}" if refusal else "")
         self._load_tracking_run(run_id)
+
+    _run_refusal: "QLabel | None" = None
+
+    def _timing_refusal_label(self, text: str) -> None:
+        if self._run_refusal is None:
+            self._run_refusal = QLabel()
+            self._run_refusal.setWordWrap(True)
+            self._run_refusal.setStyleSheet("color: #b00020;")
+            self.layout().addWidget(self._run_refusal)
+        self._run_refusal.setText(text)
+        self._run_refusal.setVisible(bool(text))
+
+    _seg_refused: "QLabel | None" = None
+
+    def _seg_refusal_label(self, text: str) -> None:
+        if self._seg_refused is None:
+            if not text:
+                return
+            self._seg_refused = QLabel()
+            self._seg_refused.setWordWrap(True)
+            self._seg_refused.setStyleSheet("color: #b00020;")
+            self.layout().addWidget(self._seg_refused)
+        self._seg_refused.setText(text)
+        self._seg_refused.setVisible(bool(text))
 
     def _recorded_seg(self, run_id: str | None) -> "tuple[str, int] | None":
         """(segmentation run, revision) the tracking run's mask gate read, or None.
@@ -6120,10 +7246,6 @@ class PersonCropGridWidget(QWidget):
             self._cells[i].setVisible(show)
             if show:
                 visible_cols.add(i % self._ncols)
-        show_3d = label is None
-        self._3d_ph.setVisible(show_3d)
-        if show_3d:
-            visible_cols.add(len(self._cameras) % self._ncols)
         for col in range(self._ncols):
             self._grid.setColumnStretch(col, 1 if col in visible_cols else 0)
             self._grid.setColumnMinimumWidth(col, 0)
@@ -6475,6 +7597,7 @@ class PersonCropGridWidget(QWidget):
         black background) even on a frame with no raw detection at all, in
         both view and edit mode. See "View-mode parity" in the design doc.
         """
+        cell.drawn_frame = frame_idx
         obs_kp = self._obs_kp.get(cam_id, {}).get(frame_idx)
         dot_xy = self._obs_dots.get(cam_id, {}).get(frame_idx)
         joint_xy = (
@@ -6673,7 +7796,7 @@ class PersonCropGridWidget(QWidget):
         import cv2
         import numpy as np
 
-        sqr_id = self._tracking_seg[0] if self._tracking_seg else self._seg_sources.get(svid)
+        sqr_id = self._shown_seg_run(svid)
         if not sqr_id:
             return crop_bgr
         full_mask = self._decoded_seg_mask(sqr_id, svid, frame_idx)
@@ -6698,24 +7821,25 @@ class PersonCropGridWidget(QWidget):
         mask_crop = cv2.resize(
             mask_crop, (crop_bgr.shape[1], crop_bgr.shape[0]), interpolation=cv2.INTER_NEAREST,
         )
-        counts = np.bincount(mask_crop.ravel(), minlength=256)
+        counts = cv2.calcHist([mask_crop], [0], None, [256], [0, 256]).ravel()
         labels = [track_id] if track_id is not None else [
             int(v) + 1 for v in np.nonzero(counts[1:])[0]
         ]
-        # One blended copy per label, then copy just the label's pixels in --
-        # much cheaper than per-channel indexing, which matters now that a
-        # prop's frame is a full 1080p image rather than a 240 px crop.
+        # One blended copy per label, then copy just the label's pixels in. These
+        # are full video frames redrawn while playing, so the OpenCV operations
+        # are used: the NumPy equivalents take several times as long.
         out = None
         painted: list[int] = []
         for label in labels:
             if label < 0 or label >= len(counts) or counts[label] == 0:
                 continue
             tint = np.empty_like(crop_bgr)
-            tint[:] = _seg_label_color_bgr(label)
+            cv2.rectangle(tint, (0, 0), (tint.shape[1], tint.shape[0]),
+                          _seg_label_color_bgr(label), cv2.FILLED)
             blended = cv2.addWeighted(crop_bgr, 0.55, tint, 0.45, 0)
             if out is None:
                 out = crop_bgr.copy()
-            np.copyto(out, blended, where=(mask_crop == label)[:, :, None])
+            cv2.copyTo(blended, (mask_crop == label).view(np.uint8), out)
             painted.append(label)
         if out is None:
             return crop_bgr
@@ -6727,6 +7851,17 @@ class PersonCropGridWidget(QWidget):
 
     _SEG_MASK_CACHE_SIZE = 32
     _seg_mask_cache: "collections.OrderedDict | None" = None
+    _seg_windows: "MaskWindows | None" = None  # mask blobs read ahead while playing
+
+    def _shown_seg_run(self, svid: str) -> "str | None":
+        """The segmentation whose masks are drawn over camera *svid*."""
+        return self._tracking_seg[0] if self._tracking_seg else self._seg_sources.get(svid)
+
+    def _mask_missing(self, svid: str, frame_idx: int) -> bool:
+        """Whether there is nothing to draw over exactly this frame."""
+        run_id = self._shown_seg_run(svid)
+        mask = self._decoded_seg_mask(run_id, svid, frame_idx) if run_id else None
+        return mask is None or not mask.any()
 
     def _decoded_seg_mask(self, seg_run_id: str, svid: str, frame_idx: int):
         """The decoded label mask of one (segmentation, camera, frame), or
@@ -6746,7 +7881,11 @@ class PersonCropGridWidget(QWidget):
         if key in self._seg_mask_cache:
             self._seg_mask_cache.move_to_end(key)
             return self._seg_mask_cache[key]
-        if revision is None:
+        if self._playback is not None and self._playback.is_playing:
+            if self._seg_windows is None:
+                self._seg_windows = MaskWindows(self._conn)
+            blob = self._seg_windows.blob(seg_run_id, svid, frame_idx, revision)
+        elif revision is None:
             row = self._conn.execute(
                 "SELECT mask_blob FROM seg_masks_latest "
                 "WHERE seg_quality_run_id=? AND shot_video_id=? AND frame_idx=?",
@@ -6873,6 +8012,8 @@ class PersonCropGridWidget(QWidget):
             cell = self._cells[i]
 
             frame_idx = self._sync_table.lookup(global_time, svid)
+            if self._on_time_map:
+                self._show_frame_status(cell, svid, frame_idx)
             if frame_idx is None:
                 cell.show_empty()
                 continue
@@ -7539,6 +8680,9 @@ class ObjectCropGridWidget(QWidget):
         self._sync_table: SyncTable | None = None
         self._time_start_s = 0.0
         self._time_end_s = 0.0
+        self._policy_sources = ()
+        self._review_replies = {}
+        self._timing_error = None
         self._build()
 
     def _build(self) -> None:
@@ -7554,35 +8698,52 @@ class ObjectCropGridWidget(QWidget):
         if seq is None:
             root.addWidget(QLabel("Sequence not found."))
             return
+        from posetrak.db.sync_repository import SyncConfigRepository
+        repository = SyncConfigRepository(self._conn)
         self._shot_id = seq["shot_id"]
         self._time_start_s = seq["time_start_s"]
         self._time_end_s = seq["time_end_s"]
-
-        sp_rows = self._conn.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (seq["sync_config_id"],),
-        ).fetchall()
-        points = [
-            SyncPoint(camera_instance_id="", shot_video_id=r["shot_video_id"],
-                      video_frame=r["video_frame"], timestamp_s=r["timestamp_s"])
-            for r in sp_rows
-        ]
-        fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in sp_rows}
-        self._sync_table = SyncTable(points, fps_by_video)
-
-        cam_rows = self._conn.execute(
-            "SELECT DISTINCT po.camera_instance_id, cv.id AS shot_video_id, cv.file_path, "
-            "       COALESCE(ci.label, cv.camera_instance_id) AS label "
-            "FROM pose_observations po "
-            "JOIN capture_videos cv ON cv.camera_instance_id = po.camera_instance_id "
-            "    AND cv.shot_id = ? "
-            "LEFT JOIN camera_instances ci ON ci.id = po.camera_instance_id "
-            "WHERE po.sequence_id = ?",
-            (self._shot_id, self._sequence_id),
-        ).fetchall()
-        self._cameras = [dict(r) for r in cam_rows]
+        if repository._header(seq['sync_config_id'])[1] == 'policy-recording-map-v1':
+            from posetrak.db.timed_observations import build_sync_job
+            from app.setup.policy_video_reader import review_sources
+            try:
+                job = build_sync_job(self._conn, self._sequence_id)
+                self._policy_sources = review_sources(self._conn, job)
+            except ValueError as error:
+                self._timing_error = str(error)
+                root.addWidget(QLabel(f"Cannot review this timing window: {error}"))
+                return
+            self._cameras = []
+            for source in self._policy_sources:
+                cid = source.owner.camera_id
+                row = self._conn.execute('SELECT label FROM camera_instances WHERE id=?',(cid,)).fetchone()
+                self._cameras.append(dict(camera_instance_id=cid, label=row[0] or cid,
+                                          review_source=source))
+        elif not repository.is_legacy(seq['sync_config_id']):
+            reason = QLabel(
+                "Video review and corner correction of an object are not available on this "
+                "capture's timing. The stored observations are unchanged: use Run tracker below "
+                "to track the object."
+            )
+            reason.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            reason.setWordWrap(True)
+            root.addWidget(reason)
+            return
+        else:
+            legacy_timing = repository.load_legacy(seq['sync_config_id'],
+                consumer='Object sequence view OpenCV decoder')
+            sp_rows = legacy_timing.records((('shot_video_id','shot_video_id'),
+                ('video_frame','video_frame'),('timestamp_s','timestamp_s'),('actual_fps','actual_fps')))
+            points = [SyncPoint(camera_instance_id='',shot_video_id=r['shot_video_id'],
+                                video_frame=r['video_frame'],timestamp_s=r['timestamp_s']) for r in sp_rows]
+            self._sync_table = SyncTable(points,{r['shot_video_id']:float(r['actual_fps'] or 30.0) for r in sp_rows})
+            cam_rows = self._conn.execute(
+                "SELECT DISTINCT po.camera_instance_id,cv.id AS shot_video_id,cv.file_path,"
+                "COALESCE(ci.label,cv.camera_instance_id) AS label FROM pose_observations po "
+                "JOIN capture_videos cv ON cv.camera_instance_id=po.camera_instance_id AND cv.shot_id=? "
+                "LEFT JOIN camera_instances ci ON ci.id=po.camera_instance_id WHERE po.sequence_id=?",
+                (self._shot_id,self._sequence_id)).fetchall()
+            self._cameras = [dict(r) for r in cam_rows]
 
         if not self._cameras:
             root.addWidget(QLabel("No camera observations for this sequence."))
@@ -7610,16 +8771,25 @@ class ObjectCropGridWidget(QWidget):
             self._cells.append(cell)
             grid.addWidget(cell, stretch=1)
 
-            reader = FrameReader(cam["file_path"], self)
-            reader.frame_ready.connect(
-                lambda idx, frame, cid=cam["camera_instance_id"]: self._on_frame_ready(cid, idx, frame)
-            )
+            if self._policy_sources:
+                from app.setup.policy_video_reader import PolicyFrameReader
+                reader = PolicyFrameReader(cam['review_source'], self)
+                reader.frame_ready.connect(self._on_policy_frame_ready)
+                reader.failed.connect(self._on_policy_frame_failed)
+                cell._canvas.on_view_changed = lambda cid=cam['camera_instance_id']: self._request_policy_crop(cid)
+            else:
+                reader = FrameReader(cam["file_path"], self)
+                reader.frame_ready.connect(
+                    lambda idx, frame, cid=cam["camera_instance_id"]: self._on_frame_ready(cid, idx, frame))
             reader.start()
             self._readers.append(reader)
         root.addLayout(grid, stretch=1)
 
         self._slider = QSlider(Qt.Orientation.Horizontal)
-        self._slider.setRange(0, 1000)
+        # Millisecond slider resolution also permits frame-accurate long-recording review.
+        slider_steps = (max(1,min(2**31-1,round((self._time_end_s-self._time_start_s)*1000)))
+                        if self._policy_sources else 1000)
+        self._slider.setRange(0, slider_steps)
         self._slider.valueChanged.connect(self._on_slider_changed)
         root.addWidget(self._slider)
 
@@ -7662,7 +8832,11 @@ class ObjectCropGridWidget(QWidget):
         self._time_label.setText(f"{t:.2f}s")
         for cam, cell, reader in zip(self._cameras, self._cells, self._readers):
             cid = cam["camera_instance_id"]
-            frame_idx = self._sync_table.lookup(t, cam["shot_video_id"])
+            frame_idx = (cam['review_source'].ordinal_at_time(t) if self._policy_sources
+                         else self._sync_table.lookup(t, cam["shot_video_id"]))
+            if self._policy_sources:
+                self._review_replies.pop(cid,None)
+                cell.show_loading()
             self._current_frame_by_cam[cid] = frame_idx
             if frame_idx is None:
                 cell.show_empty()
@@ -7683,6 +8857,52 @@ class ObjectCropGridWidget(QWidget):
         qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888)
         cell.show_image(QPixmap.fromImage(qimg), 0.0, 0.0, 1.0)
 
+    def _on_policy_frame_ready(self, reply) -> None:
+        cid = reply.owner.camera_id
+        if cid not in self._current_frame_by_cam:
+            return
+        idx = self._cell_index(cid)
+        reader = self._readers[idx]
+        if not reader.is_current(reply) or self._current_frame_by_cam.get(cid) != reply.ordinal:
+            return
+        import cv2
+        rgb = cv2.cvtColor(reply.image,cv2.COLOR_BGR2RGB)
+        h,w = rgb.shape[:2]
+        qimg = QImage(rgb.data,w,h,3*w,QImage.Format.Format_RGB888)
+        x,y = reply.region[:2] if reply.region else (0,0)
+        self._cells[idx].show_image(QPixmap.fromImage(qimg),float(x),float(y),1.0)
+        self._review_replies[cid] = reply
+
+    def _on_policy_frame_failed(self, failure) -> None:
+        if failure.owner.camera_id not in self._current_frame_by_cam:
+            return
+        idx = self._cell_index(failure.owner.camera_id)
+        if not self._readers[idx].is_current(failure):
+            return
+        self._review_replies.pop(failure.owner.camera_id,None)
+        self._cells[idx].show_empty()
+        self._time_label.setText(f"Frame unavailable: {failure.reason}")
+
+    def _request_policy_crop(self, camera_id) -> None:
+        import math
+        idx = self._cell_index(camera_id)
+        ordinal = self._current_frame_by_cam.get(camera_id)
+        if ordinal is None:
+            return
+        canvas = self._cells[idx]._canvas
+        view = self._cameras[idx]['review_source'].indexes[0].view
+        rect = canvas._zoom_rect
+        region = None
+        if rect is not None:
+            x,y,right_edge,bottom_edge = rect
+            left,top = max(0,math.floor(x)),max(0,math.floor(y))
+            right,bottom = min(view.width,math.ceil(right_edge)),min(view.height,math.ceil(bottom_edge))
+            if right <= left or bottom <= top:
+                return
+            region = (left,top,right-left,bottom-top)
+        self._review_replies.pop(camera_id,None)
+        self._readers[idx].request(ordinal,region)
+
     def _on_edit_toggled(self, enabled: bool) -> None:
         for cell in self._cells:
             cell.set_edit_mode(enabled)
@@ -7692,6 +8912,11 @@ class ObjectCropGridWidget(QWidget):
         frame_idx = self._current_frame_by_cam.get(cam_id)
         if frame_idx is None:
             return
+        if self._policy_sources:
+            reply = self._review_replies.get(cam_id)
+            reader = self._readers[self._cell_index(cam_id)]
+            if reply is None or reply.ordinal != frame_idx or not reader.is_current(reply):
+                return
         update_single_keypoint_edit(
             self._conn, self._sequence_id, cam_id, frame_idx, kp_idx, new_x, new_y,
             source="markers",  # object sequences have no 'body' source to infer width from
@@ -7707,6 +8932,13 @@ class ObjectCropGridWidget(QWidget):
     def shutdown(self) -> None:
         for reader in self._readers:
             reader.shutdown()
+
+
+def _warn_unknown_up(parent: QWidget, conn: sqlite3.Connection, run_id: str) -> None:
+    """Tell the user before an export when the run has no ground frame."""
+    warning = unknown_up_warning(conn, run_id)
+    if warning:
+        QMessageBox.warning(parent, "Up direction unknown", warning)
 
 
 class ObjectPanel(QWidget):
@@ -7826,8 +9058,53 @@ class ObjectPanel(QWidget):
 # ---------------------------------------------------------------------------
 
 
+def _shutdown_crop_grids(panel: QWidget) -> None:
+    """Stop the decoder threads of a panel's crop grids, its dialogs' included."""
+    for grid in panel.findChildren(PersonCropGridWidget):
+        grid.shutdown()
+
+
+def _scaling_refusal(conn: sqlite3.Connection, run_id: str) -> str:
+    """Why skeleton scaling cannot be used on a run; empty if it can.
+
+    Scaling pairs tracker steps with the sequence's observations by time. On a
+    time map both times are shared seconds only if the run used the map the
+    sequence's observation times come from.
+    """
+    from posetrak.db.run_status import run_sync_configs
+    from posetrak.db.sync_repository import SyncConfigRepository
+
+    configs = run_sync_configs(conn, run_id)
+    if configs is None or configs[0] == configs[1] or SyncConfigRepository(conn).is_legacy(configs[1]):
+        return ""
+    return ("Skeleton scaling is off: this run used another timing configuration than "
+            "the one the sequence's observation times come from.")
+
+
+def _run_stats_text(stats) -> str:
+    """Text of a ``RunStats``; a figure that cannot be computed reads "unknown"."""
+    def known(value, fmt="{}"):
+        return "unknown" if value is None else fmt.format(value)
+
+    lines = [
+        f"NIS/DOF median: {known(stats.nis_dof_median, '{:.3f}')}",
+        f"NIS/DOF p95: {known(stats.nis_dof_p95, '{:.3f}')}",
+        f"Steps with NIS/DOF: {stats.nis_steps} of {stats.steps}",
+        f"Lost steps: {known(stats.lost_steps)}",
+    ]
+    if not stats.cameras:
+        lines.append("Per camera: unknown")
+    for camera in stats.cameras:
+        lines.append(
+            f"{camera.label}: observed in {known(camera.steps_observed)} steps, "
+            f"outliers {known(camera.outlier_share, '{:.1%}')}")
+    return "\n".join(lines)
+
+
 class PersonPanel(QWidget):
     """Person panel: info, tracking history, and tracker launcher."""
+
+    data_changed = Signal()  # a tracking run was added
 
     _bvh_export_done  = Signal(str, str)  # (out_path, error — empty string = success)
     _usd_export_done  = Signal(str, str)
@@ -7932,8 +9209,11 @@ class PersonPanel(QWidget):
         run_btn = _action_btn("Run tracker…")
         run_btn.clicked.connect(self._open_run_tracker)
 
+        self._scale_refusal = QLabel("")
+        self._scale_refusal.setWordWrap(True)
+        self._scale_refusal.setVisible(False)
         for btn in (self._export_bvh_btn, self._export_usd_btn, self._export_gltf_btn,
-                    self._scale_btn, self._delete_run_btn):
+                    self._scale_btn, self._scale_refusal, self._delete_run_btn):
             box_vbox.addWidget(btn)
 
         # Run info pane (per-frame stats + charts) lives below the runs section
@@ -8016,6 +9296,9 @@ class PersonPanel(QWidget):
         ):
             self._run_list.setCurrentRow(0)
 
+    def shutdown(self) -> None:
+        _shutdown_crop_grids(self)
+
     # ------------------------------------------------------------------
     # Tracking runs list
     # ------------------------------------------------------------------
@@ -8064,6 +9347,7 @@ class PersonPanel(QWidget):
             self._export_gltf_btn.setEnabled(False)
             self._delete_run_btn.setEnabled(False)
             self._scale_btn.setEnabled(False)
+            self._scale_refusal.setVisible(False)
             if self._crop_grid is not None:
                 self._crop_grid.set_tracking_run(None)
             if self._info_pane is not None:
@@ -8071,7 +9355,7 @@ class PersonPanel(QWidget):
             return
 
         run = self._conn.execute(
-            "SELECT tr.ran_at, tr.notes, s.name AS skel_name "
+            "SELECT tr.ran_at, tr.notes, tr.status, s.name AS skel_name "
             "FROM tracking_runs tr "
             "LEFT JOIN skeletons s ON s.id = tr.skeleton_id "
             "WHERE tr.id = ?",
@@ -8094,10 +9378,13 @@ class PersonPanel(QWidget):
                 stat_line = f"{tracked}/{total} frames ({pct:.1f}%)  —  avg inliers: {avg:.1f}"
             else:
                 stat_line = "no frame stats"
+            notice = (_untracked_stages_notice(self._conn, run_id)
+                      if run["status"] == "complete" else "")
             self._run_detail.setText(
                 f"<b>{run['skel_name'] or '?'}</b>  {_fmt_ts(run['ran_at'])}<br>"
                 f"Frames: {stat_line}<br>"
                 f"Notes: {run['notes'] or '—'}"
+                + (f"<br><span style='{_NOTICE_STYLE}'>{notice}</span>" if notice else "")
             )
             self._run_detail.setVisible(True)
 
@@ -8105,7 +9392,10 @@ class PersonPanel(QWidget):
         self._export_usd_btn.setEnabled(_USD_AVAILABLE)
         self._export_gltf_btn.setEnabled(True)
         self._delete_run_btn.setEnabled(True)
-        self._scale_btn.setEnabled(bool(self._session_path))
+        refusal = _scaling_refusal(self._conn, run_id)
+        self._scale_refusal.setText(refusal)
+        self._scale_refusal.setVisible(bool(refusal))
+        self._scale_btn.setEnabled(bool(self._session_path) and not refusal)
 
         if self._crop_grid is not None:
             self._crop_grid.set_tracking_run(run_id)
@@ -8121,6 +9411,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save BVH file", "", "BVH files (*.bvh)"
         )
@@ -8161,6 +9452,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save USD file", "",
             "USD files (*.usda *.usdc);;USDA ASCII (*.usda);;USDC binary (*.usdc)"
@@ -8202,6 +9494,7 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id or not self._session_path:
             return
+        _warn_unknown_up(self, self._conn, run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save glTF file", "",
             "glTF binary (*.glb);;glTF JSON (*.gltf)"
@@ -8241,24 +9534,9 @@ class PersonPanel(QWidget):
         run_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not run_id:
             return
-        if QMessageBox.question(
-            self,
-            "Delete tracking run",
-            "Delete this tracking run and all its results?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        with self._conn:
-            self._conn.execute(
-                "DELETE FROM tracking_results WHERE run_id = ?", (run_id,)
-            )
-            self._conn.execute(
-                "DELETE FROM tracking_obs_results WHERE run_id = ?", (run_id,)
-            )
-            self._conn.execute(
-                "DELETE FROM tracking_runs WHERE id = ?", (run_id,)
-            )
-        self._refresh_runs()
+        if confirm_and_delete(self, self._conn, Kind.TRACKING_RUN, run_id, item.text().strip()):
+            self._refresh_runs()
+            self.data_changed.emit()
 
     # ------------------------------------------------------------------
     # Tracker dialog
@@ -8272,8 +9550,13 @@ class PersonPanel(QWidget):
             sequence_id=self._sequence_id,
             parent=self,
         )
+        from posetrak.db.run_status import tracking_run_ids
+
+        before = tracking_run_ids(self._conn, self._sequence_id)
         dlg.exec()
         self._refresh_runs()
+        if tracking_run_ids(self._conn, self._sequence_id) != before:
+            self.data_changed.emit()
 
     def _open_scaling(self) -> None:
         item = self._run_list.currentItem()
@@ -8324,6 +9607,7 @@ class TrackingRunPanel(QWidget):
         self._trp_fi_nis: QLabel | None = None
         self._trp_fi_cov: QLabel | None = None
         self._run_row: sqlite3.Row | None = None
+        self._crop_grid: PersonCropGridWidget | None = None
         self._trp_cur_step: int | None = None
         self._trp_cur_ts: float | None = None
         self._export_done.connect(self._on_export_done)
@@ -8376,6 +9660,11 @@ class TrackingRunPanel(QWidget):
             warning.setWordWrap(True)
             warning.setStyleSheet("color: #b00020;")
             form.addRow(warning)
+        elif notice := _untracked_stages_notice(self._conn, self._run_id):
+            notice_lbl = QLabel(notice)
+            notice_lbl.setWordWrap(True)
+            notice_lbl.setStyleSheet(_NOTICE_STYLE)
+            form.addRow(notice_lbl)
         form.addRow("Ran at:", QLabel(_fmt_ts(run["ran_at"])))
         form.addRow("Frames:", QLabel(f"{n_frames}  |  ver. {run['posetrak_version'] or '—'}"))
         form.addRow("Person:", QLabel(run["person_names"] or "—"))
@@ -8430,13 +9719,24 @@ class TrackingRunPanel(QWidget):
         can_export = bool(self._session_path) and complete
         self._export_bvh_btn = _action_btn("Export BVH…", enabled=can_export)
         self._export_bvh_btn.clicked.connect(self._export_bvh)
+        from posetrak.db.run_status import has_smoothed_results
+
+        smoothed = has_smoothed_results(self._conn, self._run_id)
+        self._bvh_smoothed = QCheckBox("Smoothed BVH")
+        self._bvh_smoothed.setChecked(smoothed)
+        self._bvh_smoothed.setEnabled(smoothed)
+        self._bvh_smoothed.setToolTip(
+            "Export the smoothed poses; unchecked, the forward-pass poses."
+            if smoothed else "This run has no smoothed results.")
         self._export_usd_btn = _action_btn("Export USD…", enabled=can_export and _USD_AVAILABLE)
         if not _USD_AVAILABLE:
             self._export_usd_btn.setToolTip(_USD_TOOLTIP)
         self._export_usd_btn.clicked.connect(self._export_usd)
         self._export_gltf_btn = _action_btn("Export glTF…", enabled=can_export)
         self._export_gltf_btn.clicked.connect(self._export_gltf)
-        scale_btn = _action_btn("Scale skeleton…", enabled=can_export)
+        seq_id = run["observation_sequence_id"]
+        scale_refusal = _scaling_refusal(self._conn, self._run_id)
+        scale_btn = _action_btn("Scale skeleton…", enabled=can_export and not scale_refusal)
         scale_btn.setToolTip("Measure bone lengths from inlier observations and scale the skeleton")
         scale_btn.clicked.connect(self._open_scaling)
 
@@ -8448,9 +9748,24 @@ class TrackingRunPanel(QWidget):
         info_v.addLayout(form)
         info_v.addWidget(ids_box)
         info_v.addWidget(self._export_bvh_btn)
+        info_v.addWidget(self._bvh_smoothed)
         info_v.addWidget(self._export_usd_btn)
         info_v.addWidget(self._export_gltf_btn)
         info_v.addWidget(scale_btn)
+        if scale_refusal:
+            refusal_lbl = QLabel(scale_refusal)
+            refusal_lbl.setWordWrap(True)
+            info_v.addWidget(refusal_lbl)
+
+        # --- Whole-run figures ---
+        from app.mcp.tools.diagnostics import run_stats
+
+        stats_box = _CollapsibleBox("Run summary")
+        self._stats_label = QLabel(_run_stats_text(run_stats(self._conn, self._run_id)))
+        self._stats_label.setWordWrap(True)
+        self._stats_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        stats_box.inner_layout().addWidget(self._stats_label)
+        info_v.addWidget(stats_box)
 
         # --- Current frame ---
         frame_box = _CollapsibleBox("Current frame")
@@ -8547,17 +9862,16 @@ class TrackingRunPanel(QWidget):
         # ------------------------------------------------------------------
         # Left pane: camera grid (wrapped so top_bar sits above it)
         # ------------------------------------------------------------------
-        seq_id = run["observation_sequence_id"]
         left_w = QWidget()
         left_v = QVBoxLayout(left_w)
         left_v.setContentsMargins(0, 0, 0, 0)
         left_v.setSpacing(0)
         left_v.addWidget(top_bar)
         if seq_id:
-            crop_grid = PersonCropGridWidget(self._conn, seq_id)
-            crop_grid.set_tracking_run(self._run_id)
-            crop_grid.time_changed.connect(self._on_time_changed)
-            left_v.addWidget(crop_grid, stretch=1)
+            self._crop_grid = PersonCropGridWidget(self._conn, seq_id)
+            self._crop_grid.set_tracking_run(self._run_id)
+            self._crop_grid.time_changed.connect(self._on_time_changed)
+            left_v.addWidget(self._crop_grid, stretch=1)
         else:
             left_v.addStretch(1)
 
@@ -8573,6 +9887,9 @@ class TrackingRunPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(self._splitter)
+
+    def shutdown(self) -> None:
+        _shutdown_crop_grids(self)
 
     def _on_time_changed(self, t: float) -> None:
         if not self._trp_tracking_timestamps:
@@ -8613,6 +9930,7 @@ class TrackingRunPanel(QWidget):
         QApplication.clipboard().setText(text)
 
     def _export_bvh(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save BVH file", "", "BVH files (*.bvh)"
         )
@@ -8625,12 +9943,13 @@ class TrackingRunPanel(QWidget):
         from posetrak.export.bvh import export_bvh
         run_id = self._run_id
         session_db = str(self._session_path)
+        smoothed = self._bvh_smoothed.isChecked()
 
         def _run() -> None:
             error = ""
             try:
                 export_bvh(out_path, session_db=session_db, run_id=run_id,
-                           person_id=0, smoothed=True)
+                           person_id=0, smoothed=smoothed)
             except Exception as exc:
                 error = str(exc)
             self._export_done.emit("BVH", out_path, error)
@@ -8638,6 +9957,7 @@ class TrackingRunPanel(QWidget):
         threading.Thread(target=_run, daemon=True).start()
 
     def _export_gltf(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save glTF file", "",
             "glTF binary (*.glb);;glTF JSON (*.gltf)"
@@ -8663,6 +9983,7 @@ class TrackingRunPanel(QWidget):
         threading.Thread(target=_run, daemon=True).start()
 
     def _export_usd(self) -> None:
+        _warn_unknown_up(self, self._conn, self._run_id)
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save USD file", "",
             "USD files (*.usda *.usdc);;USDA ASCII (*.usda);;USDC binary (*.usdc)"

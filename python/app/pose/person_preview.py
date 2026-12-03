@@ -168,6 +168,7 @@ def draw_skeleton_qt(
     offset_x: float,
     offset_y: float,
     scale: float,
+    edges=_BODY_SKELETON,
 ) -> None:
     """Draw skeleton keypoints and connections using Qt's QPainter.
 
@@ -186,6 +187,7 @@ def draw_skeleton_qt(
         offset_x: x coordinate of the crop's top-left corner in frame space.
         offset_y: y coordinate of the crop's top-left corner in frame space.
         scale: Uniform scale factor mapping crop-space pixels to display pixels.
+        edges: keypoint index pairs joined by a line; the default fits COCO layouts.
     """
     if kp is None or kp.shape[0] == 0:
         return
@@ -196,7 +198,7 @@ def draw_skeleton_qt(
     # Skeleton connections
     painter.setPen(QPen(QColor(255, 255, 255, 160), 1))
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    for a, b in _BODY_SKELETON:
+    for a, b in edges:
         if a >= n_kp or b >= n_kp:
             continue
         if kp[a, 2] < _CONF_MED or kp[b, 2] < _CONF_MED:

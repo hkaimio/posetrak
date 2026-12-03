@@ -18,7 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-from posetrak.calibration.session_cameras import load_camera_states, load_sync_table
+from posetrak.calibration.session_cameras import frame_range, load_camera_states, load_run_timing
+from posetrak.db.db import resolve_id_prefix
 from posetrak.markers.autolabel import (
     Predictor, assign, check_consistency, load_placements, score_tracklets,
 )
@@ -32,7 +33,7 @@ MAX_COST_PX = 120.0      # a looser limit than autolabel's: the confidence tag, 
 
 
 def _full_id(conn: sqlite3.Connection, table: str, prefix: str) -> str:
-    return conn.execute(f"SELECT id FROM {table} WHERE id LIKE ?", (prefix + "%",)).fetchone()[0]
+    return resolve_id_prefix(conn, table, prefix)
 
 
 def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run: str, pose_run: str,
@@ -41,7 +42,7 @@ def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run:
     """Assign the dot tracklets of the person in [t0, t1] and return the proposals (not stored)."""
     conn.row_factory = sqlite3.Row
     states = load_camera_states(conn, shot_id)
-    sync, svid_by_cam = load_sync_table(conn, shot_id)
+    sync, svid_by_cam = load_run_timing(conn, detection_run)
     labels = {r["id"]: r["label"] for r in conn.execute("SELECT id, label FROM camera_instances")}
     native = {r["id"]: (r["w"], r["h"]) for r in conn.execute(
         "SELECT cv.id, COALESCE(ic.image_width, cm.width_px) w, COALESCE(ic.image_height, cm.height_px) h"
@@ -53,7 +54,10 @@ def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run:
     for cam, svid in svid_by_cam.items():
         if cam not in states or any(s in labels[cam] for s in skip_cameras):
             continue
-        tracklets = collect_tracklets(conn, detection_run, svid, sync.lookup(t0, svid), sync.lookup(t1, svid))
+        frames = frame_range(sync, svid, t0, t1)
+        if frames is None:
+            continue
+        tracklets = collect_tracklets(conn, detection_run, svid, *frames)
         tracklets, _ = filter_tracklets(tracklets, svid, masks, min_on_subject=MIN_ON_MASK)
         cam_scores = score_tracklets(tracklets, cam, svid, predictor, sync)
         assign(cam_scores, max_cost=max_cost_px)

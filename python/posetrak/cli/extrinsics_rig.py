@@ -20,6 +20,7 @@ Adds commands to the existing ``extrinsics`` group (defined in
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import struct
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import click
+import yaml
 
 from posetrak.detection.frame_source import iter_frames
 
@@ -52,14 +54,43 @@ from app.setup.fiducial_markers import (
 )
 
 from posetrak.db.manage_marker_body import (
+    copy_marker_body_to_session,
     delete_scene_marker_body,
+    import_marker_body_str,
     list_scene_marker_bodies,
     list_scene_marker_group_names,
     upsert_scene_marker_body,
 )
-from posetrak.cli.session import extrinsics_group, _open_session_required, _resolve
+from posetrak.cli.session import extrinsics_group, _open_session_required, _open_registry, _resolve
 from posetrak.cli._output import print_table
-from posetrak.db.db import set_capture_extrinsics
+from posetrak.cli._calibration import consent_options, give_capture
+from posetrak.db.calibrations import CalibrationOrigin, calibration_for_capture
+from posetrak.calibration.wand_extrinsics import (
+    WandCalibrationRefusal,
+    analyze_wand_capture,
+    recompose_floor,
+)
+from posetrak.calibration.wand_ground_frame import GroundFrameRefusal, floor_check_coverage
+from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
+
+
+def _parse_wand_tape_baselines(values):
+    baselines = {}
+    for raw in values:
+        try:
+            pair, distance_text = raw.split("=", 1)
+            labels = pair.split("/")
+            distance = float(distance_text)
+        except (ValueError, TypeError):
+            raise click.BadParameter("expected CAMERA_A/CAMERA_B=METRES") from None
+        if (len(labels) != 2 or not all(labels) or labels[0] == labels[1]
+                or not math.isfinite(distance) or distance <= 0):
+            raise click.BadParameter("expected distinct camera labels and a positive finite distance")
+        key = "/".join(sorted(labels))
+        if key in baselines:
+            raise click.BadParameter(f"duplicate baseline for {key}")
+        baselines[key] = distance
+    return baselines
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +242,7 @@ def _label_to_instance_id(conn: sqlite3.Connection) -> dict[str, str]:
                    "capture can pick it by name via 'reanchor --name' or the GUI's "
                    "\"Load Markers…\". Required -- matches the GUI's Save Markers flow, "
                    "which always asks for a name (see extrinsics-ux-redesign.md, UX Phase 5).")
+@consent_options
 @click.pass_obj
 def extrinsics_anchor_rig(
     obj: dict,
@@ -224,6 +256,7 @@ def extrinsics_anchor_rig(
     method: str,
     capture: str | None,
     group_name: str,
+    **consent: bool,
 ) -> None:
     """Anchor a capture's cameras from a portable calibration rig.
 
@@ -293,11 +326,10 @@ def extrinsics_anchor_rig(
             click.echo(f"WARNING: {len(result.unsolved)} camera(s) unsolved: {result.unsolved}",
                        err=True)
 
-        calib_id = write_extrinsics_to_db(result, conn, session_id, label_to_instance, method=method)
-
-        if capture:
-            capture_id = _resolve(conn, "captures", capture)
-            set_capture_extrinsics(conn, capture_id, calib_id)
+        capture_id = _resolve(conn, "captures", capture) if capture else None
+        calib_id = write_extrinsics_to_db(
+            result, conn, session_id, label_to_instance, method=method,
+            origin=CalibrationOrigin(capture_id))
 
         # The rig defines the world frame for this solve, by construction --
         # its own anchor pose is the identity transform (see
@@ -326,16 +358,17 @@ def extrinsics_anchor_rig(
                 f"given -- they helped the solve but were not persisted to scene_marker_bodies."
             )
 
+        click.echo(f"\nextrinsic_calibration_id: {calib_id}")
+        for s in result.cameras.values():
+            if s.R is None:
+                continue
+            C = -s.R.T @ s.t.flatten()
+            click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
+        click.echo(f"scene_marker_bodies: 1 rig anchor + {n_tags_saved} tag(s) saved")
+        if capture_id:
+            give_capture(conn, capture_id, calib_id, stored=True, **consent)
     finally:
         conn.close()
-
-    click.echo(f"\nextrinsic_calibration_id: {calib_id}")
-    for s in result.cameras.values():
-        if s.R is None:
-            continue
-        C = -s.R.T @ s.t.flatten()
-        click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
-    click.echo(f"scene_marker_bodies: 1 rig anchor + {n_tags_saved} tag(s) saved")
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +406,7 @@ def extrinsics_anchor_rig(
               help="Store the calibration as a new extrinsic_calibrations row and link it to the "
                    "capture. Without it nothing is written (dry run).")
 @click.option("--method", default="moving-box-anchor", show_default=True)
+@consent_options
 @click.pass_obj
 def extrinsics_box_video(
     obj: dict,
@@ -390,6 +424,7 @@ def extrinsics_box_video(
     residuals_csv: str | None,
     write: bool,
     method: str,
+    **consent: bool,
 ) -> None:
     """Calibrate a capture's cameras from a video of a handheld calibration box.
 
@@ -443,9 +478,12 @@ def extrinsics_box_video(
         if write:
             calib_id = write_extrinsics_to_db(
                 res.calibration, conn, session_id, _label_to_instance_id(conn), method=method,
+                origin=CalibrationOrigin(capture_id, params.time_start_s, params.time_end_s),
+                fit_px={row.label: row.median_px for row in res.rows},
             )
-            set_capture_extrinsics(conn, capture_id, calib_id)
-            click.echo(f"\nextrinsic_calibration_id: {calib_id} (linked to capture {capture_id})")
+            click.echo(f"\nextrinsic_calibration_id: {calib_id}")
+            give_capture(conn, capture_id, calib_id, stored=True, **consent)
+            click.echo(f"linked to capture {capture_id}")
         else:
             click.echo("\n(dry run -- pass --write to store this calibration)")
     finally:
@@ -471,6 +509,7 @@ def extrinsics_box_video(
                    "and 'extrinsics scene-marker groups'). Required -- matches the GUI's "
                    "Load Markers… flow, which always picks a named config (see "
                    "extrinsics-ux-redesign.md, UX Phase 5).")
+@consent_options
 @click.pass_obj
 def extrinsics_reanchor(
     obj: dict,
@@ -481,6 +520,7 @@ def extrinsics_reanchor(
     method: str,
     capture: str | None,
     group_name: str,
+    **consent: bool,
 ) -> None:
     """Re-anchor a capture's cameras from previously-solved scattered tags.
 
@@ -559,21 +599,21 @@ def extrinsics_reanchor(
             click.echo(f"WARNING: {len(result.unsolved)} camera(s) unsolved: {result.unsolved}",
                        err=True)
 
-        calib_id = write_extrinsics_to_db(result, conn, session_id, label_to_instance, method=method)
+        capture_id = _resolve(conn, "captures", capture) if capture else None
+        calib_id = write_extrinsics_to_db(
+            result, conn, session_id, label_to_instance, method=method,
+            origin=CalibrationOrigin(capture_id))
 
-        if capture:
-            capture_id = _resolve(conn, "captures", capture)
-            set_capture_extrinsics(conn, capture_id, calib_id)
-
+        click.echo(f"\nextrinsic_calibration_id: {calib_id}")
+        for s in result.cameras.values():
+            if s.R is None:
+                continue
+            C = -s.R.T @ s.t.flatten()
+            click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
+        if capture_id:
+            give_capture(conn, capture_id, calib_id, stored=True, **consent)
     finally:
         conn.close()
-
-    click.echo(f"\nextrinsic_calibration_id: {calib_id}")
-    for s in result.cameras.values():
-        if s.R is None:
-            continue
-        C = -s.R.T @ s.t.flatten()
-        click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
 
 
 # ---------------------------------------------------------------------------
@@ -673,3 +713,328 @@ def scene_marker_delete(obj: dict, session_row: str, group_name: str | None, lab
             f"No scene marker found with label {label!r}{group_str} for this session."
         )
     click.echo(f"Deleted scene marker {label!r}.")
+
+
+@extrinsics_group.command("wand-video")
+@click.option("--capture", required=True, metavar="UUID", help="captures.id (or prefix).")
+@click.option("--sync-config", required=True, metavar="ID_OR_PREFIX",
+              help="Pinned sync_configs.id used to select stationary instants.")
+@click.option("--marker-body", required=True, metavar="ID_OR_PREFIX",
+              help="marker_body_definitions.id (or prefix) for the calibrated wand model.")
+@click.option("--camera", "camera_labels", multiple=True, metavar="LABEL",
+              help="Camera label to include (repeatable); default is every capture camera.")
+@click.option("--workers", type=click.IntRange(1, 24), default=4, show_default=True,
+              help="Marker-scan workers per video (at most 4 are used); videos are scanned side by side "
+                   "while the CPU cores last.")
+@click.option("--from-time", "start_s", type=float, help="Inclusive start on the pinned shared clock, in seconds.")
+@click.option("--to-time", "end_s", type=float, help="Exclusive end on the pinned shared clock, in seconds.")
+@click.option("--minimum-poses", type=click.IntRange(10), default=10, show_default=True)
+@click.option("--ground-stop", metavar="INDEX_OR_TIME",
+              help="Explicitly confirm a proposed stationary interval was flat on the floor; use proposal index or time:<seconds>.")
+@click.option("--ground-minimum-hold", type=click.FloatRange(min=0.1), default=3.0, show_default=True)
+@click.option("--ground-minimum-cameras", type=click.IntRange(2), default=2, show_default=True)
+@click.option("--tape-baseline", "tape_baselines", multiple=True, metavar="A/B=METRES",
+              help="Optional independent tape baseline (repeatable; labels are sorted for matching).")
+@click.option("--store", is_flag=True,
+              help="Store the result as an unapplied candidate. Without this, run a dry analysis.")
+@click.pass_obj
+def extrinsics_wand_video(obj, capture, sync_config, marker_body, camera_labels,
+                          workers, minimum_poses, ground_stop, ground_minimum_hold,
+                          ground_minimum_cameras, tape_baselines, store, start_s, end_s):
+    """Solve a detached wand-video extrinsics candidate from stationary stops."""
+    session = _open_session_required(obj)
+    registry = _open_registry(obj)
+    try:
+        capture_id = _resolve(session, "captures", capture)
+        config_id = _resolve(session, "sync_configs", sync_config)
+        body_id = _resolve(session, "marker_body_definitions", marker_body)
+        session_row = session.execute(
+            "SELECT session_id FROM captures WHERE id=?", (capture_id,)
+        ).fetchone()
+        if session_row is None:
+            raise click.ClickException(f"Capture not found: {capture}")
+        click.echo("Scanning and solving wand stops; source videos are read-only.")
+        parsed_baselines = _parse_wand_tape_baselines(tape_baselines)
+        try:
+            analysis = analyze_wand_capture(
+                session, registry, capture_id=capture_id, sync_config_id=config_id,
+                marker_body_definition_id=body_id, camera_labels=camera_labels or None,
+                tape_baselines_m=parsed_baselines,
+                workers=workers, minimum_poses=minimum_poses, ground_stop=ground_stop,
+                ground_minimum_hold_s=ground_minimum_hold,
+                ground_minimum_cameras=ground_minimum_cameras, progress=click.echo,
+                start_s=start_s, end_s=end_s,
+            )
+        except WandCalibrationRefusal as exc:
+            click.echo(f"Refused: {exc}", err=True)
+            if exc.exclusions:
+                click.echo("Exclusions: " + ", ".join(
+                    f"{reason}={count}" for reason, count in sorted(exc.exclusions.items())
+                ), err=True)
+            if exc.eligible_poses:
+                click.echo(f"Eligible stop intervals before solve refusal: {len(exc.eligible_poses)}", err=True)
+            raise click.ClickException("no candidate was stored") from exc
+
+        summary = analysis.diagnostics
+        click.echo(f"Solve range: [{start_s:g}, {end_s:g}) s" if start_s is not None
+                   else "Solve range: whole take")
+        proposal = summary.get("ground_stop_proposal", {})
+        for row in proposal.get("proposals", []):
+            click.echo(
+                f"Ground stop {row['index']}: {row['start_s']:.3f}..{row['end_s']:.3f}s "
+                f"({row['duration_s']:.2f}s; {len(row['cameras'])} cameras; "
+                f"support={row['support_mix']}; pair spread={row['pair_spread_ms']:.2f}ms)"
+            )
+        if not proposal.get("proposals"):
+            click.echo(f"No ground-stop proposal: {proposal.get('refusal_reason')}")
+        ground = summary.get("ground_frame", {})
+        click.echo(f"Coordinate frame: {summary.get('coordinate_frame', 'camera-origin')}")
+        if ground.get("status") != "ready":
+            click.echo(f"Ground frame {ground.get('status')}: {ground.get('message', ground.get('reason'))}")
+        else:
+            for camera_row in ground.get("cameras", []):
+                click.echo(
+                    f"Ground camera {camera_row['camera']}: height={camera_row['height_m']:.3f}m "
+                    f"uncertainty={camera_row['height_uncertainty_m']:.3f}m "
+                    f"axis tilt={camera_row['optical_axis_tilt_deg']:.2f}deg"
+                )
+            if ground["floor_check"].get("warning"):
+                click.echo(f"Warning: {ground['floor_check']['warning']}", err=True)
+            click.echo(floor_check_coverage(ground["floor_check"]))
+        click.echo(
+            f"Selected {summary['used_stop_count']}/{summary['selected_stop_count']} stops; "
+            f"support={summary['support_mix']}; averaging={summary['averaging_comparison']['selected']}"
+        )
+        primary = analysis.selected.diagnostics["splits"][0]["held_out"]
+        reprojection = ", ".join(
+            f"{label}={metrics['p95']:.2f}px (n={metrics['n']})"
+            for label, metrics in sorted(primary["reprojection_px"].items())
+            if metrics["p95"] is not None
+        )
+        rigid_p95 = primary["rigid_shape_rms_m"]["p95"]
+        click.echo(
+            f"Held-out reprojection p95: {reprojection}; rigid-shape p95="
+            f"{rigid_p95 * 1000:.2f} mm" if rigid_p95 is not None
+            else f"Held-out reprojection p95: {reprojection}; rigid-shape p95 unavailable"
+        )
+        for split in analysis.selected.diagnostics["splits"]:
+            baseline_text = "; ".join(
+                f"{pair}={distance:.3f}m" for pair, distance in split["baselines_m"].items()
+            )
+            rigid = split["held_out"]["rigid_shape_rms_m"]["p95"]
+            rigid_text = "n/a" if rigid is None else f"{rigid * 1000:.2f}mm"
+            click.echo(f"{split['name']} baselines: {baseline_text}; rigid-shape p95={rigid_text}")
+        for pair, values in analysis.selected.diagnostics["tape_comparison"].items():
+            click.echo(f"{pair}: estimated={values['estimated_m']:.3f} m "
+                       f"tape={values['tape_m']:.3f} m delta={values['difference_m']:+.3f} m "
+                       f"({values['difference_percent']:+.1f}%)")
+        if not store:
+            click.echo("Dry analysis only; pass --store to create an unapplied candidate.")
+            return
+        candidate_diagnostics = dict(summary)
+        candidate_diagnostics["solver"] = analysis.selected.diagnostics
+        candidate_diagnostics["stops"] = analysis.selected.diagnostics["stops"]
+        try:
+            candidate_id = store_wand_candidate(
+                session, session_id=session_row[0], capture_id=capture_id,
+                sync_config_id=config_id, marker_body_definition_id=body_id,
+                calibration=analysis.candidate_calibration or analysis.selected.calibration,
+                camera_instance_ids=analysis.camera_instance_ids,
+                diagnostics=candidate_diagnostics,
+                provisional=analysis.selected.provisional,
+                start_s=start_s, end_s=end_s,
+            )
+        except (ValueError, sqlite3.Error) as exc:
+            raise click.ClickException(f"candidate storage failed atomically: {exc}") from exc
+        click.echo(f"Unapplied candidate: {candidate_id}")
+    finally:
+        session.close()
+        registry.close()
+
+
+def _parse_body_vector(value, option):
+    try:
+        result = [float(component.strip()) for component in value.split(",")]
+    except (AttributeError, ValueError) as exc:
+        raise click.BadParameter("expected three comma-separated numbers", param_hint=option) from exc
+    if len(result) != 3 or not np.isfinite(result).all():
+        raise click.BadParameter("expected three finite comma-separated numbers", param_hint=option)
+    return result
+
+
+@extrinsics_group.command("set-floor-offset")
+@click.option("--marker-body", required=True, metavar="ID_OR_PREFIX")
+@click.option("--join-body", required=True, metavar="X,Y,Z",
+              help="Measured T-junction point in wand-body metres.")
+@click.option("--leg-axis-body", required=True, metavar="X,Y,Z",
+              help="Measured unit direction along the T leg.")
+@click.option("--hat-axis-body", required=True, metavar="X,Y,Z",
+              help="Measured unit direction along the T crossbar.")
+@click.option("--join-to-floor-m", required=True, type=click.FloatRange(min=0.0),
+              help="Measured perpendicular distance from junction to the floor contact plane.")
+@click.option("--uncertainty-m", required=True, type=click.FloatRange(min=0.0),
+              help="Measurement uncertainty for the floor offset, in metres.")
+@click.option("--method", required=True, help="Measurement method and provenance.")
+@click.pass_obj
+def extrinsics_wand_set_floor_offset(obj, marker_body, join_body, leg_axis_body,
+                                     hat_axis_body, join_to_floor_m, uncertainty_m, method):
+    """Create an immutable marker-body revision with measured floor geometry."""
+    session = _open_session_required(obj)
+    registry = _open_registry(obj)
+    try:
+        body_id = _resolve(session, "marker_body_definitions", marker_body)
+        row = session.execute(
+            "SELECT name,yaml_content FROM marker_body_definitions WHERE id=?", (body_id,)
+        ).fetchone()
+        if row is None:
+            raise click.ClickException(f"Marker body not found: {marker_body}")
+        payload = yaml.safe_load(row["yaml_content"]) or {}
+        if not isinstance(payload, dict):
+            raise click.ClickException("Marker-body YAML root must be a mapping")
+        payload["ground_reference"] = {
+            "schema": "posetrak.wand-ground-reference.v1",
+            "join_definition": "closest-point intersection of the fitted centerlines of the four LED banks",
+            "join_body_xyz_m": _parse_body_vector(join_body, "--join-body"),
+            "leg_axis_body": _parse_body_vector(leg_axis_body, "--leg-axis-body"),
+            "hat_axis_body": _parse_body_vector(hat_axis_body, "--hat-axis-body"),
+            "join_to_floor_m": float(join_to_floor_m),
+            "uncertainty_m": float(uncertainty_m),
+            "method": method,
+        }
+        content = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
+        new_id = import_marker_body_str(
+            registry, content, name=f"{row['name']} floor-measured revision",
+            source=f"measured floor geometry added to marker body {body_id}",
+        )
+        copy_marker_body_to_session(registry, session, new_id)
+        click.echo(f"Created marker-body revision: {new_id}")
+        click.echo("The original revision is unchanged; use the new ID for a grounded candidate.")
+    finally:
+        session.close()
+        registry.close()
+
+
+@extrinsics_group.command("set-floor")
+@click.argument("candidate", metavar="ID_OR_PREFIX")
+@click.option("--primary", type=int, metavar="PERIOD",
+              help="Period that sets the origin and X direction. Without it the periods are listed.")
+@click.option("--floor", "secondaries", type=int, multiple=True, metavar="PERIOD",
+              help="Further period with the wand on the same floor (repeatable).")
+@click.option("--marker-body", metavar="ID_OR_PREFIX",
+              help="Wand revision holding the floor offset; default is the one solved with.")
+@click.option("--store", is_flag=True,
+              help="Store the result as a new unapplied candidate.")
+@click.pass_obj
+def extrinsics_wand_set_floor(obj, candidate, primary, secondaries, marker_body, store):
+    """Choose the floor of a stored wand candidate from its stationary periods."""
+    if primary is None and (secondaries or store):
+        raise click.UsageError("--floor and --store need --primary")
+    conn = _open_session_required(obj)
+    try:
+        candidate_id = _resolve(conn, "extrinsic_calibrations", candidate)
+        body_id = marker_body and _resolve(conn, "marker_body_definitions", marker_body)
+        try:
+            review, arguments = recompose_floor(
+                conn, candidate_id, primary=primary, secondaries=secondaries,
+                marker_body_definition_id=body_id)
+        except GroundFrameRefusal as exc:
+            raise click.ClickException(str(exc)) from exc
+        _echo_floor_review(review, listing=primary is None)
+        if store:
+            try:
+                new_id = store_wand_candidate(conn, **arguments)
+            except (ValueError, sqlite3.Error) as exc:
+                raise click.ClickException(f"candidate storage failed atomically: {exc}") from exc
+            click.echo(f"Unapplied candidate: {new_id}")
+        elif primary is not None:
+            click.echo("Dry run; pass --store to create an unapplied candidate.")
+    finally:
+        conn.close()
+
+
+def _echo_floor_review(review, *, listing):
+    rows = {row["period_id"]: row for row in review["periods"]}
+    if listing:
+        click.echo(f"Heights and tilts are against period {review['stops'][0]['period_id']}, "
+                   "the earliest usable one. Choose with --primary and --floor.")
+    for period in review["observations"]:
+        markers = sorted({marker for seen in period["corners"].values() for marker in seen})
+        text = (f"Period {period['id']}: {period['start_s']:.2f}-{period['end_s']:.2f} s; "
+                f"cameras {', '.join(sorted(period['corners'])) or 'none'}; "
+                f"markers {', '.join(markers) or 'none'}")
+        row = rows.get(period["id"])
+        if row is None:
+            click.echo(f"{text}; not usable: {period['reason']}")
+            continue
+        role = "" if listing else f", {row['role']}"
+        click.echo(f"{text}; height {row['height_residual_m'] * 100:+.1f} cm, "
+                   f"tilt {row['direction_difference_deg']:.2f} deg, {row['kind']}{role}")
+    if not listing:
+        click.echo(f"Selected stops: {len(review['stops'])}"
+                   + ("" if review["stop_spread_m"] is None
+                      else f", up to {review['stop_spread_m']:.2f} m apart"))
+        for row in review["stops"]:
+            text = (f"  period {row['period_id']}: height residual "
+                    f"{row['height_residual_m'] * 1000:+.1f} mm, direction difference "
+                    f"{row['direction_difference_deg']:.2f} deg, rigid fit RMS "
+                    f"{row['rigid_fit_rms_m'] * 1000:.1f} mm")
+            left_out = row["leave_one_out"]
+            if left_out:
+                text += (f"; left out: up {left_out['up_change_deg']:.2f} deg, camera height up to "
+                         f"{left_out['largest_camera_height_change_m'] * 1000:.1f} mm")
+            click.echo(text)
+        for camera in review["cameras"]:
+            click.echo(f"Ground camera {camera['camera']}: height={camera['height_m']:.3f}m "
+                       f"axis tilt={camera['optical_axis_tilt_deg']:.2f}deg")
+        click.echo("These numbers show how well the stops agree with each other and with the "
+                   "camera solve. They are not accuracy figures.")
+    for warning in review["warnings"]:
+        # A single stop is what a listing computes, not a choice to warn about.
+        if not (listing and warning.startswith("One stop only")):
+            click.echo(f"Warning: {warning}", err=True)
+    click.echo(floor_check_coverage(review["floor_check"]))
+
+
+@extrinsics_group.command("use")
+@click.argument("calibration", metavar="ID_OR_PREFIX")
+@click.option("--capture", required=True, metavar="ID_OR_PREFIX", help="captures.id")
+@consent_options
+@click.pass_obj
+def extrinsics_use(obj, calibration, capture, **consent):
+    """Make a capture use a calibration of its session, from whichever capture it came."""
+    conn = _open_session_required(obj)
+    try:
+        calibration_id = _resolve(conn, "extrinsic_calibrations", calibration)
+        capture_id = _resolve(conn, "captures", capture)
+        give_capture(conn, capture_id, calibration_id, **consent)
+        used = calibration_for_capture(conn, capture_id, calibration_id)
+        click.echo(f"Capture {capture_id} uses {used.name} ({calibration_id}); "
+                   f"it places {used.covered} of {used.cameras} cameras.")
+    finally:
+        conn.close()
+
+
+@extrinsics_group.command("apply")
+@click.argument("candidate", metavar="ID_OR_PREFIX")
+@click.option("--allow-provisional", is_flag=True,
+              help="Confirm that a candidate based on provisional intrinsics may be linked.")
+@click.pass_obj
+def extrinsics_apply_wand_candidate(obj, candidate, allow_provisional):
+    """Link a reviewed wand candidate to its source capture."""
+    conn = _open_session_required(obj)
+    try:
+        candidate_id = _resolve(conn, "extrinsic_calibrations", candidate)
+        row = conn.execute(
+            "SELECT provisional FROM wand_extrinsic_candidates WHERE extrinsic_calibration_id=?",
+            (candidate_id,),
+        ).fetchone()
+        if row is None:
+            raise click.ClickException(f"Extrinsics calibration {candidate!r} is not a wand candidate")
+        try:
+            capture_id = apply_wand_candidate(conn, candidate_id, allow_provisional=allow_provisional)
+        except (ValueError, sqlite3.Error) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"Linked candidate {candidate_id} to capture {capture_id}; "
+                   f"provisional={bool(row[0])}, confirmation={bool(row[0] and allow_provisional)}")
+    finally:
+        conn.close()

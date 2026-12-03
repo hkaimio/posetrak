@@ -19,8 +19,133 @@ import socket
 import sqlite3
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import StrEnum
 from typing import NamedTuple
+
+
+class FrameIdentity(StrEnum):
+    """What ``seg_masks.frame_idx`` of a segmentation run counts (``seg_quality_runs.frame_identity``)."""
+
+    VIDEO_INDEX = "video-index"
+    NATIVE_ORDINAL = "native-ordinal"
+
+
+_IDENTITY_TEXT = {
+    FrameIdentity.VIDEO_INDEX: "video frame index",
+    FrameIdentity.NATIVE_ORDINAL: "native frame ordinal (wand timing)",
+}
+
+
+def timing_identity(conn: sqlite3.Connection, sync_config_id: str | None) -> FrameIdentity:
+    """The frame identity of observations timed by *sync_config_id*: native ordinals on a time map."""
+    from posetrak.db.sync_repository import SyncConfigRepository
+
+    legacy = SyncConfigRepository(conn).is_legacy(sync_config_id)
+    return FrameIdentity.VIDEO_INDEX if legacy else FrameIdentity.NATIVE_ORDINAL
+
+
+def identity_refusal(conn: sqlite3.Connection, run_id: str, expected: FrameIdentity) -> str | None:
+    """Why a reader of *expected* frame numbers cannot use the masks of *run_id*; None when it can."""
+    row = conn.execute("SELECT frame_identity FROM seg_quality_runs WHERE id = ?", (run_id,)).fetchone()
+    if row is None:
+        return f"Segmentation {run_id} does not exist."
+    stored = FrameIdentity(row[0])
+    if stored == expected:
+        return None
+    return (f"Segmentation {run_id[:8]} numbers its masks by {_IDENTITY_TEXT[stored]}, but the frames here"
+            f" are numbered by {_IDENTITY_TEXT[expected]}.")
+
+
+def require_frame_identity(conn: sqlite3.Connection, run_id: str, expected: FrameIdentity) -> None:
+    """Raise ValueError with the reason of :func:`identity_refusal` when there is one."""
+    refusal = identity_refusal(conn, run_id, expected)
+    if refusal:
+        raise ValueError(refusal)
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentationRun:
+    """A segmentation run of a capture, as a choice of masks."""
+
+    run_id: str
+    created_at: str
+    time_start_s: float
+    time_end_s: float
+    identity: FrameIdentity
+    name: str | None = None
+
+
+def capture_segmentations(conn: sqlite3.Connection, capture_id: str) -> list[SegmentationRun]:
+    """The segmentation runs of a capture, newest first."""
+    rows = conn.execute(
+        "SELECT id, created_at, time_start_s, time_end_s, frame_identity, name FROM seg_quality_runs"
+        " WHERE shot_id = ? ORDER BY created_at DESC", (capture_id,))
+    return [SegmentationRun(r[0], str(r[1]), r[2], r[3], FrameIdentity(r[4]), r[5]) for r in rows]
+
+
+def rename_segmentation(conn: sqlite3.Connection, run_id: str, name: str) -> None:
+    """Set a segmentation run's display name; an empty one leaves the run unnamed."""
+    conn.execute("UPDATE seg_quality_runs SET name = ? WHERE id = ?", (name.strip() or None, run_id))
+    conn.commit()
+
+
+def display_run(conn: sqlite3.Connection, video_id: str, identity: FrameIdentity) -> str | None:
+    """The segmentation run whose masks are shown for a video: of the runs of *identity*, the one
+    with the most masks for it, the newest one when several have the same number."""
+    row = conn.execute(
+        "SELECT m.seg_quality_run_id, COUNT(*) n FROM seg_masks_latest m "
+        "JOIN seg_quality_runs sq ON sq.id = m.seg_quality_run_id "
+        "WHERE m.shot_video_id = ? AND sq.frame_identity = ? GROUP BY m.seg_quality_run_id "
+        "ORDER BY n DESC, sq.created_at DESC LIMIT 1",
+        (video_id, identity),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def display_refusal(conn: sqlite3.Connection, video_id: str, identity: FrameIdentity) -> str | None:
+    """Why a video's masks are not shown although it has some: None when a run of *identity* has
+    masks for it, or no run has any."""
+    if display_run(conn, video_id, identity) is not None:
+        return None
+    other = next(i for i in FrameIdentity if i != identity)
+    run_id = display_run(conn, video_id, other)
+    return None if run_id is None else identity_refusal(conn, run_id, identity)
+
+
+class MaskWindows:
+    """Mask blobs read a window of consecutive frames at a time, so that playback does not query the
+    database for every frame it shows. Without a revision the current masks are read; :meth:`clear`
+    makes the next reads see masks saved since."""
+
+    FRAMES = 240
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._held: dict = {}  # (run, video, revision) -> (first frame, {frame: blob})
+
+    def blob(self, run_id: str, video_id: str, frame_idx: int, revision: int | None = None) -> bytes | None:
+        """PNG bytes of the mask of exactly *frame_idx*; None when that frame has none."""
+        key = (run_id, video_id, revision)
+        held = self._held.get(key)
+        if held is None or not held[0] <= frame_idx < held[0] + self.FRAMES:
+            span = (run_id, video_id, frame_idx, frame_idx + self.FRAMES - 1)
+            if revision is None:
+                rows = self._conn.execute(
+                    "SELECT frame_idx, mask_blob FROM seg_masks_latest WHERE seg_quality_run_id = ?"
+                    " AND shot_video_id = ? AND frame_idx BETWEEN ? AND ?", span)
+            else:
+                rows = self._conn.execute(
+                    "SELECT frame_idx, mask_blob FROM seg_masks WHERE seg_quality_run_id = ?"
+                    " AND shot_video_id = ? AND frame_idx BETWEEN ? AND ? AND revision <= ?"
+                    " ORDER BY revision", (*span, revision))  # a later revision replaces an earlier one
+            held = self._held[key] = (frame_idx, {row[0]: row[1] for row in rows})
+        blob = held[1].get(frame_idx)
+        return None if blob is None else bytes(blob)
+
+    def clear(self) -> None:
+        self._held.clear()
 
 
 class OpenRevision(NamedTuple):
@@ -173,6 +298,40 @@ def write_mask(
     )
 
 
+@dataclass(frozen=True, eq=False)
+class NativeMaskFrames:
+    """Frame identity of the masks of a policy-timed capture: ``seg_masks.frame_idx`` is the
+    native ordinal of the capture video, the identity observations on the same timing use.
+    """
+
+    timing: object  # posetrak.sync.policy_frames.PolicyFrames
+    ledgers: dict  # capture video id -> FrameLedger
+
+    def write(self, conn: sqlite3.Connection, run_id: str, video_id: str, ordinal: int, revision: int,
+              blob: bytes | None) -> None:
+        """:func:`write_mask` for a native ordinal; refuses one the video's ledger does not have,
+        and a run whose masks are numbered otherwise."""
+        ledger = self.ledgers.get(video_id)
+        if ledger is None or not 0 <= ordinal < len(ledger.frames):
+            raise ValueError(f"Video {video_id} has no native frame {ordinal} in the timing configuration")
+        require_frame_identity(conn, run_id, FrameIdentity.NATIVE_ORDINAL)
+        write_mask(conn, run_id, video_id, ordinal, revision, blob)
+
+
+def native_mask_frames(conn: sqlite3.Connection, sync_config_id: str) -> NativeMaskFrames | None:
+    """The native mask frame identity of a capture timed by *sync_config_id*, or None when
+    that configuration is not a policy time map.
+    """
+    from posetrak.db.sync_repository import POLICY, SyncConfigRepository
+    from posetrak.sync.policy_frames import PolicyFrames
+
+    repository = SyncConfigRepository(conn)
+    if repository._header(sync_config_id)[1] != POLICY:
+        return None
+    policy = repository.load_policy(sync_config_id)
+    return NativeMaskFrames(PolicyFrames(policy), {v.video_id: v.ledger for v in policy.configuration.videos})
+
+
 def close_revision(conn: sqlite3.Connection, run_id: str, revision: int) -> None:
     """Save *revision*: one write sets ``closed_at``, then commit. Readers see it whole or not at all."""
     conn.execute(
@@ -195,23 +354,6 @@ def discard_revision(conn: sqlite3.Connection, run_id: str, revision: int) -> No
         (run_id, revision),
     )
     conn.commit()
-
-
-def delete_run(conn: sqlite3.Connection, run_id: str) -> None:
-    """Delete all masks and revisions of a segmentation run, and forget it in the results that read it.
-
-    Detection runs and tracking run subjects keep their data but lose the reference to the run (the
-    run is about to go; the foreign keys would refuse otherwise). Does not commit and does not delete
-    the ``seg_quality_runs`` row.
-    """
-    conn.execute("UPDATE detection_runs SET seg_quality_run_id = NULL, seg_revision = NULL WHERE seg_quality_run_id = ?", (run_id,))
-    conn.execute(
-        "UPDATE tracking_run_persons SET seg_quality_run_id = NULL, seg_mask_label = NULL, seg_revision = NULL"
-        " WHERE seg_quality_run_id = ?",
-        (run_id,),
-    )
-    conn.execute("DELETE FROM seg_masks WHERE seg_quality_run_id = ?", (run_id,))
-    conn.execute("DELETE FROM seg_mask_revisions WHERE seg_quality_run_id = ?", (run_id,))
 
 
 class PruneResult(NamedTuple):

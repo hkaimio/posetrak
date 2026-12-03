@@ -186,37 +186,19 @@ def _df_to_joint_angles(df) -> dict[int, dict[str, np.ndarray]]:
 
 
 def _detect_fps_from_df(df) -> float:
-    """Auto-detect FPS from the first two rows of a root_pose DataFrame."""
+    """Frame rate of a root_pose table: tracking steps per second of its stored step times.
+
+    The motion has one frame per tracking step, and the step rate need not equal the video
+    frame rate (120 steps/s on 119.88 fps video drifts 0.1 s in 100 s).  The rate is taken
+    over the whole table, so rounding in one stored time does not scale with the length.
+    """
     if df is None or len(df) < 2:
         return 120.0
     sorted_df = df.sort_values("frame")
     ts = sorted_df["timestamp"].values
-    dt = ts[1] - ts[0]
-    return round(1.0 / dt) if dt > 0 else 120.0
-
-
-def _load_fps_from_db(session_db: str, run_id: str) -> float:
-    """Query actual_fps from capture_videos via tracking_run → observation_sequence → capture."""
-    try:
-        conn = _connect(Path(session_db), check_same_thread=False)
-        row = conn.execute(
-            """
-            SELECT sv.actual_fps
-            FROM tracking_runs tr
-            JOIN pose_observation_sequences pos ON pos.id = tr.observation_sequence_id
-            JOIN captures s ON s.id = pos.shot_id
-            JOIN capture_videos sv ON sv.shot_id = s.id
-            WHERE tr.id = ?
-            LIMIT 1
-            """,
-            (run_id,),
-        ).fetchone()
-        conn.close()
-        if row and row["actual_fps"]:
-            return float(row["actual_fps"])
-    except Exception:
-        pass
-    return 120.0
+    frames = sorted_df["frame"].values
+    span = float(ts[-1] - ts[0])
+    return float(frames[-1] - frames[0]) / span if span > 0 else 120.0
 
 
 # ---------------------------------------------------------------------------

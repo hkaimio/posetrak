@@ -72,6 +72,103 @@ def conf_scale_for_model(pose_model: str) -> float:
     return 1.0
 
 
+#: Confidence, on the scale of :func:`conf_scale_for_model`, above which a keypoint counts when boxes are compared.
+BOX_KP_CONF_MIN = 1.5
+#: Video frames after which a followed box no longer says which of two boxes continues it.
+BOX_NEAR_FRAMES = 30
+
+
+class FinaliseResult(list[str]):
+    """The new sequence ids, one per person, and what was decided between boxes.
+
+    ``two_box_frames`` maps (person name, shot_video_id) to (frames in which the person had
+    two or more boxes, how many of those were decided by confidence alone).
+    """
+
+    def __init__(self, sequence_ids: list[str], two_box_frames: dict[tuple[str, str], tuple[int, int]]) -> None:
+        super().__init__(sequence_ids)
+        self.two_box_frames = two_box_frames
+
+    def two_box_lines(self, camera_labels: dict[str, str]) -> list[str]:
+        """One line of text per person and camera that had frames with several boxes."""
+        return [
+            f"{person}, {camera_labels.get(svid, svid)}: several boxes in {frames} frames, one kept in each "
+            f"({by_confidence} by confidence alone, with no one-box frame to follow)."
+            for (person, svid), (frames, by_confidence) in sorted(self.two_box_frames.items())
+        ]
+
+
+def _box_distance(box: np.ndarray, ref: np.ndarray, conf_min: float) -> float:
+    """Median distance of the keypoints of *box* from *ref*, relative to the size of *ref*.
+
+    Taken over the keypoints confident in *ref*; one that *box* does not find counts as a whole
+    size away, so that a partial box does not match by the few points it has. ``inf`` when
+    *ref* has too few keypoints to compare with.
+    """
+    mask = ref[:, 2] > conf_min
+    size = float(np.linalg.norm(np.ptp(ref[mask, :2], axis=0))) if mask.sum() >= 4 else 0.0
+    if size <= 0:
+        return np.inf
+    distance = np.linalg.norm(box[mask, :2] - ref[mask, :2], axis=1) / size
+    return float(np.median(np.where(box[mask, 2] > conf_min, distance, 1.0)))
+
+
+def _follow_boxes(
+    boxes: dict[int, list[np.ndarray]], frames: list[int], conf_min: float,
+) -> dict[int, tuple[int, int]]:
+    """Walk *frames* in the given order, keeping in each the box closest to the one kept before.
+
+    Returns frame -> (index of the kept box, frames since the last one-box frame) for the frames
+    with several boxes that the walk reaches from a one-box frame.
+    """
+    kept: dict[int, tuple[int, int]] = {}
+    ref, ref_frame, single_frame = None, 0, 0
+    for frame in frames:
+        candidates = boxes[frame]
+        if len(candidates) == 1:
+            ref, ref_frame, single_frame = candidates[0], frame, frame
+            continue
+        if ref is None or abs(frame - ref_frame) > BOX_NEAR_FRAMES:
+            ref = None
+            continue
+        distances = [_box_distance(box, ref, conf_min) for box in candidates]
+        if not np.isfinite(min(distances)):
+            ref = None
+            continue
+        best = min(range(len(candidates)), key=lambda i: (distances[i], -candidates[i][:, 2].mean()))
+        kept[frame] = (best, abs(frame - single_frame))
+        ref, ref_frame = candidates[best], frame
+    return kept
+
+
+def choose_boxes(boxes: dict[int, list[np.ndarray]], conf_min: float) -> dict[int, tuple[int, bool]]:
+    """Choose one box in each frame in which a person has several in one camera.
+
+    *boxes* maps a video frame to the (N, 3) body keypoints of each box of one person in one
+    camera. A second box can be a partial second detection of the person or a box of somebody
+    else, and the latter can be the more confident one. The box that continues the
+    neighbouring one-box frames is therefore kept: the boxes are followed from the one-box
+    frames before and after, and the walk whose one-box frame is nearer in time decides.
+    A frame that neither walk reaches keeps the box with the highest mean confidence, which
+    does not tell persons apart.
+
+    Returns frame -> (index of the kept box, True if confidence alone decided) for the frames
+    with several boxes.
+    """
+    order = sorted(boxes)
+    walks = [_follow_boxes(boxes, order, conf_min), _follow_boxes(boxes, order[::-1], conf_min)]
+    chosen: dict[int, tuple[int, bool]] = {}
+    for frame, candidates in boxes.items():
+        if len(candidates) < 2:
+            continue
+        reached = [walk[frame] for walk in walks if frame in walk]
+        if reached:
+            chosen[frame] = (min(reached, key=lambda r: r[1])[0], False)
+        else:
+            chosen[frame] = (max(range(len(candidates)), key=lambda i: candidates[i][:, 2].mean()), True)
+    return chosen
+
+
 def _write_manifest(
     session: sqlite3.Connection, sequence_id: str, pose_model: str, obs_sources: set[str],
 ) -> None:
@@ -101,34 +198,31 @@ def finalise_to_db(
     pose_model: str,
     notes: str = "",
     confidence_scale: float = 1.0,
-) -> list[str]:
+) -> FinaliseResult:
     """Write pose_observation_sequences + pose_observations from detection_keypoints.
 
     Creates one sequence per person.  Replaces any existing sequences for this
-    detection run (including their tracking runs and results).
+    detection run (including their tracking runs and results).  On a policy time
+    map a run that already has sequences is refused: their producer bindings are
+    immutable.
 
-    Returns the list of new sequence IDs (one per person).
+    A person with several boxes in one camera frame gets the rows (body, hands, candidates)
+    of one of them, chosen by :func:`choose_boxes`.
+
+    Returns the list of new sequence IDs (one per person) with the counts of such frames.
     """
-    # Build SyncTable from DB
-    rows = session.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-        "FROM sync_points sp "
-        "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ?",
-        (sync_config_id,),
-    ).fetchall()
+    from posetrak.db.detection_producers import DetectionProducerRepository
+    from posetrak.sync.policy_frames import PolicyFrames, load_frame_timing, require_detection_sources
 
-    points = [
-        SyncPoint(
-            camera_instance_id="",
-            shot_video_id=r["shot_video_id"],
-            video_frame=r["video_frame"],
-            timestamp_s=r["timestamp_s"],
-        )
-        for r in rows
-    ]
-    fps_by_video = {r["shot_video_id"]: float(r["actual_fps"]) for r in rows}
-    sync_table = SyncTable(points, fps_by_video)
+    sync_table = load_frame_timing(session, sync_config_id, consumer="Detection finalisation")
+    producer_repository = DetectionProducerRepository(session)
+    producers = ()
+    if isinstance(sync_table, PolicyFrames):
+        if sync_table.policy.capture_id != shot_id:
+            raise ValueError("Detection capture differs from the selected policy capture")
+        producers = require_detection_sources(session, detection_run_id, sync_table)
+        if not {a.shot_video_id for a in assignments} <= {p.video_id for p in producers}:
+            raise ValueError("Assignment has no verified native producer")
 
     # Get camera_instance_id per shot_video_id
     sv_rows = session.execute(
@@ -174,6 +268,12 @@ def finalise_to_db(
                 "runs are immutable once tracked or edited -- create a new detection "
                 "run instead of re-finalising this one."
             )
+    if producers and existing_ids:
+        raise RuntimeError(
+            f"Cannot re-finalise detection run {detection_run_id}: sequence {existing_ids[0]} "
+            "is bound to the run's native frames on a policy time map, and that binding is "
+            "immutable. Create a new detection run to finalise different assignments."
+        )
     for sid in existing_ids:
         session.execute(
             "DELETE FROM tracking_results WHERE run_id IN "
@@ -200,6 +300,8 @@ def finalise_to_db(
         by_person[asgn.person_name].append(asgn)
 
     seq_ids: list[str] = []
+    two_box_frames: dict[tuple[str, str], tuple[int, int]] = {}
+    box_conf_min = BOX_KP_CONF_MIN / conf_scale_for_model(pose_model)
     # Resolves each assigned name to this capture's capture_persons row
     # (config-improvements design doc, "Person model"), creating one if this
     # is the first time that name's been used in this capture -- reused
@@ -222,6 +324,9 @@ def finalise_to_db(
              pose_model, notes, detection_run_id),
         )
 
+        if producers:
+            producer_repository.bind_sequence(seq_id, producers, policy=sync_table.policy)
+
         # One person per sequence — person_id is always 0 within the sequence
         session.execute(
             "INSERT OR IGNORE INTO sequence_persons "
@@ -231,11 +336,10 @@ def finalise_to_db(
             (seq_id, person_name, capture_person_id, capture_person_id),
         )
 
-        # Keyed by (camera_instance_id, video_frame, source) so that adjacent
-        # segments sharing a boundary frame don't produce duplicates (later
-        # segment wins), while 'body' and 'hand_l'/'hand_r' rows for the same
-        # frame coexist as separate pose_observations rows.
-        obs_by_key: dict[tuple, tuple] = {}
+        # camera_instance_id -> video_frame -> box (shot_video_id, track_id) -> source -> row.
+        # Adjacent segments of one track that share a boundary frame give one box.
+        boxes: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
+        body_keypoints: dict[tuple[str, int, int], np.ndarray] = {}
         for asgn in person_assignments:
             camera_instance_id = camera_by_svid.get(asgn.shot_video_id)
             if camera_instance_id is None:
@@ -262,6 +366,9 @@ def finalise_to_db(
                 # unchanged (same spelling, both enums already agree).
                 source = "body" if kp_row["region_type"] == "full_body" else kp_row["region_type"]
                 kp_blob = bytes(kp_row["keypoints"])
+                if source == "body":
+                    body_keypoints[(asgn.shot_video_id, asgn.track_id, frame_idx)] = (
+                        np.frombuffer(kp_blob, dtype="<f4").reshape(-1, 3))
                 # confidence_scale corrects the whole-body pose model's raw
                 # score range (see conf_scale_for_model) — hand rows already
                 # carry a hand-model-appropriate scale from hand_refinement.py.
@@ -271,12 +378,32 @@ def finalise_to_db(
                     # The peak of a candidate is its confidence: same scale as the body row's, so a
                     # candidate has the measurement noise the fixed observation of that keypoint has.
                     kp_blob = _scale_candidate_peaks(kp_blob, confidence_scale)
-                obs_by_key[(camera_instance_id, frame_idx, source)] = (
+                boxes[camera_instance_id][frame_idx][(asgn.shot_video_id, asgn.track_id)][source] = (
                     seq_id, camera_instance_id, frame_idx,
                     timestamp_s, 0,  # person_id=0, single person per sequence
                     source, detection_run_id,
                     kp_blob, kp_row["noise_scale"],
                 )
+
+        obs_by_key: dict[tuple, tuple] = {}
+        for camera_instance_id, frames in boxes.items():
+            # A box without a body row cannot be compared; it is used only when the frame has no other.
+            candidates = {
+                frame: [b for b in by_box if "body" in by_box[b]] or list(by_box)[-1:]
+                for frame, by_box in frames.items()
+            }
+            chosen = choose_boxes({
+                frame: [body_keypoints.get((*b, frame)) for b in found]
+                for frame, found in candidates.items()
+            }, box_conf_min)
+            for frame, found in candidates.items():
+                index, by_confidence = chosen.get(frame, (0, False))
+                if frame in chosen:
+                    key = (person_name, found[index][0])
+                    n, n_confidence = two_box_frames.get(key, (0, 0))
+                    two_box_frames[key] = (n + 1, n_confidence + by_confidence)
+                for source, row in frames[frame][found[index]].items():
+                    obs_by_key[(camera_instance_id, frame, source)] = row
 
         if obs_by_key:
             session.executemany(
@@ -307,7 +434,11 @@ def finalise_to_db(
     )
 
     session.commit()
-    return seq_ids
+    return FinaliseResult(seq_ids, two_box_frames)
+
+
+#: What a segmentation-sourced run says when its masks gave no box of any person.
+NO_PERSON_IN_MASKS = "No person was found in the masks; no person sequence was written."
 
 
 def auto_assign_and_finalise(
@@ -319,7 +450,7 @@ def auto_assign_and_finalise(
     pose_model: str,
     notes: str = "",
     confidence_scale: float = 1.0,
-) -> list[str]:
+) -> FinaliseResult:
     """Finalise a segmentation-sourced detection run with no manual
     stitcher pass, deriving track->person assignments directly from
     person_tracks instead of building them interactively.
@@ -371,7 +502,7 @@ def finalise_from_source_run(
     pose_model: str,
     notes: str = "",
     confidence_scale: float = 1.0,
-) -> list[str]:
+) -> FinaliseResult:
     """Finalise a run whose boxes came from *source_run_id* with that run's track-to-person assignments.
 
     The tracks of the new run are the source run's tracks, so its assignments apply unchanged. Returns the new
@@ -384,7 +515,7 @@ def finalise_from_source_run(
             " WHERE detection_run_id = ?", (source_run_id,))
     ]
     if not assignments:
-        return []
+        return FinaliseResult([], {})
     run = session.execute("SELECT shot_id, sync_config_id FROM detection_runs WHERE id = ?", (detection_run_id,)).fetchone()
     return finalise_to_db(
         session=session, detection_run_id=detection_run_id, shot_id=run["shot_id"], sync_config_id=run["sync_config_id"],
@@ -406,8 +537,11 @@ def _make_dot_mask_filter(
     same nearest-neighbor rounding `cv2.resize(..., INTER_NEAREST)` would
     give, since a dilated label mask is binary either way.
     """
-    from posetrak.db.seg_revisions import newest_closed_revision
+    from posetrak.db.seg_revisions import FrameIdentity, newest_closed_revision, require_frame_identity
     from posetrak.detection.box_sources import load_mask as _load_mask
+
+    # The observations filtered here are numbered by video index (policy timing refuses masks).
+    require_frame_identity(session, seg_run_id, FrameIdentity.VIDEO_INDEX)
 
     # One revision for the whole finalise, so a save made meanwhile cannot mix two states of the masks.
     revision = newest_closed_revision(session, seg_run_id)
@@ -479,6 +613,7 @@ def finalise_object_to_db(
     notes: str = "",
     dot_mask_seg_run_id: str | None = None,
     dot_mask_dilate_px: float = 150.0,
+    timing_report=None,
 ) -> str:
     """Finalise a marker detection run into one `pose_observation_sequence`
     for its tracked object (marker-based-mocap design doc §4.3, §7.1).
@@ -556,6 +691,24 @@ def finalise_object_to_db(
 
     shot_id = run["shot_id"]
     sync_config_id = run["sync_config_id"]
+    from posetrak.db.sync_repository import SyncConfigRepository
+    from posetrak.db.sync_repository import PolicyConfig
+    repository = SyncConfigRepository(session)
+    stored_timing = (repository.load_recording(sync_config_id)
+                     if repository._header(sync_config_id)[1] == "policy-recording-map-v1"
+                     else repository.load(sync_config_id))
+    if isinstance(stored_timing, PolicyConfig):
+        if dot_mask_seg_run_id is not None:
+            raise ValueError("Policy marker finalisation cannot reuse unqualified ordinal-only masks")
+        from posetrak.db.finalise_policy_markers import finalise_policy_markers
+        result = finalise_policy_markers(session, detection_run_id, stored_timing, notes=notes)
+        if timing_report is not None:
+            timing_report(result)
+        return result.sequence_id
+    legacy_timing = SyncConfigRepository(session).load_legacy(
+        sync_config_id,
+        consumer='Object detection finalisation',
+    )
     time_start_s = float(run["time_start_s"])
     time_end_s = float(run["time_end_s"])
     config = json.loads(run["config_json"] or "{}")
@@ -639,13 +792,14 @@ def finalise_object_to_db(
         )
 
     # Build SyncTable + camera_instance_id lookup, same as finalise_to_db.
-    rows = session.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-        "FROM sync_points sp "
-        "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ?",
-        (sync_config_id,),
-    ).fetchall()
+    rows = legacy_timing.records(
+        (
+            ('shot_video_id', 'shot_video_id'),
+            ('video_frame', 'video_frame'),
+            ('timestamp_s', 'timestamp_s'),
+            ('actual_fps', 'actual_fps'),
+        ),
+    )
     points = [
         SyncPoint(
             camera_instance_id="", shot_video_id=r["shot_video_id"],

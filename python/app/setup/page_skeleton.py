@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
     QWizardPage,
 )
 
+from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.manage_skeleton import (
     copy_skeleton_to_session,
     import_skeleton_str,
@@ -478,7 +479,7 @@ class SkeletonSetupWidget(QWidget):
             return
 
         for key, value_m in visible_segs.items():
-            spin = QDoubleSpinBox()
+            spin = DecimalSpinBox()
             spin.setRange(1.0, 200.0)
             spin.setSingleStep(0.5)
             spin.setDecimals(1)

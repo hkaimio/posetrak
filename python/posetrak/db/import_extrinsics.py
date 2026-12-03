@@ -20,7 +20,6 @@ where K is the skew-symmetric cross-product matrix of k.
 
 from __future__ import annotations
 
-import datetime
 import sqlite3
 import struct
 import tomllib
@@ -29,7 +28,8 @@ from pathlib import Path
 
 import numpy as np
 
-from posetrak.db.db import _copy_rows_if_missing, generate_id
+from posetrak.db.calibrations import CameraPosition, insert_calibration
+from posetrak.db.db import _copy_rows_if_missing
 
 
 @dataclass
@@ -137,16 +137,13 @@ def import_extrinsics(
         Name of the calibration method stored in ``extrinsic_calibrations``
         (default ``"pose2sim"``).
     calibrated_at:
-        ISO-format date/datetime string. Defaults to today's date.
+        ISO-format date/datetime string. Defaults to the current UTC time.
 
     Returns
     -------
     ExtrinsicsImportResult
         IDs of all rows created, plus the set of skipped section keys.
     """
-    if calibrated_at is None:
-        calibrated_at = datetime.date.today().isoformat()
-
     with calib_path.open("rb") as fh:
         raw: dict[str, object] = tomllib.load(fh)
 
@@ -156,10 +153,7 @@ def import_extrinsics(
     )
 
     result = ExtrinsicsImportResult()
-    calib_id = generate_id()
-    result.extrinsic_calibration_id = calib_id
-
-    rows_entries: list[tuple[str, str, bytes, bytes]] = []
+    positions: list[CameraPosition] = []
 
     for cam_key in cam_keys:
         if isinstance(camera_instances, str):
@@ -180,7 +174,7 @@ def import_extrinsics(
         r_blob: bytes = struct.pack("<9d", *R_flat)
         t_blob: bytes = struct.pack("<3d", *tvec)
 
-        rows_entries.append((calib_id, instance_id, r_blob, t_blob))
+        positions.append(CameraPosition(instance_id, r_blob, t_blob))
         result.camera_instance_ids[cam_key] = instance_id
 
     # If a registry connection was provided, copy camera rows into the session
@@ -200,16 +194,8 @@ def import_extrinsics(
                 )
 
     with session:
-        session.execute(
-            "INSERT INTO extrinsic_calibrations (id, session_id, calibrated_at, method) "
-            "VALUES (?, ?, ?, ?)",
-            (calib_id, session_id, calibrated_at, method),
-        )
-        session.executemany(
-            "INSERT INTO extrinsic_entries "
-            "(extrinsic_calibration_id, camera_instance_id, R, t) "
-            "VALUES (?, ?, ?, ?)",
-            rows_entries,
-        )
+        result.extrinsic_calibration_id = insert_calibration(
+            session, session_id=session_id, method=method, positions=positions,
+            calibrated_at=calibrated_at)
 
     return result

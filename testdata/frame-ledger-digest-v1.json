@@ -1,0 +1,150 @@
+{
+  "schema": "native-frame-ledger-digest-v1",
+  "vectors": [
+    {
+      "name": "signed-pts",
+      "ledger": {
+        "source_sha256": "abababababababababababababababababababababababababababababababab",
+        "decoder": "native-v1",
+        "stream_index": 0,
+        "transform_id": "native-v1",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": -10,
+            "time_base": "1/120",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 0,
+            "time_base": "1/120",
+            "pts_segment": 0
+          }
+        ],
+        "translations": []
+      },
+      "canonical_json": "{\"decoder\":\"native-v1\",\"frames\":[{\"ordinal\":0,\"pts\":-10,\"pts_segment\":0,\"time_base\":\"1/120\"},{\"ordinal\":1,\"pts\":0,\"pts_segment\":0,\"time_base\":\"1/120\"}],\"source_sha256\":\"abababababababababababababababababababababababababababababababab\",\"stream_index\":0,\"transform_id\":\"native-v1\",\"translations\":[]}",
+      "utf8_hex": "7b226465636f646572223a226e61746976652d7631222c226672616d6573223a5b7b226f7264696e616c223a302c22707473223a2d31302c227074735f7365676d656e74223a302c2274696d655f62617365223a22312f313230227d2c7b226f7264696e616c223a312c22707473223a302c227074735f7365676d656e74223a302c2274696d655f62617365223a22312f313230227d5d2c22736f757263655f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c2273747265616d5f696e646578223a302c227472616e73666f726d5f6964223a226e61746976652d7631222c227472616e736c6174696f6e73223a5b5d7d",
+      "sha256": "2b523a99c4004043d5a246d476b1ab35913ebde2b12dfddaca7e8a8fd7e5de09"
+    },
+    {
+      "name": "unicode-escapes",
+      "ledger": {
+        "source_sha256": "abababababababababababababababababababababababababababababababab",
+        "decoder": "cam?ra/??\"\\\n\u007f",
+        "stream_index": 0,
+        "transform_id": "\u0001native",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": -10,
+            "time_base": "1/120",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 0,
+            "time_base": "1/120",
+            "pts_segment": 0
+          }
+        ],
+        "translations": []
+      },
+      "canonical_json": "{\"decoder\":\"cam?ra/??\\\"\\\\\\n\\u007f\",\"frames\":[{\"ordinal\":0,\"pts\":-10,\"pts_segment\":0,\"time_base\":\"1/120\"},{\"ordinal\":1,\"pts\":0,\"pts_segment\":0,\"time_base\":\"1/120\"}],\"source_sha256\":\"abababababababababababababababababababababababababababababababab\",\"stream_index\":0,\"transform_id\":\"\\u0001native\",\"translations\":[]}",
+      "utf8_hex": "7b226465636f646572223a2263616d3f72612f3f3f5c225c5c5c6e5c7530303766222c226672616d6573223a5b7b226f7264696e616c223a302c22707473223a2d31302c227074735f7365676d656e74223a302c2274696d655f62617365223a22312f313230227d2c7b226f7264696e616c223a312c22707473223a302c227074735f7365676d656e74223a302c2274696d655f62617365223a22312f313230227d5d2c22736f757263655f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c2273747265616d5f696e646578223a302c227472616e73666f726d5f6964223a225c75303030316e6174697665222c227472616e736c6174696f6e73223a5b5d7d",
+      "sha256": "0fed7a896ec0faac10959284cd6a38cf712a54594ed41587f2fcb7249a5a3143"
+    },
+    {
+      "name": "wide-integers",
+      "ledger": {
+        "source_sha256": "abababababababababababababababababababababababababababababababab",
+        "decoder": "native-v1",
+        "stream_index": 0,
+        "transform_id": "native-v1",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": -9007199254740993,
+            "time_base": "1/120",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 9007199254740993,
+            "time_base": "1/120",
+            "pts_segment": 0
+          }
+        ],
+        "translations": []
+      },
+      "canonical_json": "{\"decoder\":\"native-v1\",\"frames\":[{\"ordinal\":0,\"pts\":-9007199254740993,\"pts_segment\":0,\"time_base\":\"1/120\"},{\"ordinal\":1,\"pts\":9007199254740993,\"pts_segment\":0,\"time_base\":\"1/120\"}],\"source_sha256\":\"abababababababababababababababababababababababababababababababab\",\"stream_index\":0,\"transform_id\":\"native-v1\",\"translations\":[]}",
+      "utf8_hex": "7b226465636f646572223a226e61746976652d7631222c226672616d6573223a5b7b226f7264696e616c223a302c22707473223a2d393030373139393235343734303939332c227074735f7365676d656e74223a302c2274696d655f62617365223a22312f313230227d2c7b226f7264696e616c223a312c22707473223a393030373139393235343734303939332c227074735f7365676d656e74223a302c2274696d655f62617365223a22312f313230227d5d2c22736f757263655f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c2273747265616d5f696e646578223a302c227472616e73666f726d5f6964223a226e61746976652d7631222c227472616e736c6174696f6e73223a5b5d7d",
+      "sha256": "f47d418d1ff51073984595cd74dc554fa873caa78c0b5c8dc282e9be29a84eee"
+    },
+    {
+      "name": "appended-translations",
+      "ledger": {
+        "source_sha256": "abababababababababababababababababababababababababababababababab",
+        "decoder": "native-v1",
+        "stream_index": 0,
+        "transform_id": "native-v1",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": -10,
+            "time_base": "1/120",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 0,
+            "time_base": "1/120",
+            "pts_segment": 0
+          }
+        ],
+        "translations": [
+          {
+            "id": "appended",
+            "rows": [
+              {
+                "ordinal": 0
+              }
+            ]
+          }
+        ],
+        "id": "ignored"
+      },
+      "canonical_json": "{\"decoder\":\"native-v1\",\"frames\":[{\"ordinal\":0,\"pts\":-10,\"pts_segment\":0,\"time_base\":\"1/120\"},{\"ordinal\":1,\"pts\":0,\"pts_segment\":0,\"time_base\":\"1/120\"}],\"source_sha256\":\"abababababababababababababababababababababababababababababababab\",\"stream_index\":0,\"transform_id\":\"native-v1\",\"translations\":[]}",
+      "utf8_hex": "7b226465636f646572223a226e61746976652d7631222c226672616d6573223a5b7b226f7264696e616c223a302c22707473223a2d31302c227074735f7365676d656e74223a302c2274696d655f62617365223a22312f313230227d2c7b226f7264696e616c223a312c22707473223a302c227074735f7365676d656e74223a302c2274696d655f62617365223a22312f313230227d5d2c22736f757263655f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c2273747265616d5f696e646578223a302c227472616e73666f726d5f6964223a226e61746976652d7631222c227472616e736c6174696f6e73223a5b5d7d",
+      "sha256": "2b523a99c4004043d5a246d476b1ab35913ebde2b12dfddaca7e8a8fd7e5de09"
+    },
+    {
+      "name": "ratio-spelling",
+      "ledger": {
+        "source_sha256": "abababababababababababababababababababababababababababababababab",
+        "decoder": "native-v1",
+        "stream_index": 0,
+        "transform_id": "native-v1",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": -10,
+            "time_base": "2/240",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 0,
+            "time_base": "2/240",
+            "pts_segment": 0
+          }
+        ],
+        "translations": []
+      },
+      "canonical_json": "{\"decoder\":\"native-v1\",\"frames\":[{\"ordinal\":0,\"pts\":-10,\"pts_segment\":0,\"time_base\":\"2/240\"},{\"ordinal\":1,\"pts\":0,\"pts_segment\":0,\"time_base\":\"2/240\"}],\"source_sha256\":\"abababababababababababababababababababababababababababababababab\",\"stream_index\":0,\"transform_id\":\"native-v1\",\"translations\":[]}",
+      "utf8_hex": "7b226465636f646572223a226e61746976652d7631222c226672616d6573223a5b7b226f7264696e616c223a302c22707473223a2d31302c227074735f7365676d656e74223a302c2274696d655f62617365223a22322f323430227d2c7b226f7264696e616c223a312c22707473223a302c227074735f7365676d656e74223a302c2274696d655f62617365223a22322f323430227d5d2c22736f757263655f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c2273747265616d5f696e646578223a302c227472616e73666f726d5f6964223a226e61746976652d7631222c227472616e736c6174696f6e73223a5b5d7d",
+      "sha256": "179feb9f45bebe201ddd0065629d311c33ead079d568b7c9a6ff3dfa4c304ae4"
+    }
+  ]
+}

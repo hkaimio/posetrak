@@ -119,6 +119,8 @@ struct PersonSpec {
 /// (single- or multi-person).
 struct BuildPersonContextOptions {
     std::string db_path;
+    /// Immutable timing config selected for this run; empty uses the sequence's build-time config.
+    std::string sync_config_id;
     double min_confidence = 0.1;
     std::vector<std::string> active_joint_groups;
     double override_start_time = std::numeric_limits<double>::quiet_NaN();
@@ -127,6 +129,11 @@ struct BuildPersonContextOptions {
     bool debug_init = false;
     bool smooth_output = false;
     bool quiet = true;
+    /// The cameras of a run that tracks several subjects, by label: every camera with
+    /// observations in any subject's sequence, numbered in label order. Camera ids are matched
+    /// across subjects, so all of them use this numbering; a camera a subject has no
+    /// observations in is one it never sees. Empty: the cameras of the subject's own sequence.
+    std::map<std::string, Camera> run_cameras;
 };
 
 /// @brief Owns everything needed to track one person through a sequence and record
@@ -146,7 +153,24 @@ struct PersonContext {
 
     // Loaded once in build_person_context().
     Skeleton skeleton;
+    /// The cameras with observations in this subject's sequence, which its observations are
+    /// read with. cameras_by_id holds all cameras of the run (BuildPersonContextOptions).
     std::map<std::string, Camera> cameras_by_name;
+    std::shared_ptr<SyncJobContext const> timing_job;
+    std::vector<TimingReport> timing_reports;
+
+    template <class Read>
+    auto read_timed(Read read) {
+        try {
+            auto result = read();
+            emit_timing_report(result.report);
+            timing_reports.push_back(std::move(result.report));
+            return std::move(result.payload);
+        } catch (ObservationReadError const& error) {
+            emit_timing_report(error.report());
+            throw;
+        }
+    }
     std::unordered_map<int, Camera> cameras_by_id;
     TrackerConfig tracker_config;
     double tracker_fps = 100.0;

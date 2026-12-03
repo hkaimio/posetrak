@@ -17,11 +17,27 @@ from pathlib import Path
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox, QVBoxLayout,
+    QGridLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox, QVBoxLayout,
+    QWidget,
 )
 
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
 from posetrak.db.db import generate_id
+from posetrak.db.detection_producers import prepare_marker_job
+from posetrak.db.manage_person import person_detection_refusal
+from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations, identity_refusal
+from posetrak.db.sync_repository import SyncConfigRepository
+from posetrak.db.trial_sync import cameras_with_extrinsics, capture_camera_labels, trial_effective_config
 from posetrak.detection.pose_model_choice import POSE_MODELS
+
+
+def _pinned_policy_config(conn: sqlite3.Connection, trial_id: str, capture_id: str) -> str | None:
+    """The trial's pinned config if its timing is a policy map, else None."""
+    config_id = trial_effective_config(conn, trial_id)
+    if config_id is None:
+        return None
+    formats = {c.config_id: c.format for c in SyncConfigRepository(conn).list_capture_configs(capture_id)}
+    return config_id if formats.get(config_id, "").startswith("policy-") else None
 
 
 class RunDetectionDialog(QDialog):
@@ -30,6 +46,12 @@ class RunDetectionDialog(QDialog):
     When *trial_id* is provided the dialog runs detection against an existing
     trial; no new trial row is created.  When *trial_id* is None a new trial row
     is created after detection completes (legacy path from CapturePanel).
+
+    A trial pinned to a policy time map runs on exactly that config and the
+    trial's own range: both are shown but cannot be changed, only
+    segmentations numbered by native frame ordinal can supply boxes, and each
+    camera of the config is listed with its own progress and whether the
+    capture's extrinsics place it.
     """
 
     detection_finished = Signal(str, str)  # trial_id, run_id
@@ -66,6 +88,15 @@ class RunDetectionDialog(QDialog):
                     time_end_s = trial["time_end_s"]
 
         self._capture_id = capture_id
+        self._policy_config: str | None = None
+        self._policy_range: tuple[float, float] | None = None
+        self._policy_refused = False
+        if trial_id is not None:
+            self._policy_config = _pinned_policy_config(conn, trial_id, capture_id)
+        if self._policy_config is not None:
+            time_start_s, time_end_s = trial["time_start_s"], trial["time_end_s"]
+            if time_start_s is not None and time_end_s is not None:
+                self._policy_range = (time_start_s, time_end_s)
         self._build_ui(time_start_s, time_end_s)
 
     # ------------------------------------------------------------------
@@ -97,20 +128,29 @@ class RunDetectionDialog(QDialog):
             if s["notes"]:
                 label += f" — {s['notes']}"
             self._sync_combo.addItem(label, s["id"])
+        if self._policy_config is not None:
+            self._sync_combo.clear()
+            self._sync_combo.addItem(f"{self._policy_config[:8]} · pinned to this trial", self._policy_config)
+            self._sync_combo.setToolTip(self._policy_config)
         form.addRow("Sync config:", self._sync_combo)
 
         # Time range
-        self._start_spin = QDoubleSpinBox()
+        self._start_spin = DecimalSpinBox()
         self._start_spin.setRange(0.0, 100_000.0)
         self._start_spin.setDecimals(2)
         self._start_spin.setSuffix(" s")
         self._start_spin.setValue(time_start_s if time_start_s is not None else 0.0)
 
-        self._end_spin = QDoubleSpinBox()
+        self._end_spin = DecimalSpinBox()
         self._end_spin.setRange(0.0, 100_000.0)
         self._end_spin.setDecimals(2)
         self._end_spin.setSuffix(" s")
         self._end_spin.setValue(time_end_s if time_end_s is not None else 0.0)
+        if self._policy_config is not None:
+            # Display only: the run takes the trial's stored values, unrounded.
+            for spin, value in ((self._start_spin, time_start_s), (self._end_spin, time_end_s)):
+                spin.setDecimals(3)
+                spin.setValue(value if value is not None else 0.0)
 
         time_row = QHBoxLayout()
         time_row.addWidget(self._start_spin)
@@ -152,7 +192,7 @@ class RunDetectionDialog(QDialog):
             # there is nothing to pick here beyond the detector's own
             # tuning. Disabled (not hidden) until an object is chosen,
             # matching the bbox-source combo's own convention below.
-            self._marker_perimeter_spin = QDoubleSpinBox()
+            self._marker_perimeter_spin = DecimalSpinBox()
             self._marker_perimeter_spin.setRange(0.001, 1.0)
             self._marker_perimeter_spin.setDecimals(3)
             self._marker_perimeter_spin.setSingleStep(0.005)
@@ -163,7 +203,7 @@ class RunDetectionDialog(QDialog):
                 "(0.03) misses room-distance markers in 4K frames; 0.01 is a "
                 "better starting point for this project's typical setups."
             )
-            self._marker_frame_step_spin = QSpinBox()
+            self._marker_frame_step_spin = IntSpinBox()
             self._marker_frame_step_spin.setRange(1, 100)
             self._marker_frame_step_spin.setValue(1)
             self._marker_frame_step_spin.setSuffix(" frame(s)")
@@ -179,13 +219,21 @@ class RunDetectionDialog(QDialog):
         # Bbox source: YOLO (default, always available) or an existing
         # segmentation covering this capture, if any -- gap 2 of
         # docs/roadmap/features/segmentation-reuse/segmentation-reuse-design.md.
-        # Only shown when at least one segmentation exists, so the common
-        # case (no segmentation, YOLO-only) looks exactly as before.
-        seg_runs = self._conn.execute(
-            "SELECT id, created_at, time_start_s, time_end_s "
-            "FROM seg_quality_runs WHERE shot_id = ? ORDER BY created_at DESC",
-            (self._capture_id,),
-        ).fetchall()
+        # Only shown when at least one usable segmentation exists, so the
+        # common case (YOLO-only) has no such row. Usable masks are numbered
+        # like the frames the run reads: video indexes on legacy timing,
+        # native ordinals on wand timing.
+        identity = FrameIdentity.VIDEO_INDEX if self._policy_config is None else FrameIdentity.NATIVE_ORDINAL
+        all_seg_runs = capture_segmentations(self._conn, self._capture_id)
+        seg_runs, no_person = [], []
+        for r in all_seg_runs:
+            if r.identity != identity:
+                continue
+            if refusal := person_detection_refusal(self._conn, r.run_id):
+                no_person.append(f"Segmentation — {r.created_at[:19].replace('T', ' ')}: {refusal}.")
+            else:
+                seg_runs.append(r)
+        self._other_seg_runs = [r.run_id for r in all_seg_runs if r.identity != identity]
         self._bbox_source_combo: QComboBox | None = None
         if seg_runs:
             from posetrak.db.manage_person import persons_ordered_for_seg_run
@@ -205,19 +253,19 @@ class RunDetectionDialog(QDialog):
             default_index = 0
             for r in seg_runs:
                 persons = [
-                    n for n in persons_ordered_for_seg_run(self._conn, r["id"]) if n
+                    n for n in persons_ordered_for_seg_run(self._conn, r.run_id) if n
                 ]
                 who = ", ".join(persons) if persons else "unlabeled"
-                created = str(r["created_at"])[:19].replace("T", " ")
+                created = r.created_at[:19].replace("T", " ")
                 self._bbox_source_combo.addItem(
-                    f"Segmentation ({who}) — {created}", r["id"]
+                    f"Segmentation ({who}) — {created}", r.run_id
                 )
                 if (
                     default_index == 0
                     and time_start_s is not None
                     and time_end_s is not None
-                    and r["time_start_s"] <= time_start_s
-                    and r["time_end_s"] >= time_end_s
+                    and r.time_start_s <= time_start_s
+                    and r.time_end_s >= time_end_s
                 ):
                     default_index = self._bbox_source_combo.count() - 1
             self._bbox_source_combo.setCurrentIndex(default_index)
@@ -231,6 +279,10 @@ class RunDetectionDialog(QDialog):
             )
             self._bbox_source_combo.currentIndexChanged.connect(self._on_bbox_source_changed)
             form.addRow("Bbox source:", self._bbox_source_combo)
+        if no_person:
+            note = QLabel("\n".join(["Not offered for person detection:", *no_person]))
+            note.setWordWrap(True)
+            form.addRow("", note)
 
         # Model selection
         self._detector_combo = QComboBox()
@@ -245,7 +297,7 @@ class RunDetectionDialog(QDialog):
         )
         form.addRow("Pose model:", self._pose_combo)
 
-        self._conf_spin = QDoubleSpinBox()
+        self._conf_spin = DecimalSpinBox()
         self._conf_spin.setRange(0.01, 1.0)
         self._conf_spin.setSingleStep(0.05)
         self._conf_spin.setValue(0.3)
@@ -271,6 +323,10 @@ class RunDetectionDialog(QDialog):
 
         layout.addLayout(form)
 
+        self._camera_rows: dict[str, tuple[QProgressBar, QLabel]] = {}
+        if self._policy_config is not None:
+            self._build_policy_section(layout)
+
         # Set once by DetectionJob.device_notice if the run falls back to
         # CPU (no GPU / no torch); stays visible for the whole run, unlike
         # _frame_label which gets overwritten by the next progress update.
@@ -280,15 +336,23 @@ class RunDetectionDialog(QDialog):
         self._device_warning_label.hide()
         layout.addWidget(self._device_warning_label)
 
+        # What a run with mask boxes did not cover (DetectionJob.summary).
+        self._summary_label = QLabel("")
+        self._summary_label.setWordWrap(True)
+        self._summary_label.hide()
+        layout.addWidget(self._summary_label)
+
         # Progress
         self._frame_bar = QProgressBar()
         self._frame_bar.setRange(0, 100)
         self._frame_label = QLabel("")
         frame_row = QHBoxLayout()
+        frame_row.setContentsMargins(0, 0, 0, 0)
         frame_row.addWidget(QLabel("Frames:"))
         frame_row.addWidget(self._frame_bar, 1)
         frame_row.addWidget(self._frame_label)
-        layout.addLayout(frame_row)
+        self._frame_row = self._make_row_widget(frame_row)
+        layout.addWidget(self._frame_row)
 
         self._cam_bar = QProgressBar()
         self._cam_bar.setRange(0, 100)
@@ -313,10 +377,68 @@ class RunDetectionDialog(QDialog):
         if not syncs:
             self._run_btn.setEnabled(False)
             self._run_btn.setToolTip("No sync config — set one up first")
+        if self._policy_config is not None:
+            self._lock_policy_controls()
+
+    def _build_policy_section(self, layout: QVBoxLayout) -> None:
+        """Add the camera list of a policy run, and the reason if the run is refused."""
+        refusal, rows = None, []
+        if self._policy_range is None:
+            refusal = "This trial has no time range."
+        try:
+            job = prepare_marker_job(self._conn, self._capture_id, self._policy_config)
+        except ValueError as error:
+            refusal = str(error)
+        else:
+            labels = capture_camera_labels(self._conn, self._capture_id)
+            placed = cameras_with_extrinsics(self._conn, self._capture_id)
+            rows = sorted((labels[s.video_id], s.camera_id in placed) for s in job.sources)
+
+        if self._other_seg_runs:
+            reasons = [identity_refusal(self._conn, run_id, FrameIdentity.NATIVE_ORDINAL)
+                       for run_id in self._other_seg_runs]
+            note = QLabel("\n".join(["Not offered as bbox source:", *reasons]))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+
+        if rows:
+            layout.addWidget(QLabel("Cameras taking part:"))
+            grid = QGridLayout()
+            for row, (label, has_extrinsics) in enumerate(rows):
+                name = QLabel(label if has_extrinsics else f"{label} — 2D only (no extrinsics)")
+                bar = QProgressBar()
+                bar.setRange(0, 100)
+                bar.setValue(0)
+                state = QLabel("")
+                state.setMinimumWidth(190)
+                state.setWordWrap(True)
+                grid.addWidget(name, row, 0)
+                grid.addWidget(bar, row, 1)
+                grid.addWidget(state, row, 2)
+                self._camera_rows[label] = (bar, state)
+            grid.setColumnStretch(1, 1)
+            layout.addLayout(grid)
+        if refusal is not None:
+            self._policy_refused = True
+            message = QLabel(f"Detection cannot run on this trial. {refusal}")
+            message.setWordWrap(True)
+            layout.addWidget(message)
+
+    def _lock_policy_controls(self) -> None:
+        """Disable what the pinned trial decides."""
+        for widget in (self._sync_combo, self._start_spin, self._end_spin):
+            widget.setEnabled(False)
+        if self._policy_refused:
+            self._run_btn.setEnabled(False)
+
+    def reject(self) -> None:
+        # Leaving the dialog can destroy the job's thread, and a policy run is long enough for Esc to hit one.
+        if self._policy_config is not None and self._job is not None and self._job.isRunning():
+            return
+        super().reject()
 
     @staticmethod
     def _make_row_widget(layout: QHBoxLayout):
-        from PySide6.QtWidgets import QWidget
         w = QWidget()
         w.setLayout(layout)
         return w
@@ -372,6 +494,8 @@ class RunDetectionDialog(QDialog):
             self._object_combo.setEnabled(enabled)
             if enabled:
                 self._on_object_source_changed(self._object_combo.currentIndex())
+        if enabled and self._policy_config is not None:
+            self._lock_policy_controls()
 
     def _on_run(self) -> None:
         sync_id = self._sync_combo.currentData()
@@ -380,6 +504,8 @@ class RunDetectionDialog(QDialog):
             return
         start_s = self._start_spin.value()
         end_s = self._end_spin.value()
+        if self._policy_range is not None:
+            start_s, end_s = self._policy_range
         if end_s <= start_s:
             QMessageBox.warning(self, "Invalid range", "End time must be after start time.")
             return
@@ -393,6 +519,12 @@ class RunDetectionDialog(QDialog):
         self._cam_label.setText("Starting…")
         self._device_warning_label.hide()
         self._device_warning_label.setText("")
+        self._summary_label.hide()
+        for bar, state in self._camera_rows.values():
+            bar.setValue(0)
+            # A marker run reports no per-camera progress; the frame bar shows it.
+            state.setText("waiting" if object_id is None else "")
+        self._frame_row.setVisible(self._policy_config is None or object_id is not None)
 
         if object_id is not None:
             self._run_marker_detection(object_id, sync_id, start_s, end_s)
@@ -415,10 +547,14 @@ class RunDetectionDialog(QDialog):
             detector_conf=self._conf_spin.value(),
             refine_hands=self._refine_hands_check.isChecked(),
             seg_run_id=seg_run_id,
+            policy_trial_id=self._trial_id if self._policy_config is not None else None,
         )
+        self._job.preparing.connect(self._on_preparing)
+        self._job.camera_frames.connect(self._on_camera_frames)
         self._job.progress.connect(self._on_progress)
         self._job.camera_progress.connect(self._on_camera_progress)
         self._job.device_notice.connect(self._on_device_notice)
+        self._job.summary.connect(self._on_summary)
         self._job.finished.connect(self._on_finished)
         self._job.error.connect(self._on_error)
         self._job.start()
@@ -451,9 +587,23 @@ class RunDetectionDialog(QDialog):
         self._frame_bar.setValue(pct)
         self._frame_label.setText(msg)
 
+    def _on_preparing(self, label: str, text: str) -> None:
+        if label in self._camera_rows:
+            self._camera_rows[label][1].setText(text)
+
+    def _on_camera_frames(self, label: str, done: int, total: int) -> None:
+        if label in self._camera_rows:
+            bar, state = self._camera_rows[label]
+            bar.setValue(int(done / max(total, 1) * 100))
+            state.setText("done" if done >= total else f"{done}/{total} frames")
+
     def _on_device_notice(self, msg: str) -> None:
         self._device_warning_label.setText(f"⚠ {msg}")
         self._device_warning_label.show()
+
+    def _on_summary(self, msg: str) -> None:
+        self._summary_label.setText(msg)
+        self._summary_label.show()
 
     def _on_camera_progress(self, done: int, total: int) -> None:
         self._cam_bar.setValue(int(done / max(total, 1) * 100))

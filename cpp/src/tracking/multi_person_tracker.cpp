@@ -35,6 +35,26 @@ Eigen::MatrixXd diag_to_covariance_matrix(Eigen::VectorXd const& diag) {
     return cov;
 }
 
+/// @brief Every camera with observations in any subject's sequence, numbered in label order
+/// (BuildPersonContextOptions::run_cameras).
+std::map<std::string, Camera> load_run_cameras(std::vector<PersonSpec> const& specs,
+                                               BuildPersonContextOptions const& opts) {
+    SessionReader reader(opts.db_path);
+    std::map<std::string, Camera> result;
+    for (auto const& spec : specs) {
+        std::optional<std::string> sync_config;
+        if (!opts.sync_config_id.empty())
+            sync_config = opts.sync_config_id;
+        auto cameras = reader.load_cameras_for_sequence(
+            reader.resolve_id("pose_observation_sequences", spec.sequence_id), sync_config);
+        result.merge(cameras);
+    }
+    int id = 0;
+    for (auto& [name, camera] : result)
+        camera.set_id(id++);
+    return result;
+}
+
 }  // namespace
 
 std::string hand_stage_cost_warning(Skeleton const& skeleton, TrackerConfig const& config,
@@ -278,20 +298,31 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // Load sequence info
     auto seq_info = reader.load_sequence_info(full_sequence_id);
 
-    // Load cameras (derives session/extrinsics/sync from the sequence record)
+    // Keep the sequence's sync_config_id as build-time provenance, while this run may pin a
+    // different immutable configuration for its in-memory frame-time lookup.
+    auto seq_meta = reader.load_sequence_metadata(full_sequence_id);
+    std::string const run_sync_config_id =
+        opts.sync_config_id.empty() ? seq_meta.sync_config_id : opts.sync_config_id;
+
+    // Load cameras and source-frame timing for the immutable config selected by this run.
     if (!quiet) {
         fmt::print("Loading cameras for sequence '{}'\n", full_sequence_id);
     }
-    ctx->cameras_by_name = reader.load_cameras_for_sequence(full_sequence_id);
+    ctx->cameras_by_name = reader.load_cameras_for_sequence(full_sequence_id, run_sync_config_id);
+    if (!opts.run_cameras.empty()) {
+        for (auto& [name, camera] : ctx->cameras_by_name)
+            camera.set_id(opts.run_cameras.at(name).id());
+    }
+    ctx->timing_job =
+        reader.build_sync_job(full_sequence_id, ctx->cameras_by_name, {}, run_sync_config_id);
     if (!quiet) {
         fmt::print("  Loaded {} cameras\n", ctx->cameras_by_name.size());
     }
 
-    // Load sequence metadata (session_id, extrinsic_calibration_id, sync_config_id)
-    auto seq_meta = reader.load_sequence_metadata(full_sequence_id);
+    // Load sequence metadata (session_id, extrinsic_calibration_id, build-time sync config)
     ctx->session_id = seq_meta.session_id;
     ctx->extrinsic_calibration_id = seq_meta.extrinsic_calibration_id;
-    ctx->sync_config_id = seq_meta.sync_config_id;
+    ctx->sync_config_id = run_sync_config_id;
 
     // Load observations
     if (!quiet) {
@@ -312,13 +343,19 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     ctx->observation_min_confidence = opts.min_confidence;
     ctx->observation_window_start = window_start;
     ctx->observation_window_end = window_end;
-    ctx->observations = reader.load_observations(
-        full_sequence_id, ctx->cameras_by_name, ctx->skeleton, opts.min_confidence, spec.person_id,
-        ctx->tracker_config.use_relative_observations, ctx->tracker_config.relative_min_confidence,
-        ctx->tracker_config.pose_noise_std, ctx->tracker_config.cross_pair_max_px,
-        ctx->tracker_config.cross_pair_max_n, ctx->tracker_config.edited_kp_noise_std,
-        ctx->tracker_config.confidence_threshold_marker_names,
-        ctx->tracker_config.confidence_threshold_override, window_start, window_end);
+    ObservationQuery observation_query{full_sequence_id,
+                                       spec.person_id,
+                                       {},
+                                       ObservationSource::Labelled,
+                                       SharedTimeWindow{window_start, window_end}};
+    auto const& tc = ctx->tracker_config;
+    ctx->observations = ctx->read_timed([&] {
+        return reader.read_observations(
+            observation_query, ctx->timing_job.get(), ctx->cameras_by_name, ctx->skeleton,
+            {opts.min_confidence, tc.use_relative_observations, tc.relative_min_confidence,
+             tc.pose_noise_std, tc.cross_pair_max_px, tc.cross_pair_max_n, tc.edited_kp_noise_std,
+             tc.confidence_threshold_marker_names, tc.confidence_threshold_override});
+    });
 
     // A dots-track skeleton (has_dot_track) can legitimately have zero labeled
     // observations here by construction -- load_observations() itself already
@@ -338,8 +375,14 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // only worth querying for a skeleton that actually declares a dot track; every
     // existing person/object sequence has has_dot_track == false and pays nothing here.
     if (ctx->has_dot_track) {
-        ctx->unlabeled_candidates =
-            reader.load_unlabeled_candidates(full_sequence_id, ctx->cameras_by_name);
+        ctx->unlabeled_candidates = ctx->read_timed([&] {
+            return reader.read_unlabeled_candidates({full_sequence_id,
+                                                     {},
+                                                     {},
+                                                     ObservationSource::Dots,
+                                                     observation_query.shared_window},
+                                                    ctx->timing_job.get(), ctx->cameras_by_name);
+        });
         if (!quiet) {
             fmt::print("  Loaded {} unlabeled dot candidates\n", ctx->unlabeled_candidates.size());
         }
@@ -359,9 +402,13 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // first step after initialisation, which still uses the fixed observations.
     // With the windowed choice the candidates are loaded by run_keypoint_choice_phase() instead.
     if (ctx->tracker_config.kp_candidates_enabled && !ctx->tracker_config.kp_choice.window) {
-        auto kp = reader.load_keypoint_candidates(full_sequence_id, ctx->cameras_by_name,
-                                                  ctx->skeleton, opts.min_confidence,
-                                                  spec.person_id, window_start, window_end);
+        auto kp = ctx->read_timed([&] {
+            auto query = observation_query;
+            query.source = ObservationSource::KeypointCandidates;
+            return reader.read_keypoint_candidates(query, ctx->timing_job.get(),
+                                                   ctx->cameras_by_name, ctx->skeleton,
+                                                   opts.min_confidence);
+        });
         if (kp.candidates.empty()) {
             throw std::runtime_error(
                 "The tracker config asks for keypoint candidates, but sequence '" +
@@ -393,9 +440,27 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
         }
     }
 
+    std::optional<double> retimed_start;
+    std::optional<double> retimed_end;
+    if (run_sync_config_id != seq_meta.sync_config_id) {
+        auto include_time = [&](double time) {
+            retimed_start = retimed_start ? std::min(*retimed_start, time) : time;
+            retimed_end = retimed_end ? std::max(*retimed_end, time) : time;
+        };
+        if (!ctx->observations.empty()) {
+            include_time(ctx->observations.min_time());
+            include_time(ctx->observations.max_time());
+        }
+        for (auto const& candidate : ctx->unlabeled_candidates)
+            include_time(candidate.timestamp);
+        for (auto const& [camera_id, candidates] : ctx->unlabeled_candidates_by_camera)
+            for (auto const& candidate : candidates)
+                include_time(candidate.timestamp);
+    }
+
     // Determine effective end time
-    double end_time =
-        std::isnan(opts.override_end_time) ? seq_info.time_end_s : opts.override_end_time;
+    double end_time = std::isnan(opts.override_end_time) ? retimed_end.value_or(seq_info.time_end_s)
+                                                         : opts.override_end_time;
     if (end_time < 0.0) {
         end_time = ctx->observations.max_time();
     }
@@ -418,7 +483,7 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
         }
         std::sort(cam_starts.begin(), cam_starts.end());
 
-        double seq_start = seq_info.time_start_s;
+        double seq_start = retimed_start.value_or(seq_info.time_start_s);
         if (static_cast<int>(cam_starts.size()) >= n_needed) {
             // Nth smallest start time: earliest point where N cameras have at least one
             // observation.  Find which tracker step window [seq_start + k*dt, seq_start +
@@ -465,16 +530,20 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     // Create output directory
     std::filesystem::create_directories(spec.output_dir);
 
-    // Convert cameras to ID-keyed map for Tracker
-    for (auto const& [name, cam] : ctx->cameras_by_name) {
+    // Convert cameras to ID-keyed map for Tracker: the run's cameras, with this sequence's own
+    // entry (and so its timing) for those it has observations in.
+    auto run_cameras = opts.run_cameras;
+    for (auto const& [name, cam] : ctx->cameras_by_name)
+        run_cameras.insert_or_assign(name, cam);
+    for (auto const& [name, cam] : run_cameras) {
         ctx->cameras_by_id.emplace(cam.id(), cam);
     }
 
     // Create result writer (writes tracking results to the session DB alongside CSV output)
     ctx->result_writer =
         std::make_unique<ResultWriter>(db_path, full_sequence_id, full_skeleton_id, full_config_id,
-                                       seq_meta.extrinsic_calibration_id, seq_meta.sync_config_id,
-                                       spec.person_id, ctx->cameras_by_name, ctx->skeleton);
+                                       seq_meta.extrinsic_calibration_id, run_sync_config_id,
+                                       spec.person_id, run_cameras, ctx->skeleton);
 
     // Create tracker
     if (!quiet) {
@@ -1060,6 +1129,10 @@ void finalize_person_context(PersonContext& ctx, bool smooth_output, bool quiet,
         }
         fmt::print("\nResults exported to: {}\n", ctx.spec.output_dir.string());
     }
+
+    int const tracked_after_init = ctx.frames_tracked - (ctx.frame0_tracked ? 1 : 0);
+    if (auto const failure = never_tracked_message("main", tracked_after_init, ctx.num_steps - 1))
+        fmt::print(stderr, "Error: {}\n", *failure);
 }
 
 // ---------------------------------------------------------------------------
@@ -1306,6 +1379,8 @@ MultiPersonTracker::MultiPersonTracker(std::vector<PersonSpec> const& specs,
     : opts_(opts), verbose_(verbose) {
     if (specs.size() > 64)
         throw std::runtime_error("At most 64 subjects can be tracked together");
+    if (specs.size() > 1)
+        opts_.run_cameras = load_run_cameras(specs, opts_);
     persons_.reserve(specs.size());
     for (auto const& spec : specs) {
         persons_.push_back(build_person_context(spec, opts_, verbose_));

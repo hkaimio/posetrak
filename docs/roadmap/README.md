@@ -27,15 +27,18 @@ Documents:
 
 #### Camera Control
 
-**Status:** 📝 Proposal · **Categories:** `capture-hardware` · **Last updated:** 2026-08-06
+**Status:** 📝 Proposal · **Categories:** `capture-hardware` · **Last updated:** 2026-11-08
 
-A system to start/stop and confirm a heterogeneous set of capture cameras (GoPro, Insta360, Android phones, eventually iPhone) from a single controller PC over a wireless capture LAN, with per-camera start-time accuracy and automatic video offload — replacing today's manual, error-prone per-camera button presses.
+A system to start/stop and confirm a heterogeneous set of capture cameras (GoPro Hero13 first, then Hero11, Insta360, Android phones, eventually iPhone) from a single controller PC over a wireless capture LAN, with per-camera start-time accuracy, remote control of the marker-lighting LEDs, automatic video offload, and a mobile web UI for field operation.
 
 Documents:
 - [status.md](features/camera-control/status.md)
 - [camera-control-analysis.md](features/camera-control/camera-control-analysis.md)
 - [camera-control-brief.md](features/camera-control/camera-control-brief.md)
 - [camera-control-design.md](features/camera-control/camera-control-design.md)
+- [node-protocol.md](features/camera-control/node-protocol.md)
+- [phase1-implementation-plan.md](features/camera-control/phase1-implementation-plan.md)
+- [wp0-hardware-probe.md](features/camera-control/wp0-hardware-probe.md)
 
 ### cli
 

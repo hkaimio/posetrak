@@ -11,6 +11,7 @@ covers only the part that's meaningful to unit-test: the CLI argument shape.
 from __future__ import annotations
 
 from pathlib import Path
+import io
 
 from posetrak.tracker.runner import (
     PersonRunSpec,
@@ -18,6 +19,7 @@ from posetrak.tracker.runner import (
     _DEVBUILD_BINARY,
     _REPO_ROOT,
     _tracker_binary_name,
+    run_tracker,
 )
 
 
@@ -64,6 +66,40 @@ def test_build_multi_person_args_appends_optional_flags():
     assert args[-1] == "--smooth"
 
 
+def test_build_multi_person_args_pins_sync_config():
+    persons = [PersonRunSpec(sequence_id="s", skeleton_id="k", config_id="c", person_id=0)]
+    args = _build_multi_person_args(
+        Path("posetrak-tracker"), Path("session.db"), persons, Path("out"),
+        start_time=None, end_time=None, smooth=False, sync_config_id="sync-v2",
+    )
+    assert args[args.index("--sync-config") + 1] == "sync-v2"
+
+
+def test_run_tracker_passes_the_pinned_sync_config(monkeypatch):
+    import posetrak.tracker.runner as runner
+
+    observed = {}
+
+    class Process:
+        stdout = io.StringIO("tracking_run_id: run-id\n")
+        returncode = 0
+
+        def wait(self):
+            return None
+
+    def popen(args, **kwargs):
+        observed["args"] = args
+        return Process()
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    result = run_tracker(
+        Path("session.db"), "sequence", "skeleton", "tracker-config", Path("out"),
+        binary_path=Path("tracker"), sync_config_id="sync-v2", smooth=False,
+    )
+    assert result.run_id == "run-id"
+    assert observed["args"][observed["args"].index("--sync-config") + 1] == "sync-v2"
+
+
 def test_build_multi_person_args_passes_parent_joint_groups():
     persons = [PersonRunSpec(sequence_id="s", skeleton_id="k", config_id="c", person_id=0)]
     args = _build_multi_person_args(
@@ -91,7 +127,7 @@ def test_devbuild_binary_path_matches_cpp_reorg_layout():
     building a packaging prototype surfaced it by comparison against the
     real build output location."""
     assert _DEVBUILD_BINARY == _REPO_ROOT / "optbuild" / "cpp" / "cli" / _tracker_binary_name()
-    assert _REPO_ROOT.name == "posetrak"
+    assert _REPO_ROOT == Path(__file__).resolve().parents[3]
 
 
 def test_build_multi_person_args_gives_each_seeded_subject_its_own_seed():

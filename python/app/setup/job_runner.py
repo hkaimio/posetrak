@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""BackgroundJob — QThread base class for long-running wizard operations.
+"""BackgroundJob — QThread base class for long-running operations.
 
 Subclass ``BackgroundJob``, override ``run()``, and emit ``progress`` and
 ``finished`` signals.  Unhandled exceptions in ``run()`` are caught
@@ -29,10 +29,20 @@ from __future__ import annotations
 import traceback
 
 from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import QMessageBox, QWidget
+
+
+def confirm_stop_and_close(parent: QWidget) -> bool:
+    """Ask before a window with a running analysis is closed; True to stop it and close."""
+    return QMessageBox.question(
+        parent, "Analysis is running", "Stop the analysis and close?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    ) == QMessageBox.StandardButton.Yes
 
 
 class BackgroundJob(QThread):
-    """Base class for all long-running background tasks in the setup wizard.
+    """Base class for long-running background tasks.
 
     Any exception raised in a subclass ``run()`` is caught and emitted via
     ``error``; ``finished`` is **not** emitted in that case.

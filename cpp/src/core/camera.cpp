@@ -1,11 +1,11 @@
+#include <posetrak/core/recording_clock.hpp>
 // SPDX-FileCopyrightText: 2026 Harri Kaimio
 //
 // SPDX-License-Identifier: Apache-2.0
 
-#include "posetrak/core/camera.hpp"
-
 #include <fmt/core.h>
 
+#include "posetrak/core/camera.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -121,7 +121,54 @@ void Camera::set_sync_points(std::vector<SyncPoint> const& points) {
               [](SyncPoint const& a, SyncPoint const& b) { return a.frame_idx < b.frame_idx; });
 }
 
+void Camera::set_time_map(std::shared_ptr<TimeMap const> map, std::string video_id) {
+    if (!map || !map->video(video_id))
+        throw std::invalid_argument("Missing policy video outcome");
+    time_map_ = std::move(map);
+    policy_video_id_ = std::move(video_id);
+    recording_selection_.reset();
+}
+
+std::string const& Camera::policy_video_id() const {
+    if (recording_selection_)
+        throw ProducerBindingError("Recording camera requires a recording binding",
+                                   "recording_binding_required");
+    return policy_video_id_;
+}
+
+void Camera::set_recording_time_map(std::shared_ptr<TimeMap const> map,
+                                    std::shared_ptr<RecordingSelectionData const> selection) {
+    if (!map || !selection || !selection->index)
+        throw ProducerBindingError("Missing recording policy selection", "producer_identity");
+    time_map_ = std::move(map);
+    recording_selection_ = std::move(selection);
+    policy_video_id_.clear();
+}
+
+nlohmann::json Camera::time_for_frame(uint32_t frame, std::string const& index_space_id) const {
+    return to_wire(frame_time(frame, index_space_id));
+}
+
+TimeEstimate Camera::frame_time(std::int64_t frame, std::string const& index_space_id) const {
+    if (!time_map_)
+        throw std::invalid_argument("Camera has no policy time map");
+    return time_map_->estimate_frame(
+        FrameAddress({policy_video_id(), frame, index_space_id, {}, {}, {}}));
+}
+
+nlohmann::json Camera::time_for_observation(uint32_t frame, std::string const& index_space_id,
+                                            nlohmann::json const& location) const {
+    if (!time_map_)
+        throw std::invalid_argument("Camera has no policy time map");
+    return time_map_->time_for_observation(
+        {{"video_id", policy_video_id()}, {"ordinal", frame}, {"index_space_id", index_space_id}},
+        location);
+}
+
 double Camera::get_timestamp(uint32_t frame_idx) const {
+    if (time_map_)
+        throw std::invalid_argument(
+            "unverified_frame_index_space: explicit producer metadata required");
     if (sync_points_.empty()) {
         // Fallback: uniform frame rate
         return static_cast<double>(frame_idx - start_frame_) / fps_;
@@ -160,6 +207,12 @@ double Camera::get_timestamp(uint32_t frame_idx) const {
 }
 
 std::optional<uint32_t> Camera::get_frame_at_time(double timestamp) const {
+    if (time_map_) {
+        auto estimate = time_map_->frame_at_time(policy_video_id(), timestamp, "at_or_before");
+        if (!estimate.at("usable").get<bool>())
+            return std::nullopt;
+        return estimate.at("frame_address").at("ordinal").get<uint32_t>();
+    }
     if (sync_points_.empty()) {
         // Fallback: uniform frame rate
         double const t_start = get_timestamp(start_frame_);
@@ -405,6 +458,9 @@ Eigen::Matrix<double, 3, 4> Camera::get_projection_matrix() const {
 }
 
 nlohmann::json Camera::to_json() const {
+    if (recording_selection_)
+        throw ProducerBindingError("Recording cameras require their normalized policy repository",
+                                   "recording_binding_required");
     nlohmann::json j;
     j["id"] = id_;
     j["name"] = name_;
@@ -412,6 +468,11 @@ nlohmann::json Camera::to_json() const {
     j["extrinsics"] = extrinsics_.to_json();
     j["fps"] = fps_;
     j["start_frame"] = start_frame_;
+    if (time_map_) {
+        j["time_map"] = time_map_->document();
+        j["policy_video_id"] = policy_video_id_;
+        j["required_capabilities"] = {"support-intervals-v2"};
+    }
 
     if (!sync_points_.empty()) {
         j["sync_points"] = nlohmann::json::array();
@@ -432,6 +493,11 @@ Camera Camera::from_json(nlohmann::json const& j) {
     uint32_t const start_frame = j.value("start_frame", 0u);
 
     Camera cam(id, name, intrinsics, extrinsics, fps, start_frame);
+    if (j.contains("time_map"))
+        cam.set_time_map(std::make_shared<TimeMap>(j.at("time_map")),
+                         j.at("policy_video_id").get<std::string>());
+    else if (j.contains("required_capabilities"))
+        throw std::invalid_argument("Required camera timing capability missing");
 
     if (j.contains("sync_points")) {
         std::vector<SyncPoint> sync_points;

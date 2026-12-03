@@ -1,0 +1,623 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Immutable wand manifests and explicit selection over normalized timing maps."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+from fractions import Fraction
+from pathlib import Path
+import zipfile
+import numpy as np
+from posetrak.analysis.native_video import check_calibration_orientation, file_view
+from posetrak.sync.from_analysis import fingerprint
+from posetrak.sync.values import NATIVE_VIEWS
+from posetrak.sync.wand_qualification import qualify_wand_candidate
+from .db import check_video_calibration_orientation
+from .time_maps import import_time_map
+from .sync_repository import SyncConfigRepository
+from .video_hashes import verified_sha256
+
+MANIFEST_SCHEMA = "posetrak.wand-analysis-manifest.v2"
+MAX_FILE_BYTES = 512 * 1024 * 1024
+
+
+def _hash(path):
+    before = path.stat()
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    after = path.stat()
+    if (before.st_size, before.st_mtime_ns, before.st_ino) != (
+        after.st_size,
+        after.st_mtime_ns,
+        after.st_ino,
+    ):
+        raise ValueError("Source/artifact changed while authenticating")
+    return digest
+
+
+def _files(root):
+    root = Path(root).resolve()
+    records = {}
+    total = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        if not path.resolve().is_relative_to(root):
+            raise ValueError("Artifact escapes immutable bundle")
+        size = path.stat().st_size
+        total += size
+        if size > MAX_FILE_BYTES or total > 4 * MAX_FILE_BYTES:
+            raise ValueError("Wand artifact byte limit exceeded")
+        if path.suffix == ".npz":
+            with zipfile.ZipFile(path) as z:
+                if sum(r.file_size for r in z.infolist()) > MAX_FILE_BYTES:
+                    raise ValueError("Uncompressed artifact byte limit exceeded")
+        records[path.relative_to(root).as_posix()] = dict(
+            sha256=_hash(path), bytes=size
+        )
+    return records
+
+
+def read_wand_bundle(root):
+    """Authenticate the existing atomic bundle; no decoder dependency or media read."""
+    root = Path(root).resolve()
+    files = _files(root)
+    required = {"request.json", "result.json", "candidate.json", "sources.json"}
+    if not required <= files.keys():
+        raise ValueError("Incomplete wand artifact bundle")
+    values = {
+        name: json.loads((root / (name + ".json")).read_text(encoding="utf-8"))
+        for name in ["request", "result", "candidate", "sources"]
+    }
+    indexes = {}
+    evidence = {}
+    for i, v in enumerate(values["result"]["videos"]):
+        for name, mapping in [("index", indexes), ("evidence", evidence)]:
+            key = f"video-{i:03d}/{name}.npz"
+            if key not in files:
+                raise ValueError("Incomplete wand numeric artifacts")
+            with np.load(root / key, allow_pickle=False) as z:
+                mapping[v["video_id"]] = {k: z[k].copy() for k in z.files}
+        if f"video-{i:03d}/traces.npz" not in files:
+            raise ValueError("Missing wand LED trace artifact")
+    validation = None
+    if "clock-validation.json" in files:
+        manifest = json.loads(
+            (root / "clock-validation.json").read_text(encoding="utf-8")
+        )
+        alternate = {}
+        trace_hashes = {}
+        for i, v in enumerate(values["result"]["videos"]):
+            key = f"video-{i:03d}/clock-validation-evidence.npz"
+            if key not in files:
+                raise ValueError("Missing clock-validation refit evidence: " + key)
+            with np.load(root / key, allow_pickle=False) as z:
+                alternate[v["video_id"]] = {k: z[k].copy() for k in z.files}
+            trace_hashes[v["video_id"]] = files[f"video-{i:03d}/traces.npz"]["sha256"]
+        validation = dict(
+            manifest=manifest, evidence=alternate, trace_file_sha256=trace_hashes
+        )
+    qualification = qualify_wand_candidate(
+        values["candidate"],
+        values["request"],
+        values["result"],
+        sources=values["sources"],
+        indexes=indexes,
+        evidence=evidence,
+        clock_validation=validation,
+    )
+    if files != _files(root):
+        raise ValueError("Wand artifacts changed during validation")
+    return values, qualification, files
+
+
+def _row(session, table, key):
+    cursor = session.execute(f"SELECT * FROM {table} WHERE id=?", (key,))
+    row = cursor.fetchone()
+    if row is None:
+        raise ValueError(f"Missing host {table} binding")
+
+    def value(v):
+        return (
+            dict(blob_sha256=hashlib.sha256(v).hexdigest(), bytes=len(v))
+            if isinstance(v, bytes)
+            else v
+        )
+
+    return {col[0]: value(v) for col, v in zip(cursor.description, row)}
+
+
+def _intrinsics(fx, fy, cx, cy, dist_coeffs, matrix_original):
+    """Camera matrix and distortion vector of an intrinsics calibration row."""
+    K = (
+        np.frombuffer(matrix_original, dtype="<f8").reshape(3, 3)
+        if matrix_original is not None
+        else np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]])
+    )
+    dist = (
+        np.frombuffer(dist_coeffs, dtype="<f8")
+        if dist_coeffs is not None
+        else np.zeros(5)
+    )
+    return K, dist
+
+
+@dataclass(frozen=True)
+class WandVideo:
+    """One video of a capture, with what wand analysis needs to know about it."""
+
+    video_id: str
+    camera_id: str
+    path: str  # as stored
+    first_frame: int  # first and last file frame belonging to the capture
+    last_frame: int
+    fps: float
+    sha256: str | None
+    verify_status: str | None
+    mode_id: str | None
+    mode: dict | None  # "mode" of an analysis source; None without mode and intrinsics
+    camera_model: dict | None  # "camera_model" of an analysis source; None likewise
+    calibration_size: tuple | None = None  # (width, height) the intrinsics calibration states
+
+    @property
+    def duration_s(self):
+        """Length of the capture's part of the file, or None without a frame rate."""
+        frames = self.last_frame - self.first_frame + 1
+        return frames / self.fps if self.fps and self.fps > 0 else None
+
+
+def _analysis_camera(session, mode_id, intrinsics_id):
+    """(declared mode, camera model) as analysis sources hold them, or (None, None)."""
+    mode = session.execute(
+        "SELECT width_px,height_px,nominal_fps,capture_settings FROM camera_modes WHERE id=?",
+        (mode_id,),
+    ).fetchone()
+    cal = session.execute(
+        "SELECT fx,fy,cx,cy,dist_coeffs,matrix_original FROM intrinsics_calibrations WHERE id=?",
+        (intrinsics_id,),
+    ).fetchone()
+    if mode is None or cal is None:
+        return None, None
+    width, height, fps, settings = mode
+    K, dist = _intrinsics(*cal)
+    declared = dict(width=width, height=height, fps=fps)
+    lens = json.loads(settings or "{}").get("lens")
+    if lens:
+        declared["lens"] = lens
+    return declared, dict(
+        id=intrinsics_id,
+        width=width,
+        height=height,
+        coordinates="native-distorted-pixels",
+        K=K.tolist(),
+        distortion=dist.tolist(),
+        provenance="Explicit finalized session intrinsics; independent physical accuracy unverified",
+    )
+
+
+def list_wand_videos(session, capture_id):
+    """The capture's videos as ``WandVideo``, ordered by camera and video id."""
+    rows = session.execute(
+        "SELECT id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,"
+        "sha256,verify_status,camera_mode_id,intrinsics_calibration_id "
+        "FROM capture_videos WHERE shot_id=? ORDER BY camera_instance_id,id",
+        (capture_id,),
+    ).fetchall()
+    sizes = {r[0]: (r[1], r[2]) for r in session.execute(
+        "SELECT id,image_width,image_height FROM intrinsics_calibrations")}
+    return [
+        WandVideo(*tuple(row)[:9], *_analysis_camera(session, row[8], row[9]), sizes.get(row[9]))
+        for row in rows
+    ]
+
+
+def _bindings(session, capture_id, sources, *, verify_sources=True):
+    members = [
+        list(r)
+        for r in session.execute(
+            "SELECT id,camera_instance_id,camera_mode_id,intrinsics_calibration_id,first_video_frame,last_video_frame,actual_fps,sha256 FROM capture_videos WHERE shot_id=? ORDER BY id",
+            (capture_id,),
+        )
+    ]
+    bindings = {}
+    for vid, source in sources.items():
+        cursor = session.execute(
+            "SELECT shot_id,camera_instance_id,file_path,camera_mode_id,intrinsics_calibration_id FROM capture_videos WHERE id=?",
+            (vid,),
+        )
+        row = cursor.fetchone()
+        if (
+            row is None
+            or row[0] != capture_id
+            or row[1] != source["camera_id"]
+            or row[3] != source["mode_id"]
+        ):
+            raise ValueError("Wand capture membership/camera/mode mismatch")
+        if verify_sources and verified_sha256(row[2], source["sha256"]) != source["sha256"]:
+            raise ValueError("Wand source hash mismatch")
+        mode = _row(session, "camera_modes", row[3])
+        camera = _row(session, "camera_instances", row[1])
+        cal = _row(session, "intrinsics_calibrations", row[4])
+        if (
+            mode["camera_model_id"] != camera["camera_model_id"]
+            or cal["camera_mode_id"] != row[3]
+        ):
+            raise ValueError("Wand mode/intrinsics ownership mismatch")
+        if verify_sources:
+            # The analysis takes the mode's size as the picture size of the camera model.
+            check_video_calibration_orientation(session, vid, row[2])
+            check_calibration_orientation(row[2], (mode["width_px"], mode["height_px"]), "camera mode")
+        model = source["camera_model"]
+        expected_mode = source["mode"]
+        if [expected_mode.get("width"), expected_mode.get("height")] != [
+            mode["width_px"],
+            mode["height_px"],
+        ]:
+            raise ValueError("Wand native mode dimensions mismatch")
+        try:
+            rate = float(Fraction(str(expected_mode["fps"])))
+            nominal = float(mode["nominal_fps"])
+        except (ValueError, TypeError, KeyError, ZeroDivisionError) as error:
+            raise ValueError("Explicit wand mode frame rate required") from error
+        if not all(math.isfinite(v) and v > 0 for v in (rate, nominal)):
+            raise ValueError("Positive explicit wand mode frame rate required")
+        # Nominal integer and its standard 1000/1001 rate denote the same mode.
+        if not any(
+            math.isclose(rate, v, rel_tol=1e-12, abs_tol=1e-9)
+            for v in (nominal, nominal * 1000 / 1001, nominal * 1001 / 1000)
+        ):
+            raise ValueError("Wand mode frame rate mismatch")
+        if "lens" in expected_mode:
+            if (
+                not isinstance(expected_mode["lens"], str)
+                or not expected_mode["lens"].strip()
+            ):
+                raise ValueError("Explicit wand lens mode required")
+            settings = json.loads(mode["capture_settings"] or "{}")
+            if (
+                str(settings.get("lens", "")).casefold()
+                != str(expected_mode["lens"]).casefold()
+            ):
+                raise ValueError("Wand lens mode cannot be verified")
+        if [mode["width_px"], mode["height_px"]] != [model["width"], model["height"]]:
+            raise ValueError("Wand mode dimensions mismatch")
+        raw = session.execute(
+            "SELECT fx,fy,cx,cy,dist_coeffs,matrix_original FROM intrinsics_calibrations WHERE id=?",
+            (row[4],),
+        ).fetchone()
+        K, dist = _intrinsics(*raw)
+        if not np.array_equal(K, np.asarray(model["K"])) or not np.array_equal(
+            dist, np.asarray(model["distortion"]).reshape(-1)
+        ):
+            raise ValueError("Wand intrinsics differ from analyzed camera model")
+        bindings[vid] = dict(
+            mode=mode, intrinsics=cal, camera_model_id=camera["camera_model_id"]
+        )
+    return dict(capture_membership=members, video_bindings=bindings)
+
+
+@contextmanager
+def _transaction(session, name):
+    session.execute("SAVEPOINT " + name)
+    try:
+        yield
+        session.execute("RELEASE " + name)
+    except BaseException:
+        session.execute("ROLLBACK TO " + name)
+        session.execute("RELEASE " + name)
+        raise
+
+
+def store_wand_candidate(session, capture_id, bundle):
+    """Append a validated map and qualification; never select it.
+
+    Partial records require a separate exclusion acknowledgement at selection.
+    External bundle files and shared immutable ledgers are not owned by this row.
+    """
+    values, qualification, files = read_wand_bundle(bundle)
+    candidate = values["candidate"]
+    if candidate["capture_id"] != capture_id:
+        raise ValueError("Wand candidate capture mismatch")
+    with _transaction(session, "store_wand_candidate"):
+        bindings = _bindings(session, capture_id, values["sources"])
+        for vid, video in candidate["time_map"]["videos"].items():
+            _require_file_view(session, vid, video["ledger"]["transform_id"])
+        config_id = import_time_map(session, capture_id, candidate["time_map"])
+        manifest = dict(
+            schema=MANIFEST_SCHEMA,
+            capture_id=capture_id,
+            candidate_id=candidate["id"],
+            candidate_sha256=fingerprint(candidate),
+            time_map_sha256=fingerprint(candidate["time_map"]),
+            sources=values["sources"],
+            artifacts=files,
+            bindings=bindings,
+        )
+        session.execute(
+            "INSERT INTO sync_wand_analyses VALUES (?,?,?,?,?)",
+            (
+                config_id,
+                json.dumps(manifest, sort_keys=True),
+                fingerprint(manifest),
+                json.dumps(qualification, sort_keys=True),
+                fingerprint(qualification),
+            ),
+        )
+        load_wand_analysis(session, config_id)
+    return config_id
+
+
+def _require_file_view(session, video_id, transform_id):
+    """Refuse timing whose pixels are not those of the file's upright picture."""
+    path = session.execute(
+        "SELECT file_path FROM capture_videos WHERE id=?", (video_id,)).fetchone()[0]
+    view = file_view(path)
+    if view is not None and NATIVE_VIEWS[view.rotation] != transform_id:
+        raise ValueError(
+            f"{path}: the timing was made from picture view {transform_id}, the file's upright "
+            f"picture is {NATIVE_VIEWS[view.rotation]}; analyze the video again")
+
+
+def load_wand_analysis(session, config_id):
+    """Media-free manifest integrity and normalized-map load, including after transfer."""
+    row = session.execute(
+        "SELECT manifest_json,manifest_sha256,qualification_json,qualification_sha256 FROM sync_wand_analyses WHERE sync_config_id=?",
+        (config_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError("Unknown stored wand analysis")
+    manifest, qualification = json.loads(row[0]), json.loads(row[2])
+    if fingerprint(manifest) != row[1] or fingerprint(qualification) != row[3]:
+        raise ValueError("Wand manifest/qualification identity mismatch")
+    if manifest.get("schema") not in (
+        "posetrak.wand-analysis-manifest.v1",
+        MANIFEST_SCHEMA,
+    ) or qualification.get("schema") not in (
+        "posetrak.wand-qualification.v1",
+        "posetrak.wand-qualification.v2",
+    ):
+        raise ValueError("Unsupported wand manifest/qualification")
+    policies = {
+        "posetrak.wand-qualification.v1": "observed-only-v1",
+        "posetrak.wand-qualification.v2": "interval-tested-prediction-v2",
+    }
+    if qualification.get("policy") != policies[
+        qualification["schema"]
+    ] or qualification.get("status") not in ("ready", "partial", "needs-attention"):
+        raise ValueError("Unsupported wand qualification policy/outcome")
+    if fingerprint(
+        {k: v for k, v in qualification.items() if k != "id"}
+    ) != qualification.get("id"):
+        raise ValueError("Wand qualification digest mismatch")
+    config = SyncConfigRepository(session).load_policy(config_id)
+    if (
+        config.capture_id != manifest["capture_id"]
+        or fingerprint(config.clock().document) != manifest["time_map_sha256"]
+    ):
+        raise ValueError("Stored map differs from immutable wand candidate")
+    if (
+        qualification["candidate_id"] != manifest["candidate_id"]
+        or qualification["candidate_sha256"] != manifest["candidate_sha256"]
+        or qualification["capture_id"] != manifest["capture_id"]
+    ):
+        raise ValueError("Wand candidate/qualification reference mismatch")
+    if (
+        config.clock().document["provenance"]["candidate_id"]
+        != manifest["candidate_id"]
+    ):
+        raise ValueError("Wand candidate identity mismatch")
+    if (
+        _bindings(
+            session, manifest["capture_id"], manifest["sources"], verify_sources=False
+        )
+        != manifest["bindings"]
+    ):
+        raise ValueError("Stored wand host binding changed")
+    if qualification["uncertainty"] != dict(
+        covariance=None, physical_systematic=None, status="unknown"
+    ):
+        raise ValueError("Wand qualification cannot invent uncertainty")
+    if qualification["schema"] == "posetrak.wand-qualification.v2":
+        if qualification.get("selectable") is not (
+            qualification["status"] in ("ready", "partial")
+        ):
+            raise ValueError("Invalid interval qualification selection authority")
+        expected = [
+            dict(camera_id=v["camera_id"], video_id=vid, **interval)
+            for vid, v in config.clock().document["videos"].items()
+            for interval in v["intervals"]
+            if interval["support_kind"] == "unqualified"
+        ]
+        key = lambda r: (r["video_id"], r["first_frame"], r["end_frame"])
+        if sorted(expected, key=key) != sorted(
+            qualification["excluded_intervals"], key=key
+        ):
+            raise ValueError(
+                "Qualification exclusions differ from immutable timing map"
+            )
+    prior = manifest.get("prior_qualification")
+    if prior is not None:
+        if (
+            fingerprint({k: v for k, v in prior.items() if k != "id"})
+            != prior.get("id")
+            or prior.get("candidate_sha256") != manifest["candidate_sha256"]
+        ):
+            raise ValueError("Invalid prior qualification provenance")
+    return dict(config=config, manifest=manifest, qualification=qualification)
+
+
+@dataclass(frozen=True)
+class WandQualification:
+    """The stored qualification of one wand configuration."""
+
+    status: str  # ready, partial or needs-attention
+    reasons: tuple[str, ...]
+    excluded_intervals: int | None  # None when the record does not list them
+    bundle: str | None  # analysis directory recorded at admission, if any
+
+
+def wand_qualification(session, config_id):
+    """Return the stored qualification, or None for a configuration without one.
+
+    A stored record that fails its integrity checks raises ValueError.
+    """
+    if session.execute(
+        "SELECT 1 FROM sync_wand_analyses WHERE sync_config_id=?", (config_id,)
+    ).fetchone() is None:
+        return None
+    stored = load_wand_analysis(session, config_id)
+    record = stored["qualification"]
+    excluded = record.get("excluded_intervals")
+    return WandQualification(
+        record["status"],
+        tuple(record.get("reasons", ())),
+        None if excluded is None else len(excluded),
+        stored["manifest"].get("offline_admission", {}).get("bundle"),
+    )
+
+
+def _same_qualification(left, right):
+    """Compare admission evidence without the derived limit summary."""
+    def admission_fields(record):
+        return {
+            **{key: value for key, value in record.items() if key not in {"id", "cameras"}},
+            "cameras": {
+                camera: {key: value for key, value in row.items() if key != "tested_limits"}
+                for camera, row in record["cameras"].items()
+            },
+        }
+
+    return admission_fields(left) == admission_fields(right)
+
+
+def select_wand_candidate(
+    session,
+    capture_id,
+    config_id,
+    bundle,
+    *,
+    accept_unknown_uncertainty=False,
+    accept_excluded_intervals=False,
+    return_details=False,
+):
+    """Explicit group selection; all admission checks precede the atomic pointer write."""
+    if accept_unknown_uncertainty is not True:
+        raise ValueError("Consumer must explicitly accept unknown uncertainty")
+    with _transaction(session, "select_wand_candidate"):
+        stored = load_wand_analysis(session, config_id)
+        if stored["manifest"]["capture_id"] != capture_id:
+            raise ValueError("Selection capture mismatch")
+        values, qualification, files = read_wand_bundle(bundle)
+        legacy_ready = (
+            stored["qualification"]["schema"] == "posetrak.wand-qualification.v1"
+            and stored["qualification"]["status"] == qualification["status"] == "ready"
+        )
+        if (
+            (not _same_qualification(qualification, stored["qualification"]) and not legacy_ready)
+            or qualification["status"] not in ("ready", "partial")
+            or not qualification.get("selectable")
+        ):
+            raise ValueError(
+                "Wand qualification is stale or not ready/partial-selectable"
+            )
+        if (
+            qualification["status"] == "partial"
+            and accept_excluded_intervals is not True
+        ):
+            raise ValueError(
+                "Explicit acknowledgement that excluded intervals stay unsupported is required"
+            )
+        if (
+            files != stored["manifest"]["artifacts"]
+            or fingerprint(values["candidate"])
+            != stored["manifest"]["candidate_sha256"]
+        ):
+            raise ValueError("Wand artifact identity mismatch")
+        if (
+            _bindings(session, capture_id, values["sources"])
+            != stored["manifest"]["bindings"]
+        ):
+            raise ValueError("Wand capture/source/mode binding changed")
+        session.execute(
+            "INSERT INTO capture_sync_selections(capture_id,sync_config_id) VALUES (?,?) ON CONFLICT(capture_id) DO UPDATE SET sync_config_id=excluded.sync_config_id",
+            (capture_id, config_id),
+        )
+    if return_details or qualification["status"] == "partial":
+        return dict(
+            sync_config_id=config_id,
+            qualification_id=stored["qualification"]["id"],
+            status=qualification["status"],
+            excluded_intervals=qualification["excluded_intervals"],
+        )
+    return config_id
+
+
+def requalify_wand_candidate(session, config_id, bundle):
+    """Append a new qualification/config; preserve the old record and active pointer."""
+    with _transaction(session, "requalify_wand_candidate"):
+        previous = load_wand_analysis(session, config_id)
+        values, _, _ = read_wand_bundle(bundle)
+        if fingerprint(values["candidate"]) != previous["manifest"]["candidate_sha256"]:
+            raise ValueError("Requalification must retain the immutable candidate")
+        new_id = store_wand_candidate(
+            session, previous["manifest"]["capture_id"], bundle
+        )
+        row = session.execute(
+            "SELECT manifest_json FROM sync_wand_analyses WHERE sync_config_id=?",
+            (new_id,),
+        ).fetchone()
+        manifest = json.loads(row[0])
+        manifest["prior_qualification"] = previous["qualification"]
+        session.execute(
+            "UPDATE sync_wand_analyses SET manifest_json=?,manifest_sha256=? WHERE sync_config_id=?",
+            (json.dumps(manifest, sort_keys=True), fingerprint(manifest), new_id),
+        )
+        load_wand_analysis(session, new_id)
+    return new_id
+
+
+def selected_wand_config_id(session, capture_id):
+    row = session.execute(
+        "SELECT sync_config_id FROM capture_sync_selections WHERE capture_id=?",
+        (capture_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def delete_wand_analysis(session, config_id, *, clear_selection=False):
+    """Remove an unused configuration; retain externally owned artifacts/shared indexes."""
+    load_wand_analysis(session, config_id)
+    for table in ["pose_observation_sequences", "detection_runs", "trial_sync_config_history"]:
+        if session.execute(
+            f"SELECT 1 FROM {table} WHERE sync_config_id=?", (config_id,)
+        ).fetchone():
+            raise ValueError("Wand configuration has consumers")
+    if session.execute(
+        "SELECT 1 FROM sync_map_policies WHERE "
+        "json_extract(metadata_json, '$.provenance.parent_sync_config_id')=?",
+        (config_id,),
+    ).fetchone():
+        raise ValueError("Wand configuration has dependent refinement maps")
+    selected = session.execute(
+        "SELECT 1 FROM capture_sync_selections WHERE sync_config_id=?", (config_id,)
+    ).fetchone()
+    if selected and not clear_selection:
+        raise ValueError("Explicit selection clearing required for cleanup")
+    with _transaction(session, "delete_wand_analysis"):
+        session.execute(
+            "DELETE FROM capture_sync_selections WHERE sync_config_id=?", (config_id,)
+        )
+        session.execute(
+            "DELETE FROM sync_wand_analyses WHERE sync_config_id=?", (config_id,)
+        )
+        for table in [
+            "sync_time_intervals",
+            "sync_clock_models",
+            "sync_map_videos",
+            "sync_map_policies",
+        ]:
+            session.execute(f"DELETE FROM {table} WHERE sync_config_id=?", (config_id,))
+        session.execute("DELETE FROM sync_configs WHERE id=?", (config_id,))

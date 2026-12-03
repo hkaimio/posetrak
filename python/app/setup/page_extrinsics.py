@@ -11,7 +11,7 @@ ExtrinsicsStatusDialog
     summary, with "Calibrate…" (opens ExtrinsicsAutoCalibDialog) and
     "Calibrate from box video…" (opens BoxVideoDialog) and "Import TOML…"
     (opens ExtrinsicsImportDialog) actions. This is what
-    CapturePanel's "Extrinsics…" button opens.
+    the camera positions step of the capture page opens.
 
 ExtrinsicsImportWidget
     Reusable core widget for TOML import only (as of UX Phase 3 — the
@@ -24,11 +24,6 @@ ExtrinsicsAutoCalibDialog
     (with images loaded), runs SIFT matching + bundle adjustment in a background
     thread, lets the user add manual control points, then writes the result
     directly to the session DB.
-
-ExtrinsicsPage
-    QWizardPage hosting ExtrinsicsImportWidget.  Reads conn / session_id from
-    ``wizard.session_conn`` / ``wizard.session_id`` on initializePage().
-    Always completable — extrinsics are optional at wizard time.
 
 ExtrinsicsImportDialog
     Standalone QDialog wrapping ExtrinsicsImportWidget (TOML import only),
@@ -50,15 +45,14 @@ _log = logging.getLogger(__name__)
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QLocale, QRect, QThread, Qt, Signal
-from PySide6.QtGui import QColor, QDoubleValidator, QImage, QPainter, QPen
+from PySide6.QtCore import QRect, QThread, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -79,7 +73,6 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
-    QWizardPage,
 )
 
 from app.setup.extrinsics_solver import (
@@ -111,6 +104,9 @@ from app.setup.fiducial_markers import (
     merge_detections_into_groups,
 )
 from app.setup.video_scrub_bar import VideoScrubBar
+from app.ui.calibration_panel import use_with_question
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit
+from posetrak.db.calibrations import CalibrationOrigin
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.manage_marker_body import (
     delete_marker_body,
@@ -164,6 +160,14 @@ _RIG_MARKER_COLOR = QColor(230, 60, 220)
 # (selection highlighting, per-corner/per-marker removal -- 2026-08-15
 # follow-up) without re-deriving it from _rig_detections_by_camera.
 _RIG_CORNER_NAME_RE = re.compile(r"^rig_(.+)_c(\d+)$")
+
+
+_EXTRINSIC_SOLVE_RANGE_SQL = (
+    "(SELECT printf(' [%g, %g) s', w.start_s, w.end_s) "
+    "FROM wand_extrinsic_candidates w "
+    "WHERE w.extrinsic_calibration_id=extrinsic_calibrations.id "
+    "AND w.start_s IS NOT NULL) AS solve_range"
+)
 
 
 def _parse_rig_corner_name(name: str) -> tuple[str, int] | None:
@@ -301,7 +305,7 @@ def _load_states_from_capture(
         conn.row_factory = old_factory
 
 
-def _open_auto_calibrate_dialog(
+def open_calibration_window(
     parent: QWidget,
     conn: sqlite3.Connection,
     session_id: str,
@@ -1394,7 +1398,7 @@ class _DetectMarkersDialog(QDialog):
 
         size_row = QHBoxLayout()
         size_row.addWidget(QLabel("Default size:"))
-        self._size_spin = QDoubleSpinBox()
+        self._size_spin = DecimalSpinBox()
         self._size_spin.setRange(0.0, 5.0)
         self._size_spin.setDecimals(4)
         self._size_spin.setSingleStep(0.005)
@@ -1409,7 +1413,7 @@ class _DetectMarkersDialog(QDialog):
 
         min_size_row = QHBoxLayout()
         min_size_row.addWidget(QLabel("Min marker size:"))
-        self._min_pct_spin = QDoubleSpinBox()
+        self._min_pct_spin = DecimalSpinBox()
         self._min_pct_spin.setRange(0.1, 10.0)
         self._min_pct_spin.setDecimals(2)
         self._min_pct_spin.setSingleStep(0.1)
@@ -1555,7 +1559,7 @@ class _CalibRigDialog(QDialog):
 
         min_size_row = QHBoxLayout()
         min_size_row.addWidget(QLabel("Min marker size:"))
-        self._physical_min_pct_spin = QDoubleSpinBox()
+        self._physical_min_pct_spin = DecimalSpinBox()
         self._physical_min_pct_spin.setRange(0.1, 10.0)
         self._physical_min_pct_spin.setDecimals(2)
         self._physical_min_pct_spin.setSingleStep(0.1)
@@ -1587,10 +1591,10 @@ class _CalibRigDialog(QDialog):
 
         squares_row = QHBoxLayout()
         squares_row.addWidget(QLabel("Squares X/Y:"))
-        self._charuco_squares_x_spin = QSpinBox()
+        self._charuco_squares_x_spin = IntSpinBox()
         self._charuco_squares_x_spin.setRange(2, 50)
         self._charuco_squares_x_spin.setValue(settings["squares_x"])
-        self._charuco_squares_y_spin = QSpinBox()
+        self._charuco_squares_y_spin = IntSpinBox()
         self._charuco_squares_y_spin.setRange(2, 50)
         self._charuco_squares_y_spin.setValue(settings["squares_y"])
         squares_row.addWidget(self._charuco_squares_x_spin)
@@ -1598,12 +1602,12 @@ class _CalibRigDialog(QDialog):
 
         length_row = QHBoxLayout()
         length_row.addWidget(QLabel("Square/marker (m):"))
-        self._charuco_square_length_spin = QDoubleSpinBox()
+        self._charuco_square_length_spin = DecimalSpinBox()
         self._charuco_square_length_spin.setRange(0.001, 5.0)
         self._charuco_square_length_spin.setDecimals(4)
         self._charuco_square_length_spin.setSingleStep(0.005)
         self._charuco_square_length_spin.setValue(settings["square_length"])
-        self._charuco_marker_length_spin = QDoubleSpinBox()
+        self._charuco_marker_length_spin = DecimalSpinBox()
         self._charuco_marker_length_spin.setRange(0.001, 5.0)
         self._charuco_marker_length_spin.setDecimals(4)
         self._charuco_marker_length_spin.setSingleStep(0.005)
@@ -1629,7 +1633,7 @@ class _CalibRigDialog(QDialog):
 
         min_size_row = QHBoxLayout()
         min_size_row.addWidget(QLabel("Min marker size:"))
-        self._charuco_min_marker_pct_spin = QDoubleSpinBox()
+        self._charuco_min_marker_pct_spin = DecimalSpinBox()
         self._charuco_min_marker_pct_spin.setRange(0.1, 10.0)
         self._charuco_min_marker_pct_spin.setDecimals(2)
         self._charuco_min_marker_pct_spin.setSingleStep(0.1)
@@ -2096,30 +2100,11 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         cp_layout = QVBoxLayout(cp_page)
         self._xyz_enabled = QCheckBox("Fix 3-D position in BA")
         self._xyz_enabled.stateChanged.connect(self._on_xyz_toggle)
-        # Plain numeric QLineEdits, not QDoubleSpinBox: the detail pane is
-        # only 220px wide, and a spinbox's up/down buttons ate so much of
-        # that width the number itself was invisible (caught in e2e
-        # testing, 2026-08-21). A QLineEdit + QDoubleValidator has no
-        # buttons to steal the space.
-        self._xyz_x = QLineEdit("0.0000")
-        self._xyz_y = QLineEdit("0.0000")
-        self._xyz_z = QLineEdit("0.0000")
+        # Plain numeric fields, not spin boxes: the detail pane is only
+        # 220px wide, and a spin box's buttons would hide the number.
+        self._xyz_x, self._xyz_y, self._xyz_z = (
+            NumericLineEdit(0.0, -1e6, 1e6, 4) for _ in range(3))
         for le in (self._xyz_x, self._xyz_y, self._xyz_z):
-            validator = QDoubleValidator(-1e6, 1e6, 4, le)
-            validator.setNotation(QDoubleValidator.Notation.StandardNotation)
-            # Pin to the "C" locale (decimal point ".") regardless of the
-            # system locale -- QDoubleValidator otherwise validates against
-            # the OS locale's decimal separator (e.g. "," on a Finnish
-            # Windows install), silently swallowing every "." keystroke,
-            # while _xyz_field_value() parses the result with Python's
-            # locale-independent float(), which only ever accepts ".".
-            # Reported as "keyboard does nothing" in e2e testing
-            # (2026-08-21) -- disabled fields (unchecked "Fix 3-D position
-            # in BA") look identical and also ignore all keys, but the
-            # dropped "." reproduced independently of that.
-            validator.setLocale(QLocale.c())
-            le.setValidator(validator)
-            le.setAlignment(Qt.AlignmentFlag.AlignRight)
             le.setEnabled(False)
         # One field per row (not three side by side) -- the detail pane is
         # only 220px wide, and even without spin buttons three fields
@@ -2369,11 +2354,11 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         """
         self._aruco_dict_combo = QComboBox()
         self._aruco_dict_combo.addItems(_ARUCO_DICTIONARY_CHOICES)
-        self._aruco_default_size_spin = QDoubleSpinBox()
+        self._aruco_default_size_spin = DecimalSpinBox()
         self._aruco_default_size_spin.setRange(0.0, 5.0)
         self._aruco_default_size_spin.setDecimals(4)
         self._aruco_default_size_spin.setSingleStep(0.005)
-        self._aruco_min_marker_pct_spin = QDoubleSpinBox()
+        self._aruco_min_marker_pct_spin = DecimalSpinBox()
         self._aruco_min_marker_pct_spin.setRange(0.1, 10.0)
         self._aruco_min_marker_pct_spin.setDecimals(2)
         self._aruco_min_marker_pct_spin.setSingleStep(0.1)
@@ -2405,18 +2390,18 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         """
         self._charuco_dict_combo = QComboBox()
         self._charuco_dict_combo.addItems(_ARUCO_DICTIONARY_CHOICES)
-        self._charuco_squares_x_spin = QSpinBox()
+        self._charuco_squares_x_spin = IntSpinBox()
         self._charuco_squares_x_spin.setRange(2, 50)
         self._charuco_squares_x_spin.setValue(5)
-        self._charuco_squares_y_spin = QSpinBox()
+        self._charuco_squares_y_spin = IntSpinBox()
         self._charuco_squares_y_spin.setRange(2, 50)
         self._charuco_squares_y_spin.setValue(7)
-        self._charuco_square_length_spin = QDoubleSpinBox()
+        self._charuco_square_length_spin = DecimalSpinBox()
         self._charuco_square_length_spin.setRange(0.001, 5.0)
         self._charuco_square_length_spin.setDecimals(4)
         self._charuco_square_length_spin.setSingleStep(0.005)
         self._charuco_square_length_spin.setValue(0.04)
-        self._charuco_marker_length_spin = QDoubleSpinBox()
+        self._charuco_marker_length_spin = DecimalSpinBox()
         self._charuco_marker_length_spin.setRange(0.001, 5.0)
         self._charuco_marker_length_spin.setDecimals(4)
         self._charuco_marker_length_spin.setSingleStep(0.005)
@@ -2424,7 +2409,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         self._charuco_face_up_cb = QCheckBox("Board face up (+Z is world up)")
         self._charuco_face_up_cb.setChecked(True)
         self._charuco_legacy_pattern_cb = QCheckBox("Legacy pattern (calib.io / older boards)")
-        self._charuco_min_marker_pct_spin = QDoubleSpinBox()
+        self._charuco_min_marker_pct_spin = DecimalSpinBox()
         self._charuco_min_marker_pct_spin.setRange(0.1, 10.0)
         self._charuco_min_marker_pct_spin.setDecimals(2)
         self._charuco_min_marker_pct_spin.setSingleStep(0.1)
@@ -2439,7 +2424,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         configuration -- moved to the button bar's "Calib rig…" dialog).
         Mirrors ``_init_aruco_detect_settings``/``_init_charuco_detect_settings``.
         """
-        self._rig_min_marker_pct_spin = QDoubleSpinBox()
+        self._rig_min_marker_pct_spin = DecimalSpinBox()
         self._rig_min_marker_pct_spin.setRange(0.1, 10.0)
         self._rig_min_marker_pct_spin.setDecimals(2)
         self._rig_min_marker_pct_spin.setSingleStep(0.1)
@@ -2479,7 +2464,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
 
         min_cams_row = QHBoxLayout()
         min_cams_row.addWidget(QLabel("Min cameras to anchor:"))
-        self._rig_min_cameras_spin = QSpinBox()
+        self._rig_min_cameras_spin = IntSpinBox()
         self._rig_min_cameras_spin.setRange(1, 20)
         self._rig_min_cameras_spin.setValue(2)
         self._rig_min_cameras_spin.setToolTip(
@@ -2608,7 +2593,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
 
         ransac_row = QHBoxLayout()
         ransac_row.addWidget(QLabel("RANSAC:"))
-        self._ransac_px_spin = QDoubleSpinBox()
+        self._ransac_px_spin = DecimalSpinBox()
         self._ransac_px_spin.setRange(1.0, 500.0)
         self._ransac_px_spin.setSingleStep(1.0)
         self._ransac_px_spin.setValue(8.0)
@@ -2982,7 +2967,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
                     mp.tvec if mp is not None else None, mg.dictionary,
                 )
                 self._data_table_row_info[row] = ("Marker", marker_id)
-                spin = QDoubleSpinBox()
+                spin = DecimalSpinBox()
                 spin.setRange(0.0, 5.0)
                 spin.setDecimals(4)
                 spin.setSingleStep(0.005)
@@ -3059,16 +3044,6 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         if cp_idx is not None:
             self._rename_control_point(cp_idx)
 
-    @staticmethod
-    def _xyz_field_value(le: QLineEdit) -> float:
-        """Parse one World-position QLineEdit, tolerating an incomplete
-        in-progress edit (e.g. a bare "-") the QDoubleValidator still
-        accepts as intermediate input."""
-        try:
-            return float(le.text())
-        except ValueError:
-            return 0.0
-
     def _on_cp_selected(self, row: int) -> None:
         self._selected_cp_idx = row if row >= 0 else None
         has_cp = self._selected_cp_idx is not None
@@ -3081,9 +3056,9 @@ class ExtrinsicsAutoCalibDialog(QDialog):
                 le.setEnabled(fixed)
             self._xyz_apply_btn.setEnabled(fixed)
             if fixed:
-                self._xyz_x.setText(f"{cp.world_xyz[0]:.4f}")
-                self._xyz_y.setText(f"{cp.world_xyz[1]:.4f}")
-                self._xyz_z.setText(f"{cp.world_xyz[2]:.4f}")
+                self._xyz_x.setValue(float(cp.world_xyz[0]))
+                self._xyz_y.setValue(float(cp.world_xyz[1]))
+                self._xyz_z.setValue(float(cp.world_xyz[2]))
         else:
             self._xyz_enabled.setChecked(False)
             for le in (self._xyz_x, self._xyz_y, self._xyz_z):
@@ -3104,11 +3079,12 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         if self._selected_cp_idx is None:
             return
         cp = self._control_points[self._selected_cp_idx]
-        cp.world_xyz = np.array([
-            self._xyz_field_value(self._xyz_x),
-            self._xyz_field_value(self._xyz_y),
-            self._xyz_field_value(self._xyz_z),
-        ])
+        fields = (self._xyz_x, self._xyz_y, self._xyz_z)
+        for axis, le in zip("XYZ", fields):
+            if le.error():
+                QMessageBox.warning(self, "World position", f"{axis} {le.error()}.")
+                return
+        cp.world_xyz = np.array([le.value() for le in fields])
         self._refresh_data_table()
 
     # ------------------------------------------------------------------
@@ -4354,7 +4330,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
     def _on_load_from_db(self) -> None:
         """Pick an existing calibration from the DB and load it into the current states."""
         rows = self._conn.execute(
-            "SELECT id, calibrated_at, method, rms_error"
+            f"SELECT id, calibrated_at, method, rms_error, {_EXTRINSIC_SOLVE_RANGE_SQL}"
             " FROM extrinsic_calibrations"
             " WHERE session_id = ?"
             " ORDER BY calibrated_at DESC",
@@ -4372,7 +4348,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         for r in rows:
             rms = f"  rms={r['rms_error']:.3f}" if r["rms_error"] is not None else ""
             combo.addItem(
-                f"{r['calibrated_at']}  [{r['method'] or '?'}]{rms}  ({r['id'][:8]}…)",
+                f"{r['calibrated_at']}  [{r['method'] or '?'}]{r['solve_range'] or ''}{rms}  ({r['id'][:8]}…)",
                 r["id"],
             )
         btn_ok = QPushButton("Load")
@@ -4585,7 +4561,9 @@ class ExtrinsicsAutoCalibDialog(QDialog):
 
         try:
             calib_id = write_extrinsics_to_db(
-                self._result, self._conn, self._session_id, label_to_id
+                self._result, self._conn, self._session_id, label_to_id,
+                origin=CalibrationOrigin(
+                    self._shot_ids[0] if len(self._shot_ids) == 1 else None),
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Write failed", str(exc))
@@ -4601,12 +4579,10 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         # result directly), in which case this stays whatever it was.
         self._last_calib_id = calib_id
 
-        if self._shot_ids:
+        used = [sid for sid in self._shot_ids
+                if use_with_question(self, self._conn, sid, calib_id, made_here=True)]
+        if used:
             with self._conn:
-                self._conn.executemany(
-                    "UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
-                    [(calib_id, sid) for sid in self._shot_ids],
-                )
                 # Persist any per-camera intrinsics selection changes.
                 for state in self._states:
                     combo = self._intrinsics_combos.get(state.video_id)
@@ -4615,7 +4591,7 @@ class ExtrinsicsAutoCalibDialog(QDialog):
                     selected_calib_id = combo.currentData()
                     if not selected_calib_id:
                         continue
-                    for shot_id in self._shot_ids:
+                    for shot_id in used:
                         self._conn.execute(
                             "UPDATE capture_videos SET intrinsics_calibration_id = ?"
                             " WHERE shot_id = ? AND camera_instance_id = ("
@@ -4661,11 +4637,14 @@ class ExtrinsicsStatusDialog(QDialog):
         session_id: str,
         shot_ids: list[str] | None = None,
         parent=None,
+        *,
+        registry_conn: sqlite3.Connection | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Extrinsics")
         self.setMinimumSize(520, 360)
         self._conn = conn
+        self._registry_conn = registry_conn
         self._session_id = session_id
         self._shot_ids = shot_ids or []
 
@@ -4694,6 +4673,13 @@ class ExtrinsicsStatusDialog(QDialog):
             "through the scene and set down."
         )
         box_btn.clicked.connect(self._on_box_video)
+        wand_btn = QPushButton("Calibrate from wand video…")
+        wand_btn.setToolTip(
+            "Review a wand-video extrinsics candidate, confirm a measured floor stop, "
+            "then store or explicitly apply it."
+        )
+        wand_btn.setEnabled(registry_conn is not None)
+        wand_btn.clicked.connect(self._on_wand_video)
         import_btn = QPushButton("Import TOML…")
         import_btn.setToolTip("Import a Pose2Sim calibration TOML file.")
         import_btn.clicked.connect(self._on_import_toml)
@@ -4703,6 +4689,7 @@ class ExtrinsicsStatusDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.addWidget(calibrate_btn)
         btn_row.addWidget(box_btn)
+        btn_row.addWidget(wand_btn)
         btn_row.addWidget(import_btn)
         btn_row.addStretch()
         btn_row.addWidget(close_btn)
@@ -4746,7 +4733,7 @@ class ExtrinsicsStatusDialog(QDialog):
                     # calibrations, showing any one of them is a reasonable
                     # fallback for a status display.
                     calib = self._conn.execute(
-                        "SELECT id, calibrated_at, method FROM extrinsic_calibrations "
+                        f"SELECT id, calibrated_at, method, {_EXTRINSIC_SOLVE_RANGE_SQL} FROM extrinsic_calibrations "
                         "WHERE id = ?",
                         (next(iter(calib_ids)),),
                     ).fetchone()
@@ -4781,7 +4768,7 @@ class ExtrinsicsStatusDialog(QDialog):
             self._summary_label.setText("No extrinsics calibration linked to this capture yet.")
         else:
             date = (calib["calibrated_at"] or "")[:10]
-            method = calib["method"] or "?"
+            method = (calib["method"] or "?") + (calib["solve_range"] or "")
             self._summary_label.setText(
                 f"{n_solved} / {n_total} camera(s) solved  ·  {method}  ·  {date}"
             )
@@ -4803,7 +4790,7 @@ class ExtrinsicsStatusDialog(QDialog):
             self._table.setItem(i, 2, QTableWidgetItem(source))
 
     def _on_calibrate(self) -> None:
-        _open_auto_calibrate_dialog(
+        open_calibration_window(
             self, self._conn, self._session_id, self._shot_ids,
             lambda _calib_id: self._refresh(),
         )
@@ -4814,6 +4801,19 @@ class ExtrinsicsStatusDialog(QDialog):
             return
         from app.setup.box_video_dialog import BoxVideoDialog
         BoxVideoDialog(self._conn, self._session_id, self._shot_ids[0], parent=self).exec()
+        self._refresh()
+
+    def _on_wand_video(self) -> None:
+        if not self._shot_ids:
+            QMessageBox.warning(self, "No capture", "No capture available to calibrate.")
+            return
+        if self._registry_conn is None:
+            QMessageBox.warning(self, "Registry unavailable", "The camera registry is not available. Restart PoseTrak.")
+            return
+        from app.setup.wand_extrinsics_dialog import WandExtrinsicsDialog
+        WandExtrinsicsDialog(
+            self._conn, self._registry_conn, self._session_id, self._shot_ids, parent=self,
+        ).exec()
         self._refresh()
 
     def _on_import_toml(self) -> None:
@@ -4849,7 +4849,7 @@ class ExtrinsicsImportWidget(QWidget):
         # workflow used to also launch from here ("Auto-calibrate…"), but
         # now routes exclusively through ExtrinsicsStatusDialog's
         # "Calibrate…" button (UX Phase 2), the same shared
-        # _open_auto_calibrate_dialog() helper either way.
+        # open_calibration_window() helper either way.
         self._path_label = QLabel("No file selected.")
         self._path_label.setStyleSheet("color: grey;")
         browse_btn = QPushButton("Browse TOML…")
@@ -4996,13 +4996,13 @@ class ExtrinsicsImportWidget(QWidget):
             self._existing_label.setVisible(False)
             return
         rows = self._conn.execute(
-            "SELECT id, calibrated_at, method FROM extrinsic_calibrations"
+            f"SELECT id, calibrated_at, method, {_EXTRINSIC_SOLVE_RANGE_SQL} FROM extrinsic_calibrations"
             " ORDER BY calibrated_at DESC"
         ).fetchall()
         if not rows:
             self._existing_label.setVisible(False)
             return
-        parts = [f"{r['calibrated_at']}  [{r['method'] or '?'}]  {r['id'][:8]}…" for r in rows]
+        parts = [f"{r['calibrated_at']}  [{r['method'] or '?'}]{r['solve_range'] or ''}  {r['id'][:8]}…" for r in rows]
         self._existing_label.setText("Existing calibrations: " + " | ".join(parts))
         self._existing_label.setVisible(True)
 
@@ -5108,88 +5108,12 @@ class ExtrinsicsImportWidget(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# Wizard page
-# ---------------------------------------------------------------------------
-
-
-class ExtrinsicsPage(QWizardPage):
-    """Wizard page 4 — calibrate or import extrinsics (optional step).
-
-    Hosts the same "Calibrate…" entry point as ``ExtrinsicsStatusDialog``
-    (via the shared ``_open_auto_calibrate_dialog`` launcher) alongside
-    ``ExtrinsicsImportWidget`` for TOML import — before this, the wizard
-    page only wrapped ``ExtrinsicsImportWidget``, which dropped its own
-    "Auto-calibrate…" button when the GUI-native workflow moved behind
-    ``ExtrinsicsStatusDialog`` (UX Phase 3), leaving the wizard with no
-    way to launch calibration at all (caught in e2e testing, 2026-08-21).
-    """
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setTitle("Extrinsic Calibration")
-        self.setSubTitle(
-            "Calibrate camera positions from video, or import a Pose2Sim "
-            "cameras.toml. This step is optional — you can do it later from "
-            "the pose window."
-        )
-        self._conn: sqlite3.Connection | None = None
-        self._session_id: str | None = None
-        self._shot_ids: list[str] = []
-
-        calibrate_btn = QPushButton("Calibrate…")
-        calibrate_btn.setToolTip(
-            "Run the GUI-native calibration workflow (scrub video, detect "
-            "markers/rig, solve)."
-        )
-        calibrate_btn.clicked.connect(self._on_calibrate)
-        calib_row = QHBoxLayout()
-        calib_row.addWidget(calibrate_btn)
-        calib_row.addStretch()
-
-        self._widget = ExtrinsicsImportWidget()
-        self._widget.imported.connect(self._on_imported)
-        layout = QVBoxLayout(self)
-        layout.addLayout(calib_row)
-        layout.addWidget(self._widget)
-
-    def initializePage(self) -> None:  # noqa: N802
-        wiz = self.wizard()
-        self._conn = getattr(wiz, "session_conn", None)
-        self._session_id = getattr(wiz, "session_id", None)
-        self._shot_ids = getattr(wiz, "new_shot_ids", [])
-        if self._conn is not None and self._session_id is not None:
-            self._widget.set_session(self._conn, self._session_id, self._shot_ids)
-
-    def _on_calibrate(self) -> None:
-        if self._conn is None or self._session_id is None:
-            return
-        _open_auto_calibrate_dialog(
-            self, self._conn, self._session_id, self._shot_ids, self._on_imported,
-        )
-
-    def _on_imported(self, calib_id: str) -> None:
-        wiz = self.wizard()
-        conn = getattr(wiz, "session_conn", None)
-        shot_ids: list[str] = getattr(wiz, "new_shot_ids", [])
-        if conn is None or not shot_ids:
-            return
-        with conn:
-            conn.executemany(
-                "UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
-                [(calib_id, sid) for sid in shot_ids],
-            )
-
-    def isComplete(self) -> bool:  # noqa: N802
-        return True
-
-
-# ---------------------------------------------------------------------------
 # Standalone dialog
 # ---------------------------------------------------------------------------
 
 
 class ExtrinsicsImportDialog(QDialog):
-    """Dialog for importing extrinsics outside the wizard (e.g. pose window)."""
+    """Dialog for importing extrinsics from a TOML file."""
 
     def __init__(
         self,
@@ -5217,10 +5141,5 @@ class ExtrinsicsImportDialog(QDialog):
         layout.addWidget(buttons)
 
     def _on_imported(self, calib_id: str) -> None:
-        if not self._shot_ids:
-            return
-        with self._conn:
-            self._conn.executemany(
-                "UPDATE captures SET extrinsic_calibration_id = ? WHERE id = ?",
-                [(calib_id, sid) for sid in self._shot_ids],
-            )
+        for capture_id in self._shot_ids:
+            use_with_question(self, self._conn, capture_id, calib_id, made_here=True)

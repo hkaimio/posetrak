@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from pathlib import Path
 
 import click
@@ -274,6 +275,149 @@ def cmd_relocate(
     for r in records:
         click.echo(f"  {r['id'][:8]}…  {r['old_path']}")
         click.echo(f"           -> {r['new_path']}")
+
+
+# ---------------------------------------------------------------------------
+# video index — verified frame index (not yet read by other commands)
+# ---------------------------------------------------------------------------
+
+
+def _progress_printer(label: str):
+    """Progress on stderr: each new phase, then at most one line in two seconds."""
+    shown = [None, 0.0]
+
+    def report(phase: str, done: int, total: int) -> None:
+        if phase == shown[0] and time.monotonic() - shown[1] < 2:
+            return
+        shown[:] = phase, time.monotonic()
+        count = f" {done}/{total or '?'}" if done else ""
+        click.echo(f"{label}  {phase}{count}", err=True)
+
+    return report
+
+
+def _build_video_index(conn: sqlite3.Connection, video_id: str) -> bool:
+    from posetrak.analysis.video_index import build_index
+    from posetrak.db import video_indexes as storage
+
+    label = video_id[:8]
+    path, recorded = storage.capture_video_file(conn, video_id)
+    try:
+        built = build_index(path, expected_sha256=recorded, progress=_progress_printer(label))
+        storage.store_index(conn, video_id, built.index, built.file)
+    except InterruptedError:
+        raise
+    except (ValueError, OSError) as exc:
+        click.echo(f"{label}  refused: {exc}")
+        return False
+    click.echo(
+        f"{label}  indexed {len(built.index.frames)} frames; hashing {built.hash_seconds:.1f} s, "
+        f"decoding {built.decode_seconds:.1f} s; edit list {built.index.edit_list}; "
+        f"packet/decoder key frame differences {built.keyframe_disagreements}")
+    return True
+
+
+def _check_video_index(conn: sqlite3.Connection, video_id: str) -> bool:
+    from posetrak.analysis.video_index import check_parity, verified_index
+
+    label = video_id[:8]
+    click.echo(f"{label}  hashing", err=True)
+    lookup = verified_index(conn, video_id, evidence=True, full=True)
+    if lookup.stored is None:
+        click.echo(f"{label}  {lookup.status} {lookup.reason}".rstrip())
+        return False
+    parity = check_parity(conn, lookup.stored, progress=_progress_printer(label))
+    click.echo(
+        f"{label}  {'match' if parity.matches else 'MISMATCH'}: stored {parity.stored_frames}, "
+        f"decoded {parity.decoded_frames} frames; differences: pts {parity.pts_mismatches}, "
+        f"time base {parity.time_base_mismatches}, key frame {parity.keyframe_mismatches}, "
+        f"size {parity.size_mismatches}; first differing ordinal {parity.first_mismatch}; "
+        f"{parity.seconds:.1f} s")
+    for ledger in parity.ledgers:
+        click.echo(
+            f"{label}  time map ledger {ledger.ledger_id[:8]}: {ledger.frames} frames, "
+            f"{ledger.mismatches} differences, same identity {'yes' if ledger.same_id else 'no'}")
+    if not parity.ledgers:
+        click.echo(f"{label}  no time map ledger of this file is stored")
+    return parity.matches
+
+
+def _reuse_video_index(conn: sqlite3.Connection, video_id: str) -> bool:
+    from posetrak.analysis.video_index import reuse_index
+
+    label = video_id[:8]
+    click.echo(f"{label}  verifying the file unless the index is verified already", err=True)
+    try:
+        reused = reuse_index(conn, video_id)
+    except InterruptedError:
+        raise
+    except (ValueError, OSError) as exc:
+        click.echo(f"{label}  refused: {exc}. 'video index' without --reuse builds the index "
+                   "anew by decoding the file (not for a file that differs from a SHA-256 "
+                   "recorded for the video)")
+        return False
+    click.echo(f"{label}  " + ("stored index accepted for this file" if reused
+                               else "index already verified; unchanged"))
+    return True
+
+
+@video_group.command("index")
+@click.argument("target", metavar="VIDEO_OR_CAPTURE_ID")
+@click.option("--check", is_flag=True, default=False,
+              help="Hash the whole file and compare the stored index with a new decode; "
+                   "the session is not changed.")
+@click.option("--reuse", is_flag=True, default=False,
+              help="Accept the stored index for a moved or copied file: verify its hash and, "
+                   "if its content is the indexed one, record its present place. Never decodes.")
+@click.pass_context
+def cmd_index(ctx: click.Context, target: str, check: bool, reuse: bool) -> None:
+    """Build the verified frame index of a video, or of every video of a capture.
+
+    Each file is decoded completely between two checks of its SHA-256; nothing is
+    stored for a file that is refused. A check reads the file only if this
+    computer has not hashed it in its present state; --check, or
+    POSETRAK_FULL_HASH=1 for any command, always reads it. Ctrl-C cancels; videos
+    already finished keep their index. Exits with status 1 if a file is refused,
+    has no usable index or differs from it.
+
+    After importing a session on another computer, first point the videos at
+    their files ('video relocate' or 'video locate'), then use --reuse. An index
+    is accepted only from the same decoder version and index format.
+
+    Examples:
+
+    \b
+        posetrak --session session.db video index 13af67f5
+        posetrak --session session.db video index 13af67f5 --check
+        posetrak --session session.db video index 13af67f5 --reuse
+    """
+    from posetrak.db.video_indexes import target_video_ids
+
+    if check and reuse:
+        raise click.UsageError("--check and --reuse cannot be used together")
+    conn = _open_session_required(ctx)
+    action = (_check_video_index if check
+              else _reuse_video_index if reuse else _build_video_index)
+    try:
+        results = []
+        for video_id in target_video_ids(conn, target):
+            click.echo(f"{video_id[:8]}  {_video_path(conn, video_id)}")
+            results.append(action(conn, video_id))
+    except (KeyboardInterrupt, InterruptedError):
+        click.echo("Cancelled; nothing stored for the video in progress", err=True)
+        ctx.exit(130)
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        fail(str(exc))
+    finally:
+        conn.close()
+    if not all(results):
+        ctx.exit(1)
+
+
+def _video_path(conn: sqlite3.Connection, video_id: str) -> str:
+    from posetrak.db.video_indexes import capture_video_file
+
+    return capture_video_file(conn, video_id)[0]
 
 
 # ---------------------------------------------------------------------------

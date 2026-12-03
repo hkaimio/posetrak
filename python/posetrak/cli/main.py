@@ -134,3 +134,7 @@ main.add_command(cmd_import, "import")
 main.add_command(video_group, "video")
 main.add_command(sequence_group, "sequence")
 main.add_command(runs_group, "runs")
+
+from posetrak.cli.wand import wand_group  # noqa: E402
+
+main.add_command(wand_group, "wand")

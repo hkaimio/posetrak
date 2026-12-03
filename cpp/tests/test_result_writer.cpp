@@ -308,6 +308,42 @@ ObservationResult make_result(std::string const& marker_name, int camera_id,
 
 }  // namespace
 
+TEST_CASE("ResultWriter pins a new run to its selected sync config without changing prior runs",
+          "[result_writer][sync_config]") {
+    auto const path = fs::temp_directory_path() / "result_writer_sync_config.sqlite";
+    make_fixture_db(path, "old-run", 0, 0, {}, {});
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db, "UPDATE tracking_runs SET sync_config_id='old-config' WHERE id='old-run'");
+    sqlite3_close(db);
+    auto read_config = [&](std::string const& run_id) {
+        sqlite3* query_db = nullptr;
+        REQUIRE(sqlite3_open_v2(path.string().c_str(), &query_db, SQLITE_OPEN_READONLY, nullptr) ==
+                SQLITE_OK);
+        sqlite3_stmt* stmt = nullptr;
+        auto const sql = "SELECT sync_config_id FROM tracking_runs WHERE id='" + run_id + "'";
+        REQUIRE(sqlite3_prepare_v2(query_db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK);
+        REQUIRE(sqlite3_step(stmt) == SQLITE_ROW);
+        auto const* value = sqlite3_column_text(stmt, 0);
+        std::string result = value ? reinterpret_cast<char const*>(value) : "<null>";
+        sqlite3_finalize(stmt);
+        sqlite3_close(query_db);
+        return result;
+    };
+
+    std::string new_run_id;
+    {
+        std::map<std::string, Camera> cameras;
+        Skeleton skeleton;
+        ResultWriter writer(path.string(), "seq1", "skel1", "tracker", "extrinsics", "new-config",
+                            0, cameras, skeleton);
+        new_run_id = writer.run_id();
+        CHECK(read_config("old-run") == "old-config");
+        CHECK(read_config(new_run_id) == "new-config");
+    }
+    fs::remove(path);
+}
+
 // ---------------------------------------------------------------------------
 // write_obs_results() -- streak-velocity-design.md §4's dual-Observation-
 // per-slot fix (see observation-results-semantics.md).

@@ -29,10 +29,10 @@ from typing import Any, Callable
 
 from posetrak.detection import stage_timing as st
 from posetrak.detection.backends import PersonDetection, PersonDetector, PoseEstimator, PoseResult
-from posetrak.detection.box_sources import BoxSource, FrameWork
+from posetrak.detection.box_sources import BoxSource, FrameWork, MaskCoverage
 from posetrak.detection.frame_readers import FrameReader, get_reader
 from app.pose.db_cache import DetectionBatchWriter, create_detection_run, mark_run_complete
-from app.setup.db_context import SyncPoint, SyncTable
+from posetrak.sync.legacy import SyncPoint, SyncTable
 
 _log = logging.getLogger(__name__)
 
@@ -65,6 +65,7 @@ class CameraJob:
     cam: CameraInfo
     first_frame: int
     last_frame: int
+    frame_count: int | None = None  # frames the reader yields, when it skips some frames of the range
 
 
 @dataclass
@@ -73,6 +74,17 @@ class PipelineResult:
     cameras_processed: list[str] = field(default_factory=list)
     frames_processed: int = 0
     status: str = "complete"
+    #: Per camera label, for a run whose boxes came from segmentation masks; empty otherwise.
+    mask_coverage: dict[str, MaskCoverage] = field(default_factory=dict)
+
+    def mask_coverage_summary(self) -> str | None:
+        """How many frames got no box from the masks, in one line; None when the boxes were not from masks."""
+        if not self.mask_coverage:
+            return None
+        parts = [f"{label}: {c.no_mask} without a mask, {c.no_person} with no person in the mask, of {c.frames}"
+                 for label, c in sorted(self.mask_coverage.items())]
+        return ("Frames without a box from the segmentation (no detections or keypoints are stored for them) - "
+                + "; ".join(parts) + ".")
 
 
 class _Done:
@@ -221,7 +233,7 @@ class DetectionLoop:
         writers = {j.cam.shot_video_id: DetectionBatchWriter(self._session, self._run_id, j.cam.shot_video_id, width,
                                                              candidates=candidates)
                    for j in jobs}
-        totals = {j.cam.shot_video_id: max(1, j.last_frame - j.first_frame) for j in jobs}
+        totals = {j.cam.shot_video_id: max(1, j.frame_count or j.last_frame - j.first_frame) for j in jobs}
         done = dict.fromkeys(totals, 0)
         decoded: queue.Queue = queue.Queue(self._queue_frames or max(4, 2 * len(jobs)))
         written: queue.Queue = queue.Queue(2 * self._batch_frames)
@@ -353,7 +365,30 @@ class DetectionPipeline:
         self._trial_id = trial_id
         self._batch_frames = batch_frames
         self._stop_event = stop_event or threading.Event()
-        self._cameras, self._sync_table = self._load_cameras()
+        from posetrak.db.db import check_video_calibration_orientation
+        from posetrak.db.detection_producers import prepare_marker_job
+        from posetrak.db.recording_policy import RecordingPolicyConfig
+
+        self._native_job = prepare_marker_job(session, shot_id, sync_config_id)
+        seg_run_id = getattr(box_source, "seg_quality_run_id", None)
+        if seg_run_id is not None:
+            from posetrak.db.seg_revisions import FrameIdentity, require_frame_identity
+
+            require_frame_identity(
+                session, seg_run_id,
+                FrameIdentity.VIDEO_INDEX if self._native_job is None else FrameIdentity.NATIVE_ORDINAL,
+            )
+        if self._native_job is None:
+            self._cameras, self._sync_table = self._load_cameras()
+        else:
+            if isinstance(self._native_job.policy, RecordingPolicyConfig):
+                raise ValueError("Policy pose detection currently requires single-file camera sources")
+            if decode_mode not in (None, "thread"):
+                raise ValueError("Policy pose detection requires the native threaded reader")
+            self._cameras = self._load_native_cameras()
+            self._sync_table = None
+        for camera in self._cameras:
+            check_video_calibration_orientation(session, camera.shot_video_id, camera.file_path)
 
     # ------------------------------------------------------------------
     # Public
@@ -371,8 +406,16 @@ class DetectionPipeline:
         self,
         on_progress: ProgressCallback | None = None,
         on_camera_done: Callable[[int, int], None] | None = None,
+        on_prepare: Callable[[str, str], None] | None = None,
     ) -> PipelineResult:
+        """Create the run and process every camera.
+
+        On policy timing the frame list of each source video is established before the run is created, from a
+        stored verified index or by decoding the file in full. *on_prepare* is called with (camera label,
+        text saying what is happening) during that.
+        """
         box_source, estimator = self._box_source, self._estimator
+        native = self._prepare_native_sources(on_prepare) if self._native_job is not None else None
         run_id = create_detection_run(
             self._session,
             shot_id=self._shot_id,
@@ -394,19 +437,37 @@ class DetectionPipeline:
 
         result = PipelineResult(detection_run_id=run_id)
         try:
+            if native is not None:
+                from posetrak.db.detection_producers import DetectionProducerRepository
+                repository = DetectionProducerRepository(self._session)
+                with self._session:
+                    for _, index, _ in native.values():
+                        repository.register(run_id, self._native_job, index)
+
             jobs = []
             for cam in self._cameras:
-                first, last = self._frame_range(cam)
+                count = None
+                if native is None:
+                    first, last = self._frame_range(cam)
+                else:
+                    if cam.file_path not in native:
+                        continue
+                    _, _, ordinals = native[cam.file_path]
+                    first, last, count = ordinals[0], ordinals[-1] + 1, len(ordinals)
                 _log.info("run: %s (%s)  file=%s  frames %d–%d  fps=%.2f",
                           cam.label or cam.camera_instance_id, cam.camera_instance_id, cam.file_path,
                           first, last, cam.actual_fps)
-                jobs.append(CameraJob(cam, first, last))
+                jobs.append(CameraJob(cam, first, last, count))
             loop = DetectionLoop(
                 self._session, run_id, box_source, estimator, hand_pass=self._hand_pass,
-                reader=get_reader(self._decode_mode), batch_frames=self._batch_frames, stop_event=self._stop_event,
+                reader=get_reader(self._decode_mode) if native is None else self._native_reader(native),
+                batch_frames=self._batch_frames, stop_event=self._stop_event,
             )
             result.frames_processed = loop.run(jobs, on_progress, on_camera_done)
             result.cameras_processed = [j.cam.camera_instance_id for j in jobs]
+            coverage = getattr(box_source, "coverage", {})
+            result.mask_coverage = {j.cam.label or j.cam.camera_instance_id: coverage[j.cam.shot_video_id]
+                                    for j in jobs if j.cam.shot_video_id in coverage}
             result.status = "failed" if self._stop_event.is_set() else "complete"
             mark_run_complete(self._session, run_id, result.status)
         except Exception:
@@ -418,16 +479,88 @@ class DetectionPipeline:
     # Private
     # ------------------------------------------------------------------
 
+    def _load_native_cameras(self):
+        cameras = []
+        for source in self._native_job.sources:
+            row = self._session.execute(
+                "SELECT v.actual_fps, c.label FROM capture_videos v "
+                "JOIN camera_instances c ON c.id = v.camera_instance_id WHERE v.id = ?",
+                (source.video_id,),
+            ).fetchone()
+            cameras.append(CameraInfo(source.video_id, source.camera_id, source.path,
+                                      float(row[0] or 30), 0, 0.0, row[1]))
+        return cameras
+
+    def _prepare_native_sources(self, on_prepare=None):
+        from posetrak.analysis.native_source import NativeSource, NativeSourceError
+        from posetrak.analysis.video_index import SessionIndexProvider
+        from posetrak.db.detection_producers import DetectionProducerRepository
+        from posetrak.sync.policy_frames import camera_timing, detection_ordinals
+
+        repository = DetectionProducerRepository(self._session)
+        clock = self._native_job.policy.clock()
+        planned = {}
+        for camera in self._cameras:
+            if camera.file_path in planned:
+                raise ValueError("Policy pose detection requires distinct camera source paths")
+            label = camera.label or camera.camera_instance_id
+            ordinals = detection_ordinals(camera_timing(clock, camera.shot_video_id), label,
+                                          self._time_start_s, self._time_end_s)
+            planned[camera.file_path] = (camera, ordinals)
+
+        sources = {}
+        for path, (camera, ordinals) in planned.items():
+            if not ordinals:
+                continue
+            label = camera.label or camera.camera_instance_id
+            said = []
+
+            def say(text):
+                said.append(text)
+                if on_prepare:
+                    on_prepare(camera.label, text)
+
+            source = NativeSource(path, camera.shot_video_id, cancelled=self._stop_event.is_set,
+                                  index_provider=SessionIndexProvider(self._session))
+            try:
+                index = source.scan(report=say)
+                repository.verify_index(self._native_job, index)
+            except NativeSourceError as exc:
+                raise ValueError(f"Camera {label}: {exc}") from exc
+            sources[path] = (source, index, ordinals)
+            say(f"{said[-1]}; waiting for frames")
+        if not sources:
+            raise ValueError("No policy frames in the requested shared-time interval")
+        return sources
+
+    @staticmethod
+    def _native_reader(sources):
+        from contextlib import closing
+
+        def read(path, first, end):
+            source, index, ordinals = sources[path]
+            with closing(source.selected(index, ordinals)) as frames:
+                for frame in frames:
+                    yield frame.reference.ordinal, frame.image.bgr()
+        return read
+
     def _load_cameras(self) -> tuple[list[CameraInfo], SyncTable]:
         """Load shot videos and build a SyncTable from all sync points."""
-        sp_rows = self._session.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ? AND sv.shot_id = ? "
-            "ORDER BY sp.shot_video_id, sp.video_frame",
-            (self._sync_config_id, self._shot_id),
-        ).fetchall()
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(self._session).load_legacy(
+            self._sync_config_id,
+            consumer='OpenCV detection producer',
+        )
+        sp_rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+            capture_id=self._shot_id,
+            order_by=('shot_video_id', 'video_frame'),
+        )
 
         sync_points: list[SyncPoint] = []
         fps_by_video: dict[str, float] = {}
@@ -447,16 +580,7 @@ class DetectionPipeline:
 
         sync_table = SyncTable(sync_points, fps_by_video)
 
-        cam_rows = self._session.execute(
-            "SELECT sv.id, sv.camera_instance_id, sv.file_path, sv.actual_fps,"
-            "       COALESCE(ci.label, sv.camera_instance_id) AS camera_label "
-            "FROM capture_videos sv "
-            "LEFT JOIN camera_instances ci ON ci.id = sv.camera_instance_id "
-            "WHERE sv.id IN (SELECT DISTINCT shot_video_id FROM sync_points WHERE sync_config_id = ?) "
-            "  AND sv.shot_id = ? "
-            "ORDER BY sv.camera_instance_id",
-            (self._sync_config_id, self._shot_id),
-        ).fetchall()
+        cam_rows = self._session.execute('SELECT sv.id, sv.camera_instance_id, sv.file_path, sv.actual_fps,       COALESCE(ci.label, sv.camera_instance_id) AS camera_label FROM capture_videos sv LEFT JOIN camera_instances ci ON ci.id = sv.camera_instance_id WHERE sv.id IN (' + (",".join("?" for _ in legacy_timing.video_ids()) or "NULL") + ')   AND sv.shot_id = ? ORDER BY sv.camera_instance_id', (*legacy_timing.video_ids(), self._shot_id)).fetchall()
 
         cameras = []
         for row in cam_rows:

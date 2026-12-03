@@ -78,7 +78,7 @@ def test_refresh_lists_existing_persons_sorted_by_name(qapp, session_db) -> None
     labels = [section._list.item(i).text() for i in range(section._list.count())]
     assert labels[0].startswith("Alice")
     assert labels[1].startswith("Zoe")
-    assert "no default skeleton" in labels[0]
+    assert "no skeleton" in labels[0]
 
 
 def test_refresh_shows_default_skeleton_name(qapp, session_db) -> None:
@@ -104,7 +104,7 @@ def test_on_add_creates_person(qapp, session_db, monkeypatch) -> None:
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(_AddPersonDialog, "exec", fake_exec)
-    section._on_add()
+    section._add_btn.click()
 
     names = [r["name"] for r in list_persons(session_db, capture_id)]
     assert names == ["Bob"]
@@ -121,7 +121,7 @@ def test_on_add_cancelled_creates_nothing(qapp, session_db, monkeypatch) -> None
     monkeypatch.setattr(
         _AddPersonDialog, "exec", lambda self: QDialog.DialogCode.Rejected
     )
-    section._on_add()
+    section._add_btn.click()
 
     assert list_persons(session_db, capture_id) == []
 
@@ -144,7 +144,7 @@ def test_on_add_sets_default_skeleton_chosen_in_dialog(qapp, session_db, monkeyp
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(_AddPersonDialog, "exec", fake_exec)
-    section._on_add()
+    section._add_btn.click()
 
     persons = list_persons(session_db, capture_id)
     assert persons[0]["default_skeleton_id"] == "skel-a"

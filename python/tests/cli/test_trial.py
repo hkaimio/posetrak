@@ -14,7 +14,14 @@ import pytest
 from click.testing import CliRunner
 
 from posetrak.cli.main import main
-from posetrak.db.db import create_session, generate_id, open_session
+from posetrak.db.db import (
+    REGISTRY_SCHEMA_VERSION,
+    SESSION_SCHEMA_VERSION,
+    create_registry,
+    create_session,
+    generate_id,
+    open_session,
+)
 from posetrak.db.trial_export import (
     AnchorSpec,
     ExportScope,
@@ -406,6 +413,56 @@ class TestTrialList:
 
 
 class TestExportCommand:
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_incomplete_policy_export_leaves_no_output_and_can_be_retried(
+        self, cli_runner: CliRunner, tmp_path: Path, monkeypatch, dry_run: bool,
+    ) -> None:
+        from posetrak.db.time_maps import import_time_map
+        import posetrak.cli.trial as commands
+
+        src = tmp_path / "source.db"
+        ids = _make_full_session(src)
+        conn = open_session(src)
+        fixture = Path(__file__).resolve().parents[3] / "testdata/optical-neutral-v3.json"
+        document = json.loads(fixture.read_text(encoding="utf-8"))["expected_time_map"]
+        video = document["videos"]["a"]
+        video.update(camera_id=ids["camera_inst"], mode_id=ids["camera_mode"])
+        document["videos"] = {ids["video"]: video}
+        config = import_time_map(conn, ids["capture"], document, verify_sources=False)
+        # The camera has observations, so the export needs its position.
+        conn.execute(
+            "INSERT INTO pose_observations (sequence_id, camera_instance_id, video_frame, person_id,"
+            " source, timestamp_s, kp_blob) VALUES (?,?,0,0,'dots',5.0,x'00000000')",
+            (ids["sequence"], ids["camera_inst"]),
+        )
+        conn.commit()
+        conn.close()
+        connections = []
+        open_source = commands.open_source_readonly
+        create_output = commands.create_session
+
+        def track_open(factory, *args):
+            connection = factory(*args)
+            connections.append(connection)
+            return connection
+
+        monkeypatch.setattr(commands, "open_source_readonly", lambda path: track_open(open_source, path))
+        monkeypatch.setattr(commands, "create_session", lambda path: track_open(create_output, path))
+        output = tmp_path / "export.db"
+        args = ["--session", str(src), "export", str(output), "--trial", ids["trial"], "--scope", "full"]
+        if dry_run:
+            args.append("--dry-run")
+        for _ in range(2):
+            result = cli_runner.invoke(main, args)
+            assert result.exit_code != 0
+            assert "extrinsic entry" in result.output
+            assert "Traceback" not in result.output and "FileExistsError" not in result.output
+            assert not output.exists()
+            assert isinstance(result.exception, SystemExit)
+            for connection in connections:
+                with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                    connection.execute("SELECT 1")
+
     def test_export_capture(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         src = tmp_path / "src.db"
         ids = _make_full_session(src)
@@ -545,6 +602,19 @@ class TestExportCommand:
         assert result.exit_code != 0
 
 
+def _make_older(conn: sqlite3.Connection, version: int) -> None:
+    """Make a new database one an older version wrote, then close it."""
+    if version == 82:  # a session from before the video index tables
+        conn.executescript(
+            "DROP TABLE capture_video_indexes; DROP TABLE video_index_frames;"
+            "DROP TABLE video_stream_indexes; DROP TABLE video_source_locations;"
+            "DROP TABLE video_source_assets;"
+        )
+    conn.execute(f"PRAGMA user_version = {version}")
+    conn.commit()
+    conn.close()
+
+
 # ---------------------------------------------------------------------------
 # CLI: import
 # ---------------------------------------------------------------------------
@@ -616,6 +686,37 @@ class TestImportCommand:
         conn = sqlite3.connect(target)
         assert conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0] == 0
         conn.close()
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_import_upgrades_an_older_destination(
+        self, cli_runner: CliRunner, tmp_path: Path, caplog, dry_run: bool
+    ) -> None:
+        src = tmp_path / "src.db"
+        _make_full_session(src)
+        export_path = tmp_path / "export.db"
+        self._export_full(src, export_path)
+        target, registry = tmp_path / "target.db", tmp_path / "reg.db"
+        _make_older(create_session(target), 82)
+        older_registry = REGISTRY_SCHEMA_VERSION - 1
+        _make_older(create_registry(registry), older_registry)
+        copies = [tmp_path / "target.v82-backup.db",
+                  tmp_path / f"reg.v{older_registry}-backup.db"]
+
+        result = cli_runner.invoke(main, [
+            "--session", str(target), "--registry", str(registry),
+            "import", str(export_path), "--sync-registry",
+            *(["--dry-run"] if dry_run else []),
+        ])
+
+        assert result.exit_code == 0, result.output
+        conn = sqlite3.connect(target)
+        version, captures = (conn.execute(q).fetchone()[0] for q in
+                             ("PRAGMA user_version", "SELECT COUNT(*) FROM captures"))
+        conn.close()
+        assert [p.exists() for p in copies] == [not dry_run] * 2
+        assert (version, captures) == ((82, 0) if dry_run else (SESSION_SCHEMA_VERSION, 1))
+        for copy in copies:
+            assert (str(copy) in caplog.text) == (not dry_run)
 
     def test_import_idempotent(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         src = tmp_path / "src.db"

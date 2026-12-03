@@ -56,6 +56,13 @@ _DOT_OPTIONS = (
 )
 
 
+def _camera_labels(session, run_id: str) -> dict[str, str]:
+    """capture_videos.id -> camera label, for the capture of a detection run."""
+    return {r["id"]: r["label"] for r in session.execute(
+        "SELECT cv.id, ci.label FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
+        "JOIN detection_runs dr ON dr.shot_id = cv.shot_id WHERE dr.id = ?", (run_id,))}
+
+
 @detect_group.command("run")
 @click.option("--capture", required=True, help="Capture ID (prefix accepted).")
 @click.option("--sync", required=True, help="Sync config ID (prefix accepted).")
@@ -146,7 +153,8 @@ _DOT_OPTIONS = (
               help="Frames sampled to build each camera's background model.")
 @click.option("--parallel", is_flag=True, default=False,
               help="Marker runs: process cameras concurrently, one process each. No cancellation "
-                   "and per-camera rather than per-frame progress.")
+                   "and per-camera rather than per-frame progress. Not used on a time map, where "
+                   "dot-only runs always detect several cameras at a time.")
 @click.option("--max-workers", type=int, default=None, help="With --parallel: worker process cap.")
 @click.pass_context
 def cmd_run(
@@ -334,10 +342,14 @@ def cmd_run(
     def on_camera_done(n_done: int, n_total: int) -> None:
         click.echo(f"\nCamera {n_done}/{n_total} done", err=True)
 
+    def on_prepare(cam_label: str, text: str) -> None:
+        click.echo(f"  {cam_label}  {text}", err=True)
+
     if parallel:
-        result = pipeline.run_parallel(max_workers=max_workers, on_camera_done=on_camera_done)
+        result = pipeline.run_parallel(max_workers=max_workers, on_camera_done=on_camera_done,
+                                       on_prepare=on_prepare)
     else:
-        result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done)
+        result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done, on_prepare=on_prepare)
     click.echo("", err=True)
 
     click.echo(result.detection_run_id)
@@ -387,10 +399,12 @@ def _run_pose_detection(
     persons_ordered = source_run_id = None
     try:
         if segmentation is not None:
-            from posetrak.db.manage_person import persons_ordered_for_seg_run
+            from posetrak.db.manage_person import person_detection_refusal, persons_ordered_for_seg_run
             from posetrak.detection.box_sources import MaskBoxSource
 
             seg_run_id = resolve_id_prefix(session, "seg_quality_runs", segmentation)
+            if refusal := person_detection_refusal(session, seg_run_id):
+                raise ValueError(f"Segmentation {seg_run_id} cannot be used to detect persons: {refusal}.")
             persons_ordered = persons_ordered_for_seg_run(session, seg_run_id)
             box_source = MaskBoxSource(session, seg_run_id, persons_ordered, gate_margin_px=mask_gate_margin)
             click.echo(f"Bbox source: segmentation {seg_run_id} revision {box_source.revision}", err=True)
@@ -429,40 +443,51 @@ def _run_pose_detection(
     def on_progress(done: int, total: int, cam_id: str) -> None:
         click.echo(f"\r  {cam_id}  {done}/{total} frames", nl=False, err=True)
 
-    pipeline = DetectionPipeline(
-        session=session,
-        shot_id=capture_id,
-        sync_config_id=sync_id,
-        time_start_s=start,
-        time_end_s=end,
-        box_source=box_source,
-        estimator=estimator,
-        hand_pass=hand_pass,
-        decode_mode=decode,
-        trial_id=trial_id,
-    )
+    try:
+        pipeline = DetectionPipeline(
+            session=session,
+            shot_id=capture_id,
+            sync_config_id=sync_id,
+            time_start_s=start,
+            time_end_s=end,
+            box_source=box_source,
+            estimator=estimator,
+            hand_pass=hand_pass,
+            decode_mode=decode,
+            trial_id=trial_id,
+        )
+    except ValueError as exc:  # e.g. a segmentation numbered otherwise than the timing's frames
+        fail(str(exc))
     if not pipeline.cameras:
         fail("No cameras with sync data for this time range.")
 
-    result = pipeline.run(on_progress=on_progress)
+    result = pipeline.run(
+        on_progress=on_progress, on_prepare=lambda cam, text: click.echo(f"  {cam}  {text}", err=True))
     click.echo("", err=True)  # newline after progress
+    if summary := result.mask_coverage_summary():
+        click.echo(summary, err=True)
 
     if result.status == "complete":
         from app.pose.finalise import (
-            auto_assign_and_finalise, conf_scale_for_model, finalise_from_source_run,
+            NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model, finalise_from_source_run,
         )
 
         scale = conf_scale_for_model(model)
         if persons_ordered is not None:
             # A segmentation label is already a stable identity, so no stitching decision is left to make.
-            auto_assign_and_finalise(
+            if not auto_assign_and_finalise(
                 session=session, detection_run_id=result.detection_run_id, shot_id=capture_id,
                 sync_config_id=sync_id, persons_ordered=persons_ordered, pose_model=model, confidence_scale=scale,
-            )
+            ):
+                click.echo(NO_PERSON_IN_MASKS, err=True)
         elif source_run_id is not None:
-            if not finalise_from_source_run(session, result.detection_run_id, source_run_id, model,
-                                            confidence_scale=scale):
+            finalised = finalise_from_source_run(session, result.detection_run_id, source_run_id, model,
+                                                 confidence_scale=scale)
+            if not finalised:
                 click.echo("The source run has no track assignments; the run is not finalised.", err=True)
+            else:
+                for line in finalised.two_box_lines(_camera_labels(session, result.detection_run_id)):
+                    click.echo(line, err=True)
 
     # Print the run ID to stdout (bare, machine-readable)
     click.echo(result.detection_run_id)
@@ -598,9 +623,7 @@ def cmd_assign(ctx: click.Context, run_id: str, persons: int | None, subjects: s
         result = assign_run(session, full_id, persons=persons, subjects=names, existing=existing)
     except AssignError as exc:
         fail(str(exc))
-    labels = {r["id"]: r["label"] for r in session.execute(
-        "SELECT cv.id, ci.label FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
-        "JOIN detection_runs dr ON dr.shot_id = cv.shot_id WHERE dr.id = ?", (full_id,))}
+    labels = _camera_labels(session, full_id)
     click.echo(format_report(result, labels))
     if dry_run:
         return
@@ -615,13 +638,15 @@ def cmd_assign(ctx: click.Context, run_id: str, persons: int | None, subjects: s
                               (full_id,)).fetchone()
         rows = [*result.kept, *result.rows]
         try:
-            finalise_to_db(
+            finalised = finalise_to_db(
                 session=session, detection_run_id=full_id, shot_id=run["shot_id"],
                 sync_config_id=run["sync_config_id"],
                 assignments=[TrackAssignment(r.svid, r.tid, r.person, r.first, r.last) for r in rows],
                 pose_model=run["pose_model"], confidence_scale=conf_scale_for_model(run["pose_model"]))
         except RuntimeError as exc:
             fail(str(exc))
+        for line in finalised.two_box_lines(labels):
+            click.echo(line, err=True)
         click.echo("Built the person sequences.", err=True)
 
 
@@ -662,21 +687,25 @@ def cmd_stale(ctx: click.Context, run_id: str, tolerance: float, refresh: bool) 
         return
     if not stale:
         fail("Nothing to refresh.")
-    new_id = refresh_run(
-        session, full_id, stale,
-        on_progress=lambda done, total, cam: click.echo(f"\r  {cam}  {done}/{total} frames", nl=False, err=True))
+    try:
+        new_id = refresh_run(
+            session, full_id, stale,
+            on_progress=lambda done, total, cam: click.echo(f"\r  {cam}  {done}/{total} frames", nl=False, err=True))
+    except ValueError as exc:
+        fail(str(exc))
     click.echo("", err=True)
     run = session.execute("SELECT shot_id, sync_config_id, pose_model FROM detection_runs WHERE id = ?", (new_id,)).fetchone()
     from posetrak.db.manage_person import persons_ordered_for_seg_run
 
     seg_id = session.execute("SELECT seg_quality_run_id FROM detection_runs WHERE id = ?", (new_id,)).fetchone()[0]
     if session.execute("SELECT 1 FROM detection_track_assignments WHERE detection_run_id = ? LIMIT 1", (full_id,)).fetchone():
-        from app.pose.finalise import auto_assign_and_finalise, conf_scale_for_model
+        from app.pose.finalise import NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model
 
-        auto_assign_and_finalise(
-            session=session, detection_run_id=new_id, shot_id=run["shot_id"], sync_config_id=run["sync_config_id"],
-            persons_ordered=persons_ordered_for_seg_run(session, seg_id), pose_model=run["pose_model"],
-            confidence_scale=conf_scale_for_model(run["pose_model"]))
+        if not auto_assign_and_finalise(
+                session=session, detection_run_id=new_id, shot_id=run["shot_id"], sync_config_id=run["sync_config_id"],
+                persons_ordered=persons_ordered_for_seg_run(session, seg_id), pose_model=run["pose_model"],
+                confidence_scale=conf_scale_for_model(run["pose_model"])):
+            click.echo(NO_PERSON_IN_MASKS, err=True)
     click.echo(new_id)
 
 

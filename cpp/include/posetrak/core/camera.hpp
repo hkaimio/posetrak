@@ -4,16 +4,20 @@
 
 #pragma once
 
+#include <posetrak/core/time_map.hpp>
+
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
 #include <nlohmann/json.hpp>
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace posetrak {
+struct RecordingSelectionData;
 
 /// @brief Camera intrinsic parameters
 struct Intrinsics {
@@ -94,6 +98,10 @@ class Camera {
     /// @return Camera ID
     int id() const { return id_; }
 
+    /// @brief Renumber the camera
+    /// @param id Camera numeric identifier
+    void set_id(int id) { id_ = id; }
+
     /// @brief Get camera name
     /// @return Camera name
     std::string const& name() const { return name_; }
@@ -129,13 +137,33 @@ class Camera {
     void set_fps(double fps);
 
     /// @brief Set synchronization points for frame-to-timestamp conversion
-    /// @param points Synchronization points (frame_idx → timestamp)
+    /// @param points Synchronization points (frame_idx â†’ timestamp)
     void set_sync_points(std::vector<SyncPoint> const& points);
+
+    void set_time_map(std::shared_ptr<TimeMap const> map, std::string video_id);
+    bool has_policy_timing() const { return static_cast<bool>(time_map_); }
+    std::string const& policy_video_id() const;
+    void set_recording_time_map(std::shared_ptr<TimeMap const>,
+                                std::shared_ptr<RecordingSelectionData const>);
+    bool has_recording_timing() const { return static_cast<bool>(recording_selection_); }
+    std::shared_ptr<RecordingSelectionData const> const& recording_selection() const {
+        return recording_selection_;
+    }
+    std::shared_ptr<TimeMap const> const& policy_time_map() const { return time_map_; }
+    nlohmann::json policy_document() const { return time_map_->document(); }
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
+    TimeEstimate frame_time(std::int64_t frame, std::string const& index_space_id) const;
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
+    nlohmann::json time_for_frame(uint32_t frame, std::string const& index_space_id) const;
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
+    nlohmann::json time_for_observation(uint32_t frame, std::string const& index_space_id,
+                                        nlohmann::json const& location) const;
 
     /// @brief Get timestamp for frame index
     /// @param frame_idx Frame index (0-based)
     /// @return Timestamp in seconds
     /// @note Uses sync points if available, otherwise falls back to uniform FPS
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
     double get_timestamp(uint32_t frame_idx) const;
 
     /// @brief Get frame index at given timestamp (inverse lookup)
@@ -147,6 +175,7 @@ class Camera {
     ///       using the rate from the nearest two sync points (or FPS if only one sync point).
     ///       Without sync points: uses uniform FPS from start_frame.
     ///       Returns std::nullopt only if backward extrapolation would result in frame < 0.
+    [[deprecated("Use SyncJobContext::bind_video and BoundFrameClock for new callers")]]
     std::optional<uint32_t> get_frame_at_time(double timestamp) const;
 
     // --- Projection API ---
@@ -204,10 +233,10 @@ class Camera {
     /// Must be called when loading cameras from the DB so that undistort()
     /// normalises input pixels correctly using K_original rather than K_new.
     /// If never called, K_original defaults to K_new (undistorted matrix).
-    /// @param K 3×3 camera matrix for the original distorted image space
+    /// @param K 3Ã—3 camera matrix for the original distorted image space
     void set_K_original(Eigen::Matrix3d const& K);
 
-    /// @brief Remove distortion from distorted pixel coordinates → undistorted pixel space.
+    /// @brief Remove distortion from distorted pixel coordinates â†’ undistorted pixel space.
     ///
     /// Input is assumed to be in distorted pixel space (K_original coordinates).
     /// Output is in undistorted pixel space (K_new / intrinsics_ coordinates).
@@ -259,6 +288,9 @@ class Camera {
     double fps_;                          ///< Frame rate (fallback when no sync points)
     int start_frame_;                     ///< Starting frame offset
     std::vector<SyncPoint> sync_points_;  ///< Synchronization points for timestamp conversion
+    std::shared_ptr<TimeMap const> time_map_;
+    std::string policy_video_id_;
+    std::shared_ptr<RecordingSelectionData const> recording_selection_;
     /// Original (distorted) camera matrix used to normalise distorted input pixels in undistort().
     /// Defaults to K_new (intrinsics_ matrix) when set_K_original() has not been called.
     Eigen::Matrix3d K_original_;

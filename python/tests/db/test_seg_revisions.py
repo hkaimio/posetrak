@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from posetrak.db import seg_revisions as sr
+from posetrak.db.deletion import Kind, delete
 from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session, get_schema_version, open_session
 
 RUN, VID = "run-1", "vid-1"
@@ -171,14 +172,13 @@ def test_prune_never_touches_an_open_revision(conn: sqlite3.Connection) -> None:
     assert conn.execute("SELECT COUNT(*) FROM seg_masks WHERE revision = ?", (open_rev,)).fetchone()[0] == 1
 
 
-def test_delete_run_forgets_the_run_in_results_that_read_it(conn: sqlite3.Connection) -> None:
+def test_deleting_a_segmentation_forgets_it_in_results_that_read_it(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT INTO detection_runs (id, shot_id, sync_config_id, time_start_s, time_end_s, detector_model,"
         " pose_model, status, created_at, seg_quality_run_id, seg_revision)"
         " VALUES ('d', 'cap', 'sync', 0, 1, 'segmentation', 'm', 'complete', 't', ?, 0)", (RUN,))
     _save(conn, {1: b"x"})
-    sr.delete_run(conn, RUN)
-    conn.execute("DELETE FROM seg_quality_runs WHERE id = ?", (RUN,))
     conn.commit()
+    delete(conn, Kind.SEGMENTATION, RUN)
     assert conn.execute("SELECT seg_quality_run_id, seg_revision FROM detection_runs").fetchone()[:] == (None, None)
     assert conn.execute("SELECT COUNT(*) FROM seg_mask_revisions").fetchone()[0] == 0

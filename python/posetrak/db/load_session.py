@@ -352,24 +352,28 @@ def load_sync_from_session(session_db: str, sync_config_id: str) -> dict:
     """
     conn = _open_db(session_db)
     try:
-        rows = conn.execute(
-            """
-            SELECT sp.video_frame, sp.timestamp_s, sv.actual_fps,
-                   sp.camera_instance_id,
-                   COALESCE(sc.label, ci.label) AS cam_label
-            FROM sync_points sp
-            JOIN capture_videos sv ON sv.id = sp.shot_video_id
-            JOIN camera_instances ci ON ci.id = sp.camera_instance_id
-            JOIN sync_configs scfg ON scfg.id = sp.sync_config_id
-            JOIN captures sh ON sh.id = scfg.shot_id
-            LEFT JOIN session_cameras sc
-                ON sc.camera_instance_id = sp.camera_instance_id
-               AND sc.session_id = sh.session_id
-            WHERE sp.sync_config_id = ?
-            ORDER BY cam_label, sp.video_frame
-            """,
-            (sync_config_id,),
-        ).fetchall()
+        from posetrak.db.sync_repository import SyncConfigRepository
+        from posetrak.sync.values import SyncLoadError
+        try:
+            legacy_timing = SyncConfigRepository(conn).load_legacy(
+                sync_config_id,
+                consumer='Legacy visualization sync adapter',
+            )
+        except SyncLoadError as error:
+            if error.code == "unknown_config":
+                return {}
+            raise
+        rows = legacy_timing.records(
+            (
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+                ('camera_instance_id', 'camera_instance_id'),
+                ('cam_label', 'cam_label'),
+            ),
+            order_by=('cam_label', 'video_frame'),
+            require_camera='stored',
+        )
 
         result: dict[str, dict] = {}
         for row in rows:
@@ -420,6 +424,13 @@ def load_observations_from_session(
     """
     conn = _open_db(session_db)
     try:
+        from posetrak.db.sync_repository import SyncConfigRepository
+        config = conn.execute("SELECT sync_config_id FROM pose_observation_sequences WHERE id=?", (sequence_id,)).fetchone()
+        if config:
+            legacy_timing = SyncConfigRepository(conn).load_legacy(
+                config[0],
+                consumer='Legacy stored-observation visualization',
+            )
         rows = conn.execute(
             "SELECT camera_instance_id, video_frame, timestamp_s, person_id, kp_blob "
             "FROM pose_observations "

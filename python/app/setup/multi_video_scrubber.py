@@ -13,6 +13,11 @@ Supports two navigation modes:
   keyboard controls advance only the focused cell.
 
 ``Space`` toggles play/pause.  ``Home``/``End`` jump to the first/last frame.
+
+Each picture carries its camera's name and frame number.  With shared time there
+is one time slider, and each picture has a bar showing which part of the whole
+range its camera recorded; a slider under each picture is shown only without
+shared time or on request.
 """
 
 from __future__ import annotations
@@ -126,6 +131,13 @@ class _FrameDecoder(QThread):
                     pass
 
 
+def opening_time(spans: list[tuple[float, float]]) -> float:
+    """The first time at which every camera has a picture, or, if there is none,
+    the first time with the most pictures. *spans* are the (start, end) of each camera."""
+    return max((start for start, _ in spans),
+               key=lambda t: (sum(a <= t <= b for a, b in spans), -t))
+
+
 class MultiVideoScrubber(QWidget):
     """Grid of ``CameraCell`` widgets for multi-camera video scrubbing.
 
@@ -142,6 +154,10 @@ class MultiVideoScrubber(QWidget):
     #: Emitted whenever any cell's frame changes: (cell_idx, frame_idx).
     frame_changed = Signal(int, int)
 
+    #: Names, frames and footage bars on the pictures. Without it each picture has
+    #: its slider and a text line under it.
+    on_pictures = True
+
     def __init__(
         self,
         cells_info: list[CellInfo],
@@ -155,6 +171,9 @@ class MultiVideoScrubber(QWidget):
         self._focused_cell: int = 0
         self._current_frames: list[int] = [0] * len(cells_info)
         self._current_timestamp: float = 0.0
+        # With shared time: each camera's (start, end) in it, None where unknown.
+        self._spans: list[tuple[float, float] | None] = [None] * len(cells_info)
+        self._own_sliders = False
 
         # Play/pause timer
         self._playing = False
@@ -162,7 +181,7 @@ class MultiVideoScrubber(QWidget):
         self._play_timer.timeout.connect(self._on_play_tick)
 
         # Background frame decoder
-        self._decoder = _FrameDecoder(cells_info, cache, self)
+        self._decoder = self._make_decoder()
         self._decoder.frame_ready.connect(self._on_frame_ready)
         self._decoder.start()
 
@@ -180,6 +199,7 @@ class MultiVideoScrubber(QWidget):
 
         self._cells: list[CameraCell] = []
         self._sliders: list[QSlider] = []
+        self._slider_rows: list[QWidget] = []
         self._frame_labels: list[QLabel] = []
         n = len(cells_info)
         cols = max(1, math.ceil(math.sqrt(n)))
@@ -191,11 +211,13 @@ class MultiVideoScrubber(QWidget):
 
             cell = CameraCell(label=info.label, parent=container)
             cell.clicked.connect(lambda idx=i: self._on_cell_clicked(idx))
+            cell.footage_clicked.connect(self._on_footage_clicked)
             vbox.addWidget(cell, stretch=1)
 
             # Slider row: slider fills the full container width so it matches
             # the video cell above it (anchor line uses the same coordinate).
-            slider_row = QHBoxLayout()
+            row_widget = QWidget(container)
+            slider_row = QHBoxLayout(row_widget)
             slider_row.setContentsMargins(0, 0, 0, 0)
 
             slider = QSlider(Qt.Orientation.Horizontal)
@@ -205,7 +227,7 @@ class MultiVideoScrubber(QWidget):
             slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             slider.sliderMoved.connect(lambda val, idx=i: self._on_cell_slider_moved(idx, val))
             slider_row.addWidget(slider)
-            vbox.addLayout(slider_row)
+            vbox.addWidget(row_widget)
 
             # Frame counter on a compact row below the slider
             last = info.total_frames - 1
@@ -215,10 +237,13 @@ class MultiVideoScrubber(QWidget):
             frame_label.setContentsMargins(0, 0, 2, 0)
             vbox.addWidget(frame_label)
 
+            frame_label.setVisible(not self.on_pictures)
+
             layout.addWidget(container, i // cols, i % cols)
             self._cells.append(cell)
             self._sliders.append(slider)
             self._frame_labels.append(frame_label)
+            self._slider_rows.append(row_widget)
 
         # Global time slider (visible only in synced mode)
         self._global_slider_row = QWidget(self)
@@ -245,7 +270,12 @@ class MultiVideoScrubber(QWidget):
             self._cells[0].set_selected(True)
         # Kick off an initial decode for frame 0 of every cell
         for i in range(len(cells_info)):
+            MultiVideoScrubber._set_label(self, i, self._frame_labels[i].text(), frame=0)
             self._decoder.request(i, 0)
+
+    def _make_decoder(self):
+        """Return the object that turns (cell, frame) requests into images."""
+        return _FrameDecoder(self._cells_info, self._cache, self)
 
     # ------------------------------------------------------------------
     # Properties
@@ -295,6 +325,7 @@ class MultiVideoScrubber(QWidget):
     @Slot(object)
     def reload_sync(self, sync_table: SyncTable | None) -> None:
         """Update the sync source and immediately re-render all cells."""
+        first = self._sync_table is None
         self._sync_table = sync_table
         if sync_table is not None:
             # Compute range from the extrapolated endpoints of every camera
@@ -315,9 +346,21 @@ class MultiVideoScrubber(QWidget):
                 self._global_slider.setMaximum(int(t_max * _GLOBAL_SLIDER_TICKS_PER_S))
                 self._global_slider.blockSignals(False)
             self._global_slider_row.setVisible(True)
+            self._spans = [self._span(sync_table, info) for info in self._cells_info]
+            spans = [span for span in self._spans if span is not None]
+            if first and spans and self.on_pictures:
+                self._current_timestamp = opening_time(spans)
             self.seek_synced(self._current_timestamp)
         else:
+            self._spans = [None] * len(self._cells_info)
             self._global_slider_row.setVisible(False)
+            self._update_footage()
+        self._update_slider_rows()
+
+    def set_own_sliders(self, shown: bool) -> None:
+        """Show a slider under each picture also when there is shared time."""
+        self._own_sliders = shown
+        self._update_slider_rows()
 
     def set_overlays(self, cell_idx: int, overlays: list[Overlay]) -> None:
         """Replace the overlay list for *cell_idx*."""
@@ -355,14 +398,86 @@ class MultiVideoScrubber(QWidget):
         self._play_timer.stop()
         self._decoder.shutdown()
 
+    @staticmethod
+    def _span(sync_table, info) -> tuple[float, float] | None:
+        start = sync_table.frame_to_global_time(0, info.shot_video_id)
+        end = sync_table.frame_to_global_time(info.total_frames - 1, info.shot_video_id)
+        return None if start is None or end is None else (start, end)
+
+    def _timed(self) -> bool:
+        return self._sync_table is not None
+
+    def _update_slider_rows(self) -> None:
+        shown = not self.on_pictures or self._own_sliders or not self._timed()
+        for row in self._slider_rows:
+            row.setVisible(shown)
+
+    def _outside_notice(self, cell_idx: int, timestamp_s: float) -> str:
+        """Why a camera has no picture at a time outside its recording, else ""."""
+        span = self._spans[cell_idx]
+        if span is None:
+            return ""
+        half_frame = 0.5 / max(self._cells_info[cell_idx].fps, 1.0)
+        if timestamp_s < span[0] - half_frame:
+            wait = span[0] - timestamp_s
+            return (f"No picture: this camera starts at {span[0]:.3f} s, "
+                    f"in {wait:.{1 if wait >= 0.1 else 3}f} s")
+        if timestamp_s > span[1] + half_frame:
+            return f"No picture: this camera ended at {span[1]:.3f} s"
+        return ""
+
+    def _time_range(self) -> tuple[float, float]:
+        return (self._global_slider.minimum() / _GLOBAL_SLIDER_TICKS_PER_S,
+                self._global_slider.maximum() / _GLOBAL_SLIDER_TICKS_PER_S)
+
+    def _update_footage(self) -> None:
+        if not self.on_pictures:
+            return
+        low, high = self._time_range()
+        for cell, span in zip(self._cells, self._spans):
+            if span is None or high <= low:
+                cell.set_footage(None)
+                continue
+            cell.set_footage(tuple(
+                min(max((t - low) / (high - low), 0.0), 1.0)
+                for t in (*span, self._current_timestamp)))
+
+    def _on_footage_clicked(self, fraction: float) -> None:
+        low, high = self._time_range()
+        self.seek_synced(low + fraction * (high - low))
+        self.setFocus()
+
+    def _set_label(self, cell_idx: int, text: str, *, frame: int | None = None,
+                   badge: str = "", notice: str = "") -> None:
+        """Say what a picture shows: *frame*, *badge* and *notice* on the picture,
+        the full line *text* in its tooltip."""
+        self._frame_labels[cell_idx].setText(text)
+        if not self.on_pictures:
+            return
+        cell, name = self._cells[cell_idx], self._cells_info[cell_idx].label
+        cell.set_texts(name if frame is None else f"{name} \u00b7 frame {frame}", badge, notice)
+        tip = text if text.startswith(name) else f"{name} \u00b7 {text}"
+        span = self._spans[cell_idx]
+        if span is not None:
+            low, high = self._time_range()
+            tip += (f"\nRecorded {span[0]:.3f}\u2013{span[1]:.3f} s of the capture's "
+                    f"{low:.3f}\u2013{high:.3f} s")
+        cell.setToolTip(tip)
+
     def _set_cell_frame(self, cell_idx: int, frame_idx: int) -> None:
         """Clamp frame index, update slider/label immediately, request async decode."""
         info = self._cells_info[cell_idx]
         frame_idx = max(0, min(frame_idx, info.total_frames - 1))
         self._current_frames[cell_idx] = frame_idx
         self._sliders[cell_idx].setValue(frame_idx)
-        self._frame_labels[cell_idx].setText(f"{frame_idx} / {info.total_frames - 1}")
-        self._decoder.request(cell_idx, frame_idx)
+        notice = (self._outside_notice(cell_idx, self._current_timestamp)
+                  if self.on_pictures else "")
+        self._set_label(cell_idx, f"{frame_idx} / {info.total_frames - 1}",
+                        frame=None if notice else frame_idx, notice=notice)
+        if notice:
+            self._cells[cell_idx].clear_frame()
+        else:
+            self._decoder.request(cell_idx, frame_idx)
         self.frame_changed.emit(cell_idx, frame_idx)
 
     def _on_cell_slider_moved(self, cell_idx: int, value: int) -> None:
@@ -388,7 +503,8 @@ class MultiVideoScrubber(QWidget):
 
     def _on_frame_ready(self, cell_idx: int, frame_idx: int, img) -> None:
         """Display *img* only if *frame_idx* is still the current frame."""
-        if self._current_frames[cell_idx] == frame_idx:
+        if (self._current_frames[cell_idx] == frame_idx
+                and not self._cells[cell_idx].notice):
             self._cells[cell_idx].set_frame(img)
 
     def _on_global_slider_moved(self, tick: int) -> None:
@@ -404,6 +520,7 @@ class MultiVideoScrubber(QWidget):
         self._global_slider.setValue(tick)
         self._global_slider.blockSignals(False)
         self._global_time_label.setText(f"{timestamp_s:.3f} s")
+        self._update_footage()
 
     def _step(self, delta: int) -> None:
         if self._sync_table is not None:

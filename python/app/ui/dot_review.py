@@ -33,7 +33,8 @@ from PySide6.QtWidgets import (
 )
 
 from app.pose.frame_service import FrameService
-from posetrak.calibration.session_cameras import load_sync_table
+from posetrak.calibration.session_cameras import load_run_timing, require_file_numbering
+from posetrak.db.db import resolve_id_prefix
 from posetrak.markers.review import (
     NOT_A_MARKER, OTHER_SUBJECT, Edit, Proposal, add_edit, effective_slot, load_edits, load_proposals, remove_edit, segments,
 )
@@ -76,8 +77,10 @@ class ReviewData:
     def __init__(self, conn, trial_id: str, detection_run_id: str, attachment: str) -> None:
         self.conn, self.trial_id, self.detection_run_id = conn, trial_id, detection_run_id
         shot_id = conn.execute("SELECT capture_id FROM trials WHERE id=?", (trial_id,)).fetchone()[0]
-        self.sync, self.svid_by_cam = load_sync_table(conn, shot_id)
+        self.sync, self.svid_by_cam = load_run_timing(conn, detection_run_id)
         self.labels = {r["id"]: r["label"] for r in conn.execute("SELECT id, label FROM camera_instances")}
+        # Frames per video of a time map; empty for manual sync points.
+        self.frame_counts = require_file_numbering(self.sync, self.labels)
         self.videos = {r["camera_instance_id"]: r["file_path"]
                        for r in conn.execute("SELECT camera_instance_id, file_path FROM capture_videos WHERE shot_id=?", (shot_id,))}
         markers = yaml.safe_load(open(attachment, encoding="utf-8"))["markers"]
@@ -99,10 +102,20 @@ class ReviewData:
         self.undo: list[tuple[str, str, Edit | None]] = []     # ("add"|"remove", edit_id, edit)
 
     def time_of(self, cam: str, frame: int) -> float:
-        return self.sync.frame_to_global_time(frame, self.svid_by_cam[cam])
+        svid = self.svid_by_cam[cam]
+        t = self.sync.frame_to_global_time(frame, svid)
+        if t is None:  # past the last frame of a time map video: one frame period on per frame
+            last = self.frame_counts[svid] - 1
+            end, before = (self.sync.frame_to_global_time(f, svid) for f in (last, last - 1))
+            t = end + (frame - last) * (end - before)
+        return t
 
     def frame_at(self, cam: str, t: float) -> int:
-        return int(self.sync.lookup(t, self.svid_by_cam[cam]))
+        svid = self.svid_by_cam[cam]
+        frame = self.sync.lookup(t, svid)
+        if frame is None:  # outside a time map video: its nearer end
+            frame = 0 if t < self.time_of(cam, 0) else self.frame_counts[svid] - 1
+        return int(frame)
 
     def edits_of(self, t: Tracklet) -> list[Edit]:
         return self.edits.get((t.camera_id, t.tracklet_id), [])
@@ -653,8 +666,8 @@ def main() -> int:
     import sqlite3
     conn = open_session(Path(session_db))
     conn.row_factory = sqlite3.Row
-    trial = conn.execute("SELECT id FROM trials WHERE id LIKE ?", (trial + "%",)).fetchone()[0]
-    detection_run = conn.execute("SELECT id FROM detection_runs WHERE id LIKE ?", (detection_run + "%",)).fetchone()[0]
+    trial = resolve_id_prefix(conn, "trials", trial)
+    detection_run = resolve_id_prefix(conn, "detection_runs", detection_run)
     app = QApplication(sys.argv)
     window = ReviewWindow(ReviewData(conn, trial, detection_run, attachment))
     window.show()

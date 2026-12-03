@@ -59,6 +59,7 @@ motion capture sequence.
 - **[Setup](setup.md)** — prerequisites, build instructions, both platforms
 - **[Tutorial](user-guide/tutorial1.md)** — quick walkthrough of main Posetrak features using a concrete example
 - **[User Guide](user-guide/first-capture.md)** — capturing, calibrating, tracking, troubleshooting
+- **[Optical wand synchronization](user-guide/wand-sync.md)** — LED/marker wand: camera sync and positions from video (outline)
 - **[Architecture](architecture/overview.md)** — system design, data model, the UKF solver
 - **[Reference](skeleton-format.md)** — file formats (skeleton YAML, state vector, sync metadata)
 - **[Roadmap](roadmap.md)** — where the project is headed

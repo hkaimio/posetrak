@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <regex>
 #include <stdexcept>
@@ -21,8 +22,8 @@ namespace {
 // coco_to_marker_idx maps OpenPose/COCO keypoint IDs to skeleton marker indices
 std::vector<Observation>
 parse_openpose_person(nlohmann::json const& person, Camera const& camera, uint32_t frame_idx,
-                      double min_confidence,
-                      std::unordered_map<int, int> const& coco_to_marker_idx) {
+                      double min_confidence, std::unordered_map<int, int> const& coco_to_marker_idx,
+                      std::string const& index_space_id) {
     if (!person.contains("pose_keypoints_2d")) {
         return {};
     }
@@ -36,7 +37,21 @@ parse_openpose_person(nlohmann::json const& person, Camera const& camera, uint32
     std::vector<Observation> observations;
     observations.reserve(num_keypoints);
 
-    double timestamp = camera.get_timestamp(frame_idx);
+    double timestamp;
+    if (camera.has_policy_timing()) {
+        if (index_space_id.empty())
+            throw std::invalid_argument("unverified_frame_index_space: OpenPose metadata required");
+        auto estimate = camera.frame_time(frame_idx, index_space_id);
+        if (!estimate.usable()) {
+            fmt::print(stderr,
+                       "Timing rejection: consumer=openpose camera={} video={} reason={} "
+                       "input_frames=1\n",
+                       camera.name(), camera.policy_video_id(), estimate.reason().wire_reason);
+            return {};
+        }
+        timestamp = *estimate.time_s();
+    } else
+        timestamp = camera.get_timestamp(frame_idx);
 
     for (size_t i = 0; i < num_keypoints; ++i) {
         double x = keypoints_flat[i * 3 + 0].get<double>();
@@ -117,11 +132,15 @@ ObservationSequence load_openpose_frame(std::string const& filepath, Camera cons
     }
 
     auto observations = parse_openpose_person(people[person_id], camera, frame_idx, min_confidence,
-                                              coco_to_marker_idx);
+                                              coco_to_marker_idx,
+                                              root.value("frame_index_space_id", std::string()));
     ObservationSequence seq;
     seq.camera_id = camera.id();
     seq.camera_name = camera_name;
     seq.observations = std::move(observations);
+    if (camera.has_policy_timing())
+        std::sort(seq.observations.begin(), seq.observations.end(),
+                  [](auto const& a, auto const& b) { return a.timestamp < b.timestamp; });
 
     return seq;
 }
@@ -190,6 +209,9 @@ ObservationSet load_openpose_sequence(std::string const& base_dir,
         }
 
         // Add the sequence to the observation set
+        if (camera.has_policy_timing())
+            std::sort(full_seq.observations.begin(), full_seq.observations.end(),
+                      [](auto const& a, auto const& b) { return a.timestamp < b.timestamp; });
         obs_set.add_sequence(full_seq);
     }
 

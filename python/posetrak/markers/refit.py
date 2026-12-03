@@ -87,14 +87,14 @@ def refit_attachment(conn, shot_id: str, detection_run: str, pose_run: str, trut
 
     import yaml
 
-    from posetrak.calibration.session_cameras import load_camera_states, load_sync_table
+    from posetrak.calibration.session_cameras import load_camera_states, load_run_timing
     from posetrak.markers.attachment import bone_length
     from posetrak.markers.evaluate import load_frozen
     from posetrak.markers.review import NOT_A_MARKER, OTHER_SUBJECT
     from posetrak.markers.tracklets import collect_tracklets
 
     states = load_camera_states(conn, shot_id)
-    sync, svid_by_cam = load_sync_table(conn, shot_id)
+    sync, svid_by_cam = load_run_timing(conn, detection_run)
     pose = BodyPose(conn, pose_run)
     doc = yaml.safe_load(open(attachment_in, encoding="utf-8"))
     markers = {m["name"]: m for m in doc["markers"]}
@@ -146,18 +146,19 @@ def median_attachment(conn, shot_id: str, detection_run: str, pose_run: str, tru
 
     import yaml
 
-    from posetrak.calibration.session_cameras import load_camera_states, load_sync_table
+    from posetrak.calibration.session_cameras import load_camera_states, load_run_timing
     from posetrak.markers.attachment import bone_length
     from posetrak.markers.bones import marker_observations, marker_track
     from posetrak.markers.evaluate import load_frozen
     from posetrak.markers.tracklets import collect_tracklets
 
     states = load_camera_states(conn, shot_id)
-    sync, svid_by_cam = load_sync_table(conn, shot_id)
+    sync, svid_by_cam = load_run_timing(conn, detection_run)
     pose = BodyPose(conn, pose_run)
     doc = yaml.safe_load(open(attachment_in, encoding="utf-8"))
     truth = [r for r in load_frozen(truth_path)
-             if before_s is None or sync.frame_to_global_time(r[2], svid_by_cam[r[0]]) < before_s]
+             if before_s is None or (
+                 (t := sync.frame_to_global_time(r[2], svid_by_cam[r[0]])) is not None and t < before_s)]
     tracklets = {cam: collect_tracklets(conn, detection_run, svid_by_cam[cam], min(r[2] for r in truth if r[0] == cam),
                                         max(r[3] for r in truth if r[0] == cam)) for cam in {r[0] for r in truth}}
     changed = {}

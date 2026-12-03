@@ -14,13 +14,24 @@ import SOURCE.db    Import data from an exported DB into the current session.
 from __future__ import annotations
 
 import sys
+import sqlite3
+import tempfile
 from pathlib import Path
 
 import click
 
 from posetrak.cli._camera import resolve_camera_instance
 from posetrak.cli._output import fail, print_table
-from posetrak.db.db import create_session, generate_id, open_session, resolve_id_prefix
+from posetrak.db.db import (
+    REGISTRY_SCHEMA_VERSION,
+    SESSION_SCHEMA_VERSION,
+    create_session,
+    generate_id,
+    get_schema_version,
+    open_registry,
+    open_session,
+    resolve_id_prefix,
+)
 from posetrak.db.trial_export import (
     AnchorSpec,
     ExportScope,
@@ -39,6 +50,70 @@ from posetrak.db.video_export import VideoExportError, plan_clip, resolve_sync_c
 @click.group("trial")
 def trial_group() -> None:
     """Manage trials."""
+
+
+@trial_group.group("sync")
+def trial_sync_group():
+    """Inspect or explicitly change a trial's effective synchronization."""
+
+
+def _trial_sync_session(ctx, *, readonly=False, allow_live=False):
+    from posetrak.analysis.wand_demonstrator import connect
+
+    session_path = ctx.obj.get("session")
+    if not session_path:
+        fail("--session / POSETRAK_SESSION_DB is required for trial sync.")
+    return connect(Path(session_path), readonly=readonly, allow_live=allow_live)
+
+
+@trial_sync_group.command("set")
+@click.argument("trial")
+@click.argument("config")
+@click.option("--reason")
+@click.option("--allow-live", is_flag=True, help="Authorize writes to an unmarked session.")
+@click.pass_context
+def cmd_sync_set(ctx, trial, config, reason, allow_live):
+    from posetrak.db.trial_sync import set_trial_effective_config
+
+    try:
+        with _trial_sync_session(ctx, allow_live=allow_live) as conn:
+            trial = resolve_id_prefix(conn, "trials", trial)
+            config = resolve_id_prefix(conn, "sync_configs", config)
+            entry = set_trial_effective_config(conn, trial, config, reason)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    click.echo(f"{trial} uses {config} (history {entry})")
+
+
+@trial_sync_group.command("show")
+@click.argument("trial")
+@click.pass_context
+def cmd_sync_show(ctx, trial):
+    from posetrak.db.trial_sync import trial_effective_config
+
+    try:
+        with _trial_sync_session(ctx, readonly=True) as conn:
+            trial = resolve_id_prefix(conn, "trials", trial)
+            config = trial_effective_config(conn, trial)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    click.echo(config if config else "No effective sync configuration")
+
+
+@trial_sync_group.command("history")
+@click.argument("trial")
+@click.pass_context
+def cmd_sync_history(ctx, trial):
+    from posetrak.db.trial_sync import trial_config_history
+
+    try:
+        with _trial_sync_session(ctx, readonly=True) as conn:
+            trial = resolve_id_prefix(conn, "trials", trial)
+            entries = trial_config_history(conn, trial)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    for entry, _, config, when, reason in entries:
+        click.echo(f"{entry}\t{config}\t{when}\t{reason or ''}")
 
 
 @trial_group.command("list")
@@ -535,39 +610,49 @@ def cmd_export(
     except Exception as exc:
         fail(f"Cannot open source session: {exc}")
 
-    # Resolve prefixes against the source DB
-    anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, tracking_run_ids)
-
-    resolved_scope = ExportScope(scope) if scope else _default_scope(anchor)
-
-    click.echo(f"Source:  {session_path}", err=True)
-    click.echo(f"Output:  {output_path}", err=True)
-    click.echo(f"Scope:   {resolved_scope.value}", err=True)
-    if dry_run:
-        click.echo("Mode:    dry-run (no files written)", err=True)
-    if skip_set:
-        click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
-    click.echo("", err=True)
-
     dst = None
-    if not dry_run:
-        try:
-            dst = create_session(output_path)
-        except FileExistsError as exc:
-            fail(str(exc))
+    staging = None
+    try:
+        # Resolve prefixes against the source DB
+        anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, tracking_run_ids)
 
-    result = export_trials(
-        src, dst, anchor,
-        scope=resolved_scope,
-        include_cache=include_cache,
-        skip_tables=skip_set,
-        on_progress=lambda msg: click.echo(msg, err=True),
-        dry_run=dry_run,
-    )
+        resolved_scope = ExportScope(scope) if scope else _default_scope(anchor)
 
-    src.close()
-    if dst is not None:
-        dst.close()
+        click.echo(f"Source:  {session_path}", err=True)
+        click.echo(f"Output:  {output_path}", err=True)
+        click.echo(f"Scope:   {resolved_scope.value}", err=True)
+        if dry_run:
+            click.echo("Mode:    dry-run (no files written)", err=True)
+        if skip_set:
+            click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
+        click.echo("", err=True)
+
+        # A refused transfer discards the staged output.
+        if not dry_run:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            staging = tempfile.TemporaryDirectory(prefix=f".{output_path.name}.transfer-", dir=output_path.parent)
+            staged = Path(staging.name) / output_path.name
+            dst = create_session(staged)
+
+        result = export_trials(
+            src, dst, anchor,
+            scope=resolved_scope,
+            include_cache=include_cache,
+            skip_tables=skip_set,
+            on_progress=lambda msg: click.echo(msg, err=True),
+            dry_run=dry_run,
+        )
+        if not dry_run:
+            _publish_export(dst, staged, output_path)
+            dst = None
+    except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+        fail(str(exc))
+    finally:
+        src.close()
+        if dst is not None:
+            dst.close()
+        if staging is not None:
+            staging.cleanup()
 
     click.echo("", err=True)
     errors = [t for t in result.tables if t.error]
@@ -577,6 +662,7 @@ def cmd_export(
             click.echo(f"  {t.table}: {t.error}", err=True)
     else:
         click.echo(f"Done. {result.total_rows} rows {'would be ' if dry_run else ''}copied.", err=True)
+    _echo_notes(result)
 
     sys.exit(0 if result.success else 1)
 
@@ -592,7 +678,7 @@ def cmd_export(
 @click.option("--capture",   "capture_ids",   multiple=True, metavar="ID", help="Capture ID or prefix to import (default: all).")
 @click.option("--detection", "detection_ids", multiple=True, metavar="ID", help="Detection run ID or prefix to import (default: all).")
 @click.option("--sync-registry", is_flag=True, default=False,
-              help="Also copy camera/skeleton/config data to --registry.")
+              help="Also mirror camera/skeleton/config data in a separate registry transaction.")
 @click.option("--skip-tables", default="", metavar="TABLE,...",
               help="Comma-separated table names to skip.")
 @click.option("--dry-run", is_flag=True, default=False,
@@ -614,6 +700,10 @@ def cmd_import(
     is imported (full scope) unless anchor flags narrow the selection.
     Anchor IDs accept a unique prefix (first 8 characters suffice).
 
+    A session (and, with --sync-registry, a registry) made by an older version
+    is upgraded first, after a copy of it is saved beside it. A dry run
+    upgrades nothing.
+
     Examples:
 
         posetrak -s session.db import backup.db --dry-run
@@ -632,43 +722,33 @@ def cmd_import(
     except Exception as exc:
         fail(f"Cannot open source: {exc}")
 
-    # Resolve prefixes against the source DB
-    anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, ())
-
-    try:
-        dst_session = open_session(Path(session_path))
-    except Exception as exc:
-        fail(f"Cannot open session: {exc}")
-
+    dst_session = None
     dst_registry = None
-    if sync_registry:
-        from posetrak.db.db import open_registry
-        try:
-            dst_registry = open_registry(Path(registry_path))
-        except Exception as exc:
-            fail(f"Cannot open registry: {exc}")
-
-    click.echo(f"Source:  {source}", err=True)
-    click.echo(f"Session: {session_path}", err=True)
-    if sync_registry:
-        click.echo(f"Registry: {registry_path}", err=True)
-    if dry_run:
-        click.echo("Mode:    dry-run (no files written)", err=True)
-    if skip_set:
-        click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
-    click.echo("", err=True)
-
-    result = import_trials(
-        src, dst_session, dst_registry, anchor,
-        skip_tables=skip_set,
-        dry_run=dry_run,
-        on_progress=lambda msg: click.echo(msg, err=True),
-    )
-
-    src.close()
-    dst_session.close()
-    if dst_registry is not None:
-        dst_registry.close()
+    try:
+        anchor = _resolve_anchors(src, trial_ids, capture_ids, detection_ids, ())
+        dst_session = _open_import_destination(
+            session_path, open_session, SESSION_SCHEMA_VERSION, dry_run=dry_run)
+        if sync_registry:
+            dst_registry = _open_import_destination(
+                registry_path, open_registry, REGISTRY_SCHEMA_VERSION, dry_run=dry_run)
+        click.echo(f"Source:  {source}", err=True)
+        click.echo(f"Session: {session_path}", err=True)
+        if sync_registry:
+            click.echo(f"Registry: {registry_path} (independent transaction)", err=True)
+        if dry_run:
+            click.echo("Mode:    dry-run (no files written)", err=True)
+        if skip_set:
+            click.echo(f"Skipped: {', '.join(sorted(skip_set))}", err=True)
+        result = import_trials(src, dst_session, dst_registry, anchor, skip_tables=skip_set,
+                               dry_run=dry_run, on_progress=lambda msg: click.echo(msg, err=True))
+    except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+        fail(str(exc))
+    finally:
+        src.close()
+        if dst_session is not None:
+            dst_session.close()
+        if dst_registry is not None:
+            dst_registry.close()
 
     click.echo("", err=True)
     errors = [t for t in result.tables if t.error]
@@ -678,5 +758,57 @@ def cmd_import(
             click.echo(f"  {t.table}: {t.error}", err=True)
     else:
         click.echo(f"Done. {result.total_rows} rows {'would be ' if dry_run else ''}imported.", err=True)
+    _echo_notes(result)
 
     sys.exit(0 if result.success else 1)
+
+
+def _echo_notes(result) -> None:
+    if result.notes:
+        click.echo("Not carried, or kept as the destination had it:", err=True)
+        for note in result.notes:
+            click.echo(f"  {note}", err=True)
+
+
+def _open_import_destination(path, upgrading_open, current_version, *, dry_run):
+    """Open an existing database to import into, upgrading an older one first.
+
+    A database that needs no upgrade keeps its journal mode. A dry run writes
+    nothing, so for an older database it returns None: the rows are then only
+    counted.
+    """
+    import sqlite3
+    uri = Path(path).resolve().as_uri() + ("?mode=ro" if dry_run else "?mode=rw")
+
+    def connect():
+        connection = sqlite3.connect(uri, uri=True)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        return connection
+
+    connection = connect()
+    version = get_schema_version(connection)
+    if not 1 <= version < current_version:
+        return connection
+    connection.close()
+    if dry_run:
+        click.echo(
+            f"{path} has schema version {version}: import saves a copy of it and upgrades "
+            f"it to {current_version}. This dry run does not compare against its rows.",
+            err=True,
+        )
+        return None
+    upgrading_open(Path(path)).close()
+    return connect()
+
+
+def _publish_export(connection, staged, destination):
+    """Publish a complete standalone database without replacing a competing output."""
+    import os
+    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if checkpoint and checkpoint[0]:
+        raise ValueError("Cannot checkpoint staged export")
+    connection.execute("PRAGMA journal_mode=DELETE").fetchone()
+    connection.close()
+    # Both paths share a directory/filesystem. A hard link atomically refuses replacement.
+    os.link(staged, destination)

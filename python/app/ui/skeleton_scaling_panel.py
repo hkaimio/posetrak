@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import _connect
 
 import numpy as np
@@ -40,7 +41,6 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
-    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -460,7 +460,7 @@ class _MeasCard(QWidget):
         self._lbl_median = QLabel("—")
         self._lbl_median.setStyleSheet("color: #7af;")
 
-        self._spin = QDoubleSpinBox()
+        self._spin = DecimalSpinBox()
         self._spin.setRange(1.0, 300.0)
         self._spin.setDecimals(1)
         self._spin.setSuffix(" cm")
@@ -697,6 +697,7 @@ class SkeletonScalingPanel(QDialog):
         if seq_id:
             self._video = PersonCropGridWidget(self._conn, seq_id)
             self._video.set_tracking_run(self._run_id)
+            self.finished.connect(self._video.shutdown)
 
             cam_labels = self._video.camera_labels()
             if cam_labels:

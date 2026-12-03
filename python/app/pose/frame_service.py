@@ -49,6 +49,8 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Signal
 
+from posetrak.ffmpeg_log import silence_ffmpeg_log
+
 _log = logging.getLogger(__name__)
 
 Result = tuple  # (jpeg, width_px, height_px, src_x, src_y, src_w, src_h)
@@ -270,6 +272,7 @@ class FrameDecoder:
         try:
             self._gen = None
             if self._container is not None:
+                silence_ffmpeg_log()
                 self._container.close()
         except Exception:  # noqa: BLE001
             _log.debug("frame decoder: close failed", exc_info=True)
@@ -277,6 +280,7 @@ class FrameDecoder:
     def _seek(self, target: int) -> None:
         # Half a frame early so rounding cannot land after the target.
         seek_s = max(0.0, (target + self._index_offset - 0.5) / self._fps)
+        silence_ffmpeg_log()
         self._container.seek(
             int(seek_s / self._tb), stream=self._stream, backward=True, any_frame=False
         )
@@ -333,7 +337,7 @@ class FrameDecoder:
         import cv2
         import numpy as np
 
-        from posetrak.detection.frame_source import _apply_rotation
+        from posetrak.analysis.native_video import rotate
 
         with self._cond:
             req, self._region_req = self._region_req, None
@@ -344,7 +348,7 @@ class FrameDecoder:
         if self._held_idx() != target:
             return False
         rect, scale = req[1], req[2]
-        img = _apply_rotation(self._held[1].to_ndarray(format="bgr24"), self._rotation)
+        img = rotate(self._held[1].to_ndarray(format="bgr24"), self._rotation)
         h, w = img.shape[:2]
         x0 = int(np.clip(np.floor(rect[0]), 0, w - 1))
         y0 = int(np.clip(np.floor(rect[1]), 0, h - 1))
@@ -384,9 +388,9 @@ class FrameDecoder:
     def _encode(self, frame) -> Result:
         import cv2
 
-        from posetrak.detection.frame_source import _apply_rotation
+        from posetrak.analysis.native_video import rotate
 
-        img = _apply_rotation(frame.to_ndarray(format="bgr24"), self._rotation)
+        img = rotate(frame.to_ndarray(format="bgr24"), self._rotation)
         h, w = img.shape[:2]
         long_edge = max(h, w)
         if long_edge > DISPLAY_LONG_EDGE:

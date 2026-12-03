@@ -432,6 +432,10 @@ static void create_fixture_db() {
              "(id,name,created_at,alpha,beta,process_noise_std,measurement_noise_std,tracker_fps) "
              "VALUES ('tc1','test','2024-01-01',0.5,2.0,0.15,20.0,120.0);");
     exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at) VALUES "
+             "('factory-defaults','(factory defaults)','2024-01-01'),"
+             "('factory-defaults-hierarchical','(factory defaults, hierarchical)','2024-01-01');");
+    exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,active_joint_groups) "
              "VALUES ('tc_main','parent main','2024-01-01',120.0,'[\"main\"]');");
     exec_sql(db,
@@ -893,6 +897,21 @@ TEST_CASE("SessionReader load_skeleton_yaml", "[session_reader]") {
     REQUIRE(yaml == "name: test\njoints: []");
 }
 
+TEST_CASE("SessionReader resolve_id prefers an exact id or name to the prefix",
+          "[session_reader]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+
+    auto resolve = [&](char const* given) { return reader.resolve_id("tracker_configs", given); };
+    CHECK(resolve("factory-defaults") == "factory-defaults");
+    CHECK(resolve("factory-defaults-hierarchical") == "factory-defaults-hierarchical");
+    CHECK(resolve("factory-defaults-h") == "factory-defaults-hierarchical");
+    CHECK(resolve("(factory defaults)") == "factory-defaults");
+    CHECK_THROWS_WITH(resolve("factory"), Catch::Matchers::ContainsSubstring("Ambiguous"));
+    CHECK_THROWS_WITH(resolve("nothing"), Catch::Matchers::ContainsSubstring("No tracker_configs"));
+    CHECK(reader.resolve_id("skeletons", "skel1") == "skel1");
+}
+
 TEST_CASE("SessionReader load_tracker_config", "[session_reader]") {
     auto db_path = ensure_fixture();
     SessionReader reader(db_path.string());
@@ -1125,6 +1144,36 @@ TEST_CASE("SessionReader load_cameras_for_sequence", "[session_reader]") {
     REQUIRE(cam.fps() == Catch::Approx(120.0));
 
     REQUIRE_THROWS_AS(reader.load_cameras_for_sequence("nonexistent"), std::runtime_error);
+}
+
+TEST_CASE("Sequence camera selection requires only contributing calibrations", "[session_reader]") {
+    auto path = ensure_fixture().parent_path() / "posetrak_test_sequence_camera_subset.db";
+    fs::copy_file(ensure_fixture(), path, fs::copy_options::overwrite_existing);
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db, "INSERT INTO camera_instances VALUES ('extra','model1',NULL,'cam0');");
+    exec_sql(
+        db,
+        "INSERT INTO capture_videos "
+        "(id,shot_id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,"
+        "camera_mode_id,intrinsics_calibration_id)"
+        " VALUES ('extra-video','shot1','extra','cam0.mp4',0,1000,120.0,'mode1','ic1');");
+    {
+        SessionReader reader(path.string());
+        auto cameras = reader.load_cameras_for_sequence("seq1");
+        REQUIRE(cameras.size() == 1);
+        CHECK(cameras.at("cam1").id() == 0);
+        CHECK(reader.load_camera_shot_video_ids("sc1", "seq1").at(0) == "sv1");
+        exec_sql(db,
+                 "INSERT INTO pose_observations "
+                 "(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,kp_blob)"
+                 " SELECT sequence_id,'extra',video_frame,timestamp_s,person_id,kp_blob"
+                 " FROM pose_observations WHERE sequence_id='seq1' LIMIT 1");
+        REQUIRE_THROWS_WITH(reader.load_cameras_for_sequence("seq1"),
+                            "No extrinsic entry for camera 'cam0' in calibration 'ec1'");
+    }
+    sqlite3_close(db);
+    fs::remove(path);
 }
 
 TEST_CASE("SessionReader error on missing record", "[session_reader]") {
@@ -1737,6 +1786,40 @@ TEST_CASE("SessionReader reads segmentation masks at a pinned revision", "[sessi
         CHECK(blob(2, 0) == std::string("\xBB"));
         CHECK_FALSE(blob(2, 1).has_value());  // NULL blob: no mask from revision 1 on
         CHECK_FALSE(blob(3, 1).has_value());  // never had a mask
+    }
+    fs::remove(path);
+}
+
+TEST_CASE("Timing repository admits legacy data without a format column", "[session_reader]") {
+    auto path = ensure_fixture();
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open_v2(path.string().c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) ==
+            SQLITE_OK);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    SyncConfigRepository repository(db.get());
+    auto summary = repository.inspect("sc1");
+    CHECK(summary.format == SyncFormat::LegacyAnchors);
+    auto value = repository.load_legacy("sc1", "Native legacy fixture");
+    CHECK(value.value().config_id == "sc1");
+    REQUIRE_FALSE(value.value().anchors.empty());
+    CHECK(value.value().anchors.front().fps == Catch::Approx(120.));
+    CHECK(std::holds_alternative<LegacyConfig>(repository.load("sc1")));
+    CHECK_THROWS_AS(repository.load_policy("sc1"), UnsupportedSyncFormat);
+    CHECK_THROWS_AS(repository.load("missing"), SyncLoadError);
+}
+
+TEST_CASE("Recording policies refuse chapter-specific segmentation mapping", "[session_reader]") {
+    auto path = fs::temp_directory_path() / "posetrak_test_recording_seg_refusal.db";
+    fs::remove(path);
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db,
+             "CREATE TABLE sync_configs(id TEXT,shot_id TEXT,format TEXT);"
+             "INSERT INTO sync_configs VALUES ('recording','capture','policy-recording-map-v1');");
+    sqlite3_close(db);
+    {
+        SessionReader reader(path.string());
+        CHECK_THROWS_AS(reader.load_camera_shot_video_ids("recording"), UnsupportedSyncFormat);
     }
     fs::remove(path);
 }

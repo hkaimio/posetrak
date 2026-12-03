@@ -166,6 +166,18 @@ With the table above, a SOMA run of the calibration clip puts no wrist axis at a
 the states within 3% of one); the clip has little forearm twist, so this does not yet exercise the
 trial in which the earlier table saturated.
 
+Trunk and upper arm. `spine1.x` and `spine2.x` flex forward up to 45 degrees each, `upper_arm.*` twists
++-90 degrees and reaches 45 degrees across the body. With 20, 45 and 20 degrees these joints sit at their
+limits in deep forward bends and overhead reach and the skeleton cannot follow: in a SOMA run, samples
+with the torso tilted 45 degrees or more have a median marker error of 7.1 cm (95th percentile 22.5 cm)
+against 2.3 cm (6.1 cm) with the wider ranges, and upright samples are no worse (errors against
+triangulated keypoints, so a self-consistency measure). A spine limit of 60 degrees gives the same result
+as 45. Widening the collar bone (`shoulder.*`) instead also removes the overhead errors, through its
+twist, which is largely redundant with the upper arm's; the markers cannot choose between the two, and the
+collar bone keeps its range because it is anatomically a small joint. Markers observe the upper arm twist
+weakly while the elbow is straight. The limits apply to the forward filter only; smoothed states can
+exceed them.
+
 ### 2.7 Layered skeleton definition
 
 A skeleton today is one immutable YAML document: joint hierarchy, joint limits, segment dimensions and

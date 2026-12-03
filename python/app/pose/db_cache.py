@@ -15,6 +15,10 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from posetrak.analysis.decoder_configuration import (
+    DecoderConfiguration,
+    require_decoder_configuration,
+)
 from posetrak.db.db import generate_id
 from posetrak.detection import stage_timing as st
 from posetrak.detection.kp_candidates import PersonLinker, TrackletIds, decode_kp_candidates_blob, encode_kp_candidates_blob
@@ -110,6 +114,7 @@ def create_marker_detection_run(
     capture_object_id: str | None = None,
     marker_body_definition_id: str | None = None,
     dot_detection_config: dict | None = None,
+    decoder_configuration: DecoderConfiguration | None = None,
 ) -> str:
     """Create a detection_runs row for an ArUco marker detection pass.
 
@@ -149,6 +154,10 @@ def create_marker_detection_run(
         "min_marker_perimeter_rate": min_marker_perimeter_rate,
         "frame_step": frame_step,
     }
+    if decoder_configuration is not None:
+        config["native_decoder"] = require_decoder_configuration(
+            decoder_configuration
+        ).audit()
     if marker_body_definition_id is not None:
         config["marker_body_definition_id"] = marker_body_definition_id
     if capture_object_id is not None:

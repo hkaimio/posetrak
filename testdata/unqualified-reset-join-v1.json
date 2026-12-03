@@ -1,0 +1,15 @@
+{
+  "frame_counts": [145920, 50000],
+  "first_pts": [0, 0],
+  "pts_step": 1001,
+  "time_base": "1/120000",
+  "size_bytes": [11370246097, 3895778277],
+  "durations_s": [1217.216, 417.0833333333333],
+  "join_point_estimates_ms": [8.3516, 8.3684],
+  "nominal_interval_ms": 8.341666666666667,
+  "local_signal_seconds_each_side": [45, 45],
+  "run_id": null,
+  "emission_epoch": null,
+  "endpoint_uncertainty": null,
+  "producer_exists": false
+}

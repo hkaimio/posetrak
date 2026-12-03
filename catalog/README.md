@@ -6,6 +6,10 @@ per-module marker layouts, one `<module>.marker-module.yaml` each, read by
 in that module's docstring, and the design in
 `docs/roadmap/features/marker-based-mocap/productization-architecture-and-plan.md` §3.2.
 
+`catalog/pose-models/` holds the marker sets of pose models that
+`posetrak skeleton compose --marker-set NAME` reads: `soma77` (part of the default
+skeletons) and `soma77-fingers` (opt-in; its header says when to use it).
+
 Capture-specific results do not belong in the repository. Calibrated
 attachment sets and dot-augmented skeletons are products of one capture and
 are kept beside that capture's session database; the session database holds

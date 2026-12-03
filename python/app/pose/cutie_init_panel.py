@@ -8,6 +8,13 @@ Phase 1: video scrubber, camera selector, mask overlay from stored seg_masks.
 Phase 2: click-to-SAM2 interaction — PersonSelector buttons, ClickController.
 Phase 3: Cutie worker thread, Track/Stop buttons, mask persistence.
 Phase 4: correction workflow, RTMPose post-step.
+
+Frame numbers follow the capture's timing. On legacy sync anchors (or none) they are OpenCV file
+frame indices, read through ``FrameCache``. On a policy time map they are native ordinals: shared
+time maps to them through ``PolicyFrames``, images are read off the UI thread through
+``ReviewDecoder``, one per camera, and Cutie reads the same way. Pose extraction from this panel
+reads by OpenCV index and is not offered there; the detection dialog and ``detect run`` take the
+segmentation as their box source instead.
 """
 from __future__ import annotations
 
@@ -15,6 +22,7 @@ import datetime
 import logging
 import sqlite3
 import time
+from collections import OrderedDict
 
 log = logging.getLogger(__name__)
 
@@ -41,22 +49,31 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.pose.cutie_worker import backward_refusal
 from app.pose.frame_cache import FrameCache
 from app.pose.video_canvas import VideoCanvas, label_to_color
+from app.setup.policy_scrub import _ReaderSet, capture_sync_config, describe_frame
+from app.setup.review_frame_reader import ReviewDecoder
 from posetrak.db.db import generate_id
 from posetrak.db.seg_revisions import (
+    FrameIdentity,
     OpenRevisionError,
     close_revision,
     discard_revision,
     get_open_revision,
+    identity_refusal,
     masked_frames,
     mask_at,
+    native_mask_frames,
     newest_closed_revision,
     open_revision,
     owner_is_alive,
     owner_note,
     write_mask,
 )
+from posetrak.db.trial_sync import trial_effective_config
+
+_KEPT_NATIVE_FRAMES = 8  # display images held, so stepping back and forth decodes nothing
 
 
 class RangeBar(QWidget):
@@ -249,6 +266,9 @@ class CutieInitPanel(QWidget):
     #: frame spacing (30-120fps is ~3.3-0.8 units/frame) without needing
     #: float slider values, which QSlider doesn't support.
     _TIME_SCALE = 100
+    #: The same on a policy time map: fine enough to address every native frame
+    #: of a 120 fps recording, which centiseconds are not.
+    _NATIVE_TIME_SCALE = 1000
 
     def __init__(
         self,
@@ -281,6 +301,15 @@ class CutieInitPanel(QWidget):
         self._shot_id = shot_id
         self._trial_id = trial_id
         self._frame_cache = FrameCache(max_frames=300, max_dim=1920)
+
+        # Set by _load_run() on a policy time map (see the module docstring).
+        self._native = None                 # NativeMaskFrames
+        self._readers = None                # _ReaderSet, one decoder per camera
+        self._reader_index: dict[str, int] = {}
+        self._native_images: OrderedDict = OrderedDict()  # (video id, ordinal) -> BGR
+        self._native_pending: dict[str, int] = {}         # video id -> ordinal being read
+        self._native_failures: dict[tuple[str, int], str] = {}
+        self._write_mask = write_mask
 
         # Populated by _load_run()
         self._cameras: list[dict] = []
@@ -389,6 +418,8 @@ class CutieInitPanel(QWidget):
         self._runner.shutdown()
         self._flush_masks()
         self._close_revision()
+        if self._readers is not None:
+            self._readers.shutdown()
         self._frame_cache.close()
 
     # ------------------------------------------------------------------
@@ -923,17 +954,6 @@ class CutieInitPanel(QWidget):
             for r in cam_rows
         ]
 
-        seg_row = self._conn.execute(
-            "SELECT id, time_start_s, time_end_s FROM seg_quality_runs "
-            "WHERE shot_id = ? ORDER BY created_at DESC LIMIT 1",
-            (shot_id,),
-        ).fetchone()
-        self._seg_range_s = None
-        if seg_row:
-            self._seg_run_id = seg_row["id"]
-            if seg_row["time_start_s"] is not None and seg_row["time_end_s"] is not None:
-                self._seg_range_s = (float(seg_row["time_start_s"]), float(seg_row["time_end_s"]))
-
         # Subjects: every person and object of the capture (they can exist
         # before any detection has run -- the real prerequisite for
         # segmentation). A non-person prop, e.g. a ball tracked purely by
@@ -978,13 +998,22 @@ class CutieInitPanel(QWidget):
         # per-camera-frame domain.
         self._sync_config_id = None
         self._sync_table = None
-        sync_row = self._conn.execute(
-            "SELECT id FROM sync_configs WHERE shot_id = ? ORDER BY rowid DESC LIMIT 1",
-            (shot_id,),
-        ).fetchone()
-        if sync_row is not None:
-            self._sync_config_id = sync_row["id"]
-            self._sync_table = self._build_sync_table(sync_row["id"])
+        # The timing of the trial the panel was opened from, else the capture's.
+        timing_id = trial_effective_config(self._conn, self._trial_id) if self._trial_id else None
+        if timing_id is None:
+            timing_id = (capture_sync_config(self._conn, shot_id) or (None,))[0]
+        self._native = native_mask_frames(self._conn, timing_id) if timing_id else None
+        if self._native is not None:
+            self._use_native_frames(timing_id)
+        else:
+            sync_row = self._conn.execute(
+                "SELECT id FROM sync_configs WHERE shot_id = ? ORDER BY rowid DESC LIMIT 1",
+                (shot_id,),
+            ).fetchone()
+            if sync_row is not None:
+                self._sync_config_id = sync_row["id"]
+                self._sync_table = self._build_sync_table(sync_row["id"])
+        self._load_prior_run(shot_id)
 
         self._trial_range_s = None
         if self._trial_id is not None:
@@ -1006,17 +1035,136 @@ class CutieInitPanel(QWidget):
         self._rebuild_person_selector()
         self._init_controller()
 
+    def _load_prior_run(self, shot_id: str) -> None:
+        """Take the capture's newest segmentation whose masks are numbered like this panel's frames
+        as the one to show, and refuse a run being continued that is numbered otherwise."""
+        seg_row = self._conn.execute(
+            "SELECT id, time_start_s, time_end_s FROM seg_quality_runs "
+            "WHERE shot_id = ? AND frame_identity = ? ORDER BY created_at DESC LIMIT 1",
+            (shot_id, self._frame_identity),
+        ).fetchone()
+        self._seg_range_s = None
+        if seg_row:
+            self._seg_run_id = seg_row["id"]
+            if seg_row["time_start_s"] is not None and seg_row["time_end_s"] is not None:
+                self._seg_range_s = (float(seg_row["time_start_s"]), float(seg_row["time_end_s"]))
+        if self._seg_init_run_id is not None:
+            refusal = identity_refusal(self._conn, self._seg_init_run_id, self._frame_identity)
+            if refusal:
+                self._init_run_refused = True
+                self._read_only = True
+                self._read_only_reason = f"Not shown or changed. {refusal}"
+                self._set_status(self._read_only_reason)
+        elif seg_row is None:
+            other = self._conn.execute(
+                "SELECT id FROM seg_quality_runs WHERE shot_id = ? ORDER BY created_at DESC LIMIT 1",
+                (shot_id,),
+            ).fetchone()
+            if other is not None:  # necessarily numbered otherwise
+                self._set_status(f"Not shown. {identity_refusal(self._conn, other[0], self._frame_identity)}")
+
+    # Whether the run being continued is numbered otherwise than this panel's frames.
+    _init_run_refused = False
+
+    @property
+    def _frame_identity(self) -> FrameIdentity:
+        return FrameIdentity.VIDEO_INDEX if self._native is None else FrameIdentity.NATIVE_ORDINAL
+
+    # ------------------------------------------------------------------
+    # Native frames (policy time map)
+    # ------------------------------------------------------------------
+
+    def _use_native_frames(self, sync_config_id: str) -> None:
+        """Switch scrubbing, frame reading and mask writing to native ordinals."""
+        self._sync_config_id = sync_config_id
+        self._sync_table = self._native.timing
+        self._TIME_SCALE = self._NATIVE_TIME_SCALE
+        self._write_mask = self._native.write
+        untimed = [c["label"] for c in self._cameras if c["id"] not in self._native.ledgers]
+        if untimed:
+            self._set_status(f"Not shown, not in the timing configuration: {', '.join(untimed)}")
+        self._cameras = [c for c in self._cameras if c["id"] in self._native.ledgers]
+        self._readers = _ReaderSet(self)
+        self._readers.frame_ready.connect(self._on_native_frame)
+        self._readers.failed.connect(self._on_native_failed)
+        for index, cam in enumerate(self._cameras):
+            ledger = self._native.ledgers[cam["id"]]
+            last = len(ledger.frames) - 1
+            cam.update(first=0, last=last, track_first=0, track_last=last)
+            self._reader_index[cam["id"]] = index
+            self._readers.add(index, ReviewDecoder(cam["file_path"], ledger))
+
+    def _frame(self, cam: dict, frame_idx: int) -> np.ndarray | None:
+        """The display image of a camera's frame. On native frames None means not read yet
+        (it is requested, and shown when it arrives) or refused."""
+        if self._native is None:
+            return self._frame_cache.get_frame(cam["file_path"], frame_idx)
+        key = (cam["id"], frame_idx)
+        image = self._native_images.get(key)
+        if (image is None and frame_idx >= 0 and key not in self._native_failures
+                and self._native_pending.get(cam["id"]) != frame_idx):
+            self._native_pending[cam["id"]] = frame_idx
+            self._readers.request(self._reader_index[cam["id"]], frame_idx)
+        return image
+
+    def _on_native_frame(self, index: int, ordinal: int, image: np.ndarray) -> None:
+        if index >= len(self._cameras):
+            return
+        video = self._cameras[index]["id"]
+        h, w = image.shape[:2]
+        max_dim = self._frame_cache._max_dim
+        if max(h, w) > max_dim:  # the size the Cutie worker tracks at, so that masks line up
+            scale = max_dim / max(h, w)
+            image = cv2.resize(image, (int(w * scale), int(h * scale)))
+        self._native_images[video, ordinal] = image
+        while len(self._native_images) > _KEPT_NATIVE_FRAMES:
+            self._native_images.popitem(last=False)
+        if self._native_pending.get(video) == ordinal:
+            del self._native_pending[video]
+        cam = self._cam_combo.currentData()
+        if cam and cam["id"] == video and self._local_frame_for(cam) == ordinal:
+            self._show_frame(ordinal)
+            if self._selected_label > 0:
+                self._schedule_encode()
+
+    def _on_native_failed(self, index: int, ordinal: int, reason: str) -> None:
+        if index >= len(self._cameras):
+            return
+        video = self._cameras[index]["id"]
+        self._native_failures[video, ordinal] = reason
+        if self._native_pending.get(video) == ordinal:
+            del self._native_pending[video]
+        cam = self._cam_combo.currentData()
+        if cam and cam["id"] == video and self._local_frame_for(cam) == ordinal:
+            self._show_frame(ordinal)
+            self._set_status(f"{cam['label']} frame {ordinal}: {reason}")
+
+    def _range_refusal(self, cam: dict, seed: int, start: int, end: int) -> str | None:
+        """Why native frames *start* to *end* cannot be tracked from *seed*, or None."""
+        if self._native is None:
+            return None
+        if min(seed, start, end) < 0:
+            return f"{cam['label']} has no frame at the seed or at a mark."
+        return backward_refusal(seed - start)
+
     def _build_sync_table(self, sync_config_id: str):
         """Return a SyncTable for *sync_config_id*, or None if it has no
         sync_points (a sync_configs row can exist with nothing solved yet)."""
         from app.setup.db_context import SyncPoint, SyncTable
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(self._conn).load_legacy(
+            sync_config_id,
+            consumer='Cutie OpenCV frame producer',
+        )
 
-        rows = self._conn.execute(
-            "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (sync_config_id,),
-        ).fetchall()
+        rows = legacy_timing.records(
+            (
+                ('shot_video_id', 'shot_video_id'),
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+        )
         if not rows:
             return None
         points = [
@@ -1148,6 +1296,8 @@ class CutieInitPanel(QWidget):
         t = self._to_seconds(global_units)
         if t1 is not None and t > t1:
             return cam["last"]
+        if self._native is not None and t0 is not None and t >= t0:
+            return -1  # inside the footage, but no frame maps here: never substitute another
         return cam["first"]
 
     def _global_units_for_local(self, cam: dict, local_frame: int) -> int:
@@ -1230,8 +1380,13 @@ class CutieInitPanel(QWidget):
         self._track_range_btn.setEnabled(can_track)
         self._track_fwd_btn.setEnabled(can_track)
         self._track_bwd_btn.setEnabled(can_track)
-        self._queue_pose_btn.setEnabled(can_track)
-        self._queue_pose_all_btn.setEnabled(can_track)
+        can_pose = can_track and self._native is None
+        self._queue_pose_btn.setEnabled(can_pose)
+        self._queue_pose_all_btn.setEnabled(can_pose)
+        if self._native is not None:
+            for button in (self._queue_pose_btn, self._queue_pose_all_btn, self._finalise_btn):
+                button.setToolTip("Not available on wand-timed captures: run detection on a trial and choose "
+                                  "this segmentation as its bbox source.")
 
     # ------------------------------------------------------------------
     # Interaction — person selector
@@ -1313,7 +1468,8 @@ class CutieInitPanel(QWidget):
 
         # Registers frame + base mask if not already done -- works without
         # SAM2 being available, paint/erase don't need it (see _ensure_encoded).
-        self._ensure_encoded(cam, frame_idx)
+        if not self._ensure_encoded(cam, frame_idx) and self._native is not None:
+            return
 
         radius = self._brush_slider.value()
         if self._active_tool == "paint":
@@ -1359,7 +1515,8 @@ class CutieInitPanel(QWidget):
         frame_idx = self._local_frame_for(cam)
 
         # Encode if needed (lazy, also handles first click after scrub)
-        self._ensure_encoded(cam, frame_idx)
+        if not self._ensure_encoded(cam, frame_idx) and self._native is not None:
+            return
 
         self._set_status("Running SAM2…")
         mask = self._controller.push_point(self._selected_label, x, y, positive)
@@ -1423,15 +1580,16 @@ class CutieInitPanel(QWidget):
 
         # Probe native video resolution so the skeleton overlay scales keypoints
         # (stored at 4K) correctly over the 1920p FrameCache display frames.
-        try:
-            _cap = cv2.VideoCapture(cam["file_path"])
-            _w = int(_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            _h = int(_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            _cap.release()
-            if _w > 0 and _h > 0:
-                self._canvas.set_keypoint_resolution(_w, _h)
-        except Exception:
-            pass
+        if self._native is None:  # else there is no pose overlay to scale
+            try:
+                _cap = cv2.VideoCapture(cam["file_path"])
+                _w = int(_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                _h = int(_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                _cap.release()
+                if _w > 0 and _h > 0:
+                    self._canvas.set_keypoint_resolution(_w, _h)
+            except Exception:
+                pass
 
         if self._sync_table is None:
             # No sync data for this capture -- legacy per-camera-frame
@@ -1671,7 +1829,7 @@ class CutieInitPanel(QWidget):
         if cam is not None:
             self._ensure_encoded(cam, self._local_frame_for(cam))
 
-    def _ensure_encoded(self, cam: dict, frame_idx: int) -> None:
+    def _ensure_encoded(self, cam: dict, frame_idx: int) -> bool:
         """Register the frame + stored base mask with the controller.
 
         Not gated on SAM2 being available: set_image()/set_base_mask()
@@ -1680,15 +1838,17 @@ class CutieInitPanel(QWidget):
         _run_predictions() internally already no-ops the SAM2 half when
         self._controller.available is False.
         """
-        if (
-            self._controller is None
-            or (self._encoded_frame_idx == frame_idx and self._encoded_svid == cam["id"])
-        ):
-            return
+        if self._controller is None:
+            return False
+        if self._encoded_frame_idx == frame_idx >= 0 and self._encoded_svid == cam["id"]:
+            return True
 
-        frame = self._frame_cache.get_frame(cam["file_path"], frame_idx)
+        frame = self._frame(cam, frame_idx)
         if frame is None:
-            return
+            if self._native is not None:
+                self._set_status(self._native_failures.get(
+                    (cam["id"], frame_idx), "The frame is not loaded yet."))
+            return False
 
         self._set_status("Encoding frame…")
         self._controller.set_image(frame)
@@ -1697,6 +1857,7 @@ class CutieInitPanel(QWidget):
         self._encoded_frame_idx = frame_idx
         self._encoded_svid = cam["id"]
         self._set_status("Ready — click to segment")
+        return True
 
     # ------------------------------------------------------------------
     # Display helpers
@@ -1707,7 +1868,7 @@ class CutieInitPanel(QWidget):
         if cam is None:
             return
 
-        frame = self._frame_cache.get_frame(cam["file_path"], frame_idx)
+        frame = self._frame(cam, frame_idx)
         # Prefer live controller mask; fall back to stored DB mask.
         mask = None
         if self._controller and np.any(self._controller.get_mask()):
@@ -1725,6 +1886,9 @@ class CutieInitPanel(QWidget):
                 if not os.path.exists(cam["file_path"])
                 else f"Could not decode frame {frame_idx}"
             )
+            if self._native is not None:
+                msg = "No frame at this time" if frame_idx < 0 else self._native_failures.get(
+                    (cam["id"], frame_idx), "Verifying the video and loading the frame…")
             self._canvas.display(None, message=msg)
         else:
             clicks = self._controller.get_all_clicks() if self._controller else {}
@@ -1742,8 +1906,11 @@ class CutieInitPanel(QWidget):
         if t is None:
             t = (frame_idx - cam["track_first"]) / cam["fps"]
         seg_indicator = " [mask]" if mask is not None else ""
+        frame_text = str(frame_idx)
+        if self._native is not None and frame_idx >= 0:
+            frame_text = describe_frame(self._native.timing, cam["id"], frame_idx, cam["last"] + 1)
         self._frame_label.setText(
-            f"Frame {frame_idx}  ({self._fmt_mmss(t)}){seg_indicator}"
+            f"Frame {frame_text}  ({self._fmt_mmss(t)}){seg_indicator}"
         )
 
     def _refresh_overlay(
@@ -1752,7 +1919,7 @@ class CutieInitPanel(QWidget):
         """Redraw the canvas with *mask* and click markers."""
         if cam is None:
             return
-        frame = self._frame_cache.get_frame(cam["file_path"], frame_idx)
+        frame = self._frame(cam, frame_idx)
         if frame is not None:
             frame = _draw_click_markers(
                 frame, self._controller.get_all_clicks() if self._controller else {}
@@ -1819,7 +1986,7 @@ class CutieInitPanel(QWidget):
         the fallback so untracked frames remain visible.
         """
         ids: list[str] = []
-        if self._seg_init_run_id is not None:
+        if self._seg_init_run_id is not None and not self._init_run_refused:
             ids.append(self._seg_init_run_id)
         if self._seg_run_id is not None and self._seg_run_id != self._seg_init_run_id:
             ids.append(self._seg_run_id)
@@ -1852,6 +2019,10 @@ class CutieInitPanel(QWidget):
         seed = self._local_frame_for(cam)
         mark_start_frame = self._local_frame_for(cam, self._mark_start)
         mark_end_frame = self._local_frame_for(cam, self._mark_end)
+        refusal = self._range_refusal(cam, seed, mark_start_frame, mark_end_frame)
+        if refusal:  # queue neither direction of a refused range
+            self._set_status(refusal)
+            return
 
         queued_any = False
         if seed > mark_start_frame:
@@ -1891,6 +2062,10 @@ class CutieInitPanel(QWidget):
         else:
             first_frame, last_frame = self._local_frame_for(cam, self._mark_start), local_frame
             range_start, range_end = self._mark_start, self._scrubber.value()
+        refusal = self._range_refusal(cam, local_frame, first_frame, last_frame)
+        if refusal:
+            self._set_status(refusal)
+            return
 
         # Warn-but-allow on crossing a planned split point (segmentation-
         # ui-improvements design doc, Issue 4) -- not a hard block, since a
@@ -1934,6 +2109,7 @@ class CutieInitPanel(QWidget):
             last_frame=last_frame,
             direction=direction,
             max_dim=self._frame_cache._max_dim,
+            ledger=None if self._native is None else self._native.ledgers[cam["id"]],
         )
         self._runner.enqueue(job)
         self._refresh_queue_list()
@@ -1972,7 +2148,12 @@ class CutieInitPanel(QWidget):
     def _queue_pose_jobs(self, cameras: list[dict]) -> None:
         """Create and enqueue PoseExtractionJobs for the given cameras."""
         from app.pose.pose_model_gui import prepare_pose_model
+        from posetrak.db.manage_person import person_detection_refusal, persons_ordered_for_seg_run
 
+        run_ids = self._read_run_ids()
+        if run_ids and (refusal := person_detection_refusal(self._conn, run_ids[0])):
+            self._set_status(f"No pose extraction from this segmentation: {refusal}.")
+            return
         pose_model, _reason = prepare_pose_model(self, self._pose_model_combo.currentData())
         refine_hands = self._refine_hands_check.isChecked()
         candidates = self._candidates_check.isChecked() and pose_model.startswith("soma77")
@@ -2008,7 +2189,7 @@ class CutieInitPanel(QWidget):
                 video_path=cam["file_path"],
                 detection_run_id=detection_run_id,
                 seg_quality_run_id=seg_run_id,
-                persons_ordered=list(self._persons),
+                persons_ordered=persons_ordered_for_seg_run(self._conn, seg_run_id),
                 first_frame=self._local_frame_for(cam, self._mark_start),
                 last_frame=self._local_frame_for(cam, self._mark_end),
                 pose_model=pose_model,
@@ -2047,21 +2228,16 @@ class CutieInitPanel(QWidget):
             self._set_status("Detection run not found.")
             return
 
-        from app.pose.finalise import auto_assign_and_finalise, conf_scale_for_model
+        from app.pose.finalise import NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model
         from posetrak.db.manage_person import persons_ordered_for_seg_run
 
-        # Read the ordinal->name mapping from whichever seg run's masks
-        # were actually used (persisted at mask-creation time), not the
-        # live self._persons -- keeps this consistent with gap 2's
-        # RunDetectionDialog path, which has no in-memory self._persons to
-        # fall back on at all. Falls back to self._persons only if no seg
-        # run exists yet here (shouldn't happen -- pose extraction needs
-        # masks -- but avoids a hard crash over a defensive fallback).
+        # The persons of the segmentation whose masks were used. self._persons
+        # names objects too, which never become person sequences.
         run_ids = self._read_run_ids()
-        persons_ordered = (
-            persons_ordered_for_seg_run(self._conn, run_ids[0])
-            if run_ids else list(self._persons)
-        )
+        if not run_ids:
+            self._set_status("No segmentation to take the persons from.")
+            return
+        persons_ordered = persons_ordered_for_seg_run(self._conn, run_ids[0])
 
         try:
             seq_ids = auto_assign_and_finalise(
@@ -2077,7 +2253,7 @@ class CutieInitPanel(QWidget):
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.critical(self, "Finalise Error", str(exc))
             return
-        self._set_status(f"Finalised {len(seq_ids)} person sequence(s).")
+        self._set_status(f"Finalised {len(seq_ids)} person sequence(s)." if seq_ids else NO_PERSON_IN_MASKS)
 
     def _resolve_or_create_detection_run(self, pose_model: str) -> str | None:
         """Return a detection_run_id to write pose results into, or None if cancelled.
@@ -2265,7 +2441,8 @@ class CutieInitPanel(QWidget):
             cam = self._cam_combo.currentData()
             if cam:
                 self._show_frame(self._local_frame_for(cam))
-            self._set_status(f"Pose done — {units_written} frames with keypoints.")
+            nobody = "" if units_written else " No person was found in the masks."
+            self._set_status(f"Pose done — {units_written} frames with keypoints.{nobody}")
         else:
             self._flush_masks()
             self._close_revision()   # a finished propagation job is one saved revision
@@ -2411,9 +2588,9 @@ class CutieInitPanel(QWidget):
         self._conn.execute(
             "INSERT INTO seg_quality_runs "
             "(id, shot_id, trial_id, time_start_s, time_end_s, created_at, "
-            " quality_source, erosion_px) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'cutie-interactive', 5)",
-            (run_id, self._shot_id, self._trial_id, time_start_s, time_end_s, now),
+            " quality_source, erosion_px, frame_identity) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'cutie-interactive', 5, ?)",
+            (run_id, self._shot_id, self._trial_id, time_start_s, time_end_s, now, self._frame_identity),
         )
         self._conn.commit()
         self._seg_init_run_id = run_id
@@ -2448,7 +2625,7 @@ class CutieInitPanel(QWidget):
             # Only changed frames get a row in the revision; a propagation over a range repeats
             # most masks it finds unchanged.
             if mask_at(self._conn, self._seg_init_run_id, svid, fi, self._open_rev) != blob:
-                write_mask(self._conn, self._seg_init_run_id, svid, fi, self._open_rev, blob)
+                self._write_mask(self._conn, self._seg_init_run_id, svid, fi, self._open_rev, blob)
                 written += 1
         self._conn.commit()
         self._db_flush_buffer.clear()

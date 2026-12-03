@@ -18,7 +18,7 @@ import click
 
 from posetrak.cli._output import print_table
 from posetrak.cli.session import _open_session_required, _resolve, capture_group
-from posetrak.db.db import open_registry, resolve_id_prefix
+from posetrak.db.db import matching_ids, open_registry, resolve_id_prefix
 from posetrak.db.manage_capture_object import (
     create_capture_object,
     delete_capture_object,
@@ -35,11 +35,9 @@ def object_group() -> None:
 
 def _marker_body_id(obj: dict, conn, prefix: str) -> str:
     """Resolve a marker body of this session by ID prefix, else copy it in from the registry."""
-    rows = conn.execute(
-        "SELECT id FROM marker_body_definitions WHERE id LIKE ? || '%'", (prefix,)
-    ).fetchall()
+    rows = matching_ids(conn, "marker_body_definitions", prefix)
     if len(rows) == 1:
-        return rows[0][0]
+        return rows[0]
     if len(rows) > 1:
         raise click.ClickException(f"Marker body prefix '{prefix}' is ambiguous in this session.")
     try:

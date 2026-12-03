@@ -1,0 +1,110 @@
+# Whole-take wand timing and trial-range refinement
+
+> **Current normative design:** [wand-predicted-timing-design.md](wand-predicted-timing-design.md) defines the `posetrak.time-map.v2` contract, predicted/unqualified timing by default, and staged run refinement. This note is measurement background; its findings do not certify physical timing accuracy. Frame distances beyond the current ~18 s evidence envelope remain unqualified.
+
+## Goal and evidence boundary
+
+The timing product needs a time estimate for every native video frame throughout a mocap take, including frames where performers hide the wand for many seconds. The estimate carries both a time and a support/reliability description. Direct optical evidence and model prediction are different support kinds; predicted timing through an occlusion is never represented as observed timing. Unknown physical synchronization uncertainty remains explicitly unknown.
+
+The retained capture-009/010/011 traces show that the current affine clock can remain optically self-consistent in selected holdout windows 18-36 seconds from its nearest training window edge in some views. Those residuals are modulo the 12 ms fine pattern and share the same optical signal used to fit the clocks. They are not independent time-error measurements, confidence limits, or proof of physical accuracy. The trials therefore demonstrate feasibility of testing tens-of-seconds holdover, but do not qualify a whole-take prediction envelope. The current trial dataset has no holdout at 40 seconds or beyond; independent stationary-trace experiments are a different setup and cannot fill that evidence gap.
+
+The target is relative multi-camera timing for tracking, especially within short motion windows. A wall-clock origin is not required. A camera's per-frame accuracy estimate must state whether it is observed, predicted within tested distance, or unqualified. Frames outside validated support still receive a candidate time, but the UI and downstream run record must expose that the time is unqualified; software must not silently treat it as reliable or silently remove it.
+
+## Two-stage workflow
+
+### Stage 1: coarse capture-wide timing at ingestion
+
+At capture finalization, the existing non-selecting ingestion job scans the full take sparsely for the wand and decodes a bounded set of signal windows. It fits coarse affine camera clocks, anchored by visible wand ranges near the beginning, end and selected interior stops. The capture-wide configuration maps every indexed frame, even through intervals without LED observations.
+
+For each frame `i`, the estimate is `t_i = a * PTS_i + b`, plus an evidence state and a distance to its nearest validated anchor window. An image-model prediction envelope may be reported only inside a gap/distance range actually tested with held-out windows for that camera mode and reference. The estimate should include anchor IDs, support kind (`observed` or `predicted`), distance-to-anchor, envelope, qualification status and unknown physical-systematic status. The bound is conditional optical/model consistency, not a calibrated physical shutter error bound.
+
+The current sparse selection code selects work; it does not provide support for omitted frames. Capture 009 had roughly 4.8k of 9.3k native frames per camera unselected, primarily because of the base-window and 960-extra-frame budget. A sparse marker/LED scan saw the bank in 87-100% of its 0.25-second samples, which is not proof of visibility between samples. Sparse ingestion must therefore change from “unselected means no observed timing” to a prediction-capable coarse tier; the scan/window budget must place independent anchors across the whole take, with particular attention to long intervals and trial boundaries.
+
+Stage 1 is served in part by the current ingestion hook, analysis storage, candidate qualification and explicit capture selection. The hook does not select, and the current observed-only candidate does not predict a time for every frame. The work remaining is a qualified predicted-support contract, whole-take gap tests and accuracy reporting. Coarse-only results, unresolved PRBS epoch/cycle ambiguity, wrong-cycle recalibration, incompatible camera reference/epoch and contradictory anchor ranges remain refusals. No relaxed gate may convert a rejected clock into a reliable prediction.
+
+### Stage 2: trial-range refinement when tracking runs
+
+When pose or marker tracking is run for a trial, the pipeline has a reason to inspect the exact trial interval more densely. It can analyze LED observations for every frame in the trial range and produce a new, immutable refined configuration. Where full-frame optical timing validates, those frames move from `predicted` to `observed` support. The refined result applies only to its stated trial interval; outside it, the output remains the parent's coarse predictions with their existing qualification limits.
+
+Use a child configuration rather than editing the selected coarse configuration. The child records its immutable parent config ID, capture/video/camera identities, trial ID and per-camera native-frame range, source and mode hashes, refinement algorithm/profile, anchor/evidence identities, and the exact refined coverage. Its full-capture view composes refined observed ranges inside the trial with inherited coarse predicted ranges outside. Configs are immutable and candidates/selections remain historical. A trial-scoped binding (or explicit run input) identifies which refined child is effective for that trial; the capture-level coarse selection is not overwritten. `tracking_runs.sync_config_id` records the effective composed child config used by the run. A later refinement creates another child and another run identity.
+
+Qualification of a refined child is whole-range and multi-camera: all required cameras use compatible frame domains, reference and epoch; coarse evidence resolves the PRBS epoch and fine-cycle aliases; the entire requested trial interval is evaluated frame by frame; contradictions are explicit exclusions/refusals, not repaired by choosing another bank without evidence; and inter-camera relative support is checked across the short windows relevant to fast movement. A tier with only coarse timing remains coarse/predicted. Wrong-cycle recalibration or a frame with unresolved contradictory evidence is not promoted to observed. Accuracy or support beyond the measured anchor/refinement envelope is shown as unqualified.
+
+## Accuracy model and stored support
+
+The existing time-map contract is observed-only. Whole-take estimates require a distinct predicted-support class, such as `predicted`, with a model envelope and validity provenance. Each interval binds the immutable clock model and parent configuration, source video and exact native PTS domain, camera mode, epoch/reference, nearest anchor identities, tested gap distance and algorithm/profile. Store separate interpolation and extrapolation limits only if each has been validated. For gaps longer than the largest validated holdout distance, preserve the affine candidate time but mark the estimate `unqualified`; do not extend a fitted growth curve beyond evidence.
+
+This is a wire and reader contract change. Add a versioned support representation and a capability such as `predicted-time-support-v1`; update Python and C++ parsers, validators, DB import/export/transfer closure and the consumer requirement negotiation together. Old readers must refuse a document containing the new support kind before using any intervals. A capability is not an accuracy certificate. Selection/qualification must require the chosen consumer policy while still allowing the UI to inspect unqualified candidates. Preserve existing observed-only configurations as immutable records; a new qualification produces a new config and never rewrites old candidates or selection history.
+
+Accuracy in the UI means “validated optical/model consistency envelope under the named source, camera mode, reference and anchor geometry,” with distance to the nearest anchor. It is not a probabilistic confidence interval or physical exposure-time bound unless separately qualified with the required sensor/readout calibration and covariance. Unknown systematic and shared-reference uncertainty remains unknown. The UI can show per-frame bands or tiers (`observed`, `predicted within tested envelope`, `unqualified`) and explain the envelope source; it cannot let the user repair or hand-edit a bad timing estimate.
+
+Qualification changes from “observed interval or refused” to whole-take properties:
+
+- valid native frame ledger/PTS domain and camera/source/reference bindings;
+- sufficiently distributed visible anchor windows across the capture, including anchors bracketing the selected trial where possible;
+- leave-one-window-out and held-out-gap tests for each camera/mode, with p50/p95 and maxima, and a maximum qualified gap no greater than the longest tested gap;
+- stable affine-rate estimates under anchor-window omission, no unexplained shared or camera-specific drift, and explicit coarse/fine alias uniqueness;
+- a connected camera graph over the trial, with pairwise relative consistency tested separately from per-camera absolute-to-code residuals;
+- no unsupported inference through chapter/PTS resets, unresolved contradictions or incompatible epochs.
+
+The current measurements are diagnostic: 009 reaches about 35-36 s from a training-window edge; 010 reaches about 18-24 s; 011 reaches about 18-24 s. The 95th-percentile fine phase residuals are often below 1 ms, but maxima reach nearly 6 ms in held-out samples, and leave-one-window-out sometimes becomes ambiguous. The paired relative-phase p95 ranges from about 0.31 to 0.75 ms and is not consistently smaller than either camera's individual residual; maxima reach nearly 6 ms. These diagnostics are derived from the same code and fitted clocks, so they do not establish drift cancellation or a relative accuracy bound. No extrapolation distance should be selected from these numbers alone.
+
+## Contradictions, occlusion and stationary wand behavior
+
+The existing evidence labels contradictory selected frames separately from frames with no usable phase. In 009 camera 04 has 100 isolated contradictory sample frames across about 48 seconds; camera 01 has 13; camera 02 has none. All contradiction intervals in the retained sampled ranges are one native frame long, but sparse sampling cannot establish whether each was a transient one-frame glitch or part of a longer unobserved run. Fine-phase residuals may understate a coarse-symbol contradiction because the fine phase is modulo 12 ms. The whole-take UI and qualification should report contradiction counts, interval locations, fine residual/spread and coarse-cycle disagreement as separate facts. A contradiction in an anchor invalidates or splits predicted support according to a reviewed rule; it cannot be hidden by treating it as an ordinary occlusion.
+
+The real-trial target is a stationary wand with at least one timing bank visible for long stretches, occasionally blocked by performers. Existing full validation uses a stationary-rig path and can fit an affine clock from selected windows. A separate moving-wand analysis demonstrated partial feasibility but is not evidence that the stationary-bench fitter handles real performer occlusions, changing ambient light, partial-bank occlusion, and long visibility gaps. The current capture data's scan samples frequently detect the LEDs, but no 60-second controlled blackout test exists. Qualification must deliberately hide the wand for known 10/20/30-second intervals, retain visible pre/post anchors, and test whether blind gap predictions and re-lock agree without refitting on the held-out signal.
+
+For the tracker use case, the timing target does not need to reacquire a moving wand; it needs to keep the affine time estimate and honest accuracy state while the LEDs are occluded. On return of visibility, the system should compare fresh LED phase against the predicted coarse clock. Agreement may tighten evidence; disagreement must mark the intervening prediction region or affected anchor model invalid/attention-required rather than silently bending the whole clock. The stationary extrinsics workflow remains a separate observed-frame stop-intersection helper.
+
+## Analysis windows and the five-minute ingestion budget
+
+Sparse timing anchors must cover the whole capture rather than cluster at the first few detected stops. Keep the fast marker/LED localization scan, then choose anchor windows by temporal coverage and maximum unvalidated-gap reduction, subject to an explicit decode budget. Preserve windows near both ends and the trial boundaries; allocate remaining windows to the largest gaps, not only to the longest stationary holds. Each camera's plan should report selected/omitted windows and the resulting worst gap. Missing visibility does not count as evidence and must remain predicted or unqualified.
+
+The existing cost study projected approximately 200 seconds for exact indexing plus sparse scan of three 60-second streams, and about 264-292 seconds after selected-window reads, numeric work and reserves. This is already near the five-minute limit and leaves little headroom for full-resolution dense reanalysis. Stage 2 should reuse the decode pass already needed for tracking wherever the frame source exposes exact native full-resolution images: the LED detector needs pixel patches/rows around the LED banks at native resolution, while pose inference may consume resized or cropped frames. The shared producer should tap the full-resolution frame (or original ROI) before downsampling and send timing patches to a bounded worker; do not assume pose tensors retain enough radiometric detail.
+
+If the tracking workflow does not expose native images or exact PTS/frame addresses to a timing tap, a separate trial-range decode is required. The retained study measured decoding at roughly 241-248 native frames/s across three 4K/120 streams and whole-file sparse marker scanning at 190-198 frames/s. A redundant full decode of three one-minute streams can therefore cost on the order of a minute or more even before localization and numeric validation, potentially exceeding the remaining ingestion/tracking headroom. Measure wall time and memory for the shared-pass implementation and the separate-decode fallback; cache by source hash, mode, exact ledger, target geometry and algorithm profile. Cancellation/failure of timing refinement must not corrupt an otherwise valid tracking run or select a partial child config.
+
+## Observation timestamps, edits and reproducible tracking runs
+
+Sequences currently store `pose_observations.timestamp_s` at construction and `pose_observation_sequences.sync_config_id`; `ObservationSequence::get_in_range()` uses those timestamps to form filter steps. A trial-refined clock changes some timestamps by sub-frame amounts and changes camera-relative offsets, which can alter which camera observations land in a filter time window. `pose_observation_edits` are keyed to sequence and frame identity, and `tracking_runs` records the sequence and sync config used.
+
+Three approaches are possible:
+
+| Option | Effect | Edits and reproducibility | Main cost/risk |
+|---|---|---|---|
+| Resolve timestamps from the run's config at observation-load time | Keep stored observations; recompute each camera-frame time before creating the run's in-memory sequence. | Edits remain attached to unchanged sequence/frame identity. Run records the effective child config and sequence ID. `get_in_range()` sees refined time only if it runs on the retimed snapshot. | Reader must accept an explicit run-scoped config different from the sequence's original coarse config and preserve exact frame-index provenance. UI that reads stored timestamps needs separate explicit timing context. |
+| Create a new immutable observation-sequence version with refined timestamps | Persist a new sequence and copy/map observations and eligible edits. | Old sequence/runs remain reproducible; edit carry-forward requires exact frame identity mapping. | Duplicates observation storage and needs sequence lineage, edit-copy policy and atomic multi-camera publication. |
+| Pass a timing config into the tracking run and retime frame groups in the reader | Avoid rewriting sequences; before constructing `ObservationSequence`, reader maps each observation's canonical frame once and attaches the resulting timestamp. | `tracking_runs` pins effective config; edits remain on source sequence. Existing runs are unchanged. `get_in_range()` uses the run-local retimed timestamps. | Requires a new explicit run input and reader/query path; sequence metadata and UI must distinguish stored coarse time from run-effective time. |
+
+Recommend **run-scoped retiming in the reader**, which is option 3 in this table. It matches the workflow in which a refined child is produced for the trial tracking run and avoids rewriting the source sequence or copying human edits. The reader must resolve one timestamp per frame, not per keypoint, validate that the refined child covers the trial and correct cameras, and create the full in-memory observation snapshot before `get_in_range()` partitions it. The run stores the composed child config ID, source sequence ID, and the refinement job/evidence identity. Re-running with a newer child creates a new tracking run; it never relabels the old one. If reproducibility requires preserving the exact retimed input, the run can store a compact input manifest/hash of per-frame mapped times or sufficient immutable config/ledger IDs to regenerate them deterministically.
+
+Near a filter-step boundary, a refined sub-frame shift can move an observation to the neighboring step. Tests must assert this behavior against the exact input timestamps and run config, including camera-order independence, frame-level consistency for every keypoint in the frame, edits staying attached, and replay equality after later configs are selected. No observation should retain the old coarse timestamp silently when a run declares a refined child.
+
+## Rolling shutter is a separate tracker change
+
+A better frame-centre timeline does not by itself correct rolling shutter. Current production tracking stamps a whole video frame once. To use row-dependent timing, the system needs measured camera readout direction and duration, a calibrated relation between sensor row and exposure time for the active mode, verified exposure/integration-centre semantics if exposure intervals matter, and a strict native-coordinate mapping from each observation location to sensor row. It then needs a tracker/marker measurement design that can use different times within one frame (or a validated approximation for a row band), plus new motion tests. Do not feed the image-fitted wand readout parameter into marker timing as though it were independently calibrated shutter time. Keep frame-level retiming and row-time measurement as separate gates.
+
+## Migration and implementation sequence
+
+The predicted support class and parent-child config lineage require coordinated Python/C++ wire changes, schema migration, transfer/cleanup closure, new DB import/storage APIs, consumer capability checks, selection surfaces, and run-scoped reader retiming. Existing observed-only candidates remain immutable and loadable by supported old readers; old readers must reject new predicted support explicitly. Test upgrades on a database copy, keep old configs/sequences/runs unchanged, and never auto-select a child after failed or partial refinement.
+
+Suggested order after review:
+
+1. Capture controlled 60-second stationary takes with visible anchors around blind 10/20/30-second LED occlusions in each camera; verify source PTS and exposure modes.
+2. Freeze the whole-take holdout protocol, measure per-camera affine drift and matched camera-relative residuals, include maximum errors, contradiction intervals and recovery after visibility returns.
+3. Design the versioned predicted support and parent/child configuration contract, capability refusal and per-frame estimate status.
+4. Implement coarse predicted timing at ingestion and its UI/report, retaining the existing non-selecting hook until an explicit selection workflow is reviewed.
+5. Design shared full-resolution frame access for the tracker-range LED tap and measure end-to-end latency/memory against five minutes; retain a bounded separate-decode fallback only if needed.
+6. Implement immutable trial child configs and run-scoped observation retiming, then test `get_in_range()`, edits, run replay and later refinements.
+7. Treat calibrated rolling-shutter/row-dependent tracking as a separate qualification and implementation decision.
+
+## Decisions required before implementation
+
+1. What per-frame displayed accuracy envelope and maximum qualified gap are acceptable for coarse timing, and is unqualified timing allowed to drive a tracking run with a visible warning/status?
+2. What controlled blind-gap dataset (including camera models, exposure settings and 60-second duration) is required before predicted support may be selected?
+3. Should the refined child cover the whole capture by inheriting parent predictions outside the trial, as recommended, or be trial-range only with an explicit parent fallback at run construction?
+4. Should trial binding be an explicit tracking-run input or a stored trial-scoped selected pointer? In either case, the capture-level coarse selection must remain unchanged.
+5. Can the marker/pose pipeline expose exact native PTS and full-resolution frames/ROIs during the existing decode pass, and what latency/memory budget is reserved for LED sampling?
+6. Is run-scoped retiming acceptable as the first sequence integration, with the exact effective sync config stored on every tracking run?
+7. Should rolling-shutter row timing be a later per-camera calibration gate, and which marker measurement pipeline should consume it?

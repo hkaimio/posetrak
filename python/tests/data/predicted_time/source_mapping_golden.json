@@ -1,0 +1,18 @@
+﻿{
+  "spec": "posetrak.sequence-source-mapping-golden.v1",
+  "mapping_cases": [
+    {"id":"verified_unique_source_frame","matches":["video-a:ledger-7:frame-120"],"legacy_sequence":false,"build_time_available":true,"expected":{"usable":true,"source_frame_id":"video-a:ledger-7:frame-120","use_build_time":false,"reason":null}},
+    {"id":"zero_matches_refuses_override","matches":[],"legacy_sequence":false,"build_time_available":true,"expected":{"usable":false,"source_frame_id":null,"use_build_time":false,"reason":"source_mapping_missing"}},
+    {"id":"multiple_matches_refuses_override","matches":["video-a:frame-120","video-b:frame-120"],"legacy_sequence":false,"build_time_available":true,"expected":{"usable":false,"source_frame_id":null,"use_build_time":false,"reason":"source_mapping_ambiguous"}},
+    {"id":"legacy_sequence_keeps_build_time","matches":[],"legacy_sequence":true,"build_time_available":true,"expected":{"usable":true,"source_frame_id":null,"use_build_time":true,"reason":null}},
+    {"id":"legacy_without_build_time_refuses","matches":[],"legacy_sequence":true,"build_time_available":false,"expected":{"usable":false,"source_frame_id":null,"use_build_time":false,"reason":"source_mapping_missing"}}
+  ],
+  "filter_step_case": {
+    "description":"A verified frame retimed from the build timestamp crosses a half-open tracking step boundary; retiming must happen before get_in_range partitions reads.",
+    "intervals_s":[[0.0,1.0],[1.0,2.0]],
+    "stored_build_timestamp_s":1.004,
+    "run_config_timestamp_s":0.998,
+    "expected_build_interval_index":1,
+    "expected_run_interval_index":0
+  }
+}

@@ -1,0 +1,469 @@
+{
+  "spec": "posetrak.predicted-frame-time-golden.v1",
+  "numeric_tolerance_seconds": 1e-09,
+  "frame_cases": [
+    {
+      "id": "observed_frame",
+      "input": {
+        "query_s": 10,
+        "affine_rate": 1,
+        "affine_offset_s": 0.25,
+        "direct_observation": true
+      },
+      "expected": {
+        "time_s": 10.25,
+        "support_kind": "observed",
+        "nearest_anchor_distance_s": 0,
+        "bracketing_gap_s": null,
+        "tested_distance_limit_s": 0,
+        "tested_bracketing_gap_limit_s": null,
+        "reason": null,
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "ordinary_occlusion_inside_gap",
+      "input": {
+        "query_s": 9,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          20
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 10
+      },
+      "expected": {
+        "time_s": 9,
+        "support_kind": "predicted",
+        "nearest_anchor_distance_s": 9,
+        "bracketing_gap_s": 20,
+        "tested_distance_limit_s": 10,
+        "tested_bracketing_gap_limit_s": 20,
+        "reason": null,
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "exact_tested_distance_limit_is_inclusive",
+      "input": {
+        "query_s": 10,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          20
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 10
+      },
+      "expected": {
+        "time_s": 10,
+        "support_kind": "predicted",
+        "nearest_anchor_distance_s": 10,
+        "bracketing_gap_s": 20,
+        "tested_distance_limit_s": 10,
+        "tested_bracketing_gap_limit_s": 20,
+        "reason": null,
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "just_beyond_tested_gap",
+      "input": {
+        "query_s": 10.01,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          20.02
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 11
+      },
+      "expected": {
+        "time_s": 10.01,
+        "support_kind": "unqualified",
+        "nearest_anchor_distance_s": 10.01,
+        "bracketing_gap_s": 20.02,
+        "tested_distance_limit_s": 11,
+        "tested_bracketing_gap_limit_s": 20,
+        "reason": "outside_tested_envelope",
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "before_endpoint_holdout_exact_limit",
+      "input": {
+        "query_s": -5,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          10
+        ],
+        "max_extrapolation_before_s": 5
+      },
+      "expected": {
+        "time_s": -5,
+        "support_kind": "predicted",
+        "nearest_anchor_distance_s": 5,
+        "bracketing_gap_s": null,
+        "tested_distance_limit_s": 5,
+        "tested_bracketing_gap_limit_s": null,
+        "reason": null,
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "before_endpoint_without_holdout",
+      "input": {
+        "query_s": -5,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          10
+        ]
+      },
+      "expected": {
+        "time_s": -5,
+        "support_kind": "unqualified",
+        "nearest_anchor_distance_s": 5,
+        "bracketing_gap_s": null,
+        "tested_distance_limit_s": null,
+        "tested_bracketing_gap_limit_s": null,
+        "reason": "extrapolation_not_tested",
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "contradiction_invalidates_model",
+      "input": {
+        "query_s": 5,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          10
+        ],
+        "model_contradictory": true
+      },
+      "expected": {
+        "refusal_reason": "contradictory_model"
+      }
+    },
+    {
+      "id": "ordinary_occlusion_does_not_invalidate_model",
+      "input": {
+        "query_s": 5,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          10
+        ],
+        "max_interpolation_gap_s": 10,
+        "max_interpolation_anchor_distance_s": 5
+      },
+      "expected": {
+        "time_s": 5,
+        "support_kind": "predicted",
+        "nearest_anchor_distance_s": 5,
+        "bracketing_gap_s": 10,
+        "tested_distance_limit_s": 5,
+        "tested_bracketing_gap_limit_s": 10,
+        "reason": null,
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "pts_reset_requires_new_domain",
+      "input": {
+        "query_s": 2,
+        "affine_rate": 1,
+        "affine_offset_s": 100,
+        "anchors_s": [
+          0,
+          4
+        ],
+        "max_interpolation_gap_s": 4,
+        "max_interpolation_anchor_distance_s": 2,
+        "pts_domain_matches": false
+      },
+      "expected": {
+        "refusal_reason": "pts_domain_mismatch"
+      }
+    },
+    {
+      "id": "new_pts_domain_has_its_own_candidate",
+      "input": {
+        "query_s": 2,
+        "affine_rate": 1,
+        "affine_offset_s": 100,
+        "anchors_s": [
+          0,
+          4
+        ],
+        "max_interpolation_gap_s": 4,
+        "max_interpolation_anchor_distance_s": 2
+      },
+      "expected": {
+        "time_s": 102,
+        "support_kind": "predicted",
+        "nearest_anchor_distance_s": 2,
+        "bracketing_gap_s": 4,
+        "tested_distance_limit_s": 2,
+        "tested_bracketing_gap_limit_s": 4,
+        "reason": null,
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "ambiguous_epoch_refuses_config",
+      "input": {
+        "query_s": 5,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "epoch_state": "ambiguous"
+      },
+      "expected": {
+        "refusal_reason": "epoch_ambiguous"
+      }
+    },
+    {
+      "id": "incompatible_epoch_refuses_config",
+      "input": {
+        "query_s": 5,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "epoch_state": "incompatible"
+      },
+      "expected": {
+        "refusal_reason": "epoch_incompatible"
+      }
+    },
+    {
+      "id": "coarse_only_camera_refuses_fine_timeline",
+      "input": {
+        "query_s": 5,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "model_quality": "coarse_only"
+      },
+      "expected": {
+        "refusal_reason": "coarse_only"
+      }
+    },
+    {
+      "id": "legacy_observed_supported_keeps_legacy_time",
+      "input": {
+        "query_s": 5,
+        "affine_rate": null,
+        "affine_offset_s": null,
+        "legacy_observed_only": true,
+        "legacy_time_s": 5.125,
+        "legacy_frame_supported": true
+      },
+      "expected": {
+        "time_s": 5.125,
+        "support_kind": "observed",
+        "nearest_anchor_distance_s": null,
+        "bracketing_gap_s": null,
+        "tested_distance_limit_s": 0,
+        "tested_bracketing_gap_limit_s": null,
+        "reason": null,
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    },
+    {
+      "id": "legacy_unsupported_frame_stays_unsupported",
+      "input": {
+        "query_s": 5,
+        "affine_rate": null,
+        "affine_offset_s": null,
+        "legacy_observed_only": true,
+        "legacy_time_s": null,
+        "legacy_frame_supported": false
+      },
+      "expected": {
+        "refusal_reason": "legacy_frame_unsupported"
+      }
+    },
+    {
+      "id": "source_mapping_zero_refuses",
+      "input": {
+        "query_s": 1,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "source_match_count": 0
+      },
+      "expected": {
+        "refusal_reason": "source_mapping_missing"
+      }
+    },
+    {
+      "id": "source_mapping_multiple_refuses",
+      "input": {
+        "query_s": 1,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "source_match_count": 2
+      },
+      "expected": {
+        "refusal_reason": "source_mapping_ambiguous"
+      }
+    },
+    {
+      "id": "unknown_uncertainty_is_not_zero",
+      "input": {
+        "query_s": 1,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          2
+        ],
+        "max_interpolation_gap_s": 2,
+        "max_interpolation_anchor_distance_s": 1
+      },
+      "expected": {
+        "time_s": 1,
+        "support_kind": "predicted",
+        "nearest_anchor_distance_s": 1,
+        "bracketing_gap_s": 2,
+        "tested_distance_limit_s": 1,
+        "tested_bracketing_gap_limit_s": 2,
+        "reason": null,
+        "physical_uncertainty": "unknown",
+        "systematic_uncertainty": "unknown"
+      }
+    }
+  ],
+  "pair_cases": [
+    {
+      "id": "pair_requires_its_own_envelope",
+      "camera_a": {
+        "query_s": 10,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          20
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 10
+      },
+      "camera_b": {
+        "query_s": 10,
+        "affine_rate": 1,
+        "affine_offset_s": 0.0002,
+        "anchors_s": [
+          0,
+          20
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 10
+      },
+      "pair_query_s": 5,
+      "joint_anchor_times_s": [],
+      "pair_max_joint_bracketing_gap_s": null,
+      "expected": {
+        "relative_offset_ms": 0.2,
+        "support_kind": "unqualified",
+        "joint_anchor_distance_s": null,
+        "joint_bracketing_gap_s": null,
+        "tested_joint_bracketing_gap_limit_s": null,
+        "reason": "pair_envelope_missing"
+      }
+    },
+    {
+      "id": "pair_joint_gap_exact_limit_is_inclusive",
+      "camera_a": {
+        "query_s": 10,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          20
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 10
+      },
+      "camera_b": {
+        "query_s": 10,
+        "affine_rate": 1,
+        "affine_offset_s": 0.00025,
+        "anchors_s": [
+          0,
+          20
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 10
+      },
+      "pair_query_s": 5,
+      "joint_anchor_times_s": [
+        0,
+        10
+      ],
+      "pair_max_joint_bracketing_gap_s": 10,
+      "expected": {
+        "relative_offset_ms": 0.25,
+        "support_kind": "predicted",
+        "joint_anchor_distance_s": 5,
+        "joint_bracketing_gap_s": 10,
+        "tested_joint_bracketing_gap_limit_s": 10,
+        "reason": null
+      }
+    },
+    {
+      "id": "pair_joint_gap_exceeds_limit_even_when_both_camera_envelopes_pass",
+      "camera_a": {
+        "query_s": 10,
+        "affine_rate": 1,
+        "affine_offset_s": 0,
+        "anchors_s": [
+          0,
+          20
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 10
+      },
+      "camera_b": {
+        "query_s": 10,
+        "affine_rate": 1,
+        "affine_offset_s": 0.0003,
+        "anchors_s": [
+          0,
+          20
+        ],
+        "max_interpolation_gap_s": 20,
+        "max_interpolation_anchor_distance_s": 10
+      },
+      "pair_query_s": 10,
+      "joint_anchor_times_s": [
+        0,
+        20
+      ],
+      "pair_max_joint_bracketing_gap_s": 10,
+      "expected": {
+        "relative_offset_ms": 0.3,
+        "support_kind": "unqualified",
+        "joint_anchor_distance_s": 10,
+        "joint_bracketing_gap_s": 20,
+        "tested_joint_bracketing_gap_limit_s": 10,
+        "reason": "pair_envelope_exceeded"
+      }
+    }
+  ]
+}

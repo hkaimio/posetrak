@@ -1,0 +1,256 @@
+# Offline wand synchronization demonstrator
+
+The `posetrak wand` command analyzes one finalized capture, qualifies its image-derived timing,
+and stores an immutable configuration. Analysis never selects a configuration. This headless
+command lives in `python/posetrak/cli/wand.py`, alongside the other Click capture/session tools;
+its reusable orchestration is `posetrak.analysis.wand_demonstrator`. It changes no reader or wire
+semantics and requires no GUI or capture-control hardware.
+
+## Work on a copy
+
+Every command requires an explicit `--database`; neither the global session option nor its
+environment variable supplies a writable default. Create a directory first, then:
+
+```sh
+posetrak wand scratch-copy --source /data/session.db --database /scratch/session.db
+```
+
+This uses SQLite's read-only backup API, including committed WAL content, without migrating or
+modifying the source. A `.wand-scratch.json` sidecar records the absolute destination and source
+and the initial copy hash. It is provenance, not a security boundary. The database must already
+have the current session schema; use official migrations on a copy when necessary. Existing
+files are refused. Analysis and selection refuse unmarked databases. `--allow-live` explicitly
+bypasses that protection for an operator who intentionally authorizes writes to an existing
+session; it neither changes admission rules nor supplies an implicit path. The recommended
+workflow always uses copies. Summary is read-only and needs no override.
+
+## Analyze
+
+```sh
+posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE \
+  --request request.json --sources sources.json --output /scratch/run \
+  --workers 3 --resource-cap 24
+```
+
+Request and source JSON use the existing capture-wide native adapter contracts, described in
+[Reusable wand integration](../roadmap/features/wand-analysis-contract.md).
+The request specifies the measured target and decode profile plus native camera models and video
+IDs/paths. Relative paths resolve against the request file. Sources bind the same videos to
+camera/chapter IDs, SHA-256, explicit modes and intrinsics. They must agree with the session's
+capture membership and calibration. The command does not guess a target, camera mode or
+calibration from a filename. Native analysis uses the existing bounded camera-worker orchestration,
+then runs numeric exclusion/refit and independent coarse validation in a separate interruptible
+child, followed by pure qualification and the existing validated database importer.
+
+The optional decoder must be a compatible `sync-device` checkout/package providing
+`rigid-wand-row-clock-v2` and `stop-aware-v2`. Install it with
+`pip install /path/to/sync-device` and its dependencies in the Posetrak environment.
+The decoder is imported only when decoding or computing missing validation evidence. Pure
+bundle admission, summary and selection need no decoder. No registry is opened by this command.
+
+To keep the application away from the user's registry, for example when trying a workflow on a
+scratch session, set `POSETRAK_REGISTRY` to a scratch registry file. Both `posetrak` and
+`python -m app.ui.main` use it; the application creates the file if it does not exist. Do not redirect
+`USERPROFILE` for this: with a Python interpreter installed from the Microsoft Store, the analysis
+decode workers of such a process fail ("The handle is invalid" or "Access is denied").
+
+Before decoding, `analyze` loads the capture's stored analyses, because the new result may be
+identical to one of them. An analysis whose timing map has another format cannot be identical: it
+is not compared, and the progress events and the result (`skipped_analyses`) name it. Any other
+unreadable analysis refuses the run as stale inputs.
+
+For authenticated retained artifacts, replace `--request/--sources` with:
+
+```sh
+posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE \
+  --bundle /data/validated-bundle --output /scratch/retained-run
+```
+
+A bundle with existing validation evidence needs no decoding or optimization. Otherwise numeric
+validation is computed from retained traces without reopening the videos for decoding. Source
+media are still verified against their hashes ([file verification](../roadmap/features/video-ingest-index/design.md#verification-of-a-file-on-this-computer)). Outputs must be outside the immutable
+input bundle. A camera failure publishes no database analysis and changes no selection. Existing
+native diagnostics or failed scratch directories remain for diagnosis; retry failed runs with a
+new output directory. There is no automatic recovery that promotes incomplete camera results.
+
+Unchanged reruns reauthenticate source bytes, host mode/intrinsics, artifacts and qualification.
+They reuse the same analysis row, including when a new output directory is used for the same
+bundle. A successful run writes `run.json`, `summary.json` and `summary.txt`. Reuse of a run directory
+requires the same request, sources, complete host bindings and artifact identities; changes are
+reported as stale. New requests need a new output directory. A new valid candidate appends a new
+configuration; older configurations and any existing selection remain unchanged. No source,
+request or artifact is mutated to repair a stale result.
+
+## Create a wand timing in the UI
+
+**Find timing from wand…** in the capture page's Timing step opens **Create wand sync**, which runs the same analysis on the open session. The dialog
+takes a wand target file (or a decode request, whose target and options are used) and builds the
+request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
+JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
+chosen; one file per camera is supported. Files are read completely, because the analysis takes no
+time range. No effective sensor readout time is passed, as the session stores none. The analysis
+directory is created beside the session and must be kept: selecting the result needs it. The
+result is listed under **Details…** of the Timing step; analysis never selects it. An earlier analysis that was not
+compared is named in the result. To keep the application away from the user's registry, set
+`POSETRAK_REGISTRY` as described under [Analyze](#analyze).
+
+## Inspect and select
+
+```sh
+posetrak --json wand summary --database /scratch/session.db --config-id CONFIG
+posetrak wand select --database /scratch/session.db --capture-id CAPTURE \
+  --config-id CONFIG --bundle /scratch/run/validated \
+  --accept-unknown-uncertainty --accept-excluded-intervals
+```
+
+Use the exact bundle path in `run.json` (for retained validation it is the original bundle).
+Selection revalidates the group and returns a JSON receipt listing every excluded frame interval,
+with an exclusive end. `partial` requires both flags; `ready` requires the unknown-uncertainty
+acknowledgement. `needs-attention` cannot be selected. No gate is relaxed.
+
+The summaries name cameras/modes, admission reasons, per-camera observed/unsupported counts by
+reason, excluded intervals, separate common observed spans and their longest continuous length,
+image-derived relative reference and epoch, unknown uncertainty, stage costs and explicit limits.
+A sum of separated common spans is not continuous coverage. Numeric residuals demonstrate internal
+image-timing consistency, not independently measured physical accuracy. UTC, covariance and physical
+systematic uncertainty are not established. No prediction through gaps or extrinsics is supplied.
+
+## Progress, cancellation and exit contract
+
+Progress is JSONL on stderr, with `stage`, optional `capture_id` and per-worker scan/window details.
+Stages include authenticate, decode, clock_validation, qualify, store and complete. Final summary
+is JSON with global `--json`, otherwise readable text. Ctrl-C exits 130; programmatic callers can
+supply `cancelled` and `progress` callbacks. Native workers are cooperatively stopped, then bounded
+force-stopped; validation's child is terminated and reaped. The validation stage reports start/end,
+not optimizer-iteration progress. BLAS/OpenMP pools in that child are bounded to one thread.
+
+Exit codes: 0 completed (including stored needs-attention diagnostics), 1 refused/failed,
+2 CLI usage, 3 stale authenticated inputs, 130 cancelled. Completion is not selection authority;
+inspect qualification status. Failed output writes roll back database admission. Selection is its
+own atomic transaction. A process killed between file receipt and database commit can leave a
+receipt without a row; reuse revalidates and reconstructs admission rather than trusting the receipt.
+
+## Existing consumers and export
+
+`capture_sync_selections` records an explicit capture choice. Existing native consumers do **not**
+automatically resolve that pointer. `SessionReader` consumes the `sync_config_id` explicitly bound
+to an observation sequence/job; its labelled-point, dot and keypoint readers call frame timing once
+per frame, drop unsupported frames and report reasons. The OpenPose loader behaves similarly.
+Policy readers refuse unsupported references/capabilities and legacy-only readers reject policy
+maps. There is no fallback interpolation/extrapolation through excluded frames. Reading the selected
+ID explicitly with `SyncConfigRepository` uses the same production clock implementation in Python
+and C++. Existing UI/setup active-sync discovery still excludes policy configurations. The command
+does not rebind existing detections, sequences or tracker jobs and is not yet a fully connected
+production tracking workflow.
+
+Public session export/import retains the normalized time map, image-derived reference, validation
+manifest and qualification but omits the capture selection pointer. An imported result remains
+unselected until explicitly revalidated and selected against its source artifacts.
+
+## Capture ingestion integration
+
+After capture finalization has complete files/hashes, membership, exact modes and intrinsics, the
+capture ingestion worker can call `analyze` with its explicit session connection, target request,
+source bindings and unique output directory. Schedule once per capture, independently of pose,
+segmentation and Cutie. Bound concurrent captures as well as the one-to-four camera workers and
+aggregate decoder budget; three camera workers with cap 24 is a measured configuration, not an
+unbounded default across simultaneous captures. Run the operation off the UI/database event loop,
+route cancellation and JSON progress, and serialize the short database admission transaction.
+The validation child is sequential after decoding. Its cost and repeated authentication count
+against the whole-operation budget of 300 seconds per minute of take.
+
+The automatic, non-selecting hook is documented in [Capture ingestion](wand-capture-ingestion.md), including bounded retry and restart policy. Automatic selection, who may acknowledge partial coverage/unknown uncertainty, future chapter support, and propagation of the selected ID to downstream jobs remain undecided. Pair query, frame-aligned support and consumer changes are not implemented.
+
+## Wand extrinsics stop selection
+
+`app.setup.box_video.scan_stationary_runs()` is the shared low-level marker scan.
+Each retained sample carries its decoded native-frame ordinal, centroid and exact
+fiducial detections. `find_stationary_windows()` remains the box-calibration
+compatibility view and returns the same midpoint ordinals as before.
+
+`app.setup.wand_extrinsics.select_stationary_stop_intersections()` takes camera run
+bindings (camera/video/index-space identity, scan run, and native frame period), a
+typed `TimeMap`, optional per-camera clock guards, a provisional guard (15 ms by
+default), a minimum guarded duration (0.10 s by default), a minimum camera count
+(three by default), and an explicit set of accepted timing support classes. The
+consumer accepts `observed`, `predicted` and `unqualified` estimates by default when
+they have a usable clock model. Callers may restrict the set. Invalid/unusable clock
+domains, PTS resets/non-monotonic mappings and mismatched video/index-space identities
+remain excluded. It shrinks each interval by its guard and intersects camera subsets.
+Intermediate scan samples establish visual stationarity; they need not each have a
+timestamp. For each overlap midpoint it asks the typed clock for the nearest native
+frame, then verifies source identity, permitted support, run membership, guarded
+membership and the one-local-frame-period selection tolerance. The result records
+the selected `FrameAddress` per camera, pair spread, guard provenance, support-class
+mix per stop, excluded runs and a deduplicated physical-stop count. Support totals are
+available by camera subset. Unknown tested bounds use the labelled provisional guard;
+they are not represented as measured physical accuracy.
+
+The 013 v2 replay compared same-native-frame clock estimates against prototype frame
+edges and measured a 0 ms median offset for all four cameras (maximum absolute
+floating-point difference below 1.2e-10 ms). The apparent 0.20 s mismatch was a legacy
+prototype merge defect: selector interval 520.445-520.566 s matches raw prototype
+intersection 520.445-520.616 s, but that old merge dropped it and reported the next
+interval at 520.646-520.766 s. With all three model-backed support classes accepted,
+the typed selector returns 28 four-camera and 35 01/03/04 stops, versus 47 / 55 legacy
+prototype results (50 / 59 raw intersections). Every selected stop matches a raw
+prototype intersection after accounting for the 50 ms endpoint extension; none are
+selector-only. The 22 / 24 raw intersections not selected fall below the selector's
+100 ms minimum when that unobserved extension is removed. The apparent 0.20 s
+mismatch came from the old prototype merge dropping a valid interval. The current
+selector's four-camera and 01/03/04 stop sets were assembled and solved in scratch from
+exact native PTS. The camera-1 frame is the world gauge and the characterized 0.141 m
+anchor marker fixes scale; other marker corners are free per-stop groups in
+`run_calibration`.
+
+The 28-stop four-camera solve admitted all selected stops; the 35-stop 01/03/04
+selection admitted 34 exact images and rejected one image without the target marker.
+The primary four-camera baselines were 2.639, 3.644, 1.360, 4.628, 1.846 and 4.699 m
+for pairs 01/02, 01/03, 01/04, 02/03, 02/04 and 03/04. Across primary, alternate and
+half-train splits, four-camera baseline changes stayed below 0.7%; held-out
+reprojection p95 stayed at or below 4.43 px. The three-camera primary split had a
+single held-out outlier at stop 21 (12.29 px in camera 03 and 6.54 px in camera 04);
+the alternate split trains on it and its held-out p95 values are 2.20 / 2.50 / 2.17 px.
+The evidence localizes the issue to that stop but cannot distinguish corner detection,
+wand motion/flex or model uncertainty. Tape comparisons are within -4.74% to +4.42%
+for measured pairs. Camera intrinsics remain provisional model-level Hero13 Linear
+values, and the 15 ms guard is not an independently measured timing bound. These
+scratch results do not add a production solve or persistence workflow.
+
+Synthetic tests cover support-class acceptance/refusal, boundary erosion, unsupported
+frames, source identity, resets, changing camera subsets and one-frame offsets.
+## Trial refinement
+
+Select the capture wand config before refining a trial. Make a scratch copy if
+working with a test session. Then run the dedicated optical pass:
+
+```text
+posetrak wand refine --database scratch.db --trial TRIAL --parent PARENT \
+    --request request.json --sources sources.json --output refinement-bundle \
+    --workers 4 --resource-cap 24
+posetrak --session scratch.db trial sync set TRIAL CHILD --reason "Trial optical pass"
+posetrak --session scratch.db trial sync show TRIAL
+posetrak --session scratch.db trial sync history TRIAL
+```
+
+For a capture time range, replace the trial flag with capture ID, start and end.
+The range is expressed on the parent shared timeline. Selection uses native
+presentation timestamps and separates clock domains. The second pass samples
+every requested ordinal. Container decoding may read outside the selected
+range to enumerate source identities or reach the optical samples.
+
+The analyser validates its clock and epoch from the measured data. Publication
+compares the fit with the parent at native frames and checks relative offsets
+over common time. The parent clock supplies the issued timestamps. A new
+observation qualifies only when the measured residual and parent displacement
+fit inside the existing observed timing gate. The child stores replacement
+observed spans and inherits the parent's remaining intervals and tested limits.
+Parent and sequence rows stay immutable. The artifact bundle records the
+independent fit.
+
+Refine returns the child ID. Add the set-effective flag to move the trial
+pointer atomically at publication, or use the separate set command above.
+Writes to an unmarked session require explicit live-write authorization.
+Tracking uses the trial pointer unless the run supplies an explicit sync
+configuration. Transfer copies the sparse child and its parent but leaves the
+destination pointer unset.

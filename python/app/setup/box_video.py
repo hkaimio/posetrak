@@ -154,12 +154,41 @@ class _Cam:
     intrinsics_calibration_id: str | None
 
 
+@dataclass(frozen=True)
+class StationarySample:
+    """One native decoded frame sampled by the stationary scan."""
+
+    frame_idx: int
+    detections: tuple[FiducialDetection, ...]
+    centroid: tuple[float, float]
+
+
+@dataclass(frozen=True)
+class StationaryRun:
+    """A contiguous stationary run, retaining every sampled detection and frame identity."""
+
+    samples: tuple[StationarySample, ...]
+
+    @property
+    def first_frame(self) -> int:
+        return self.samples[0].frame_idx
+
+    @property
+    def last_frame(self) -> int:
+        return self.samples[-1].frame_idx
+
+    @property
+    def representative_frame(self) -> int:
+        # The historical box scan selects the lower middle of an even-length run.
+        return self.samples[(len(self.samples) - 1) // 2].frame_idx
+
+
 # ---------------------------------------------------------------------------
 # Stationary windows
 # ---------------------------------------------------------------------------
 
 
-def find_stationary_windows(
+def scan_stationary_runs(
     video_path: str,
     make_detector: Callable[[], MarkerRigDetector],
     start_frame: int,
@@ -169,8 +198,8 @@ def find_stationary_windows(
     min_run_samples: int = 3,
     progress: Callable[[str], None] = lambda _msg: None,
     workers: int | None = None,
-) -> list[int]:
-    """Frames in the middle of each run where the box's detected corners barely move.
+) -> list[StationaryRun]:
+    """Return stationary runs with native frame identities and their detections.
 
     Motion is measured on the detected marker corners themselves rather than a
     generic blur proxy: the detector whose output is needed anyway decides. A
@@ -190,15 +219,16 @@ def find_stationary_windows(
     done = 0
     lock = threading.Lock()
 
-    def scan_chunk(i: int) -> list[tuple[int, np.ndarray]]:
+    def scan_chunk(i: int) -> list[StationarySample]:
         nonlocal done
         detector = make_detector()
-        found: list[tuple[int, np.ndarray]] = []
+        found: list[StationarySample] = []
         for frame_idx, img in iter_frames(video_path, bounds[i], bounds[i + 1], step=sample_stride):
             dets = detector.detect(img, video_id="__scan__", frame_idx=frame_idx)
             if dets:
                 pts = np.array([[c.px, c.py] for d in dets for c in d.corners], dtype=np.float64)
-                found.append((frame_idx, pts.mean(axis=0)))
+                centre = pts.mean(axis=0)
+                found.append(StationarySample(frame_idx, tuple(dets), (float(centre[0]), float(centre[1]))))
         with lock:
             done += 1
             progress(f"Scanning for stationary windows: {100 * done // n_chunks}%")
@@ -207,21 +237,82 @@ def find_stationary_windows(
     with ThreadPoolExecutor(max_workers=n_chunks) as pool:
         samples = [s for chunk in pool.map(scan_chunk, range(n_chunks)) for s in chunk]
 
-    runs: list[int] = []
+    def common_marker_corner_motion(previous: StationarySample, current: StationarySample) -> float | None:
+        """Median pixel displacement for marker corners seen in both samples."""
+        def corners_by_marker(sample: StationarySample) -> dict[tuple[str, str], dict[int, np.ndarray]]:
+            result: dict[tuple[str, str], dict[int, np.ndarray]] = {}
+            for detection in sample.detections:
+                marker_id = str(getattr(detection, "marker_id", ""))
+                marker_type = str(getattr(detection, "marker_type", "aruco"))
+                if not marker_id:
+                    continue
+                points: dict[int, np.ndarray] = {}
+                for corner in detection.corners:
+                    corner_index = getattr(corner, "corner_index", None)
+                    if corner_index is not None:
+                        points[int(corner_index)] = np.asarray([corner.px, corner.py], dtype=np.float64)
+                if len(points) == 4:
+                    result[(marker_type, marker_id)] = points
+            return result
+
+        before = corners_by_marker(previous)
+        after = corners_by_marker(current)
+        displacements = [
+            float(np.linalg.norm(before[key][corner] - after[key][corner]))
+            for key in before.keys() & after.keys()
+            for corner in before[key].keys() & after[key].keys()
+        ]
+        return float(np.median(displacements)) if displacements else None
+
+    runs: list[StationaryRun] = []
     run_start = None
+    stationary_edges = 0
+
+    def finish_run(end: int) -> None:
+        nonlocal run_start, stationary_edges
+        if run_start is not None and stationary_edges >= min_run_samples - 1:
+            runs.append(StationaryRun(tuple(samples[run_start:end])))
+        run_start = None
+        stationary_edges = 0
+
     for i in range(1, len(samples)):
-        gap = (samples[i][0] - samples[i - 1][0]) > sample_stride * 1.5
-        moved = np.inf if gap else np.linalg.norm(samples[i][1] - samples[i - 1][1])
+        gap = (samples[i].frame_idx - samples[i - 1].frame_idx) > sample_stride * 1.5
+        if gap:
+            finish_run(i)
+            continue
+        moved = common_marker_corner_motion(samples[i - 1], samples[i])
+        if moved is None:
+            # Without shared marker identity, movement cannot be ruled out.
+            # Close the run conservatively; the next comparable edge may start
+            # a new one at the current sample.
+            finish_run(i)
+            continue
         if moved <= max_centroid_move_px:
             if run_start is None:
                 run_start = i - 1
+            stationary_edges += 1
         else:
-            if run_start is not None and (i - run_start) >= min_run_samples:
-                runs.append(samples[(run_start + i - 1) // 2][0])
-            run_start = None
-    if run_start is not None and (len(samples) - run_start) >= min_run_samples:
-        runs.append(samples[(run_start + len(samples) - 1) // 2][0])
+            finish_run(i)
+    finish_run(len(samples))
     return runs
+
+
+def find_stationary_windows(
+    video_path: str,
+    make_detector: Callable[[], MarkerRigDetector],
+    start_frame: int,
+    end_frame: int,
+    sample_stride: int = 6,
+    max_centroid_move_px: float = 6.0,
+    min_run_samples: int = 3,
+    progress: Callable[[str], None] = lambda _msg: None,
+    workers: int | None = None,
+) -> list[int]:
+    """Compatibility view used by box calibration: midpoint frame of each run."""
+    return [run.representative_frame for run in scan_stationary_runs(
+        video_path, make_detector, start_frame, end_frame, sample_stride,
+        max_centroid_move_px, min_run_samples, progress, workers,
+    )]
 
 
 def _detect_windows(
@@ -334,14 +425,12 @@ def load_capture_cameras(conn: sqlite3.Connection, capture_id: str) -> tuple[lis
         ).fetchone()
         if sync_cfg is None:
             raise BoxVideoError("The capture has no sync configuration; synchronise the videos first")
-        points = [
-            SyncPoint(camera_instance_id="", shot_video_id=r["shot_video_id"],
-                      video_frame=r["video_frame"], timestamp_s=r["timestamp_s"])
-            for r in conn.execute(
-                "SELECT shot_video_id, video_frame, timestamp_s FROM sync_points "
-                "WHERE sync_config_id = ?", (sync_cfg["id"],),
-            )
-        ]
+        from posetrak.db.sync_repository import SyncConfigRepository
+        legacy_timing = SyncConfigRepository(conn).load_legacy(
+            sync_cfg['id'],
+            consumer='Box-video OpenCV decoder',
+        )
+        points = list(legacy_timing.anchors)
         unsynced = [c.label for c in cams if not any(p.shot_video_id == c.video_id for p in points)]
         if unsynced:
             raise BoxVideoError(f"No sync points for camera(s): {', '.join(unsynced)}")

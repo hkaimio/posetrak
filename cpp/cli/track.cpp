@@ -27,6 +27,7 @@
 #include "posetrak/tracking/multi_person_tracker.hpp"
 #include "posetrak/tracking/tracker.hpp"
 #include "posetrak/tracking/tracklet_assignment.hpp"
+#include "posetrak/version.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -34,6 +35,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -972,21 +974,19 @@ static void mark_runs_failed(std::string const& db_path, std::vector<std::string
     }
 }
 
-static int run_track_from_db(std::string const& db_path, std::string const& sequence_id,
-                             std::string const& skeleton_id, std::string const& config_id,
-                             std::string const& output_dir, bool verbose, bool quiet,
-                             bool smooth_output, bool debug_output, bool debug_init,
-                             double min_confidence, int person_id,
-                             std::vector<std::string> const& active_joint_groups,
-                             double override_start_time = std::numeric_limits<double>::quiet_NaN(),
-                             double override_end_time = std::numeric_limits<double>::quiet_NaN(),
-                             std::optional<Eigen::Vector3d> const& seed_position = std::nullopt,
-                             int trace_assignment_start = -1, int trace_assignment_end = -1,
-                             std::string const& seg_run_id = "", int seg_mask_label = 0,
-                             std::string const& tracklet_assignments_path = "",
-                             int seg_revision = -1, std::string const& kp_choice_model_path = "",
-                             double kp_confidence_scale = 5.0,
-                             std::string const& kp_choice_dump_path = "") {
+static int run_track_from_db(
+    std::string const& db_path, std::string const& sequence_id, std::string const& skeleton_id,
+    std::string const& config_id, std::string const& output_dir, bool verbose, bool quiet,
+    bool smooth_output, bool debug_output, bool debug_init, double min_confidence, int person_id,
+    std::vector<std::string> const& active_joint_groups,
+    double override_start_time = std::numeric_limits<double>::quiet_NaN(),
+    double override_end_time = std::numeric_limits<double>::quiet_NaN(),
+    std::optional<Eigen::Vector3d> const& seed_position = std::nullopt,
+    int trace_assignment_start = -1, int trace_assignment_end = -1,
+    std::string const& seg_run_id = "", int seg_mask_label = 0,
+    std::string const& tracklet_assignments_path = "", int seg_revision = -1,
+    std::string const& kp_choice_model_path = "", double kp_confidence_scale = 5.0,
+    std::string const& kp_choice_dump_path = "", std::string const& sync_config_id = "") {
     std::vector<std::string> run_ids;  // runs to mark failed when tracking throws
     try {
         // The mask gate reads every mask at one revision, fixed here before anything else so a
@@ -1011,6 +1011,7 @@ static int run_track_from_db(std::string const& db_path, std::string const& sequ
 
         BuildPersonContextOptions opts;
         opts.db_path = db_path;
+        opts.sync_config_id = sync_config_id;
         opts.min_confidence = min_confidence;
         opts.active_joint_groups = active_joint_groups;
         opts.override_start_time = override_start_time;
@@ -1036,12 +1037,15 @@ static int run_track_from_db(std::string const& db_path, std::string const& sequ
         std::unique_ptr<SessionReader> seg_mask_reader;
         std::unordered_map<int, std::string> camera_shot_video_ids;
         TrackletMaskState tracklet_mask_state;
+        // Assignment steps that read masks, and those holding two or more frames of a camera.
+        int mask_steps = 0;
+        int mask_steps_with_several_frames = 0;
         if (!seg_run_id.empty() && seg_mask_label > 0) {
             seg_mask_subject_config.seg_run_id = seg_run_id;
             seg_mask_subject_config.mask_label = seg_mask_label;
             seg_mask_reader = std::make_unique<SessionReader>(db_path);
-            camera_shot_video_ids =
-                seg_mask_reader->load_camera_shot_video_ids(ctx->sync_config_id);
+            camera_shot_video_ids = seg_mask_reader->load_camera_shot_video_ids(
+                ctx->sync_config_id, ctx->full_sequence_id);
             ctx->result_writer->record_segmentation(seg_run_id, seg_mask_label, seg_revision);
             if (!quiet) {
                 fmt::print("Segmentation: {} label {} revision {}\n", seg_run_id, seg_mask_label,
@@ -1124,41 +1128,46 @@ static int run_track_from_db(std::string const& db_path, std::string const& sequ
                     trace.start_frame = trace_assignment_start;
                     trace.end_frame = trace_assignment_end;
 
-                    // This step's segmentation masks, one per camera with candidates,
-                    // decoded fresh every step at the run's pinned revision
-                    // (segmentation-mask-dot-assignment-design.md §5: no cached
-                    // derivative to go stale when a segmentation is re-edited). Each
-                    // camera's own first candidate's frame_idx stands in for "this
-                    // camera's native frame this step" -- candidates within one bucket
-                    // window are already expected to share a frame_idx in the normal
-                    // one-tracker-step-per-video-frame case.
-                    std::unordered_map<int, DecodedSegMask> seg_masks_by_camera;
+                    // This step's segmentation masks, one per video frame a camera has
+                    // candidates from, decoded fresh every step at the run's pinned
+                    // revision (segmentation-mask-dot-assignment-design.md §5: no cached
+                    // derivative to go stale when a segmentation is re-edited). A step can
+                    // hold two frames of a camera, and a candidate is only comparable with
+                    // the mask of its own frame.
+                    SegMasksByFrame seg_masks_by_frame;
                     if (seg_mask_reader) {
+                        bool several_frames = false;
                         for (auto const& [camera_id, cam_candidates] : candidates_by_camera) {
-                            if (cam_candidates.empty())
-                                continue;
                             auto const svid_it = camera_shot_video_ids.find(camera_id);
                             if (svid_it == camera_shot_video_ids.end() || svid_it->second.empty())
                                 continue;
-                            auto blob = seg_mask_reader->load_seg_mask_blob(
-                                seg_run_id, svid_it->second, cam_candidates.front().frame_idx,
-                                seg_revision);
-                            if (!blob.has_value())
-                                continue;
-                            DecodedSegMask mask;
                             auto const cam_it = ctx->cameras_by_id.find(camera_id);
                             if (cam_it == ctx->cameras_by_id.end())
                                 continue;
-                            mask.native_w = cam_it->second.intrinsics().width;
-                            mask.native_h = cam_it->second.intrinsics().height;
-                            if (decode_seg_mask(*blob, mask))
-                                seg_masks_by_camera[camera_id] = std::move(mask);
+                            std::set<int> frames;
+                            for (auto const& candidate : cam_candidates)
+                                frames.insert(candidate.frame_idx);
+                            several_frames = several_frames || frames.size() > 1;
+                            for (int const frame : frames) {
+                                auto blob = seg_mask_reader->load_seg_mask_blob(
+                                    seg_run_id, svid_it->second, frame, seg_revision);
+                                if (!blob.has_value())
+                                    continue;
+                                DecodedSegMask mask;
+                                mask.native_w = cam_it->second.intrinsics().width;
+                                mask.native_h = cam_it->second.intrinsics().height;
+                                if (decode_seg_mask(*blob, mask))
+                                    seg_masks_by_frame[{camera_id, frame}] = std::move(mask);
+                            }
                         }
+                        ++mask_steps;
+                        if (several_frames)
+                            ++mask_steps_with_several_frames;
                     }
 
                     auto assignment = resolve_shared_dot_assignment(
                         subjects, candidates_by_camera, ctx->tracker_config, step, t_effective,
-                        &trace, seg_masks_by_camera, &tracklet_mask_state,
+                        &trace, seg_masks_by_frame, &tracklet_mask_state,
                         &tracklet_assignments.assignments);
                     frame_step_profile::add_dot_assignment_total_ms(
                         Ms(Clock::now() - t_assign0).count());
@@ -1178,6 +1187,11 @@ static int run_track_from_db(std::string const& db_path, std::string const& sequ
         }
 
         finalize_person_context(*ctx, smooth_output, quiet, verbose);
+        if (!quiet && seg_mask_reader && ctx->tracker_config.dot_seg_mask_enabled) {
+            fmt::print("Mask gate: {} of {} assignment steps held two or more frames of a camera\n",
+                       mask_steps_with_several_frames, mask_steps);
+        }
+
         dot_predict_profile::print_summary();
         frame_step_profile::print_summary(dot_predict_profile::snapshot().sigma_gen_ms +
                                           dot_predict_profile::snapshot().predict_loop_ms +
@@ -1218,12 +1232,13 @@ static int run_multi_person_track_from_db(
     std::string const& db_path, std::vector<PersonSpec> const& specs, std::string const& output_dir,
     bool verbose, bool quiet, bool smooth_output, bool debug_output, bool debug_init,
     double min_confidence, std::vector<std::string> const& active_joint_groups,
-    double override_start_time, double override_end_time,
+    double override_start_time, double override_end_time, std::string const& sync_config_id,
     std::string const& kp_choice_model_path = "", double kp_confidence_scale = 5.0) {
     std::vector<std::string> run_ids;  // runs to mark failed when tracking throws
     try {
         BuildPersonContextOptions opts;
         opts.db_path = db_path;
+        opts.sync_config_id = sync_config_id;
         opts.min_confidence = min_confidence;
         opts.active_joint_groups = active_joint_groups;
         opts.override_start_time = override_start_time;
@@ -1291,6 +1306,7 @@ static int run_multi_person_track_from_db(
 int main(int argc, char* argv[]) {
     CLI::App app{"Posetrak - Motion Capture Tracker"};
     app.require_subcommand(1);
+    app.set_version_flag("--version", version_string());
 
     // ---- 'track' subcommand ---------------------------------------------
     auto* track_cmd = app.add_subcommand("track", "Run the UKF tracker on a capture sequence.");
@@ -1306,6 +1322,7 @@ int main(int argc, char* argv[]) {
     std::string db_sequence_id;
     std::string db_skeleton_id;
     std::string db_config_id;
+    std::string db_sync_config_id;
     std::string db_output_dir = "tracking_output";
     double db_min_confidence = 0.1;
     int db_person_id = 0;
@@ -1353,6 +1370,9 @@ int main(int argc, char* argv[]) {
                           "Pose observation sequence ID (required with --session-db)");
     track_cmd->add_option("--skeleton", db_skeleton_id, "Skeleton ID");
     track_cmd->add_option("--tracker-config", db_config_id, "Tracker config ID");
+    track_cmd->add_option(
+        "--sync-config", db_sync_config_id,
+        "Immutable timing config for this run (defaults to the sequence's build-time config)");
     track_cmd->add_option("--output-dir", db_output_dir,
                           "Output directory for DB mode (default: tracking_output)");
     track_cmd->add_option("--min-confidence", db_min_confidence,
@@ -1498,7 +1518,7 @@ int main(int argc, char* argv[]) {
             return run_multi_person_track_from_db(
                 db_path, specs, db_output_dir, verbose, quiet, smooth_output, debug_output,
                 debug_init, db_min_confidence, db_active_joint_groups, db_start_time, db_end_time,
-                db_kp_choice_model, db_kp_confidence_scale);
+                db_sync_config_id, db_kp_choice_model, db_kp_confidence_scale);
         } else if (!db_path.empty()) {
             // DB mode: validate required DB args
             if (db_sequence_id.empty() || db_skeleton_id.empty() || db_config_id.empty()) {
@@ -1523,7 +1543,7 @@ int main(int argc, char* argv[]) {
                 db_active_joint_groups, db_start_time, db_end_time, seed_position,
                 db_trace_assignment_start, db_trace_assignment_end, db_seg_run_id,
                 db_seg_mask_label, db_tracklet_assignments, db_seg_revision, db_kp_choice_model,
-                db_kp_confidence_scale, db_kp_choice_dump);
+                db_kp_confidence_scale, db_kp_choice_dump, db_sync_config_id);
         } else {
             if (track_config.empty()) {
                 fmt::print(stderr, "Error: config file required when not using --session-db\n");

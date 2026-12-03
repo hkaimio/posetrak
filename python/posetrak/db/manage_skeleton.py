@@ -214,6 +214,12 @@ def seed_default_skeletons(conn: sqlite3.Connection) -> list[str]:
     return ids
 
 
+def skeleton_yaml(conn: sqlite3.Connection, skeleton_id: str) -> str | None:
+    """The YAML of a skeleton, or None if there is no such skeleton."""
+    row = conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone()
+    return row[0] if row else None
+
+
 def list_skeletons(registry: sqlite3.Connection) -> list[sqlite3.Row]:
     """Return all skeleton rows from the registry, ordered by creation time.
 
@@ -267,6 +273,14 @@ def skeletons_with_newer_version(rows) -> set[str]:
         return False
 
     return {r["id"] for r in rows if has_same_name_descendant(r["id"], r["name"])}
+
+
+def session_skeleton_labels(session: sqlite3.Connection) -> dict[str, str]:
+    """{skeleton id: picker label} of the skeletons in a session."""
+    # parent_id/created_at feed skeleton_picker_labels()'s disambiguation and
+    # "newer version exists" flag.
+    return skeleton_picker_labels(session.execute(
+        "SELECT id, name, parent_id, created_at FROM skeletons").fetchall())
 
 
 def skeleton_picker_labels(rows) -> dict[str, str]:

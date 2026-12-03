@@ -106,6 +106,7 @@ from posetrak.db.manage_config import (
     edit_config,
     list_configs,
 )
+from posetrak.db.calibrations import UseRefused, use_calibration
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.import_sync_json import import_sync_json
 from posetrak.db.import_pose_json import import_pose_json
@@ -1627,7 +1628,15 @@ def _cmd_extrinsics_import(args: argparse.Namespace) -> int:
         )
         if getattr(args, "shot", None):
             shot_id = _resolve(session_conn, "captures", args.shot)
-            set_capture_extrinsics(session_conn, shot_id, result.extrinsic_calibration_id)
+            try:
+                use_calibration(
+                    session_conn, shot_id, result.extrinsic_calibration_id,
+                    cameras_not_moved=args.cameras_not_moved, replace=args.replace,
+                    allow_provisional=args.allow_provisional)
+            except UseRefused as exc:
+                raise UseRefused(exc.code, (
+                    f"{exc}. The calibration {result.extrinsic_calibration_id} is stored in "
+                    f"the session; the capture is unchanged")) from exc
     except Exception as exc:  # noqa: BLE001
         print(f"Error importing extrinsics: {exc}", file=sys.stderr)
         session_conn.close()
@@ -1767,6 +1776,9 @@ def _cmd_shot_add_video(args: argparse.Namespace) -> int:
             args.last_frame,
             args.fps,
         )
+    except ValueError as exc:  # an unresolved id, or an unsupported picture orientation
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     finally:
         session_conn.close()
 
@@ -2273,6 +2285,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--method", default="pose2sim", metavar="S")
     p.add_argument("--shot", default=None, metavar="UUID",
                    help="captures.id to link after import (sets extrinsic_calibration_id)")
+    p.add_argument("--cameras-not-moved", action="store_true",
+                   help="confirm that the cameras have not moved since the calibration was made")
+    p.add_argument("--replace", action="store_true",
+                   help="replace the calibration the capture uses")
+    p.add_argument("--allow-provisional", action="store_true",
+                   help="confirm that an unverified lens calibration may be used")
 
     # -------------------------------------------------------------------------
     # capture topic (formerly shot)

@@ -27,7 +27,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from app.setup.extrinsics_solver import CamCalibState
-from posetrak.calibration.session_cameras import load_camera_states, load_sync_table
+from posetrak.calibration.session_cameras import frame_range, load_camera_states, load_run_timing
 from posetrak.markers.bones import BodyPose, fit_bones, marker_observations, marker_track_with_cameras
 from posetrak.markers.catalog import MarkerModule, Slot
 from posetrak.markers.reference import bone_frame, rest_bones
@@ -96,7 +96,7 @@ def open_context(
 ) -> CalibrationContext:
     """Everything the per-window steps need, for one capture."""
     states = load_camera_states(conn, shot_id)
-    sync_table, svid_by_cam = load_sync_table(conn, shot_id)
+    sync_table, svid_by_cam = load_run_timing(conn, detection_run_id)
     native = {
         r["id"]: (r["w"], r["h"]) for r in conn.execute(
             "SELECT cv.id, COALESCE(ic.image_width, cm.width_px) AS w, COALESCE(ic.image_height, cm.height_px) AS h "
@@ -120,10 +120,10 @@ def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples:
     for cam_id, svid in ctx.svid_by_cam.items():
         if cam_id not in ctx.states:
             continue
-        lo, hi = ctx.sync_table.lookup(t0, svid), ctx.sync_table.lookup(t1, svid)
-        if lo is None or hi is None:
+        frames = frame_range(ctx.sync_table, svid, t0, t1)
+        if frames is None:
             continue
-        tracklets = collect_tracklets(ctx.conn, ctx.detection_run_id, svid, lo, hi)
+        tracklets = collect_tracklets(ctx.conn, ctx.detection_run_id, svid, *frames)
         filtered[cam_id], _ = filter_tracklets(tracklets, svid, ctx.masks)
     groups, _ = build_groups(filtered, ctx.states, ctx.sync_table, ctx.svid_by_cam, 5, 3.0, 6.0, 1.5)
     out = []

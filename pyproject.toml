@@ -34,9 +34,10 @@ dependencies = [
 posetrak    = "posetrak.cli.main:main"
 posetrak-db = "posetrak.cli.main:main"   # backwards-compatible alias
 posetrak-ui = "app.ui.main:main"
-posetrak-setup = "app.setup.main:main"  # backwards-compat alias
+posetrak-setup = "app.ui.main:setup_main"  # alias of posetrak-ui
 posetrak-pose = "app.pose.cli:main"
 posetrak-mcp = "app.mcp.server:main"
+posetrak-capture = "pipeline.capture.cli:main"
 
 [build-system]
 requires = ["setuptools>=42"]
@@ -47,13 +48,16 @@ where = ["python"]
 
 [tool.setuptools.package-data]
 "posetrak.data.skeletons" = ["*.yaml", "layers/*.yaml", "layers/marker-sets/*.yaml"]
+"posetrak.sync" = ["schemas/*.json"]
 "posetrak.db.sql" = ["*.sql", "migrations/*.sql"]
+"pipeline.capture" = ["web/*", "web/vendor/*"]
 "posetrak.data.licences" = ["*.txt"]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "jsonschema>=4.0",
 ]
 segmentation = [
     # Pin torch so uv picks the CUDA 12.6 wheel via [tool.uv.sources] above
@@ -83,6 +87,19 @@ tools = [
 ]
 mcp-server = [
     "mcp>=1.0",
+]
+capture = [
+    # Remote capture control daemon (python/pipeline/capture). The camera
+    # libraries are imported lazily, so the daemon's configuration, event log
+    # and fake-camera tests run without them.
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "websockets>=12",
+    "httpx>=0.27",
+    "open-gopro>=0.22",
+    "bleak>=0.22",
+    "qrcode>=7.4",
+    "zeroconf>=0.132",
 ]
 usd = [
     "usd-core>=24.0",
@@ -116,3 +133,4 @@ override-dependencies = [
 
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
+markers = ["slow: takes seconds and spawns processes; deselect with -m 'not slow'"]

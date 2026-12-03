@@ -2,13 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for app.setup.page_persons (PersonsPage wizard page).
-
-Replaces the previous wizard's last page (SkeletonPage, an empty
-session-skeleton list at wizard time) with this capture's persons roster,
-reusing CapturePersonsSection -- see docs/roadmap findings from the
-2026-08-22 e2e-testing follow-up.
-"""
+"""The wizard page "Persons and objects" and marker body import, pressed with the mouse."""
 
 from __future__ import annotations
 
@@ -16,86 +10,126 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from app.setup.db_context import DBContext
 from app.setup.page_persons import PersonsPage
-from app.ui.content_panels import CapturePersonsSection
 from posetrak.db.db import create_capture, create_mocap_session, create_session
-from posetrak.db.manage_person import create_person
 
+LEFT = Qt.MouseButton.LeftButton
 
-def _make_wizard_mock(page: PersonsPage, conn, shot_ids: list[str]):
-    wiz = MagicMock()
-    wiz.session_conn = conn
-    wiz.new_shot_ids = shot_ids
-    page.wizard = MagicMock(return_value=wiz)
-    return wiz
+BODY_YAML = """name: bokken
+markers:
+  - {name: tip, type: reflective_dot, center: [0.0, 0.0, 1.0]}
+"""
 
 
 @pytest.fixture()
-def session_with_capture(tmp_path: Path):
+def session(tmp_path: Path):
     conn = create_session(tmp_path / "session.db")
-    session_id = create_mocap_session(conn)
-    capture_id = create_capture(conn, session_id, label="cap1")
+    capture_id = create_capture(conn, create_mocap_session(conn), label="cap1")
+    conn.execute("INSERT INTO skeletons(id,name,yaml_content,created_at) "
+                 "VALUES ('skel','Default male','x','2026-01-01')")
+    conn.commit()
     yield conn, capture_id
     conn.close()
 
 
-def test_no_shot_ids_shows_placeholder(qapp) -> None:
+@pytest.fixture()
+def page(qapp, session):
+    conn, capture_id = session
     page = PersonsPage()
-    _make_wizard_mock(page, conn=None, shot_ids=[])
+    wizard = MagicMock()
+    wizard.session_conn, wizard.new_shot_ids = conn, [capture_id]
+    wizard.db_context = DBContext(conn, "session")
+    page.wizard = MagicMock(return_value=wizard)
     page.initializePage()
-    assert page._content is None
-    assert not page._placeholder.isHidden()
+    page.show()
+    yield page
+    page.close()
 
 
-def test_single_capture_shows_capture_persons_section(qapp, session_with_capture) -> None:
-    conn, capture_id = session_with_capture
-    page = PersonsPage()
-    _make_wizard_mock(page, conn, [capture_id])
-    page.initializePage()
-    assert isinstance(page._content, CapturePersonsSection)
-    assert page._placeholder.isHidden()
+def _choose_file(monkeypatch, tmp_path, content: str, name="body.yaml") -> None:
+    path = tmp_path / name
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(path), ""))
 
 
-def test_single_capture_section_shows_existing_persons(qapp, session_with_capture) -> None:
-    conn, capture_id = session_with_capture
-    create_person(conn, capture_id, "Alice")
-    page = PersonsPage()
-    _make_wizard_mock(page, conn, [capture_id])
-    page.initializePage()
-    assert page._content._list.count() == 1
+def _click(widget) -> None:
+    QTest.mouseClick(widget, LEFT)
 
 
-def test_multiple_captures_shows_one_tab_each(qapp, session_with_capture) -> None:
-    from PySide6.QtWidgets import QTabWidget
-
-    conn, capture_id = session_with_capture
-    session_id = conn.execute("SELECT session_id FROM captures WHERE id = ?", (capture_id,)).fetchone()[0]
-    capture_id2 = create_capture(conn, session_id, label="cap2")
-
-    page = PersonsPage()
-    _make_wizard_mock(page, conn, [capture_id, capture_id2])
-    page.initializePage()
-
-    assert isinstance(page._content, QTabWidget)
-    assert page._content.count() == 2
-    assert page._content.tabText(0) == "cap1"
-    assert page._content.tabText(1) == "cap2"
+def _type(edit, text: str) -> None:
+    edit.selectAll()
+    QTest.keyClicks(edit, text)
 
 
-def test_revisiting_with_same_shot_ids_does_not_rebuild(qapp, session_with_capture) -> None:
-    """Back then Next again shouldn't discard whatever the user already
-    added -- only rebuild when the actual capture set changes."""
-    conn, capture_id = session_with_capture
-    page = PersonsPage()
-    _make_wizard_mock(page, conn, [capture_id])
-    page.initializePage()
-    first_content = page._content
-
-    page.initializePage()
-    assert page._content is first_content
+def _rows(conn, table, column):
+    return [tuple(r) for r in conn.execute(f"SELECT name, {column} FROM {table} ORDER BY name")]
 
 
-def test_is_complete_always_true(qapp) -> None:
-    page = PersonsPage()
-    assert page.isComplete() is True
+def test_empty_page_creates_nothing(page, session) -> None:
+    conn, _ = session
+    assert page.title() == "Persons and objects"
+    assert page.validatePage()
+    assert _rows(conn, "capture_persons", "default_skeleton_id") == []
+
+
+def test_rows_are_written_with_their_choices(page, session, monkeypatch, tmp_path) -> None:
+    conn, _ = session
+    _click(page._add_person_btn)
+    _click(page._add_person_btn)
+    assert [r.name.text() for r in page._persons] == ["Person 1", "Person 2"]
+    _type(page._persons[0].name, "Ana")
+    page._persons[0].choice.setCurrentIndex(1)  # the session's skeleton
+    _click(page._persons[1].remove_button)
+
+    _click(page._add_object_btn)
+    _choose_file(monkeypatch, tmp_path, BODY_YAML)
+    _click(page._import_btn)
+    _type(page._objects[0].name, "Bokken")
+    assert page._objects[0].choice.currentText() == "bokken"
+
+    assert page.validatePage(), page._error_label.text()
+    assert _rows(conn, "capture_persons", "default_skeleton_id") == [("Ana", "skel")]
+    body_id = conn.execute("SELECT id FROM marker_body_definitions").fetchone()[0]
+    assert _rows(conn, "capture_objects", "marker_body_definition_id") == [("Bokken", body_id)]
+
+
+def test_import_without_an_object_row_adds_one(page, monkeypatch, tmp_path) -> None:
+    _choose_file(monkeypatch, tmp_path, BODY_YAML)
+    _click(page._import_btn)
+    assert [r.choice.currentText() for r in page._objects] == ["bokken"]
+    _click(page._import_btn)  # the same file again
+    assert page._objects[0].choice.count() == 2  # "choose" and the body
+
+
+@pytest.mark.parametrize("content", ["name: empty\n", "markers: [{type: aruco}]\n", "- a list\n"])
+def test_unusable_marker_body_file_is_refused(page, session, monkeypatch, tmp_path, content) -> None:
+    conn, _ = session
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
+    _choose_file(monkeypatch, tmp_path, content)
+    _click(page._import_btn)
+    assert len(warnings) == 1 and "body.yaml is not a usable marker body" in warnings[0]
+    assert conn.execute("SELECT COUNT(*) FROM marker_body_definitions").fetchone()[0] == 0
+    assert page._objects == []
+
+
+@pytest.mark.parametrize("person, thing, reason", [
+    ("", None, "Enter a name"),
+    ("Ana", "Ana", "Two rows are named “Ana”"),
+    ("Ana", "Bokken", "Choose a marker body for “Bokken”"),
+])
+def test_rows_that_cannot_be_written_are_refused(page, session, person, thing, reason) -> None:
+    conn, _ = session
+    _click(page._add_person_btn)
+    page._persons[0].name.setText(person)
+    if thing is not None:
+        _click(page._add_object_btn)
+        page._objects[0].name.setText(thing)
+    assert not page.validatePage()
+    assert reason in page._error_label.text() and page._error_label.isVisible()
+    assert _rows(conn, "capture_persons", "default_skeleton_id") == []

@@ -6,6 +6,9 @@
 the problem it solves and why its gates are tight)."""
 from __future__ import annotations
 
+import numpy as np
+
+from posetrak.detection import dot_tracklet
 from posetrak.detection.dot_blob_detector import BlobCandidate
 from posetrak.detection.dot_tracklet import MotionGatedLinker
 
@@ -177,3 +180,21 @@ def test_two_close_simultaneous_tracks_do_not_swap_identity() -> None:
         linker.link_frame(vf, f)
         assert f[0].tracklet_id == id_a
         assert f[1].tracklet_id == id_b
+
+
+def test_screening_the_pairs_does_not_change_the_linking(monkeypatch) -> None:
+    def link() -> tuple[list[list[int]], list[bytes]]:
+        rng = np.random.default_rng(1)
+        points, velocity = rng.uniform(0, 400, (80, 2)), rng.normal(0, 4, (80, 2))
+        linker, ids = dot_tracklet.MotionGatedLinker(), []
+        for frame in range(40):
+            points += velocity
+            seen = points[rng.random(80) < 0.8] + rng.normal(0, 1, 2)
+            candidates = [BlobCandidate(x, y, 10, 1, (0, 0, 1, 1), 4, 4) for x, y in seen]
+            linker.link_frame(frame, candidates)
+            ids.append([c.tracklet_id for c in candidates])
+        return ids, [t.x.tobytes() + t.P.tobytes() for t in linker._open]
+
+    screened = link()
+    monkeypatch.setattr(dot_tracklet, "_SCREEN", np.inf)  # every pair judged one by one
+    assert link() == screened

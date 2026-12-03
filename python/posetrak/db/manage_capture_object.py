@@ -52,15 +52,28 @@ def create_capture_object(
     str
         UUID of the newly created ``capture_objects`` row.
     """
+    with session:
+        return insert_capture_object(
+            session, capture_id, name, marker_body_definition_id, notes=notes)
+
+
+def insert_capture_object(
+    session: sqlite3.Connection,
+    capture_id: str,
+    name: str,
+    marker_body_definition_id: str,
+    *,
+    notes: str | None = None,
+) -> str:
+    """:func:`create_capture_object` inside the caller's transaction."""
     object_id = generate_id()
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with session:
-        session.execute(
-            "INSERT INTO capture_objects "
-            "(id, capture_id, name, marker_body_definition_id, notes, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (object_id, capture_id, name, marker_body_definition_id, notes, created_at),
-        )
+    session.execute(
+        "INSERT INTO capture_objects "
+        "(id, capture_id, name, marker_body_definition_id, notes, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (object_id, capture_id, name, marker_body_definition_id, notes, created_at),
+    )
     return object_id
 
 

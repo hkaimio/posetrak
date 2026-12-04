@@ -115,6 +115,22 @@ class Predictor:
         px, _ = project(points.reshape(-1, 1, 3), rvec, state.t.reshape(3, 1), state.K_orig, state.dist)
         return px.reshape(-1, 2), visible
 
+    def tracklet_pixels(self, cam_id: str, svid: str, sync_table, frames: list[int],
+                        cache: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """:meth:`pixels` at each of *frames*: (has a pose (F,), pixels (F, N, 2), visible (F, N)).
+        Frames without a pose are not visible. *cache* keeps predictions between calls."""
+        cache = {} if cache is None else cache
+        n = len(self.names)
+        ok, px, visible = np.zeros(len(frames), bool), np.zeros((len(frames), n, 2)), np.zeros((len(frames), n), bool)
+        for i, frame in enumerate(frames):
+            if (cam_id, frame) not in cache:
+                t = sync_table.frame_to_global_time(frame, svid)
+                cache[cam_id, frame] = None if t is None else self.pixels(t, cam_id)
+            if cache[cam_id, frame] is not None:
+                ok[i] = True
+                px[i], visible[i] = cache[cam_id, frame]
+        return ok, px, visible
+
 
 @dataclass
 class TrackletScore:
@@ -141,32 +157,20 @@ def score_tracklets(
     for tracklet_id, frames in tracklets.items():
         order = sorted(frames)
         sample = order[:: max(1, len(order) // n_samples)]
-        per_slot: list[list[float]] = [[] for _ in range(n_slots)]
-        hidden = np.zeros(n_slots)
-        seen = 0
-        for frame in sample:
-            t = sync_table.frame_to_global_time(frame, svid)
-            predicted = None if t is None else predictor.pixels(t, cam_id)
-            if predicted is None:
-                continue
-            px, visible = predicted
-            seen += 1
-            distance = np.linalg.norm(px - np.array(frames[frame]), axis=1)
-            for s in range(n_slots):
-                if visible[s]:
-                    per_slot[s].append(float(distance[s]))
-                else:
-                    hidden[s] += 1
+        ok, px, visible = predictor.tracklet_pixels(cam_id, svid, sync_table, sample)
+        seen = int(ok.sum())
+        distance = np.linalg.norm(px - np.array([frames[f] for f in sample])[:, None], axis=2)
+        count = visible.sum(axis=0)
+        enough = (count > 0) & (count >= MIN_VISIBLE_FRACTION * seen)
         cost = np.full(n_slots, np.inf)
-        if seen:
-            for s in range(n_slots):
-                if per_slot[s] and len(per_slot[s]) >= MIN_VISIBLE_FRACTION * seen:
-                    cost[s] = float(np.median(per_slot[s]))
+        if enough.any():
+            cost[enough] = np.nanmedian(np.where(visible, distance, np.nan)[:, enough], axis=0)
         out.append(TrackletScore(cam_id, tracklet_id, order[0], order[-1], cost, frames=frames))
     return out
 
 
-def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX, sure_px: float = PERSON_LIMITS.sure_px) -> None:
+def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX, sure_px: float = PERSON_LIMITS.sure_px,
+           held: dict[tuple[str, int], list[tuple[int, int]]] | None = None) -> None:
     """Give tracklets slots, a slot being taken by one tracklet at a time in a camera; sets
     ``slot`` and ``margin`` (the next best slot's extra cost).
 
@@ -174,9 +178,10 @@ def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX, sure_px: 
     one: a short tracklet holding a slot must not push a long one overlapping it onto a
     second-best slot. All of them are first offered their nearest slot; only then do the ones
     that found it taken fall back to their next best, so that no fallback takes the nearest
-    slot of a tracklet still waiting.
+    slot of a tracklet still waiting. *held* are (first, last) frame spans in which a
+    (camera, slot index) is already taken, by something that is not in *scores*.
     """
-    taken: dict[tuple[str, int], list[tuple[int, int]]] = {}
+    taken: dict[tuple[str, int], list[tuple[int, int]]] = {k: list(v) for k, v in (held or {}).items()}
     ranked = sorted(scores, key=lambda s: (_best_two(s.cost)[0] > sure_px, s.first_frame - s.last_frame,
                                            _best_two(s.cost)[0]))
     for score in ranked:
@@ -212,29 +217,21 @@ def find_switches(scores: list[TrackletScore], predictor: Predictor, svid_by_cam
         score.switch = None
         if score.slot is None:
             continue
-        run = longest = 0
-        start, other = 0, None
-        for frame in sorted(score.frames):
-            key = (score.cam_id, frame)
-            if key not in predicted:
-                t = sync_table.frame_to_global_time(frame, svid_by_cam[score.cam_id])
-                predicted[key] = None if t is None else predictor.pixels(t, score.cam_id)
-            nearer = None
-            if predicted[key] is not None:
-                px, visible = predicted[key]
-                distance = np.where(visible, np.linalg.norm(px - np.array(score.frames[frame]), axis=1), np.inf)
-                best = int(distance.argmin())
-                if (best != score.slot and distance[best] < limits.switch_distance_px
-                        and distance[score.slot] - distance[best] > limits.switch_margin_px):
-                    nearer = best
-            if nearer is None:
-                run, other = 0, None
-                continue
-            if nearer != other:
-                run, start, other = 0, frame, nearer
-            run += 1
-            if run >= SWITCH_FRAMES and run > longest:
-                longest, score.switch = run, (start, frame, nearer)
+        order = sorted(score.frames)
+        _, px, visible = predictor.tracklet_pixels(
+            score.cam_id, svid_by_cam[score.cam_id], sync_table, order, predicted)
+        distance = np.where(visible, np.linalg.norm(px - np.array([score.frames[f] for f in order])[:, None], axis=2),
+                            np.inf)
+        best = distance.argmin(axis=1)
+        nearest, own = distance[np.arange(len(order)), best], distance[:, score.slot]
+        with np.errstate(invalid="ignore"):          # neither the slot nor any other visible: inf - inf
+            nearer = np.where((best != score.slot) & (nearest < limits.switch_distance_px)
+                              & (own - nearest > limits.switch_margin_px), best, -1)
+        longest = 0
+        edges = np.flatnonzero(np.diff(nearer)) + 1
+        for a, b in zip(np.r_[0, edges], np.r_[edges, len(order)]):
+            if nearer[a] >= 0 and b - a >= SWITCH_FRAMES and b - a > longest:
+                longest, score.switch = b - a, (order[a], order[b - 1], int(nearer[a]))
 
 
 def _best_two(cost: np.ndarray) -> tuple[float, float]:
@@ -329,9 +326,10 @@ CONFIDENT_MARGIN_PX = 10.0
 
 
 def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by_cam: dict, sync_table,
-                      sure_px: float = PERSON_LIMITS.sure_px) -> None:
+                      sure_px: float = PERSON_LIMITS.sure_px, pair_cache: dict | None = None) -> None:
     """Set ``support`` (``corroborated``, ``conflict`` or ``alone``), ``confidence`` and ``check_reason``
-    of the assigned tracklets; call :func:`find_switches` first.
+    of the assigned tracklets; call :func:`find_switches` first. *pair_cache* keeps the comparisons
+    of tracklet pairs between calls; they do not depend on the placements.
 
     Tracklets given the same slot in two cameras while overlapping in time are the same
     physical dot: their rays must meet. They are *corroborated* when they do and in
@@ -362,7 +360,7 @@ def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by
             for b in members[i + 1:]:
                 if a.cam_id == b.cam_id:
                     continue
-                verdict = _pair_verdict(a, b, predictor, svid_by_cam, sync_table)
+                verdict = pair_verdict(pair_error(a, b, predictor, svid_by_cam, sync_table, pair_cache))
                 if verdict is None:
                     continue
                 for x in (a, b):
@@ -388,8 +386,29 @@ def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by
             score.confidence = "review"
 
 
-def _pair_verdict(a: TrackletScore, b: TrackletScore, predictor: Predictor, svid_by_cam: dict, sync_table) -> str | None:
-    """corroborated / conflict from the frames both tracklets are alive in, None without enough common time."""
+def pair_verdict(error: float | None) -> str | None:
+    """corroborated / conflict from a :func:`pair_error`, None where it does not tell."""
+    if error is None:
+        return None
+    return "corroborated" if error <= AGREE_PX else "conflict" if error >= CONFLICT_PX else None
+
+
+def pair_error(a: TrackletScore, b: TrackletScore, predictor: Predictor, svid_by_cam: dict, sync_table,
+               cache: dict | None = None) -> float | None:
+    """How far two cameras' dots reproject from their triangulation, the median in pixels over the
+    moments both tracklets are alive in; None without enough common time."""
+    if cache is None:
+        return _pair_error(a, b, predictor, svid_by_cam, sync_table)
+    key = tuple((x.cam_id, x.tracklet_id, x.first_frame, x.last_frame, len(x.frames)) for x in (a, b))
+    if key not in cache:
+        cache[key] = _pair_error(a, b, predictor, svid_by_cam, sync_table)
+    return cache[key]
+
+
+def _pair_error(a: TrackletScore, b: TrackletScore, predictor: Predictor, svid_by_cam: dict, sync_table) -> float | None:
+    ends = [sync_table.frame_to_global_time(f, svid_by_cam[x.cam_id]) for x in (a, b) for f in (min(x.frames), max(x.frames))]
+    if None not in ends and (ends[3] < ends[0] - MAX_SKEW_S or ends[2] > ends[1] + MAX_SKEW_S):
+        return None                       # never alive at one moment
     stamped = [(t, f) for f in sorted(a.frames) if (t := sync_table.frame_to_global_time(f, svid_by_cam[a.cam_id])) is not None]
     if not stamped:
         return None
@@ -416,5 +435,4 @@ def _pair_verdict(a: TrackletScore, b: TrackletScore, predictor: Predictor, svid
         errors.append(err)
     if len(errors) < MIN_COMMON_SAMPLES:
         return None
-    median = float(np.median(errors))
-    return "corroborated" if median <= AGREE_PX else "conflict" if median >= CONFLICT_PX else None
+    return float(np.median(errors))

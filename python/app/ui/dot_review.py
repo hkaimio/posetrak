@@ -4,7 +4,7 @@
 
 """Dot-assignment review: check and correct which marker slot each dot tracklet is.
 
-    python -m app.ui.dot_review SESSION_DB TRIAL DETECTION_RUN ATTACHMENT.yaml
+    python -m app.ui.dot_review SESSION_DB TRIAL DETECTION_RUN ATTACHMENT.yaml [--placements PLACED.yaml]
 
 A dope sheet shows, for one camera at a time, a row per marker slot (grouped by body
 part, groups collapsible) and a bar per tracklet on its slot's row. A bar is coloured by
@@ -19,6 +19,17 @@ Dragging in the ruler makes a time range to learn from or to score against; righ
 in the ruler to delete it. The table under the dope sheet gives the progress per range and camera,
 and clicking a cell goes to its first undecided tracklet. Inside a score range the proposals are
 those of the set pinned on it and "accept all high" does nothing (posetrak.markers.ranges).
+
+After a decision the slots' places are refitted in the background from the decisions so far and
+the proposals of undecided tracklets are recomputed (posetrak.markers.fit), starting from the
+placements of --placements, by default the offsets of ATTACHMENT.yaml; without any offset there
+is nothing to refit. Labels are never copied from one camera to another. The selected tracklet
+keeps its proposal until another one is selected. A bar whose proposed slot changed has a dot in
+its corner until it is selected (hover: what it was); "Changed" lists them. "Flags" lists
+decisions that disagree with the geometry, with the evidence; nothing changes them, and
+"Dismiss flag" hides one for as long as the window is open. Inside a score range nothing
+updates and its decisions feed no refit. "Save placements" writes an attachment set file and a
+new proposal set; the refit itself is not stored.
 
 A tracklet that changes from one dot to another is split at the playhead; its parts are
 separate bars, and keys act on the part under the playhead.
@@ -56,7 +67,9 @@ from there.
 from __future__ import annotations
 
 import bisect
+import sqlite3
 import sys
+import traceback
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -64,23 +77,25 @@ from pathlib import Path
 
 import numpy as np
 import yaml
-from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QTableWidget,
+    QTableWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 
 from app.pose.frame_service import FrameService
+from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.db.db import resolve_id_prefix
+from posetrak.markers import fit
 from posetrak.markers.bones import BodyPose
 from posetrak.markers.catalog import catalog_dir, load_marker_module
 from posetrak.markers.ranges import Range, RunClock, add_range, load_ranges, progress, remove_range, shown_proposals
 from posetrak.markers.reference import from_reference, rest_bones
 from posetrak.markers.review import (
     NOT_A_MARKER, OTHER_SUBJECT, Edit, Proposal, add_edit, decisions, effective_slot, is_decided, load_edits,
-    overlaps, parts, remove_edit, tracklet_segments,
+    overlaps, parts, remove_edit, save_proposals, tracklet_segments,
 )
 from posetrak.markers.tracklets import collect_tracklets
 
@@ -185,8 +200,15 @@ class ReviewData:
 
     ranges: list[Range] = []
     group_of: dict[str, str] = {}              # the slots, in the order of their rows
+    refit: fit.Result | None = None            # the last refit applied; None while proposals are the stored ones
+    changed: dict = {}                         # (camera, tracklet id) -> slot proposed when last looked at
+    stored: dict = {}                          # (camera, tracklet id) -> the stored proposal shown without a refit
+    dismissed: set = frozenset()               # ids of flags the user has dismissed
+    attachment: str | None = None
+    placements: str | None = None
 
-    def __init__(self, conn, trial_id: str, detection_run_id: str, attachment: str) -> None:
+    def __init__(self, conn, trial_id: str, detection_run_id: str, attachment: str,
+                 placements: str | None = None) -> None:
         self.conn, self.trial_id, self.detection_run_id = conn, trial_id, detection_run_id
         shot_id = conn.execute("SELECT capture_id FROM trials WHERE id=?", (trial_id,)).fetchone()[0]
         self.clock = RunClock(conn, detection_run_id)
@@ -194,6 +216,11 @@ class ReviewData:
         self.videos = {r["camera_instance_id"]: r["file_path"]
                        for r in conn.execute("SELECT camera_instance_id, file_path FROM capture_videos WHERE shot_id=?", (shot_id,))}
         markers = yaml.safe_load(open(attachment, encoding="utf-8"))["markers"]
+        self.attachment, self.placements = attachment, placements
+        if placements:                         # a slot only the placements name can be assigned too
+            listed = {m["name"] for m in markers}
+            markers += [m for m in yaml.safe_load(open(placements, encoding="utf-8"))["markers"] if m["name"] not in listed]
+        self.changed, self.dismissed = {}, set()
         self.groups: dict[str, list[str]] = {}
         for m in markers:
             self.groups.setdefault(m["parent_joint"], []).append(m["name"])
@@ -203,6 +230,7 @@ class ReviewData:
         proposals = {(p.camera_id, p.tracklet_id): p
                      for p in shown_proposals(conn, detection_run_id, self.ranges, self.clock, pin=True)}
         self.ranges = load_ranges(conn, trial_id, detection_run_id)                    # with new pins
+        self.stored = dict(proposals)
         self.tracklets: dict[str, dict[int, Tracklet]] = {}
         for cam in sorted({c for c, _ in proposals}):
             mine = {tid: p for (c, tid), p in proposals.items() if c == cam}
@@ -227,11 +255,104 @@ class ReviewData:
     def reload_ranges(self) -> None:
         """Read the ranges again and give each tracklet the proposal now shown for it."""
         ranges = load_ranges(self.conn, self.trial_id, self.detection_run_id)
-        for p in shown_proposals(self.conn, self.detection_run_id, ranges, self, pin=True):
-            t = self.tracklets.get(p.camera_id, {}).get(p.tracklet_id)
-            if t is not None:          # not one first listed by a pass run since the window opened
-                t.proposal = p
+        found = shown_proposals(self.conn, self.detection_run_id, ranges, self, pin=True)
         self.ranges = load_ranges(self.conn, self.trial_id, self.detection_run_id)     # with new pins
+        for p in found:
+            key = p.camera_id, p.tracklet_id
+            t = self.tracklets.get(p.camera_id, {}).get(p.tracklet_id)
+            if t is None:              # not one first listed by a pass run since the window opened
+                continue
+            if self.stored:
+                self.stored[key] = p
+            if self.refit is None or self.in_score_range(t, (t.first_frame, t.last_frame)):
+                t.proposal = p         # a refitted proposal stays until the next pass, except where nothing updates
+                if self.refit is not None:
+                    self.changed.pop(key, None)
+                    self.refit.proposals.pop(key, None)
+
+    # --- the refit -------------------------------------------------------------------------
+
+    def refitter(self) -> fit.Refitter:
+        """The refit of this review, from the placements given or the offsets of the slot list.
+
+        Raises
+        ------
+        ValueError
+            Without any placed slot, or without a pose run behind the proposals.
+        """
+        slots, saved, locked = self._placement_files()
+        if not saved:
+            raise ValueError("no slot has an offset: start with --placements PLACED.yaml to refit while reviewing")
+        pose_run = self.pose_run()
+        if pose_run is None:
+            raise ValueError("the proposals do not say which pose run they came from")
+        pose = BodyPose(self.conn, pose_run)
+        shot = self.conn.execute("SELECT capture_id FROM trials WHERE id=?", (self.trial_id,)).fetchone()[0]
+        tracklets = {(c, i): (self.stored[c, i], t.frames) for c, mine in self.tracklets.items() for i, t in mine.items()}
+        return fit.Refitter(self.clock, load_camera_states(self.conn, shot), pose, tracklets, slots, saved,
+                            fit.catalog_priors(pose, slots), locked=locked, max_cost=fit.max_cost_of(self.stored.values()))
+
+    def _placement_files(self):
+        return fit.read_placements(self.attachment, *([self.placements] if self.placements else []))
+
+    def pose_run(self) -> str | None:
+        row = self.conn.execute("SELECT pose_run_id FROM dot_assignment_proposals WHERE detection_run_id=?"
+                                " AND pose_run_id IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+                                (self.detection_run_id,)).fetchone()
+        return None if row is None else row[0]
+
+    def _propose(self, key: tuple[str, int], proposal: Proposal) -> None:
+        t = self.tracklets[key[0]][key[1]]
+        if proposal.slot != t.proposal.slot:
+            self.changed.setdefault(key, t.proposal.slot)
+            if self.changed[key] == proposal.slot:      # back to what was last looked at
+                del self.changed[key]
+        t.proposal = proposal
+
+    def apply_refit(self, result: fit.Result, held: tuple[str, int] | None = None) -> None:
+        """Show the proposals of *result*, except on the tracklet *held* (see :meth:`release`)."""
+        self.refit = result
+        for key, p in result.proposals.items():
+            if key != held:
+                self._propose(key, p)
+
+    def release(self, key: tuple[str, int]) -> None:
+        """Show on *key* what the last refit proposes, which was held back while it was selected."""
+        if self.refit is not None and key in self.refit.proposals:
+            self._propose(key, self.refit.proposals[key])
+
+    def drop_refit(self, held: tuple[str, int] | None = None) -> None:
+        """Back to the stored proposals, except on the tracklet *held*."""
+        for key, p in self.stored.items():
+            if key != held:
+                self.tracklets[key[0]][key[1]].proposal = p
+        self.refit, self.changed = None, {}
+
+    def flags(self) -> list[fit.Flag]:
+        return [] if self.refit is None else [f for f in self.refit.flags if f.id not in self.dismissed]
+
+    def flags_of(self, t: Tracklet, part: tuple[int, int]) -> list[fit.Flag]:
+        return [f for f in self.flags() if (f.camera_id, f.tracklet_id) == (t.camera_id, t.tracklet_id)
+                and f.first_frame <= part[1] and part[0] <= f.last_frame]
+
+    def save_refit(self, path: str) -> str:
+        """Write the refitted placements as an attachment set at *path* and the proposals as a new
+        proposal set of the detection run, whose id is returned."""
+        pose_run, result = self.pose_run(), self.refit
+        slots = self._placement_files()[0]
+        calibration = {
+            "source": "refit during dot review", "trial": self.trial_id, "detection_run": self.detection_run_id,
+            "pose_run": pose_run, "saved_set": str(self.placements or self.attachment),
+            "ranges": [[r.name, r.role, r.time_start_s, r.time_end_s] for r in self.ranges],
+        }
+        text = fit.attachment_yaml(result, BodyPose(self.conn, pose_run), slots, calibration)
+        Path(path).write_text(text, encoding="utf-8")
+        rows = [result.proposals.get((c, i), t.proposal) for c, mine in self.tracklets.items() for i, t in mine.items()]
+        return save_proposals(self.conn, self.detection_run_id, pose_run, rows)
+
+    def edits_by_key(self) -> dict:
+        """A snapshot of the edits by (camera, tracklet id)."""
+        return {k: list(v) for k, v in self.edits.items()}
 
     def add_range(self, name: str, t0: float, t1: float, role: str) -> None:
         add_range(self.conn, self.trial_id, self.detection_run_id, name, t0, t1, role)
@@ -576,6 +697,9 @@ class DopeSheet(QWidget):
                 p.drawRect(rect)
                 if rect.width() > 36:
                     p.setPen(QColor("#ffffff")); p.drawText(rect, Qt.AlignCenter, str(t.tracklet_id))
+                if origin != "edit" and (self.camera, t.tracklet_id) in self.data.changed:
+                    p.setPen(QPen(QColor("#101010"), 1)); p.setBrush(QBrush(QColor("#ffffff")))
+                    p.drawEllipse(QPointF(rect.right() - 1, rect.top() + 1), 3.5, 3.5)
                 reason = None if origin == "edit" else self.data.check_reason(t, f0, f1)
                 if reason and rect.width() >= 10:
                     p.setPen(QColor("#ffffff"))
@@ -630,6 +754,18 @@ class DopeSheet(QWidget):
         x = self.x_of(self.playhead)
         if x >= LABEL_W:
             p.setPen(QPen(QColor("#ff5050"), 1)); p.drawLine(int(x), 0, int(x), self.height())
+
+    def event(self, e) -> bool:
+        if e.type() == QEvent.ToolTip:
+            t = self._tracklet_at(e.pos())
+            key = None if t is None else (t.camera_id, t.tracklet_id)
+            if key in self.data.changed:
+                QToolTip.showText(e.globalPos(), f"#{t.tracklet_id}: the refit changed the proposal, "
+                                                 f"it was {self.data.changed[key] or 'nothing'}", self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(e)
 
     def chosen_part(self) -> tuple[int, int] | None:
         """The selected tracklet's part under the playhead."""
@@ -873,6 +1009,24 @@ class SlotPicker(QDialog):
         self.accept()
 
 
+class RefitThread(QThread):
+    """One pass of the refit over a snapshot of the review."""
+
+    done = Signal(object)              # fit.Result, or the exception that stopped the pass
+
+    def __init__(self, refitter: fit.Refitter, edits: dict, ranges: list, shown: dict, parent=None) -> None:
+        super().__init__(parent)
+        self.args = refitter, edits, ranges, shown
+
+    def run(self) -> None:
+        refitter, edits, ranges, shown = self.args
+        try:
+            self.done.emit(refitter.run(edits, ranges, shown=shown))
+        except Exception as error:      # shown in the window; the review itself goes on
+            traceback.print_exc()
+            self.done.emit(error)
+
+
 class ReviewWindow(QMainWindow):
     def __init__(self, data: ReviewData) -> None:
         super().__init__()
@@ -904,6 +1058,34 @@ class ReviewWindow(QMainWindow):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
         bar.addStretch()
+        refit_bar = QHBoxLayout()
+        self.refit_box = QCheckBox("refit while reviewing")
+        self.changed_btn, self.flags_btn = QPushButton(), QPushButton()
+        self.dismiss_btn, self.save_btn = QPushButton("Dismiss flag"), QPushButton("Save placements…")
+        self.refit_label = QLabel()
+        for w in (self.refit_box, self.changed_btn, self.flags_btn, self.dismiss_btn, self.save_btn):
+            w.setFocusPolicy(Qt.NoFocus)
+            refit_bar.addWidget(w)
+        refit_bar.addWidget(self.refit_label, 1)
+        self.found = QListWidget()                     # changed proposals or flags
+        self.found.setFocusPolicy(Qt.NoFocus)
+        self.found.setMaximumHeight(150)
+        self.found.hide()
+        self.listing: str | None = None                # "changed" | "flags"
+        self.refit_thread: RefitThread | None = None
+        self.refit_again = False                       # a decision was made while a pass was running
+        self.unsaved = False                           # decisions made since the refit was last saved
+        self.held: tuple[str, int] | None = None       # the selected tracklet, whose proposal stays
+        self.was: str | None = None                    # on the selected one: what the refit changed
+        self.refitter, why_not = None, ""
+        if data.attachment is not None:
+            try:
+                self.refitter = data.refitter()
+            except (ValueError, OSError, KeyError) as error:
+                why_not = str(error)
+        self.refit_box.setChecked(self.refitter is not None)
+        self.refit_box.setEnabled(self.refitter is not None)
+        self.refit_label.setText(why_not)
         self.hint, self.status = QLabel(), QLabel()
         self.hint.setWordWrap(True)
         self.table = QTableWidget()
@@ -914,7 +1096,9 @@ class ReviewWindow(QMainWindow):
         root = QWidget()
         lay = QVBoxLayout(root)
         lay.addLayout(bar)
+        lay.addLayout(refit_bar)
         lay.addWidget(split, 1)
+        lay.addWidget(self.found)
         lay.addWidget(self.table)
         lay.addWidget(self.hint)
         lay.addWidget(self.status)
@@ -937,6 +1121,12 @@ class ReviewWindow(QMainWindow):
         self.sheet.range_dragged.connect(self.range_dragged)
         self.sheet.range_menu_requested.connect(self.range_menu)
         self.table.cellClicked.connect(self.go_to_cell)
+        self.refit_box.toggled.connect(self.refit_toggled)
+        self.changed_btn.clicked.connect(lambda: self.show_list("changed"))
+        self.flags_btn.clicked.connect(lambda: self.show_list("flags"))
+        self.dismiss_btn.clicked.connect(self.dismiss_flag)
+        self.save_btn.clicked.connect(self.save_placements)
+        self.found.itemClicked.connect(self.go_to_entry)
         self.frame.tracklet_picked.connect(self._pick_from_frame)
         self.frame.context_requested.connect(self.context_menu)
         keys = [("N", self.go_next), ("M", lambda: self.go_next(next_row=True)),
@@ -951,12 +1141,28 @@ class ReviewWindow(QMainWindow):
         self.sheet.playhead = self.sheet.t_left + 0.5
         self._refresh_status()
         self._refresh_progress()
+        self._refresh_refit()
+        if self.refitter is not None and data.edits:
+            self.request_refit()
 
     @property
     def camera(self) -> str:
         return self.camera_box.currentData()
 
     def closeEvent(self, e) -> None:
+        if self.unsaved and self.data.refit is not None:
+            answer = QMessageBox.question(
+                self, "Dot review", "Save the refitted placements and proposals?\nYour decisions are saved already.",
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+            if answer == QMessageBox.Cancel or (answer == QMessageBox.Save and not self.save_placements()):
+                e.ignore()
+                return
+            self.unsaved = False
+        self.refit_again = False
+        if self.refit_thread is not None:
+            self.refit_thread.done.disconnect()
+            self.refit_thread.wait()
+            self.refit_thread = None
         self.service.shutdown()
         super().closeEvent(e)
 
@@ -964,6 +1170,7 @@ class ReviewWindow(QMainWindow):
         self.walk = None
         self.play_timer.stop()
         self.sheet.selection = None
+        self._hold(None)
         self.sheet.set_camera(self.camera)
         self.frame.show_at(self.camera, self.sheet.playhead, None)
         self._refresh_status()
@@ -973,8 +1180,23 @@ class ReviewWindow(QMainWindow):
         self.sheet.show_none = on
         self.sheet.refresh()
 
+    def _hold(self, t: Tracklet | None) -> None:
+        """Keep the proposal of the selected tracklet as it is, and let the one left take the refit's."""
+        key = None if t is None else (t.camera_id, t.tracklet_id)
+        if key == self.held:
+            return
+        left, self.held = self.held, key
+        if left is not None:
+            self.data.release(left)
+        self.was = None
+        if key in self.data.changed:                  # looked at now
+            self.was = self.data.changed.pop(key) or "nothing"
+        self.sheet.refresh()
+        self._refresh_refit()
+
     def _selected(self, t: Tracklet | None) -> None:
         self.play_timer.stop()
+        self._hold(t)
         if t is not None:
             part = self.sheet.chosen_part()
             slot = self._slot_in(t, part)
@@ -1016,6 +1238,8 @@ class ReviewWindow(QMainWindow):
         return [] if target is None else self.data.likely_slots_of(target[0], self._slot_in(*target))
 
     def _changed(self) -> None:
+        self.unsaved = True
+        self.request_refit()
         self.sheet.refresh()
         self.frame.update()
         self._refresh_status()
@@ -1045,9 +1269,144 @@ class ReviewWindow(QMainWindow):
                      f" during {span}"
                      f"\nW: cut the tracklet at the ends of that stretch and assign those frames to {slot};"
                      " the other frames stay as they are")
+        if self.was is not None:
+            text += f"\nthe refit had changed this proposal; it was {self.was}"
+        pending = None if self.data.refit is None else self.data.refit.proposals.get((t.camera_id, t.tracklet_id))
+        if pending is not None and pending.slot != t.proposal.slot and not self.data.decided(t, part):
+            text += f"\nthe refit now proposes {pending.slot or 'nothing'}; shown when you select another"
+        for flag in self.data.flags_of(t, part):
+            text += "".join(f"\nflag: {evidence}" for _, evidence in flag.reasons)
         if self.walk:
             text += f"\nN goes on along {self.walk[2]}"
         self.hint.setText(text)
+
+    # --- the refit -------------------------------------------------------------------------
+
+    def request_refit(self) -> None:
+        """Start a pass, or have one follow the pass that is running: decisions made meanwhile
+        share it."""
+        if self.refitter is None or not self.refit_box.isChecked():
+            return
+        if self.refit_thread is not None:
+            self.refit_again = True
+            return
+        self.refit_again = False
+        self.refit_thread = RefitThread(self.refitter, self.data.edits_by_key(), list(self.data.ranges),
+                                        dict(self.data.stored), self)
+        self.refit_thread.done.connect(self._refit_done)
+        self.refit_thread.start()
+        self._refresh_refit()
+
+    def _refit_done(self, result) -> None:
+        thread, self.refit_thread = self.refit_thread, None
+        thread.wait()
+        thread.deleteLater()
+        if isinstance(result, Exception):
+            self.refit_label.setText(f"refit failed: {result}")
+            return
+        if not self.refit_box.isChecked():
+            self._refresh_refit()
+            return
+        self.data.apply_refit(result, self.held)
+        if self.refit_again:
+            self.request_refit()
+        self.sheet.refresh()
+        self.frame.update()
+        self._refresh_status()
+        self._refresh_progress()
+        self._refresh_hint()
+        self._refresh_refit()
+
+    def refit_toggled(self, on: bool) -> None:
+        if on:
+            self.request_refit()
+        else:
+            self.data.drop_refit(self.held)
+            self.sheet.refresh()
+            self.frame.update()
+            self._refresh_status()
+            self._refresh_progress()
+            self._refresh_hint()
+        self._refresh_refit()
+
+    def _refresh_refit(self) -> None:
+        flags = self.data.flags()
+        self.changed_btn.setText(f"Changed ({len(self.data.changed)})")
+        self.flags_btn.setText(f"Flags ({len(flags)})")
+        self.save_btn.setEnabled(self.data.refit is not None)
+        self.dismiss_btn.setVisible(self.listing == "flags")
+        if self.refitter is not None:
+            if self.refit_thread is not None:
+                self.refit_label.setText("refitting…" if self.data.refit else "first refit, this one takes a while…")
+            elif self.data.refit is not None:
+                self.refit_label.setText(f"refitted in {self.data.refit.seconds:.1f} s; "
+                                         f"{len(self.data.changed)} changed proposals not looked at")
+            else:
+                self.refit_label.setText("" if self.refit_box.isChecked() else "off: the stored proposals")
+        if self.listing is None:
+            return
+        at = self.found.verticalScrollBar().value()
+        self.found.clear()
+        if self.listing == "changed":
+            rows = [(self.data.tracklets[c][i], was) for (c, i), was in self.data.changed.items()]
+            for t, was in sorted(rows, key=lambda r: (r[0].camera_id, r[0].first_frame)):
+                self._list_entry(t, t.first_frame, t.last_frame, f"{was or 'nothing'} → {t.proposal.slot or 'nothing'}"
+                                                                 f" ({t.proposal.confidence})", None)
+        else:
+            for f in flags:
+                t = self.data.tracklets[f.camera_id][f.tracklet_id]
+                self._list_entry(t, f.first_frame, f.last_frame,
+                                 f"{f.slot}: " + "; ".join(evidence for _, evidence in f.reasons), f.id)
+        self.found.verticalScrollBar().setValue(at)
+
+    def _list_entry(self, t: Tracklet, first: int, last: int, text: str, flag_id) -> None:
+        item = QListWidgetItem(f"{self.data.labels.get(t.camera_id, t.camera_id)} #{t.tracklet_id} "
+                               f"{self.data.time_of(t.camera_id, first):.2f} s   {text}")
+        item.setToolTip(text.replace("; ", "\n"))
+        item.setData(Qt.UserRole, (t.camera_id, t.tracklet_id, first, last, flag_id))
+        self.found.addItem(item)
+        if flag_id is not None and flag_id == getattr(self, "_flag", None):
+            self.found.setCurrentItem(item)
+
+    def show_list(self, which: str) -> None:
+        """Show the changed proposals or the flags; again to hide."""
+        self.listing = None if self.listing == which else which
+        self.found.setVisible(self.listing is not None)
+        self._refresh_refit()
+
+    def go_to_entry(self, item: QListWidgetItem) -> None:
+        camera, tracklet_id, first, last, self._flag = item.data(Qt.UserRole)
+        t = self.data.tracklets[camera][tracklet_id]
+        self.go_to(t, self.data.part_at(t, (first + last) // 2))
+
+    def dismiss_flag(self) -> None:
+        item = self.found.currentItem()
+        if item is None or self.listing != "flags":
+            return
+        self.data.dismissed.add(item.data(Qt.UserRole)[4])
+        self._refresh_refit()
+        self._refresh_progress()
+        self._refresh_hint()
+
+    def save_placements(self) -> bool:
+        """Ask where to write the attachment set, write it and store the proposals; False if not done."""
+        if self.data.refit is None:
+            return False
+        folder = Path(self.data.placements or self.data.attachment).parent
+        name = f"placements-review-{datetime.now():%Y%m%d-%H%M%S}.yaml"
+        path, _ = QFileDialog.getSaveFileName(self, "Save placements", str(folder / name), "Attachment set (*.yaml)")
+        if not path:
+            return False
+        running = " A refit was still running: the last decisions are not in them." if self.refit_thread else ""
+        try:
+            proposal_set = self.data.save_refit(path)
+        except (OSError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "Save placements", str(error))
+            return False
+        self.unsaved = bool(running)
+        self.hint.setText(f"Wrote {path} and proposal set {proposal_set[:8]}. Placement sets are not stored in "
+                          f"the session yet: give the file as --placements to go on from it.{running}")
+        return True
 
     def _refresh_status(self) -> None:
         mine = list(self.data.tracklets[self.camera].values())
@@ -1069,6 +1428,10 @@ class ReviewWindow(QMainWindow):
             [f"{r.name} {r.role} {r.time_start_s:g}-{r.time_end_s:g} s" for r in ranges])
         self._cells = {}
         for i, cell in enumerate(self.data.progress()):
+            if self.data.refit is not None:       # the refit's checks, not just two dots on one slot
+                cell.flagged = sum(f.camera_id == cell.camera_id and cell.range.meets(
+                    self.data.time_of(f.camera_id, f.first_frame), self.data.time_of(f.camera_id, f.last_frame + 1))
+                    for f in self.data.flags())
             row, col = divmod(i, len(cameras))
             self._cells[row, col] = cell
             share = f" · {int(100 * cell.decided_s / cell.proposed_s)}% time" if cell.proposed_s else ""
@@ -1076,8 +1439,9 @@ class ReviewWindow(QMainWindow):
                                     f"check {cell.to_check} · bulk {cell.bulk} · flags {cell.flagged}")
             item.setToolTip(f"Decided, of the tracklets or parts with a proposal: {cell.decided} of {cell.proposed}\n"
                             f"Decided without a proposal: {cell.other_decided}\n"
-                            f"check: undecided and not high; flags: decided on a slot that another dot holds at "
-                            "the same time\nClick: the first undecided one")
+                            "check: undecided and not high; flags: decisions that disagree with the geometry "
+                            "(without a refit, only a slot that another dot holds at the same time)\n"
+                            "Click: the first undecided one")
             self.table.setItem(row, col, item)
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
@@ -1267,17 +1631,21 @@ def main() -> int:
     from posetrak.db.db import open_session
 
     args = [a for a in sys.argv[1:]]
+    placements = None
+    if "--placements" in args[:-1]:
+        i = args.index("--placements")
+        placements = args[i + 1]
+        del args[i:i + 2]
     if len(args) != 4:
         print(__doc__)
         return 2
     session_db, trial, detection_run, attachment = args
-    import sqlite3
     conn = open_session(Path(session_db))
     conn.row_factory = sqlite3.Row
     trial = resolve_id_prefix(conn, "trials", trial)
     detection_run = resolve_id_prefix(conn, "detection_runs", detection_run)
     app = QApplication(sys.argv)
-    window = ReviewWindow(ReviewData(conn, trial, detection_run, attachment))
+    window = ReviewWindow(ReviewData(conn, trial, detection_run, attachment, placements))
     window.show()
     return app.exec()
 

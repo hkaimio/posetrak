@@ -102,6 +102,6 @@ def test_migration_installs_the_tables(tmp_path):
     conn.commit()
     conn.close()
     conn = open_session(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 84
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 85
     assert columns(conn) == fresh
     conn.close()

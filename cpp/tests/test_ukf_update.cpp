@@ -548,6 +548,17 @@ TEST_CASE("UKF update with outlier rejection", "[ukf][update][outlier]") {
     REQUIRE(marker1_is_inlier);
     REQUIRE(marker2_is_outlier);
 
+    // An observation's own outlier limit replaces the filter's, for that observation only.
+    ukf.set_state(initial_state);
+    ukf.set_covariance(cov);
+    std::vector<Observation> own_limit = observations;
+    own_limit[1].outlier_threshold_override = 1e6;
+    REQUIRE(ukf.update(own_limit, cameras, fk, 0.0, 5.0, threshold).num_outliers == 0);
+    ukf.set_state(initial_state);
+    ukf.set_covariance(cov);
+    own_limit[1].outlier_threshold_override = 0.5;
+    REQUIRE(ukf.update(own_limit, cameras, fk, 0.0, 5.0, 1e6).num_outliers == 1);
+
     // State should still be finite
     State const& final_state = ukf.state();
     REQUIRE(std::isfinite(final_state.root_position().x()));

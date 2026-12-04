@@ -337,6 +337,47 @@ def skeleton_has_hand_stages(conn: sqlite3.Connection, skeleton_id: str) -> bool
     return any(isinstance(g, dict) and g.get("freeflyer_joint") for g in groups)
 
 
+#: Checked-in config to choose for a run that tracks only rigid objects with reflective dots: the
+#: baseline with tight settings. With the baseline's loose ones a marked prop takes unrelated dots
+#: as inliers, rejects its coded-marker corners and drifts for seconds. The values are the general
+#: ones, so they hold for every subject of a run; a run with persons wants the object_dot_* and
+#: object_corner_* settings instead. Never resolved as a default.
+DOT_OBJECT_CONFIG_ID = "factory-defaults-dot-objects"
+DOT_OBJECT_CONFIG_NAME = "(factory defaults, rigid objects with dots)"
+DOT_OBJECT_OVERRIDES: dict[str, object] = {
+    "measurement_noise_std": 5.0,
+    "outlier_threshold": 20.0,
+    "dot_assignment_gate_mahalanobis": 1.0,
+}
+
+
+def seed_dot_object_tracker_config(conn: sqlite3.Connection) -> str:
+    """Insert the config for rigid objects with dots (:data:`DOT_OBJECT_CONFIG_ID`) and the
+    baseline it derives from, if absent."""
+    seed_baseline_tracker_config(conn)
+    _insert_checked_in_config(
+        conn, DOT_OBJECT_CONFIG_ID, DOT_OBJECT_CONFIG_NAME, BASELINE_CONFIG_ID,
+        {**BASELINE_CONFIG_VALUES, **DOT_OBJECT_OVERRIDES})
+    return DOT_OBJECT_CONFIG_ID
+
+
+def _insert_checked_in_config(
+    conn: sqlite3.Connection, config_id: str, name: str, parent_id: str | None,
+    tuning: dict[str, object],
+) -> None:
+    """INSERT OR IGNORE a named tracker_configs row with a fixed id."""
+    created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    columns = _tuning_columns(conn)
+    values = [_encode(tuning.get(col)) for col in columns]
+    with conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO tracker_configs (id, name, parent_id, created_at, is_named, "
+            + ", ".join(columns) + ") VALUES ("
+            + ", ".join(["?"] * (5 + len(columns))) + ")",
+            (config_id, name, parent_id, created_at, 1, *values),
+        )
+
+
 def seed_baseline_tracker_config(conn: sqlite3.Connection) -> str:
     """Insert the checked-in baseline tracker_configs row if not already present.
 
@@ -359,16 +400,8 @@ def seed_baseline_tracker_config(conn: sqlite3.Connection) -> str:
     str
         BASELINE_CONFIG_ID, whether the row was just created or already existed.
     """
-    created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    columns = _tuning_columns(conn)
-    values = [_encode(BASELINE_CONFIG_VALUES.get(col)) for col in columns]
-    with conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO tracker_configs (id, name, parent_id, created_at, is_named, "
-            + ", ".join(columns) + ") VALUES ("
-            + ", ".join(["?"] * (5 + len(columns))) + ")",
-            (BASELINE_CONFIG_ID, BASELINE_CONFIG_NAME, None, created_at, 1, *values),
-        )
+    _insert_checked_in_config(
+        conn, BASELINE_CONFIG_ID, BASELINE_CONFIG_NAME, None, BASELINE_CONFIG_VALUES)
     return BASELINE_CONFIG_ID
 
 

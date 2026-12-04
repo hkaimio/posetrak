@@ -2383,7 +2383,9 @@ UnscentedKalmanFilter::reject_outliers(std::vector<Observation> const& observati
             inliers.push_back(to_include);
         } else {
             // Valid observation - check both standard and cross-camera thresholds
-            bool standard_outlier = data.mahalanobis_distance > threshold;
+            double const limit =
+                obs.outlier_threshold_override > 0.0 ? obs.outlier_threshold_override : threshold;
+            bool standard_outlier = data.mahalanobis_distance > limit;
             bool cross_camera_outlier = is_cross_camera_outlier[i];
 
             obs_result.is_outlier = standard_outlier || cross_camera_outlier;

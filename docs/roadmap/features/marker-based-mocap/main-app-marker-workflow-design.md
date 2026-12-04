@@ -416,28 +416,41 @@ proposals of **undecided** tracklets are recomputed.
   placement set. Never proposals or any other output of the program.
 - Fit: for each slot with decisions, the median of the labelled dots triangulated in the bone frame;
   least squares on camera rays where there are fewer than 30 two-camera samples; a normal is dropped
-  where more than 10 % of the labelled sightings lie behind it. Locked slots do not move. A further
-  correction of each bone's pose from confident dots (`autolabel.refit_bones`) is adopted only if the
-  replay below improves with it.
+  where more than 10 % of the labelled sightings lie behind it. Locked slots do not move. A slot
+  fitted from one camera is marked unverified in the saved file.
 - Effect: replaying the decision order of a hand review of 456 tracklets, the proposal on screen
-  differed from the final decision 86 times with fixed proposals and 52 times with refitting
-  (43 corrections avoided, 9 new ones caused).
+  differed from the final decision 86 times with fixed proposals and 59 times with refitting
+  (45 corrections avoided, 18 new ones caused); 65 times if the screen is one pass behind. Fitting
+  one 10 s half of the range and proposing the other gives 92.8 % precision and 91.4 % recall,
+  against 92.3 % and 81.4 % on the saved placements.
+- What limits it. With the assignment taking the cheapest tracklet first, instead of long tracklets
+  within the sure limit first, the same replay needs 54 corrections and the halves give 94.2 % and
+  92.9 %: with refitted placements the distance says more than the length. A worn marker that the
+  slot list lacks, beside one that it has, accounts for further corrections (59 against 52 with its
+  14 tracklets removed).
+- Correcting each bone's pose per window from the decided dots (`autolabel.refit_bones`) is not
+  used: 57 corrections against 59, but 22 new ones caused against 18, and no difference with the
+  screen one pass behind.
 - Labels are **not** copied to other cameras that agree in 3D. In the same replay copying made things
   worse (112 or 87 corrections, depending on strictness), because 18-31 % of the copies were wrong,
   mostly neighbouring or mirrored slots: agreement of two cameras is too weak a test. The refit
   reaches the other cameras anyway, through their proposals.
-- Cost: about 1 s per decision on 700 tracklets, about 50 s for the first load. It runs in a worker;
-  quick successive decisions are merged into one pass. The selected tracklet's proposal does not
-  change under the cursor. A switch [2.1] turns the refit off.
+- Cost, on 1430 tracklets of a person: 14 s for the first pass after opening, 1.3 s from a decision
+  to the refitted screen, with the window blocked for about 0.25 s of it. A rigid object with 580
+  tracklets: 2.5 s and 0.3 s. The pass runs in a worker thread; decisions made during a pass share
+  the next one. The selected tracklet's proposal does not change under the cursor. A switch [2.1]
+  turns the refit off.
 - Changed proposals are marked, counted in the status line [2.2] and can be listed, since a refit can
   also make a right proposal wrong.
 - Decisions are checked, never changed [2.3]. Flagged: the same slot on two dots of one camera at
   once; rays that do not meet the same slot's tracklets in other cameras; a dot far from its slot
   refitted without that tracklet; a decided tracklet that may change dots. A flag is a list entry
   with its evidence; the user changes the decision or dismisses the flag.
-- The result is held in memory and follows from the saved set and the decisions. "Save placements"
-  writes it as a new set (`origin='review'`, with its fit inputs) and a proposal set; freezing,
-  tracking and closing the view with unsaved changes offer to save.
+- The result is held in memory and follows from the saved set and the decisions; dismissed flags are
+  not stored. "Save placements" writes it as a new set (`origin='review'`, with its fit inputs) and a
+  proposal set, and closing the view with unsaved changes offers to save. While the session does not
+  store placement sets, it writes an attachment set file and a proposal set, and the file is given to
+  the next review as `--placements`. Freezing and tracking offer to save once the view starts them.
 
 The pose run is not recalculated by this: the refit moves markers on a given skeleton motion. "Track
 the learn ranges with these decisions" is an explicit, slower step that gives a better pose run to

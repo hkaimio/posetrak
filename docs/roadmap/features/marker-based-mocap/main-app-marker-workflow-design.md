@@ -524,7 +524,7 @@ by it when any bright background pixel vetoes. In one capture the mask-aware bac
 of 990 missed sightings, all of foot and shin dots, and lost 91 of 197 head-dot sightings. The veto
 therefore applies only where the frame still shows what is bright in the background: at least half of
 the background pixels at or above the veto level near the candidate must be that bright in the frame.
-The same capture then keeps all 393 and all 197, with 0.7 to 1.9 more candidates per frame and camera.
+The same capture then keeps all 393 and all 197, with 0.5 to 1.9 more candidates per frame and camera.
 
 Requiring a dot-shaped blob in the background instead does not work: thresholded at the veto level a
 lamp or window yields large irregular areas whose edges pass as dots in the frame but not in the

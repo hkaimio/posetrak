@@ -110,5 +110,12 @@ def _capture(conn, p, number):
         row(conn, "marker_placements", set_id=placed, marker_name="m", source="fitted")
         row(conn, "marker_fit_inputs", set_id=placed, detection_run_id=detection, camera_instance_id="cam")
         row(conn, "marker_unplaced_clusters", set_id=placed)
+        frozen, score = f"{p}-truth{suffix}", f"{p}-score{suffix}"
+        row(conn, "dot_truth_sets", id=frozen, trial_id=trial, detection_run_id=detection, name=frozen)
+        row(conn, "dot_truth_segments", truth_id=frozen, camera_instance_id="cam", label_kind="slot",
+            subject_id=person, slot_name="m")
+        row(conn, "dot_scores", id=score, truth_id=frozen, subject_id=person, kind="tracking", run_id=run,
+            placement_set_id=placed, independence="unknown")
+        row(conn, "dot_score_counts", score_id=score, truth_kind="slot")
         row(conn, "dot_review_ranges", id=f"{p}-range{suffix}", trial_id=trial, detection_run_id=detection,
             role="learn")

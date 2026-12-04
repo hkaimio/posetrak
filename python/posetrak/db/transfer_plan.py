@@ -142,6 +142,11 @@ CHILDREN = (
     ("marker_fit_inputs", "set_id", "marker_placement_sets", "id"),
     ("marker_fit_inputs", "detection_run_id", "detection_runs", "id"),
     ("marker_unplaced_clusters", "set_id", "marker_placement_sets", "id"),
+    ("dot_truth_sets", "detection_run_id", "detection_runs", "id"),
+    ("dot_truth_sets", "trial_id", "trials", "id"),
+    ("dot_truth_segments", "truth_id", "dot_truth_sets", "id"),
+    ("dot_scores", "truth_id", "dot_truth_sets", "id"),
+    ("dot_score_counts", "score_id", "dot_scores", "id"),
 )
 SOFT_PARENTS = (
     ("camera_recordings", "camera_instance_id", "camera_instances"),
@@ -187,6 +192,9 @@ SOFT_PARENTS = (
     ("marker_placement_sets", "base_skeleton_id", "skeletons"),
     ("marker_placement_sets", "skeleton_id", "skeletons"),
     ("marker_fit_inputs", "camera_instance_id", "camera_instances"),
+    ("dot_truth_segments", "camera_instance_id", "camera_instances"),
+    ("dot_truth_segments", "subject_id", "capture_subjects"),
+    ("dot_scores", "subject_id", "capture_subjects"),
 )
 # Row ids inside JSON columns: (child, column, path of keys, parent). None in a path
 # takes every element of a list.
@@ -202,7 +210,7 @@ JSON_PARENTS = (
 
 # Capture-level data that belongs to detection; a narrower table copy leaves it out.
 DETECTION_CHILDREN = frozenset({"seg_quality_runs", "dot_assignment_edits", "dot_review_ranges",
-                                "dot_flag_dismissals"})
+                                "dot_flag_dismissals", "dot_truth_sets"})
 # Left in the source on purpose: the destination makes these choices itself.
 CHOICES = (
     ("capture_sync_selections", "capture_id", "captures"),

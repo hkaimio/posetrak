@@ -35,6 +35,9 @@ VALUES = {
     "marker_placements": {"source": "imported", "fit_method": "rays", "locked": 0, "review": "accepted",
                           "confidence": "high"},
     "tracking_run_stages": {"status": "complete"},
+    "dot_truth_segments": {"label_kind": "slot", "method": "one"},
+    "dot_scores": {"kind": "tracking", "independence": "unknown", "shown_in_review": 0},
+    "dot_score_counts": {"truth_kind": "slot"},
     "recording_chapters": {"position": 0, "global_first": 0, "global_end": 2},
     "recording_boundary_verifications": {
         "left_position": 0, "right_position": 1, "status": "supported",

@@ -79,6 +79,7 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Delete("dot_assignment_edits", "trial_id"),
         _Delete("dot_review_ranges", "trial_id"),
         _Delete("dot_flag_dismissals", "trial_id"),
+        _Delete("dot_truth_sets", "trial_id"),
         _Delete("trial_sync_config_pointers", "trial_id"),
         _Delete("trial_sync_config_history", "trial_id"),
     ),
@@ -97,6 +98,7 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Delete("dot_assignment_edits", "detection_run_id"),
         _Delete("dot_review_ranges", "detection_run_id"),
         _Delete("dot_flag_dismissals", "detection_run_id"),
+        _Delete("dot_truth_sets", "detection_run_id"),
         _Delete("marker_fit_inputs", "detection_run_id"),
         _Unlink("marker_placement_sets", "detection_run_id"),
         _Delete("frame_cache_entries", "detection_run_id"),
@@ -121,6 +123,7 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Delete("run_progress", "run_id"),
         _Unlink("dot_assignment_proposals", "pose_run_id"),
         _Unlink("marker_placement_sets", "pose_run_id"),
+        _Unlink("dot_scores", "run_id"),
     ),
     "seg_quality_runs": (
         _Unlink("detection_runs", "seg_quality_run_id", ("seg_revision",)),
@@ -182,13 +185,23 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Unlink("dot_assignment_proposals", "subject_id"),
         _Unlink("dot_assignment_edits", "subject_id"),
         _Delete("marker_placement_sets", "subject_id"),
+        _Delete("dot_truth_segments", "subject_id"),
+        _Delete("dot_scores", "subject_id"),
     ),
     "marker_placement_sets": (
         _Delete("marker_placements", "set_id"),
         _Delete("marker_fit_inputs", "set_id"),
         _Delete("marker_unplaced_clusters", "set_id"),
         _Unlink("marker_placement_sets", "parent_id"),
+        _Unlink("dot_assignment_proposals", "placement_set_id"),
+        _Unlink("dot_scores", "placement_set_id"),
     ),
+    "dot_truth_sets": (
+        _Delete("dot_truth_segments", "truth_id"),
+        _Delete("dot_scores", "truth_id"),
+        _Unlink("marker_placement_sets", "truth_id"),
+    ),
+    "dot_scores": (_Delete("dot_score_counts", "score_id"),),
 }
 
 #: Column that referring rows name, where it is not ``id``.

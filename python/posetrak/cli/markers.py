@@ -11,6 +11,9 @@ markers progress    Decisions made, per range and camera.
 markers carry       Copy the decisions of a review to a new detection run.
 markers import      Store an attachment set file as a placement set of a subject.
 markers export      Write a placement set as an attachment set file.
+markers freeze      Store the decisions of a range, or a truth file, as frozen truth.
+markers refit       Fit a new placement set from frozen truth.
+markers score       Score proposals or tracking runs against frozen truth.
 """
 
 from __future__ import annotations
@@ -25,9 +28,12 @@ import click
 from posetrak.cli._output import fail, print_record, print_table
 from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.markers.carry import MAX_PX, RESULTS, plan_carry, store_carry
+from posetrak.markers.evaluate import report
 from posetrak.markers.placements import export_attachment, import_attachment, load_set
 from posetrak.markers.ranges import ROLES, RunClock, add_range, load_ranges, progress, shown_proposals
 from posetrak.markers.review import load_edits
+from posetrak.markers.scores import figures, score_proposals, score_tracking
+from posetrak.markers.truth import freeze_file, freeze_range, load_truth, refit_from_truth
 
 
 @click.group("markers")
@@ -166,14 +172,22 @@ def cmd_carry(ctx, trial, from_run, to_run, max_px, dry_run):
 @click.option("--name", help="Name of the set; by default the module name in the file.")
 @click.option("--parent", help="Placement set this one follows.")
 @click.option("--drop", multiple=True, metavar="SLOT", help="Leave this marker of the file out; repeatable.")
+@click.option("--fitted-range", type=(float, float), metavar="START END",
+              help="Footage the file was fitted on, seconds; with --dot-run and --pose-run.")
+@click.option("--dot-run", help="Dot detection run of that footage.")
+@click.option("--pose-run", help="Pose run of that fit.")
 @click.pass_context
-def cmd_import(ctx, file, subject, base_skeleton, name, parent, drop):
+def cmd_import(ctx, file, subject, base_skeleton, name, parent, drop, fitted_range, dot_run, pose_run):
     """Store the attachment set FILE as a new placement set and compose its skeleton."""
-    conn, subject, base_skeleton, parent = _open(ctx, ("capture_subjects", subject), ("skeletons", base_skeleton),
-                                                 ("marker_placement_sets", parent))
+    if len({fitted_range is None, dot_run is None, pose_run is None}) > 1:
+        fail("--fitted-range, --dot-run and --pose-run go together.")
+    conn, subject, base_skeleton, parent, dot_run, pose_run = _open(
+        ctx, ("capture_subjects", subject), ("skeletons", base_skeleton), ("marker_placement_sets", parent),
+        ("detection_runs", dot_run), ("tracking_runs", pose_run))
     try:
         set_id = import_attachment(conn, file.read_text(encoding="utf-8"), subject, base_skeleton, name=name,
-                                   parent_id=parent, drop=drop)
+                                   parent_id=parent, drop=drop,
+                                   fitted_on=None if fitted_range is None else (dot_run, pose_run, *fitted_range))
     except (ValueError, KeyError, OSError, sqlite3.Error) as error:
         fail(str(error))
     head, rows = load_set(conn, set_id)
@@ -197,3 +211,112 @@ def cmd_export(ctx, placement_set, output):
             output.write_text(text, encoding="utf-8")
     except (ValueError, OSError, sqlite3.Error) as error:
         fail(str(error))
+
+
+@markers_group.command("freeze")
+@click.option("--range", "range_", help="Review range to freeze, by id, name or id prefix.")
+@click.option("--from-json", "from_json", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Truth file to store instead; needs --subject.")
+@click.option("--name", required=True)
+@click.option("--description")
+@click.option("--subject", help="Subject of the file's slots, or of decisions that name none.")
+@click.pass_context
+def cmd_freeze(ctx, range_, from_json, name, description, subject):
+    """Store human decisions as frozen truth and print its id and, for a range, the decided, bulk
+    and undecided tracklets per camera."""
+    if (range_ is None) == (from_json is None) or (from_json is not None and subject is None):
+        fail("give --range, or --from-json with --subject.")
+    conn, range_id, subject = _open(ctx, ("dot_review_ranges", range_), ("capture_subjects", subject))
+    try:
+        if from_json is None:
+            truth_id, counts = freeze_range(conn, range_id, name, description=description, subject_id=subject)
+        else:
+            truth_id, counts = freeze_file(conn, from_json, name, subject, description=description), []
+    except (ValueError, KeyError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    head, segments = load_truth(conn, truth_id)
+    if ctx.obj["json_mode"]:
+        click.echo(json.dumps({"truth": truth_id, "start": head.time_start_s, "end": head.time_end_s,
+                               "segments": len(segments), "cameras": counts}))
+        return
+    click.echo(f"{truth_id}: {len(segments)} segments, {head.time_start_s:g}-{head.time_end_s:g} s")
+    if counts:
+        print_table(counts, ["camera", "decided", "bulk", "undecided"], json_mode=False)
+
+
+@markers_group.command("refit")
+@click.option("--set", "set_", required=True, help="Placement set to start from.")
+@click.option("--truth", multiple=True, required=True, help="Truth set; repeatable.")
+@click.option("--pose-run", required=True)
+@click.option("--name", help="Name of the new set.")
+@click.option("--add-slots/--no-add-slots", default=True, show_default=True, help="Add slots found in the truth.")
+@click.option("--include-locked", is_flag=True, help="Refit locked slots too.")
+@click.pass_context
+def cmd_refit(ctx, set_, truth, pose_run, name, add_slots, include_locked):
+    """Fit a new placement set from frozen truth and report each slot."""
+    conn, set_id, pose_run, *truth_ids = _open(ctx, ("marker_placement_sets", set_), ("tracking_runs", pose_run),
+                                               *(("dot_truth_sets", t) for t in truth))
+    try:
+        for truth_id in truth_ids:
+            row = conn.execute("SELECT t.name FROM dot_truth_sets t JOIN dot_review_ranges r ON r.id=t.range_id"
+                               " WHERE t.id=? AND r.role='score'", (truth_id,)).fetchone()
+            if row:
+                click.echo(f"warning: '{row[0]}' froze a score range: scores on it will not be independent", err=True)
+        new_id, slots = refit_from_truth(conn, set_id, truth_ids, pose_run, add_slots=add_slots,
+                                         include_locked=include_locked, name=name)
+    except (ValueError, KeyError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    if ctx.obj["json_mode"]:
+        click.echo(json.dumps({"placement_set": new_id, "slots": slots}))
+        return
+    print_table([{k: "-" if v is None else v for k, v in r.items()} for r in slots],
+                ["slot", "method", "samples", "cameras", "spread_mm", "moved_mm", "note"], json_mode=False)
+    click.echo(f"placement set {new_id}")
+
+
+@markers_group.command("score")
+@click.option("--truth", required=True, help="Truth set.")
+@click.option("--subject", required=True, help="Person or object scored.")
+@click.option("--run", "runs", multiple=True, help="Tracking run to score; repeatable.")
+@click.option("--proposals", help="Proposal set to score, by id or id prefix.")
+@click.option("--details", is_flag=True, help="Also print confidence classes, weak slots and confusions.")
+@click.pass_context
+def cmd_score(ctx, truth, subject, runs, proposals, details):
+    """Score proposals or tracking runs against frozen truth and store the result."""
+    if bool(runs) == (proposals is not None):
+        fail("give --run (repeatable) or --proposals.")
+    conn, truth_id, subject, *run_ids = _open(ctx, ("dot_truth_sets", truth), ("capture_subjects", subject),
+                                              *(("tracking_runs", r) for r in runs))
+    try:
+        if proposals is not None:
+            found = [r[0] for r in conn.execute("SELECT DISTINCT proposal_set FROM dot_assignment_proposals"
+                                                " WHERE substr(proposal_set, 1, ?) = ?", (len(proposals), proposals))]
+            if len(found) != 1:
+                fail(f"{len(found)} proposal sets start with '{proposals}'.")
+            scored = [(found[0], *score_proposals(conn, truth_id, subject, found[0]))]
+        else:
+            scored = [(r, *score_tracking(conn, truth_id, subject, r)) for r in run_ids]
+        records, results = [], []
+        for what, score_id, left_out in scored:
+            row = conn.execute("SELECT independence, independence_reason, shown_in_review FROM dot_scores WHERE id=?",
+                               (score_id,)).fetchone()
+            f = figures(conn, score_id)
+            results.append(f)
+            records.append({"scored": what, "score": score_id, "independence": row[0], "reason": row[1],
+                            "shown_in_review": bool(row[2]), "precision": f["precision"], "recall": f["recall"],
+                            "high_precision": f["high_precision"], "unassigned_placed": f["unassigned_placed"],
+                            "tracklets_left_out": left_out, "bulk_frames": f["bulk_frames"],
+                            "unverified": f["unverified"]})
+    except (ValueError, KeyError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    if ctx.obj["json_mode"]:
+        click.echo(json.dumps(records))
+        return
+    for record, f in zip(records, results):
+        for key in ("precision", "recall", "high_precision", "unassigned_placed"):
+            record[key] = "-" if record[key] is None else f"{100 * record[key]:.1f}%"
+        record["unverified"] = ", ".join(record["unverified"]) or "-"
+        record["reason"] = record["reason"] or "-"
+        print_record(record, json_mode=False)
+        if details:
+            click.echo(report({**f, "precision": f["precision"] or 0.0, "recall": f["recall"] or 0.0}, 10))

@@ -558,7 +558,8 @@ class ReviewData:
         rows = []
         for cam, mine in self.tracklets.items():
             for tid, t in mine.items():
-                p, change = result.proposals.get((cam, tid), t.proposal), self.changed.get((cam, tid))
+                p, change = result.proposals.get((cam, tid)), self.changed.get((cam, tid))
+                p = t.proposal if p is None else replace(p, placement_set_id=set_id)
                 previous = None
                 if change is not None and self.settled_as((cam, tid)) is None:
                     previous = change.previous or ""

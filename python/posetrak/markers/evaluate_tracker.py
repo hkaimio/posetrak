@@ -42,10 +42,14 @@ MAX_STEP_SKEW_S = 0.006
 SAMPLE_EVERY = 3
 
 
-def score_run(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth, run_prefix: str) -> dict:
-    """Counts of correct / wrong_slot / missed / clutter_assigned frames, and per-marker detail."""
+def samples(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth, run_prefix: str,
+            person_id: int = 0):
+    """(index into *truth*, the marker that took the dot or None) of every sampled labelled frame the
+    run stepped at. *truth* are (camera, tracklet id, first frame, last frame, label) rows."""
     from app.setup.extrinsics_solver import _undistort_pts
 
+    if not truth:
+        return
     conn.row_factory = sqlite3.Row
     states = load_camera_states(conn, shot_id)
     sync, svid = load_run_timing(conn, detection_run)
@@ -54,27 +58,27 @@ def score_run(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth,
                        (run_prefix + "%",)).fetchone()
     cams, markers = json.loads(run["active_camera_ids"]), json.loads(run["marker_names"])
     steps = [(r[0], r[1]) for r in conn.execute(
-        "SELECT tracker_step, timestamp_s FROM tracking_results WHERE run_id=? AND is_smoothed=0 ORDER BY tracker_step",
-        (run["id"],))]
+        "SELECT tracker_step, timestamp_s FROM tracking_results WHERE run_id=? AND person_id=? AND is_smoothed=0"
+        " ORDER BY tracker_step", (run["id"], person_id))]
     times = [t for _, t in steps]
+    if not times:
+        raise ValueError(f"tracking run {run['id']} has no results")
     blobs: dict[int, np.ndarray | None] = {}
 
     def blob(step: int):
         if step not in blobs:
-            row = conn.execute("SELECT obs_blob FROM tracking_obs_results WHERE run_id=? AND tracker_step=?",
-                               (run["id"], step)).fetchone()
-            blobs[step] = None if row is None else np.frombuffer(row[0], dtype=np.float32).reshape(len(cams), len(markers), 8)
+            row = conn.execute("SELECT obs_blob FROM tracking_obs_results WHERE run_id=? AND person_id=?"
+                               " AND tracker_step=?", (run["id"], person_id, step)).fetchone()
+            blobs[step] = None if row is None else \
+                np.frombuffer(row[0], dtype=np.float32).reshape(len(cams), len(markers), 8)
         return blobs[step]
 
     tracklets = {cam: collect_tracklets(conn, detection_run, svid[cam], min(t[2] for t in truth if t[0] == cam),
                                         max(t[3] for t in truth if t[0] == cam)) for cam in {t[0] for t in truth}}
-    n: collections.Counter = collections.Counter()
-    per_marker: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
-    confusions: collections.Counter = collections.Counter()
-    for cam, tid, first, last, label in truth:
+    for index, (cam, tid, first, last, _) in enumerate(truth):
         if labels[cam] not in cams:
             continue
-        ci, real = cams.index(labels[cam]), label not in (NOT_A_MARKER, OTHER_SUBJECT)
+        ci = cams.index(labels[cam])
         for frame in [f for f in sorted(tracklets[cam].get(tid, {})) if first <= f <= last][::SAMPLE_EVERY]:
             t = sync.frame_to_global_time(frame, svid[cam])
             if t is None:
@@ -90,19 +94,28 @@ def score_run(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth,
                 d = np.hypot(observed[ci, :, 0] - u[0], observed[ci, :, 1] - u[1])
                 distance = np.minimum(distance, np.where(np.isfinite(d) & (observed[ci, :, 5] == 1), d, 1e9))
             best = int(np.argmin(distance))
-            got = markers[best] if distance[best] < MATCH_PX else None
-            if real:
-                per_marker[label]["truth"] += 1
-                if got == label:
-                    n["correct"] += 1
-                    per_marker[label]["found"] += 1
-                elif got is None:
-                    n["missed"] += 1
-                else:
-                    n["wrong_slot"] += 1
-                    confusions[(got, label)] += 1
-            elif got is not None:
-                n["clutter_assigned"] += 1
+            yield index, markers[best] if distance[best] < MATCH_PX else None
+
+
+def score_run(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth, run_prefix: str) -> dict:
+    """Counts of correct / wrong_slot / missed / clutter_assigned frames, and per-marker detail."""
+    n: collections.Counter = collections.Counter()
+    per_marker: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    confusions: collections.Counter = collections.Counter()
+    for index, got in samples(conn, shot_id, detection_run, truth, run_prefix):
+        label = truth[index][4]
+        if label not in (NOT_A_MARKER, OTHER_SUBJECT):
+            per_marker[label]["truth"] += 1
+            if got == label:
+                n["correct"] += 1
+                per_marker[label]["found"] += 1
+            elif got is None:
+                n["missed"] += 1
+            else:
+                n["wrong_slot"] += 1
+                confusions[(got, label)] += 1
+        elif got is not None:
+            n["clutter_assigned"] += 1
     proposed = n["correct"] + n["wrong_slot"] + n["clutter_assigned"]
     truth_n = n["correct"] + n["wrong_slot"] + n["missed"]
     return {"counts": dict(n), "precision": n["correct"] / max(proposed, 1), "recall": n["correct"] / max(truth_n, 1),

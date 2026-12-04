@@ -70,8 +70,8 @@ its slots are that skeleton's dots, all on one joint.
 | `pose_run_id` | pose run the fit used; NULL for `import` and `edit` |
 | `detection_run_id` | dot detection run the fit used; NULL as above |
 | `seg_quality_run_id`, `seg_revision` | mask used and its revision; NULL without a mask |
-| `truth_id` | `dot_truth_sets.id` a refit used; NULL otherwise |
-| `time_start_s`, `time_end_s` | range calibrated, seconds on the detection run's timing; NULL otherwise |
+| `truth_id` | `dot_truth_sets.id` a refit used; NULL otherwise, and for a refit from several truth sets |
+| `time_start_s`, `time_end_s` | range calibrated, or stated at import as fitted on, seconds on the detection run's timing; NULL otherwise |
 | `created_at` | UTC |
 
 `marker_placements`: one row per slot of a set.
@@ -97,8 +97,11 @@ its slots are that skeleton's dots, all on one joint.
 `marker_fit_inputs`: `set_id`, `detection_run_id`, `camera_instance_id`, `tracklet_id`,
 `first_frame`, `last_frame`, `marker_name`: the labelled dots a fit used. With the inputs of the
 parent sets this says which footage a placement has seen, which scoring checks (2.6). A set made by
-calibration records its range in the header and no rows. An imported set records neither, and its
-scores say that its independence is unknown.
+calibration records its range in the header and no rows. An imported set records neither unless the
+import states what the file was fitted on (dot run, pose run and range, kept like a calibration's);
+without that its scores say that its independence is unknown. The statement is the importer's: it
+cannot be checked. A set that states a range but has no input rows (a calibration, a stated import)
+may have used any tracklet seen there, so all of them are left out of a score outside it.
 
 `marker_unplaced_clusters`: `set_id`, `cluster_idx`, `parent_joint`, `offset_x/y/z`, `n_samples`,
 `n_windows`: rigid dot clusters a calibration found that no slot took. This is where missing slots,
@@ -144,6 +147,10 @@ makes one for each existing set): `detection_run_id`, `seg_quality_run_id`, `seg
 `max_cost_px`, `created_at`. Columns unknown for old sets are NULL.
 `dot_proposal_set_subjects`: `proposal_set`, `subject_id`, `placement_set_id`, `pose_run_id`,
 `mask_label`, `sure_limit_px`.
+
+Until these two tables exist, `dot_assignment_proposals.placement_set_id` names the placement set
+that predicted a row (NULL for proposals made from a file). It is kept per row because a set saved
+from a review holds both refitted rows and rows copied from earlier sets.
 
 `dot_assignment_proposals` has one row per tracklet, or per part of a split tracklet. `subject_id`
 is the subject of the slot (NULL without a slot). New columns: `nearest_slot` and
@@ -232,7 +239,9 @@ Freezing copies the effective human decisions of every edited tracklet, clipped 
 reads the edits themselves, not the tracklets of the newest proposal set, so a decision on a
 tracklet without a proposal is kept. It reports how many tracklets in the range are undecided or
 decided only in bulk. Undecided ones are not scored. Truth is bound to its detection run (tracklet
-ids).
+ids). `proposal_set` is the set pinned on a score range; for a learn range it is NULL, since what was
+on screen is not recorded. A decision that names no subject is the subject's given to the command,
+else of the only subject of the capture with placements.
 
 ### 2.6 Tracking runs, scores and independence
 
@@ -268,6 +277,12 @@ recorded reason:
 - the scored placement set, or an ancestor, has fit inputs or a calibration range inside the range;
 - the pose run behind those placements or proposals followed decisions inside the range;
 - the scored tracking run was given edit rules inside the range.
+
+A score is **unknown** if none of these is found but the records leave a gap: a placement set in the
+history that was imported without a statement of its footage, or that is no longer in the session;
+proposals that do not name their placement set or pose run; a pose run with dot slots, and every
+tracking run, since no run records the decisions it was given before `tracking_dot_rules` exists. A
+pose run whose skeleton has no dot slots cannot have followed any.
 
 Tracklets that reach across an end of a score range have their frames inside it kept out of every
 fit; those of them with frames used in a fit are left out of the score. Independence from decisions
@@ -643,12 +658,12 @@ or id, repeatable where a command works on several.
 
 | command | inputs | output |
 |---|---|---|
-| `markers import FILE.yaml` | `--subject`, `--base-skeleton`, `[--name]`, `[--parent SET]`, `[--drop SLOT]...` | new set and composed skeleton; ids |
+| `markers import FILE.yaml` | `--subject`, `--base-skeleton`, `[--name]`, `[--parent SET]`, `[--drop SLOT]...`, `[--fitted-range START END --dot-run --pose-run]` | new set and composed skeleton; ids |
 | `markers export SET` | `[--output FILE.yaml]` | attachment set YAML |
 | `markers propose` | `--subject...`, `--set...`, `--dot-run`, `--pose-run...`, `[--seg-run]`, `--start`, `--end`, `[--skip-camera]...`, `[--sure-limit]`, `[--extend]` | proposal set id; counts by tag, reason and screen outcome |
 | `markers range` | `--trial`, `--dot-run`, `--name`, `--start`, `--end`, `--role` | range id |
 | `markers progress` | `--trial`, `--dot-run` | decided, to check, bulk, flagged per range and camera |
-| `markers freeze` | `--range`, `--name`, `[--description]` | truth set id; decided, bulk and undecided counts |
+| `markers freeze` | `--range` or `--from-json FILE`, `--name`, `[--description]`, `[--subject]` | truth set id; decided, bulk and undecided counts |
 | `markers refit` | `--set`, `--truth` (repeatable), `--pose-run`, `[--no-add-slots]`, `[--include-locked]` | new set; per slot: method, samples, cameras, spread, move, or why not fitted |
 | `markers score` | `--truth`, `--subject`, `--run RUN` (repeatable) or `--proposals SET` | stored score with independence |
 | `track run` (existing) | plus `--placement-set` (instead of `--skeleton`), `--proposal-set` (instead of the newest) | run id; rules and inputs recorded |
@@ -666,7 +681,9 @@ decisions in B; score. The independence stored with the score follows from the r
 
 `python -m posetrak.markers.proposals`, `python -m posetrak.markers.evaluate_tracker` and the
 attachment-set arguments of `refit.py` are replaced by these commands. A truth JSON written by
-`evaluate.freeze` can be imported with `markers freeze --from-json`.
+`evaluate.freeze` can be imported with `markers freeze --from-json FILE --subject`. Until
+`markers propose` exists, `python -m posetrak.markers.proposals` takes a placement set id in place of
+the attachment file and records it with the proposals.
 
 ## 5. Implementation cards
 

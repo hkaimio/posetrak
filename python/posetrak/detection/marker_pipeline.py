@@ -36,6 +36,11 @@ orthogonal, opt-in add-on to whichever coded-marker detector is already
 running, not a third mode: same frame, same loop, a second writer
 (``db_cache.DotCandidateWriter``) alongside the first.
 
+With a segmentation run's masks (``dot_mask_seg_run``) the dot detector's
+background is built, per pixel, only from the sampled frames in which no
+segmented subject covers the pixel (grown by ``dot_mask_margin_px``). A sampled
+frame without a stored mask counts as showing the background everywhere.
+
 Camera/sync-table loading below duplicates ``pipeline.py``'s
 ``_load_cameras``/``_frame_range`` rather than sharing them, which keeps the
 two pipelines independent; a shared helper is a reasonable extraction now
@@ -43,10 +48,12 @@ that both are stable.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import sqlite3
 from pathlib import Path
 from posetrak.db.db import _connect
+from posetrak.db.seg_revisions import newest_closed_revision, require_frame_identity, timing_identity
 import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import closing
@@ -69,6 +76,7 @@ from app.pose.db_cache import (
 )
 from posetrak.sync.legacy import SyncPoint, SyncTable
 from app.setup.fiducial_markers import ArucoDetector, MarkerRigConfig, MarkerRigDetector, load_marker_body_yaml
+from posetrak.detection.box_sources import load_mask
 from posetrak.detection.dot_blob_detector import compute_background, detect_blobs
 from posetrak.detection.dot_tracklet import MotionGatedLinker
 from posetrak.detection.frame_source import iter_frames
@@ -118,6 +126,11 @@ class DotDetectionConfig:
     max_saturation_by_camera: dict[str, float]
     bg_subtract: bool
     bg_sample_count: int
+    # seg_quality_runs.id whose masks keep the subject out of the background, the mask revision
+    # read (None while the run has no revisions) and the margin the masks are grown by
+    mask_seg_run: str | None = None
+    mask_revision: int | None = None
+    mask_margin_px: float = 40.0
 
 
 def dot_run_record(cameras, cfg: DotDetectionConfig) -> dict:
@@ -154,15 +167,41 @@ def file_frames(file_path: str, first_frame: int, last_frame: int) -> FrameSourc
     return every
 
 
-def _compute_dot_background(frames: FrameSource, span: int, bg_sample_count: int, name: str):
+def _subject_cover(conn, cfg: DotDetectionConfig, shot_video_id: str, frame: int,
+                   shape: tuple[int, int]) -> np.ndarray | None:
+    """Pixels of a frame of size *shape* that a segmented subject covers; None without a mask."""
+    mask = load_mask(conn, cfg.mask_seg_run, shot_video_id, frame, cfg.mask_revision)
+    if mask is None:
+        return None
+    subject = (mask > 0).astype(np.uint8)
+    radius = round(cfg.mask_margin_px * mask.shape[1] / shape[1])
+    if radius > 0:
+        subject = cv2.dilate(subject, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2))
+    return cv2.resize(subject, (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+
+
+def _compute_dot_background(frames: FrameSource, span: int, bg_sample_count: int, name: str,
+                            cover: Callable[[int, tuple[int, int]], "np.ndarray | None"] | None = None):
     """Median background of about *bg_sample_count* frames spread over a range of *span* frames,
-    read in one sequential pass."""
+    read in one sequential pass. *cover* (frame number, image size) says which pixels of a sample
+    the subject hides (see ``compute_background``)."""
+    samples, covered = [], []
     with closing(frames(max(1, span // bg_sample_count))) as stream:
-        samples = [cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) for _, img in stream]
+        for frame, img in stream:
+            samples.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+            covered.append(cover(frame, samples[-1].shape) if cover else None)
     if not samples:
         _log.warning("%s: no frames sampled, dot detection for this camera will run without a background", name)
         return None
-    return compute_background(samples)
+    if cover is None:
+        return compute_background(samples)
+    unmasked = sum(c is None for c in covered)
+    hidden = np.ones(samples[0].shape, bool)
+    for c in covered:
+        hidden &= False if c is None else c
+    _log.info("%s: background from %d samples, %d without a mask; %.2f%% of pixels covered in every sample "
+              "(no background there)", name, len(samples), unmasked, 100.0 * hidden.mean())
+    return compute_background(samples, covered)
 
 
 def process_camera(
@@ -203,7 +242,10 @@ def process_camera(
         # alone, so choosing background_mode='blacklist' without separately setting
         # bg_subtract=True doesn't silently run with background=None instead.
         if dot_cfg.bg_subtract or dot_cfg.background_mode == "blacklist":
-            dot_background = _compute_dot_background(frames, span, dot_cfg.bg_sample_count, cam.file_path)
+            cover = None
+            if dot_cfg.mask_seg_run:
+                cover = functools.partial(_subject_cover, conn, dot_cfg, cam.shot_video_id)
+            dot_background = _compute_dot_background(frames, span, dot_cfg.bg_sample_count, cam.file_path, cover)
 
     frames_done = 0
     try:
@@ -334,6 +376,8 @@ class MarkerDetectionPipeline:
         dot_bg_sample_count: int = 40,
         detect_coded: bool = True,
         decoder_config: DecoderConfiguration | None = None,
+        dot_mask_seg_run: str | None = None,
+        dot_mask_margin_px: float = 40.0,
     ) -> None:
         """See the class docstring for the two ways to drive this pipeline.
 
@@ -468,6 +512,11 @@ class MarkerDetectionPipeline:
         self._dot_max_saturation = dot_max_saturation
         self._dot_max_saturation_by_camera = dot_max_saturation_by_camera or {}
         self._dot_bg_sample_count = dot_bg_sample_count
+        self._dot_mask_seg_run = dot_mask_seg_run
+        self._dot_mask_margin_px = dot_mask_margin_px
+        self._dot_mask_revision = None
+        if dot_mask_seg_run is not None:
+            self._dot_mask_revision = self._check_mask_run(dot_mask_seg_run)
         if not detect_coded:
             self._detector = None
         elif rig_config is not None:
@@ -527,6 +576,7 @@ class MarkerDetectionPipeline:
             capture_object_id=self._capture_object_id,
             marker_body_definition_id=self._marker_body_definition_id,
             dot_detection_config=self._dot_record(),
+            **self._mask_columns(),
         )
 
         result = MarkerPipelineResult(detection_run_id=run_id)
@@ -638,6 +688,23 @@ class MarkerDetectionPipeline:
         first = max(0, first)
         return first, last
 
+    def _check_mask_run(self, seg_run_id: str) -> int | None:
+        """The mask revision the run reads, fixed now so that a save made meanwhile does not
+        change it. Raises ValueError for masks that cannot be used on this capture's frames."""
+        if not self._detect_dots_for_cameras or not (self._dot_bg_subtract or self._dot_background_mode == "blacklist"):
+            raise ValueError("Segmentation masks are only used to build the dot detector's background: "
+                             "name dot cameras and use 'blacklist' mode or background subtraction.")
+        row = self._session.execute(
+            "SELECT shot_id FROM seg_quality_runs WHERE id = ?", (seg_run_id,)).fetchone()
+        if row is None or row["shot_id"] != self._shot_id:
+            raise ValueError(f"Segmentation {seg_run_id} is not a segmentation of this capture.")
+        require_frame_identity(self._session, seg_run_id, timing_identity(self._session, self._sync_config_id))
+        return newest_closed_revision(self._session, seg_run_id)
+
+    def _mask_columns(self) -> dict:
+        """The ``detection_runs`` columns that record which masks were read."""
+        return {"seg_quality_run_id": self._dot_mask_seg_run, "seg_revision": self._dot_mask_revision}
+
     def _dot_record(self) -> dict | None:
         if not self._detect_dots_for_cameras:
             return None
@@ -655,6 +722,9 @@ class MarkerDetectionPipeline:
             max_saturation_by_camera=self._dot_max_saturation_by_camera,
             bg_subtract=self._dot_bg_subtract,
             bg_sample_count=self._dot_bg_sample_count,
+            mask_seg_run=self._dot_mask_seg_run,
+            mask_revision=self._dot_mask_revision,
+            mask_margin_px=self._dot_mask_margin_px,
         )
 
     def _detector_spec(self) -> _DetectorSpec | None:
@@ -749,6 +819,7 @@ class MarkerDetectionPipeline:
             capture_object_id=self._capture_object_id,
             marker_body_definition_id=self._marker_body_definition_id,
             dot_detection_config=self._dot_record(),
+            **self._mask_columns(),
         )
 
         detector_spec = self._detector_spec()
@@ -804,6 +875,8 @@ def load_pipeline_for_capture_object(
     dot_max_saturation_by_camera: dict[str, float] | None = None,
     dot_bg_sample_count: int = 40,
     detect_coded: bool = True,
+    dot_mask_seg_run: str | None = None,
+    dot_mask_margin_px: float = 40.0,
 ) -> MarkerDetectionPipeline:
     """Build a ``MarkerDetectionPipeline`` for an existing ``capture_objects``
     row -- resolves its marker body definition, loads the resolved rig
@@ -869,4 +942,6 @@ def load_pipeline_for_capture_object(
         dot_max_saturation_by_camera=dot_max_saturation_by_camera,
         dot_bg_sample_count=dot_bg_sample_count,
         detect_coded=detect_coded,
+        dot_mask_seg_run=dot_mask_seg_run,
+        dot_mask_margin_px=dot_mask_margin_px,
     )

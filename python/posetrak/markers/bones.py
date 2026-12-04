@@ -77,10 +77,16 @@ def triangulate(observations: list[tuple[str, tuple[float, float]]], states: dic
         seen.setdefault(cam_id, xy)
     if len(seen) < 2:
         return None
+    return triangulate_undistorted(
+        [_undistort_pts(np.array([xy]), states[cam_id])[0] for cam_id, xy in seen.items()],
+        [_proj_matrix(states[cam_id]) for cam_id in seen],
+    )
+
+
+def triangulate_undistorted(points: list[np.ndarray], projections: list[np.ndarray]) -> np.ndarray | None:
+    """DLT triangulation from undistorted pixels and the cameras' projection matrices."""
     rows = []
-    for cam_id, xy in seen.items():
-        point = _undistort_pts(np.array([xy]), states[cam_id])[0]
-        P = _proj_matrix(states[cam_id])
+    for point, P in zip(points, projections):
         rows.append(point[0] * P[2] - P[0])
         rows.append(point[1] * P[2] - P[1])
     _, _, vt = np.linalg.svd(np.array(rows))
@@ -88,6 +94,34 @@ def triangulate(observations: list[tuple[str, tuple[float, float]]], states: dic
     if abs(X[3]) < 1e-12:
         return None
     return X[:3] / X[3]
+
+
+def reprojection_error(X: np.ndarray, point: np.ndarray, P: np.ndarray) -> float:
+    """Distance in undistorted pixels between *point* and the projection of the world point *X*."""
+    q = P @ np.append(X, 1.0)
+    return float(np.hypot(*(q[:2] / q[2] - point)))
+
+
+def camera_residuals(observations: Observations, states: dict[str, CamCalibState]) -> dict[str, float]:
+    """How far each camera's observations of a marker lie from the point triangulated from all
+    cameras: the median reprojection error (undistorted pixels) over the moments three or more
+    cameras saw it. Two cameras alone cannot tell which of them is off, so a camera never in
+    such a moment is absent."""
+    errors: dict[str, list[float]] = {}
+    for sightings in observations.values():
+        seen: dict[str, tuple[float, float]] = {}
+        for cam_id, xy in sightings:
+            seen.setdefault(cam_id, xy)
+        if len(seen) < 3:
+            continue
+        points = [_undistort_pts(np.array([xy]), states[c])[0] for c, xy in seen.items()]
+        projections = [_proj_matrix(states[c]) for c in seen]
+        X = triangulate_undistorted(points, projections)
+        if X is None:
+            continue
+        for cam_id, point, P in zip(seen, points, projections):
+            errors.setdefault(cam_id, []).append(reprojection_error(X, point, P))
+    return {cam_id: float(np.median(v)) for cam_id, v in errors.items()}
 
 
 def marker_track(observations: Observations, states: dict[str, CamCalibState]) -> tuple[np.ndarray, np.ndarray]:

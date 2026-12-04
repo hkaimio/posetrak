@@ -775,7 +775,8 @@ CREATE TABLE IF NOT EXISTS detection_runs (
     config_json         TEXT,
     -- capture_objects.id of the object a marker run tracks; NULL for person (pose) runs
     capture_object_id   TEXT REFERENCES capture_objects(id),
-    -- seg_quality_runs.id whose masks gave the boxes or gated the heatmaps; NULL when no mask was used
+    -- seg_quality_runs.id whose masks gave the boxes or gated the heatmaps of a pose run, or kept the
+    -- subject out of the dot detector's background in a marker run; NULL when no mask was used
     -- (and for every run made before this column existed)
     seg_quality_run_id  TEXT REFERENCES seg_quality_runs(id),
     -- mask revision of that segmentation run that was read; NULL while masks are not versioned

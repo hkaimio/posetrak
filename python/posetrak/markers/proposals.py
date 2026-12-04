@@ -5,7 +5,12 @@
 """proposals.py — run the automatic dot-to-slot assignment over a time range and store it.
 
     python -m posetrak.markers.proposals SESSION_DB SHOT DETECTION_RUN SEG_RUN POSE_RUN ATTACHMENT.yaml T0 T1
-        [--mask-label 1] [--skip-camera SUBSTRING ...] [--extend]
+        [--mask-label 1] [--skip-camera SUBSTRING ...] [--max-cost PX] [--extend]
+
+SEG_RUN ``-`` is for a tracked object without segmentation masks: instead of the tracklets
+lying on a mask, those whose path comes within 120 px of a slot are taken. ``--max-cost``
+(default 120 px) is how far from its slot a tracklet may be and still be proposed as that slot;
+tighten it for an object, whose slots would otherwise attract the dots of the hands holding it.
 
 Run ids may be given as unique prefixes. The proposals of the newest run of the pass are what
 the review tools show (see review.py).
@@ -30,16 +35,20 @@ from posetrak.markers.tracklets import SubjectMasks, collect_tracklets, filter_t
 MASK_GROW_PX = 8.0       # a marker lies on the person: the mask is barely grown
 MIN_ON_MASK = 0.5
 MAX_COST_PX = 120.0      # a looser limit than autolabel's: the confidence tag, not the limit, separates sure from doubtful
+NEAR_OBJECT_PX = 120.0   # without a mask: a tracklet further than this from every slot is not listed at all
+NO_MASK_MIN_FRAMES = 5   # without a mask: shorter than a masked person's tracklets, as a swung prop's dots break up
 
 
 def _full_id(conn: sqlite3.Connection, table: str, prefix: str) -> str:
     return resolve_id_prefix(conn, table, prefix)
 
 
-def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run: str, pose_run: str,
+def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run: str | None, pose_run: str,
             attachment: str, t0: float, t1: float, *, mask_label: int = 1, skip_cameras: tuple[str, ...] = (),
             max_cost_px: float = MAX_COST_PX) -> list[Proposal]:
-    """Assign the dot tracklets of the person in [t0, t1] and return the proposals (not stored)."""
+    """Assign the dot tracklets of the subject in [t0, t1] and return the proposals (not stored).
+
+    Without *seg_run* the subject's tracklets are those near a slot (see the module docstring)."""
     conn.row_factory = sqlite3.Row
     states = load_camera_states(conn, shot_id)
     sync, svid_by_cam = load_run_timing(conn, detection_run)
@@ -48,7 +57,7 @@ def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run:
         "SELECT cv.id, COALESCE(ic.image_width, cm.width_px) w, COALESCE(ic.image_height, cm.height_px) h"
         " FROM capture_videos cv LEFT JOIN camera_modes cm ON cm.id = cv.camera_mode_id"
         " LEFT JOIN intrinsics_calibrations ic ON ic.id = cv.intrinsics_calibration_id WHERE cv.shot_id = ?", (shot_id,))}
-    masks = SubjectMasks(conn, seg_run, mask_label, MASK_GROW_PX, native)
+    masks = None if seg_run is None else SubjectMasks(conn, seg_run, mask_label, MASK_GROW_PX, native)
     predictor = Predictor(BodyPose(conn, pose_run), load_placements(attachment), states, t_origin=t0)
     scores = []
     for cam, svid in svid_by_cam.items():
@@ -58,8 +67,13 @@ def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run:
         if frames is None:
             continue
         tracklets = collect_tracklets(conn, detection_run, svid, *frames)
-        tracklets, _ = filter_tracklets(tracklets, svid, masks, min_on_subject=MIN_ON_MASK)
+        if masks is None:
+            tracklets = {i: f for i, f in tracklets.items() if len(f) >= NO_MASK_MIN_FRAMES}
+        else:
+            tracklets, _ = filter_tracklets(tracklets, svid, masks, min_on_subject=MIN_ON_MASK)
         cam_scores = score_tracklets(tracklets, cam, svid, predictor, sync)
+        if masks is None:
+            cam_scores = [s for s in cam_scores if _best_cost(s.cost) <= NEAR_OBJECT_PX]
         assign(cam_scores, max_cost=max_cost_px)
         scores += cam_scores
     check_consistency(scores, predictor, svid_by_cam, sync)
@@ -87,15 +101,16 @@ def main() -> None:
     ap.add_argument("t1", type=float)
     ap.add_argument("--mask-label", type=int, default=1)
     ap.add_argument("--skip-camera", action="append", default=[])
+    ap.add_argument("--max-cost", type=float, default=MAX_COST_PX, help="furthest a tracklet may be from a slot it is proposed as, px")
     ap.add_argument("--extend", action="store_true", help="add the rows to the newest proposal set of the run (another time range) instead of starting a new set")
     a = ap.parse_args()
     from posetrak.db.db import open_session
     conn = open_session(Path(a.session_db))
-    det, seg, pose = (_full_id(conn, t, p) for t, p in (
-        ("detection_runs", a.detection_run), ("seg_quality_runs", a.seg_run), ("tracking_runs", a.pose_run)))
+    det, pose = _full_id(conn, "detection_runs", a.detection_run), _full_id(conn, "tracking_runs", a.pose_run)
+    seg = None if a.seg_run == "-" else _full_id(conn, "seg_quality_runs", a.seg_run)
     shot = _full_id(conn, "captures", a.shot)
     rows = propose(conn, shot, det, seg, pose, a.attachment, a.t0, a.t1,
-                   mask_label=a.mask_label, skip_cameras=tuple(a.skip_camera))
+                   mask_label=a.mask_label, skip_cameras=tuple(a.skip_camera), max_cost_px=a.max_cost)
     conn.row_factory = None
     newest = conn.execute("SELECT proposal_set FROM dot_assignment_proposals WHERE detection_run_id=?"
                           " ORDER BY created_at DESC LIMIT 1", (det,)).fetchone() if a.extend else None

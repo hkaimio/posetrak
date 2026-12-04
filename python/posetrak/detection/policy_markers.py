@@ -188,6 +188,8 @@ def run_native_markers(
         decoder_configuration=decoder_config,
         dot_detection_config=(dot_run_record(settings.dot_cameras, settings.dot_config)
                               if settings.dot_cameras else None),
+        seg_quality_run_id=settings.dot_config.mask_seg_run if settings.dot_cameras else None,
+        seg_revision=settings.dot_config.mask_revision if settings.dot_cameras else None,
     )
     processed = []
     count = 0

@@ -428,6 +428,8 @@ Marker detection reuses `detection_runs` rather than adding a parallel table:
   but is not implemented.
 - `config_json` holds the detector-specific settings, so a run can be inspected and
   reproduced later.
+- A marker run whose dot background left the segmented subject out records the masks it read in
+  `seg_quality_run_id` and `seg_revision`, as a mask-sourced pose run does.
 - `capture_object_id` is NULL for person (pose) runs and names the prop for an object run.
 
 In a tracking run, `tracking_run_persons.capture_object_id` is non-NULL when that subject

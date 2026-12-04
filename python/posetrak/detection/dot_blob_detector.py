@@ -77,6 +77,12 @@ alternatives:
   suppress. On the same capture it raised recall (about 65% to 76%) and
   precision (about 50% to 77%) together.
 
+  A subject standing still through most of the samples would put their own
+  markers into that background. Given the subject's segmentation masks,
+  `compute_background()` builds it from the unmasked samples only; the veto
+  itself still applies on the subject, because a mask can be wrong and a
+  static source behind the subject must stay vetoed.
+
   ``threshold`` should be set per camera in this mode. Different sensors'
   tone mapping caps a real marker's peak brightness at very different
   levels even with identical markers and lighting (one camera's markers
@@ -299,6 +305,7 @@ def detect_blobs(
 
 def compute_background(
     frames: list[np.ndarray],
+    covered: list[np.ndarray | None] | None = None,
 ) -> np.ndarray:
     """Per-camera median background frame from a list of sampled grayscale
     frames -- pass `detect_blobs()`'s own `background` parameter. Sample
@@ -308,8 +315,30 @@ def compute_background(
     Median (not mean): robust to the object actually being at a given pixel
     in a minority of the samples, the standard reason a median is preferred
     for background estimation.
+
+    *covered*, when given, holds per frame a boolean image of the pixels the
+    subject hides in it (None: nothing hidden). A pixel's median is then taken
+    over the frames that show what is behind the subject, so that a subject
+    standing still does not turn its own markers into "background". A pixel
+    hidden in every frame has no background: it is 0, which vetoes nothing in
+    'blacklist' mode and leaves plain brightness thresholding in 'subtract' mode.
     """
-    return np.median(np.stack(frames, axis=0), axis=0).astype(np.uint8)
+    if covered is None or all(c is None for c in covered):
+        return np.median(np.stack(frames, axis=0), axis=0).astype(np.uint8)
+    out = np.empty_like(frames[0])
+    for top in range(0, out.shape[0], 128):       # in bands, to bound the working memory
+        band = slice(top, top + 128)
+        stack = np.stack([f[band] for f in frames])
+        hidden = np.stack([np.zeros(stack.shape[1:], bool) if c is None else c[band] for c in covered])
+        shown = len(frames) - hidden.sum(axis=0)
+        stack[hidden] = 255                       # hidden samples sort behind every shown one
+        stack.sort(axis=0)
+        low = np.take_along_axis(stack, (np.maximum(shown - 1, 0) // 2)[None], axis=0)[0]
+        high = np.take_along_axis(stack, (shown // 2).clip(max=len(frames) - 1)[None], axis=0)[0]
+        median = ((low.astype(np.uint16) + high) // 2).astype(np.uint8)
+        median[shown == 0] = 0
+        out[band] = median
+    return out
 
 
 def _streak_direction(rect: tuple) -> tuple[float, float]:

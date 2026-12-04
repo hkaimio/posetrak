@@ -53,6 +53,7 @@ _DOT_OPTIONS = (
     "dot_threshold", "dot_threshold_by_camera", "dot_background_mode", "dot_bg_subtract",
     "dot_blacklist_frac", "dot_blacklist_frac_by_camera", "dot_blacklist_radius_px",
     "dot_max_saturation", "dot_max_saturation_by_camera", "dot_bg_sample_count",
+    "dot_mask_segmentation", "dot_mask_margin_px",
 )
 
 
@@ -151,6 +152,11 @@ def _camera_labels(session, run_id: str) -> dict[str, str]:
               help="Per-camera --dot-max-saturation; some cameras render a marker colour-tinted.")
 @click.option("--dot-bg-sample-count", type=int, default=40, show_default=True,
               help="Frames sampled to build each camera's background model.")
+@click.option("--dot-mask-segmentation", default=None,
+              help="Seg quality run ID (prefix accepted): build the dot background only from samples in which "
+                   "no segmented subject covers the pixel, so that a subject standing still keeps their markers.")
+@click.option("--dot-mask-margin", "dot_mask_margin_px", type=click.FloatRange(min=0.0), default=40.0,
+              show_default=True, help="With --dot-mask-segmentation: grow the masks by this many pixels.")
 @click.option("--parallel", is_flag=True, default=False,
               help="Marker runs: process cameras concurrently, one process each. No cancellation "
                    "and per-camera rather than per-frame progress. Not used on a time map, where "
@@ -191,6 +197,8 @@ def cmd_run(
     dot_max_saturation: float,
     dot_max_saturation_by_camera: tuple[str, ...],
     dot_bg_sample_count: int,
+    dot_mask_segmentation: str | None,
+    dot_mask_margin_px: float,
     parallel: bool,
     max_workers: int | None,
 ) -> None:
@@ -309,6 +317,9 @@ def cmd_run(
                 session, dot_max_saturation_by_camera, "--dot-max-saturation-by-camera", float),
             dot_bg_sample_count=dot_bg_sample_count,
             detect_coded=run_type == "aruco",
+            dot_mask_seg_run=(resolve_id_prefix(session, "seg_quality_runs", dot_mask_segmentation)
+                              if dot_mask_segmentation else None),
+            dot_mask_margin_px=dot_mask_margin_px,
         )
         from posetrak.detection.marker_pipeline import MarkerDetectionPipeline, load_pipeline_for_capture_object
 

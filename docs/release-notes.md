@@ -145,6 +145,16 @@ when neither the trial nor the capture has a default of its own.
 
 ## Video files and detection
 
+- The marker catalog expects the front shoulder markers (`clavicle_R`/`clavicle_L`) half way
+  along the collarbone, not at its inner end.
+- Reflective dots: `detect run --dot-mask-segmentation <segmentation>` builds the background of
+  the fixed-light filter only from sampled frames in which the segmented subject does not cover the
+  pixel, so that a subject standing still no longer loses their own markers to it. Without the
+  option nothing changes. Not yet offered in the application.
+- Grouping dot tracklets of several cameras into physical markers (marker placement
+  calibration) joins pairs best first and refuses a join that would leave a camera's tracklet off
+  the group's common point, or put two tracklets of one camera in a group at the same time. Placements
+  calibrated before can differ; each slot test also says how far off each camera is.
 - Reflective dot detection on a wand-timed capture runs several videos at a time and needs much
   memory: on six 4K cameras it peaked at about 14 GB, and at about 21 GB with the background
   blacklist. The number of videos follows the processor count, not the free memory.

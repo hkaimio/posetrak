@@ -344,3 +344,19 @@ def test_progress_failure_and_cancellation_of_a_dots_run(session, monkeypatch, c
         pipeline().run()
     assert [r[0] for r in conn.execute("SELECT status FROM detection_runs ORDER BY rowid")] == [
         "complete", "failed", "failed"]
+
+
+def test_a_time_map_run_records_the_masks_of_its_background(session):
+    conn, fixture = session
+    insert(conn, "seg_quality_runs", id="seg", shot_id="capture", time_start_s=0.0, time_end_s=4.0,
+           created_at="2026-01-01", frame_identity="native-ordinal")
+    settings = dict(detect_coded=False, dot_background_mode="blacklist", dot_mask_seg_run="seg")
+
+    run, rows = _rows(conn, fixture.config_id, **settings)
+
+    assert rows
+    stored = conn.execute("SELECT seg_quality_run_id FROM detection_runs WHERE id=?", (run,)).fetchone()
+    assert stored[0] == "seg"
+    # a manual-sync run numbers frames differently and cannot use these masks
+    with pytest.raises(ValueError, match="numbers its masks"):
+        _rows(conn, "manual", **settings)

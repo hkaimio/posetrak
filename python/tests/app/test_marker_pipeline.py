@@ -832,3 +832,60 @@ def test_dots_only_run_skips_cameras_that_are_not_dot_cameras(session):
     )
     assert other.cameras == []
     assert [c.camera_instance_id for c in named.cameras] == [ids["cam_id"]]
+
+
+def _person_and_static_dots(path, first_frame, last_frame):
+    """Three bright dots: a marker the subject brings to (50, 60) from frame 15 on and then holds
+    still, a fixed source at (200, 200) the subject stands in front of from frame 15 on, and a
+    fixed source at (250, 60) the subject covers all the time."""
+    for i in range(first_frame, last_frame):
+        frame = np.full((300, 300, 3), 20, dtype=np.uint8)
+        for centre, since in (((50, 60), 15), ((200, 200), 0), ((250, 60), 0)):
+            if i >= since:
+                cv2.circle(frame, centre, 6, (250, 250, 250), thickness=-1)
+        yield i, frame
+
+
+def _seed_masks(conn):
+    insert = ("INSERT INTO seg_quality_runs (id, shot_id, time_start_s, time_end_s, created_at) "
+              "VALUES ('seg', ?, 0, 10, '2026-01-01')")
+    conn.execute(insert, (_SHOT_ID,))
+    for frame in range(60):
+        mask = np.zeros((150, 150), np.uint8)               # half the video's size
+        cv2.circle(mask, (125, 30), 8, 1, thickness=-1)
+        if frame >= 15:
+            cv2.circle(mask, (25, 30), 8, 1, thickness=-1)
+            cv2.circle(mask, (100, 100), 8, 1, thickness=-1)
+        conn.execute("INSERT INTO seg_masks (seg_quality_run_id, shot_video_id, frame_idx, revision, mask_blob) "
+                     "VALUES ('seg', ?, ?, 0, ?)", (_SVID, frame, cv2.imencode(".png", mask)[1].tobytes()))
+    conn.commit()
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_masks_keep_a_still_subject_out_of_the_dot_background(session, masked):
+    _seed_masks(session)
+    with patch("posetrak.detection.marker_pipeline.iter_frames", _person_and_static_dots):
+        result = MarkerDetectionPipeline(
+            session, shot_id=_SHOT_ID, sync_config_id=_SYNC_ID, time_start_s=0.0, time_end_s=2.0,
+            detect_coded=False, detect_dots_for_cameras={_CAM_ID}, dot_background_mode="blacklist",
+            dot_bg_sample_count=60, dot_mask_seg_run="seg" if masked else None,
+        ).run()
+
+    found = {tuple(int(round(v / 10) * 10) for v in c[:2])
+             for c in read_dot_candidates_for_run(session, result.detection_run_id, _SVID)[30]}
+    # without masks all three look like fixed sources; with them the marker the subject holds still is
+    # found, the source seen before the subject covered it is still vetoed, and the one never seen is not
+    assert found == ({(50, 60), (250, 60)} if masked else set())
+    row = session.execute("SELECT seg_quality_run_id, seg_revision, config_json FROM detection_runs WHERE id = ?",
+                          (result.detection_run_id,)).fetchone()
+    assert tuple(row[:2]) == (("seg", 0) if masked else (None, None))
+    assert json.loads(row[2])["dot_detection"]["mask_seg_run"] == ("seg" if masked else None)
+
+
+def test_masks_of_another_capture_are_refused(session):
+    with pytest.raises(ValueError, match="not a segmentation of this capture"):
+        MarkerDetectionPipeline(
+            session, shot_id=_SHOT_ID, sync_config_id=_SYNC_ID, time_start_s=0.0, time_end_s=2.0,
+            detect_coded=False, detect_dots_for_cameras={_CAM_ID}, dot_background_mode="blacklist",
+            dot_mask_seg_run="seg",
+        )

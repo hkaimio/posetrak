@@ -445,3 +445,17 @@ def test_export_tracklet_rules_writes_edits_after_proposals(tmp_path):
     assert path.read_text().splitlines() == [
         "camera_label,tracklet_id,first_frame,last_frame,kind,marker_name",
         "gopro_1,1,,,assign,wrist", "gopro_1,2,,,suggest,knee", "gopro_1,2,4,6,reject,"]
+
+
+def test_likely_slots_lists_earlier_corrections_then_nearest():
+    from app.ui.dot_review import likely_slots
+
+    positions = {"asis_R": (0.1, 0, 1.0), "asis_L": (-0.1, 0, 1.0), "chest_R": (0.1, 0, 1.4),
+                 "hip_R": (0.15, 0, 0.9), "sacrum": (0.0, -0.1, 1.0), "heel_R": (0.1, 0, 0.0)}
+    # nearest first, the other side last
+    assert likely_slots("asis_R", "asis_R", [], positions) == ["hip_R", "sacrum", "chest_R", "heel_R", "asis_L"]
+    # earlier corrections of this proposal lead, those of the other side mirrored; others do not count
+    edits = [("asis_L", "heel_L"), ("asis_L", "heel_L"), ("asis_R", "chest_R"), ("hip_R", "asis_R")]
+    assert likely_slots("asis_R", "asis_R", edits, positions, n=3) == ["heel_R", "chest_R", "hip_R"]
+    # a tracklet without a proposal or slot: what such tracklets were given before
+    assert likely_slots(None, None, [(None, "sacrum"), ("asis_R", "hip_R")], positions) == ["sacrum"]

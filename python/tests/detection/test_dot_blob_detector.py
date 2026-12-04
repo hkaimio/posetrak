@@ -17,6 +17,8 @@ import numpy as np
 import pytest
 
 from posetrak.detection.dot_blob_detector import compute_background, detect_blobs
+from posetrak.detection.dot_check import explain
+from posetrak.detection.marker_pipeline import DotDetectionConfig
 
 
 def _blank_frame(size: int = 200, fill: int = 20) -> np.ndarray:
@@ -324,3 +326,69 @@ def test_a_pixel_covered_in_every_sample_has_no_background():
     background = compute_background(frames, [hidden] * 3)
 
     assert background[0, 0] == 0 and background[1, 1] == 200
+
+
+def test_a_covered_bright_background_does_not_veto() -> None:
+    """A dot in front of a lamp that the subject covers is kept; one on a glint the frame still shows,
+    and a new highlight beside that glint, are judged by whether the glint is still there."""
+    background = _blank_frame()
+    background[20:100, 20:100] = 200                       # a lamp
+    _draw_dot(background, 150, 150, radius=5, value=240)   # a fixed glint
+    frame = _blank_frame()                                 # the subject, dark, covers the lamp
+    _draw_dot(frame, 150, 150, radius=5, value=240)
+    _draw_dot(frame, 60, 60, radius=6)                     # its dot
+    settings = dict(threshold=235, background=background, background_mode="blacklist")
+
+    rejected: list = []
+    kept = detect_blobs(frame, rejected=rejected, **settings)
+
+    assert [(round(b.cx), round(b.cy)) for b in kept] == [(60, 60)]
+    assert [(r.reason, round(r.cx), round(r.cy)) for r in rejected] == [("background", 150, 150)]
+    assert detect_blobs(frame, blacklist_unchanged=False, **settings) == []
+
+
+def test_each_rejected_blob_says_which_test_it_failed() -> None:
+    bgr = np.full((200, 200, 3), 20, dtype=np.uint8)
+    bgr[20:22, 20:22] = 250                                 # four pixels
+    bgr[60:100, 20:100] = 250                               # far larger than a dot
+    cv2.circle(bgr, (150, 150), 6, (0, 255, 255), -1)       # saturated yellow
+    rejected: list = []
+
+    kept = detect_blobs(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), threshold=200, bgr=bgr, max_saturation=60.0,
+                        rejected=rejected)
+
+    assert kept == []
+    assert sorted(r.reason for r in rejected) == ["saturation", "too_large", "too_small"]
+
+
+@pytest.mark.parametrize("draw, reason, setting", [
+    (lambda f: _draw_dot(f, 100, 100, radius=5, value=210), "below_threshold", "threshold"),
+    (lambda f: f.__setitem__((slice(99, 101), slice(99, 101)), 250), "too_small", "min_area"),
+    (lambda f: _draw_dot(f, 100, 100, radius=5), "detected", None),
+])
+def test_explain_names_the_setting_that_lets_a_dot_pass(draw, reason, setting) -> None:
+    frame = _blank_frame()
+    draw(frame)
+    args = DotDetectionConfig.from_record({
+        "threshold": 235, "threshold_by_camera": {}, "background_mode": "subtract", "blacklist_frac": 0.7,
+        "blacklist_frac_by_camera": {}, "blacklist_radius_px": 6, "max_saturation": 255.0,
+        "max_saturation_by_camera": {}, "bg_subtract": False, "bg_sample_count": 40,
+    }).detect_args("camera")
+
+    why = explain(cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR), None, args, (100, 100))
+
+    assert why["reason"] == reason
+    if setting is None:
+        assert why["passes"] == []
+        return
+    change = next(p for p in why["passes"] if setting in p)
+    assert detect_blobs(frame, **{**args, **change})
+
+
+def test_a_recorded_run_without_the_veto_setting_used_the_pixel_veto() -> None:
+    record = {"cameras": ["c"], "threshold": 235, "threshold_by_camera": {}, "background_mode": "blacklist",
+              "blacklist_frac": 0.7, "blacklist_frac_by_camera": {}, "blacklist_radius_px": 6,
+              "max_saturation": 255.0, "max_saturation_by_camera": {}, "bg_subtract": False, "bg_sample_count": 40}
+
+    assert DotDetectionConfig.from_record(record).blacklist_unchanged is False
+    assert DotDetectionConfig.from_record({**record, "blacklist_unchanged": True}).blacklist_unchanged is True

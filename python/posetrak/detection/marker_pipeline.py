@@ -131,6 +131,35 @@ class DotDetectionConfig:
     mask_seg_run: str | None = None
     mask_revision: int | None = None
     mask_margin_px: float = 40.0
+    min_area: float = 4.0
+    min_area_by_camera: dict[str, float] = field(default_factory=dict)
+    # 'blacklist' mode vetoes only where the bright background is still bright in the frame
+    blacklist_unchanged: bool = True
+
+    @classmethod
+    def from_record(cls, record: dict) -> "DotDetectionConfig":
+        """The settings of a run from its ``config_json["dot_detection"]``. A record without
+        ``blacklist_unchanged`` was made when any bright background pixel vetoed."""
+        return cls(**{"blacklist_unchanged": False, **{k: v for k, v in record.items() if k != "cameras"}})
+
+    def uses_background(self) -> bool:
+        # 'blacklist' mode needs a background image just as much as 'subtract' does
+        # (see detect_blobs()'s own docstring) -- gate on either, not bg_subtract
+        # alone, so choosing background_mode='blacklist' without separately setting
+        # bg_subtract=True doesn't silently run with background=None instead.
+        return self.bg_subtract or self.background_mode == "blacklist"
+
+    def detect_args(self, camera_id: str) -> dict:
+        """The ``detect_blobs()`` settings of one camera, without the images."""
+        return {
+            "threshold": self.threshold_by_camera.get(camera_id, self.threshold),
+            "min_area": self.min_area_by_camera.get(camera_id, self.min_area),
+            "background_mode": self.background_mode,
+            "blacklist_frac": self.blacklist_frac_by_camera.get(camera_id, self.blacklist_frac),
+            "blacklist_radius_px": self.blacklist_radius_px,
+            "blacklist_unchanged": self.blacklist_unchanged,
+            "max_saturation": self.max_saturation_by_camera.get(camera_id, self.max_saturation),
+        }
 
 
 def dot_run_record(cameras, cfg: DotDetectionConfig) -> dict:
@@ -237,11 +266,7 @@ def process_camera(
     if detect_dots:
         dot_writer = DotCandidateWriter(conn, detection_run_id=run_id, shot_video_id=cam.shot_video_id)
         dot_linker = MotionGatedLinker()
-        # 'blacklist' mode needs a background image just as much as 'subtract' does
-        # (see detect_blobs()'s own docstring) -- gate on either, not bg_subtract
-        # alone, so choosing background_mode='blacklist' without separately setting
-        # bg_subtract=True doesn't silently run with background=None instead.
-        if dot_cfg.bg_subtract or dot_cfg.background_mode == "blacklist":
+        if dot_cfg.uses_background():
             cover = None
             if dot_cfg.mask_seg_run:
                 cover = functools.partial(_subject_cover, conn, dot_cfg, cam.shot_video_id)
@@ -260,16 +285,8 @@ def process_camera(
 
                 if dot_writer is not None:
                     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                    camera = cam.camera_instance_id
-                    blobs = detect_blobs(
-                        gray, threshold=dot_cfg.threshold_by_camera.get(camera, dot_cfg.threshold),
-                        background=dot_background,
-                        background_mode=dot_cfg.background_mode,
-                        blacklist_frac=dot_cfg.blacklist_frac_by_camera.get(camera, dot_cfg.blacklist_frac),
-                        blacklist_radius_px=dot_cfg.blacklist_radius_px,
-                        bgr=img,
-                        max_saturation=dot_cfg.max_saturation_by_camera.get(camera, dot_cfg.max_saturation),
-                    )
+                    blobs = detect_blobs(gray, background=dot_background, bgr=img,
+                                         **dot_cfg.detect_args(cam.camera_instance_id))
                     dot_linker.link_frame(video_frame, blobs)
                     dot_writer.add_frame(video_frame, blobs)
 
@@ -378,6 +395,8 @@ class MarkerDetectionPipeline:
         decoder_config: DecoderConfiguration | None = None,
         dot_mask_seg_run: str | None = None,
         dot_mask_margin_px: float = 40.0,
+        dot_min_area: float = 4.0,
+        dot_min_area_by_camera: dict[str, float] | None = None,
     ) -> None:
         """See the class docstring for the two ways to drive this pipeline.
 
@@ -415,6 +434,10 @@ class MarkerDetectionPipeline:
             camera's decode time) to build its own median background frame
             from dot_bg_sample_count frames spread across the camera's own
             time range, before the real detection pass starts.
+        dot_min_area, dot_min_area_by_camera:
+            The smallest blob, as contour area in pixels, that is accepted, with
+            per-camera overrides: a camera may render a small dot as only a few
+            pixels above the threshold.
         dot_threshold_by_camera, dot_background_mode, dot_blacklist_frac,
         dot_blacklist_radius_px:
             'subtract' (the default) has a failure mode on person-worn
@@ -512,6 +535,8 @@ class MarkerDetectionPipeline:
         self._dot_max_saturation = dot_max_saturation
         self._dot_max_saturation_by_camera = dot_max_saturation_by_camera or {}
         self._dot_bg_sample_count = dot_bg_sample_count
+        self._dot_min_area = dot_min_area
+        self._dot_min_area_by_camera = dot_min_area_by_camera or {}
         self._dot_mask_seg_run = dot_mask_seg_run
         self._dot_mask_margin_px = dot_mask_margin_px
         self._dot_mask_revision = None
@@ -725,6 +750,8 @@ class MarkerDetectionPipeline:
             mask_seg_run=self._dot_mask_seg_run,
             mask_revision=self._dot_mask_revision,
             mask_margin_px=self._dot_mask_margin_px,
+            min_area=self._dot_min_area,
+            min_area_by_camera=self._dot_min_area_by_camera,
         )
 
     def _detector_spec(self) -> _DetectorSpec | None:
@@ -877,6 +904,8 @@ def load_pipeline_for_capture_object(
     detect_coded: bool = True,
     dot_mask_seg_run: str | None = None,
     dot_mask_margin_px: float = 40.0,
+    dot_min_area: float = 4.0,
+    dot_min_area_by_camera: dict[str, float] | None = None,
 ) -> MarkerDetectionPipeline:
     """Build a ``MarkerDetectionPipeline`` for an existing ``capture_objects``
     row -- resolves its marker body definition, loads the resolved rig
@@ -887,7 +916,8 @@ def load_pipeline_for_capture_object(
     detect_dots_for_cameras, dot_bg_subtract, dot_threshold,
     dot_threshold_by_camera, dot_background_mode, dot_blacklist_frac,
     dot_blacklist_frac_by_camera, dot_blacklist_radius_px, dot_max_saturation,
-    dot_max_saturation_by_camera, dot_bg_sample_count, detect_coded:
+    dot_max_saturation_by_camera, dot_bg_sample_count, dot_min_area,
+    dot_min_area_by_camera, detect_coded:
         forwarded to ``MarkerDetectionPipeline`` unchanged -- see its own
         docstring. The GUI's run-detection dialog does not yet expose a way
         to set any of these (no UI wiring exists for it yet); a caller
@@ -944,4 +974,6 @@ def load_pipeline_for_capture_object(
         detect_coded=detect_coded,
         dot_mask_seg_run=dot_mask_seg_run,
         dot_mask_margin_px=dot_mask_margin_px,
+        dot_min_area=dot_min_area,
+        dot_min_area_by_camera=dot_min_area_by_camera,
     )

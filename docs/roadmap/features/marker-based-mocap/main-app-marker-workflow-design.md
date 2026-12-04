@@ -330,11 +330,14 @@ selector, whose job splitting does visibly.
 | solid, dashed border | decided in bulk or carried from another detection run |
 | hatched, green | proposal, `high`: not verified |
 | hatched, amber with a letter | proposal to check; the letter is the reason |
-| dot in a corner | proposal changed by the refit since you last looked; the tooltip gives the old slot |
+| dot in a corner | proposal changed by the refit and not yet settled; the tooltip gives the old slot |
 | purple | slot given by the selected tracking run only |
 | thin magenta stripe | the tracking run disagrees with the decision or proposal |
 | tick inside a bar | the tracklet may change dots here |
 | empty outline on a slot row | the slot should be visible in this camera and no tracklet is there |
+
+Tracklets of one slot that overlap in time are drawn on further rows of that slot, so that each can be
+selected and the clash resolved.
 
 Empty outlines show missed detections without searching for them; right-click gives "Why not
 detected?" (3.7).
@@ -358,7 +361,9 @@ by name, then come the groups by bone. Walking nested body-part menus is the slo
 | N | next undecided tracklet with a proposal on the slot row being walked, `high` ones included |
 | M | first undecided one of the next slot row |
 | C | like N, among those to check, or next flagged decision |
-| A | accept the proposal |
+| A | accept the proposal; on a changed one: the change is right |
+| R | revert a changed proposal |
+| F | clear the flag |
 | 1-8, Space | assign |
 | S | split at the playhead |
 | W | split off the suspect stretch and give it to the nearer slot |
@@ -440,14 +445,24 @@ proposals of **undecided** tracklets are recomputed.
   tracklets: 2.5 s and 0.3 s. The pass runs in a worker thread; decisions made during a pass share
   the next one. The selected tracklet's proposal does not change under the cursor. A switch [2.1]
   turns the refit off.
-- Changed proposals are marked, counted in the status line [2.2] and can be listed, since a refit can
-  also make a right proposal wrong.
+- Changed proposals are marked, counted in the status line [2.2] and listed, since a refit can also
+  make a right proposal wrong. An entry shows the proposal first seen and the present one, and stays,
+  however often it is looked at, until its tracklet is decided: "right" decides the new proposal,
+  "revert" the previous one. Where the new proposal is no slot, "right" refuses the previous slot;
+  where there was none before, "revert" refuses the new one. Settled entries stay listed, marked,
+  until they are cleared or the view is closed; undo reopens them. A later refit that changes an
+  unsettled entry again keeps its previous proposal, and one that changes back to it removes the
+  entry. Whether an entry is settled is read from the decisions, so every way of deciding settles it.
 - Decisions are checked, never changed [2.3]. Flagged: the same slot on two dots of one camera at
   once; rays that do not meet the same slot's tracklets in other cameras; a dot far from its slot
   refitted without that tracklet; a decided tracklet that may change dots. A flag is a list entry
-  with its evidence; the user changes the decision or dismisses the flag.
-- The result is held in memory and follows from the saved set and the decisions; dismissed flags are
-  not stored. "Save placements" writes it as a new set (`origin='review'`, with its fit inputs) and a
+  with its evidence; the user changes the decision or clears the flag.
+- Clearing a flag says that the decision stands. It changes no assignment, can be undone or restored,
+  and is stored in the session (`dot_flag_dismissals`). The flag stays cleared while it says nothing
+  materially new: the same kinds of reason naming the same other dots or slots, a suspected change of
+  dot moreover on overlapping frames. Distances and frame counts are not material, nor is a reason
+  that went away. A new kind of reason, another dot or slot, or a different decision shows it again.
+- The result is held in memory and follows from the saved set and the decisions. "Save placements" writes it as a new set (`origin='review'`, with its fit inputs) and a
   proposal set, and closing the view with unsaved changes offers to save. While the session does not
   store placement sets, it writes an attachment set file and a proposal set, and the file is given to
   the next review as `--placements`. Freezing and tracking offer to save once the view starts them.

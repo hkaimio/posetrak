@@ -135,6 +135,8 @@ CHILDREN = (
     ("dot_assignment_edits", "trial_id", "trials", "id"),
     ("dot_review_ranges", "detection_run_id", "detection_runs", "id"),
     ("dot_review_ranges", "trial_id", "trials", "id"),
+    ("dot_flag_dismissals", "detection_run_id", "detection_runs", "id"),
+    ("dot_flag_dismissals", "trial_id", "trials", "id"),
 )
 SOFT_PARENTS = (
     ("camera_recordings", "camera_instance_id", "camera_instances"),
@@ -157,6 +159,7 @@ SOFT_PARENTS = (
     ("tracking_kp_picks", "camera_instance_id", "camera_instances"),
     ("dot_assignment_proposals", "camera_instance_id", "camera_instances"),
     ("dot_assignment_edits", "camera_instance_id", "camera_instances"),
+    ("dot_flag_dismissals", "camera_instance_id", "camera_instances"),
     ("capture_events", "camera_instance_id", "camera_instances"),
     ("capture_events", "camera_mode_id", "camera_modes"),
     ("capture_videos", "camera_instance_id", "camera_instances"),
@@ -188,7 +191,8 @@ JSON_PARENTS = (
 
 
 # Capture-level data that belongs to detection; a narrower table copy leaves it out.
-DETECTION_CHILDREN = frozenset({"seg_quality_runs", "dot_assignment_edits", "dot_review_ranges"})
+DETECTION_CHILDREN = frozenset({"seg_quality_runs", "dot_assignment_edits", "dot_review_ranges",
+                                "dot_flag_dismissals"})
 # Left in the source on purpose: the destination makes these choices itself.
 CHOICES = (
     ("capture_sync_selections", "capture_id", "captures"),

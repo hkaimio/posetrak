@@ -72,6 +72,10 @@ COLUMN_EXCEPTIONS = {
         "tracklet_id",
     ): "Detection-run/camera-local candidate tracklet, copied with its detection owner.",
     (
+        "dot_flag_dismissals",
+        "tracklet_id",
+    ): "Detection-run/camera-local candidate tracklet, copied with its detection owner.",
+    (
         "dot_assignment_proposals",
         "tracklet_id",
     ): "Detection-run/camera-local candidate tracklet, not a global row ID.",

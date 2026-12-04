@@ -7,7 +7,9 @@
     python -m app.ui.dot_review SESSION_DB TRIAL DETECTION_RUN ATTACHMENT.yaml [--placements PLACED.yaml]
 
 A dope sheet shows, for one camera at a time, a row per marker slot (grouped by body
-part, groups collapsible) and a bar per tracklet on its slot's row. A bar is coloured by
+part, groups collapsible) and a bar per tracklet on its slot's row; where tracklets of a slot
+overlap in time, the slot takes further rows, so that each can be seen and clicked, and a magenta
+hatch marks the overlap. A bar is coloured by
 how far its automatic proposal can be trusted and gets a white border once a person has
 confirmed or changed it. The frame view shows the tracklets of the camera around the
 selected one, with their slots; clicking a ring selects that tracklet. Right-click a bar
@@ -24,10 +26,23 @@ After a decision the slots' places are refitted in the background from the decis
 the proposals of undecided tracklets are recomputed (posetrak.markers.fit), starting from the
 placements of --placements, by default the offsets of ATTACHMENT.yaml; without any offset there
 is nothing to refit. Labels are never copied from one camera to another. The selected tracklet
-keeps its proposal until another one is selected. A bar whose proposed slot changed has a dot in
-its corner until it is selected (hover: what it was); "Changed" lists them. "Flags" lists
-decisions that disagree with the geometry, with the evidence; nothing changes them, and
-"Dismiss flag" hides one for as long as the window is open. Inside a score range nothing
+keeps its proposal until another one is selected.
+
+A bar whose proposed slot changed has a dot in its corner until it is settled (hover: what it
+was); "Changed" lists them with the proposal first seen and the present one. An entry stays,
+however often it is looked at, until the tracklet is decided: "Right" (A) decides the new
+proposal, "Revert" (R) the previous one; where a change to no slot is right the previous slot is
+refused, and reverting a change from no slot refuses the new one. Any other decision settles it
+too. Settled entries stay listed, marked, until "Clear settled" or the window closes; undo
+reopens them. A later refit that changes an unsettled entry again keeps its previous proposal,
+and one that changes back to it removes the entry.
+
+"Flags" lists decisions that disagree with the geometry, with the evidence; nothing changes
+them. "Clear flag" (F) says that the decision stands: the assignment is not touched, the
+clearing is stored in the session, and the flag comes back only if it says something materially
+new (posetrak.markers.fit.still_dismissed). Cleared ones are listed last, with "Restore".
+
+Inside a score range nothing
 updates and its decisions feed no refit. "Save placements" writes an attachment set file and a
 new proposal set; the refit itself is not stored.
 
@@ -43,7 +58,9 @@ Keys:
     N       next undecided tracklet (or part) with a proposal on the slot row being walked
     M       first undecided one of the next slot row
     C       like N, among those whose proposal is not high confidence
-    A       accept the proposal
+    A       accept the proposal; on a changed one: the change is right
+    R       revert a changed proposal to the previous one
+    F       clear the flags of the part under the playhead
     1-8     assign the likely slot of that number
     Space   list of all slots with a filter box; assign
     S       split at the playhead
@@ -71,7 +88,7 @@ import sqlite3
 import sys
 import traceback
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -94,8 +111,9 @@ from posetrak.markers.catalog import catalog_dir, load_marker_module
 from posetrak.markers.ranges import Range, RunClock, add_range, load_ranges, progress, remove_range, shown_proposals
 from posetrak.markers.reference import from_reference, rest_bones
 from posetrak.markers.review import (
-    NOT_A_MARKER, OTHER_SUBJECT, Edit, Proposal, add_edit, decisions, effective_slot, is_decided, load_edits,
-    overlaps, parts, remove_edit, save_proposals, tracklet_segments,
+    NOT_A_MARKER, OTHER_SUBJECT, Edit, FlagDismissal, Proposal, add_edit, add_flag_dismissal, decisions,
+    effective_slot, is_decided, load_edits, load_flag_dismissals, overlaps, parts, remove_edit,
+    remove_flag_dismissal, save_proposals, tracklet_segments,
 )
 from posetrak.markers.tracklets import collect_tracklets
 
@@ -195,15 +213,24 @@ def rigid_positions(markers) -> dict[str, np.ndarray]:
     return {m["name"]: np.asarray(m["offset"], float) for m in markers if m.get("offset") is not None}
 
 
+@dataclass
+class Change:
+    """A proposal the refit changed."""
+
+    previous: str | None            # the slot proposed before the first change
+    new: str | None                 # the slot proposed now; once settled, the one that was settled
+    cleared: bool = False           # settled and removed from the list
+
+
 class ReviewData:
     """Proposals, edits and tracklet positions of one trial, and the edits' persistence."""
 
     ranges: list[Range] = []
     group_of: dict[str, str] = {}              # the slots, in the order of their rows
     refit: fit.Result | None = None            # the last refit applied; None while proposals are the stored ones
-    changed: dict = {}                         # (camera, tracklet id) -> slot proposed when last looked at
+    changed: dict = {}                         # (camera, tracklet id) -> Change
     stored: dict = {}                          # (camera, tracklet id) -> the stored proposal shown without a refit
-    dismissed: set = frozenset()               # ids of flags the user has dismissed
+    dismissals: list = []                      # the stored FlagDismissals of the review
     attachment: str | None = None
     placements: str | None = None
 
@@ -220,7 +247,8 @@ class ReviewData:
         if placements:                         # a slot only the placements name can be assigned too
             listed = {m["name"] for m in markers}
             markers += [m for m in yaml.safe_load(open(placements, encoding="utf-8"))["markers"] if m["name"] not in listed]
-        self.changed, self.dismissed = {}, set()
+        self.changed = {}
+        self.dismissals = load_flag_dismissals(conn, trial_id, detection_run_id)
         self.groups: dict[str, list[str]] = {}
         for m in markers:
             self.groups.setdefault(m["parent_joint"], []).append(m["name"])
@@ -239,7 +267,8 @@ class ReviewData:
             self.tracklets[cam] = {tid: Tracklet(cam, tid, p.first_frame, p.last_frame, found.get(tid, {}), p)
                                    for tid, p in mine.items()}
         self._load_edits()
-        self.undo: list[list[tuple[str, Edit]]] = []      # one entry per action: ("add"|"remove", edit)
+        # one entry per action: steps ("add"|"remove", Edit) or ("dismiss"|"restore", FlagDismissal)
+        self.undo: list[list[tuple[str, Edit | FlagDismissal]]] = []
 
     def _load_edits(self) -> None:
         self.edits: dict[tuple[str, int], list[Edit]] = {}
@@ -267,7 +296,7 @@ class ReviewData:
             if self.refit is None or self.in_score_range(t, (t.first_frame, t.last_frame)):
                 t.proposal = p         # a refitted proposal stays until the next pass, except where nothing updates
                 if self.refit is not None:
-                    self.changed.pop(key, None)
+                    self.changed.pop(key, None)           # nothing updates there any more
                     self.refit.proposals.pop(key, None)
 
     # --- the refit -------------------------------------------------------------------------
@@ -301,13 +330,89 @@ class ReviewData:
                                 (self.detection_run_id,)).fetchone()
         return None if row is None else row[0]
 
+    # --- changed proposals -----------------------------------------------------------------
+
     def _propose(self, key: tuple[str, int], proposal: Proposal) -> None:
         t = self.tracklets[key[0]][key[1]]
-        if proposal.slot != t.proposal.slot:
-            self.changed.setdefault(key, t.proposal.slot)
-            if self.changed[key] == proposal.slot:      # back to what was last looked at
-                del self.changed[key]
-        t.proposal = proposal
+        was, t.proposal = t.proposal.slot, proposal
+        if self.settled_as(key) is not None:
+            return
+        change = self.changed.get(key)
+        if change is None:
+            if proposal.slot != was and not all(self.decided(t, p) for p in self.parts_of(t)):
+                self.changed[key] = Change(was, proposal.slot)
+        elif proposal.slot == change.previous:
+            del self.changed[key]
+        else:
+            change.new = proposal.slot
+
+    def settled_as(self, key: tuple[str, int]) -> str | None:
+        """What the decisions say about a changed proposal: ``right``, ``reverted``, ``decided`` (as
+        something else), or None while some part is undecided or there is no change."""
+        change = self.changed.get(key)
+        if change is None:
+            return None
+        t = self.tracklets[key[0]][key[1]]
+        found = set()
+        for part in self.parts_of(t):
+            if not self.decided(t, part):
+                return None
+            slot, origin = self.slot_at(t, part[0])
+            if origin == "edit":
+                found.add("right" if slot == change.new else "reverted" if slot == change.previous else "decided")
+            else:                                  # only refused: which of the two proposals was
+                refused = {e.slot for e in self.decisions(t, part) if e.kind == "forbid"}
+                found.add("reverted" if change.previous is None and change.new in refused else
+                          "right" if change.new is None and change.previous in refused else "decided")
+        return found.pop() if len(found) == 1 else "decided"
+
+    def changes(self) -> list[tuple[tuple[str, int], Change, str | None]]:
+        """(key, change, :meth:`settled_as`) of the changes to list, by camera and time."""
+        out = []
+        for key, change in self.changed.items():
+            settled = self.settled_as(key)
+            if settled is None:
+                change.cleared = False                       # undo has reopened it
+            elif change.cleared:
+                continue
+            out.append((key, change, settled))
+        return sorted(out, key=lambda r: (r[0][0], self.tracklets[r[0][0]][r[0][1]].first_frame, r[0][1]))
+
+    def clear_settled(self) -> None:
+        for _, change, settled in self.changes():
+            change.cleared = settled is not None
+
+    def open_change(self, t: Tracklet, part: tuple[int, int]) -> Change | None:
+        """The changed proposal that is still to be settled on *part*."""
+        return None if self.decided(t, part) else self.changed.get((t.camera_id, t.tracklet_id))
+
+    def accept(self, t: Tracklet, part: tuple[int, int]) -> bool:
+        """Decide the proposal of an undecided part; where the refit changed it to no slot, refuse
+        the previous one. False if there is nothing to decide."""
+        if self.decided(t, part):
+            return False
+        change = self.open_change(t, part)
+        if t.proposal.slot is not None:
+            self.decide(t, part, "assign", t.proposal.slot)
+        elif change is not None and change.previous is not None:
+            self.decide(t, part, "forbid", change.previous)
+        else:
+            return False
+        return True
+
+    def revert(self, t: Tracklet, part: tuple[int, int]) -> bool:
+        """Decide the proposal from before the refit changed it; where there was none, refuse the
+        new slot. False without a change to settle."""
+        change = self.open_change(t, part)
+        if change is None:
+            return False
+        if change.previous is not None:
+            self.decide(t, part, "assign", change.previous)
+        elif t.proposal.slot is not None:
+            self.decide(t, part, "forbid", t.proposal.slot)
+        else:
+            return False
+        return True
 
     def apply_refit(self, result: fit.Result, held: tuple[str, int] | None = None) -> None:
         """Show the proposals of *result*, except on the tracklet *held* (see :meth:`release`)."""
@@ -322,18 +427,46 @@ class ReviewData:
             self._propose(key, self.refit.proposals[key])
 
     def drop_refit(self, held: tuple[str, int] | None = None) -> None:
-        """Back to the stored proposals, except on the tracklet *held*."""
+        """Back to the stored proposals, except on the tracklet *held*. Settled changes stay listed."""
+        self.changed = {k: c for k, c in self.changed.items() if self.settled_as(k) is not None}
         for key, p in self.stored.items():
             if key != held:
                 self.tracklets[key[0]][key[1]].proposal = p
-        self.refit, self.changed = None, {}
+        self.refit = None
+
+    # --- flags -----------------------------------------------------------------------------
 
     def flags(self) -> list[fit.Flag]:
-        return [] if self.refit is None else [f for f in self.refit.flags if f.id not in self.dismissed]
+        """The flags of the last refit that have not been dismissed."""
+        return [] if self.refit is None else [f for f in self.refit.flags if not fit.still_dismissed(f, self.dismissals)]
+
+    def cleared_flags(self) -> list[fit.Flag]:
+        return [] if self.refit is None else [f for f in self.refit.flags if fit.still_dismissed(f, self.dismissals)]
 
     def flags_of(self, t: Tracklet, part: tuple[int, int]) -> list[fit.Flag]:
         return [f for f in self.flags() if (f.camera_id, f.tracklet_id) == (t.camera_id, t.tracklet_id)
                 and f.first_frame <= part[1] and part[0] <= f.last_frame]
+
+    def dismiss(self, flags: list[fit.Flag]) -> bool:
+        """Store that *flags* are no cause for concern, as one action; the decisions stay."""
+        start = len(self.undo)
+        for f in flags:
+            d = FlagDismissal(f.camera_id, f.tracklet_id, f.first_frame, f.slot, f.about,
+                              datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            d = replace(d, id=add_flag_dismissal(self.conn, self.trial_id, self.detection_run_id, d))
+            self.dismissals = [*self.dismissals, d]
+            self.undo.append([("dismiss", d)])
+        self._as_one_action(start)
+        return bool(flags)
+
+    def restore(self, flag: fit.Flag) -> None:
+        """Take back what dismissed the flags of the decision of *flag*."""
+        gone = [d for d in self.dismissals if d.flag_id == flag.id]
+        for d in gone:
+            remove_flag_dismissal(self.conn, d.id)
+        self.dismissals = [d for d in self.dismissals if d not in gone]
+        if gone:
+            self.undo.append([("restore", d) for d in gone])
 
     def save_refit(self, path: str) -> str:
         """Write the refitted placements as an attachment set at *path* and the proposals as a new
@@ -540,13 +673,20 @@ class ReviewData:
         self._load_edits()
 
     def undo_last(self) -> bool:
+        """Take back the last action; False if there is none."""
         if not self.undo:
             return False
-        for action, edit in reversed(self.undo.pop()):
+        for action, row in reversed(self.undo.pop()):
             if action == "add":
-                remove_edit(self.conn, edit.id)
+                remove_edit(self.conn, row.id)
+            elif action == "remove":
+                add_edit(self.conn, self.trial_id, self.detection_run_id, row)
+            elif action == "dismiss":
+                remove_flag_dismissal(self.conn, row.id)
+                self.dismissals = [d for d in self.dismissals if d.id != row.id]
             else:
-                add_edit(self.conn, self.trial_id, self.detection_run_id, edit)
+                add_flag_dismissal(self.conn, self.trial_id, self.detection_run_id, row)
+                self.dismissals = [*self.dismissals, row]
         self._load_edits()
         return True
 
@@ -566,7 +706,8 @@ class DopeSheet(QWidget):
         self.data, self.camera = data, None
         self.collapsed: set[str] = {CLUTTER, OTHER}
         self.show_none = True
-        self._lane_of: dict[tuple[int, int], tuple[str, int]] = {}   # (tracklet id, first frame of segment) -> (section, lane)
+        # (tracklet id, first frame of segment) -> (section or slot, lane)
+        self._lane_of: dict[tuple[int, int], tuple[str, int]] = {}
         self._section_count: dict[str, int] = {}
         self._dups: list[tuple[str, float, float]] = []    # slot, from, to: two tracklets of the camera on one slot
         self._dup_groups: set[str] = set()
@@ -588,30 +729,32 @@ class DopeSheet(QWidget):
 
     def _build_rows(self) -> None:
         self._rows = []
-        lanes = self._pack_sections()
+        lanes = self._pack_segments()
         self._dups = self.data.duplicates(self.camera)
         self._dup_groups = {self.data.group_of[slot] for slot, _, _ in self._dups}
         for group, slots in self.data.groups.items():
             self._rows.append(("group", group))
             if group not in self.collapsed:
-                self._rows += [("slot", s) for s in slots]
+                for slot in slots:                 # further rows where tracklets of the slot overlap
+                    self._rows.append(("slot", slot))
+                    self._rows += [("more", f"{slot}|{i}") for i in range(1, lanes.get(slot, 1))]
         if self.show_none:
             for title in SECTIONS:
                 self._rows.append(("group", title))
                 if title not in self.collapsed:
                     self._rows += [("lane", f"{title}|{i}") for i in range(lanes[title])]
 
-    def _pack_sections(self) -> dict[str, int]:
-        """Stack the segments without a slot (undecided, clutter, other subject) into as few lanes
-        per section as hold them without overlap."""
-        by_section: dict[str, list] = {title: [] for title in SECTIONS}
+    def _pack_segments(self) -> dict[str, int]:
+        """Stack the segments of each slot, and those without a slot per section (undecided,
+        clutter, other subject), into as few lanes as hold them without overlap, so that every one
+        is in view and can be clicked. Returns the lanes per slot or section."""
+        found: dict[str, list] = {title: [] for title in SECTIONS}
         for t in self.data.tracklets[self.camera].values():
             for f0, f1, slot, _ in self.data.segments_of(t):
-                if slot is None or slot in SECTION_OF:
-                    by_section[SECTION_OF[slot]].append(
-                        (self.data.time_of(self.camera, f0), self.data.time_of(self.camera, f1 + 1), t.tracklet_id, f0))
+                found.setdefault(SECTION_OF.get(slot, slot), []).append(
+                    (self.data.time_of(self.camera, f0), self.data.time_of(self.camera, f1 + 1), t.tracklet_id, f0))
         self._lane_of, lanes = {}, {}
-        for title, segs in by_section.items():
+        for name, segs in found.items():
             ends: list[float] = []
             for start, end, tid, f0 in sorted(segs):
                 lane = next((i for i, e in enumerate(ends) if e <= start), None)
@@ -620,9 +763,9 @@ class DopeSheet(QWidget):
                     lane = len(ends) - 1
                 else:
                     ends[lane] = end
-                self._lane_of[(tid, f0)] = (title, lane)
-            lanes[title] = len(ends)
-            self._section_count[title] = len(segs)
+                self._lane_of[(tid, f0)] = (name, lane)
+            lanes[name] = len(ends)
+        self._section_count = {title: len(found[title]) for title in SECTIONS}
         return lanes
 
     def refresh(self) -> None:
@@ -631,11 +774,12 @@ class DopeSheet(QWidget):
         self.update()
 
     def _row_of(self, slot: str | None, t: Tracklet | None = None, f0: int = 0) -> int | None:
+        """The row of the segment of *t* beginning at *f0*; without *t*, the first row of *slot*."""
+        lane = self._lane_of.get((t.tracklet_id, f0), (None, 0))[1] if t is not None else 0
         if slot is None or slot in SECTION_OF:
-            lane = self._lane_of.get((t.tracklet_id, f0)) if t is not None else None
-            key = ("lane", f"{lane[0]}|{lane[1]}") if lane else None
+            key = ("lane", f"{SECTION_OF[slot]}|{lane}")
         else:
-            key = ("slot", slot)
+            key = ("more", f"{slot}|{lane}") if lane else ("slot", slot)
         for i, row in enumerate(self._rows):
             if row == key:
                 return i
@@ -657,7 +801,7 @@ class DopeSheet(QWidget):
             y = top + i * ROW_H - self.y_off
             if y + ROW_H < top or y > self.height():
                 continue
-            if kind == "lane":
+            if kind in ("lane", "more"):
                 p.setPen(QColor("#2f3136")); p.drawLine(LABEL_W, y + ROW_H, self.width(), y + ROW_H)
             elif kind == "group":
                 p.fillRect(0, y, self.width(), ROW_H, QColor("#2b2d31"))
@@ -697,7 +841,7 @@ class DopeSheet(QWidget):
                 p.drawRect(rect)
                 if rect.width() > 36:
                     p.setPen(QColor("#ffffff")); p.drawText(rect, Qt.AlignCenter, str(t.tracklet_id))
-                if origin != "edit" and (self.camera, t.tracklet_id) in self.data.changed:
+                if origin != "edit" and self.data.open_change(t, part) is not None:
                     p.setPen(QPen(QColor("#101010"), 1)); p.setBrush(QBrush(QColor("#ffffff")))
                     p.drawEllipse(QPointF(rect.right() - 1, rect.top() + 1), 3.5, 3.5)
                 reason = None if origin == "edit" else self.data.check_reason(t, f0, f1)
@@ -723,9 +867,10 @@ class DopeSheet(QWidget):
             x0, x1 = max(self.x_of(ta), LABEL_W), self.x_of(tb)
             if x1 < LABEL_W or x0 > self.width() or y + ROW_H < top or y > self.height():
                 continue
+            rows = 1 + sum(kind == "more" and name.rsplit("|", 1)[0] == slot for kind, name in self._rows)
             p.setPen(QPen(QColor(DUPLICATE_COLOUR), 2))
             p.setBrush(QBrush(QColor(DUPLICATE_COLOUR), Qt.BDiagPattern))
-            p.drawRect(QRectF(x0, y + 1, max(x1 - x0, 3.0), ROW_H - 2))
+            p.drawRect(QRectF(x0, y + 1, max(x1 - x0, 3.0), rows * ROW_H - 2))
         p.fillRect(0, 0, self.width(), RULER_H, QColor("#2b2d31"))
         spans = [(r.time_start_s, r.time_end_s, f"{r.name} {r.role}", RANGE_COLOURS[r.role]) for r in self.data.ranges]
         if self._drag:
@@ -759,9 +904,9 @@ class DopeSheet(QWidget):
         if e.type() == QEvent.ToolTip:
             t = self._tracklet_at(e.pos())
             key = None if t is None else (t.camera_id, t.tracklet_id)
-            if key in self.data.changed:
+            if key in self.data.changed and self.data.settled_as(key) is None:
                 QToolTip.showText(e.globalPos(), f"#{t.tracklet_id}: the refit changed the proposal, "
-                                                 f"it was {self.data.changed[key] or 'nothing'}", self)
+                                                 f"it was {self.data.changed[key].previous or 'nothing'}", self)
             else:
                 QToolTip.hideText()
             return True
@@ -1061,22 +1206,22 @@ class ReviewWindow(QMainWindow):
         refit_bar = QHBoxLayout()
         self.refit_box = QCheckBox("refit while reviewing")
         self.changed_btn, self.flags_btn = QPushButton(), QPushButton()
-        self.dismiss_btn, self.save_btn = QPushButton("Dismiss flag"), QPushButton("Save placements…")
+        self.clear_btn, self.save_btn = QPushButton("Clear settled"), QPushButton("Save placements…")
         self.refit_label = QLabel()
-        for w in (self.refit_box, self.changed_btn, self.flags_btn, self.dismiss_btn, self.save_btn):
+        for w in (self.refit_box, self.changed_btn, self.flags_btn, self.clear_btn, self.save_btn):
             w.setFocusPolicy(Qt.NoFocus)
             refit_bar.addWidget(w)
         refit_bar.addWidget(self.refit_label, 1)
         self.found = QListWidget()                     # changed proposals or flags
         self.found.setFocusPolicy(Qt.NoFocus)
-        self.found.setMaximumHeight(150)
+        self.found.setMaximumHeight(200)
         self.found.hide()
         self.listing: str | None = None                # "changed" | "flags"
         self.refit_thread: RefitThread | None = None
         self.refit_again = False                       # a decision was made while a pass was running
         self.unsaved = False                           # decisions made since the refit was last saved
         self.held: tuple[str, int] | None = None       # the selected tracklet, whose proposal stays
-        self.was: str | None = None                    # on the selected one: what the refit changed
+        self._flag: tuple | None = None                # id of the flag last picked in the list
         self.refitter, why_not = None, ""
         if data.attachment is not None:
             try:
@@ -1124,7 +1269,7 @@ class ReviewWindow(QMainWindow):
         self.refit_box.toggled.connect(self.refit_toggled)
         self.changed_btn.clicked.connect(lambda: self.show_list("changed"))
         self.flags_btn.clicked.connect(lambda: self.show_list("flags"))
-        self.dismiss_btn.clicked.connect(self.dismiss_flag)
+        self.clear_btn.clicked.connect(self.clear_settled)
         self.save_btn.clicked.connect(self.save_placements)
         self.found.itemClicked.connect(self.go_to_entry)
         self.frame.tracklet_picked.connect(self._pick_from_frame)
@@ -1132,7 +1277,7 @@ class ReviewWindow(QMainWindow):
         keys = [("N", self.go_next), ("M", lambda: self.go_next(next_row=True)),
                 ("C", lambda: self.go_next(check_only=True)), ("A", self.accept_selected),
                 ("Space", self.pick_slot), ("S", self.split_selected), ("P", self.toggle_play),
-                ("W", self.assign_suspect_stretch),
+                ("W", self.assign_suspect_stretch), ("R", self.revert_selected), ("F", self.dismiss_selected),
                 ("Delete", self.reject_selected), ("O", self.other_selected), ("Ctrl+Z", self.undo),
                 ("Z", self.toggle_zoom), ("Left", lambda: self.step(-1)), ("Right", lambda: self.step(1))]
         keys += [(str(n), lambda n=n: self.assign_likely(n)) for n in range(1, 9)]
@@ -1188,9 +1333,6 @@ class ReviewWindow(QMainWindow):
         left, self.held = self.held, key
         if left is not None:
             self.data.release(left)
-        self.was = None
-        if key in self.data.changed:                  # looked at now
-            self.was = self.data.changed.pop(key) or "nothing"
         self.sheet.refresh()
         self._refresh_refit()
 
@@ -1245,6 +1387,7 @@ class ReviewWindow(QMainWindow):
         self._refresh_status()
         self._refresh_progress()
         self._refresh_hint()
+        self._refresh_refit()
 
     def _refresh_hint(self) -> None:
         target = self._target()
@@ -1269,14 +1412,24 @@ class ReviewWindow(QMainWindow):
                      f" during {span}"
                      f"\nW: cut the tracklet at the ends of that stretch and assign those frames to {slot};"
                      " the other frames stay as they are")
-        if self.was is not None:
-            text += f"\nthe refit had changed this proposal; it was {self.was}"
+        key = t.camera_id, t.tracklet_id
+        change = self.data.changed.get(key)
+        if change is not None:
+            settled = self.data.settled_as(key)
+            if settled is None:
+                text += (f"\nthe refit changed this proposal from {change.previous or 'nothing'} to "
+                         f"{t.proposal.slot or 'nothing'}     A: the change is right     R: revert")
+            else:
+                text += f"\nrefit change {change.previous or 'nothing'} → {change.new or 'nothing'}: {settled}"
         pending = None if self.data.refit is None else self.data.refit.proposals.get((t.camera_id, t.tracklet_id))
         if pending is not None and pending.slot != t.proposal.slot and not self.data.decided(t, part):
             text += f"\nthe refit now proposes {pending.slot or 'nothing'}; shown when you select another"
-        for flag in self.data.flags_of(t, part):
+        found = self.data.flags_of(t, part)
+        for flag in found:
             text += "".join(f"\nflag: {evidence}" for _, evidence in flag.reasons)
-        if self.walk:
+        if found:
+            text += "\nF: clear the flag; the assignment stays"
+        if self.walk and self.walk[2]:
             text += f"\nN goes on along {self.walk[2]}"
         self.hint.setText(text)
 
@@ -1330,17 +1483,19 @@ class ReviewWindow(QMainWindow):
         self._refresh_refit()
 
     def _refresh_refit(self) -> None:
-        flags = self.data.flags()
-        self.changed_btn.setText(f"Changed ({len(self.data.changed)})")
+        changes, flags = self.data.changes(), self.data.flags()
+        waiting = sum(settled is None for _, _, settled in changes)
+        self.changed_btn.setText(f"Changed ({waiting})")
         self.flags_btn.setText(f"Flags ({len(flags)})")
         self.save_btn.setEnabled(self.data.refit is not None)
-        self.dismiss_btn.setVisible(self.listing == "flags")
+        self.clear_btn.setVisible(self.listing == "changed")
+        self.clear_btn.setEnabled(waiting < len(changes))
         if self.refitter is not None:
             if self.refit_thread is not None:
                 self.refit_label.setText("refitting…" if self.data.refit else "first refit, this one takes a while…")
             elif self.data.refit is not None:
                 self.refit_label.setText(f"refitted in {self.data.refit.seconds:.1f} s; "
-                                         f"{len(self.data.changed)} changed proposals not looked at")
+                                         f"{waiting} changed proposals not settled")
             else:
                 self.refit_label.setText("" if self.refit_box.isChecked() else "off: the stored proposals")
         if self.listing is None:
@@ -1348,24 +1503,48 @@ class ReviewWindow(QMainWindow):
         at = self.found.verticalScrollBar().value()
         self.found.clear()
         if self.listing == "changed":
-            rows = [(self.data.tracklets[c][i], was) for (c, i), was in self.data.changed.items()]
-            for t, was in sorted(rows, key=lambda r: (r[0].camera_id, r[0].first_frame)):
-                self._list_entry(t, t.first_frame, t.last_frame, f"{was or 'nothing'} → {t.proposal.slot or 'nothing'}"
-                                                                 f" ({t.proposal.confidence})", None)
+            for key, change, settled in changes:
+                t = self.data.tracklets[key[0]][key[1]]
+                if settled is None:
+                    text = f"{change.previous or 'nothing'} → {t.proposal.slot or 'nothing'} ({t.proposal.confidence})"
+                    buttons = [("Right (A)", lambda k=key: self._on_change(k, self.accept_selected)),
+                               ("Revert (R)", lambda k=key: self._on_change(k, self.revert_selected))]
+                else:
+                    mark = {"right": "✓ right", "reverted": "↩ reverted", "decided": "✓ decided otherwise"}[settled]
+                    text, buttons = f"{change.previous or 'nothing'} → {change.new or 'nothing'}   {mark}", []
+                self._list_entry(t, t.first_frame, t.last_frame, text, None, buttons, settled is not None)
         else:
-            for f in flags:
+            for f, cleared in [(f, False) for f in flags] + [(f, True) for f in self.data.cleared_flags()]:
                 t = self.data.tracklets[f.camera_id][f.tracklet_id]
-                self._list_entry(t, f.first_frame, f.last_frame,
-                                 f"{f.slot}: " + "; ".join(evidence for _, evidence in f.reasons), f.id)
+                text = f"{f.slot}: " + "; ".join(evidence for _, evidence in f.reasons)
+                button = (("Restore", lambda f=f: self.restore_flag(f)) if cleared
+                          else ("Clear flag (F)", lambda f=f: self.dismiss_flags([f])))
+                self._list_entry(t, f.first_frame, f.last_frame, ("cleared   " if cleared else "") + text, f.id,
+                                 [button], cleared)
         self.found.verticalScrollBar().setValue(at)
 
-    def _list_entry(self, t: Tracklet, first: int, last: int, text: str, flag_id) -> None:
-        item = QListWidgetItem(f"{self.data.labels.get(t.camera_id, t.camera_id)} #{t.tracklet_id} "
-                               f"{self.data.time_of(t.camera_id, first):.2f} s   {text}")
+    def _list_entry(self, t: Tracklet, first: int, last: int, text: str, flag_id, buttons: list, done: bool) -> None:
+        """A row of the list: its buttons first, so that long evidence does not push them out of view."""
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(4, 1, 4, 1)
+        for name, fn in buttons:
+            button = QPushButton(name)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(lambda _=False, fn=fn: fn())
+            lay.addWidget(button)
+        label = QLabel(f"{self.data.labels.get(t.camera_id, t.camera_id)} #{t.tracklet_id} "
+                       f"{self.data.time_of(t.camera_id, first):.2f} s   {text}")
+        label.setEnabled(not done)                   # greyed
+        lay.addWidget(label)
+        lay.addStretch()
+        item = QListWidgetItem()
         item.setToolTip(text.replace("; ", "\n"))
         item.setData(Qt.UserRole, (t.camera_id, t.tracklet_id, first, last, flag_id))
+        item.setSizeHint(row.sizeHint())
         self.found.addItem(item)
-        if flag_id is not None and flag_id == getattr(self, "_flag", None):
+        self.found.setItemWidget(item, row)
+        if t is self.sheet.selection and flag_id in (None, self._flag):
             self.found.setCurrentItem(item)
 
     def show_list(self, which: str) -> None:
@@ -1376,17 +1555,46 @@ class ReviewWindow(QMainWindow):
 
     def go_to_entry(self, item: QListWidgetItem) -> None:
         camera, tracklet_id, first, last, self._flag = item.data(Qt.UserRole)
-        t = self.data.tracklets[camera][tracklet_id]
-        self.go_to(t, self.data.part_at(t, (first + last) // 2))
+        self._go_to_stretch(self.data.tracklets[camera][tracklet_id], first, last)
 
-    def dismiss_flag(self) -> None:
-        item = self.found.currentItem()
-        if item is None or self.listing != "flags":
-            return
-        self.data.dismissed.add(item.data(Qt.UserRole)[4])
+    def _go_to_stretch(self, t: Tracklet, first: int, last: int) -> None:
+        """Select the part in the middle of the stretch; from the changed list, an undecided part."""
+        part = self.data.part_at(t, (first + last) // 2)
+        if self.listing == "changed" and self.data.decided(t, part):
+            part = next((p for p in self.data.parts_of(t) if not self.data.decided(t, p)), part)
+        self.go_to(t, part)
         self._refresh_refit()
+
+    def _on_change(self, key: tuple[str, int], action) -> None:
+        """A button of a changed entry: select its tracklet, then do what its key does."""
+        t = self.data.tracklets[key[0]][key[1]]
+        self._go_to_stretch(t, t.first_frame, t.last_frame)
+        action()
+
+    def clear_settled(self) -> None:
+        self.data.clear_settled()
+        self._refresh_refit()
+        self._refresh_hint()
+
+    def _flags_changed(self) -> None:
+        """After a flag was cleared or restored: the decisions are as they were, nothing to refit."""
+        self.sheet.refresh()
         self._refresh_progress()
         self._refresh_hint()
+        self._refresh_refit()
+
+    def dismiss_flags(self, flags: list) -> None:
+        if self.data.dismiss(flags):
+            self._flags_changed()
+
+    def dismiss_selected(self) -> None:
+        target = self._target()
+        if target is not None:
+            self.dismiss_flags(self.data.flags_of(*target))
+
+    def restore_flag(self, flag) -> None:
+        self.data.restore(flag)
+        self._flags_changed()
 
     def save_placements(self) -> bool:
         """Ask where to write the attachment set, write it and store the proposals; False if not done."""
@@ -1514,8 +1722,13 @@ class ReviewWindow(QMainWindow):
 
     def accept_selected(self) -> None:
         target = self._target()
-        if target is not None and target[0].proposal.slot is not None and not self.data.decided(*target):
-            self._assign(target, target[0].proposal.slot)
+        if target is not None and self.data.accept(*target):
+            self._changed()
+
+    def revert_selected(self) -> None:
+        target = self._target()
+        if target is not None and self.data.revert(*target):
+            self._changed()
 
     def assign_likely(self, n: int) -> None:
         target, likely = self._target(), self.likely()
@@ -1582,8 +1795,9 @@ class ReviewWindow(QMainWindow):
 
     def undo(self) -> None:
         self.play_timer.stop()
+        flags_only = bool(self.data.undo) and all(a in ("dismiss", "restore") for a, _ in self.data.undo[-1])
         if self.data.undo_last():
-            self._changed()
+            self._flags_changed() if flags_only else self._changed()
 
     def context_menu(self, t: Tracklet, pos) -> None:
         if t is not self.sheet.selection:

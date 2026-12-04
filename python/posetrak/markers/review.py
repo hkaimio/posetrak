@@ -14,6 +14,7 @@ A tracklet a human has classed as clutter or as another subject's marker has the
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -117,6 +118,51 @@ def load_edits(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -
         " method, subject_id, carried_from_id"
         " FROM dot_assignment_edits WHERE trial_id=? AND detection_run_id=? ORDER BY created_at, rowid",
         (trial_id, detection_run_id))]
+
+
+@dataclass(frozen=True)
+class FlagDismissal:
+    """A person's statement that a flag on a decision is no cause for concern. The decision stays."""
+
+    camera_id: str
+    tracklet_id: int
+    first_frame: int               # of the decided stretch the flag was on
+    slot: str                      # the decided slot
+    about: tuple                   # posetrak.markers.fit.Flag.about of the flag when dismissed
+    created_at: str = ""
+    id: str = ""                   # the stored row's id; empty for one not stored yet
+
+    @property
+    def flag_id(self) -> tuple:
+        return self.camera_id, self.tracklet_id, self.first_frame, self.slot
+
+
+def add_flag_dismissal(conn: sqlite3.Connection, trial_id: str, detection_run_id: str, d: FlagDismissal) -> str:
+    """Store *d* and return its id. One that has an id or a time keeps it, so that a removed
+    dismissal can be put back as it was."""
+    dismissal_id = d.id or str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO dot_flag_dismissals (id, trial_id, detection_run_id, camera_instance_id, tracklet_id,"
+        " first_frame, slot_name, reasons_json, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))",
+        (dismissal_id, trial_id, detection_run_id, d.camera_id, d.tracklet_id, d.first_frame, d.slot,
+         json.dumps(d.about), d.created_at or None))
+    conn.commit()
+    return dismissal_id
+
+
+def remove_flag_dismissal(conn: sqlite3.Connection, dismissal_id: str) -> None:
+    conn.execute("DELETE FROM dot_flag_dismissals WHERE id=?", (dismissal_id,))
+    conn.commit()
+
+
+def load_flag_dismissals(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -> list[FlagDismissal]:
+    """All flag dismissals of the trial for the run, oldest first."""
+    return [FlagDismissal(*r[:4], tuple(map(tuple, json.loads(r[4]))), r[5], r[6]) for r in (
+        tuple(row) for row in conn.execute(
+            "SELECT camera_instance_id, tracklet_id, first_frame, slot_name, reasons_json, created_at, id"
+            " FROM dot_flag_dismissals WHERE trial_id=? AND detection_run_id=? ORDER BY created_at, rowid",
+            (trial_id, detection_run_id)))]
 
 
 def effective_slot(proposal: Proposal | None, edits: list[Edit], frame: int) -> tuple[str | None, str]:

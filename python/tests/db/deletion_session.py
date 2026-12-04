@@ -103,5 +103,6 @@ def _capture(conn, p, number):
             subject_id=person, pose_run_id=run)
         row(conn, "dot_assignment_edits", id=f"{p}-dot{suffix}", trial_id=trial, detection_run_id=detection,
             subject_id=person, kind="reject")
+        row(conn, "dot_flag_dismissals", id=f"{p}-flag{suffix}", trial_id=trial, detection_run_id=detection)
         row(conn, "dot_review_ranges", id=f"{p}-range{suffix}", trial_id=trial, detection_run_id=detection,
             role="learn")

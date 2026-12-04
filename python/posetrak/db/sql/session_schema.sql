@@ -680,6 +680,9 @@ CREATE INDEX IF NOT EXISTS idx_dot_assignment_proposals_lookup
 -- (a prop, another person) and so belongs to no slot of this one; both have slot_name NULL. The frame range limits an edit to part of a
 -- tracklet, whose identity can jump between dots; NULL range means the whole tracklet.
 -- A later row overrides an earlier one for the same tracklet, slot and frames.
+-- 'split' is not a decision about identity: it says that a further part of the tracklet begins at
+-- first_frame, so that the parts are shown and decided separately (by ranged edits). It is not
+-- passed to the tracker, and deleting it joins the parts.
 CREATE TABLE IF NOT EXISTS dot_assignment_edits (
     -- unique id of the edit (generate_id)
     id                 TEXT    PRIMARY KEY,
@@ -693,16 +696,21 @@ CREATE TABLE IF NOT EXISTS dot_assignment_edits (
     camera_instance_id TEXT    NOT NULL,
     -- detector tracklet id, unique per detection run and camera
     tracklet_id        INTEGER NOT NULL,
-    -- video frame range the edit covers, inclusive; both NULL for the whole tracklet
+    -- video frame range the edit covers, inclusive; both NULL for the whole tracklet.
+    -- For 'split', the first frame of the part that begins there
     first_frame        INTEGER,
-    -- last frame of the range, inclusive; NULL with first_frame
+    -- last frame of the range, inclusive; NULL with first_frame, and for 'split'
     last_frame         INTEGER,
-    -- 'assign', 'forbid', 'reject' or 'other'
-    kind               TEXT    NOT NULL CHECK (kind IN ('assign', 'forbid', 'reject', 'other')),
-    -- Marker name the edit is about; NULL for 'reject' and 'other'
+    -- 'assign', 'forbid', 'reject', 'other' or 'split'
+    kind               TEXT    NOT NULL CHECK (kind IN ('assign', 'forbid', 'reject', 'other', 'split')),
+    -- Marker name the edit is about; NULL for 'reject', 'other' and 'split'
     slot_name          TEXT,
     -- UTC time the edit was made; the latest edit wins
-    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    -- how the decision was made: 'one' (decided on this tracklet or part), 'bulk' (set on many at
+    -- once without opening each) or 'carried' (copied from another detection run).
+    -- NULL for 'split' and for edits stored before the method was recorded
+    method             TEXT    CHECK (method IN ('one', 'bulk', 'carried'))
 );
 CREATE INDEX IF NOT EXISTS idx_dot_assignment_edits_lookup
     ON dot_assignment_edits (trial_id, detection_run_id, camera_instance_id, tracklet_id);

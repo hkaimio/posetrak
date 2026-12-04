@@ -1,0 +1,221 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Split tracklets, the order of review, undo and the slot list of the dot review."""
+
+import os
+import sqlite3
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from app.ui.dot_review import ReviewData, SlotPicker, Tracklet, likely_slots  # noqa: E402
+from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86  # noqa: E402
+from posetrak.markers.review import Proposal, export_tracklet_rules, load_edits  # noqa: E402
+
+
+class Data(ReviewData):
+    """Review data over an in-memory edit store, at ten frames a second."""
+
+    def __init__(self, tracklets):
+        self.conn = sqlite3.connect(":memory:")
+        _migrate_session_v61_to_v62(self.conn)
+        _migrate_session_v85_to_v86(self.conn)
+        self.trial_id, self.detection_run_id = "trial", "det"
+        self.tracklets = {}
+        for cam, tid, first, last, slot, confidence in tracklets:
+            p = Proposal(cam, tid, first, last, slot, 1.0, 1.0, "alone", confidence)
+            self.tracklets.setdefault(cam, {})[tid] = Tracklet(cam, tid, first, last, {}, p)
+        self._load_edits()
+        self.undo = []
+
+    def time_of(self, cam, frame):
+        return frame / 10.0
+
+    def rows(self):
+        return load_edits(self.conn, "trial", "det")
+
+
+def test_a_split_gives_parts_that_are_decided_separately(tmp_path):
+    data = Data([("c", 1, 0, 99, "a", "high")])
+    t = data.tracklets["c"][1]
+    assert not data.split(t, 0) and not data.split(t, 100)
+    assert data.split(t, 40) and not data.split(t, 40)
+    assert data.parts_of(t) == [(0, 39), (40, 99)]
+    # two parts with the same slot stay two bars
+    assert data.segments_of(t) == [(0, 39, "a", "proposal"), (40, 99, "a", "proposal")]
+    data.decide(t, (40, 99), "assign", "b")
+    assert data.segments_of(t) == [(0, 39, "a", "proposal"), (40, 99, "b", "edit")]
+    assert data.needs_review(t, (0, 39)) and not data.needs_review(t, (40, 99))
+    data.decide(t, (0, 39), "assign", "a")
+
+    data.conn.execute("CREATE TABLE camera_instances (id TEXT PRIMARY KEY, label TEXT)")
+    data.conn.execute("INSERT INTO camera_instances VALUES ('c', 'cam')")
+    path = tmp_path / "rules.csv"
+    assert export_tracklet_rules(data.conn, "trial", "det", path) == 2      # the split is not a rule
+    assert path.read_text().splitlines()[1:] == ["cam,1,40,99,assign,b", "cam,1,0,39,assign,a"]
+
+    data.join(t)
+    assert data.parts_of(t) == [(0, 99)]
+    assert data.segments_of(t) == [(0, 39, "a", "edit"), (40, 99, "b", "edit")]
+
+
+def test_a_decision_from_before_a_split_stays_on_both_parts():
+    data = Data([("c", 1, 0, 99, "a", "high")])
+    t = data.tracklets["c"][1]
+    data.decide(t, (0, 99), "assign", "b")
+    assert data.rows()[0].first_frame is None and data.rows()[0].method == "one"
+    data.split(t, 50)
+    assert [s[2] for s in data.segments_of(t)] == ["b", "b"]
+    data.decide(t, (50, 99), "reject", None)
+    data.clear(t, (50, 99))                                   # only what lies within the part
+    assert [s[2] for s in data.segments_of(t)] == ["b", "b"]
+    data.clear(t)
+    assert data.parts_of(t) == [(0, 49), (50, 99)] and [e.kind for e in data.rows()] == ["split"]
+
+
+def test_a_forbid_reaching_into_a_part_leaves_it_to_be_decided():
+    data = Data([("c", 1, 0, 99, "a", "high")])
+    t = data.tracklets["c"][1]
+    data.add(t, "forbid", "a", 0, 42)
+    assert data.needs_review(t, (0, 99))
+    data.split(t, 40)
+    assert not data.needs_review(t, (0, 39)) and data.needs_review(t, (40, 99))
+
+
+def test_undo_puts_removed_edits_back_as_they_were():
+    data = Data([("c", 1, 0, 99, "a", "high"), ("c", 2, 0, 9, "b", "high")])
+    t = data.tracklets["c"][1]
+    data.add(t, "forbid", "a")
+    data.add(t, "assign", "x")
+    before = data.rows()
+    data.clear(t)
+    data.undo_last()
+    assert data.rows() == before
+    data.accept_all_high("c")
+    assert [(e.tracklet_id, e.method) for e in data.rows()[2:]] == [(2, "bulk")]
+    while data.undo_last():
+        pass
+    assert data.rows() == []
+
+
+def test_next_part_visits_every_undecided_proposal_once_in_time_order():
+    data = Data([("a", 1, 50, 59, "s", "high"), ("a", 2, 10, 19, "s", "review"), ("a", 3, 10, 19, "s", "high"),
+                 ("a", 4, 0, 9, None, "none"), ("b", 1, 0, 9, "s", "medium"), ("b", 2, 30, 80, "s", "high")])
+    data.split(data.tracklets["b"][2], 60)
+
+    def walk(**kw):
+        seen, at = [], None
+        while True:
+            at = data.next_part("a", at, **kw)
+            key = (at[0].camera_id, at[0].tracklet_id, at[1][0])
+            if key in seen:
+                return seen
+            seen.append(key)
+
+    assert walk() == [("a", 2, 10), ("a", 3, 10), ("a", 1, 50), ("b", 1, 0), ("b", 2, 30), ("b", 2, 60)]
+    assert walk(by_time=True) == [("b", 1, 0), ("a", 2, 10), ("a", 3, 10), ("b", 2, 30), ("a", 1, 50), ("b", 2, 60)]
+    assert walk(check_only=True) == [("a", 2, 10), ("b", 1, 0)]
+    at = data.next_part("a", None)
+    data.decide(*at, "assign", "s")                       # deciding the current one keeps the place
+    assert data.next_part("a", at)[0].tracklet_id == 3
+    assert data.next_part("b", None)[0].camera_id == "b"  # without a selection, the focused camera first
+
+
+def test_likely_slots_takes_at_most_four_from_history():
+    positions = {n: (i * 0.1, 0.0, 0.0) for i, n in enumerate("abcdefghij")}
+    history = [("a", s) for s in "jihgf"]
+    assert likely_slots("a", "a", history, positions) == ["f", "g", "h", "i", "b", "c", "d", "e"]
+
+
+@pytest.fixture(scope="module")
+def app():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def test_the_slot_list_filters_and_takes_a_number(app):
+    groups = {"arm": ["wrist", "elbow"], "prop": ["dot1", "dot2"]}
+    picker = SlotPicker(None, ["elbow", "dot2"], groups)
+    picker.box.setText("2")
+    assert picker.slot == "dot2"
+    picker = SlotPicker(None, ["elbow"], groups)
+    picker.box.setText("dot")
+    picker.box.setText("dot2")                            # a digit after text filters
+    assert picker.slot is None
+    assert picker.list.currentItem().text().strip() == "dot2"
+
+
+class _NoFrames:
+    """A frame service that never has a picture."""
+
+    def __init__(self, cameras):
+        from types import SimpleNamespace
+        self.frame_ready = SimpleNamespace(connect=lambda *_: None)
+
+    def request(self, *_):
+        pass
+
+    def get(self, *_):
+        return None
+
+    def shutdown(self):
+        pass
+
+
+def test_the_keys_split_assign_and_step(app, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMenu
+
+    import app.ui.dot_review as dot_review
+
+    class Menu(QMenu):
+        def exec(self, *_):
+            pass
+
+    monkeypatch.setattr(dot_review, "FrameService", _NoFrames)
+    monkeypatch.setattr(dot_review, "QMenu", Menu)
+    data = Data([("a", 1, 0, 99, "s", "high"), ("a", 2, 200, 299, "s", "review"), ("b", 1, 0, 99, "u", "high")])
+    data.groups, data.group_of = {"g": ["s", "u"]}, {"s": "g", "u": "g"}
+    data.positions = {"s": (0.0, 0.0, 0.0), "u": (1.0, 0.0, 0.0)}
+    data.svid_by_cam, data.videos, data.labels = {"a": "va", "b": "vb"}, {"a": "", "b": ""}, {}
+    data.frame_at = lambda cam, t: int(round(t * 10))
+    window = dot_review.ReviewWindow(data)
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+
+    def press(key, modifier=Qt.NoModifier):
+        QTest.keyClick(window, key, modifier)
+
+    def at():
+        t, part = window._target()
+        return t.camera_id, t.tracklet_id, part
+
+    press(Qt.Key_N)
+    assert at() == ("a", 1, (0, 99))
+    window._time(4.0)
+    press(Qt.Key_S)
+    assert at() == ("a", 1, (40, 99))
+    press(Qt.Key_1)                                       # the nearest slot to the proposal
+    assert data.rows()[-1].slot == "u" and (data.rows()[-1].first_frame, data.rows()[-1].last_frame) == (40, 99)
+    assert at() == ("a", 2, (200, 299))
+    press(Qt.Key_A)
+    assert at() == ("b", 1, (0, 99))
+    press(Qt.Key_C)                                       # nothing left to check: stays
+    assert at() == ("b", 1, (0, 99))
+    press(Qt.Key_N)
+    assert at() == ("a", 1, (0, 39))
+    press(Qt.Key_P)
+    assert window.play_timer.isActive()
+    window._play_tick()
+    press(Qt.Key_P)
+    assert not window.play_timer.isActive()
+    press(Qt.Key_Delete)
+    assert data.rows()[-1].kind == "reject" and data.rows()[-1].last_frame == 39
+    press(Qt.Key_Z, Qt.ControlModifier)
+    assert data.rows()[-1].kind == "assign"
+    window.context_menu(data.tracklets["a"][1], window.pos())
+    window.grab()
+    window.close()

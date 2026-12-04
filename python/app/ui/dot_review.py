@@ -1429,7 +1429,7 @@ class ReviewWindow(QMainWindow):
             text += "".join(f"\nflag: {evidence}" for _, evidence in flag.reasons)
         if found:
             text += "\nF: clear the flag; the assignment stays"
-        if self.walk:
+        if self.walk and self.walk[2]:
             text += f"\nN goes on along {self.walk[2]}"
         self.hint.setText(text)
 

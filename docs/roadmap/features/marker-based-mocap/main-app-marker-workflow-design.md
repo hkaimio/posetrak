@@ -336,6 +336,9 @@ selector, whose job splitting does visibly.
 | tick inside a bar | the tracklet may change dots here |
 | empty outline on a slot row | the slot should be visible in this camera and no tracklet is there |
 
+Tracklets of one slot that overlap in time are drawn on further rows of that slot, so that each can be
+selected and the clash resolved.
+
 Empty outlines show missed detections without searching for them; right-click gives "Why not
 detected?" (3.7).
 

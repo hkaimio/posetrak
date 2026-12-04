@@ -7,7 +7,9 @@
     python -m app.ui.dot_review SESSION_DB TRIAL DETECTION_RUN ATTACHMENT.yaml [--placements PLACED.yaml]
 
 A dope sheet shows, for one camera at a time, a row per marker slot (grouped by body
-part, groups collapsible) and a bar per tracklet on its slot's row. A bar is coloured by
+part, groups collapsible) and a bar per tracklet on its slot's row; where tracklets of a slot
+overlap in time, the slot takes further rows, so that each can be seen and clicked, and a magenta
+hatch marks the overlap. A bar is coloured by
 how far its automatic proposal can be trusted and gets a white border once a person has
 confirmed or changed it. The frame view shows the tracklets of the camera around the
 selected one, with their slots; clicking a ring selects that tracklet. Right-click a bar
@@ -704,7 +706,8 @@ class DopeSheet(QWidget):
         self.data, self.camera = data, None
         self.collapsed: set[str] = {CLUTTER, OTHER}
         self.show_none = True
-        self._lane_of: dict[tuple[int, int], tuple[str, int]] = {}   # (tracklet id, first frame of segment) -> (section, lane)
+        # (tracklet id, first frame of segment) -> (section or slot, lane)
+        self._lane_of: dict[tuple[int, int], tuple[str, int]] = {}
         self._section_count: dict[str, int] = {}
         self._dups: list[tuple[str, float, float]] = []    # slot, from, to: two tracklets of the camera on one slot
         self._dup_groups: set[str] = set()
@@ -726,30 +729,32 @@ class DopeSheet(QWidget):
 
     def _build_rows(self) -> None:
         self._rows = []
-        lanes = self._pack_sections()
+        lanes = self._pack_segments()
         self._dups = self.data.duplicates(self.camera)
         self._dup_groups = {self.data.group_of[slot] for slot, _, _ in self._dups}
         for group, slots in self.data.groups.items():
             self._rows.append(("group", group))
             if group not in self.collapsed:
-                self._rows += [("slot", s) for s in slots]
+                for slot in slots:                 # further rows where tracklets of the slot overlap
+                    self._rows.append(("slot", slot))
+                    self._rows += [("more", f"{slot}|{i}") for i in range(1, lanes.get(slot, 1))]
         if self.show_none:
             for title in SECTIONS:
                 self._rows.append(("group", title))
                 if title not in self.collapsed:
                     self._rows += [("lane", f"{title}|{i}") for i in range(lanes[title])]
 
-    def _pack_sections(self) -> dict[str, int]:
-        """Stack the segments without a slot (undecided, clutter, other subject) into as few lanes
-        per section as hold them without overlap."""
-        by_section: dict[str, list] = {title: [] for title in SECTIONS}
+    def _pack_segments(self) -> dict[str, int]:
+        """Stack the segments of each slot, and those without a slot per section (undecided,
+        clutter, other subject), into as few lanes as hold them without overlap, so that every one
+        is in view and can be clicked. Returns the lanes per slot or section."""
+        found: dict[str, list] = {title: [] for title in SECTIONS}
         for t in self.data.tracklets[self.camera].values():
             for f0, f1, slot, _ in self.data.segments_of(t):
-                if slot is None or slot in SECTION_OF:
-                    by_section[SECTION_OF[slot]].append(
-                        (self.data.time_of(self.camera, f0), self.data.time_of(self.camera, f1 + 1), t.tracklet_id, f0))
+                found.setdefault(SECTION_OF.get(slot, slot), []).append(
+                    (self.data.time_of(self.camera, f0), self.data.time_of(self.camera, f1 + 1), t.tracklet_id, f0))
         self._lane_of, lanes = {}, {}
-        for title, segs in by_section.items():
+        for name, segs in found.items():
             ends: list[float] = []
             for start, end, tid, f0 in sorted(segs):
                 lane = next((i for i, e in enumerate(ends) if e <= start), None)
@@ -758,9 +763,9 @@ class DopeSheet(QWidget):
                     lane = len(ends) - 1
                 else:
                     ends[lane] = end
-                self._lane_of[(tid, f0)] = (title, lane)
-            lanes[title] = len(ends)
-            self._section_count[title] = len(segs)
+                self._lane_of[(tid, f0)] = (name, lane)
+            lanes[name] = len(ends)
+        self._section_count = {title: len(found[title]) for title in SECTIONS}
         return lanes
 
     def refresh(self) -> None:
@@ -769,11 +774,12 @@ class DopeSheet(QWidget):
         self.update()
 
     def _row_of(self, slot: str | None, t: Tracklet | None = None, f0: int = 0) -> int | None:
+        """The row of the segment of *t* beginning at *f0*; without *t*, the first row of *slot*."""
+        lane = self._lane_of.get((t.tracklet_id, f0), (None, 0))[1] if t is not None else 0
         if slot is None or slot in SECTION_OF:
-            lane = self._lane_of.get((t.tracklet_id, f0)) if t is not None else None
-            key = ("lane", f"{lane[0]}|{lane[1]}") if lane else None
+            key = ("lane", f"{SECTION_OF[slot]}|{lane}")
         else:
-            key = ("slot", slot)
+            key = ("more", f"{slot}|{lane}") if lane else ("slot", slot)
         for i, row in enumerate(self._rows):
             if row == key:
                 return i
@@ -795,7 +801,7 @@ class DopeSheet(QWidget):
             y = top + i * ROW_H - self.y_off
             if y + ROW_H < top or y > self.height():
                 continue
-            if kind == "lane":
+            if kind in ("lane", "more"):
                 p.setPen(QColor("#2f3136")); p.drawLine(LABEL_W, y + ROW_H, self.width(), y + ROW_H)
             elif kind == "group":
                 p.fillRect(0, y, self.width(), ROW_H, QColor("#2b2d31"))
@@ -861,9 +867,10 @@ class DopeSheet(QWidget):
             x0, x1 = max(self.x_of(ta), LABEL_W), self.x_of(tb)
             if x1 < LABEL_W or x0 > self.width() or y + ROW_H < top or y > self.height():
                 continue
+            rows = 1 + sum(kind == "more" and name.rsplit("|", 1)[0] == slot for kind, name in self._rows)
             p.setPen(QPen(QColor(DUPLICATE_COLOUR), 2))
             p.setBrush(QBrush(QColor(DUPLICATE_COLOUR), Qt.BDiagPattern))
-            p.drawRect(QRectF(x0, y + 1, max(x1 - x0, 3.0), ROW_H - 2))
+            p.drawRect(QRectF(x0, y + 1, max(x1 - x0, 3.0), rows * ROW_H - 2))
         p.fillRect(0, 0, self.width(), RULER_H, QColor("#2b2d31"))
         spans = [(r.time_start_s, r.time_end_s, f"{r.name} {r.role}", RANGE_COLOURS[r.role]) for r in self.data.ranges]
         if self._drag:

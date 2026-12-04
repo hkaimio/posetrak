@@ -274,6 +274,29 @@ def test_a_cleared_flag_stays_cleared_until_it_says_something_new_and_the_decisi
     assert data.flags() == [] and len(load_flag_dismissals(data.conn, "t", "d")) == 1
 
 
+def test_every_tracklet_of_an_overlap_on_one_slot_is_in_view_and_can_be_clicked(app):
+    from app.ui.dot_review import DopeSheet
+
+    data = Data()                                           # two tracklets of one camera, both on p
+    data.groups, data.group_of = {"g": ["p", "q"]}, {"p": "g", "q": "g"}
+    data.time_of, data.frame_at = (lambda cam, frame: frame / 10.0), (lambda cam, t: int(round(t * 10)))
+    data.tracklets["a"][2].first_frame = 40                 # the later one covers the end of the earlier
+    data.tracklets["a"][2].proposal = Proposal("a", 2, 40, 140, "p", 1.0, 1.0, "alone", "high")
+    data.tracklets["a"][2].last_frame = 140
+    sheet = DopeSheet(data)
+    sheet.resize(900, 400)
+    sheet.grab()
+    bars = {t.tracklet_id: rect for rect, t in sheet._hits}
+    assert set(bars) == {1, 2} and not bars[1].intersects(bars[2])
+    for tid, rect in bars.items():
+        assert sheet._tracklet_at(rect.center().toPoint()).tracklet_id == tid
+    one, two = (sheet._row_of("p", data.tracklets["a"][i], data.tracklets["a"][i].first_frame) for i in (1, 2))
+    assert two == one + 1 and sheet._row_of("q") == two + 1     # the further row belongs to p
+    data.edits["a", 2] = [Edit("a", 2, "assign", "q")]
+    sheet.refresh()
+    assert sheet._row_of("q") == sheet._row_of("p") + 1         # and goes with the overlap
+
+
 class _NoFrames:
     def __init__(self, *_):
         from PySide6.QtCore import QObject, Signal

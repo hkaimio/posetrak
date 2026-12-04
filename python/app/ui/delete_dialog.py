@@ -29,6 +29,7 @@ _MANUAL_WORK = {
     "pose_observation_edits": "keypoint edits (frames corrected in one camera)",
     "detection_track_assignments": "assignments of tracks to persons",
     "dot_assignment_edits": "reviewed dot assignments",
+    "dot_review_ranges": "dot review ranges",
     "seg_quality_runs": "segmentations with their masks",
     "capture_segmentation_hints": "marked segmentation split points",
     "sync_anchors": "marked sync events",

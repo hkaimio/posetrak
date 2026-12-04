@@ -212,6 +212,13 @@ Undo and "clear" delete rows, as today.
 inside it; NULL for a learn range), `created_at`. A score range overlaps no other range. Time outside
 any range is learning footage.
 
+The review lists every tracklet that any proposal set of the detection run lists, each with the
+proposal of the newest such set, so that a pass over another time does not take reviewed ranges out
+of view. A tracklet reaching into a score range keeps the pinned set's proposal (none if that set
+does not list it). A score range is pinned when it is first shown and a set covers it, to the newest
+such set; a range made on the command line before any pass over it stays unpinned until then.
+Deleting a range and making it again pins anew. Tracking with proposals still takes one set (2.6).
+
 `dot_truth_sets`: `id`, `trial_id`, `detection_run_id`, `range_id` (NULL for imported truth),
 `name`, `description`, `time_start_s`, `time_end_s`, `proposal_set` (shown during the review; NULL
 if none), `created_at`. `dot_truth_segments`: `truth_id`, `camera_instance_id`, `tracklet_id`,

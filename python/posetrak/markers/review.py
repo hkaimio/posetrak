@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 NOT_A_MARKER = "<not a marker>"
 OTHER_SUBJECT = "<other subject>"
+SECTION_SLOTS = (NOT_A_MARKER, OTHER_SUBJECT)      # pseudo-slots: any number of dots may have one at once
 
 
 @dataclass(frozen=True)
@@ -169,6 +170,43 @@ def parts(first_frame: int, last_frame: int, edits: list[Edit]) -> list[tuple[in
     starts = sorted({first_frame} | {e.first_frame for e in edits
                                      if e.kind == "split" and first_frame < e.first_frame <= last_frame})
     return list(zip(starts, [s - 1 for s in starts[1:]] + [last_frame]))
+
+
+def decisions(part: tuple[int, int], edits: list[Edit]) -> list[Edit]:
+    """The edits of a tracklet, other than splits, that cover some frame of *part*."""
+    return [e for e in edits if e.kind != "split" and
+            (e.first_frame is None or (e.first_frame <= part[1] and (e.last_frame or e.first_frame) >= part[0]))]
+
+
+def is_decided(part: tuple[int, int], edits: list[Edit]) -> bool:
+    """Whether a person has said what the part is: an assign, reject or other edit on any of it,
+    or a forbid edit on all of it. A forbid edit that only reaches into a part, as one made before
+    a split can, leaves the part to be decided."""
+    return any(e.kind != "forbid" or e.first_frame is None or
+               (e.first_frame <= part[0] and (e.last_frame or e.first_frame) >= part[1])
+               for e in decisions(part, edits))
+
+
+def tracklet_segments(first_frame: int, last_frame: int, proposal: Proposal | None,
+                      edits: list[Edit]) -> list[tuple[int, int, str | None, str]]:
+    """:func:`segments` of each part in turn, so that two parts with one slot stay apart."""
+    return [s for first, last in parts(first_frame, last_frame, edits) for s in segments(first, last, proposal, edits)]
+
+
+def overlaps(spans: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
+    """Where two of the (slot, from, to) spans of one camera claim one slot at once: (slot, from, to)."""
+    by_slot: dict[str, list[tuple[float, float]]] = {}
+    for slot, t0, t1 in spans:
+        by_slot.setdefault(slot, []).append((t0, t1))
+    out = []
+    for slot, found in by_slot.items():
+        found.sort()
+        for i, (a0, a1) in enumerate(found):
+            for b0, b1 in found[i + 1:]:
+                if b0 >= a1:
+                    break
+                out.append((slot, b0, min(a1, b1)))
+    return out
 
 
 def segments(first_frame: int, last_frame: int, proposal: Proposal | None, edits: list[Edit]) -> list[tuple[int, int, str | None, str]]:

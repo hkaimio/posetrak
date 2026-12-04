@@ -65,6 +65,7 @@ DOCUMENTED_TABLES = [
     ("session_schema.sql", "detection_runs"),
     ("session_schema.sql", "dot_assignment_edits"),
     ("session_schema.sql", "dot_assignment_proposals"),
+    ("session_schema.sql", "dot_review_ranges"),
     ("session_schema.sql", "pose_sequence_keypoints"),
     ("session_schema.sql", "seg_mask_revisions"),
     ("session_schema.sql", "seg_masks"),

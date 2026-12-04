@@ -15,8 +15,9 @@ tighten it for an object, whose slots would otherwise attract the dots of the ha
 the limits of the switch test default to those of a rigid object when all slots are on one joint,
 else to those of a person (see autolabel.py).
 
-Run ids may be given as unique prefixes. The proposals of the newest run of the pass are what
-the review tools show (see review.py).
+Run ids may be given as unique prefixes. The review shows each tracklet with the proposal of the
+newest run listing it, except inside score ranges (see ranges.py); tracking with proposals uses
+the newest set only (see review.py).
 """
 from __future__ import annotations
 

@@ -426,7 +426,7 @@ def test_public_open_upgrades_manifest_storage_without_legacy_selection(
     conn.commit()
     reopened = open_session(tmp_path / "session.db")
     try:
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 87
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 88
         assert reopened.execute("SELECT count(*) FROM trial_sync_config_pointers").fetchone()[0] == 0
         assert selected_wand_config_id(reopened, "capture") is None
         assert reopened.execute(

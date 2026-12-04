@@ -613,6 +613,7 @@ class ReviewWindow(QMainWindow):
         self.sheet.selection = None
         self.sheet.set_camera(self.camera)
         self.frame.show_at(self.camera, self.sheet.playhead, None)
+        self._refresh_status()
 
     def _toggle_none(self, on: bool) -> None:
         self.sheet.show_none = on

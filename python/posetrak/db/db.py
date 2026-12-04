@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 24
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 85
+SESSION_SCHEMA_VERSION: Final[int] = 86
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1077,6 +1077,22 @@ def _migrate_session_v84_to_v85(conn: sqlite3.Connection) -> None:
     """
     _add_subject_dot_config_columns(conn)
     _set_schema_version(conn, 85)
+    conn.commit()
+
+
+def _migrate_session_v85_to_v86(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 85 to 86.
+
+    v86 adds dot_assignment_proposals.check_reason and the switch stretch
+    (switch_first_frame, switch_last_frame, switch_slot), NULL for existing proposals.
+    """
+    present = {row[1] for row in conn.execute("PRAGMA table_info(dot_assignment_proposals)")}
+    sql = (_DB_DIR / "migrations" / "046_dot_proposal_check.sql").read_text(encoding="utf-8")
+    for statement in _split_statements(sql):
+        # ALTER TABLE dot_assignment_proposals ADD COLUMN <name> <type>;
+        if present and statement.split()[5] not in present:
+            conn.execute(statement)
+    _set_schema_version(conn, 86)
     conn.commit()
 
 
@@ -3254,6 +3270,9 @@ def open_session(
         actual = 84
     if actual == 84:
         _migrate_session_v84_to_v85(conn)
+        actual = 85
+    if actual == 85:
+        _migrate_session_v85_to_v86(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

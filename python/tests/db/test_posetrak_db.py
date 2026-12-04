@@ -1673,6 +1673,17 @@ def test_copy_rows_if_missing_missing_row_raises(
         )
 
 
+def test_session_v85_to_v86_adds_proposal_check_columns_and_is_repeatable():
+    from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86
+    conn = sqlite3.connect(":memory:")
+    _migrate_session_v61_to_v62(conn)
+    _migrate_session_v85_to_v86(conn)
+    _migrate_session_v85_to_v86(conn)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(dot_assignment_proposals)")}
+    assert {"check_reason", "switch_first_frame", "switch_last_frame", "switch_slot"} <= columns
+    assert get_schema_version(conn) == 86
+
+
 def test_session_v61_to_v62_adds_dot_assignment_tables_and_is_repeatable():
     import sqlite3
 

@@ -32,11 +32,13 @@ def test_opening_an_older_session_names_the_copy_once(qapp, tmp_path, monkeypatc
                         lambda *_: QSettings(settings, QSettings.Format.IniFormat))
     shown = []
     monkeypatch.setattr(QMessageBox, "information", lambda *args: shown.append(args[2]))
+    errors = []                       # an unpatched error box would block for ever
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[2]))
     path = tmp_path / "session.db"
     _older_session(path)
     window = MainWindow(open_or_create_registry(tmp_path / "registry.db"))
 
-    assert window.open_session_file(path)
+    assert window.open_session_file(path), errors
     assert len(shown) == 1 and str(tmp_path / "session.v82-backup.db") in shown[0]
 
     assert window.open_session_file(path)

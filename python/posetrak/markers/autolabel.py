@@ -13,11 +13,14 @@ This module does it for whole tracklets, from the stored poses of any earlier tr
    slots whose normal faces away from the camera;
 2. the tracklet's cost for a slot is the median distance in pixels between the tracklet and the
    prediction, over the samples;
-3. tracklets are given slots best first, a slot being taken by at most one tracklet at a
-   time in a camera.
+3. tracklets are given slots, a slot being taken by at most one tracklet at a time in a
+   camera, long tracklets before short ones (:func:`assign`);
+4. every assigned tracklet is looked at frame by frame for a stretch that sits on another
+   slot (:func:`find_switches`), and checked against other cameras and tagged with how far
+   it can be trusted without a person looking at it (:func:`check_consistency`).
 
-The stored poses are only as good as the run they come from; the confidence of an assignment
-(the margin to the next slot) says how much it depends on that.
+The stored poses are only as good as the run they come from. The tag exists to direct review:
+``high`` means "probably not worth looking at first", not "verified".
 """
 from __future__ import annotations
 
@@ -35,6 +38,19 @@ from posetrak.markers.tracklets import Tracklets
 MAX_COST_PX = 60.0         # a tracklet further than this from a slot (median) is not that slot
 MIN_VISIBLE_FRACTION = 0.5  # the slot must face the camera in this share of the samples
 VISIBLE_COSINE = -0.1       # a slot is hidden when the camera is this far behind its normal
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Distances in distorted pixels that decide whether a proposal needs a look (4K footage)."""
+    sure_px: float              # a tracklet further than this from its slot (median) is not ``high``
+    switch_margin_px: float     # another slot nearer than the proposed one by more than this ...
+    switch_distance_px: float   # ... and itself within this, for SWITCH_FRAMES frames: may switch
+
+
+PERSON_LIMITS = Limits(sure_px=30.0, switch_margin_px=10.0, switch_distance_px=15.0)
+RIGID_LIMITS = Limits(sure_px=10.0, switch_margin_px=5.0, switch_distance_px=10.0)
+SWITCH_FRAMES = 5           # consecutive frames of a tracklet
 
 
 @dataclass
@@ -111,6 +127,8 @@ class TrackletScore:
     margin: float = 0.0                  # extra cost of the next best slot
     support: str = "alone"               # see check_consistency
     confidence: str = "none"
+    check_reason: str | None = None      # why an assigned tracklet is not ``high``; see check_consistency
+    switch: tuple[int, int, int] | None = None   # (first frame, last frame, slot index); see find_switches
     frames: dict = field(default_factory=dict, repr=False)
 
 
@@ -148,24 +166,75 @@ def score_tracklets(
     return out
 
 
-def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX) -> None:
-    """Give each tracklet its best slot that is still free during its lifetime in its camera,
-    most confident first; sets ``slot`` and ``margin`` (the next best slot's extra cost)."""
+def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX, sure_px: float = PERSON_LIMITS.sure_px) -> None:
+    """Give tracklets slots, a slot being taken by one tracklet at a time in a camera; sets
+    ``slot`` and ``margin`` (the next best slot's extra cost).
+
+    Tracklets within *sure_px* of their nearest slot come first, and among equals the longer
+    one: a short tracklet holding a slot must not push a long one overlapping it onto a
+    second-best slot. All of them are first offered their nearest slot; only then do the ones
+    that found it taken fall back to their next best, so that no fallback takes the nearest
+    slot of a tracklet still waiting.
+    """
     taken: dict[tuple[str, int], list[tuple[int, int]]] = {}
-    ranked = sorted(scores, key=lambda s: _best_two(s.cost)[0])
+    ranked = sorted(scores, key=lambda s: (_best_two(s.cost)[0] > sure_px, s.first_frame - s.last_frame,
+                                           _best_two(s.cost)[0]))
     for score in ranked:
-        candidates = np.argsort(score.cost)
-        for position, slot in enumerate(candidates):
-            if not np.isfinite(score.cost[slot]) or score.cost[slot] > max_cost:
-                break
-            spans = taken.setdefault((score.cam_id, int(slot)), [])
-            if any(a <= score.last_frame and score.first_frame <= b for a, b in spans):
+        score.slot, score.margin = None, 0.0
+    for nearest_only in (True, False):
+        for score in ranked:
+            if score.slot is not None:
                 continue
-            spans.append((score.first_frame, score.last_frame))
-            score.slot = int(slot)
-            rest = [c for c in score.cost[candidates[position + 1:]] if np.isfinite(c)]
-            score.margin = float(min(rest) - score.cost[slot]) if rest else 99.0
-            break
+            candidates = np.argsort(score.cost)
+            for position, slot in enumerate(candidates[:1] if nearest_only else candidates):
+                if not np.isfinite(score.cost[slot]) or score.cost[slot] > max_cost:
+                    break
+                spans = taken.setdefault((score.cam_id, int(slot)), [])
+                if any(a <= score.last_frame and score.first_frame <= b for a, b in spans):
+                    continue
+                spans.append((score.first_frame, score.last_frame))
+                score.slot = int(slot)
+                rest = [c for c in score.cost[candidates[position + 1:]] if np.isfinite(c)]
+                score.margin = float(min(rest) - score.cost[slot]) if rest else 99.0
+                break
+
+
+def find_switches(scores: list[TrackletScore], predictor: Predictor, svid_by_cam: dict, sync_table,
+                  limits: Limits = PERSON_LIMITS) -> None:
+    """Set ``switch`` of the assigned tracklets: the longest stretch of at least SWITCH_FRAMES
+    consecutive frames in which one other visible slot is clearly nearer than the assigned one.
+
+    The tracklet linker sometimes follows one dot and goes on along its neighbour; the median
+    distance over such a tracklet can be a few pixels, so it has to be looked for frame by frame.
+    """
+    predicted: dict[tuple[str, int], tuple | None] = {}
+    for score in scores:
+        score.switch = None
+        if score.slot is None:
+            continue
+        run = longest = 0
+        start, other = 0, None
+        for frame in sorted(score.frames):
+            key = (score.cam_id, frame)
+            if key not in predicted:
+                t = sync_table.frame_to_global_time(frame, svid_by_cam[score.cam_id])
+                predicted[key] = None if t is None else predictor.pixels(t, score.cam_id)
+            nearer = None
+            if predicted[key] is not None:
+                px, visible = predicted[key]
+                distance = np.where(visible, np.linalg.norm(px - np.array(score.frames[frame]), axis=1), np.inf)
+                best = int(distance.argmin())
+                if (best != score.slot and distance[best] < limits.switch_distance_px
+                        and distance[score.slot] - distance[best] > limits.switch_margin_px):
+                    nearer = best
+            if nearer is None:
+                run, other = 0, None
+                continue
+            if nearer != other:
+                run, start, other = 0, frame, nearer
+            run += 1
+            if run >= SWITCH_FRAMES and run > longest:
+                longest, score.switch = run, (start, frame, nearer)
 
 
 def _best_two(cost: np.ndarray) -> tuple[float, float]:
@@ -256,19 +325,32 @@ AGREE_PX = 8.0             # two cameras' dots of one marker reproject this clos
 CONFLICT_PX = 25.0         # ... and this far means they are not the same physical dot
 MIN_COMMON_SAMPLES = 4
 MAX_SKEW_S = 0.012        # frames of two cameras this close in time show the same moment
-CONFIDENT_COST_PX = 45.0
 CONFIDENT_MARGIN_PX = 10.0
 
 
-def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by_cam: dict, sync_table) -> None:
-    """Set ``support`` (``corroborated``, ``conflict`` or ``alone``) and ``confidence`` of the assigned tracklets.
+def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by_cam: dict, sync_table,
+                      sure_px: float = PERSON_LIMITS.sure_px) -> None:
+    """Set ``support`` (``corroborated``, ``conflict`` or ``alone``), ``confidence`` and ``check_reason``
+    of the assigned tracklets; call :func:`find_switches` first.
 
     Tracklets given the same slot in two cameras while overlapping in time are the same
     physical dot: their rays must meet. They are *corroborated* when they do and in
     *conflict* when they do not (one of them is the wrong slot, or clutter). A tracklet with
-    no partner is *alone*. Confidence is ``high`` when the tracklet is near its slot with a
-    clear margin and is not in conflict, ``review`` when it is in conflict or ambiguous,
-    ``medium`` otherwise.
+    no partner is *alone*.
+
+    A tracklet is ``high``, with no ``check_reason``, when none of these holds; the first that
+    does is the reason:
+
+    * ``may_switch``: part of it sits on another slot;
+    * ``conflict``: another camera's tracklet of the slot does not meet it;
+    * ``slot_taken``: a nearer slot was held by another tracklet;
+    * ``far``: it is more than *sure_px* from its slot. Corroboration does not lift this:
+      two cameras given the same wrong slot corroborate each other;
+    * ``small_margin``: the next slot is nearly as near and no other camera corroborates,
+      or it is nearer than half the margin whatever other cameras say.
+
+    The others are ``review``, except a ``far`` or ``small_margin`` one with at least half the
+    margin, which is ``medium``.
     """
     by_slot: dict[int, list[TrackletScore]] = defaultdict(list)
     for score in scores:
@@ -288,13 +370,22 @@ def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by
                         x.support = verdict
     for score in scores:
         if score.slot is None:
-            score.confidence = "none"
-        elif score.support == "conflict" or score.margin < 0.5 * CONFIDENT_MARGIN_PX:
-            score.confidence = "review"
-        elif (score.cost[score.slot] <= CONFIDENT_COST_PX and score.margin >= CONFIDENT_MARGIN_PX) or score.support == "corroborated":
+            score.confidence, score.check_reason = "none", None
+            continue
+        cost = score.cost[score.slot]
+        tight = score.margin < 0.5 * CONFIDENT_MARGIN_PX
+        reasons = (("may_switch", score.switch is not None),
+                   ("conflict", score.support == "conflict"),
+                   ("slot_taken", cost > _best_two(score.cost)[0]),
+                   ("far", cost > sure_px),
+                   ("small_margin", tight or (score.margin < CONFIDENT_MARGIN_PX and score.support != "corroborated")))
+        score.check_reason = next((name for name, holds in reasons if holds), None)
+        if score.check_reason is None:
             score.confidence = "high"
-        else:
+        elif score.check_reason in ("far", "small_margin") and not tight:
             score.confidence = "medium"
+        else:
+            score.confidence = "review"
 
 
 def _pair_verdict(a: TrackletScore, b: TrackletScore, predictor: Predictor, svid_by_cam: dict, sync_table) -> str | None:

@@ -668,7 +668,19 @@ CREATE TABLE IF NOT EXISTS dot_assignment_proposals (
     -- groups the rows of one execution of the proposal pass
     proposal_set       TEXT    NOT NULL,
     -- UTC time the row was written
-    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    -- why a proposal with a slot is not 'high': 'may_switch' (part of the tracklet sits on another slot),
+    -- 'conflict' (another camera's tracklet of the slot does not meet it), 'slot_taken' (a nearer slot was
+    -- held by another tracklet), 'far' (cost_px over the sure limit) or 'small_margin'; the first that
+    -- applies in this order. NULL for a 'high' row, a row without a slot and rows written before this column
+    check_reason       TEXT,
+    -- first video frame of the longest stretch in which another slot is clearly nearer than slot_name;
+    -- NULL if there is no such stretch or the row predates the test
+    switch_first_frame INTEGER,
+    -- last video frame of that stretch; NULL as above
+    switch_last_frame  INTEGER,
+    -- the nearer slot in that stretch, a Marker name of the skeleton; NULL as above
+    switch_slot        TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_dot_assignment_proposals_lookup
     ON dot_assignment_proposals (detection_run_id, camera_instance_id, tracklet_id);

@@ -5,12 +5,15 @@
 """proposals.py — run the automatic dot-to-slot assignment over a time range and store it.
 
     python -m posetrak.markers.proposals SESSION_DB SHOT DETECTION_RUN SEG_RUN POSE_RUN ATTACHMENT.yaml T0 T1
-        [--mask-label 1] [--skip-camera SUBSTRING ...] [--max-cost PX] [--extend]
+        [--mask-label 1] [--skip-camera SUBSTRING ...] [--max-cost PX] [--sure-limit PX] [--extend]
 
 SEG_RUN ``-`` is for a tracked object without segmentation masks: instead of the tracklets
 lying on a mask, those whose path comes within 120 px of a slot are taken. ``--max-cost``
 (default 120 px) is how far from its slot a tracklet may be and still be proposed as that slot;
 tighten it for an object, whose slots would otherwise attract the dots of the hands holding it.
+``--sure-limit`` is how far from its slot a proposal may be and still be tagged ``high``; it and
+the limits of the switch test default to those of a rigid object when all slots are on one joint,
+else to those of a person (see autolabel.py).
 
 Run ids may be given as unique prefixes. The proposals of the newest run of the pass are what
 the review tools show (see review.py).
@@ -19,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +30,8 @@ import numpy as np
 from posetrak.calibration.session_cameras import frame_range, load_camera_states, load_run_timing
 from posetrak.db.db import resolve_id_prefix
 from posetrak.markers.autolabel import (
-    Predictor, assign, check_consistency, load_placements, score_tracklets,
+    PERSON_LIMITS, RIGID_LIMITS, Predictor, assign, check_consistency, find_switches, load_placements,
+    score_tracklets,
 )
 from posetrak.markers.bones import BodyPose
 from posetrak.markers.review import Proposal, save_proposals
@@ -45,7 +50,7 @@ def _full_id(conn: sqlite3.Connection, table: str, prefix: str) -> str:
 
 def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run: str | None, pose_run: str,
             attachment: str, t0: float, t1: float, *, mask_label: int = 1, skip_cameras: tuple[str, ...] = (),
-            max_cost_px: float = MAX_COST_PX) -> list[Proposal]:
+            max_cost_px: float = MAX_COST_PX, sure_px: float | None = None) -> list[Proposal]:
     """Assign the dot tracklets of the subject in [t0, t1] and return the proposals (not stored).
 
     Without *seg_run* the subject's tracklets are those near a slot (see the module docstring)."""
@@ -58,7 +63,11 @@ def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run:
         " FROM capture_videos cv LEFT JOIN camera_modes cm ON cm.id = cv.camera_mode_id"
         " LEFT JOIN intrinsics_calibrations ic ON ic.id = cv.intrinsics_calibration_id WHERE cv.shot_id = ?", (shot_id,))}
     masks = None if seg_run is None else SubjectMasks(conn, seg_run, mask_label, MASK_GROW_PX, native)
-    predictor = Predictor(BodyPose(conn, pose_run), load_placements(attachment), states, t_origin=t0)
+    placements = load_placements(attachment)
+    limits = RIGID_LIMITS if len({p.joint for p in placements}) == 1 else PERSON_LIMITS
+    if sure_px is not None:
+        limits = replace(limits, sure_px=sure_px)
+    predictor = Predictor(BodyPose(conn, pose_run), placements, states, t_origin=t0)
     scores = []
     for cam, svid in svid_by_cam.items():
         if cam not in states or any(s in labels[cam] for s in skip_cameras):
@@ -74,13 +83,15 @@ def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run:
         cam_scores = score_tracklets(tracklets, cam, svid, predictor, sync)
         if masks is None:
             cam_scores = [s for s in cam_scores if _best_cost(s.cost) <= NEAR_OBJECT_PX]
-        assign(cam_scores, max_cost=max_cost_px)
+        assign(cam_scores, max_cost=max_cost_px, sure_px=limits.sure_px)
         scores += cam_scores
-    check_consistency(scores, predictor, svid_by_cam, sync)
+    find_switches(scores, predictor, svid_by_cam, sync, limits)
+    check_consistency(scores, predictor, svid_by_cam, sync, sure_px=limits.sure_px)
     return [Proposal(s.cam_id, s.tracklet_id, s.first_frame, s.last_frame,
                      None if s.slot is None else predictor.names[s.slot],
                      float(s.cost[s.slot]) if s.slot is not None else _best_cost(s.cost),
-                     float(s.margin), s.support, s.confidence)
+                     float(s.margin), s.support, s.confidence, s.check_reason,
+                     *((None, None, None) if s.switch is None else (*s.switch[:2], predictor.names[s.switch[2]])))
             for s in scores]
 
 
@@ -102,6 +113,7 @@ def main() -> None:
     ap.add_argument("--mask-label", type=int, default=1)
     ap.add_argument("--skip-camera", action="append", default=[])
     ap.add_argument("--max-cost", type=float, default=MAX_COST_PX, help="furthest a tracklet may be from a slot it is proposed as, px")
+    ap.add_argument("--sure-limit", type=float, help="furthest a proposal tagged high may be from its slot, px")
     ap.add_argument("--extend", action="store_true", help="add the rows to the newest proposal set of the run (another time range) instead of starting a new set")
     a = ap.parse_args()
     from posetrak.db.db import open_session
@@ -110,7 +122,8 @@ def main() -> None:
     seg = None if a.seg_run == "-" else _full_id(conn, "seg_quality_runs", a.seg_run)
     shot = _full_id(conn, "captures", a.shot)
     rows = propose(conn, shot, det, seg, pose, a.attachment, a.t0, a.t1,
-                   mask_label=a.mask_label, skip_cameras=tuple(a.skip_camera), max_cost_px=a.max_cost)
+                   mask_label=a.mask_label, skip_cameras=tuple(a.skip_camera), max_cost_px=a.max_cost,
+                   sure_px=a.sure_limit)
     conn.row_factory = None
     newest = conn.execute("SELECT proposal_set FROM dot_assignment_proposals WHERE detection_run_id=?"
                           " ORDER BY created_at DESC LIMIT 1", (det,)).fetchone() if a.extend else None

@@ -353,6 +353,7 @@ by name, then come the groups by bone. Walking nested body-part menus is the slo
 | A | accept the proposal and go to the next |
 | 1-8, Space | assign and go to the next |
 | S | split at the playhead |
+| W | split off the suspect stretch and give it to the nearer slot |
 | Del, O | not a marker; other marker |
 | P | play the tracklet |
 | Ctrl+Z | undo |

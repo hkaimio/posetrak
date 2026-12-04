@@ -222,3 +222,72 @@ def test_the_keys_split_assign_and_step(app, monkeypatch):
     window.context_menu(data.tracklets["a"][1], window.pos())
     window.grab()
     window.close()
+
+
+def _switching(data, first, last):
+    t = data.tracklets["c"][1]
+    t.proposal = Proposal("c", 1, 0, 99, "a", 4.0, 20.0, "alone", "review", "may_switch", first, last, "b")
+    return t
+
+
+@pytest.mark.parametrize("first,last,want", [
+    (0, 39, [(0, 39, "b", "edit"), (40, 99, "a", "proposal")]),
+    (40, 99, [(0, 39, "a", "proposal"), (40, 99, "b", "edit")]),
+    (30, 59, [(0, 29, "a", "proposal"), (30, 59, "b", "edit"), (60, 99, "a", "proposal")]),
+    (0, 99, [(0, 99, "b", "edit")]),
+])
+def test_the_suspect_stretch_is_split_off_and_assigned_as_one_action(first, last, want):
+    data = Data([("c", 1, 0, 99, "a", "review")])
+    data.group_of = {"a": "g", "b": "g"}
+    t = _switching(data, first, last)
+    assert data.assign_suspect_stretch(t) == (first, last)
+    assert data.segments_of(t) == want
+    assert data.suspect_stretch(t) is None and data.assign_suspect_stretch(t) is None
+    assert data.undo_last() and data.rows() == [] and not data.undo
+
+
+def test_the_stretch_is_assigned_across_earlier_splits_and_not_over_a_decision():
+    data = Data([("c", 1, 0, 99, "a", "review")])
+    data.group_of = {"a": "g", "b": "g"}
+    t = _switching(data, 20, 79)
+    data.split(t, 50)
+    data.add(t, "forbid", "a")                              # a forbid does not settle what it is
+    assert data.assign_suspect_stretch(t) == (20, 79)
+    assert [s[:3] for s in data.segments_of(t)] == [
+        (0, 19, None), (20, 49, "b"), (50, 79, "b"), (80, 99, None)]
+    data.undo_last()
+    data.decide(t, (50, 99), "reject", None)
+    assert data.suspect_stretch(t) is None
+
+
+def test_the_switch_reason_is_shown_only_on_the_suspect_frames():
+    data = Data([("c", 1, 0, 99, "a", "review")])
+    data.group_of = {"a": "g", "b": "g"}
+    t = _switching(data, 0, 39)
+    assert data.check_reason(t, 0, 99) == data.check_reason(t, 39, 60) == "may_switch"
+    assert data.check_reason(t, 40, 99) is None
+
+
+def test_the_review_shows_the_reason_and_w_gives_the_stretch_away(app, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    import app.ui.dot_review as dot_review
+
+    monkeypatch.setattr(dot_review, "FrameService", _NoFrames)
+    data = Data([("c", 1, 0, 99, "a", "review")])
+    data.groups, data.group_of, data.positions = {"g": ["a", "b"]}, {"a": "g", "b": "g"}, {}
+    data.svid_by_cam, data.videos, data.labels = {"c": "v"}, {"c": ""}, {}
+    data.frame_at = lambda cam, t: int(round(t * 10))
+    t = _switching(data, 0, 39)
+    window = dot_review.ReviewWindow(data)
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    window.go_to(t, (0, 99))
+    window.sheet.repaint()
+    assert "check: may change dots" in window.hint.text() and "give that part to b" in window.hint.text()
+    QTest.keyClick(window, Qt.Key_W)
+    assert data.segments_of(t) == [(0, 39, "b", "edit"), (40, 99, "a", "proposal")]
+    assert "check:" not in window.hint.text()
+    window.sheet.repaint()

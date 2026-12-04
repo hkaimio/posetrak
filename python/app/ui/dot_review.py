@@ -18,6 +18,11 @@ with the numbered likely slots (:func:`likely_slots`), followed by every slot un
 A tracklet that changes from one dot to another is split at the playhead; its parts are
 separate bars, and keys act on the part under the playhead.
 
+An undecided proposal that is not high carries the letter of its reason on the bar (see
+:data:`CHECK_REASONS`), and the line under the view spells it out. Where the proposal pass
+found a stretch sitting on another slot, ticks on the bar mark its ends, and W cuts there
+and gives the stretch to that slot.
+
 Keys:
     N       next undecided tracklet (or part) with a proposal, in time order
     C       next undecided one whose proposal is not high confidence
@@ -25,6 +30,7 @@ Keys:
     1-8     assign the likely slot of that number and go to the next
     Space   list of all slots with a filter box; assign and go to the next
     S       split at the playhead
+    W       split off the stretch that may be another dot and assign it there
     Delete  not a marker
     O       marker of another subject
     P       play the selected tracklet or part in a loop; again to stop
@@ -77,6 +83,14 @@ DUPLICATE_COLOUR = "#ff2fd0"
 HISTORY_SLOTS = 4                   # likely slots taken from earlier corrections at most
 PROPOSAL_COLOURS = {"high": "#46a05a", "medium": "#c8aa32", "review": "#d25a3c", "none": "#787878"}
 EDIT_COLOUR = "#2f6fe0"
+#: proposal check reason -> (letter on the bar, text under the view); see posetrak.markers.autolabel
+CHECK_REASONS = {
+    "may_switch": ("S", "may change dots"),
+    "conflict": ("C", "another camera's tracklet of the slot does not meet it"),
+    "slot_taken": ("T", "a nearer slot was held by another tracklet"),
+    "far": ("F", "far from the slot ({cost:.0f} px)"),
+    "small_margin": ("M", "another slot is nearly as near (margin {margin:.0f} px)"),
+}
 
 
 @dataclass
@@ -284,6 +298,25 @@ class ReviewData:
         nxt = next((r for r in found if r[0] > here), found[0] if found else None)
         return None if nxt is None else (nxt[1], nxt[2])
 
+    def suspect_stretch(self, t: Tracklet) -> tuple[int, int, str] | None:
+        """(first, last, slot) of the stretch the proposal pass found sitting on another slot, as long
+        as no assign, reject or other edit covers any of it."""
+        p = t.proposal
+        if p.switch_slot not in self.group_of:
+            return None
+        stretch = (p.switch_first_frame, p.switch_last_frame)
+        if any(e.kind != "forbid" for e in self.decisions(t, stretch)):
+            return None
+        return (*stretch, p.switch_slot)
+
+    def check_reason(self, t: Tracklet, first: int, last: int) -> str | None:
+        """Why the proposal is to be checked on the frames *first* to *last*: ``may_switch`` only
+        where they overlap the suspect stretch."""
+        p = t.proposal
+        if p.check_reason == "may_switch" and not (p.switch_first_frame <= last and first <= p.switch_last_frame):
+            return None
+        return p.check_reason
+
     def add(self, t: Tracklet, kind: str, slot: str | None, first: int | None = None, last: int | None = None,
             method: str | None = "one") -> None:
         edit = Edit(t.camera_id, t.tracklet_id, kind, slot, first, last,
@@ -306,6 +339,26 @@ class ReviewData:
             for part in self.parts_of(t):
                 if t.proposal.confidence == "high" and t.proposal.slot and not self.decisions(t, part):
                     self.decide(t, part, "assign", t.proposal.slot, "bulk")
+        self._as_one_action(start)
+
+    def assign_suspect_stretch(self, t: Tracklet) -> tuple[int, int] | None:
+        """Cut the tracklet at the ends of its suspect stretch and assign the stretch to the nearer
+        slot, as one action; returns the stretch, or None without one."""
+        found = self.suspect_stretch(t)
+        if found is None:
+            return None
+        first, last, slot = found
+        start = len(self.undo)
+        self.split(t, first)                    # nothing to cut where the tracklet or a part ends
+        self.split(t, last + 1)
+        for part in self.parts_of(t):
+            if first <= part[0] and part[1] <= last:
+                self.decide(t, part, "assign", slot)
+        self._as_one_action(start)
+        return first, last
+
+    def _as_one_action(self, start: int) -> None:
+        """Merge the actions since the undo stack was *start* long into one."""
         if len(self.undo) > start:
             self.undo[start:] = [[step for action in self.undo[start:] for step in action]]
 
@@ -490,6 +543,20 @@ class DopeSheet(QWidget):
                 p.drawRect(rect)
                 if rect.width() > 36:
                     p.setPen(QColor("#ffffff")); p.drawText(rect, Qt.AlignCenter, str(t.tracklet_id))
+                reason = None if origin == "edit" else self.data.check_reason(t, f0, f1)
+                if reason and rect.width() >= 10:
+                    p.setPen(QColor("#ffffff"))
+                    p.drawText(rect.adjusted(2, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, CHECK_REASONS[reason][0])
+                stretch = self.data.suspect_stretch(t)
+                if stretch and stretch[0] <= f1 and f0 <= stretch[1]:
+                    xa = max(self.x_of(self.data.time_of(self.camera, max(stretch[0], f0))), rect.left())
+                    xb = min(self.x_of(self.data.time_of(self.camera, min(stretch[1], f1) + 1)), rect.right())
+                    if xb > xa:
+                        p.setPen(QPen(QColor("#ffffff"), 2))
+                        p.drawLine(QPointF(xa, rect.bottom() - 1), QPointF(xb, rect.bottom() - 1))
+                        for x, cut in ((xa, stretch[0] > t.first_frame), (xb, stretch[1] < t.last_frame)):
+                            if cut and rect.left() < x < rect.right():
+                                p.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
                 self._hits.append((rect, t))
         for slot, ta, tb in self._dups:           # two tracklets claim one slot at once
             row = self._row_of(slot)
@@ -791,6 +858,7 @@ class ReviewWindow(QMainWindow):
         self.frame.context_requested.connect(self.context_menu)
         keys = [("N", lambda: self.go_next(False)), ("C", lambda: self.go_next(True)), ("A", self.accept_selected),
                 ("Space", self.pick_slot), ("S", self.split_selected), ("P", self.toggle_play),
+                ("W", self.assign_suspect_stretch),
                 ("Delete", self.reject_selected), ("O", self.other_selected), ("Ctrl+Z", self.undo),
                 ("Z", self.toggle_zoom), ("Left", lambda: self.step(-1)), ("Right", lambda: self.step(1))]
         keys += [(str(n), lambda n=n: self.assign_likely(n)) for n in range(1, 9)]
@@ -870,7 +938,18 @@ class ReviewWindow(QMainWindow):
         found = self.data.parts_of(t)
         name = f"#{t.tracklet_id}" + (f" part {found.index(part) + 1} of {len(found)}" if len(found) > 1 else "")
         slots = "   ".join(f"{i}: {s}" for i, s in enumerate(self.likely(), 1))
-        self.hint.setText(f"{name}, proposed {t.proposal.slot or 'nothing'} ({t.proposal.confidence})     {slots}")
+        text = f"{name}, proposed {t.proposal.slot or 'nothing'} ({t.proposal.confidence})     {slots}"
+        reason = self.data.check_reason(t, *part)
+        if reason and not self.data.decided(t, part):
+            why = CHECK_REASONS[reason][1].format(cost=t.proposal.cost_px, margin=t.proposal.margin_px)
+            text += f"\ncheck: {why}"
+        stretch = self.data.suspect_stretch(t)
+        if stretch:
+            first, last, slot = stretch
+            t0, t1 = self.data.time_of(t.camera_id, first), self.data.time_of(t.camera_id, last + 1)
+            text += (f"\n{t0:.2f}-{t1:.2f} s is nearer {slot}"
+                     f"     W: split there and give that part to {slot}")
+        self.hint.setText(text)
 
     def _refresh_status(self) -> None:
         mine = list(self.data.tracklets[self.camera].values())
@@ -934,6 +1013,14 @@ class ReviewWindow(QMainWindow):
         else:
             self.hint.setText("To split, put the playhead inside the selected tracklet, after its first frame.")
 
+    def assign_suspect_stretch(self) -> None:
+        t = self.sheet.selection
+        if t is None:
+            return
+        self.play_timer.stop()
+        if self.data.assign_suspect_stretch(t):
+            self._changed()
+
     def toggle_play(self) -> None:
         if self.play_timer.isActive():
             self.play_timer.stop()
@@ -994,6 +1081,9 @@ class ReviewWindow(QMainWindow):
             for s in slots:
                 add_slot(sub, s, s)
         menu.addAction("Split here (S)", self.split_selected)
+        stretch = self.data.suspect_stretch(t)
+        if stretch:
+            menu.addAction(f"Split here and give that part to {stretch[2]} (W)", self.assign_suspect_stretch)
         if split_apart:
             act(menu, "Join parts", lambda: self.data.join(t))
         if current and current not in SECTION_OF:

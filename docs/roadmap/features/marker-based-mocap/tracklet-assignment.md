@@ -16,7 +16,8 @@ about whole tracklets reach the tracker, where they come from, and what they wer
   predicted path, from the stored poses of an earlier tracking run, is closest to it, and tags
   the assignment `high`, `medium` or `review` from the distance, the margin to the next slot and
   whether a second camera's tracklet of the same slot triangulates with it. Table
-  `dot_assignment_proposals`.
+  `dot_assignment_proposals`. An object without segmentation masks is given as segmentation run
+  `-`: the tracklets near a slot are listed in place of those on a mask.
 
 ## How the tracker uses them
 

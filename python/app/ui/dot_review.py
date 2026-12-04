@@ -122,6 +122,14 @@ def rest_positions(conn, detection_run_id: str, slots) -> dict[str, np.ndarray]:
             for m in placed if m.parent_joint in bones}
 
 
+def rigid_positions(markers) -> dict[str, np.ndarray]:
+    """The offsets of *markers* (attachment entries) when all ride on one joint, as on a rigid
+    object, where they are places in one frame; empty otherwise."""
+    if len({m["parent_joint"] for m in markers}) != 1:
+        return {}
+    return {m["name"]: np.asarray(m["offset"], float) for m in markers if m.get("offset") is not None}
+
+
 class ReviewData:
     """Proposals, edits and tracklet positions of one trial, and the edits' persistence."""
 
@@ -139,7 +147,7 @@ class ReviewData:
         for m in markers:
             self.groups.setdefault(m["parent_joint"], []).append(m["name"])
         self.group_of = {s: g for g, slots in self.groups.items() for s in slots}
-        self.positions = rest_positions(conn, detection_run_id, self.group_of)
+        self.positions = rest_positions(conn, detection_run_id, self.group_of) or rigid_positions(markers)
         proposals = {(p.camera_id, p.tracklet_id): p for p in load_proposals(conn, detection_run_id)}
         self.tracklets: dict[str, dict[int, Tracklet]] = {}
         for cam in sorted({c for c, _ in proposals}):

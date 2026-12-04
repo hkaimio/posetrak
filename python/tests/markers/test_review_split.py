@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from app.ui.dot_review import ReviewData, SlotPicker, Tracklet, likely_slots  # noqa: E402
 from posetrak.db.db import (  # noqa: E402
     _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87,
+    _migrate_session_v88_to_v89,
 )
 from posetrak.markers.review import Proposal, export_tracklet_rules, load_edits  # noqa: E402
 
@@ -24,6 +25,7 @@ class Data(ReviewData):
         _migrate_session_v61_to_v62(self.conn)
         _migrate_session_v85_to_v86(self.conn)
         _migrate_session_v86_to_v87(self.conn)
+        _migrate_session_v88_to_v89(self.conn)
         self.trial_id, self.detection_run_id = "trial", "det"
         self.tracklets = {}
         for cam, tid, first, last, slot, confidence in tracklets:

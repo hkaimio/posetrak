@@ -148,6 +148,10 @@ COLUMN_EXCEPTIONS = {
         "model_id",
     ): "Composite video/configuration clock reference; all models copy by config and repository validation checks it.",
     (
+        "dot_assignment_edits",
+        "carried_from_id",
+    ): "Provenance of a carried decision: an edit of another detection run, which may be removed or not copied.",
+    (
         "tracker_configs",
         "active_joint_groups",
     ): "Skeleton group names controlling stages, not row identities.",

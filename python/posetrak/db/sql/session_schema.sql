@@ -722,7 +722,10 @@ CREATE TABLE IF NOT EXISTS dot_assignment_edits (
     -- how the decision was made: 'one' (decided on this tracklet or part), 'bulk' (set on many at
     -- once without opening each) or 'carried' (copied from another detection run).
     -- NULL for 'split' and for edits stored before the method was recorded
-    method             TEXT    CHECK (method IN ('one', 'bulk', 'carried'))
+    method             TEXT    CHECK (method IN ('one', 'bulk', 'carried')),
+    -- dot_assignment_edits.id of the decision of another detection run that a 'carried' edit was
+    -- copied from; that row may have been removed since. NULL for every other edit
+    carried_from_id    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_dot_assignment_edits_lookup
     ON dot_assignment_edits (trial_id, detection_run_id, camera_instance_id, tracklet_id);

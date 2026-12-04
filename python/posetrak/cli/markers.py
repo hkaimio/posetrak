@@ -8,17 +8,21 @@ Commands
 --------
 markers range       Mark a time range of a review as learn or score.
 markers progress    Decisions made, per range and camera.
+markers carry       Copy the decisions of a review to a new detection run.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections import Counter
 from pathlib import Path
 
 import click
 
 from posetrak.cli._output import fail, print_table
 from posetrak.db.db import open_session, resolve_id_prefix
+from posetrak.markers.carry import MAX_PX, RESULTS, plan_carry, store_carry
 from posetrak.markers.ranges import ROLES, RunClock, add_range, load_ranges, progress, shown_proposals
 from posetrak.markers.review import load_edits
 
@@ -28,14 +32,15 @@ def markers_group() -> None:
     """Review of reflective-dot marker assignments."""
 
 
-def _open(ctx, trial: str, dot_run: str):
+def _open(ctx, trial: str, *dot_runs: str):
     session = ctx.obj.get("session")
     if not session:
         fail("--session / POSETRAK_SESSION_DB is required.")
     try:
         conn = open_session(Path(session))
         conn.row_factory = sqlite3.Row
-        return conn, resolve_id_prefix(conn, "trials", trial), resolve_id_prefix(conn, "detection_runs", dot_run)
+        return conn, resolve_id_prefix(conn, "trials", trial), *(resolve_id_prefix(conn, "detection_runs", r)
+                                                                 for r in dot_runs)
     except (ValueError, OSError, sqlite3.Error) as error:
         fail(str(error))
 
@@ -89,3 +94,59 @@ def cmd_progress(ctx, trial, dot_run):
             for c in progress(clock, ranges, proposals, edits, cameras)]
     print_table(rows, ["range", "role", "start", "end", "camera", "proposed", "decided", "time", "check",
                        "other", "bulk", "flagged"], json_mode=ctx.obj["json_mode"])
+
+
+@markers_group.command("carry")
+@_trial
+@click.option("--from-run", required=True, help="Dot detection run the decisions are on.")
+@click.option("--to-run", required=True, help="Dot detection run of the same capture to copy them to.")
+@click.option("--max-px", type=click.FloatRange(min=0.0), default=MAX_PX, show_default=True,
+              help="Furthest apart the two runs' candidates of one dot may be, pixels.")
+@click.option("--dry-run", is_flag=True, help="Report what would be carried and store nothing.")
+@click.pass_context
+def cmd_carry(ctx, trial, from_run, to_run, max_px, dry_run):
+    """Copy the decisions and ranges of a review to a new detection run, by candidate position.
+
+    A decision is a stretch of a tracklet part with one label. carried: on one new tracklet;
+    divided: on several, each gets its part; joined: a new tracklet received it and another label,
+    split between them; check those. lost: fewer than half of its frames matched. Frames of a new
+    tracklet beyond what had been decided stay undecided. Proposals are not copied: run a proposal
+    pass on the new run.
+    """
+    conn, trial, from_run, to_run = _open(ctx, trial, from_run, to_run)
+    try:
+        plan, clock = plan_carry(conn, trial, from_run, to_run, max_px)
+    except ValueError as error:
+        fail(str(error))
+    label = lambda cam: clock.labels.get(cam, cam)
+    counts = Counter((label(d.edit.camera_id), d.result) for d in plan.decisions)
+    cameras = sorted({c for c, _ in counts})
+    rows = [{"camera": c, **{r: counts[c, r] for r in RESULTS}} for c in cameras]
+    rows.append({"camera": "all", **{r: sum(row[r] for row in rows) for r in RESULTS}})
+    lost = [{"camera": label(d.edit.camera_id), "tracklet": d.edit.tracklet_id,
+             "start": round(clock.time_of(d.edit.camera_id, d.first_frame), 2),
+             "end": round(clock.time_of(d.edit.camera_id, d.last_frame + 1), 2),
+             "decision": d.edit.slot if d.edit.kind == "assign" else " ".join(filter(None, (d.edit.kind, d.edit.slot))),
+             "frames": d.frames, "matched": d.matched_frames, "untracked": d.untracked}
+            for d in plan.decisions if d.result == "lost"]
+    joined = [{"camera": label(j.camera_id), "new tracklet": j.tracklet_id,
+               "start": round(clock.time_of(j.camera_id, j.runs[0][0]), 2),
+               "labels": ", ".join(f"{slot or kind} {a}-{b} (#{old})" for a, b, kind, slot, old in j.runs)}
+              for j in plan.joined]
+    ranges = [] if dry_run else store_carry(conn, trial, from_run, to_run, plan)
+    if ctx.obj["json_mode"]:
+        click.echo(json.dumps({"stored": not dry_run, "cameras": rows, "lost": lost, "joined": joined,
+                               "splits": plan.splits, "without_effect": plan.without_effect, "ranges": ranges}))
+        return
+    print_table(rows, ["camera", *RESULTS], json_mode=False)
+    if joined:
+        click.echo("\nJoined:")
+        print_table(joined, list(joined[0]), json_mode=False)
+    if lost:
+        click.echo("\nLost:")
+        print_table(lost, list(lost[0]), json_mode=False)
+    click.echo(f"\nSplits of the old review: {plan.splits['carried']} carried, {plan.splits['apart']} on separate "
+               f"tracklets now, {plan.splits['lost']} lost. Edits that decide no frame: {plan.without_effect}.")
+    stored = sum(e.kind != "split" for e in plan.edits)
+    click.echo(f"{'Would store' if dry_run else 'Stored'} {stored} edits and {len(plan.edits) - stored} splits"
+               + (f"; ranges copied: {', '.join(ranges) or 'none'}" if not dry_run else "") + ".")

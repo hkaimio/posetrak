@@ -36,6 +36,7 @@ class Edit:
     id: str = ""                   # the stored row's id; empty for an edit not stored yet
     method: str | None = None      # one | bulk | carried; None: a split, or not recorded
     subject_id: str | None = None
+    carried_from_id: str | None = None   # the edit of another detection run this one was copied from
 
     def covers(self, frame: int) -> bool:
         return self.first_frame is None or self.first_frame <= frame <= (self.last_frame or self.first_frame)
@@ -95,10 +96,11 @@ def add_edit(conn: sqlite3.Connection, trial_id: str, detection_run_id: str, edi
     edit_id = edit.id or str(uuid.uuid4())
     conn.execute(
         "INSERT INTO dot_assignment_edits (id, trial_id, detection_run_id, subject_id, camera_instance_id,"
-        " tracklet_id, first_frame, last_frame, kind, slot_name, method, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))",
+        " tracklet_id, first_frame, last_frame, kind, slot_name, method, carried_from_id, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))",
         (edit_id, trial_id, detection_run_id, edit.subject_id, edit.camera_id, edit.tracklet_id,
-         edit.first_frame, edit.last_frame, edit.kind, edit.slot, edit.method, edit.created_at or None))
+         edit.first_frame, edit.last_frame, edit.kind, edit.slot, edit.method, edit.carried_from_id,
+         edit.created_at or None))
     conn.commit()
     return edit_id
 
@@ -112,7 +114,7 @@ def load_edits(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -
     """All edits of the trial for the run, oldest first."""
     return [Edit(*r) for r in conn.execute(
         "SELECT camera_instance_id, tracklet_id, kind, slot_name, first_frame, last_frame, created_at, id,"
-        " method, subject_id"
+        " method, subject_id, carried_from_id"
         " FROM dot_assignment_edits WHERE trial_id=? AND detection_run_id=? ORDER BY created_at, rowid",
         (trial_id, detection_run_id))]
 

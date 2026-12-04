@@ -161,6 +161,9 @@ when neither the trial nor the capture has a default of its own.
   the candidates and every rejected blob with the test it failed, says with `--point` why a dot is
   missed and which setting would let it pass, and with `--compare-run` counts the labelled dots of
   a run that other settings keep and lose.
+- New command `markers carry`: copies the decisions and ranges of a dot review to a new detection
+  run of the same capture, matching candidates by position, and lists per camera what was carried,
+  divided, joined or lost. `--dry-run` only reports.
 - Grouping dot tracklets of several cameras into physical markers (marker placement
   calibration) joins pairs best first and refuses a join that would leave a camera's tracklet off
   the group's common point, or put two tracklets of one camera in a group at the same time. Placements

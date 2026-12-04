@@ -14,7 +14,7 @@ from app.ui.dot_review import ReviewData, Tracklet  # noqa: E402
 from posetrak.cli.main import main  # noqa: E402
 from posetrak.db.db import (  # noqa: E402
     create_session, _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87,
-    _migrate_session_v87_to_v88,
+    _migrate_session_v87_to_v88, _migrate_session_v88_to_v89,
 )
 from posetrak.markers.ranges import add_range, load_ranges, shown_proposals  # noqa: E402
 from posetrak.markers.review import Proposal, save_proposals  # noqa: E402
@@ -26,7 +26,7 @@ class Data(ReviewData):
     def __init__(self, tracklets):
         self.conn = sqlite3.connect(":memory:")
         for migrate in (_migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87,
-                        _migrate_session_v87_to_v88):
+                        _migrate_session_v87_to_v88, _migrate_session_v88_to_v89):
             migrate(self.conn)
         self.trial_id, self.detection_run_id = "trial", "det"
         rows = [Proposal("c", tid, first, last, slot, 1.0, 1.0, "alone", confidence)

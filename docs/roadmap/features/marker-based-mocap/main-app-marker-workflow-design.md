@@ -536,17 +536,25 @@ any bright pixel, as that run did.
 
 Detection runs are append-only, so new settings make a new run with new tracklet ids. "Carry over
 decisions" matches by position: for each decided tracklet or part, the new run's candidates in the
-same camera and video frame within 3 px.
+same camera and video frame within 3 px, each candidate matched at most once.
+
+A decision is a stretch of one tracklet part that one assign, reject or other edit decides, or that
+one forbid edit covers; an edit overridden on all its frames decides nothing and is only counted.
+Every decision gets exactly one result:
 
 | result | what happens |
 |---|---|
 | carried | one new tracklet covers at least half of the decided frames: a ranged edit over the first to last matched frame, `method='carried'` |
 | joined | one new tracklet receives two different labels: ranged edits with a split between them, flagged |
-| divided | several new tracklets cover the old one: each gets its part |
+| divided | at least half is matched, on several new tracklets: each gets its part |
 | lost | fewer than half of the decided frames have a match: listed with time and camera |
 
-Frames of a longer new tracklet beyond what had been decided stay undecided and show up when
-stepping. Splits and forbid edits are carried, ranges are copied, placements are unaffected. Frozen
+Frames of a longer new tracklet beyond what had been decided stay undecided: every undecided
+stretch of a tracklet that received a decision is cut off by splits and shows up when stepping, if
+it is at least 5 frames long (a shorter one would be a part nobody can judge, and stays with its
+neighbour). Splits (where both sides are still on one tracklet) and forbid edits are carried, ranges
+are copied without their pinned proposal sets, placements are unaffected. A run on which the trial
+already has decisions is refused. Frozen
 truth and scores stay with the old run; a range has to be frozen again on the new one, and scores of
 the two runs are not comparable, because the candidates differ. The counts per camera are shown
 before anything is stored.
@@ -616,7 +624,7 @@ or id, repeatable where a command works on several.
 | `markers edit SET` | `--accept/--reject/--lock/--unlock SLOT`, `--offset SLOT=x,y,z`, `--add SLOT=cluster:N` | new set |
 | `markers use SET` | | the subject's default skeleton |
 | `detect check` | `--capture`, `--sync`, `--camera...`, `--time...`, `[--start/--end \| --trial]`, dot settings as for `detect run`, `[--point x,y]`, `[--compare-run RUN]` (supplies settings, range, capture and sync), `[--dot-veto-unchanged/--dot-veto-any-bright]` | candidates and rejections with reasons; with `--point` why the dot is missed and which setting lets it pass; labelled dots kept and lost |
-| `markers carry` | `--from-run`, `--to-run`, `--trial`, `[--dry-run]` | carried, joined, divided, lost per camera |
+| `markers carry` | `--from-run`, `--to-run`, `--trial`, `[--max-px]`, `[--dry-run]` | carried, joined, divided, lost per camera; the joined and lost ones with time |
 | `seg from-pose` | `--pose-run`, `--subject`, `--start`, `--end` | segmentation run seeded at the tracked limbs |
 
 Scoring a held-out range: make range B a score range before reviewing it; refit on learn ranges;

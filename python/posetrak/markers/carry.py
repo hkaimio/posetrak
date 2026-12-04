@@ -1,0 +1,290 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""carry.py — copy the decisions of a dot review to a new detection run of the same videos.
+
+A new detection run has new tracklet ids, so decisions follow the dots: a candidate of the old run
+and one of the new run are the same dot if they are in the same camera and video frame and within
+:data:`MAX_PX` of each other, each candidate matched at most once.
+
+What is carried is each *decision*: a stretch of one tracklet part that one assign, reject or other
+edit decides (an edit overridden on all its frames decides nothing), or that one forbid edit covers.
+Every decision gets exactly one result:
+
+``lost``     fewer than half of its frames have a match in a tracklet of the new run; nothing is stored
+``joined``   a new tracklet receives it and another label; each gets its frames, with a split between
+``divided``  its frames lie on several new tracklets; each gets its part
+``carried``  its frames lie on one new tracklet
+
+An edit is stored for the first to the last matched frame, with ``method='carried'``. A split is added
+around every stretch of a new tracklet that no carried decision covers and that is at least
+:data:`MIN_NEW_FRAMES` long, so that it is reviewed as a part of its own; a shorter one stays with
+the neighbouring part. Splits of the old review are carried where both their sides are on one new
+tracklet.
+"""
+from __future__ import annotations
+
+import sqlite3
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from app.pose.db_cache import decode_dot_candidates
+from posetrak.markers.ranges import RunClock, add_range, load_ranges
+from posetrak.markers.review import Edit, add_edit, load_edits, parts
+
+MAX_PX = 3.0          # furthest apart, distorted pixels, two runs' candidates of one dot are
+MIN_NEW_FRAMES = 5    # shorter undecided stretches of a new tracklet do not become parts of their own
+RESULTS = ("carried", "joined", "divided", "lost")
+LABELS = ("assign", "reject", "other")
+
+Candidates = dict[int, list[tuple[float, float, int]]]     # {video_frame: [(x, y, tracklet id or -1)]}
+
+
+@dataclass
+class Decision:
+    """One decision of the old run and what became of it."""
+
+    edit: Edit                                    # the edit of the old run that decides these frames
+    first_frame: int
+    last_frame: int
+    frames: int                                   # frames of the old tracklet in the stretch
+    matched: dict[int, list[int]] = field(default_factory=dict)    # {new tracklet id: matched frames}
+    untracked: int = 0                            # frames matching a new candidate that is on no tracklet
+    result: str = ""
+
+    @property
+    def label(self) -> tuple[str, str | None]:
+        return self.edit.kind, self.edit.slot
+
+    @property
+    def matched_frames(self) -> int:
+        return sum(len(f) for f in self.matched.values())
+
+
+@dataclass(frozen=True)
+class Joined:
+    """A new tracklet that received more than one label."""
+
+    camera_id: str
+    tracklet_id: int
+    runs: tuple[tuple[int, int, str, str | None, int], ...]    # (first, last, kind, slot, old tracklet id)
+
+
+@dataclass
+class Plan:
+    decisions: list[Decision]
+    edits: list[Edit]                             # to be stored for the new run, splits included
+    joined: list[Joined]
+    splits: dict[str, int]                        # old splits: carried | apart | lost
+    without_effect: int                           # old edits that decide no frame of their tracklet
+
+
+def load_candidates(conn: sqlite3.Connection, detection_run_id: str, shot_video_id: str) -> Candidates:
+    return {frame: [(float(c[0]), float(c[1]), int(c[8])) for c in decode_dot_candidates(bytes(blob))]
+            for frame, blob in conn.execute(
+                "SELECT video_frame, keypoints FROM detection_keypoints WHERE detection_run_id=?"
+                " AND shot_video_id=? AND region_type='dots'", (detection_run_id, shot_video_id))}
+
+
+def match_frame(old: list[tuple[int, float, float]], new: list[tuple[float, float, int]],
+                max_px: float) -> dict[int, int]:
+    """{old tracklet id: index into *new*} for (tracklet id, x, y) of one frame, nearest pairs first."""
+    pairs = sorted((d, tid, i) for tid, x, y in old for i, (nx, ny, _) in enumerate(new)
+                   if (d := ((x - nx) ** 2 + (y - ny) ** 2) ** 0.5) <= max_px)
+    out: dict[int, int] = {}
+    used: set[int] = set()
+    for _, tid, i in pairs:
+        if tid not in out and i not in used:
+            out[tid] = i
+            used.add(i)
+    return out
+
+
+def _decisions(frames: list[int], edits: list[Edit]) -> list[tuple[Edit, list[int]]]:
+    """(edit, its frames) for each stretch of *frames* within a part that the edit decides or forbids on."""
+    out = []
+    for first, last in parts(frames[0], frames[-1], edits):
+        inside = [f for f in frames if first <= f <= last]
+        run: tuple[Edit, list[int]] | None = None
+        for f in inside:
+            winner = next((e for e in reversed(edits) if e.kind in LABELS and e.covers(f)), None)
+            if winner is None:
+                run = None
+            elif run is not None and run[0] is winner:
+                run[1].append(f)
+            else:
+                run = (winner, [f])
+                out.append(run)
+        for e in edits:
+            if e.kind == "forbid" and (covered := [f for f in inside if e.covers(f)]):
+                out.append((e, covered))
+    return out
+
+
+def plan_camera(camera_id: str, old: Candidates, new: Candidates, edits: dict[int, list[Edit]],
+                max_px: float = MAX_PX, min_new_frames: int = MIN_NEW_FRAMES) -> Plan:
+    """The plan for one camera. *edits* are the old run's edits of that camera by tracklet id, oldest first."""
+    old_frames: dict[int, list[int]] = defaultdict(list)
+    new_frames: dict[int, list[int]] = defaultdict(list)
+    for frame in sorted(old):
+        for _, _, tid in old[frame]:
+            if tid in edits:
+                old_frames[tid].append(frame)
+    for frame in sorted(new):
+        for _, _, tid in new[frame]:
+            if tid >= 0:
+                new_frames[tid].append(frame)
+    on: dict[tuple[int, int], int] = {}            # (old tracklet, frame) -> new tracklet, -1: on none
+    for frame in sorted(old):
+        mine = [(tid, x, y) for x, y, tid in old[frame] if tid in edits]
+        if mine:
+            there = new.get(frame, [])
+            for tid, i in match_frame(mine, there, max_px).items():
+                on[tid, frame] = there[i][2]
+
+    decisions: list[Decision] = []
+    used: set[str] = set()
+    for tid, own in edits.items():
+        for edit, frames in (_decisions(old_frames[tid], own) if old_frames[tid] else []):
+            d = Decision(edit, frames[0], frames[-1], len(frames))
+            for f in frames:
+                target = on.get((tid, f))
+                if target == -1:
+                    d.untracked += 1
+                elif target is not None:
+                    d.matched.setdefault(target, []).append(f)
+            decisions.append(d)
+            used.add(edit.id)
+    without_effect = 0
+    for tid, own in edits.items():
+        for e in own:
+            if e.kind != "split" and e.id not in used:
+                if old_frames[tid]:
+                    without_effect += 1
+                else:                                  # the tracklet has no candidates at all
+                    decisions.append(Decision(e, e.first_frame or 0, e.last_frame or 0, 0))
+    for d in decisions:
+        if not d.frames or 2 * d.matched_frames < d.frames:
+            d.result = "lost"
+
+    # the labels each new tracklet receives, as runs of consecutive frames of one decision
+    received: dict[int, dict[int, Decision]] = defaultdict(dict)
+    for d in decisions:
+        if d.result != "lost" and d.edit.kind in LABELS:
+            for target, frames in d.matched.items():
+                received[target].update(dict.fromkeys(frames, d))
+    mixed = {t for t, at in received.items() if len({d.label for d in at.values()}) > 1}
+    for d in decisions:
+        if d.result != "lost":
+            d.result = ("joined" if d.edit.kind in LABELS and mixed.intersection(d.matched)
+                        else "divided" if len(d.matched) > 1 else "carried")
+
+    out: list[Edit] = []
+    covered: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    cuts: dict[int, set[int]] = defaultdict(set)
+    joined: list[Joined] = []
+
+    def store(source: Edit, target: int, first: int, last: int) -> None:
+        out.append(Edit(camera_id, target, source.kind, source.slot, first, last, method="carried",
+                        subject_id=source.subject_id, carried_from_id=source.id))
+        covered[target].append((first, last))
+
+    for target, at in sorted(received.items()):
+        runs: list[list] = []                      # [decision, first, last]
+        for frame in sorted(at):
+            if runs and runs[-1][0] is at[frame]:
+                runs[-1][2] = frame
+            else:
+                runs.append([at[frame], frame, frame])
+        for i, (d, first, last) in enumerate(runs):
+            store(d.edit, target, first, last)
+            if i and runs[i - 1][0].label != d.label:
+                cuts[target].add(first)
+        if target in mixed:
+            joined.append(Joined(camera_id, target, tuple(
+                (first, last, d.edit.kind, d.edit.slot, d.edit.tracklet_id) for d, first, last in runs)))
+    for d in decisions:
+        if d.result != "lost" and d.edit.kind == "forbid":
+            for target, frames in sorted(d.matched.items()):
+                store(d.edit, target, frames[0], frames[-1])
+
+    splits = {"carried": 0, "apart": 0, "lost": 0}
+    for tid, own in edits.items():
+        for e in own:
+            if e.kind != "split":
+                continue
+            before = next((on[tid, f] for f in reversed(old_frames[tid])
+                           if f < e.first_frame and on.get((tid, f), -1) >= 0), None)
+            at, after = next(((f, on[tid, f]) for f in old_frames[tid]
+                              if f >= e.first_frame and on.get((tid, f), -1) >= 0), (None, None))
+            if before is None or after is None:
+                splits["lost"] += 1
+            elif before != after:
+                splits["apart"] += 1
+            else:
+                splits["carried"] += 1
+                cuts[after].add(at)
+
+    for target, spans in covered.items():
+        first, last = new_frames[target][0], new_frames[target][-1]
+        free = first
+        for a, b in sorted(spans) + [(last + 1, last + 1)]:
+            if a - free >= min_new_frames:          # an undecided stretch [free, a - 1]
+                cuts[target].update(c for c in (free, a) if first < c <= last)
+            free = max(free, b + 1)
+    for target, frames in sorted(cuts.items()):
+        out += [Edit(camera_id, target, "split", None, f) for f in sorted(frames) if f > new_frames[target][0]]
+    return Plan(decisions, out, joined, splits, without_effect)
+
+
+def plan_carry(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run: str,
+               max_px: float = MAX_PX) -> tuple[Plan, RunClock]:
+    """What carrying the trial's decisions from *from_run* to *to_run* would store, and the clock of
+    the old run. *conn* must return rows by name.
+
+    Raises
+    ------
+    ValueError
+        If the runs are not two dot runs of one capture and synchronization, or the trial already has
+        decisions on *to_run*.
+    """
+    if from_run == to_run:
+        raise ValueError("--from-run and --to-run are the same run")
+    runs = [conn.execute("SELECT shot_id, sync_config_id, status FROM detection_runs WHERE id=?", (r,)).fetchone()
+            for r in (from_run, to_run)]
+    if tuple(runs[0])[:2] != tuple(runs[1])[:2]:
+        raise ValueError("the two runs are not of the same capture and synchronization")
+    if runs[1][2] != "complete":
+        raise ValueError(f"the new run's status is '{runs[1][2]}', not 'complete'")
+    if load_edits(conn, trial_id, to_run):
+        raise ValueError("the trial already has decisions on the new run; they are not added to")
+    old_clock, new_clock = RunClock(conn, from_run), RunClock(conn, to_run)
+    edits: dict[str, dict[int, list[Edit]]] = {}
+    for e in load_edits(conn, trial_id, from_run):
+        edits.setdefault(e.camera_id, {}).setdefault(e.tracklet_id, []).append(e)
+    total = Plan([], [], [], {"carried": 0, "apart": 0, "lost": 0}, 0)
+    for cam, own in sorted(edits.items(), key=lambda c: old_clock.labels.get(c[0], c[0])):
+        svid = old_clock.svid_by_cam[cam]
+        new = (load_candidates(conn, to_run, new_clock.svid_by_cam[cam]) if cam in new_clock.svid_by_cam else {})
+        plan = plan_camera(cam, load_candidates(conn, from_run, svid), new, own, max_px)
+        total.decisions += plan.decisions
+        total.edits += plan.edits
+        total.joined += plan.joined
+        total.without_effect += plan.without_effect
+        for k, n in plan.splits.items():
+            total.splits[k] += n
+    return total, old_clock
+
+
+def store_carry(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run: str, plan: Plan) -> list[str]:
+    """Store the plan's edits on *to_run* and copy the ranges of the trial, unpinned; ranges are left
+    alone if *to_run* has some already. Returns the names of the ranges copied."""
+    for e in plan.edits:
+        add_edit(conn, trial_id, to_run, e)
+    if load_ranges(conn, trial_id, to_run):
+        return []
+    ranges = load_ranges(conn, trial_id, from_run)
+    for r in ranges:
+        add_range(conn, trial_id, to_run, r.name, r.time_start_s, r.time_end_s, r.role)
+    return [r.name for r in ranges]

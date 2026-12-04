@@ -424,11 +424,12 @@ def test_segments_split_at_edit_ranges():
 
 def test_edits_round_trip_through_the_session_tables():
     import sqlite3
-    from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86
+    from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87
     from posetrak.markers.review import Edit, Proposal, add_edit, load_edits, load_proposals, remove_edit, save_proposals
     conn = sqlite3.connect(":memory:")
     _migrate_session_v61_to_v62(conn)
     _migrate_session_v85_to_v86(conn)
+    _migrate_session_v86_to_v87(conn)
     stored = [Proposal("c", 1, 0, 9, None, 99.0, 0.0, "alone", "none"),
               Proposal("c", 2, 0, 9, "a", 5.0, 20.0, "corroborated", "review", "may_switch", 3, 9, "b")]
     save_proposals(conn, "det", None, stored)
@@ -452,6 +453,7 @@ def test_duplicate_slot_overlap_detected():
     fake = SimpleNamespace(
         tracklets={"c": {t.tracklet_id: t for t in (tracklet(1, 0, 9, "a"), tracklet(2, 5, 14, "a"), tracklet(3, 20, 29, "a"), tracklet(4, 0, 9, "b"))}},
         time_of=lambda cam, f: f / 10.0, edits_of=lambda t: [])
+    fake.parts_of = lambda t: [(t.first_frame, t.last_frame)]
     fake.segments_of = lambda t: ReviewData.segments_of(fake, t)
     assert ReviewData.duplicates(fake, "c") == [("a", 0.5, 1.0)]
 
@@ -488,12 +490,13 @@ def test_refit_offset_recovers_a_known_offset():
 
 def test_export_tracklet_rules_writes_edits_after_proposals(tmp_path):
     import sqlite3
-    from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86
+    from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87
     from posetrak.markers.review import Edit, Proposal, add_edit, export_tracklet_rules, save_proposals
 
     conn = sqlite3.connect(":memory:")
     _migrate_session_v61_to_v62(conn)
     _migrate_session_v85_to_v86(conn)
+    _migrate_session_v86_to_v87(conn)
     conn.execute("CREATE TABLE camera_instances (id TEXT PRIMARY KEY, label TEXT)")
     conn.execute("INSERT INTO camera_instances VALUES ('cam-uuid', 'gopro_1')")
     save_proposals(conn, "det", None, [Proposal("cam-uuid", 1, 0, 9, "wrist", 5.0, 20.0, "alone", "high"),

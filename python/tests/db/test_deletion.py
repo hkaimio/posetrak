@@ -22,9 +22,10 @@ NOT_REFERENCES = {
     "kp_choice_skip_camera_ids",
     # A carried dot decision outlives the one it was copied from and keeps naming it.
     "carried_from_id",
-    # A placement set names the skeletons it is expressed in and composed to; the truth it was refitted
-    # from is not stored yet.
-    "base_skeleton_id", "truth_id",
+    # A placement set names the skeletons it is expressed in and composed to.
+    "base_skeleton_id",
+    # A truth set outlives the review range it froze and keeps naming it.
+    "range_id",
     # A calibration outlives the capture it was calculated from and keeps naming it.
     "source_capture_id",
 }
@@ -144,7 +145,7 @@ def test_a_tracking_run_takes_its_results_and_leaves_the_proposals(conn):
     done = delete(conn, Kind.TRACKING_RUN, "A-run")
 
     assert done.deleted["tracking_results"] == 1
-    assert done.unlinked == {"dot_assignment_proposals": 1, "marker_placement_sets": 1}
+    assert done.unlinked == {"dot_assignment_proposals": 1, "marker_placement_sets": 1, "dot_scores": 1}
     assert _column(conn, "SELECT pose_run_id FROM dot_assignment_proposals WHERE id='A-proposal'") == [None]
     assert "A-run2" in _column(conn, "SELECT id FROM tracking_runs")
 

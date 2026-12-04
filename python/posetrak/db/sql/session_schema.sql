@@ -683,7 +683,10 @@ CREATE TABLE IF NOT EXISTS dot_assignment_proposals (
     switch_slot        TEXT,
     -- for a proposal that a refit had changed and nobody had decided when the set was saved from a
     -- review: the slot proposed before the change, '' if it had none. NULL: no unsettled change
-    unsettled_previous_slot TEXT
+    unsettled_previous_slot TEXT,
+    -- marker_placement_sets.id whose placements predicted the slots of this proposal set; NULL if not
+    -- recorded (the proposals were made from a file) or once that set is gone
+    placement_set_id   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_dot_assignment_proposals_lookup
     ON dot_assignment_proposals (detection_run_id, camera_instance_id, tracklet_id);
@@ -821,7 +824,8 @@ CREATE TABLE IF NOT EXISTS marker_placement_sets (
     seg_quality_run_id TEXT,
     -- revision of that mask that was read; NULL without a mask or when it is unversioned
     seg_revision       INTEGER,
-    -- id of the frozen truth a refit used; no table of truth sets exists yet, so always NULL
+    -- dot_truth_sets.id a refit used; NULL otherwise, for a refit from several truth sets (its fit
+    -- inputs say what it used) and once that truth set is gone
     truth_id           TEXT,
     -- start of the calibrated range, seconds on the detection run's timing; NULL if not a calibration
     time_start_s       REAL,
@@ -904,6 +908,114 @@ CREATE TABLE IF NOT EXISTS marker_fit_inputs (
     -- slot the dots were labelled as, a marker name of the set
     marker_name        TEXT    NOT NULL,
     PRIMARY KEY (set_id, detection_run_id, camera_instance_id, tracklet_id, first_frame)
+);
+
+-- A frozen copy of human decisions about the dot tracklets of a stretch of footage: what proposals
+-- and tracking runs are scored against. Written by "posetrak markers freeze" from a review range or
+-- from a truth file, and never changed.
+CREATE TABLE IF NOT EXISTS dot_truth_sets (
+    -- unique id of the truth set (generate_id)
+    id               TEXT    PRIMARY KEY,
+    -- the trial whose review was frozen: trials.id
+    trial_id         TEXT    NOT NULL REFERENCES trials(id),
+    -- detection_runs.id whose tracklet ids and frames the segments refer to
+    detection_run_id TEXT    NOT NULL REFERENCES detection_runs(id),
+    -- dot_review_ranges.id that was frozen; NULL for truth imported from a file. The range may have
+    -- been removed since; the span below is what counts
+    range_id         TEXT,
+    -- display name, unique per trial and detection run
+    name             TEXT    NOT NULL,
+    -- free text, or NULL
+    description      TEXT,
+    -- start of the frozen span, seconds on the detection run's timing
+    time_start_s     REAL    NOT NULL,
+    -- end of the span (excluded), same time scale
+    time_end_s       REAL    NOT NULL,
+    -- dot_assignment_proposals.proposal_set pinned on a score range, on screen while it was reviewed;
+    -- NULL for a learn range (what was on screen is not recorded) and for imported truth
+    proposal_set     TEXT,
+    -- UTC time the set was frozen
+    created_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    UNIQUE (trial_id, detection_run_id, name)
+);
+
+-- The decided stretches of a truth set, one row per tracklet and run of frames with one label.
+-- Frames nobody had decided about have no row and are not scored.
+CREATE TABLE IF NOT EXISTS dot_truth_segments (
+    -- dot_truth_sets.id of the set
+    truth_id           TEXT    NOT NULL REFERENCES dot_truth_sets(id),
+    -- the camera that saw the tracklet; references registry: camera_instances(id)
+    camera_instance_id TEXT    NOT NULL,
+    -- detector tracklet id, unique per detection run and camera
+    tracklet_id        INTEGER NOT NULL,
+    -- first video frame (of that camera's video) of the stretch
+    first_frame        INTEGER NOT NULL,
+    -- last video frame of the stretch, inclusive
+    last_frame         INTEGER NOT NULL,
+    -- what the person said the dot is: 'slot' (a marker slot), 'not_a_marker' (clutter) or 'other'
+    -- (a marker of something that is not a subject of the capture)
+    label_kind         TEXT    NOT NULL CHECK (label_kind IN ('slot', 'not_a_marker', 'other')),
+    -- capture_subjects.id of the subject whose slot it is; NULL unless label_kind is 'slot'
+    subject_id         TEXT,
+    -- the marker slot, a Marker name of that subject's skeleton; NULL unless label_kind is 'slot'
+    slot_name          TEXT,
+    -- how it was decided: 'one', 'bulk' or 'carried', as for a review decision; NULL if the
+    -- decision did not record it or came from a truth file
+    method             TEXT    CHECK (method IN ('one', 'bulk', 'carried')),
+    PRIMARY KEY (truth_id, camera_instance_id, tracklet_id, first_frame)
+);
+
+-- One result of scoring proposals or a tracking run against a truth set, for one subject. Written by
+-- "posetrak markers score" and never changed; the figures are queries on dot_score_counts.
+CREATE TABLE IF NOT EXISTS dot_scores (
+    -- unique id of the score (generate_id)
+    id                  TEXT    PRIMARY KEY,
+    -- dot_truth_sets.id scored against
+    truth_id            TEXT    NOT NULL REFERENCES dot_truth_sets(id),
+    -- capture_subjects.id of the scored person or object
+    subject_id          TEXT    NOT NULL,
+    -- what was scored: 'tracking' (run_id) or 'proposals' (proposal_set)
+    kind                TEXT    NOT NULL CHECK (kind IN ('tracking', 'proposals')),
+    -- tracking_runs.id scored; NULL for 'proposals' and once that run is deleted
+    run_id              TEXT,
+    -- dot_assignment_proposals.proposal_set scored; NULL for 'tracking'
+    proposal_set        TEXT,
+    -- marker_placement_sets.id behind what was scored; NULL if the records name none or several,
+    -- and once that set is gone
+    placement_set_id    TEXT,
+    -- whether anything that produced what is scored had seen the truth's span: 'independent',
+    -- 'not_independent' or 'unknown' (the records do not say)
+    independence        TEXT    NOT NULL CHECK (independence IN ('independent', 'not_independent', 'unknown')),
+    -- why it is not independent or not known; NULL if independent
+    independence_reason TEXT,
+    -- 1 if the scored proposals were the ones on screen while the score range was reviewed, else 0
+    shown_in_review     INTEGER NOT NULL CHECK (shown_in_review IN (0, 1)),
+    -- UTC time the score was computed
+    created_at          TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dot_scores_truth ON dot_scores (truth_id);
+
+-- Frame counts of a score by what the truth says and what was given. Truth tracklets with frames
+-- used in a fit behind the scored placements are left out.
+CREATE TABLE IF NOT EXISTS dot_score_counts (
+    -- dot_scores.id of the score
+    score_id   TEXT    NOT NULL REFERENCES dot_scores(id),
+    -- the truth label: 'slot' (a slot of the scored subject), 'not_a_marker', or 'other' (a marker
+    -- that is not the scored subject's, another subject's slot included)
+    truth_kind TEXT    NOT NULL CHECK (truth_kind IN ('slot', 'not_a_marker', 'other')),
+    -- the slot of the truth, a Marker name; '' unless truth_kind is 'slot'
+    truth_slot TEXT    NOT NULL,
+    -- the slot of the scored subject that was proposed or took the dot, a Marker name; '' for none
+    got_slot   TEXT    NOT NULL,
+    -- proposal scores: the confidence tag of the scored proposal, 'none' for a tracklet without
+    -- one; '' for tracking scores
+    confidence TEXT    NOT NULL,
+    -- how the truth was decided ('one', 'bulk' or 'carried'), '' where the truth does not say
+    method     TEXT    NOT NULL,
+    -- frames: tracklet-frames of the truth for 'proposals', every third labelled frame the tracker
+    -- stepped at for 'tracking'
+    n          INTEGER NOT NULL,
+    PRIMARY KEY (score_id, truth_kind, truth_slot, got_slot, confidence, method)
 );
 
 -- Rigid dot clusters a calibration found that no slot took: where missing slots, and markers worn but

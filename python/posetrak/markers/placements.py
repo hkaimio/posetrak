@@ -97,12 +97,14 @@ def _subject_kind(conn: sqlite3.Connection, subject_id: str) -> str:
 
 def write_set(conn: sqlite3.Connection, subject_id: str, origin: str, base_skeleton_id: str, rows: list[Row], *,
               name: str, note: str | None = None, parent_id: str | None = None, pose_run_id: str | None = None,
-              detection_run_id: str | None = None,
+              detection_run_id: str | None = None, truth_id: str | None = None,
+              time_range: tuple[float, float] | None = None,
               fit_inputs: list[tuple[str, int, int, int, str]] = ()) -> str:
     """Store a new set with its composed skeleton and return its id.
 
     *fit_inputs* are (camera, tracklet id, first frame, last frame, slot) of the labelled dots of
-    *detection_run_id* that the fit used.
+    *detection_run_id* that the fit used. *time_range* is the footage a fit without such rows
+    used, seconds on that run's timing.
 
     Raises
     ------
@@ -125,9 +127,10 @@ def write_set(conn: sqlite3.Connection, subject_id: str, origin: str, base_skele
     with conn:
         conn.execute(
             "INSERT INTO marker_placement_sets (id, subject_id, parent_id, origin, name, note, base_skeleton_id,"
-            " skeleton_id, pose_run_id, detection_run_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " skeleton_id, pose_run_id, detection_run_id, truth_id, time_start_s, time_end_s)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (set_id, subject_id, parent_id, origin, name, note, base_skeleton_id, skeleton_id, pose_run_id,
-             detection_run_id))
+             detection_run_id, truth_id, *(time_range or (None, None))))
         values = []
         for i, r in enumerate(rows):
             d = asdict(r)
@@ -168,6 +171,13 @@ def newest_set(conn: sqlite3.Connection, subject_id: str) -> str | None:
 
 # --- skeletons ----------------------------------------------------------------------------
 
+def has_dot_slots(conn: sqlite3.Connection, skeleton_id: str) -> bool:
+    """Whether the skeleton has markers on a track of unlabeled dots."""
+    doc = yaml.safe_load(_skeleton(conn, skeleton_id)[0])
+    dots = {t["id"] for t in doc.get("input_tracks") or [] if t.get("type") == "unlabeled_points"}
+    return any(m.get("track") in dots for m in doc.get("markers") or [])
+
+
 def base_of(conn: sqlite3.Connection, skeleton_id: str, subject_id: str) -> str:
     """The base skeleton behind *skeleton_id*, for placements that start without a set: the base of
     the set that composed it; for a person else the nearest ancestor without dot slots; for an
@@ -180,12 +190,9 @@ def base_of(conn: sqlite3.Connection, skeleton_id: str, subject_id: str) -> str:
         return skeleton_id
     found: str | None = skeleton_id
     while found is not None:
-        text, _, parent = _skeleton(conn, found)
-        doc = yaml.safe_load(text)
-        dots = {t["id"] for t in doc.get("input_tracks") or [] if t.get("type") == "unlabeled_points"}
-        if not any(m.get("track") in dots for m in doc.get("markers") or []):
+        if not has_dot_slots(conn, found):
             return found
-        found = parent
+        found = _skeleton(conn, found)[2]
     raise ValueError(f"no skeleton without dot slots is behind {skeleton_id}: import the placements first")
 
 
@@ -228,8 +235,13 @@ def rows_of_markers(markers: list[dict]) -> list[Row]:
 
 
 def import_attachment(conn: sqlite3.Connection, text: str, subject_id: str, base_skeleton_id: str, *,
-                      name: str | None = None, parent_id: str | None = None, drop: tuple[str, ...] = ()) -> str:
+                      name: str | None = None, parent_id: str | None = None, drop: tuple[str, ...] = (),
+                      fitted_on: tuple[str, str, float, float] | None = None) -> str:
     """Store the attachment set *text* as a new set of the subject, without the slots in *drop*.
+
+    *fitted_on* states what the file's offsets were fitted on: (dot detection run, pose run, start,
+    end in seconds on the detection run's timing). Without it, scores of the set cannot say whether
+    they are independent.
 
     Raises
     ------
@@ -243,8 +255,12 @@ def import_attachment(conn: sqlite3.Connection, text: str, subject_id: str, base
     unknown = sorted(set(drop) - {r.marker_name for r in rows})
     if unknown:
         raise ValueError(f"the file has no marker {', '.join(unknown)}")
+    detection, pose, t0, t1 = fitted_on or (None, None, None, None)
+    if fitted_on is not None and not t1 > t0:
+        raise ValueError(f"the fitted range must end after it starts ({t0:g} - {t1:g} s)")
     return write_set(conn, subject_id, "import", base_skeleton_id, [r for r in rows if r.marker_name not in drop],
-                     name=name or str(doc["module"]), parent_id=parent_id)
+                     name=name or str(doc["module"]), parent_id=parent_id, detection_run_id=detection,
+                     pose_run_id=pose, time_range=None if fitted_on is None else (t0, t1))
 
 
 def export_attachment(conn: sqlite3.Connection, set_id: str) -> str:

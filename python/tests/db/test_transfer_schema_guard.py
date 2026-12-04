@@ -160,7 +160,13 @@ COLUMN_EXCEPTIONS = {
        for column in ("parent_id", "pose_run_id", "detection_run_id", "seg_quality_run_id")},
     ("marker_fit_inputs", "detection_run_id"):
         "Rows are carried with their detection run as well as their set; they do not pull the run in.",
-    ("marker_placement_sets", "truth_id"): "No table of truth sets exists yet; the column is always NULL.",
+    ("marker_placement_sets", "truth_id"): "Provenance of a refit, not followed: the set's fit inputs say what it used.",
+    **{(table, column): "Provenance of a frozen result, not followed: it is carried when the scope holds the row."
+       for table, column in (("dot_truth_sets", "range_id"), ("dot_truth_sets", "proposal_set"),
+                             ("dot_scores", "run_id"), ("dot_scores", "proposal_set"),
+                             ("dot_scores", "placement_set_id"),
+                             ("dot_assignment_proposals", "placement_set_id"))},
+    ("dot_truth_segments", "tracklet_id"): "Detection-run/camera-local candidate tracklet, not a global row ID.",
     ("marker_fit_inputs", "tracklet_id"): "Detection-run/camera-local candidate tracklet, not a global row ID.",
     (
         "tracker_configs",

@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 24
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 91
+SESSION_SCHEMA_VERSION: Final[int] = 92
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1145,6 +1145,18 @@ def _migrate_session_v90_to_v91(conn: sqlite3.Connection) -> None:
                           ("dot_assignment_proposals", "unsettled_previous_slot")):
         if column in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
             sql = sql.replace(f"ALTER TABLE {table} ADD COLUMN {column} TEXT;", "")
+    conn.executescript(sql)
+
+
+def _migrate_session_v91_to_v92(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 91 to 92.
+
+    v92 adds the frozen dot truth, the dot scores and dot_assignment_proposals.placement_set_id.
+    See 052_dot_truth_and_scores.sql.
+    """
+    sql = (_DB_DIR / "migrations" / "052_dot_truth_and_scores.sql").read_text(encoding="utf-8")
+    if "placement_set_id" in {row[1] for row in conn.execute("PRAGMA table_info(dot_assignment_proposals)")}:
+        sql = sql.replace("ALTER TABLE dot_assignment_proposals ADD COLUMN placement_set_id TEXT;", "")
     conn.executescript(sql)
 
 
@@ -3340,6 +3352,9 @@ def open_session(
         actual = 90
     if actual == 90:
         _migrate_session_v90_to_v91(conn)
+        actual = 91
+    if actual == 91:
+        _migrate_session_v91_to_v92(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

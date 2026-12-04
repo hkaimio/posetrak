@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from posetrak.markers.autolabel import (
     score_tracklets,
 )
 from posetrak.markers.bones import BodyPose
+from posetrak.markers.placements import export_attachment
 from posetrak.markers.review import Proposal, save_proposals
 from posetrak.markers.tracklets import SubjectMasks, collect_tracklets, filter_tracklets
 
@@ -108,7 +110,7 @@ def main() -> None:
     ap.add_argument("detection_run")
     ap.add_argument("seg_run")
     ap.add_argument("pose_run")
-    ap.add_argument("attachment")
+    ap.add_argument("attachment", help="attachment set file, or a placement set of the session, which is then recorded")
     ap.add_argument("t0", type=float)
     ap.add_argument("t1", type=float)
     ap.add_argument("--mask-label", type=int, default=1)
@@ -122,9 +124,16 @@ def main() -> None:
     det, pose = _full_id(conn, "detection_runs", a.detection_run), _full_id(conn, "tracking_runs", a.pose_run)
     seg = None if a.seg_run == "-" else _full_id(conn, "seg_quality_runs", a.seg_run)
     shot = _full_id(conn, "captures", a.shot)
-    rows = propose(conn, shot, det, seg, pose, a.attachment, a.t0, a.t1,
-                   mask_label=a.mask_label, skip_cameras=tuple(a.skip_camera), max_cost_px=a.max_cost,
-                   sure_px=a.sure_limit)
+    with tempfile.TemporaryDirectory() as tmp:
+        attachment, set_id = a.attachment, None
+        if not Path(attachment).exists():
+            set_id = _full_id(conn, "marker_placement_sets", attachment)
+            attachment = str(Path(tmp) / "set.yaml")
+            Path(attachment).write_text(export_attachment(conn, set_id), encoding="utf-8")
+        rows = propose(conn, shot, det, seg, pose, attachment, a.t0, a.t1,
+                       mask_label=a.mask_label, skip_cameras=tuple(a.skip_camera), max_cost_px=a.max_cost,
+                       sure_px=a.sure_limit)
+    rows = [replace(r, placement_set_id=set_id) for r in rows]
     conn.row_factory = None
     newest = conn.execute("SELECT proposal_set FROM dot_assignment_proposals WHERE detection_run_id=?"
                           " ORDER BY created_at DESC LIMIT 1", (det,)).fetchone() if a.extend else None

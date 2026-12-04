@@ -32,6 +32,8 @@ _MANUAL_WORK = {
     "dot_review_ranges": "dot review ranges",
     "dot_flag_dismissals": "cleared dot review flags",
     "marker_placement_sets": "marker placement sets",
+    "dot_truth_sets": "frozen dot truth sets",
+    "dot_scores": "dot scores",
     "seg_quality_runs": "segmentations with their masks",
     "capture_segmentation_hints": "marked segmentation split points",
     "sync_anchors": "marked sync events",

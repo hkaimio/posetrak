@@ -527,9 +527,7 @@ class Refitter:
                 float(s.margin), s.support, s.confidence, s.check_reason,
                 *((None, None, None) if s.switch is None else (*s.switch[:2], self.names[s.switch[2]])))
         found_flags = self._flags(decided, switched, fitted, table) if flags else []
-        inputs = sorted((key[0], key[1], frames[0], frames[-1], slot)
-                        for slot, (used, _) in fitted.items() for key, frames in used)
-        return Result(placements, proposals, found_flags, inputs, time.perf_counter() - started)
+        return Result(placements, proposals, found_flags, inputs_of(fitted), time.perf_counter() - started)
 
     def _flags(self, decided, switched, fitted, table: _Table) -> list[Flag]:
         sync, svids = self.sync, self.clock.svid_by_cam
@@ -627,6 +625,12 @@ class Refitter:
             return None
         other = self.names[placed[best]]
         return f"{own:.0f} px from {u.slot} placed without it, {others[best]:.0f} px from {other}", other
+
+
+def inputs_of(fitted: dict) -> list[tuple[str, int, int, int, str]]:
+    """(camera, tracklet, first, last, slot) of the stretches behind the *fitted* of :meth:`Refitter.fit`."""
+    return sorted((key[0], key[1], frames[0], frames[-1], slot)
+                  for slot, (used, _) in fitted.items() for key, frames in used)
 
 
 # --- setting up from files and a session -------------------------------------------------

@@ -151,6 +151,16 @@ when neither the trial nor the capture has a default of its own.
   the fixed-light filter only from sampled frames in which the segmented subject does not cover the
   pixel, so that a subject standing still no longer loses their own markers to it. Without the
   option nothing changes. Not yet offered in the application.
+- Reflective dots, background blacklist: a bright background now vetoes a candidate only where the
+  frame still shows that brightness. Dots on a subject passing in front of lamps and windows are no
+  longer lost; runs made before keep their rows, and a new run on the same video has at least as
+  many candidates.
+- Reflective dots: `detect run --dot-min-area` and `--dot-min-area-by-camera` set the smallest blob
+  that is accepted.
+- New command `detect check`: tries dot settings on single frames without storing anything, lists
+  the candidates and every rejected blob with the test it failed, says with `--point` why a dot is
+  missed and which setting would let it pass, and with `--compare-run` counts the labelled dots of
+  a run that other settings keep and lose.
 - Grouping dot tracklets of several cameras into physical markers (marker placement
   calibration) joins pairs best first and refuses a join that would leave a camera's tracklet off
   the group's common point, or put two tracklets of one camera in a group at the same time. Placements

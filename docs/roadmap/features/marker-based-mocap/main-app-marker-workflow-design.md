@@ -520,9 +520,17 @@ code path returning its reason for rejection, not a second implementation of the
 
 A background built without the masked subject keeps a standing person's own dots out of the
 background, but then shows what is really behind them: a dot in front of a lamp or window is vetoed
-by it. In one capture this recovered 393 of 990 missed sightings, all of foot and shin dots, and lost 91
-of 197 head-dot sightings. The veto therefore applies only where the background itself holds a blob of dot
-size and shape within the radius, not on any bright pixel.
+by it when any bright background pixel vetoes. In one capture the mask-aware background recovered 393
+of 990 missed sightings, all of foot and shin dots, and lost 91 of 197 head-dot sightings. The veto
+therefore applies only where the frame still shows what is bright in the background: at least half of
+the background pixels at or above the veto level near the candidate must be that bright in the frame.
+The same capture then keeps all 393 and all 197, with 0.7 to 1.9 more candidates per frame and camera.
+
+Requiring a dot-shaped blob in the background instead does not work: thresholded at the veto level a
+lamp or window yields large irregular areas whose edges pass as dots in the frame but not in the
+background, and the candidates grew up to six times, mostly at fixed places off the subject. A run's
+settings record which veto it used; "why not detected" on a run without the record applies the veto on
+any bright pixel, as that run did.
 
 ### 3.8 Redetection and decisions [3.4]
 
@@ -607,7 +615,7 @@ or id, repeatable where a command works on several.
 | `markers sets`, `markers show SET` | | versions of a subject; one set's rows |
 | `markers edit SET` | `--accept/--reject/--lock/--unlock SLOT`, `--offset SLOT=x,y,z`, `--add SLOT=cluster:N` | new set |
 | `markers use SET` | | the subject's default skeleton |
-| `detect check` | `--shot`, `--camera`, `--time`, dot settings as for `detect run`, `[--point x,y]`, `[--compare-run RUN]` | candidates and rejections with reasons; labelled dots kept and lost |
+| `detect check` | `--capture`, `--sync`, `--camera...`, `--time...`, `[--start/--end \| --trial]`, dot settings as for `detect run`, `[--point x,y]`, `[--compare-run RUN]` (supplies settings, range, capture and sync), `[--dot-veto-unchanged/--dot-veto-any-bright]` | candidates and rejections with reasons; with `--point` why the dot is missed and which setting lets it pass; labelled dots kept and lost |
 | `markers carry` | `--from-run`, `--to-run`, `--trial`, `[--dry-run]` | carried, joined, divided, lost per camera |
 | `seg from-pose` | `--pose-run`, `--subject`, `--start`, `--end` | segmentation run seeded at the tracked limbs |
 
@@ -649,7 +657,7 @@ view, with the standalone tool as their host until card 12.
 | 6 | Placement sets | migration for 2.1, composer (2.2), `markers import/export`, "Save placements" in the review | P: import the attachment set; the composed skeleton has the same markers as the script's; a 10 s track with each is identical |
 | 7 | Truth and scores | 2.5, 2.6, `markers freeze/refit/score`, independence | P: freeze A and B; B scored with a set fitted on A is independent, with one fitted on A and B is not, with the reason; figures equal the evaluation module's. F: import the frozen JSON truth |
 | 8 | Proposals and run record | 2.3, `tracking_run_persons` columns, `tracking_dot_rules`, `markers propose`, `track run` options | P: proposals from the imported set equal those from the same YAML; the rules rows equal the CSV |
-| 9 | Detection settings and reasons | detector returns rejection reasons, minimum area per camera, veto only on dot-shaped background blobs, `detect check` | P: reasons for labelled-but-missed sightings reproduce the causes of 3.7; with the new veto the head dots lost by the mask-aware background return and the recovered foot dots stay; without the mask-aware background and with default settings candidates change only as the veto rule explains |
+| 9 | Detection settings and reasons | detector returns rejection reasons, minimum area per camera, veto only on unchanged bright background, `detect check` | P: reasons for labelled-but-missed sightings reproduce the causes of 3.7; with the new veto the head dots lost by the mask-aware background return and the recovered foot dots stay; without the mask-aware background and with default settings candidates change only as the veto rule explains |
 | 10 | Carry decisions | 3.8, `markers carry` | P: carry the decisions to a run with a lower threshold; every decision is in exactly one result; 50 carried and all joined ones checked on pictures; carrying to an identical rerun loses none |
 | 11 | Calibrate command | `markers calibrate`, unplaced clusters, `sets/show/edit/use` | P: reproduces the library calibration's slots and offsets with the same inputs |
 | 12 | Dot view in the main app | 3.2, 3.3: grid, rings, timeline, subject selector, why, mask filter, empty outlines; remove `dot_review` | P and O: decisions made in the old tool show unchanged; all cameras, switching, scrubbing and zoom work as listed; a missed dot is found through its outline |

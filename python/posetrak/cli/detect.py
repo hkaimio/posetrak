@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import click
@@ -53,7 +54,7 @@ _DOT_OPTIONS = (
     "dot_threshold", "dot_threshold_by_camera", "dot_background_mode", "dot_bg_subtract",
     "dot_blacklist_frac", "dot_blacklist_frac_by_camera", "dot_blacklist_radius_px",
     "dot_max_saturation", "dot_max_saturation_by_camera", "dot_bg_sample_count",
-    "dot_mask_segmentation", "dot_mask_margin_px",
+    "dot_mask_segmentation", "dot_mask_margin_px", "dot_min_area", "dot_min_area_by_camera",
 )
 
 
@@ -62,6 +63,67 @@ def _camera_labels(session, run_id: str) -> dict[str, str]:
     return {r["id"]: r["label"] for r in session.execute(
         "SELECT cv.id, ci.label FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
         "JOIN detection_runs dr ON dr.shot_id = cv.shot_id WHERE dr.id = ?", (run_id,))}
+
+
+# The dot detector's settings, shared by ``detect run`` and ``detect check``.
+_DOT_SETTING_OPTIONS = (
+    click.option("--dot-threshold", type=int, default=235, show_default=True,
+                  help="Brightness threshold: raw pixel value, or the background residual with "
+                       "--dot-bg-subtract (use a much lower value then)."),
+    click.option("--dot-min-area", type=click.FloatRange(min=0.0), default=4.0, show_default=True,
+                  help="Smallest blob, as contour area in pixels, that is accepted. A blob of one or two "
+                       "pixels has no area and is never accepted."),
+    click.option("--dot-min-area-by-camera", multiple=True, metavar="LABEL=AREA",
+                  help="Per-camera --dot-min-area; a camera may render a small dot as only a few pixels."),
+    click.option("--dot-threshold-by-camera", multiple=True, metavar="LABEL=THRESHOLD",
+                  help="Per-camera --dot-threshold; cameras differ in the peak brightness of a real marker."),
+    click.option("--dot-background-mode", type=click.Choice(["subtract", "blacklist"]), default="subtract",
+                  show_default=True,
+                  help="subtract: threshold the background-subtracted residual. blacklist: threshold raw "
+                       "brightness and use the background only to veto spots that are bright with no "
+                       "subject present (avoids fusing a marker into the subject's own limb)."),
+    click.option("--dot-bg-subtract", is_flag=True, default=False,
+                  help="Build a per-camera background model for 'subtract' mode ('blacklist' always builds one)."),
+    click.option("--dot-blacklist-frac", type=float, default=0.7, show_default=True,
+                  help="Glare veto looseness in 'blacklist' mode; higher vetoes fewer real markers."),
+    click.option("--dot-blacklist-frac-by-camera", multiple=True, metavar="LABEL=FRAC",
+                  help="Per-camera --dot-blacklist-frac."),
+    click.option("--dot-blacklist-radius-px", type=int, default=6, show_default=True,
+                  help="Radius of the glare veto in 'blacklist' mode."),
+    click.option("--dot-max-saturation", type=float, default=255.0, show_default=True,
+                  help="Reject a candidate whose mean HSV saturation exceeds this (skin is chromatic, "
+                       "dots are near-neutral); 255 turns the filter off."),
+    click.option("--dot-max-saturation-by-camera", multiple=True, metavar="LABEL=MAXSAT",
+                  help="Per-camera --dot-max-saturation; some cameras render a marker colour-tinted."),
+    click.option("--dot-bg-sample-count", type=int, default=40, show_default=True,
+                  help="Frames sampled to build each camera's background model."),
+    click.option("--dot-mask-segmentation", default=None,
+                  help="Seg quality run ID (prefix accepted): build the dot background only from samples in which "
+                       "no segmented subject covers the pixel, so that a subject standing still keeps their markers."),
+    click.option("--dot-mask-margin", "dot_mask_margin_px", type=click.FloatRange(min=0.0), default=40.0,
+                  show_default=True, help="With --dot-mask-segmentation: grow the masks by this many pixels."),
+)
+
+# option name -> MarkerDetectionPipeline argument, where they differ
+_DOT_ARGUMENTS = {"dot_mask_segmentation": "dot_mask_seg_run"}
+
+
+def _dot_settings(command):
+    for option in reversed(_DOT_SETTING_OPTIONS):
+        command = option(command)
+    return command
+
+
+def _dot_arguments(session, options: dict) -> dict:
+    """``MarkerDetectionPipeline`` arguments for the values of the dot setting options."""
+    out = {_DOT_ARGUMENTS.get(name, name): value for name, value in options.items()}
+    for name, kind in (("dot_threshold_by_camera", int), ("dot_blacklist_frac_by_camera", float),
+                       ("dot_max_saturation_by_camera", float), ("dot_min_area_by_camera", float)):
+        if name in out:
+            out[name] = _per_camera(session, out[name], "--" + name.replace("_", "-"), kind)
+    if out.get("dot_mask_seg_run"):
+        out["dot_mask_seg_run"] = resolve_id_prefix(session, "seg_quality_runs", out["dot_mask_seg_run"])
+    return out
 
 
 @detect_group.command("run")
@@ -127,36 +189,7 @@ def _camera_labels(session, run_id: str) -> dict[str, str]:
               help="Camera label to run reflective-dot detection on; repeat for several. Required "
                    "for --type dots. Only cameras with a ring light or reflective markers in view "
                    "are worth naming.")
-@click.option("--dot-threshold", type=int, default=235, show_default=True,
-              help="Brightness threshold: raw pixel value, or the background residual with "
-                   "--dot-bg-subtract (use a much lower value then).")
-@click.option("--dot-threshold-by-camera", multiple=True, metavar="LABEL=THRESHOLD",
-              help="Per-camera --dot-threshold; cameras differ in the peak brightness of a real marker.")
-@click.option("--dot-background-mode", type=click.Choice(["subtract", "blacklist"]), default="subtract",
-              show_default=True,
-              help="subtract: threshold the background-subtracted residual. blacklist: threshold raw "
-                   "brightness and use the background only to veto spots that are bright with no "
-                   "subject present (avoids fusing a marker into the subject's own limb).")
-@click.option("--dot-bg-subtract", is_flag=True, default=False,
-              help="Build a per-camera background model for 'subtract' mode ('blacklist' always builds one).")
-@click.option("--dot-blacklist-frac", type=float, default=0.7, show_default=True,
-              help="Glare veto looseness in 'blacklist' mode; higher vetoes fewer real markers.")
-@click.option("--dot-blacklist-frac-by-camera", multiple=True, metavar="LABEL=FRAC",
-              help="Per-camera --dot-blacklist-frac.")
-@click.option("--dot-blacklist-radius-px", type=int, default=6, show_default=True,
-              help="Radius of the glare veto in 'blacklist' mode.")
-@click.option("--dot-max-saturation", type=float, default=255.0, show_default=True,
-              help="Reject a candidate whose mean HSV saturation exceeds this (skin is chromatic, "
-                   "dots are near-neutral); 255 turns the filter off.")
-@click.option("--dot-max-saturation-by-camera", multiple=True, metavar="LABEL=MAXSAT",
-              help="Per-camera --dot-max-saturation; some cameras render a marker colour-tinted.")
-@click.option("--dot-bg-sample-count", type=int, default=40, show_default=True,
-              help="Frames sampled to build each camera's background model.")
-@click.option("--dot-mask-segmentation", default=None,
-              help="Seg quality run ID (prefix accepted): build the dot background only from samples in which "
-                   "no segmented subject covers the pixel, so that a subject standing still keeps their markers.")
-@click.option("--dot-mask-margin", "dot_mask_margin_px", type=click.FloatRange(min=0.0), default=40.0,
-              show_default=True, help="With --dot-mask-segmentation: grow the masks by this many pixels.")
+@_dot_settings
 @click.option("--parallel", is_flag=True, default=False,
               help="Marker runs: process cameras concurrently, one process each. No cancellation "
                    "and per-camera rather than per-frame progress. Not used on a time map, where "
@@ -187,20 +220,9 @@ def cmd_run(
     min_marker_perimeter_rate: float | None,
     frame_step: int,
     dots_camera: tuple[str, ...],
-    dot_threshold: int,
-    dot_threshold_by_camera: tuple[str, ...],
-    dot_background_mode: str,
-    dot_bg_subtract: bool,
-    dot_blacklist_frac: float,
-    dot_blacklist_frac_by_camera: tuple[str, ...],
-    dot_blacklist_radius_px: int,
-    dot_max_saturation: float,
-    dot_max_saturation_by_camera: tuple[str, ...],
-    dot_bg_sample_count: int,
-    dot_mask_segmentation: str | None,
-    dot_mask_margin_px: float,
     parallel: bool,
     max_workers: int | None,
+    **dot_options,
 ) -> None:
     """Run detection for a capture time range.
 
@@ -304,22 +326,8 @@ def cmd_run(
             frame_step=frame_step,
             trial_id=trial_id,
             detect_dots_for_cameras=dot_cameras,
-            dot_bg_subtract=dot_bg_subtract,
-            dot_threshold=dot_threshold,
-            dot_threshold_by_camera=_per_camera(session, dot_threshold_by_camera, "--dot-threshold-by-camera", int),
-            dot_background_mode=dot_background_mode,
-            dot_blacklist_frac=dot_blacklist_frac,
-            dot_blacklist_frac_by_camera=_per_camera(
-                session, dot_blacklist_frac_by_camera, "--dot-blacklist-frac-by-camera", float),
-            dot_blacklist_radius_px=dot_blacklist_radius_px,
-            dot_max_saturation=dot_max_saturation,
-            dot_max_saturation_by_camera=_per_camera(
-                session, dot_max_saturation_by_camera, "--dot-max-saturation-by-camera", float),
-            dot_bg_sample_count=dot_bg_sample_count,
             detect_coded=run_type == "aruco",
-            dot_mask_seg_run=(resolve_id_prefix(session, "seg_quality_runs", dot_mask_segmentation)
-                              if dot_mask_segmentation else None),
-            dot_mask_margin_px=dot_mask_margin_px,
+            **_dot_arguments(session, dot_options),
         )
         from posetrak.detection.marker_pipeline import MarkerDetectionPipeline, load_pipeline_for_capture_object
 
@@ -366,6 +374,218 @@ def cmd_run(
     click.echo(result.detection_run_id)
     if result.status != "complete":
         fail(f"Detection run {result.detection_run_id} ended with status '{result.status}'.")
+
+
+# ---------------------------------------------------------------------------
+# detect check
+# ---------------------------------------------------------------------------
+
+
+@detect_group.command("check")
+@click.option("--capture", help="Capture ID (prefix accepted). Defaults to --compare-run's.")
+@click.option("--sync", help="Sync config ID (prefix accepted). Defaults to --compare-run's.")
+@click.option("--camera", "cameras", multiple=True, required=True, help="Camera label; repeat for several.")
+@click.option("--time", "times", multiple=True, required=True, type=float,
+              help="Time in seconds (global) of the frame to check; repeat for several.")
+@click.option("--start", type=float, help="Start of the range the background is built from, as a run's.")
+@click.option("--end", type=float, help="End of that range.")
+@click.option("--trial", help="Trial whose range is the default of --start/--end.")
+@click.option("--point", metavar="X,Y",
+              help="Say why there is or is not a candidate within 10 px of this pixel, and which single "
+                   "setting would let the dot pass. One camera and one time.")
+@click.option("--compare-run",
+              help="A dot detection run: its settings, range, capture and sync are the defaults here, and "
+                   "its labelled dots (review decisions) that the settings keep and lose are counted.")
+@click.option("--dot-veto-unchanged/--dot-veto-any-bright", default=None,
+              help="'blacklist' mode vetoes only where the bright background is still bright in the frame "
+                   "(default), or on any bright background pixel, as runs recorded without the setting did.")
+@_dot_settings
+@click.pass_context
+def cmd_check(
+    ctx: click.Context, capture: str | None, sync: str | None, cameras: tuple[str, ...],
+    times: tuple[float, ...], start: float | None, end: float | None, trial: str | None, point: str | None,
+    compare_run: str | None, dot_veto_unchanged: bool | None, **dot_options,
+) -> None:
+    """Try dot detection settings on single frames, without storing anything.
+
+    Prints the candidates of each frame and every blob above the threshold that was rejected, with
+    the test it failed. Settings are those of ``detect run``; with --compare-run the run's recorded
+    settings apply unless given here. Backgrounds are built once and kept in a directory beside the
+    session.
+    """
+    from dataclasses import fields, replace
+
+    from posetrak.detection import dot_check
+    from posetrak.detection.marker_pipeline import DotDetectionConfig, MarkerDetectionPipeline
+
+    session_path: str | None = ctx.obj.get("session")
+    if session_path is None:
+        fail("--session / POSETRAK_SESSION_DB is required for 'detect check'.")
+    json_mode = bool(ctx.obj.get("json_mode"))
+    if point is not None:
+        try:
+            point_xy = tuple(float(v) for v in point.split(","))
+            assert len(point_xy) == 2
+        except (ValueError, AssertionError):
+            fail(f"--point: expected X,Y, got {point!r}")
+        if len(cameras) != 1 or len(times) != 1:
+            fail("--point needs exactly one --camera and one --time.")
+
+    try:
+        session = open_session(Path(session_path))
+        labels = None
+        if compare_run is not None:
+            run_id = resolve_id_prefix(session, "detection_runs", compare_run)
+            labels = dot_check.RunLabels(session, run_id)
+            run = session.execute("SELECT * FROM detection_runs WHERE id = ?", (run_id,)).fetchone()
+            capture, sync = capture or run["shot_id"], sync or run["sync_config_id"]
+            start = run["time_start_s"] if start is None else start
+            end = run["time_end_s"] if end is None else end
+        if capture is None or sync is None:
+            fail("--capture and --sync are required without --compare-run.")
+        capture_id = resolve_id_prefix(session, "captures", capture)
+        sync_id = resolve_id_prefix(session, "sync_configs", sync)
+        if trial is not None:
+            row = session.execute("SELECT time_start_s, time_end_s FROM trials WHERE id = ?",
+                                  (resolve_id_prefix(session, "trials", trial),)).fetchone()
+            start = row["time_start_s"] if start is None else start
+            end = row["time_end_s"] if end is None else end
+        if start is None or end is None:
+            fail("--start/--end are required unless --trial or --compare-run supplies them.")
+
+        camera_ids = [_camera_id(session, label, "--camera") for label in cameras]
+        config_changes = {}
+        if labels is None:
+            pipeline_arguments = _dot_arguments(session, dot_options)
+        else:
+            # The run's record, with what was given here on top. A setting given for all cameras
+            # replaces the run's per-camera values of it too.
+            given = _dot_arguments(session, {
+                name: value for name, value in dot_options.items()
+                if ctx.get_parameter_source(name) in (ParameterSource.COMMANDLINE, ParameterSource.ENVIRONMENT)})
+            names = {f.name for f in fields(DotDetectionConfig)}
+            for argument, value in given.items():
+                name = argument.removeprefix("dot_")
+                config_changes[name] = value
+                if f"{name}_by_camera" in names:
+                    config_changes.setdefault(f"{name}_by_camera", {})
+            wanted = replace(labels.config, **config_changes)
+            # only what the pipeline checks; the rest of the record is applied below
+            pipeline_arguments = {"dot_mask_seg_run": wanted.mask_seg_run,
+                                  "dot_background_mode": wanted.background_mode,
+                                  "dot_bg_subtract": wanted.bg_subtract}
+        pipeline = MarkerDetectionPipeline(
+            session, shot_id=capture_id, sync_config_id=sync_id, time_start_s=start, time_end_s=end,
+            detect_coded=False, detect_dots_for_cameras=set(camera_ids), **pipeline_arguments,
+        )
+        config = pipeline._dot_config()
+        if labels is not None:
+            config = replace(labels.config, **config_changes)
+            if "mask_seg_run" in config_changes:
+                config = replace(config, mask_revision=pipeline._dot_mask_revision)
+        if dot_veto_unchanged is not None:
+            config = replace(config, blacklist_unchanged=dot_veto_unchanged)
+        by_id = {c.camera_instance_id: c for c in pipeline.cameras}
+        for camera_id, label in zip(camera_ids, cameras):
+            if camera_id not in by_id:
+                raise ValueError(f"--camera {label}: no video in this capture and time range.")
+        mask_run = config.mask_seg_run or (run["seg_quality_run_id"] if labels is not None else None)
+
+        for camera_id, label in zip(camera_ids, cameras):
+            video = dot_check.CheckVideo(session, pipeline, by_id[camera_id], config,
+                                         dot_check.cache_dir(session_path))
+            background = video.background()
+            args = config.detect_args(camera_id)
+            totals = {"kept": 0, "lost": 0, "added": 0, "added_on_mask": 0}
+            for time_s in times:
+                frame = video.frame_at(time_s)
+                img = video.read(frame)
+                where = {"camera": label, "time": time_s, "frame": frame}
+                if point is not None:
+                    result = {**where, **dot_check.explain(img, background, args, point_xy)}
+                    if labels is not None:
+                        result["run"] = labels.at_point(video, frame, img.shape[:2], point_xy, mask_run)
+                    _print_point(result, args, json_mode)
+                    continue
+                accepted, rejected = dot_check.detect(img, background, args)
+                _print_frame(where, accepted, rejected, json_mode)
+                if labels is not None:
+                    result = labels.compare(video, frame, img, background, args, accepted, mask_run)
+                    for key in totals:
+                        totals[key] += len(result[key]) if key == "lost" else result[key] or 0
+                    if json_mode:
+                        print_jsonl([{"kind": "compare", **where, **result}])
+                    else:
+                        for dot in result["lost"]:
+                            click.echo(f"  lost {dot['slot']} at ({dot['x']:.0f}, {dot['y']:.0f}): {dot['reason']}")
+            if labels is not None and point is None:
+                if mask_run is None:
+                    totals["added_on_mask"] = None
+                if json_mode:
+                    print_jsonl([{"kind": "compare_total", "camera": label, "frames": len(times), **totals}])
+                else:
+                    on = "" if mask_run is None else f", {totals['added_on_mask']} of them on the mask"
+                    click.echo(f"{label}: {len(times)} frames, labelled dots kept {totals['kept']}, "
+                               f"lost {totals['lost']}; candidates the run does not have {totals['added']}{on}")
+    except (FileNotFoundError, ValueError) as exc:
+        fail(str(exc))
+
+
+def _print_frame(where: dict, accepted, rejected, json_mode: bool) -> None:
+    rows = [{"x": round(b.cx, 1), "y": round(b.cy, 1), "area": round(b.area, 1),
+             "compactness": round(b.compactness, 2), "length": round(b.major_axis_px, 1),
+             "width": round(b.minor_axis_px, 1), "rejected": "", "value": ""} for b in accepted]
+    rows += [{"x": round(b.cx, 1), "y": round(b.cy, 1), "area": round(b.area, 1),
+              "compactness": round(b.compactness, 2), "length": round(b.major_axis_px, 1),
+              "width": round(b.minor_axis_px, 1), "rejected": b.reason, "value": round(b.value, 2)}
+             for b in rejected]
+    if json_mode:
+        print_jsonl([{"kind": "blob", **where, **row} for row in rows])
+        return
+    reasons = Counter(b.reason for b in rejected)
+    click.echo(f"{where['camera']} {where['time']:.3f} s, frame {where['frame']}: {len(accepted)} candidates; "
+               f"rejected {len(rejected)}" + "".join(f", {k} {v}" for k, v in sorted(reasons.items())))
+    print_table(rows, list(rows[0]) if rows else [], json_mode=False)
+
+
+def _print_point(result: dict, args: dict, json_mode: bool) -> None:
+    if json_mode:
+        print_jsonl([{"kind": "point", **result}])
+        return
+    from posetrak.detection.dot_check import SCREEN_MIN_FRAMES
+
+    blob = result["blob"]
+    text = {
+        "detected": "detected",
+        "below_threshold": f"no pixel above the threshold {args['threshold']}",
+        "too_small": "blob under the minimum area {min_area}",
+        "too_large": "blob over the maximum area",
+        "shape": "blob is neither a round dot nor a blur streak",
+        "saturation": "blob is too saturated for --dot-max-saturation {max_saturation}",
+        "background": "vetoed: the background is bright there (--dot-blacklist-frac {blacklist_frac})",
+        "nothing": "bright pixels, but no blob near the point",
+    }[result["reason"]].format(**args)
+    click.echo(f"{result['camera']} frame {result['frame']}: {text}")
+    click.echo(f"  peak {result['peak']}, surroundings {result['around']}")
+    if blob:
+        click.echo("  blob: " + ", ".join(f"{k} {v:.2f}" for k, v in blob.items()))
+    if result["reason"] != "detected":
+        for change in result["passes"]:
+            click.echo("  would be detected with " + " and ".join(
+                "the veto only on unchanged background (--dot-veto-unchanged)" if k == "blacklist_unchanged"
+                else f"--dot-{k.replace('_', '-')} {v:g}" for k, v in change.items()))
+        if not result["passes"]:
+            click.echo("  no setting tried lets it pass")
+    if "run" in result:
+        found = result["run"]
+        if found is None:
+            click.echo("  the run has no candidate here")
+        else:
+            screened = [f"under {SCREEN_MIN_FRAMES} frames" if found["too_short"] else "",
+                        "off the mask" if found["on_mask"] is False else ""]
+            click.echo(f"  the run has it: tracklet {found['tracklet']}, {found['tracklet_frames']} frames, "
+                       f"decision {found['slot'] or 'none'}"
+                       + "".join(f"; {s}: proposals leave it out" for s in screened if s))
 
 
 def _licence_prompt(assume_yes: bool):

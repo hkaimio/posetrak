@@ -23,6 +23,7 @@ from posetrak.calibration.session_cameras import (
 from posetrak.db.sequence_dots import add_dots_to_sequence
 from posetrak.db.timed_observations import build_sync_job
 from posetrak.detection import marker_pipeline
+from posetrak.detection.dot_check import CheckVideo, RunLabels, detect
 from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
 from posetrak.detection.frame_source import file_frame_numbers
 from posetrak.sync.job import ProducerBindingError
@@ -360,3 +361,25 @@ def test_a_time_map_run_records_the_masks_of_its_background(session):
     # a manual-sync run numbers frames differently and cannot use these masks
     with pytest.raises(ValueError, match="numbers its masks"):
         _rows(conn, "manual", **settings)
+
+
+@pytest.mark.parametrize("config_id", ["manual", None])
+def test_a_checked_frame_has_the_candidates_of_a_run(session, config_id):
+    conn, fixture = session
+    config_id = config_id or fixture.config_id
+    settings = dict(detect_coded=False, dot_background_mode="blacklist", dot_threshold=150)
+    run, _ = _rows(conn, config_id, **settings)
+    pipeline = MarkerDetectionPipeline(conn, "capture", config_id, START_S, END_S,
+                                       detect_dots_for_cameras={"camera0"}, **settings)
+    config = pipeline._dot_config()
+    video = CheckVideo(conn, pipeline, next(c for c in pipeline.cameras if c.camera_instance_id == "camera0"),
+                       config, None)
+    labels = RunLabels(conn, run)
+    background = video.background()
+
+    for time_s in (0.5, 1.0, 1.5):
+        frame = video.frame_at(time_s)
+        accepted, _ = detect(video.read(frame), background, config.detect_args("camera0"))
+        stored = labels.candidates("video0", frame)
+        assert len(stored)
+        assert np.allclose(sorted((b.cx, b.cy) for b in accepted), sorted(map(tuple, stored[:, :2])), atol=1e-3)

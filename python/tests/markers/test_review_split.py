@@ -313,7 +313,7 @@ def test_the_review_shows_the_reason_and_w_gives_the_stretch_away(app, monkeypat
     assert QTest.qWaitForWindowActive(window)
     window.go_to(t, (0, 99))
     window.sheet.repaint()
-    assert "check: may change dots" in window.hint.text() and "give that part to b" in window.hint.text()
+    assert "check: may change dots" in window.hint.text() and "assign those frames to b" in window.hint.text()
     QTest.keyClick(window, Qt.Key_W)
     assert data.segments_of(t) == [(0, 39, "b", "edit"), (40, 99, "a", "proposal")]
     assert "check:" not in window.hint.text()

@@ -905,6 +905,7 @@ class ReviewWindow(QMainWindow):
             bar.addWidget(w)
         bar.addStretch()
         self.hint, self.status = QLabel(), QLabel()
+        self.hint.setWordWrap(True)
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
@@ -1039,8 +1040,11 @@ class ReviewWindow(QMainWindow):
         if stretch:
             first, last, slot = stretch
             t0, t1 = self.data.time_of(t.camera_id, first), self.data.time_of(t.camera_id, last + 1)
-            text += (f"\n{t0:.2f}-{t1:.2f} s is nearer {slot}"
-                     f"     W: split there and give that part to {slot}")
+            span = f"{t0:.2f}-{t1:.2f} s (frames {first}-{last})"
+            text += (f"\nthe proposal pass found the dot clearly nearer {slot} than the proposed {t.proposal.slot}"
+                     f" during {span}"
+                     f"\nW: cut the tracklet at the ends of that stretch and assign those frames to {slot};"
+                     " the other frames stay as they are")
         if self.walk:
             text += f"\nN goes on along {self.walk[2]}"
         self.hint.setText(text)

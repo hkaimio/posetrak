@@ -378,6 +378,10 @@ time; M goes to the first undecided one of the next slot row in both orders, and
 the chosen order from there. "Accept all high" works on one camera and range, writes
 `method='bulk'`, and is disabled inside score ranges.
 
+Where a stretch of a tracklet is suspected, the line under the view says what the proposal pass
+found (which slot the dot is nearer than the proposed one, at which times and frames) and what W
+will do about it.
+
 **Ranges and progress** [1.9]: drag in the ruler to make a range and give it a role. The ruler shades
 learn and score ranges differently. A table under the timeline gives, per range and camera, the
 tracklets decided of those with a proposal (count and share of tracklet time), how many are left to

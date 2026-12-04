@@ -29,11 +29,12 @@ found a stretch sitting on another slot, ticks on the bar mark its ends, and W c
 and gives the stretch to that slot.
 
 Keys:
-    N       next undecided tracklet (or part) with a proposal, in time order
-    C       next undecided one whose proposal is not high confidence
-    A       accept the proposal and go to the next
-    1-8     assign the likely slot of that number and go to the next
-    Space   list of all slots with a filter box; assign and go to the next
+    N       next undecided tracklet (or part) with a proposal on the slot row being walked
+    M       first undecided one of the next slot row
+    C       like N, among those whose proposal is not high confidence
+    A       accept the proposal
+    1-8     assign the likely slot of that number
+    Space   list of all slots with a filter box; assign
     S       split at the playhead
     W       split off the stretch that may be another dot and assign it there
     Delete  not a marker
@@ -43,8 +44,14 @@ Keys:
     Z       whole frame / zoom to the selection
     Left, Right  step a frame
 
-"Next" goes on from the selection, through the focused camera and then the following ones, or
-through all cameras together by time. "Go to the next" repeats the last of N and C.
+Deciding leaves the selection and the playhead where they are, so that the decision can be
+checked on the frames around it; N, M and C move on.
+
+N and C walk one slot row of the focused camera in time order, then the next row down the sheet,
+then the next camera. The row walked is the one the tracklet was on when it was selected: giving it
+another slot does not move the walk there. With "all cameras by time", N and C go through all
+cameras and slots by time instead; M goes to the next slot row either way, and N goes on by time
+from there.
 """
 from __future__ import annotations
 
@@ -177,6 +184,7 @@ class ReviewData:
     """Proposals, edits and tracklet positions of one trial, and the edits' persistence."""
 
     ranges: list[Range] = []
+    group_of: dict[str, str] = {}              # the slots, in the order of their rows
 
     def __init__(self, conn, trial_id: str, detection_run_id: str, attachment: str) -> None:
         self.conn, self.trial_id, self.detection_run_id = conn, trial_id, detection_run_id
@@ -284,21 +292,33 @@ class ReviewData:
                 and not (check_only and t.proposal.confidence == "high"))
 
     def next_part(self, cam: str, at: tuple[Tracklet, tuple[int, int]] | None, check_only: bool = False,
-                  by_time: bool = False) -> tuple[Tracklet, tuple[int, int]] | None:
-        """The part to review after *at* (None: from the start of camera *cam*), in order of start
-        time within a camera and then camera by camera, or with *by_time* through all cameras
-        together. Starts over after the last one."""
+                  by_time: bool = False, row: str | None = None, next_row: bool = False,
+                  ) -> tuple[Tracklet, tuple[int, int]] | None:
+        """The part to review after *at* (None: from the start of camera *cam*). Parts are taken
+        slot row by slot row of a camera, a row being the proposed slot, in order of start time
+        within a row, then camera by camera; with *by_time* through all cameras and rows together by
+        start time. *row* is the slot row being walked, by default that of *at*'s proposal. With
+        *next_row*, the first part of a later row, whatever *by_time*. Starts over after the last."""
         order = {c: i for i, c in enumerate(self.tracklets)}
+        rows = {s: i for i, s in enumerate(self.group_of)}
+        by_time = by_time and not next_row
 
-        def key(t: Tracklet, first: int):
+        def row_key(slot: str | None):
+            return rows.get(slot, len(rows)), slot or ""
+
+        def key(t: Tracklet, first: int, slot: str | None):
             start = self.time_of(t.camera_id, first)
-            return (start, order[t.camera_id], t.tracklet_id) if by_time else (order[t.camera_id], start, t.tracklet_id)
+            if by_time:
+                return start, order[t.camera_id], t.tracklet_id
+            return order[t.camera_id], row_key(slot), start, t.tracklet_id
 
-        if at is not None:
-            here = key(at[0], at[1][0])
+        if at is None:
+            here = (float("-inf"),) if by_time else (order[cam],)
         else:
-            here = (float("-inf"),) if by_time else (order[cam], float("-inf"))
-        found = sorted(((key(t, p[0]), t, p) for mine in self.tracklets.values() for t in mine.values()
+            here = key(at[0], at[1][0], row or at[0].proposal.slot)
+            if next_row:
+                here = (*here[:2], float("inf"))
+        found = sorted(((key(t, p[0], t.proposal.slot), t, p) for mine in self.tracklets.values() for t in mine.values()
                         for p in self.parts_of(t) if self.needs_review(t, p, check_only)), key=lambda r: r[0])
         nxt = next((r for r in found if r[0] > here), found[0] if found else None)
         return None if nxt is None else (nxt[1], nxt[2])
@@ -649,10 +669,10 @@ class DopeSheet(QWidget):
                 self.collapsed ^= {name}
                 self._build_rows(); self.update()
             return
-        if t is not None:
-            self.select(t)
         if pos.x() >= LABEL_W:
             self.time_picked.emit(max(self.t_of(pos.x()), 0.0))
+        if t is not None:                              # after the time: the part clicked is selected
+            self.select(t)
 
     def mouseMoveEvent(self, e) -> None:
         if self._drag:
@@ -875,11 +895,12 @@ class ReviewWindow(QMainWindow):
         none_box.setChecked(True)
         self.by_time_box = QCheckBox("all cameras by time")
         next_btn = QPushButton("Next undecided (N)")
+        row_btn = QPushButton("Next slot (M)")
         check_btn = QPushButton("Next to check (C)")
         accept_btn = QPushButton("Accept (A)")
         accept_all = QPushButton("Accept all high confidence")
         bar.addWidget(QLabel("Camera:"))
-        for w in (self.camera_box, none_box, self.by_time_box, next_btn, check_btn, accept_btn, accept_all):
+        for w in (self.camera_box, none_box, self.by_time_box, next_btn, row_btn, check_btn, accept_btn, accept_all):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
         bar.addStretch()
@@ -898,14 +919,15 @@ class ReviewWindow(QMainWindow):
         lay.addWidget(self.status)
         self.setCentralWidget(root)
         self.resize(1500, 900)
-        self.check_only = False                     # which of N and C "go to the next" repeats
+        self.walk: tuple | None = None              # (tracklet, part, slot row) N, M and C go on from
         self.play_timer, self.play_clock, self.play_span = QTimer(self), QElapsedTimer(), (0.0, 0.0)
         self.play_timer.setInterval(40)
         self.play_timer.timeout.connect(self._play_tick)
         self.camera_box.currentIndexChanged.connect(self._camera_changed)
         none_box.toggled.connect(self._toggle_none)
-        next_btn.clicked.connect(lambda: self.go_next(False))
-        check_btn.clicked.connect(lambda: self.go_next(True))
+        next_btn.clicked.connect(lambda: self.go_next())
+        row_btn.clicked.connect(lambda: self.go_next(next_row=True))
+        check_btn.clicked.connect(lambda: self.go_next(check_only=True))
         accept_btn.clicked.connect(self.accept_selected)
         accept_all.clicked.connect(self.accept_all_high)
         self.sheet.selected.connect(self._selected)
@@ -916,7 +938,8 @@ class ReviewWindow(QMainWindow):
         self.table.cellClicked.connect(self.go_to_cell)
         self.frame.tracklet_picked.connect(self._pick_from_frame)
         self.frame.context_requested.connect(self.context_menu)
-        keys = [("N", lambda: self.go_next(False)), ("C", lambda: self.go_next(True)), ("A", self.accept_selected),
+        keys = [("N", self.go_next), ("M", lambda: self.go_next(next_row=True)),
+                ("C", lambda: self.go_next(check_only=True)), ("A", self.accept_selected),
                 ("Space", self.pick_slot), ("S", self.split_selected), ("P", self.toggle_play),
                 ("W", self.assign_suspect_stretch),
                 ("Delete", self.reject_selected), ("O", self.other_selected), ("Ctrl+Z", self.undo),
@@ -937,6 +960,7 @@ class ReviewWindow(QMainWindow):
         super().closeEvent(e)
 
     def _camera_changed(self) -> None:
+        self.walk = None
         self.play_timer.stop()
         self.sheet.selection = None
         self.sheet.set_camera(self.camera)
@@ -950,6 +974,12 @@ class ReviewWindow(QMainWindow):
 
     def _selected(self, t: Tracklet | None) -> None:
         self.play_timer.stop()
+        if t is not None:
+            part = self.sheet.chosen_part()
+            slot = self._slot_in(t, part)
+            # selecting the walked part again, say after giving it another slot, keeps the walk
+            if slot is not None and slot not in SECTION_OF and (self.walk is None or self.walk[:2] != (t, part)):
+                self.walk = (t, part, slot)
         self.frame.show_at(self.camera, self.sheet.playhead, t)
         self._refresh_hint()
 
@@ -1011,6 +1041,8 @@ class ReviewWindow(QMainWindow):
             t0, t1 = self.data.time_of(t.camera_id, first), self.data.time_of(t.camera_id, last + 1)
             text += (f"\n{t0:.2f}-{t1:.2f} s is nearer {slot}"
                      f"     W: split there and give that part to {slot}")
+        if self.walk:
+            text += f"\nN goes on along {self.walk[2]}"
         self.hint.setText(text)
 
     def _refresh_status(self) -> None:
@@ -1097,29 +1129,30 @@ class ReviewWindow(QMainWindow):
         frame = (part[0] + part[1]) // 2 if at_frame is None else at_frame
         self.sheet.playhead = self.data.time_of(t.camera_id, frame)
         self.sheet.select(t)
+        self.walk = (t, part, t.proposal.slot)
         self.sheet.reveal(t)
+        self._refresh_hint()
 
-    def go_next(self, check_only: bool | None = None, at=None) -> None:
-        if check_only is not None:
-            self.check_only = check_only
-        nxt = self.data.next_part(self.camera, at or self._target(), self.check_only, self.by_time_box.isChecked())
+    def go_next(self, check_only: bool = False, next_row: bool = False) -> None:
+        walk = self.walk
+        nxt = self.data.next_part(self.camera, None if walk is None else walk[:2], check_only,
+                                  self.by_time_box.isChecked(), None if walk is None else walk[2], next_row)
         if nxt is not None:
             self.go_to(*nxt)
 
-    def _decide_and_go(self, target, slot: str) -> None:
+    def _assign(self, target, slot: str) -> None:
         self.data.decide(*target, "assign", slot)
         self._changed()
-        self.go_next(at=target)
 
     def accept_selected(self) -> None:
         target = self._target()
         if target is not None and target[0].proposal.slot is not None and not self.data.decided(*target):
-            self._decide_and_go(target, target[0].proposal.slot)
+            self._assign(target, target[0].proposal.slot)
 
     def assign_likely(self, n: int) -> None:
         target, likely = self._target(), self.likely()
         if target is not None and n <= len(likely):
-            self._decide_and_go(target, likely[n - 1])
+            self._assign(target, likely[n - 1])
 
     def pick_slot(self) -> None:
         target = self._target()
@@ -1128,7 +1161,7 @@ class ReviewWindow(QMainWindow):
         self.play_timer.stop()
         picker = SlotPicker(self, self.likely(), self.data.groups)
         if picker.exec() and picker.slot:
-            self._decide_and_go(target, picker.slot)
+            self._assign(target, picker.slot)
 
     def split_selected(self) -> None:
         t = self.sheet.selection

@@ -125,6 +125,28 @@ def test_next_part_visits_every_undecided_proposal_once_in_time_order():
     assert data.next_part("b", None)[0].camera_id == "b"  # without a selection, the focused camera first
 
 
+def test_stepping_goes_along_a_slot_row_before_the_next():
+    data = Data([("a", 1, 0, 9, "s", "high"), ("a", 2, 20, 29, "u", "review"), ("a", 3, 40, 49, "s", "high"),
+                 ("a", 4, 60, 69, "u", "high"), ("b", 1, 0, 9, "u", "high")])
+    data.group_of = {"s": "g", "u": "g"}
+
+    def ids(found):
+        return found[0].camera_id, found[0].tracklet_id
+
+    first = data.next_part("a", None)
+    assert ids(first) == ("a", 1)
+    data.decide(*first, "assign", "u")                    # the walk stays on the row it was on
+    assert ids(data.next_part("a", first, row="s")) == ("a", 3)
+    third = data.next_part("a", first, row="s")
+    assert ids(data.next_part("a", third)) == ("a", 2)    # after the row, the next one
+    assert ids(data.next_part("a", first, row="s", next_row=True)) == ("a", 2)
+    assert ids(data.next_part("a", (data.tracklets["a"][2], (20, 29)), next_row=True)) == ("b", 1)
+    assert ids(data.next_part("a", (data.tracklets["a"][2], (20, 29)), check_only=True)) == ("a", 2)   # wraps
+    # M goes by rows also when N goes by time
+    assert ids(data.next_part("a", first, by_time=True, row="s", next_row=True)) == ("a", 2)
+    assert ids(data.next_part("a", first, by_time=True, row="s")) == ("b", 1)
+
+
 def test_likely_slots_takes_at_most_four_from_history():
     positions = {n: (i * 0.1, 0.0, 0.0) for i, n in enumerate("abcdefghij")}
     history = [("a", s) for s in "jihgf"]
@@ -201,10 +223,15 @@ def test_the_keys_split_assign_and_step(app, monkeypatch):
     window._time(4.0)
     press(Qt.Key_S)
     assert at() == ("a", 1, (40, 99))
+    playhead = window.sheet.playhead
     press(Qt.Key_1)                                       # the nearest slot to the proposal
     assert data.rows()[-1].slot == "u" and (data.rows()[-1].first_frame, data.rows()[-1].last_frame) == (40, 99)
+    assert at() == ("a", 1, (40, 99)) and window.sheet.playhead == playhead      # deciding does not move
+    press(Qt.Key_N)                                       # on along row s, where the part was
     assert at() == ("a", 2, (200, 299))
     press(Qt.Key_A)
+    assert at() == ("a", 2, (200, 299))
+    press(Qt.Key_M)                                       # the next slot row with something left
     assert at() == ("b", 1, (0, 99))
     press(Qt.Key_C)                                       # nothing left to check: stays
     assert at() == ("b", 1, (0, 99))

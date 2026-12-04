@@ -49,6 +49,28 @@ All tests are compiled into a single executable `builddir/cpp/tests/test_posetra
 ./run_tests.sh --test-args="test_name_here"
 ```
 
+### Python tests
+
+```bash
+# The full suite, in parallel, with its time logged
+uv run python scripts/run_python_tests.py --log /path/to/test-times.csv
+
+# One directory or test, serially
+uv run pytest python/tests/db
+```
+
+Use `scripts/run_python_tests.py` for every full run. It appends one record to
+the log given by `--log` or `$POSETRAK_TEST_LOG` (time, commit, machine,
+workers, passed/failed/skipped, wall seconds, slowest tests) and warns when the
+run takes more than 20 % longer than the recent runs of the same machine, or a
+test not slow in them takes more than 10 s. `--workers 0` runs serially;
+arguments after `--` go to pytest and such a run is not logged. The default 8
+workers need about 20 GiB of free memory; use fewer on a smaller machine. A log
+belongs to a machine's local setup, outside the repository.
+
+Tests run in several processes at once: a test must not depend on another test
+having run, and must write only under its `tmp_path`.
+
 ## Test Coverage
 
 ```bash

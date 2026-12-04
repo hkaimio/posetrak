@@ -727,6 +727,34 @@ CREATE TABLE IF NOT EXISTS dot_assignment_edits (
 CREATE INDEX IF NOT EXISTS idx_dot_assignment_edits_lookup
     ON dot_assignment_edits (trial_id, detection_run_id, camera_instance_id, tracklet_id);
 
+-- Time ranges of a dot-assignment review, per trial and detection run, made in the review or by
+-- 'posetrak markers range'. A 'learn' range is footage whose decisions may be used to fit and
+-- propose; a 'score' range is held out to score against. Time outside every range counts as
+-- learning footage. A score range overlaps no other range of its trial and detection run.
+CREATE TABLE IF NOT EXISTS dot_review_ranges (
+    -- unique id of the range (generate_id)
+    id                 TEXT    PRIMARY KEY,
+    -- the trial the range belongs to
+    trial_id           TEXT    NOT NULL REFERENCES trials(id),
+    -- the detection run whose timing and tracklets the review is about
+    detection_run_id   TEXT    NOT NULL REFERENCES detection_runs(id),
+    -- display name, unique per trial and detection run, e.g. A
+    name               TEXT    NOT NULL,
+    -- start of the range, seconds on the detection run's timing
+    time_start_s       REAL    NOT NULL,
+    -- end of the range (excluded), same time scale
+    time_end_s         REAL    NOT NULL,
+    -- 'learn' or 'score'
+    role               TEXT    NOT NULL CHECK (role IN ('learn', 'score')),
+    -- score range: dot_assignment_proposals.proposal_set shown inside it during the review; set when
+    -- the range is first shown and a set covers it. NULL before that, and for a learn range
+    shown_proposal_set TEXT,
+    -- UTC time the range was made
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dot_review_ranges_lookup
+    ON dot_review_ranges (trial_id, detection_run_id);
+
 -- Hierarchical body/hand solver: one row per (run, person, skeleton group)
 -- the solver treats as its own filter pass (e.g. "main", "HandL", "HandR").
 -- Every stage read-modify-writes the same tracking_results/

@@ -212,6 +212,13 @@ Undo and "clear" delete rows, as today.
 inside it; NULL for a learn range), `created_at`. A score range overlaps no other range. Time outside
 any range is learning footage.
 
+The review lists every tracklet that any proposal set of the detection run lists, each with the
+proposal of the newest such set, so that a pass over another time does not take reviewed ranges out
+of view. A tracklet reaching into a score range keeps the pinned set's proposal (none if that set
+does not list it). A score range is pinned when it is first shown and a set covers it, to the newest
+such set; a range made on the command line before any pass over it stays unpinned until then.
+Deleting a range and making it again pins anew. Tracking with proposals still takes one set (2.6).
+
 `dot_truth_sets`: `id`, `trial_id`, `detection_run_id`, `range_id` (NULL for imported truth),
 `name`, `description`, `time_start_s`, `time_end_s`, `proposal_set` (shown during the review; NULL
 if none), `created_at`. `dot_truth_segments`: `truth_id`, `camera_instance_id`, `tracklet_id`,
@@ -348,19 +355,32 @@ by name, then come the groups by bone. Walking nested body-part menus is the slo
 
 | key | does |
 |---|---|
-| N | next undecided tracklet with a proposal, in time order, `high` ones included |
-| C | next undecided one to check, or next flagged decision |
-| A | accept the proposal and go to the next |
-| 1-8, Space | assign and go to the next |
+| N | next undecided tracklet with a proposal on the slot row being walked, `high` ones included |
+| M | first undecided one of the next slot row |
+| C | like N, among those to check, or next flagged decision |
+| A | accept the proposal |
+| 1-8, Space | assign |
 | S | split at the playhead |
 | W | split off the suspect stretch and give it to the nearer slot |
 | Del, O | not a marker; other marker |
 | P | play the tracklet |
 | Ctrl+Z | undo |
 
-Order is by start time within the focused camera, then the next camera; "all cameras by time" is an
-option. "Accept all high" works on one camera and range, writes `method='bulk'`, and is disabled
-inside score ranges.
+Deciding (A, 1-8, Space, the menu) keeps the selection and the playhead, since a decision is often
+checked on the frames around it afterwards; moving on is N, C or M.
+
+N and C walk a slot row of the focused camera (the proposed slot) in time order, then the next row
+in the order of the timeline, then the next camera: decisions about one slot come in a series, which
+is much easier than jumping between slots, above all where slot names say little. The row walked is
+the one the tracklet was on when it was selected or reached; giving it another slot does not move
+the walk there. "All cameras by time" is the other order, through all cameras and rows by start
+time; M goes to the first undecided one of the next slot row in both orders, and N then goes on in
+the chosen order from there. "Accept all high" works on one camera and range, writes
+`method='bulk'`, and is disabled inside score ranges.
+
+Where a stretch of a tracklet is suspected, the line under the view says what the proposal pass
+found (which slot the dot is nearer than the proposed one, at which times and frames) and what W
+will do about it.
 
 **Ranges and progress** [1.9]: drag in the ruler to make a range and give it a role. The ruler shades
 learn and score ranges differently. A table under the timeline gives, per range and camera, the
@@ -622,7 +642,7 @@ view, with the standalone tool as their host until card 12.
 | # | card | content | test on a real capture |
 |---|---|---|---|
 | 1 | Confidence and assignment | 2.4: sure limit, switch test, check reasons, assignment by tracklet-time | P and O: against the stored decisions, the wrong share of `high` and the share of all wrong ones outside `high` are no worse than in 2.4; no `high` over the limit; O: the tracklet that changes dots is flagged over the frames of the other dot |
-| 2 | Split, stepping, assign keys | `split` and `method` on decisions (migration), S, N, C, A, 1-8, P, auto advance, capped history in the likely list | O: split the tracklet that changes dots and assign both parts; the exported rules and a tracking run follow them. P: N visits every undecided proposed tracklet of a camera once, in time order |
+| 2 | Split, stepping, assign keys | `split` and `method` on decisions (migration), S, N, M, C, A, 1-8, P, capped history in the likely list | O: split the tracklet that changes dots and assign both parts; the exported rules and a tracking run follow them. P: N visits every undecided proposed tracklet of a camera once, slot row by slot row |
 | 3 | Ranges and progress | `dot_review_ranges`, roles, ruler, progress table, no bulk accept in score ranges, `markers range/progress` | P: counts per range and camera equal the decisions in the database; ranges A and B entered as learn and score |
 | 4 | Fit library and background refit | `posetrak.markers.fit` (3.4), worker, changed marks, flagged decisions | P: replaying the decision order of range A needs at most 52 corrections against 86 with fixed proposals; fitting one half of A and scoring the other reaches at least 93 % precision and 91 % recall; proposals inside range B do not change; the flags list the known slips |
 | 5 | Unassigned tracklets | 3.3 groups, bulk marking | O: every unassigned tracklet is in one group; none of those decided by hand as a subject's marker falls in "far from everything"; the owner's time to finish a new range is recorded |

@@ -30,6 +30,7 @@ VALUES = {
     "capture_events": {"confidence": "manual", "status": "ok"},
     "dot_assignment_edits": {"kind": "assign", "method": "one"},
     "tracking_runs": {"status": "complete"},
+    "dot_review_ranges": {"role": "learn"},
     "tracking_run_stages": {"status": "complete"},
     "recording_chapters": {"position": 0, "global_first": 0, "global_end": 2},
     "recording_boundary_verifications": {

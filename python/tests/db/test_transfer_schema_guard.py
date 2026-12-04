@@ -76,6 +76,10 @@ COLUMN_EXCEPTIONS = {
         "tracklet_id",
     ): "Detection-run/camera-local candidate tracklet, not a global row ID.",
     (
+        "dot_review_ranges",
+        "shown_proposal_set",
+    ): "dot_assignment_proposals.proposal_set, a group of rows copied with their detection run.",
+    (
         "frame_cache_entries",
         "track_id",
     ): "Local crop track key with -1 for non-person cache entries.",

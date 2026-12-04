@@ -28,7 +28,7 @@ VALUES = {
     "seg_quality_runs": {"frame_identity": "video-index"},
     "wand_extrinsic_candidates": {"start_s": 0.0, "end_s": 1.0},
     "capture_events": {"confidence": "manual", "status": "ok"},
-    "dot_assignment_edits": {"kind": "assign"},
+    "dot_assignment_edits": {"kind": "assign", "method": "one"},
     "tracking_runs": {"status": "complete"},
     "tracking_run_stages": {"status": "complete"},
     "recording_chapters": {"position": 0, "global_first": 0, "global_end": 2},

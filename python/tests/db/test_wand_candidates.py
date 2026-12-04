@@ -152,7 +152,7 @@ def test_v80_session_migration_adds_nullable_range(tmp_path, existing_columns):
     db.execute("PRAGMA user_version=80")
     db.close()
     with open_session(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 85
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 87
         columns = {row[1]: row[2] for row in db.execute("PRAGMA table_info(wand_extrinsic_candidates)")}
         assert columns["start_s"] == columns["end_s"] == "REAL"
         # Isolate the range CHECK from the unrelated fixture foreign keys.

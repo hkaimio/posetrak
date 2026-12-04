@@ -6,7 +6,8 @@
 
 A proposal says which slot a dot tracklet probably is (see autolabel.py); an edit is a
 human decision. :func:`effective_slot` combines them: the latest assign, reject or other edit
-covering a frame wins, then the proposal unless a forbid edit rules it out.
+covering a frame wins, then the proposal unless a forbid edit rules it out. A split edit decides
+nothing; it cuts a tracklet into :func:`parts` that are reviewed separately.
 
 A tracklet a human has classed as clutter or as another subject's marker has the pseudo-slot
 :data:`NOT_A_MARKER` or :data:`OTHER_SUBJECT`; one nobody has decided about has no slot.
@@ -26,12 +27,14 @@ OTHER_SUBJECT = "<other subject>"
 class Edit:
     camera_id: str
     tracklet_id: int
-    kind: str                      # assign | forbid | reject | other
+    kind: str                      # assign | forbid | reject | other | split
     slot: str | None
     first_frame: int | None = None
     last_frame: int | None = None
     created_at: str = ""
     id: str = ""                   # the stored row's id; empty for an edit not stored yet
+    method: str | None = None      # one | bulk | carried; None: a split, or not recorded
+    subject_id: str | None = None
 
     def covers(self, frame: int) -> bool:
         return self.first_frame is None or self.first_frame <= frame <= (self.last_frame or self.first_frame)
@@ -48,6 +51,10 @@ class Proposal:
     margin_px: float
     support: str
     confidence: str
+    check_reason: str | None = None           # why a proposal with a slot is not ``high``; see autolabel.py
+    switch_first_frame: int | None = None     # the stretch sitting on another slot, if there is one
+    switch_last_frame: int | None = None
+    switch_slot: str | None = None            # the nearer slot in that stretch
 
 
 def save_proposals(conn: sqlite3.Connection, detection_run_id: str, pose_run_id: str | None,
@@ -57,10 +64,12 @@ def save_proposals(conn: sqlite3.Connection, detection_run_id: str, pose_run_id:
     proposal_set = proposal_set or str(uuid.uuid4())
     conn.executemany(
         "INSERT INTO dot_assignment_proposals (id, detection_run_id, subject_id, camera_instance_id, tracklet_id,"
-        " first_frame, last_frame, slot_name, cost_px, margin_px, support, confidence, pose_run_id, proposal_set)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " first_frame, last_frame, slot_name, cost_px, margin_px, support, confidence, pose_run_id, proposal_set,"
+        " check_reason, switch_first_frame, switch_last_frame, switch_slot)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [(str(uuid.uuid4()), detection_run_id, subject_id, r.camera_id, r.tracklet_id, r.first_frame, r.last_frame,
-          r.slot, r.cost_px, r.margin_px, r.support, r.confidence, pose_run_id, proposal_set) for r in rows])
+          r.slot, r.cost_px, r.margin_px, r.support, r.confidence, pose_run_id, proposal_set,
+          r.check_reason, r.switch_first_frame, r.switch_last_frame, r.switch_slot) for r in rows])
     conn.commit()
     return proposal_set
 
@@ -75,18 +84,20 @@ def load_proposals(conn: sqlite3.Connection, detection_run_id: str, proposal_set
         proposal_set = row[0]
     return [Proposal(*r) for r in conn.execute(
         "SELECT camera_instance_id, tracklet_id, first_frame, last_frame, slot_name, cost_px, margin_px,"
-        " support, confidence FROM dot_assignment_proposals WHERE proposal_set=?", (proposal_set,))]
+        " support, confidence, check_reason, switch_first_frame, switch_last_frame, switch_slot"
+        " FROM dot_assignment_proposals WHERE proposal_set=?", (proposal_set,))]
 
 
-def add_edit(conn: sqlite3.Connection, trial_id: str, detection_run_id: str, edit: Edit,
-             subject_id: str | None = None) -> str:
-    """Store *edit* and return its id."""
-    edit_id = str(uuid.uuid4())
+def add_edit(conn: sqlite3.Connection, trial_id: str, detection_run_id: str, edit: Edit) -> str:
+    """Store *edit* and return its id. An edit that has an id or a time keeps it, so that a removed
+    edit can be put back as it was."""
+    edit_id = edit.id or str(uuid.uuid4())
     conn.execute(
         "INSERT INTO dot_assignment_edits (id, trial_id, detection_run_id, subject_id, camera_instance_id,"
-        " tracklet_id, first_frame, last_frame, kind, slot_name) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (edit_id, trial_id, detection_run_id, subject_id, edit.camera_id, edit.tracklet_id,
-         edit.first_frame, edit.last_frame, edit.kind, edit.slot))
+        " tracklet_id, first_frame, last_frame, kind, slot_name, method, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))",
+        (edit_id, trial_id, detection_run_id, edit.subject_id, edit.camera_id, edit.tracklet_id,
+         edit.first_frame, edit.last_frame, edit.kind, edit.slot, edit.method, edit.created_at or None))
     conn.commit()
     return edit_id
 
@@ -99,7 +110,8 @@ def remove_edit(conn: sqlite3.Connection, edit_id: str) -> None:
 def load_edits(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -> list[Edit]:
     """All edits of the trial for the run, oldest first."""
     return [Edit(*r) for r in conn.execute(
-        "SELECT camera_instance_id, tracklet_id, kind, slot_name, first_frame, last_frame, created_at, id"
+        "SELECT camera_instance_id, tracklet_id, kind, slot_name, first_frame, last_frame, created_at, id,"
+        " method, subject_id"
         " FROM dot_assignment_edits WHERE trial_id=? AND detection_run_id=? ORDER BY created_at, rowid",
         (trial_id, detection_run_id))]
 
@@ -141,6 +153,8 @@ def export_tracklet_rules(conn: sqlite3.Connection, trial_id: str | None, detect
                 rows.append((labels[p.camera_id], p.tracklet_id, "", "", kind, p.slot))
     if trial_id is not None:
         for e in load_edits(conn, trial_id, detection_run_id):
+            if e.kind == "split":
+                continue
             rows.append((labels[e.camera_id], e.tracklet_id, "" if e.first_frame is None else e.first_frame,
                          "" if e.last_frame is None else e.last_frame, e.kind, e.slot or ""))
     with open(path, "w", encoding="utf-8", newline="") as f:
@@ -148,6 +162,13 @@ def export_tracklet_rules(conn: sqlite3.Connection, trial_id: str | None, detect
         for r in rows:
             f.write(",".join(str(v) for v in r) + "\n")
     return len(rows)
+
+
+def parts(first_frame: int, last_frame: int, edits: list[Edit]) -> list[tuple[int, int]]:
+    """The (first, last) frames of the parts the split edits cut a tracklet into."""
+    starts = sorted({first_frame} | {e.first_frame for e in edits
+                                     if e.kind == "split" and first_frame < e.first_frame <= last_frame})
+    return list(zip(starts, [s - 1 for s in starts[1:]] + [last_frame]))
 
 
 def segments(first_frame: int, last_frame: int, proposal: Proposal | None, edits: list[Edit]) -> list[tuple[int, int, str | None, str]]:

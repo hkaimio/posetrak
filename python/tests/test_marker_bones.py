@@ -344,6 +344,63 @@ def test_confidence_without_partners():
     assert (clear.confidence, close_call.confidence, unassigned.confidence) == ("high", "review", "none")
 
 
+def test_a_long_tracklet_is_not_pushed_off_its_slot_by_a_short_one():
+    from posetrak.markers.autolabel import TrackletScore, assign
+    short = TrackletScore("cam", 1, 100, 119, np.array([3.0, 50.0]))
+    long = TrackletScore("cam", 2, 0, 599, np.array([20.0, 70.0]))
+    assign([short, long])
+    assert (long.slot, short.slot) == (0, 1)
+    # a long tracklet that is far from the slot does not displace a short one sitting on it
+    far = TrackletScore("cam", 3, 0, 599, np.array([50.0, 55.0]))
+    assign([short, far])
+    assert (short.slot, far.slot) == (0, 1)
+
+
+def test_a_fallback_does_not_take_the_nearest_slot_of_a_waiting_tracklet():
+    from posetrak.markers.autolabel import TrackletScore, assign
+    longest = TrackletScore("cam", 1, 0, 599, np.array([5.0, 40.0, 90.0]))
+    middle = TrackletScore("cam", 2, 0, 399, np.array([6.0, 20.0, 50.0]))
+    shortest = TrackletScore("cam", 3, 0, 99, np.array([60.0, 4.0, 70.0]))
+    assign([longest, middle, shortest])
+    assert (longest.slot, middle.slot, shortest.slot) == (0, 2, 1)
+
+
+def test_confidence_reasons():
+    from posetrak.markers.autolabel import TrackletScore, check_consistency
+
+    def score(tid, cost, slot=0, margin=40.0, switch=None):
+        return TrackletScore(f"cam{tid}", tid, 0, 9, np.array(cost, float), slot=slot, margin=margin, switch=switch)
+
+    scores = [score(1, [4.0, 60.0], switch=(3, 9, 1)), score(2, [9.0, 4.0], margin=30.0),
+              score(3, [31.0, 90.0]), score(4, [12.0, 19.0], margin=7.0)]
+    for k, s in enumerate(scores):                 # separate slots' groups: no cross-camera partners
+        s.cost = np.concatenate([np.full(2 * k, np.inf), s.cost])
+        s.slot += 2 * k
+    check_consistency(scores, None, {}, None)
+    assert [(s.confidence, s.check_reason) for s in scores] == [
+        ("review", "may_switch"), ("review", "slot_taken"), ("medium", "far"), ("medium", "small_margin")]
+
+
+def test_a_tracklet_that_goes_on_along_another_dot_is_found():
+    from posetrak.markers.autolabel import RIGID_LIMITS, TrackletScore, find_switches
+
+    class Pred:
+        def pixels(self, t, cam):
+            return np.array([[100.0, 100.0], [120.0, 100.0]]), np.array([True, True])
+
+    class Sync:
+        def frame_to_global_time(self, frame, svid):
+            return frame / 100.0
+
+    def score(last_on_own):
+        frames = {f: (100.0, 100.0) if f < last_on_own else (119.0, 100.0) for f in range(30)}
+        return TrackletScore("c", 1, 0, 29, np.array([1.0, 19.0]), slot=0, frames=frames)
+
+    switching, brief = score(20), score(26)
+    find_switches([switching, brief], Pred(), {"c": "v"}, Sync(), RIGID_LIMITS)
+    assert switching.switch == (20, 29, 1) and brief.switch is None     # four frames are not a stretch
+
+
 def test_effective_slot_edits_override_proposal():
     from posetrak.markers.review import NOT_A_MARKER, OTHER_SUBJECT, Edit, Proposal, effective_slot
     p = Proposal("c", 1, 0, 99, "wrist_rad_L", 10.0, 30.0, "alone", "high")
@@ -367,13 +424,16 @@ def test_segments_split_at_edit_ranges():
 
 def test_edits_round_trip_through_the_session_tables():
     import sqlite3
-    from posetrak.db.db import _migrate_session_v61_to_v62
+    from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87
     from posetrak.markers.review import Edit, Proposal, add_edit, load_edits, load_proposals, remove_edit, save_proposals
     conn = sqlite3.connect(":memory:")
     _migrate_session_v61_to_v62(conn)
-    save_proposals(conn, "det", None, [Proposal("c", 1, 0, 9, None, 99.0, 0.0, "alone", "none"),
-                                       Proposal("c", 2, 0, 9, "a", 5.0, 20.0, "corroborated", "high")])
-    assert {p.slot for p in load_proposals(conn, "det")} == {None, "a"}
+    _migrate_session_v85_to_v86(conn)
+    _migrate_session_v86_to_v87(conn)
+    stored = [Proposal("c", 1, 0, 9, None, 99.0, 0.0, "alone", "none"),
+              Proposal("c", 2, 0, 9, "a", 5.0, 20.0, "corroborated", "review", "may_switch", 3, 9, "b")]
+    save_proposals(conn, "det", None, stored)
+    assert sorted(load_proposals(conn, "det"), key=lambda p: p.tracklet_id) == stored
     first = add_edit(conn, "trial", "det", Edit("c", 2, "forbid", "a"))
     add_edit(conn, "trial", "det", Edit("c", 2, "assign", "b", 3, 5))
     assert [e.kind for e in load_edits(conn, "trial", "det")] == ["forbid", "assign"]
@@ -393,6 +453,7 @@ def test_duplicate_slot_overlap_detected():
     fake = SimpleNamespace(
         tracklets={"c": {t.tracklet_id: t for t in (tracklet(1, 0, 9, "a"), tracklet(2, 5, 14, "a"), tracklet(3, 20, 29, "a"), tracklet(4, 0, 9, "b"))}},
         time_of=lambda cam, f: f / 10.0, edits_of=lambda t: [])
+    fake.parts_of = lambda t: [(t.first_frame, t.last_frame)]
     fake.segments_of = lambda t: ReviewData.segments_of(fake, t)
     assert ReviewData.duplicates(fake, "c") == [("a", 0.5, 1.0)]
 
@@ -429,11 +490,13 @@ def test_refit_offset_recovers_a_known_offset():
 
 def test_export_tracklet_rules_writes_edits_after_proposals(tmp_path):
     import sqlite3
-    from posetrak.db.db import _migrate_session_v61_to_v62
+    from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87
     from posetrak.markers.review import Edit, Proposal, add_edit, export_tracklet_rules, save_proposals
 
     conn = sqlite3.connect(":memory:")
     _migrate_session_v61_to_v62(conn)
+    _migrate_session_v85_to_v86(conn)
+    _migrate_session_v86_to_v87(conn)
     conn.execute("CREATE TABLE camera_instances (id TEXT PRIMARY KEY, label TEXT)")
     conn.execute("INSERT INTO camera_instances VALUES ('cam-uuid', 'gopro_1')")
     save_proposals(conn, "det", None, [Proposal("cam-uuid", 1, 0, 9, "wrist", 5.0, 20.0, "alone", "high"),

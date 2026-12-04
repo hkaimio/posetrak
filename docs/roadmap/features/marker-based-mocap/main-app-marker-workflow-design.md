@@ -353,6 +353,7 @@ by name, then come the groups by bone. Walking nested body-part menus is the slo
 | A | accept the proposal and go to the next |
 | 1-8, Space | assign and go to the next |
 | S | split at the playhead |
+| W | split off the suspect stretch and give it to the nearer slot |
 | Del, O | not a marker; other marker |
 | P | play the tracklet |
 | Ctrl+Z | undo |
@@ -545,10 +546,25 @@ selected:
 - truth is frozen once and scored per subject, with confusions across subjects counted;
 - tracking runs both in one run, so that a candidate is used once.
 
-The tracker takes the decision file and the segmentation mask for a single subject only. A joint run
-needs a subject column in the decision file and a mask label per subject. Until then a joint review
-is still useful, and each subject can be tracked alone with its own rules, the other's tracklets
-passed as `other`.
+Joint tracking of several subjects with a shared dot assignment already exists.
+`posetrak track run-persons` (the tracker's `--person` mode) steps persons and objects together and
+assigns the dots of all of them in one solve per camera, so a dot that the sequences of two subjects
+share goes to at most one slot. A configuration may also couple subjects that come close with
+cross-subject anchor observations (`cross_person_max_world_mm`; 0 turns it off).
+
+What a joint run cannot yet take as input, although a single-subject run can:
+
+| input of a single-subject run | `track run-persons` | tracker with `--person` |
+|---|---|---|
+| review decisions and proposals (`--dot-edits-trial`, `--dot-proposals`; tracker `--tracklet-assignments`) | no option | the file is ignored without a message; the shared solve and the keypoint choice get no rules |
+| segmentation mask (`--seg-run`, label and revision), used to gate dots and by the keypoint choice's mask filter and mask term | no option | `--seg-run-id`, `--seg-mask-label` and `--seg-revision` are ignored without a message |
+| trace of the assignment decisions | no option | `--trace-assignment-start/-end` are ignored |
+
+Both need a way to say which subject they belong to: a subject column in the decision file and a mask
+label per subject (card 18). The settings of the joint solve must also agree between the
+configurations of the dot-bearing subjects, except dot noise, gate and outlier limit, which each
+subject keeps. Until card 18 a joint review is still useful, and each subject can be tracked alone
+with its own rules, the other's tracklets passed as `other`; such runs do not share the assignment.
 
 ## 4. Command line
 

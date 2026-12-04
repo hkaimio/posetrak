@@ -22,6 +22,9 @@ NOT_REFERENCES = {
     "kp_choice_skip_camera_ids",
     # A carried dot decision outlives the one it was copied from and keeps naming it.
     "carried_from_id",
+    # A placement set names the skeletons it is expressed in and composed to; the truth it was refitted
+    # from is not stored yet.
+    "base_skeleton_id", "truth_id",
     # A calibration outlives the capture it was calculated from and keeps naming it.
     "source_capture_id",
 }
@@ -140,7 +143,8 @@ def test_deletes_what_belongs_to_the_item_and_nothing_else(conn, kind, item):
 def test_a_tracking_run_takes_its_results_and_leaves_the_proposals(conn):
     done = delete(conn, Kind.TRACKING_RUN, "A-run")
 
-    assert done.deleted["tracking_results"] == 1 and done.unlinked == {"dot_assignment_proposals": 1}
+    assert done.deleted["tracking_results"] == 1
+    assert done.unlinked == {"dot_assignment_proposals": 1, "marker_placement_sets": 1}
     assert _column(conn, "SELECT pose_run_id FROM dot_assignment_proposals WHERE id='A-proposal'") == [None]
     assert "A-run2" in _column(conn, "SELECT id FROM tracking_runs")
 
@@ -157,7 +161,7 @@ def test_a_segmentation_takes_its_masks_and_labels_and_leaves_the_runs(conn):
     done = delete(conn, Kind.SEGMENTATION, "A-seg")
 
     assert done.deleted["seg_quality_run_subjects"] == 1 and done.deleted["seg_masks"] == 1
-    assert done.unlinked == {"detection_runs": 2, "tracking_run_persons": 2}
+    assert done.unlinked == {"detection_runs": 2, "tracking_run_persons": 2, "marker_placement_sets": 2}
     assert [tuple(r) for r in conn.execute(
         "SELECT DISTINCT seg_quality_run_id, seg_mask_label, seg_revision FROM tracking_run_persons"
         " WHERE run_id LIKE 'A-%'")] == [(None, None, None)]

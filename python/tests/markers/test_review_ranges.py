@@ -28,6 +28,7 @@ class Data(ReviewData):
         for migrate in (_migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87,
                         _migrate_session_v87_to_v88, _migrate_session_v88_to_v89):
             migrate(self.conn)
+        self.conn.execute("ALTER TABLE dot_assignment_proposals ADD COLUMN unsettled_previous_slot TEXT")
         self.trial_id, self.detection_run_id = "trial", "det"
         rows = [Proposal("c", tid, first, last, slot, 1.0, 1.0, "alone", confidence)
                 for tid, first, last, slot, confidence in tracklets]

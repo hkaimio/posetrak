@@ -256,14 +256,14 @@ CREATE TABLE IF NOT EXISTS capture_persons (
 -- geometry itself -- that lives in marker_body_definition_id's row; a
 -- tracking skeleton is generated from it (posetrak.skeleton.
 -- marker_body_to_skeleton), not authored here.
--- marker_body_definition_id -- references marker_body_definitions(id) (this table).
 CREATE TABLE IF NOT EXISTS capture_objects (
-    id                         TEXT PRIMARY KEY,
-    capture_id                 TEXT NOT NULL REFERENCES captures(id),
-    name                       TEXT NOT NULL,
-    marker_body_definition_id  TEXT NOT NULL REFERENCES marker_body_definitions(id),
-    notes                      TEXT,
-    created_at                 TEXT NOT NULL
+    id                         TEXT PRIMARY KEY, -- unique id of the object; its subject has the same id
+    capture_id                 TEXT NOT NULL REFERENCES captures(id), -- the capture it takes part in
+    name                       TEXT NOT NULL,    -- display name
+    marker_body_definition_id  TEXT NOT NULL REFERENCES marker_body_definitions(id), -- its geometry
+    notes                      TEXT,             -- free text, or NULL
+    created_at                 TEXT NOT NULL,    -- UTC time the object was added
+    default_skeleton_id        TEXT              -- registry skeletons.id to track it with; NULL: generated from the geometry
 );
 
 -- A video file of a capture, one or more per camera (a long recording may be split into chapters).
@@ -680,7 +680,10 @@ CREATE TABLE IF NOT EXISTS dot_assignment_proposals (
     -- last video frame of that stretch; NULL as above
     switch_last_frame  INTEGER,
     -- the nearer slot in that stretch, a Marker name of the skeleton; NULL as above
-    switch_slot        TEXT
+    switch_slot        TEXT,
+    -- for a proposal that a refit had changed and nobody had decided when the set was saved from a
+    -- review: the slot proposed before the change, '' if it had none. NULL: no unsettled change
+    unsettled_previous_slot TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_dot_assignment_proposals_lookup
     ON dot_assignment_proposals (detection_run_id, camera_instance_id, tracklet_id);
@@ -786,6 +789,142 @@ CREATE TABLE IF NOT EXISTS dot_flag_dismissals (
 );
 CREATE INDEX IF NOT EXISTS idx_dot_flag_dismissals_lookup
     ON dot_flag_dismissals (trial_id, detection_run_id);
+
+-- One immutable version of one subject's marker placements: where the dot slots of a person or a
+-- rigid object sit in the bone frames of a base skeleton. Written by 'posetrak markers import' and
+-- by 'Save placements' in the dot review. A set is never updated; every change writes a new set.
+-- Rows lose a reference below when the row referred to is deleted.
+CREATE TABLE IF NOT EXISTS marker_placement_sets (
+    -- unique id of the set (generate_id)
+    id                 TEXT    PRIMARY KEY,
+    -- capture_subjects.id of the person or object the markers are on
+    subject_id         TEXT    NOT NULL,
+    -- marker_placement_sets.id this version was made from; NULL for a first version or once that set is gone
+    parent_id          TEXT,
+    -- what made it: 'calibrate', 'refit', 'review' (saved from the refit of a dot review), 'edit'
+    -- (a change by hand) or 'import' (read from an attachment set file)
+    origin             TEXT    NOT NULL CHECK (origin IN ('calibrate', 'refit', 'review', 'edit', 'import')),
+    -- display name
+    name               TEXT    NOT NULL,
+    -- free text, or NULL
+    note               TEXT,
+    -- skeletons.id whose bone frames the offsets are expressed in
+    base_skeleton_id   TEXT    NOT NULL,
+    -- skeletons.id composed from the base and the usable rows of this set, the one the tracker is
+    -- given; NULL if no row is usable
+    skeleton_id        TEXT,
+    -- tracking_runs.id of the pose run the fit used; NULL for 'import' and 'edit', or once deleted
+    pose_run_id        TEXT,
+    -- detection_runs.id of the dot detection run the fit used; NULL as above
+    detection_run_id   TEXT,
+    -- seg_quality_runs.id of the mask the fit used; NULL without a mask, or once deleted
+    seg_quality_run_id TEXT,
+    -- revision of that mask that was read; NULL without a mask or when it is unversioned
+    seg_revision       INTEGER,
+    -- id of the frozen truth a refit used; no table of truth sets exists yet, so always NULL
+    truth_id           TEXT,
+    -- start of the calibrated range, seconds on the detection run's timing; NULL if not a calibration
+    time_start_s       REAL,
+    -- end of that range (excluded), same time scale; NULL with time_start_s
+    time_end_s         REAL,
+    -- UTC time the set was written
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_marker_placement_sets_subject
+    ON marker_placement_sets (subject_id);
+
+-- One dot slot of a placement set.
+CREATE TABLE IF NOT EXISTS marker_placements (
+    -- marker_placement_sets.id of the set
+    set_id             TEXT    NOT NULL REFERENCES marker_placement_sets(id),
+    -- slot name, a Marker name of the composed skeleton
+    marker_name        TEXT    NOT NULL,
+    -- position of the row in the set, from 0; the order of the markers in the composed skeleton
+    row_idx            INTEGER NOT NULL,
+    -- joint of the base skeleton the marker rides on
+    parent_joint       TEXT    NOT NULL,
+    -- centre of the observed dot in that bone's frame, metres
+    offset_x           REAL    NOT NULL,
+    offset_y           REAL    NOT NULL, -- second coordinate of that position, metres
+    offset_z           REAL    NOT NULL, -- third coordinate of that position, metres
+    -- outward direction in the bone's frame, a unit vector; all three NULL: visible from any side
+    normal_x           REAL,
+    normal_y           REAL,             -- second component of the normal, or NULL
+    normal_z           REAL,             -- third component of the normal, or NULL
+    -- the physical marker, free text such as 'flat' or 'ball'; NULL if not recorded; informative only
+    marker_type        TEXT,
+    -- 'fitted' (from footage), 'manual' (set by hand), 'nominal' (a catalog or body-model position,
+    -- not measured) or 'imported' (read from a file)
+    source             TEXT    NOT NULL CHECK (source IN ('fitted', 'manual', 'nominal', 'imported')),
+    -- 'window', 'median' (of triangulated dots) or 'rays' (least squares on camera rays); NULL unless fitted
+    fit_method         TEXT    CHECK (fit_method IN ('window', 'median', 'rays')),
+    -- 1: calibration and refit copy the row unchanged
+    locked             INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
+    -- NULL (not judged), 'accepted' or 'rejected'; a rejected row is not in the composed skeleton,
+    -- a nominal one only if accepted
+    review             TEXT    CHECK (review IN ('accepted', 'rejected')),
+    -- samples behind the fit (two-camera moments, or ray observations for 'rays'); NULL if not recorded
+    n_samples          INTEGER,
+    -- calibration windows behind the fit; NULL if not recorded
+    n_windows          INTEGER,
+    -- cameras that saw the labelled dots; 1 means the position is unverified; NULL if not recorded
+    n_cameras          INTEGER,
+    -- scatter of the samples in the bone frame, metres; NULL if not computed
+    spread_m           REAL,
+    -- reprojection error of the fit, pixels; NULL if not computed
+    rms_px             REAL,
+    -- the next best slot for the same dots, a marker name; NULL if none
+    runner_up          TEXT,
+    -- its extra cost over this slot, in the units of the calibration's cost; NULL if none
+    runner_up_margin   REAL,
+    -- 'high', 'medium' or 'low'; NULL if not rated
+    confidence         TEXT    CHECK (confidence IN ('high', 'medium', 'low')),
+    -- distance of the latest fit from a locked row's offset, metres; NULL if the row is not locked or
+    -- no fit was made
+    locked_disagreement_m REAL,
+    PRIMARY KEY (set_id, marker_name)
+);
+
+-- The labelled dots a fit used, one row per tracklet and slot: with the rows of the parent sets this
+-- says which footage a placement has seen. A set made by calibration records its range in the header
+-- and no rows; an imported set records neither.
+CREATE TABLE IF NOT EXISTS marker_fit_inputs (
+    -- marker_placement_sets.id of the fitted set
+    set_id             TEXT    NOT NULL REFERENCES marker_placement_sets(id),
+    -- detection_runs.id whose tracklet ids and frames the row refers to
+    detection_run_id   TEXT    NOT NULL,
+    -- the camera that saw the tracklet; references registry: camera_instances(id)
+    camera_instance_id TEXT    NOT NULL,
+    -- detector tracklet id, unique per detection run and camera
+    tracklet_id        INTEGER NOT NULL,
+    -- first video frame used
+    first_frame        INTEGER NOT NULL,
+    -- last video frame used, inclusive; frames between that fall in a score range were not used
+    last_frame         INTEGER NOT NULL,
+    -- slot the dots were labelled as, a marker name of the set
+    marker_name        TEXT    NOT NULL,
+    PRIMARY KEY (set_id, detection_run_id, camera_instance_id, tracklet_id, first_frame)
+);
+
+-- Rigid dot clusters a calibration found that no slot took: where missing slots, and markers worn but
+-- not in the catalog, show up.
+CREATE TABLE IF NOT EXISTS marker_unplaced_clusters (
+    -- marker_placement_sets.id of the calibration
+    set_id             TEXT    NOT NULL REFERENCES marker_placement_sets(id),
+    -- number of the cluster within the set, from 0
+    cluster_idx        INTEGER NOT NULL,
+    -- joint of the base skeleton the cluster moves with
+    parent_joint       TEXT    NOT NULL,
+    -- position in that bone's frame, metres
+    offset_x           REAL    NOT NULL,
+    offset_y           REAL    NOT NULL, -- second coordinate of that position, metres
+    offset_z           REAL    NOT NULL, -- third coordinate of that position, metres
+    -- samples behind the position
+    n_samples          INTEGER NOT NULL,
+    -- calibration windows the cluster was seen in
+    n_windows          INTEGER NOT NULL,
+    PRIMARY KEY (set_id, cluster_idx)
+);
 
 -- Hierarchical body/hand solver: one row per (run, person, skeleton group)
 -- the solver treats as its own filter pass (e.g. "main", "HandL", "HandR").

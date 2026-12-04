@@ -48,8 +48,9 @@ from posetrak.markers.autolabel import (
     check_consistency, find_switches, pair_error, pair_verdict, score_tracklets,
 )
 from posetrak.markers.bones import TIME_BUCKETS_PER_SECOND, BodyPose
-from posetrak.markers.calibrate import bone_length, nominal_placement, slots_of
+from posetrak.markers.calibrate import nominal_placement, slots_of
 from posetrak.markers.catalog import catalog_dir, load_marker_module
+from posetrak.markers.placements import Row, rows_of_markers
 from posetrak.markers.ranges import Range
 from posetrak.markers.reference import rest_bones
 from posetrak.markers.refit import refit_offset, sample_frames
@@ -77,6 +78,7 @@ class Placed:
     tracklets: int = 0      # decided tracklets with dots of the slot
     cameras: int = 0
     normal_dropped: bool = False
+    disagreement_m: float | None = None     # of a locked slot: how far the dots would put it from its row
 
 
 @dataclass(frozen=True)
@@ -388,7 +390,9 @@ class Refitter:
             counts = dict(tracklets=len({k for k, _ in units}), cameras=samples.cameras)
             saved = self.saved.get(slot)
             if slot in self.locked and saved is not None:
-                placed = Placed(saved, "locked", **counts)
+                new = self._offset(slot, samples.local, units)
+                apart = None if new is None else float(np.linalg.norm(new[0] - saved.offset))
+                placed = Placed(saved, "locked", disagreement_m=apart, **counts)
             elif (new := self._offset(slot, samples.local, units)) is None:
                 placed = None if saved is None else Placed(saved, "saved", **counts)
             else:
@@ -627,20 +631,56 @@ class Refitter:
 
 # --- setting up from files and a session -------------------------------------------------
 
+def read_rows(rows) -> tuple[dict[str, str], dict[str, SlotPlacement], frozenset]:
+    """(slot -> bone, placed slots, locked slots) of the rows of a placement set. A rejected row
+    only names its slot."""
+    slots = {r.marker_name: r.parent_joint for r in rows}
+    saved = {r.marker_name: SlotPlacement(r.marker_name, r.parent_joint, np.asarray(r.offset, float),
+                                          None if r.normal is None else np.asarray(r.normal, float))
+             for r in rows if r.review != "rejected"}
+    return slots, saved, frozenset(r.marker_name for r in rows if r.locked)
+
+
 def read_placements(*paths) -> tuple[dict[str, str], dict[str, SlotPlacement], frozenset]:
-    """(slot -> bone, placed slots, locked slots) of attachment sets or slot lists, later files
-    adding to and overriding earlier ones. An entry without an offset only names a slot."""
-    slots, saved, locked = {}, {}, set()
+    """:func:`read_rows` of attachment sets or slot lists, later files adding to and overriding
+    earlier ones. An entry without an offset only names a slot."""
+    slots, rows = {}, {}
     for path in paths:
         with open(path, encoding="utf-8") as f:
             for m in yaml.safe_load(f)["markers"]:
                 slots[m["name"]] = m["parent_joint"]
                 if m.get("offset") is not None:
-                    normal = np.asarray(m["normal"], float) if m.get("normal") else None
-                    saved[m["name"]] = SlotPlacement(m["name"], m["parent_joint"], np.asarray(m["offset"], float), normal)
-                    if m.get("locked"):
-                        locked.add(m["name"])
-    return slots, saved, frozenset(locked)
+                    rows[m["name"]] = rows_of_markers([m])[0]
+    _, saved, locked = read_rows(rows.values())
+    return slots, saved, locked
+
+
+def rows_after(result: Result, before: dict[str, Row], order) -> list[Row]:
+    """The rows of the set that a refit gives, in the slot *order*, starting from the rows *before*.
+
+    A slot the refit did not fit keeps its row. A fitted one is measured anew: it is no longer
+    accepted if it moved, and a rejection stays.
+    """
+    out = []
+    for name in order:
+        row, placed = before.get(name), result.placements.get(name)
+        if placed is None or placed.method in ("saved", "locked"):
+            if row is not None:
+                if placed is not None and placed.method == "locked":
+                    row = replace(row, locked_disagreement_m=placed.disagreement_m)
+                out.append(row)
+            continue
+        p = placed.placement
+        offset = tuple(float(v) for v in p.offset)
+        review = None if row is None else row.review
+        if review == "accepted" and not np.allclose(offset, row.offset, rtol=0, atol=1e-6):
+            review = None
+        out.append(Row(
+            marker_name=name, parent_joint=p.joint, offset=offset,
+            normal=None if p.normal is None else tuple(float(v) for v in p.normal),
+            marker_type=None if row is None else row.marker_type, source="fitted", fit_method=placed.method,
+            review=review, n_samples=placed.samples, n_cameras=placed.cameras))
+    return out
 
 
 def catalog_priors(pose: BodyPose, slots: dict[str, str]) -> dict[str, SlotPlacement]:
@@ -663,32 +703,3 @@ def max_cost_of(proposals) -> float:
     """The distance limit the passes behind *proposals* evidently assigned slots within."""
     costs = [p.cost_px for p in proposals if p.slot is not None]
     return min(float(math.ceil(max(costs))), MAX_COST_PX) if costs else MAX_COST_PX
-
-
-def attachment_yaml(result: Result, pose: BodyPose, slots: dict[str, str], calibration: dict) -> str:
-    """The refitted set as an attachment set. The footage it has seen is listed in its
-    ``calibration`` block, under ``fit_inputs``."""
-    markers = []
-    for name in slots:
-        placed = result.placements.get(name)
-        if placed is None:
-            continue
-        p = placed.placement
-        entry = {"name": name, "parent_joint": p.joint, "offset": [round(float(v), 6) for v in p.offset]}
-        try:                                      # where along the bone, for a marker on one: an object has none
-            entry.update(along=round(float(p.offset[1] / bone_length(pose, p.joint)), 4),
-                         lateral=round(float(p.offset[0]), 4), anterior=round(float(p.offset[2]), 4))
-        except KeyError:
-            pass
-        if p.normal is not None:
-            entry["normal"] = [round(float(v), 4) for v in p.normal]
-        if placed.method == "locked":
-            entry["locked"] = True
-        entry["fit"] = {"method": placed.method, "samples": placed.samples, "tracklets": placed.tracklets,
-                        "cameras": placed.cameras, "verified": placed.cameras > 1}
-        if placed.normal_dropped:
-            entry["fit"]["normal_dropped"] = True
-        markers.append(entry)
-    calibration = {**calibration, "fit_inputs": [list(r) for r in result.inputs]}
-    return yaml.safe_dump({"module": "review-refit", "requires_joints": sorted({m["parent_joint"] for m in markers}),
-                           "calibration": calibration, "markers": markers}, sort_keys=False)

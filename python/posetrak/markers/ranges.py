@@ -123,7 +123,8 @@ def shown_proposals(conn: sqlite3.Connection, detection_run_id: str, ranges: lis
     """
     rows = conn.execute(
         "SELECT proposal_set, camera_instance_id, tracklet_id, first_frame, last_frame, slot_name, cost_px,"
-        " margin_px, support, confidence, check_reason, switch_first_frame, switch_last_frame, switch_slot"
+        " margin_px, support, confidence, check_reason, switch_first_frame, switch_last_frame, switch_slot,"
+        " unsettled_previous_slot"
         " FROM dot_assignment_proposals WHERE detection_run_id=? ORDER BY created_at, rowid",
         (detection_run_id,)).fetchall()
     newest: dict[tuple[str, int], Proposal] = {}

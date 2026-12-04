@@ -79,6 +79,7 @@ its slots are that skeleton's dots, all on one joint.
 | column | holds |
 |---|---|
 | `set_id`, `marker_name` | key |
+| `row_idx` | position in the set; the order of the markers in the composed skeleton |
 | `parent_joint` | bone of the base skeleton |
 | `offset_x/y/z` | dot centre in the bone frame, metres |
 | `normal_x/y/z` | outward direction in the bone frame; all NULL: visible from any side |
@@ -149,7 +150,9 @@ is the subject of the slot (NULL without a slot). New columns: `nearest_slot` an
 `nearest_subject_id` (for a row without a slot; its distance is `cost_px`; NULL when no slot faced
 the camera), `check_reason` (why a row with a slot is not `high`: `far`, `slot_taken`,
 `may_switch`, `conflict`, `small_margin`; NULL otherwise), `switch_first_frame`,
-`switch_last_frame` and `switch_slot` (the stretch and the nearer slot, with `may_switch`).
+`switch_last_frame` and `switch_slot` (the stretch and the nearer slot, with `may_switch`), and
+`unsettled_previous_slot` (in a set saved from a review: the proposal before a change of the refit
+that nobody had decided about, empty for none; NULL without such a change).
 
 `dot_tracklet_screens`: `proposal_set`, `camera_instance_id`, `tracklet_id`, `first_frame`,
 `last_frame`, `outcome` (`too_short`, `off_mask`, `camera_skipped`, `far_from_all`),
@@ -462,10 +465,12 @@ proposals of **undecided** tracklets are recomputed.
   materially new: the same kinds of reason naming the same other dots or slots, a suspected change of
   dot moreover on overlapping frames. Distances and frame counts are not material, nor is a reason
   that went away. A new kind of reason, another dot or slot, or a different decision shows it again.
-- The result is held in memory and follows from the saved set and the decisions. "Save placements" writes it as a new set (`origin='review'`, with its fit inputs) and a
-  proposal set, and closing the view with unsaved changes offers to save. While the session does not
-  store placement sets, it writes an attachment set file and a proposal set, and the file is given to
-  the next review as `--placements`. Freezing and tracking offer to save once the view starts them.
+- The result is held in memory and follows from the saved set and the decisions. "Save placements"
+  writes it as a new set (`origin='review'`, with its fit inputs) and a proposal set, and closing the
+  view with unsaved changes offers to save. A review starts from the newest set of its subject. The
+  changed entries still unsettled at saving are stored with the proposals
+  (`unsettled_previous_slot`) and listed again; settled ones are not. Freezing and tracking offer to
+  save once the view starts them.
 
 The pose run is not recalculated by this: the refit moves markers on a given skeleton motion. "Track
 the learn ranges with these decisions" is an explicit, slower step that gives a better pose run to

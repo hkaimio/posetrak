@@ -26,6 +26,7 @@ class Data(ReviewData):
         _migrate_session_v85_to_v86(self.conn)
         _migrate_session_v86_to_v87(self.conn)
         _migrate_session_v88_to_v89(self.conn)
+        self.conn.execute("ALTER TABLE dot_assignment_proposals ADD COLUMN unsettled_previous_slot TEXT")
         self.trial_id, self.detection_run_id = "trial", "det"
         self.tracklets = {}
         for cam, tid, first, last, slot, confidence in tracklets:

@@ -434,6 +434,7 @@ def test_edits_round_trip_through_the_session_tables():
     _migrate_session_v85_to_v86(conn)
     _migrate_session_v86_to_v87(conn)
     _migrate_session_v88_to_v89(conn)
+    conn.execute("ALTER TABLE dot_assignment_proposals ADD COLUMN unsettled_previous_slot TEXT")
     stored = [Proposal("c", 1, 0, 9, None, 99.0, 0.0, "alone", "none"),
               Proposal("c", 2, 0, 9, "a", 5.0, 20.0, "corroborated", "review", "may_switch", 3, 9, "b")]
     save_proposals(conn, "det", None, stored)
@@ -502,6 +503,7 @@ def test_export_tracklet_rules_writes_edits_after_proposals(tmp_path):
     _migrate_session_v85_to_v86(conn)
     _migrate_session_v86_to_v87(conn)
     _migrate_session_v88_to_v89(conn)
+    conn.execute("ALTER TABLE dot_assignment_proposals ADD COLUMN unsettled_previous_slot TEXT")
     conn.execute("CREATE TABLE camera_instances (id TEXT PRIMARY KEY, label TEXT)")
     conn.execute("INSERT INTO camera_instances VALUES ('cam-uuid', 'gopro_1')")
     save_proposals(conn, "det", None, [Proposal("cam-uuid", 1, 0, 9, "wrist", 5.0, 20.0, "alone", "high"),

@@ -104,5 +104,11 @@ def _capture(conn, p, number):
         row(conn, "dot_assignment_edits", id=f"{p}-dot{suffix}", trial_id=trial, detection_run_id=detection,
             subject_id=person, kind="reject")
         row(conn, "dot_flag_dismissals", id=f"{p}-flag{suffix}", trial_id=trial, detection_run_id=detection)
+        placed = f"{p}-places{suffix}"
+        row(conn, "marker_placement_sets", id=placed, subject_id=person, origin="review", detection_run_id=detection,
+            pose_run_id=run, seg_quality_run_id=seg, seg_revision=0, parent_id=f"{p}-places" if suffix else None)
+        row(conn, "marker_placements", set_id=placed, marker_name="m", source="fitted")
+        row(conn, "marker_fit_inputs", set_id=placed, detection_run_id=detection, camera_instance_id="cam")
+        row(conn, "marker_unplaced_clusters", set_id=placed)
         row(conn, "dot_review_ranges", id=f"{p}-range{suffix}", trial_id=trial, detection_run_id=detection,
             role="learn")

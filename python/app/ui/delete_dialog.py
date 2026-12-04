@@ -30,6 +30,7 @@ _MANUAL_WORK = {
     "detection_track_assignments": "assignments of tracks to persons",
     "dot_assignment_edits": "reviewed dot assignments",
     "dot_review_ranges": "dot review ranges",
+    "dot_flag_dismissals": "cleared dot review flags",
     "seg_quality_runs": "segmentations with their masks",
     "capture_segmentation_hints": "marked segmentation split points",
     "sync_anchors": "marked sync events",

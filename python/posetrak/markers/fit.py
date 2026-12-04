@@ -15,7 +15,8 @@ gives:
   slots and slots with too little data keep the saved row;
 * **proposals** for what nobody has decided, assigned and tagged as a proposal pass does
   (autolabel.py), with the slots of the decided dots already taken;
-* **flags** on decisions that disagree with the geometry. Nothing is changed by them.
+* **flags** on decisions that disagree with the geometry. Nothing is changed by them. A person can
+  dismiss one; whether a dismissal still holds for a later flag is :func:`still_dismissed`.
 
 Only decisions made on a tracklet (``one``, ``carried`` or from before the method was recorded)
 feed the fit, never bulk acceptances, proposals or anything else a program produced. Frames inside
@@ -88,11 +89,29 @@ class Flag:
     last_frame: int
     slot: str
     reasons: tuple[tuple[str, str], ...]     # (twice | rays | far | switch, evidence)
+    # What the reasons say, without measured amounts: (twice | rays, "camera#tracklet" of the other
+    # dot), (far, the nearer slot), (switch, the nearer slot, first frame, last frame).
+    about: tuple[tuple, ...] = ()
 
     @property
     def id(self) -> tuple:
         """Stays the same as long as the decision does, so that a dismissal holds."""
         return self.camera_id, self.tracklet_id, self.first_frame, self.slot
+
+
+def still_dismissed(flag: Flag, dismissals) -> bool:
+    """Whether *flag* says nothing materially new beyond what was dismissed on its decision.
+
+    *dismissals* are objects with ``flag_id`` and ``about``; those of the flag's decision count
+    together. The flag stays dismissed while each thing it says has been said by one of them: the
+    same kind of reason naming the same other dot or slot, a switch moreover on overlapping frames.
+    Distances, frame counts and the bounds of a switch that moved but still overlaps are not
+    material, nor is a reason that went away. A new kind of reason, another dot or another slot is.
+    """
+    seen = [a for d in dismissals if d.flag_id == flag.id for a in d.about]
+    return bool(seen) and all(
+        any(tuple(a[:2]) == tuple(b[:2]) and (a[0] != "switch" or (a[2] <= b[3] and b[2] <= a[3])) for b in seen)
+        for a in flag.about)
 
 
 @dataclass
@@ -511,6 +530,7 @@ class Refitter:
     def _flags(self, decided, switched, fitted, table: _Table) -> list[Flag]:
         sync, svids = self.sync, self.clock.svid_by_cam
         reasons: dict[int, list[tuple[str, str]]] = defaultdict(list)
+        about: dict[int, list[tuple]] = defaultdict(list)
         by_slot: dict[str, list[int]] = defaultdict(list)
         for i, (u, _) in enumerate(decided):
             by_slot[u.slot].append(i)
@@ -519,6 +539,9 @@ class Refitter:
             u, s = decided[i]
             t0, t1 = self._time(u.key, s.first_frame), self._time(u.key, s.last_frame)
             return f"{self.clock.labels.get(u.key[0], u.key[0])} #{u.key[1]} ({t0:.2f}-{t1:.2f} s)"
+
+        def ref(i: int) -> str:
+            return "{}#{}".format(*decided[i][0].key)
 
         for slot, members in by_slot.items():
             meets: dict[int, int] = defaultdict(int)
@@ -532,6 +555,7 @@ class Refitter:
                             for x, y in ((i, j), (j, i)):
                                 reasons[x].append(("twice", f"{name(y)} holds {slot} in this camera at the same "
                                                             f"time ({common} frames)"))
+                                about[x].append(("twice", ref(y)))
                         continue
                     error = pair_error(a, b, table, svids, sync, self._pairs)
                     verdict = pair_verdict(error)
@@ -545,21 +569,25 @@ class Refitter:
                     text = ", ".join(f"{name(y)} by {e:.0f} px" for e, y in sorted(found)[:3])
                     reasons[i].append(("rays", f"its rays do not meet those of {slot} in {text}"
                                                f"; they meet {meets[i]} others"))
+                    about[i] += [("rays", ref(y)) for _, y in found]
         for i, (u, s) in enumerate(decided):
             far = self._far(u, s, fitted, table)
             if far:
-                reasons[i].append(("far", far))
+                reasons[i].append(("far", far[0]))
+                about[i].append(("far", far[1]))
             if switched[i] is not None:
                 first, last, other = switched[i]
                 reasons[i].append(("switch", f"clearly nearer {self.names[other]} during "
                                              f"{self._time(u.key, first):.2f}-{self._time(u.key, last):.2f} s "
                                              f"(frames {first}-{last}): may change dots"))
+                about[i].append(("switch", self.names[other], int(first), int(last)))
         return sorted((Flag(*decided[i][0].key, decided[i][0].first, decided[i][0].last, decided[i][0].slot,
-                            tuple(r)) for i, r in reasons.items()),
+                            tuple(r), tuple(about[i])) for i, r in reasons.items()),
                       key=lambda f: (-len(f.reasons), f.camera_id, f.first_frame))
 
-    def _far(self, u: _Unit, s: TrackletScore, fitted, table: _Table) -> str | None:
-        """Whether the dot lies far from its slot placed without it, and clearly nearer another."""
+    def _far(self, u: _Unit, s: TrackletScore, fitted, table: _Table) -> tuple[str, str] | None:
+        """(evidence, the nearer slot) if the dot lies far from its slot placed without it, and clearly
+        nearer another."""
         used, samples = fitted.get(u.slot, ([], None))
         rest = [x for x in used if x[0] != u.key]
         cache = u.slot, u.key
@@ -593,8 +621,8 @@ class Refitter:
         best = int(others.argmin())
         if others[best] >= self.limits.sure_px or own <= FAR_RATIO * others[best]:
             return None
-        return (f"{own:.0f} px from {u.slot} placed without it, {others[best]:.0f} px from "
-                f"{self.names[placed[best]]}")
+        other = self.names[placed[best]]
+        return f"{own:.0f} px from {u.slot} placed without it, {others[best]:.0f} px from {other}", other
 
 
 # --- setting up from files and a session -------------------------------------------------

@@ -758,6 +758,35 @@ CREATE TABLE IF NOT EXISTS dot_review_ranges (
 CREATE INDEX IF NOT EXISTS idx_dot_review_ranges_lookup
     ON dot_review_ranges (trial_id, detection_run_id);
 
+-- Flags of a dot review that a person has cleared: a row says that what the review flagged about a
+-- decision (geometry disagreeing with it) is no cause for concern. Written by the review
+-- ('Clear flag'), removed by 'Restore' or undo; the decision itself is not touched. The rows of a
+-- decision count together: its flag stays hidden while it says nothing that none of them records.
+CREATE TABLE IF NOT EXISTS dot_flag_dismissals (
+    -- unique id of the dismissal (generate_id)
+    id                 TEXT    PRIMARY KEY,
+    -- the trial of the review
+    trial_id           TEXT    NOT NULL REFERENCES trials(id),
+    -- the detection run whose tracklet ids the row refers to
+    detection_run_id   TEXT    NOT NULL REFERENCES detection_runs(id),
+    -- the camera that saw the tracklet; references registry: camera_instances(id)
+    camera_instance_id TEXT    NOT NULL,
+    -- detector tracklet id, unique per detection run and camera
+    tracklet_id        INTEGER NOT NULL,
+    -- first video frame of the decided stretch of the tracklet that was flagged
+    first_frame        INTEGER NOT NULL,
+    -- marker name decided on that stretch; a stretch decided differently is flagged anew
+    slot_name          TEXT    NOT NULL,
+    -- what the flag said when cleared, a JSON list of ["twice" | "rays", "camera id#tracklet id" of
+    -- the other dot], ["far", nearer marker name] and ["switch", nearer marker name, first frame,
+    -- last frame]
+    reasons_json       TEXT    NOT NULL,
+    -- UTC time the flag was cleared
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dot_flag_dismissals_lookup
+    ON dot_flag_dismissals (trial_id, detection_run_id);
+
 -- Hierarchical body/hand solver: one row per (run, person, skeleton group)
 -- the solver treats as its own filter pass (e.g. "main", "HandL", "HandR").
 -- Every stage read-modify-writes the same tracking_results/

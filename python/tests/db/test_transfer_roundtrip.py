@@ -31,6 +31,9 @@ VALUES = {
     "dot_assignment_edits": {"kind": "assign", "method": "one"},
     "tracking_runs": {"status": "complete"},
     "dot_review_ranges": {"role": "learn"},
+    "marker_placement_sets": {"origin": "import"},
+    "marker_placements": {"source": "imported", "fit_method": "rays", "locked": 0, "review": "accepted",
+                          "confidence": "high"},
     "tracking_run_stages": {"status": "complete"},
     "recording_chapters": {"position": 0, "global_first": 0, "global_end": 2},
     "recording_boundary_verifications": {

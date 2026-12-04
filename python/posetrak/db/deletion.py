@@ -97,6 +97,8 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Delete("dot_assignment_edits", "detection_run_id"),
         _Delete("dot_review_ranges", "detection_run_id"),
         _Delete("dot_flag_dismissals", "detection_run_id"),
+        _Delete("marker_fit_inputs", "detection_run_id"),
+        _Unlink("marker_placement_sets", "detection_run_id"),
         _Delete("frame_cache_entries", "detection_run_id"),
         _Delete("run_progress", "run_id"),
     ),
@@ -118,10 +120,12 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Delete("tracking_run_stages", "run_id"),
         _Delete("run_progress", "run_id"),
         _Unlink("dot_assignment_proposals", "pose_run_id"),
+        _Unlink("marker_placement_sets", "pose_run_id"),
     ),
     "seg_quality_runs": (
         _Unlink("detection_runs", "seg_quality_run_id", ("seg_revision",)),
         _Unlink("tracking_run_persons", "seg_quality_run_id", ("seg_mask_label", "seg_revision")),
+        _Unlink("marker_placement_sets", "seg_quality_run_id", ("seg_revision",)),
         _Delete("seg_masks", "seg_quality_run_id"),
         _Delete("seg_mask_revisions", "seg_quality_run_id"),
         _Delete("seg_quality_run_subjects", "seg_quality_run_id"),
@@ -177,6 +181,13 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Unlink("tracking_run_persons", "subject_id"),
         _Unlink("dot_assignment_proposals", "subject_id"),
         _Unlink("dot_assignment_edits", "subject_id"),
+        _Delete("marker_placement_sets", "subject_id"),
+    ),
+    "marker_placement_sets": (
+        _Delete("marker_placements", "set_id"),
+        _Delete("marker_fit_inputs", "set_id"),
+        _Delete("marker_unplaced_clusters", "set_id"),
+        _Unlink("marker_placement_sets", "parent_id"),
     ),
 }
 

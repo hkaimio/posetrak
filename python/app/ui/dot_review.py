@@ -24,8 +24,9 @@ those of the set pinned on it and "accept all high" does nothing (posetrak.marke
 
 After a decision the slots' places are refitted in the background from the decisions so far and
 the proposals of undecided tracklets are recomputed (posetrak.markers.fit), starting from the
-placements of --placements, by default the offsets of ATTACHMENT.yaml; without any offset there
-is nothing to refit. Labels are never copied from one camera to another. The selected tracklet
+newest placement set of the reviewed subject in the session (posetrak.markers.placements). Without
+one, or with --placements PLACED.yaml, it starts from that file, by default the offsets of
+ATTACHMENT.yaml; without any offset there is nothing to refit. Labels are never copied from one camera to another. The selected tracklet
 keeps its proposal until another one is selected.
 
 A bar whose proposed slot changed has a dot in its corner until it is settled (hover: what it
@@ -43,8 +44,9 @@ clearing is stored in the session, and the flag comes back only if it says somet
 new (posetrak.markers.fit.still_dismissed). Cleared ones are listed last, with "Restore".
 
 Inside a score range nothing
-updates and its decisions feed no refit. "Save placements" writes an attachment set file and a
-new proposal set; the refit itself is not stored.
+updates and its decisions feed no refit. "Save placements" writes the refitted placements as a new
+placement set, with the skeleton composed from it, and a new proposal set. The proposals keep what
+was still to be settled, so that "Changed" lists it again when the review is opened on them.
 
 A tracklet that changes from one dot to another is split at the playhead; its parts are
 separate bars, and keys act on the part under the playhead.
@@ -97,7 +99,7 @@ import yaml
 from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QTableWidget,
     QTableWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
@@ -108,6 +110,7 @@ from posetrak.db.db import resolve_id_prefix
 from posetrak.markers import fit
 from posetrak.markers.bones import BodyPose
 from posetrak.markers.catalog import catalog_dir, load_marker_module
+from posetrak.markers.placements import base_of, load_set, newest_set, rows_of_markers, same_bones, write_set
 from posetrak.markers.ranges import Range, RunClock, add_range, load_ranges, progress, remove_range, shown_proposals
 from posetrak.markers.reference import from_reference, rest_bones
 from posetrak.markers.review import (
@@ -233,6 +236,9 @@ class ReviewData:
     dismissals: list = []                      # the stored FlagDismissals of the review
     attachment: str | None = None
     placements: str | None = None
+    subject_id: str | None = None              # capture_subjects.id of whose markers are reviewed
+    placement_set: str | None = None           # the set the review started from; None: from files
+    rows: dict = {}                            # slot -> placements.Row the review started from
 
     def __init__(self, conn, trial_id: str, detection_run_id: str, attachment: str,
                  placements: str | None = None) -> None:
@@ -242,12 +248,11 @@ class ReviewData:
         self.svid_by_cam, self.labels = self.clock.svid_by_cam, self.clock.labels
         self.videos = {r["camera_instance_id"]: r["file_path"]
                        for r in conn.execute("SELECT camera_instance_id, file_path FROM capture_videos WHERE shot_id=?", (shot_id,))}
-        markers = yaml.safe_load(open(attachment, encoding="utf-8"))["markers"]
         self.attachment, self.placements = attachment, placements
-        if placements:                         # a slot only the placements name can be assigned too
-            listed = {m["name"] for m in markers}
-            markers += [m for m in yaml.safe_load(open(placements, encoding="utf-8"))["markers"] if m["name"] not in listed]
-        self.changed = {}
+        self.subject_id = self._subject()
+        if placements is None and self.subject_id is not None:
+            self.placement_set = newest_set(conn, self.subject_id)
+        markers = self._markers()
         self.dismissals = load_flag_dismissals(conn, trial_id, detection_run_id)
         self.groups: dict[str, list[str]] = {}
         for m in markers:
@@ -267,8 +272,49 @@ class ReviewData:
             self.tracklets[cam] = {tid: Tracklet(cam, tid, p.first_frame, p.last_frame, found.get(tid, {}), p)
                                    for tid, p in mine.items()}
         self._load_edits()
+        self.changed = self._saved_changes()
         # one entry per action: steps ("add"|"remove", Edit) or ("dismiss"|"restore", FlagDismissal)
         self.undo: list[list[tuple[str, Edit | FlagDismissal]]] = []
+
+    def _markers(self) -> list[dict]:
+        """The entries of the slot list, overridden and extended by the placements the review starts
+        from; sets :attr:`rows` to those placements."""
+        def read(path):
+            with open(path, encoding="utf-8") as f:
+                return yaml.safe_load(f)["markers"]
+
+        listed = {m["name"]: m for m in read(self.attachment)}
+        if self.placement_set is not None:
+            rows = load_set(self.conn, self.placement_set)[1]
+        else:
+            found = {**listed, **({m["name"]: m for m in read(self.placements)} if self.placements else {})}
+            listed = {**found, **listed}       # a slot only the placements name can be assigned too
+            rows = rows_of_markers([m for m in found.values() if m.get("offset") is not None])
+        self.rows = {r.marker_name: r for r in rows}
+        for r in rows:
+            listed[r.marker_name] = {"name": r.marker_name, "parent_joint": r.parent_joint, "offset": list(r.offset)}
+        return list(listed.values())
+
+    def _subject(self) -> str | None:
+        """The one subject of the pose run behind the proposals, else of the proposals; None if
+        neither names exactly one."""
+        for query, key in (("SELECT DISTINCT subject_id FROM tracking_run_persons WHERE run_id=?", self.pose_run()),
+                           ("SELECT DISTINCT subject_id FROM dot_assignment_proposals WHERE detection_run_id=?",
+                            self.detection_run_id)):
+            found = [r[0] for r in self.conn.execute(query, (key,)) if r[0] is not None]
+            if len(found) == 1:
+                return found[0]
+        return None
+
+    def _saved_changes(self) -> dict:
+        """The changes that were unsettled when the stored proposals were saved, and still are."""
+        out = {}
+        for key, p in self.stored.items():
+            t = self.tracklets[key[0]][key[1]]
+            if (p.unsettled_previous_slot is not None and not self.in_score_range(t, (t.first_frame, t.last_frame))
+                    and not all(self.decided(t, part) for part in self.parts_of(t))):
+                out[key] = Change(p.unsettled_previous_slot or None, p.slot)
+        return out
 
     def _load_edits(self) -> None:
         self.edits: dict[tuple[str, int], list[Edit]] = {}
@@ -302,27 +348,44 @@ class ReviewData:
     # --- the refit -------------------------------------------------------------------------
 
     def refitter(self) -> fit.Refitter:
-        """The refit of this review, from the placements given or the offsets of the slot list.
+        """The refit of this review, from the placements it started from.
 
         Raises
         ------
         ValueError
-            Without any placed slot, or without a pose run behind the proposals.
+            Without any placed slot, without a pose run behind the proposals, or if that run's
+            skeleton has other bones than the placements are expressed in.
         """
-        slots, saved, locked = self._placement_files()
+        slots, saved, locked = self._placements()
         if not saved:
-            raise ValueError("no slot has an offset: start with --placements PLACED.yaml to refit while reviewing")
+            raise ValueError("no slot has an offset: import placements (posetrak markers import) or start with "
+                             "--placements PLACED.yaml to refit while reviewing")
         pose_run = self.pose_run()
         if pose_run is None:
             raise ValueError("the proposals do not say which pose run they came from")
+        if self.placement_set is not None:
+            base = load_set(self.conn, self.placement_set)[0].base_skeleton_id
+            if not same_bones(self.conn, base, self._pose_skeleton(pose_run)):
+                raise ValueError(f"placement set {self.placement_set[:8]} is expressed in other bones than "
+                                 "those of the pose run behind the proposals")
         pose = BodyPose(self.conn, pose_run)
         shot = self.conn.execute("SELECT capture_id FROM trials WHERE id=?", (self.trial_id,)).fetchone()[0]
         tracklets = {(c, i): (self.stored[c, i], t.frames) for c, mine in self.tracklets.items() for i, t in mine.items()}
         return fit.Refitter(self.clock, load_camera_states(self.conn, shot), pose, tracklets, slots, saved,
                             fit.catalog_priors(pose, slots), locked=locked, max_cost=fit.max_cost_of(self.stored.values()))
 
-    def _placement_files(self):
-        return fit.read_placements(self.attachment, *([self.placements] if self.placements else []))
+    def _placements(self):
+        """(slot -> bone, placed slots, locked slots) the review starts from."""
+        slots = {m["name"]: m["parent_joint"] for m in self._markers()}
+        placed, saved, locked = fit.read_rows(self.rows.values())
+        return {**slots, **placed}, saved, locked
+
+    def _pose_skeleton(self, pose_run: str) -> str:
+        """The skeleton of the reviewed subject in the pose run."""
+        row = self.conn.execute(
+            "SELECT COALESCE((SELECT skeleton_id FROM tracking_run_persons WHERE run_id=r.id AND subject_id=?),"
+            " r.skeleton_id) FROM tracking_runs r WHERE r.id=?", (self.subject_id, pose_run)).fetchone()
+        return row[0]
 
     def pose_run(self) -> str | None:
         row = self.conn.execute("SELECT pose_run_id FROM dot_assignment_proposals WHERE detection_run_id=?"
@@ -427,8 +490,10 @@ class ReviewData:
             self._propose(key, self.refit.proposals[key])
 
     def drop_refit(self, held: tuple[str, int] | None = None) -> None:
-        """Back to the stored proposals, except on the tracklet *held*. Settled changes stay listed."""
-        self.changed = {k: c for k, c in self.changed.items() if self.settled_as(k) is not None}
+        """Back to the stored proposals, except on the tracklet *held*. Settled changes stay listed, as
+        do those the stored proposals were saved with."""
+        self.changed = {**self._saved_changes(),
+                        **{k: c for k, c in self.changed.items() if self.settled_as(k) is not None}}
         for key, p in self.stored.items():
             if key != held:
                 self.tracklets[key[0]][key[1]].proposal = p
@@ -468,20 +533,41 @@ class ReviewData:
         if gone:
             self.undo.append([("restore", d) for d in gone])
 
-    def save_refit(self, path: str) -> str:
-        """Write the refitted placements as an attachment set at *path* and the proposals as a new
-        proposal set of the detection run, whose id is returned."""
+    def save_refit(self, held: tuple[str, int] | None = None) -> tuple[str, str]:
+        """Write the refitted placements as a new placement set and the proposals as a new proposal
+        set of the detection run; returns both ids. *held* is the tracklet whose refitted proposal
+        is not on screen yet (see :meth:`apply_refit`).
+
+        Raises
+        ------
+        ValueError
+            If the session does not say whose markers these are or on which bones.
+        """
         pose_run, result = self.pose_run(), self.refit
-        slots = self._placement_files()[0]
-        calibration = {
-            "source": "refit during dot review", "trial": self.trial_id, "detection_run": self.detection_run_id,
-            "pose_run": pose_run, "saved_set": str(self.placements or self.attachment),
-            "ranges": [[r.name, r.role, r.time_start_s, r.time_end_s] for r in self.ranges],
-        }
-        text = fit.attachment_yaml(result, BodyPose(self.conn, pose_run), slots, calibration)
-        Path(path).write_text(text, encoding="utf-8")
-        rows = [result.proposals.get((c, i), t.proposal) for c, mine in self.tracklets.items() for i, t in mine.items()]
-        return save_proposals(self.conn, self.detection_run_id, pose_run, rows)
+        if self.subject_id is None:
+            raise ValueError("neither the pose run nor the proposals say which person or object this is")
+        if self.placement_set is not None:
+            base = load_set(self.conn, self.placement_set)[0].base_skeleton_id
+        else:
+            base = base_of(self.conn, self._pose_skeleton(pose_run), self.subject_id)
+        set_id = write_set(
+            self.conn, self.subject_id, "review", base,
+            fit.rows_after(result, self.rows, self._placements()[0]),
+            name=f"review {datetime.now():%Y-%m-%d %H:%M:%S}", parent_id=self.placement_set, pose_run_id=pose_run,
+            detection_run_id=self.detection_run_id, fit_inputs=result.inputs)
+        rows = []
+        for cam, mine in self.tracklets.items():
+            for tid, t in mine.items():
+                p, change = result.proposals.get((cam, tid), t.proposal), self.changed.get((cam, tid))
+                previous = None
+                if change is not None and self.settled_as((cam, tid)) is None:
+                    previous = change.previous or ""
+                elif (cam, tid) == held and not all(self.decided(t, part) for part in self.parts_of(t)):
+                    previous = t.proposal.slot or ""
+                if previous == (p.slot or ""):
+                    previous = None
+                rows.append(replace(p, unsettled_previous_slot=previous))
+        return set_id, save_proposals(self.conn, self.detection_run_id, pose_run, rows)
 
     def edits_by_key(self) -> dict:
         """A snapshot of the edits by (camera, tracklet id)."""
@@ -1206,7 +1292,7 @@ class ReviewWindow(QMainWindow):
         refit_bar = QHBoxLayout()
         self.refit_box = QCheckBox("refit while reviewing")
         self.changed_btn, self.flags_btn = QPushButton(), QPushButton()
-        self.clear_btn, self.save_btn = QPushButton("Clear settled"), QPushButton("Save placements…")
+        self.clear_btn, self.save_btn = QPushButton("Clear settled"), QPushButton("Save placements")
         self.refit_label = QLabel()
         for w in (self.refit_box, self.changed_btn, self.flags_btn, self.clear_btn, self.save_btn):
             w.setFocusPolicy(Qt.NoFocus)
@@ -1597,23 +1683,18 @@ class ReviewWindow(QMainWindow):
         self._flags_changed()
 
     def save_placements(self) -> bool:
-        """Ask where to write the attachment set, write it and store the proposals; False if not done."""
+        """Store the refitted placements and proposals; False if not done."""
         if self.data.refit is None:
-            return False
-        folder = Path(self.data.placements or self.data.attachment).parent
-        name = f"placements-review-{datetime.now():%Y%m%d-%H%M%S}.yaml"
-        path, _ = QFileDialog.getSaveFileName(self, "Save placements", str(folder / name), "Attachment set (*.yaml)")
-        if not path:
             return False
         running = " A refit was still running: the last decisions are not in them." if self.refit_thread else ""
         try:
-            proposal_set = self.data.save_refit(path)
-        except (OSError, sqlite3.Error) as error:
+            set_id, proposal_set = self.data.save_refit(self.held)
+        except (ValueError, OSError, sqlite3.Error) as error:
             QMessageBox.warning(self, "Save placements", str(error))
             return False
         self.unsaved = bool(running)
-        self.hint.setText(f"Wrote {path} and proposal set {proposal_set[:8]}. Placement sets are not stored in "
-                          f"the session yet: give the file as --placements to go on from it.{running}")
+        self.hint.setText(f"Saved placement set {set_id[:8]} and proposal set {proposal_set[:8]}; the next review "
+                          f"starts from them.{running}")
         return True
 
     def _refresh_status(self) -> None:

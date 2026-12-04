@@ -155,6 +155,13 @@ COLUMN_EXCEPTIONS = {
         "dot_assignment_edits",
         "carried_from_id",
     ): "Provenance of a carried decision: an edit of another detection run, which may be removed or not copied.",
+    **{("marker_placement_sets", column):
+       "Provenance of a placement set, not followed: it is carried when the scope holds the row."
+       for column in ("parent_id", "pose_run_id", "detection_run_id", "seg_quality_run_id")},
+    ("marker_fit_inputs", "detection_run_id"):
+        "Rows are carried with their detection run as well as their set; they do not pull the run in.",
+    ("marker_placement_sets", "truth_id"): "No table of truth sets exists yet; the column is always NULL.",
+    ("marker_fit_inputs", "tracklet_id"): "Detection-run/camera-local candidate tracklet, not a global row ID.",
     (
         "tracker_configs",
         "active_joint_groups",

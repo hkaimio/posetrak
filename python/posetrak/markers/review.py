@@ -58,6 +58,9 @@ class Proposal:
     switch_first_frame: int | None = None     # the stretch sitting on another slot, if there is one
     switch_last_frame: int | None = None
     switch_slot: str | None = None            # the nearer slot in that stretch
+    # saved from a review whose refit had changed this proposal with nobody having decided: the slot
+    # before, "" for none
+    unsettled_previous_slot: str | None = None
 
 
 def save_proposals(conn: sqlite3.Connection, detection_run_id: str, pose_run_id: str | None,
@@ -68,11 +71,12 @@ def save_proposals(conn: sqlite3.Connection, detection_run_id: str, pose_run_id:
     conn.executemany(
         "INSERT INTO dot_assignment_proposals (id, detection_run_id, subject_id, camera_instance_id, tracklet_id,"
         " first_frame, last_frame, slot_name, cost_px, margin_px, support, confidence, pose_run_id, proposal_set,"
-        " check_reason, switch_first_frame, switch_last_frame, switch_slot)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " check_reason, switch_first_frame, switch_last_frame, switch_slot, unsettled_previous_slot)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [(str(uuid.uuid4()), detection_run_id, subject_id, r.camera_id, r.tracklet_id, r.first_frame, r.last_frame,
           r.slot, r.cost_px, r.margin_px, r.support, r.confidence, pose_run_id, proposal_set,
-          r.check_reason, r.switch_first_frame, r.switch_last_frame, r.switch_slot) for r in rows])
+          r.check_reason, r.switch_first_frame, r.switch_last_frame, r.switch_slot,
+          r.unsettled_previous_slot) for r in rows])
     conn.commit()
     return proposal_set
 
@@ -87,7 +91,8 @@ def load_proposals(conn: sqlite3.Connection, detection_run_id: str, proposal_set
         proposal_set = row[0]
     return [Proposal(*r) for r in conn.execute(
         "SELECT camera_instance_id, tracklet_id, first_frame, last_frame, slot_name, cost_px, margin_px,"
-        " support, confidence, check_reason, switch_first_frame, switch_last_frame, switch_slot"
+        " support, confidence, check_reason, switch_first_frame, switch_last_frame, switch_slot,"
+        " unsettled_previous_slot"
         " FROM dot_assignment_proposals WHERE proposal_set=?", (proposal_set,))]
 
 

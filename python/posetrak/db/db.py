@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 24
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 90
+SESSION_SCHEMA_VERSION: Final[int] = 91
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1132,6 +1132,20 @@ def _migrate_session_v89_to_v90(conn: sqlite3.Connection) -> None:
     v90 adds dot_flag_dismissals (cleared flags of a dot review). See 050_dot_flag_dismissals.sql.
     """
     conn.executescript((_DB_DIR / "migrations" / "050_dot_flag_dismissals.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_session_v90_to_v91(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 90 to 91.
+
+    v91 adds the marker placement sets, capture_objects.default_skeleton_id and
+    dot_assignment_proposals.unsettled_previous_slot. See 051_marker_placement_sets.sql.
+    """
+    sql = (_DB_DIR / "migrations" / "051_marker_placement_sets.sql").read_text(encoding="utf-8")
+    for table, column in (("capture_objects", "default_skeleton_id"),
+                          ("dot_assignment_proposals", "unsettled_previous_slot")):
+        if column in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+            sql = sql.replace(f"ALTER TABLE {table} ADD COLUMN {column} TEXT;", "")
+    conn.executescript(sql)
 
 
 def _migrate_registry_v22_to_v23(conn: sqlite3.Connection) -> None:
@@ -3323,6 +3337,9 @@ def open_session(
         actual = 89
     if actual == 89:
         _migrate_session_v89_to_v90(conn)
+        actual = 90
+    if actual == 90:
+        _migrate_session_v90_to_v91(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

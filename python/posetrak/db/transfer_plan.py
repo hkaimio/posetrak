@@ -137,6 +137,11 @@ CHILDREN = (
     ("dot_review_ranges", "trial_id", "trials", "id"),
     ("dot_flag_dismissals", "detection_run_id", "detection_runs", "id"),
     ("dot_flag_dismissals", "trial_id", "trials", "id"),
+    ("marker_placement_sets", "subject_id", "capture_subjects", "id"),
+    ("marker_placements", "set_id", "marker_placement_sets", "id"),
+    ("marker_fit_inputs", "set_id", "marker_placement_sets", "id"),
+    ("marker_fit_inputs", "detection_run_id", "detection_runs", "id"),
+    ("marker_unplaced_clusters", "set_id", "marker_placement_sets", "id"),
 )
 SOFT_PARENTS = (
     ("camera_recordings", "camera_instance_id", "camera_instances"),
@@ -177,6 +182,11 @@ SOFT_PARENTS = (
     ("pose_observations", "detection_run_id", "detection_runs"),
     ("sequence_persons", "subject_id", "capture_subjects"),
     ("seg_quality_run_subjects", "subject_id", "capture_subjects"),
+    ("capture_objects", "default_skeleton_id", "skeletons"),
+    ("marker_placement_sets", "subject_id", "capture_subjects"),
+    ("marker_placement_sets", "base_skeleton_id", "skeletons"),
+    ("marker_placement_sets", "skeleton_id", "skeletons"),
+    ("marker_fit_inputs", "camera_instance_id", "camera_instances"),
 )
 # Row ids inside JSON columns: (child, column, path of keys, parent). None in a path
 # takes every element of a list.

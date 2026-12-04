@@ -170,8 +170,8 @@ def test_a_rigid_object_has_no_catalog_priors_and_saves_without_a_bone_length():
     pose.layout, pose._blobs = type("L", (), {"joints": []})(), [b""]
     assert fit.catalog_priors(pose, {"p": "bone"}) == {}
     result = refitter().run(edits(("a", 1, "p"), ("b", 1, "p")))
-    saved = fit.attachment_yaml(result, pose, {"p": "bone"}, {})
-    assert "offset" in saved and "along" not in saved
+    row, = fit.rows_after(result, {}, ["p", "q"])
+    assert row.marker_name == "p" and row.source == "fitted" and row.fit_method == "median" and row.n_cameras == 2
 
 
 class Data(ReviewData):

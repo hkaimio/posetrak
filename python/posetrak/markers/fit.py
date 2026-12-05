@@ -14,7 +14,11 @@ gives:
   it would hide the slot from cameras that evidently see it. Slots without labelled dots, locked
   slots and slots with too little data keep the saved row;
 * **proposals** for what nobody has decided, assigned and tagged as a proposal pass does
-  (autolabel.py), with the slots of the decided dots already taken;
+  (autolabel.py), with the slots of the decided dots already taken. A tracklet proposed on a slot
+  when the review started stays on it unless another is clearly nearer
+  (:data:`~posetrak.markers.autolabel.KEEP_SLOT_PX`): between two slots a few pixels apart the
+  refitted places do not say which is right, and moving then makes about as many right
+  proposals wrong as it corrects;
 * **groups** of the tracklets without a slot (unassigned.py);
 * **flags** on decisions that disagree with the geometry. Nothing is changed by them. A person can
   dismiss one; whether a dismissal still holds for a later flag is :func:`still_dismissed`.
@@ -511,6 +515,8 @@ class Refitter:
                                                              and (e.last_frame or e.first_frame) >= s.first_frame))]
                 if forbidden:
                     s.cost[forbidden] = np.inf
+                was = ((shown or {}).get((cam, s.tracklet_id)) or self.tracklets[cam, s.tracklet_id][0]).slot
+                s.present = index.get(was)
                 nearest[s.tracklet_id] = s
             assign(found, max_cost=self.max_cost, sure_px=self.sure_px, held=held)
             scores += found

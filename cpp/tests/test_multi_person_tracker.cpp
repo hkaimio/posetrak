@@ -9,7 +9,7 @@
  * MultiPersonTracker must produce output that is bitwise-identical to
  * tracking each person through the single-person pipeline
  * (build_person_context/step_person_context/finalize_person_context, the
- * same functions run_track_from_db() itself now calls) separately.
+ * same functions MultiPersonTracker is built from) separately.
  *
  * Builds a small self-contained session DB (3 cameras, a real trackable
  * skeleton, a handful of frames of synthetic observations duplicated across
@@ -580,7 +580,7 @@ bool states_bitwise_equal(State const& a, State const& b) {
 // Shared dot-assignment phase support: the two pure helpers
 // person_context_step_window()/bucket_candidates_by_camera() the
 // step_person_context_predict()/_update() wiring depends on. The wiring
-// itself (MultiPersonTracker::run(), run_track_from_db()) is exercised
+// itself (MultiPersonTracker::run()) is exercised
 // indirectly by every other test in this file continuing to pass unchanged
 // (none of the existing fixtures have an unlabeled_points track, so
 // has_dot_track stays false and the ordinary step_person_context() path is
@@ -670,7 +670,7 @@ TEST_CASE("MultiPersonTracker Stage 1: output matches single-person path bitwise
     opts.db_path = db_path.string();
     opts.quiet = true;
 
-    // ---- Direct single-person runs (today's run_track_from_db() code path) ----
+    // ---- Direct single-person runs (the per-subject functions alone) ----
     PersonSpec spec0;
     spec0.sequence_id = "seq1";
     spec0.skeleton_id = "skel1";
@@ -694,7 +694,7 @@ TEST_CASE("MultiPersonTracker Stage 1: output matches single-person path bitwise
     specs[1] = spec0;
     specs[1].person_id = 1;
 
-    // Mirror run_multi_person_track_from_db()'s output-dir convention directly
+    // Mirror the CLI's output-dir convention directly
     // (that function lives in cli/track.cpp, not the library) so this test
     // exercises MultiPersonTracker exactly as the CLI does.
     specs[0].output_dir = out_root / "multi" / "person_0";
@@ -727,7 +727,7 @@ TEST_CASE("MultiPersonTracker Stage 1: output matches single-person path bitwise
 // ---------------------------------------------------------------------------
 // Stage 4: --smooth wires each person's independent RTS pass after the full
 // coupled forward pass (see finalize_person_context()'s smooth_output branch,
-// shared with the single-person run_track_from_db() path). Not new logic --
+// Not new logic --
 // this is a regression test confirming MultiPersonTracker::run() reaches that
 // shared code per person with each person's own output_dir.
 // ---------------------------------------------------------------------------

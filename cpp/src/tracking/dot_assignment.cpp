@@ -109,10 +109,24 @@ CostSupport CandidateOwnershipModifier::apply(DotSlotRef const& slot,
 CostSupport TrackletAssignmentModifier::apply(DotSlotRef const& slot,
                                               UnlabeledCandidate const& candidate,
                                               DotAssignmentContext const& context) const {
-    if (context.tracklet_assignments == nullptr || candidate.tracklet_id < 0)
+    if (candidate.tracklet_id < 0)
         return {};
-    auto const verdict = context.tracklet_assignments->verdict(
-        candidate.camera_id, candidate.tracklet_id, candidate.frame_idx);
+    auto const verdict_of = [&](TrackletAssignments const& rules) {
+        return rules.verdict(candidate.camera_id, candidate.tracklet_id, candidate.frame_idx);
+    };
+    TrackletVerdict verdict;
+    if (auto const it = context.tracklet_assignments.find(slot.subject_id);
+        it != context.tracklet_assignments.end())
+        verdict = verdict_of(*it->second);
+    // Keypoint tracklets are numbered apart from dot tracklets, so only a dot can be the marker
+    // another subject's rule assigns.
+    if (verdict.kind != TrackletVerdict::Kind::ASSIGNED && candidate.keypoint_idx < 0) {
+        for (auto const& [subject_id, rules] : context.tracklet_assignments) {
+            if (subject_id != slot.subject_id &&
+                verdict_of(*rules).kind == TrackletVerdict::Kind::ASSIGNED)
+                return {1.0, true};
+        }
+    }
     switch (verdict.kind) {
         case TrackletVerdict::Kind::EXCLUDED:
             return {1.0, true};
@@ -250,7 +264,8 @@ default_cost_modifiers(DotAssignmentContext const& context) {
     if (context.dot_seg_mask_enabled && !context.seg_mask_subject.empty() &&
         context.tracklet_mask_state != nullptr)
         modifiers.push_back(std::make_unique<SegmentationMaskModifier>());
-    if (context.tracklet_assignments != nullptr && !context.tracklet_assignments->empty())
+    if (std::any_of(context.tracklet_assignments.begin(), context.tracklet_assignments.end(),
+                    [](auto const& entry) { return !entry.second->empty(); }))
         modifiers.push_back(std::make_unique<TrackletAssignmentModifier>());
     return modifiers;
 }
@@ -761,8 +776,7 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     std::vector<DotAssignmentSubject> const& subjects,
     std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates_by_camera,
     TrackerConfig const& config, int frame_idx, double timestamp, AssignmentTrace* trace,
-    SegMasksByFrame const& seg_masks_by_frame, TrackletMaskState* tracklet_mask_state,
-    TrackletAssignments const* tracklet_assignments) {
+    SegMasksByFrame const& seg_masks_by_frame, TrackletMaskState* tracklet_mask_state) {
     std::vector<SubjectDotPredictions> predictions;
     predictions.reserve(subjects.size());
     PrevDotPositions prev_positions;
@@ -852,7 +866,10 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     context.seg_mask_subject = std::move(seg_mask_subject);
     context.seg_masks_by_frame = seg_masks_by_frame;
     context.tracklet_mask_state = tracklet_mask_state;
-    context.tracklet_assignments = tracklet_assignments;
+    for (auto const& subject : subjects) {
+        if (subject.tracklet_assignments != nullptr)
+            context.tracklet_assignments[subject.subject_id] = subject.tracklet_assignments;
+    }
     // Fundamental matrices are pure geometry from the calibrated cameras, so any
     // subject's own Tracker gives the same answer -- same "first subject" precedent
     // as streak_k_state above (every dot-bearing subject here is assumed built

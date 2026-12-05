@@ -974,310 +974,77 @@ static void mark_runs_failed(std::string const& db_path, std::vector<std::string
     }
 }
 
-static int run_track_from_db(
-    std::string const& db_path, std::string const& sequence_id, std::string const& skeleton_id,
-    std::string const& config_id, std::string const& output_dir, bool verbose, bool quiet,
-    bool smooth_output, bool debug_output, bool debug_init, double min_confidence, int person_id,
-    std::vector<std::string> const& active_joint_groups,
-    double override_start_time = std::numeric_limits<double>::quiet_NaN(),
-    double override_end_time = std::numeric_limits<double>::quiet_NaN(),
-    std::optional<Eigen::Vector3d> const& seed_position = std::nullopt,
-    int trace_assignment_start = -1, int trace_assignment_end = -1,
-    std::string const& seg_run_id = "", int seg_mask_label = 0,
-    std::string const& tracklet_assignments_path = "", int seg_revision = -1,
-    std::string const& kp_choice_model_path = "", double kp_confidence_scale = 5.0,
-    std::string const& kp_choice_dump_path = "", std::string const& sync_config_id = "") {
+// Run the tracker on one or several subjects of a session DB, stepped together so that they share
+// one dot assignment, and with it any cross-subject coupling their configs ask for -- see
+// docs/roadmap/features/error-improvements/phase5-cross-person-plan.md. Each spec names its own
+// output directory.
+static int run_track_from_db(std::vector<PersonSpec> const& specs, BuildPersonContextOptions opts,
+                             bool verbose, std::string const& kp_choice_model_path,
+                             double kp_confidence_scale, std::string const& kp_choice_dump_path) {
+    std::string const& db_path = opts.db_path;
+    bool const quiet = opts.quiet;
     std::vector<std::string> run_ids;  // runs to mark failed when tracking throws
     try {
         // The mask gate reads every mask at one revision, fixed here before anything else so a
         // save made by the segmentation panel while the run goes on cannot change what the rest
-        // of the run reads (segmentation-versioning-design.md §2.3).
-        if (!seg_run_id.empty() && seg_revision < 0) {
-            auto const newest = SessionReader(db_path).newest_closed_seg_revision(seg_run_id);
+        // of the run reads (segmentation-versioning-design.md Â§2.3).
+        if (!opts.seg_run_id.empty() && opts.seg_revision < 0) {
+            auto const newest = SessionReader(db_path).newest_closed_seg_revision(opts.seg_run_id);
             if (!newest.has_value()) {
                 fmt::print(stderr, "Error: segmentation {} has no saved mask revision\n",
-                           seg_run_id);
+                           opts.seg_run_id);
                 return 1;
             }
-            seg_revision = *newest;
-        }
-        PersonSpec spec;
-        spec.sequence_id = sequence_id;
-        spec.skeleton_id = skeleton_id;
-        spec.config_id = config_id;
-        spec.person_id = person_id;
-        spec.output_dir = output_dir;
-        spec.seed_position = seed_position;
-
-        BuildPersonContextOptions opts;
-        opts.db_path = db_path;
-        opts.sync_config_id = sync_config_id;
-        opts.min_confidence = min_confidence;
-        opts.active_joint_groups = active_joint_groups;
-        opts.override_start_time = override_start_time;
-        opts.override_end_time = override_end_time;
-        opts.debug_output = debug_output;
-        opts.debug_init = debug_init;
-        opts.smooth_output = smooth_output;
-        opts.quiet = quiet;
-
-        auto ctx = build_person_context(spec, opts, verbose);
-        run_ids.push_back(ctx->result_writer->run_id());
-
-        // Segmentation-mask-based dot-assignment trust (segmentation-mask-
-        // dot-assignment-design.md): seg_run_id/seg_mask_label are this
-        // subject's own identity, supplied at invocation time and never
-        // persisted (the resolved-from-name mask_label a Python caller looked
-        // up via seg_quality_runs.persons_json, not a name itself -- C++ does
-        // no name resolution). Empty seg_run_id disables the whole mechanism;
-        // ctx->tracker_config.dot_seg_mask_enabled (a DB-configured tracker
-        // tunable) still gates whether SegmentationMaskModifier is actually
-        // registered even when a subject identity is supplied here.
-        SegMaskSubjectConfig seg_mask_subject_config;
-        std::unique_ptr<SessionReader> seg_mask_reader;
-        std::unordered_map<int, std::string> camera_shot_video_ids;
-        TrackletMaskState tracklet_mask_state;
-        // Assignment steps that read masks, and those holding two or more frames of a camera.
-        int mask_steps = 0;
-        int mask_steps_with_several_frames = 0;
-        if (!seg_run_id.empty() && seg_mask_label > 0) {
-            seg_mask_subject_config.seg_run_id = seg_run_id;
-            seg_mask_subject_config.mask_label = seg_mask_label;
-            seg_mask_reader = std::make_unique<SessionReader>(db_path);
-            camera_shot_video_ids = seg_mask_reader->load_camera_shot_video_ids(
-                ctx->sync_config_id, ctx->full_sequence_id);
-            ctx->result_writer->record_segmentation(seg_run_id, seg_mask_label, seg_revision);
-            if (!quiet) {
-                fmt::print("Segmentation: {} label {} revision {}\n", seg_run_id, seg_mask_label,
-                           seg_revision);
-            }
+            opts.seg_revision = *newest;
         }
 
-        // Decisions about whole dot tracklets made outside the tracker (a review of the capture,
-        // or an automatic pass over the tracklets), as a CSV keyed by camera label and marker
-        // name -- see tracklet_assignment.hpp.
-        TrackletAssignmentFile tracklet_assignments;
-        if (!tracklet_assignments_path.empty()) {
-            std::unordered_map<std::string, int> camera_ids;
-            for (auto const& [name, camera] : ctx->cameras_by_name)
-                camera_ids[name] = camera.id();
-            std::unordered_map<std::string, int> marker_ids;
-            auto const& markers = ctx->skeleton.markers();
-            for (size_t i = 0; i < markers.size(); ++i)
-                marker_ids[markers[i].name] = static_cast<int>(i);
-            tracklet_assignments =
-                load_tracklet_assignments(tracklet_assignments_path, camera_ids, marker_ids);
-            if (!quiet) {
-                fmt::print("Tracklet assignments: {} rules from {} rows ({} rows skipped)\n",
-                           tracklet_assignments.assignments.size(), tracklet_assignments.rows_read,
-                           tracklet_assignments.rows_skipped);
-            }
-        }
+        MultiPersonTracker tracker(specs, opts, verbose);
+        for (auto const& person_ctx : tracker.persons())
+            run_ids.push_back(person_ctx->result_writer->run_id());
 
         // The windowed choice of keypoint candidates is a phase of its own between loading and the
         // first filter step; its picks replace the fixed observations of the bound markers.
-        if (ctx->tracker_config.kp_candidates_enabled && ctx->tracker_config.kp_choice.window) {
+        for (size_t i = 0; i < tracker.persons().size(); ++i) {
+            auto& ctx = *tracker.persons()[i];
+            if (!ctx.tracker_config.kp_candidates_enabled || !ctx.tracker_config.kp_choice.window)
+                continue;
             KeypointChoiceInputs choice;
             choice.db_path = db_path;
-            choice.sequence_id = ctx->full_sequence_id;
-            choice.person_id = person_id;
+            choice.sequence_id = ctx.full_sequence_id;
+            choice.person_id = ctx.spec.person_id;
             choice.confidence_scale = kp_confidence_scale;
             if (!kp_choice_model_path.empty())
                 choice.model = load_keypoint_choice_model(kp_choice_model_path);
             else if (!quiet)
                 fmt::print("Keypoint choice: no --kp-choice-model, so no neighbour support\n");
-            choice.seg_run_id = seg_run_id;
-            choice.seg_mask_label = seg_mask_label;
-            choice.seg_revision = seg_revision;
-            choice.camera_shot_video_ids = camera_shot_video_ids;
-            choice.rules = &tracklet_assignments.assignments;
-            choice.dump_path = kp_choice_dump_path;
-            choice.quiet = quiet;
-            run_keypoint_choice_phase(*ctx, choice);
-        }
-
-        step_person_context_frame0(*ctx);
-        for (int step = 1; step < ctx->num_steps; ++step) {
-            // Shared dot-assignment three-pass shape (design doc §5.2), only when
-            // this subject actually has unlabeled_points candidates queued this
-            // step -- every other step (including every step of a dot-free
-            // sequence, e.g. the sword's own ArUco corners) keeps calling the
-            // untouched step_person_context() below.
-            if (ctx->uses_candidate_assignment()) {
-                using Clock = std::chrono::steady_clock;
-                using Ms = std::chrono::duration<double, std::milli>;
-
-                auto [t_start, t_end] = person_context_step_window(*ctx, step);
-                auto const t_bucket0 = Clock::now();
-                auto candidates_by_camera = bucket_candidates_by_camera(
-                    ctx->unlabeled_candidates_by_camera, t_start, t_end);
-                frame_step_profile::add_bucket_candidates_ms(Ms(Clock::now() - t_bucket0).count());
-                if (!candidates_by_camera.empty()) {
-                    step_person_context_predict(*ctx, step);
-                    std::vector<DotAssignmentSubject> subjects = {DotAssignmentSubject{
-                        0, ctx->tracker.get(), seg_mask_subject_config, ctx->kp_marker_keypoint}};
-                    double const t_effective = t_start + ctx->dt / 2.0;
-                    auto const t_assign0 = Clock::now();
-                    // AssignmentTrace::wants() gates on frame_idx (== step here), so this
-                    // costs nothing extra on a step outside [trace_assignment_start,
-                    // trace_assignment_end] -- see resolve_dot_assignment()'s own doc
-                    // comment. A fresh trace per step, not one accumulated across the
-                    // whole run, since write_assignment_trace() below persists and
-                    // clears it every step regardless.
-                    AssignmentTrace trace;
-                    trace.start_frame = trace_assignment_start;
-                    trace.end_frame = trace_assignment_end;
-
-                    // This step's segmentation masks, one per video frame a camera has
-                    // candidates from, decoded fresh every step at the run's pinned
-                    // revision (segmentation-mask-dot-assignment-design.md §5: no cached
-                    // derivative to go stale when a segmentation is re-edited). A step can
-                    // hold two frames of a camera, and a candidate is only comparable with
-                    // the mask of its own frame.
-                    SegMasksByFrame seg_masks_by_frame;
-                    if (seg_mask_reader) {
-                        bool several_frames = false;
-                        for (auto const& [camera_id, cam_candidates] : candidates_by_camera) {
-                            auto const svid_it = camera_shot_video_ids.find(camera_id);
-                            if (svid_it == camera_shot_video_ids.end() || svid_it->second.empty())
-                                continue;
-                            auto const cam_it = ctx->cameras_by_id.find(camera_id);
-                            if (cam_it == ctx->cameras_by_id.end())
-                                continue;
-                            std::set<int> frames;
-                            for (auto const& candidate : cam_candidates)
-                                frames.insert(candidate.frame_idx);
-                            several_frames = several_frames || frames.size() > 1;
-                            for (int const frame : frames) {
-                                auto blob = seg_mask_reader->load_seg_mask_blob(
-                                    seg_run_id, svid_it->second, frame, seg_revision);
-                                if (!blob.has_value())
-                                    continue;
-                                DecodedSegMask mask;
-                                mask.native_w = cam_it->second.intrinsics().width;
-                                mask.native_h = cam_it->second.intrinsics().height;
-                                if (decode_seg_mask(*blob, mask))
-                                    seg_masks_by_frame[{camera_id, frame}] = std::move(mask);
-                            }
-                        }
-                        ++mask_steps;
-                        if (several_frames)
-                            ++mask_steps_with_several_frames;
-                    }
-
-                    auto assignment = resolve_shared_dot_assignment(
-                        subjects, candidates_by_camera, ctx->tracker_config, step, t_effective,
-                        &trace, seg_masks_by_frame, &tracklet_mask_state,
-                        &tracklet_assignments.assignments);
-                    frame_step_profile::add_dot_assignment_total_ms(
-                        Ms(Clock::now() - t_assign0).count());
-                    frame_step_profile::add_step();
-                    if (!trace.entries.empty()) {
-                        ctx->result_writer->write_assignment_trace(step, trace.entries);
-                    }
-                    std::vector<Observation> resolved;
-                    if (auto it = assignment.find(0); it != assignment.end()) {
-                        resolved = it->second.resolved;
-                    }
-                    step_person_context_update(*ctx, step, verbose, quiet, resolved);
-                    continue;
+            choice.seg_run_id = ctx.seg_mask.seg_run_id;
+            choice.seg_mask_label = ctx.seg_mask.mask_label;
+            choice.seg_revision = opts.seg_revision;
+            choice.camera_shot_video_ids = ctx.camera_shot_video_ids;
+            choice.rules = &ctx.tracklet_assignments;
+            if (!kp_choice_dump_path.empty()) {
+                std::filesystem::path dump = kp_choice_dump_path;
+                if (specs.size() > 1) {
+                    dump.replace_filename(dump.stem().string() + "_person_" + std::to_string(i) +
+                                          dump.extension().string());
                 }
+                choice.dump_path = dump.string();
             }
-            step_person_context(*ctx, step, verbose, quiet);
+            choice.quiet = quiet;
+            run_keypoint_choice_phase(ctx, choice);
         }
-
-        finalize_person_context(*ctx, smooth_output, quiet, verbose);
-        if (!quiet && seg_mask_reader && ctx->tracker_config.dot_seg_mask_enabled) {
-            fmt::print("Mask gate: {} of {} assignment steps held two or more frames of a camera\n",
-                       mask_steps_with_several_frames, mask_steps);
-        }
+        tracker.run();
 
         dot_predict_profile::print_summary();
         frame_step_profile::print_summary(dot_predict_profile::snapshot().sigma_gen_ms +
                                           dot_predict_profile::snapshot().predict_loop_ms +
                                           dot_predict_profile::snapshot().aggregate_ms);
 
-        // Hierarchical solver child stages (existence-based toggle: a tracker_config_id
-        // with tracker_config_stages rows runs hierarchically -- see
-        // docs/roadmap/features/hierarchical-solver/hierarchical-solver-design.md).
-        {
-            SessionReader stage_reader(db_path);
-            auto stages = stage_reader.load_tracker_config_stages(config_id);
-            if (!stages.empty()) {
-                run_hierarchical_child_stages(*ctx, stages, ctx->smoothed_frames, db_path, verbose,
-                                              quiet);
-            }
-        }
-
-        finish_tracking_run(db_path, run_ids.front(), "complete");
-        return 0;
-
-    } catch (std::exception const& e) {
-        fmt::print(stderr, "Error: {}\n", e.what());
-        mark_runs_failed(db_path, run_ids, e.what());
-        return 1;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 'track --person ...' multi-person DB mode: tracks N people through the same
-// session DB in one process, interleaved frame-by-frame. Stage 1 of the cross-person
-// relative observations plan -- see
-// docs/roadmap/features/error-improvements/phase5-cross-person-plan.md. No
-// cross-person coupling yet: output must match running each person through
-// run_track_from_db() separately (each person's CSVs land in
-// <output_dir>/person_<index>/).
-// ---------------------------------------------------------------------------
-static int run_multi_person_track_from_db(
-    std::string const& db_path, std::vector<PersonSpec> const& specs, std::string const& output_dir,
-    bool verbose, bool quiet, bool smooth_output, bool debug_output, bool debug_init,
-    double min_confidence, std::vector<std::string> const& active_joint_groups,
-    double override_start_time, double override_end_time, std::string const& sync_config_id,
-    std::string const& kp_choice_model_path = "", double kp_confidence_scale = 5.0) {
-    std::vector<std::string> run_ids;  // runs to mark failed when tracking throws
-    try {
-        BuildPersonContextOptions opts;
-        opts.db_path = db_path;
-        opts.sync_config_id = sync_config_id;
-        opts.min_confidence = min_confidence;
-        opts.active_joint_groups = active_joint_groups;
-        opts.override_start_time = override_start_time;
-        opts.override_end_time = override_end_time;
-        opts.debug_output = debug_output;
-        opts.debug_init = debug_init;
-        opts.smooth_output = smooth_output;
-        opts.quiet = quiet;
-
-        std::vector<PersonSpec> resolved_specs = specs;
-        for (size_t i = 0; i < resolved_specs.size(); ++i) {
-            resolved_specs[i].output_dir =
-                std::filesystem::path(output_dir) / ("person_" + std::to_string(i));
-        }
-
-        MultiPersonTracker tracker(resolved_specs, opts, verbose);
-        for (auto const& person_ctx : tracker.persons())
-            run_ids.push_back(person_ctx->result_writer->run_id());
-        // The windowed choice of keypoint candidates, without masks, for every person that asks.
-        for (auto const& person_ctx : tracker.persons()) {
-            if (!person_ctx->tracker_config.kp_candidates_enabled ||
-                !person_ctx->tracker_config.kp_choice.window)
-                continue;
-            KeypointChoiceInputs choice;
-            choice.db_path = db_path;
-            choice.sequence_id = person_ctx->full_sequence_id;
-            choice.person_id = person_ctx->spec.person_id;
-            choice.confidence_scale = kp_confidence_scale;
-            if (!kp_choice_model_path.empty())
-                choice.model = load_keypoint_choice_model(kp_choice_model_path);
-            choice.quiet = quiet;
-            run_keypoint_choice_phase(*person_ctx, choice);
-        }
-        tracker.run();
-
-        // Hierarchical solver child stages, per person (existence-based toggle -- see
+        // Hierarchical solver child stages, per subject (existence-based toggle: a
+        // tracker_config_id with tracker_config_stages rows runs hierarchically -- see
         // docs/roadmap/features/hierarchical-solver/hierarchical-solver-design.md).
         // unique_ptr<PersonContext> const& in persons() only const-qualifies the
-        // pointer itself, not the pointee -- *persons()[i] is a mutable PersonContext&.
+        // pointer itself, not the pointee.
         {
             SessionReader stage_reader(db_path);
             for (auto const& person_ctx : tracker.persons()) {
@@ -1341,6 +1108,9 @@ int main(int argc, char* argv[]) {
     double db_kp_confidence_scale = 5.0;
     // Per-subject seeds for --person mode: repeated 4-value groups (person index, x, y, z).
     std::vector<double> db_subject_seeds;
+    // Per-subject inputs for --person mode: repeated (person index, value) pairs.
+    std::vector<std::string> db_subject_assignments;
+    std::vector<int> db_subject_masks;
     // Multi-person mode: repeated 4-value groups (sequence, skeleton, tracker_config,
     // person_id), flattened by CLI11's take_all() into one vector.
     std::vector<std::string> db_person_specs;
@@ -1392,7 +1162,8 @@ int main(int argc, char* argv[]) {
         "into tracking_assignment_trace -- every candidate considered for a marker slot that "
         "step, its Mahalanobis cost, which CostModifier (if any) excluded it, and whether it "
         "won the Hungarian solve. Off by default (no rows written); requires "
-        "--trace-assignment-end too. Single-subject DB mode only.");
+        "--trace-assignment-end too. With --person each subject's slots are recorded with its "
+        "own run. DB mode only.");
     track_cmd->add_option("--trace-assignment-end", db_trace_assignment_end,
                           "Last tracker step (inclusive) to trace -- see --trace-assignment-start. "
                           "Keep the range narrow: this is per-candidate-per-slot detail, not a "
@@ -1402,8 +1173,8 @@ int main(int argc, char* argv[]) {
         "seg_quality_runs ID whose masks gate the shared dot-assignment phase's trust in a "
         "candidate's tracklet (SegmentationMaskModifier) -- see segmentation-mask-dot-"
         "assignment-design.md. Requires --seg-mask-label too; off by default. The tracker "
-        "config's own dot_seg_mask_enabled must also be set for this to have any effect. "
-        "Single-subject DB mode only.");
+        "config's own dot_seg_mask_enabled must also be set for this to have any effect. With "
+        "--person, give --subject-mask instead of --seg-mask-label. DB mode only.");
     track_cmd->add_option(
         "--seg-mask-label", db_seg_mask_label,
         "This subject's own label (1..N) within --seg-run-id's masks -- resolve this from the "
@@ -1419,7 +1190,8 @@ int main(int argc, char* argv[]) {
         "--tracklet-assignments", db_tracklet_assignments,
         "CSV file of decisions about whole dot tracklets (camera_label,tracklet_id,first_frame,"
         "last_frame,kind,marker_name; kind assign|forbid|reject|other|suggest) that the shared "
-        "dot assignment follows -- see tracklet_assignment.hpp. Single-subject DB mode only.");
+        "dot assignment follows -- see tracklet_assignment.hpp. DB mode only; with --person "
+        "use --subject-assignments.");
     track_cmd->add_option(
         "--kp-choice-model", db_kp_choice_model,
         "CSV file of the pose model's skeleton-neighbour distance limits and keypoint classes "
@@ -1451,12 +1223,27 @@ int main(int argc, char* argv[]) {
         ->expected(4)
         ->take_all();
     track_cmd
+        ->add_option("--subject-assignments", db_subject_assignments,
+                     "--tracklet-assignments of one subject of a --person run: "
+                     "--subject-assignments <person index> <file>, with marker names of that "
+                     "subject's skeleton. A tracklet one subject's file assigns is closed to "
+                     "the others. Repeat for each subject that has decisions.")
+        ->expected(2)
+        ->take_all();
+    track_cmd
+        ->add_option("--subject-mask", db_subject_masks,
+                     "--seg-mask-label of one subject of a --person run: --subject-mask "
+                     "<person index> <label>, in the masks of --seg-run-id. A subject without "
+                     "one is not held against any mask.")
+        ->expected(2)
+        ->take_all();
+    track_cmd
         ->add_option("--person", db_person_specs,
                      "Track an additional person: --person <sequence> <skeleton> "
                      "<tracker_config> <person_id>. Repeat for each person; when given, "
                      "--sequence/--skeleton/--tracker-config/--person-id are ignored and "
                      "each person's output is written to <output-dir>/person_<index>/. "
-                     "No cross-person coupling yet (Stage 1).")
+                     "All of them share one dot assignment.")
         ->expected(4)
         ->take_all();
 
@@ -1480,77 +1267,141 @@ int main(int argc, char* argv[]) {
     CLI11_PARSE(app, argc, argv);
 
     if (*track_cmd) {
-        if (!db_person_specs.empty()) {
-            // Multi-person mode: db_person_specs is a flat vector, 4 values per --person.
-            if (db_path.empty()) {
-                fmt::print(stderr, "Error: --person requires --session-db\n");
-                return 1;
+        auto const fail = [](std::string const& message) {
+            fmt::print(stderr, "Error: {}\n", message);
+            return 1;
+        };
+        auto const given = [&](char const* name) { return track_cmd->count(name) > 0; };
+        bool const multi = !db_person_specs.empty();
+        if (multi) {
+            // An option that names no subject cannot be honoured for one of several.
+            std::pair<char const*, char const*> const refused[] = {
+                {"config", "a TOML config file is for tracking without --session-db"},
+                {"--calibrate", "calibration mode needs a TOML config file"},
+                {"--sequence", "each --person names its sequence"},
+                {"--skeleton", "each --person names its skeleton"},
+                {"--tracker-config", "each --person names its tracker config"},
+                {"--person-id", "each --person names its person id"},
+                {"--seed-position", "use --subject-seed <person index> <x> <y> <z>"},
+                {"--tracklet-assignments", "use --subject-assignments <person index> <file>"},
+                {"--seg-mask-label", "use --subject-mask <person index> <label>"},
+            };
+            for (auto const& [name, why] : refused) {
+                if (given(name))
+                    return fail(fmt::format("{} cannot be used with --person: {}", name, why));
             }
-            if (db_person_specs.size() % 4 != 0) {
-                fmt::print(stderr, "Error: --person expects exactly 4 values per occurrence\n");
-                return 1;
+        } else {
+            for (char const* name : {"--subject-seed", "--subject-assignments", "--subject-mask"}) {
+                if (given(name))
+                    return fail(fmt::format("{} needs --person", name));
             }
-            std::vector<PersonSpec> specs;
+        }
+        if (given("--seg-revision") && db_seg_run_id.empty())
+            return fail("--seg-revision needs --seg-run-id");
+
+        if (!multi && db_path.empty()) {
+            for (char const* name : {"--tracklet-assignments", "--seg-run-id", "--seg-mask-label",
+                                     "--trace-assignment-start", "--trace-assignment-end"}) {
+                if (given(name))
+                    return fail(fmt::format("{} needs --session-db", name));
+            }
+            if (track_config.empty())
+                return fail("config file required when not using --session-db");
+            return run_track(track_config, verbose, quiet, smooth_output, calibrate, debug_output);
+        }
+
+        std::vector<PersonSpec> specs;
+        if (multi) {
+            if (db_path.empty())
+                return fail("--person requires --session-db");
+            // db_person_specs is a flat vector, 4 values per --person.
+            if (db_person_specs.size() % 4 != 0)
+                return fail("--person expects exactly 4 values per occurrence");
             for (size_t i = 0; i < db_person_specs.size(); i += 4) {
                 PersonSpec spec;
                 spec.sequence_id = db_person_specs[i];
                 spec.skeleton_id = db_person_specs[i + 1];
                 spec.config_id = db_person_specs[i + 2];
                 spec.person_id = std::stoi(db_person_specs[i + 3]);
+                spec.output_dir = std::filesystem::path(db_output_dir) /
+                                  ("person_" + std::to_string(specs.size()));
                 specs.push_back(spec);
             }
-            if (!db_seed_position.empty()) {
-                fmt::print(stderr,
-                           "Error: --seed-position is for a single subject; use --subject-seed "
-                           "<person index> <x> <y> <z> with --person\n");
-                return 1;
-            }
+            auto const subject = [&](double index) -> PersonSpec* {
+                if (index < 0 || index >= static_cast<double>(specs.size()) ||
+                    index != std::floor(index))
+                    return nullptr;
+                return &specs[static_cast<size_t>(index)];
+            };
             for (size_t i = 0; i + 3 < db_subject_seeds.size(); i += 4) {
-                if (db_subject_seeds[i] < 0 ||
-                    static_cast<size_t>(db_subject_seeds[i]) >= specs.size()) {
-                    fmt::print(stderr, "Error: --subject-seed index {} is not a --person group\n",
-                               db_subject_seeds[i]);
-                    return 1;
-                }
-                specs[static_cast<size_t>(db_subject_seeds[i])].seed_position = Eigen::Vector3d(
+                PersonSpec* spec = subject(db_subject_seeds[i]);
+                if (!spec)
+                    return fail(fmt::format("--subject-seed index {} is not a --person group",
+                                            db_subject_seeds[i]));
+                spec->seed_position = Eigen::Vector3d(
                     db_subject_seeds[i + 1], db_subject_seeds[i + 2], db_subject_seeds[i + 3]);
             }
-            return run_multi_person_track_from_db(
-                db_path, specs, db_output_dir, verbose, quiet, smooth_output, debug_output,
-                debug_init, db_min_confidence, db_active_joint_groups, db_start_time, db_end_time,
-                db_sync_config_id, db_kp_choice_model, db_kp_confidence_scale);
-        } else if (!db_path.empty()) {
-            // DB mode: validate required DB args
-            if (db_sequence_id.empty() || db_skeleton_id.empty() || db_config_id.empty()) {
-                fmt::print(stderr,
-                           "Error: --session-db requires --sequence, --skeleton, "
-                           "and --tracker-config\n");
-                return 1;
+            for (size_t i = 0; i + 1 < db_subject_assignments.size(); i += 2) {
+                std::string const& index = db_subject_assignments[i];
+                bool const number = !index.empty() && index.size() < 4 &&
+                                    index.find_first_not_of("0123456789") == std::string::npos;
+                PersonSpec* spec = number ? subject(std::stoi(index)) : nullptr;
+                if (!spec)
+                    return fail(fmt::format(
+                        "--subject-assignments index {} is not a --person group", index));
+                if (!spec->tracklet_assignments_path.empty())
+                    return fail(
+                        fmt::format("--subject-assignments given twice for subject {}", index));
+                spec->tracklet_assignments_path = db_subject_assignments[i + 1];
             }
-            std::optional<Eigen::Vector3d> seed_position;
+            for (size_t i = 0; i + 1 < db_subject_masks.size(); i += 2) {
+                PersonSpec* spec = subject(db_subject_masks[i]);
+                if (!spec)
+                    return fail(fmt::format("--subject-mask index {} is not a --person group",
+                                            db_subject_masks[i]));
+                if (spec->seg_mask_label > 0 || db_subject_masks[i + 1] <= 0)
+                    return fail("--subject-mask takes one label of 1 or more per subject");
+                spec->seg_mask_label = db_subject_masks[i + 1];
+            }
+            if (db_seg_run_id.empty() != db_subject_masks.empty())
+                return fail("--seg-run-id and --subject-mask must be given together");
+        } else {
+            if (db_sequence_id.empty() || db_skeleton_id.empty() || db_config_id.empty())
+                return fail("--session-db requires --sequence, --skeleton, and --tracker-config");
+            if (!db_seg_run_id.empty() != (db_seg_mask_label > 0))
+                return fail("--seg-run-id and --seg-mask-label must be given together");
+            PersonSpec spec;
+            spec.sequence_id = db_sequence_id;
+            spec.skeleton_id = db_skeleton_id;
+            spec.config_id = db_config_id;
+            spec.person_id = db_person_id;
+            spec.output_dir = db_output_dir;
             if (!db_seed_position.empty()) {
-                seed_position =
+                spec.seed_position =
                     Eigen::Vector3d(db_seed_position[0], db_seed_position[1], db_seed_position[2]);
             }
-            if (!db_seg_run_id.empty() != (db_seg_mask_label > 0)) {
-                fmt::print(stderr,
-                           "Error: --seg-run-id and --seg-mask-label must be given together\n");
-                return 1;
-            }
-            return run_track_from_db(
-                db_path, db_sequence_id, db_skeleton_id, db_config_id, db_output_dir, verbose,
-                quiet, smooth_output, debug_output, debug_init, db_min_confidence, db_person_id,
-                db_active_joint_groups, db_start_time, db_end_time, seed_position,
-                db_trace_assignment_start, db_trace_assignment_end, db_seg_run_id,
-                db_seg_mask_label, db_tracklet_assignments, db_seg_revision, db_kp_choice_model,
-                db_kp_confidence_scale, db_kp_choice_dump, db_sync_config_id);
-        } else {
-            if (track_config.empty()) {
-                fmt::print(stderr, "Error: config file required when not using --session-db\n");
-                return 1;
-            }
-            return run_track(track_config, verbose, quiet, smooth_output, calibrate, debug_output);
+            spec.tracklet_assignments_path = db_tracklet_assignments;
+            spec.seg_mask_label = db_seg_mask_label;
+            specs.push_back(spec);
         }
+
+        BuildPersonContextOptions opts;
+        opts.db_path = db_path;
+        opts.sync_config_id = db_sync_config_id;
+        opts.min_confidence = db_min_confidence;
+        opts.active_joint_groups = db_active_joint_groups;
+        opts.override_start_time = db_start_time;
+        opts.override_end_time = db_end_time;
+        opts.debug_output = debug_output;
+        opts.debug_init = debug_init;
+        opts.smooth_output = smooth_output;
+        opts.quiet = quiet;
+        opts.seg_run_id = db_seg_run_id;
+        opts.seg_revision = db_seg_revision;
+        opts.trace_assignment_start = db_trace_assignment_start;
+        opts.trace_assignment_end = db_trace_assignment_end;
+        return run_track_from_db(specs, opts, verbose, db_kp_choice_model, db_kp_confidence_scale,
+                                 db_kp_choice_dump);
     }
     if (*scale_cmd)
         return run_scale(scale_config, scale_output, scale_quiet);

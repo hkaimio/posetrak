@@ -24,6 +24,9 @@ from posetrak.detection import stage_timing as st
 from posetrak.detection.kp_candidates import PersonLinker, TrackletIds, decode_kp_candidates_blob, encode_kp_candidates_blob
 from posetrak.db.observation_merge import (
     BODY_SOURCE,
+    apply_edit,
+    full_width,
+    widen,
     infer_body_width,
     merge_observation_sources,
     pad_to_common_width,
@@ -767,19 +770,6 @@ def read_observations_with_edits(
     if default_width is None and edits:
         default_width = next(iter(edits.values()))[0].shape[0]
 
-    def _apply_edit(kp: np.ndarray, edit_kp: np.ndarray, mask: bytes) -> None:
-        if edit_kp.shape[0] != kp.shape[0]:
-            return
-        for i in range(kp.shape[0]):
-            byte_idx, bit_idx = divmod(i, 8)
-            if byte_idx < len(mask) and (mask[byte_idx] >> bit_idx) & 1:
-                kp[i, 0] = edit_kp[i, 0]
-                kp[i, 1] = edit_kp[i, 1]
-                if edit_kp[i, 2] != 0.0:  # is_outlier → zero confidence
-                    kp[i, 2] = 0.0
-                else:
-                    kp[i, 2] = 1.0  # manually placed → full confidence
-
     result: dict[int, np.ndarray] = {}
     for frame, rows in by_frame.items():
         kp = merge_observation_sources(rows, default_width=default_width, primary_source=primary_source)
@@ -792,17 +782,17 @@ def read_observations_with_edits(
             kp = rows[0][1]
         result[frame] = kp
     pad_to_common_width(result)
+    width = full_width(default_width or 0, primary_source)
     for frame, kp in result.items():
-        if frame in edits:
-            _apply_edit(kp, *edits[frame])
+        kp = widen(kp, width)
+        result[frame] = apply_edit(kp, *edits[frame]) if frame in edits else kp
 
     # Include ghost frames: edit rows with no backing pose_observations row.
     for frame, (edit_kp, mask) in edits.items():
         if frame in result:
             continue
-        kp = np.zeros_like(edit_kp)  # all-zero confidence base
-        _apply_edit(kp, edit_kp, mask)
-        result[frame] = kp
+        base = np.zeros((max(width, edit_kp.shape[0]), 3), dtype=np.float32)  # all-zero confidence
+        result[frame] = apply_edit(base, edit_kp, mask)
 
     return result
 
@@ -887,6 +877,7 @@ def update_single_keypoint_edit(
             return  # no observations at all — cannot determine keypoint count
         n_kp = len(bytes(any_obs["kp_blob"])) // (3 * 4)
 
+    n_kp = full_width(n_kp, source)
     n_mask_bytes = (n_kp + 7) // 8
 
     edit_row = session.execute(
@@ -898,6 +889,8 @@ def update_single_keypoint_edit(
     if edit_row is not None:
         edit_kp = np.frombuffer(bytes(edit_row["kp_blob"]), dtype=np.float32).reshape(-1, 3).copy()
         mask = bytearray(bytes(edit_row["kp_mask"]))
+        edit_kp = widen(edit_kp, n_kp)  # a row that covers only part of the layout
+        mask.extend(bytes(max(0, n_mask_bytes - len(mask))))
     else:
         edit_kp = np.zeros((n_kp, 3), dtype=np.float32)
         mask = bytearray(n_mask_bytes)
@@ -1071,6 +1064,8 @@ def clear_disabled_hand_edits(
     edit_kp = np.frombuffer(bytes(edit_row["kp_blob"]), dtype=np.float32).reshape(-1, 3)
     mask = bytearray(bytes(edit_row["kp_mask"]))
     base = _HAND_BASE_IDX[side]
+    if edit_kp.shape[0] < 133:  # a narrow body row: the hands are appended after its 77 keypoints
+        base = 77 + (_HAND_N_KP if side == "right" else 0)
     changed = False
     for i in range(base, min(base + _HAND_N_KP, edit_kp.shape[0])):
         byte_idx, bit_idx = divmod(i, 8)

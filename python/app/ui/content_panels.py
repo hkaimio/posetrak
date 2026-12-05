@@ -2916,15 +2916,7 @@ class CropBackfillWorker(QThread):
 # PersonCropGridWidget — multi-camera crop preview for PersonPanel
 # ---------------------------------------------------------------------------
 
-# COCO-17 skeleton connections (mirrored from person_preview.py)
-_BODY_SKELETON = [
-    (0, 1), (0, 2), (1, 3), (2, 4),
-    (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
-    (5, 11), (6, 12), (11, 12),
-    (11, 13), (13, 15), (12, 14), (14, 16),
-]
-
-from app.pose.kp_models import PoseModel, get_pose_model as _get_pose_model
+from app.pose.kp_models import COCO17, PoseModel, get_pose_model as _get_pose_model
 from app.pose.timeline_status import STATUS_BLUE, compute_inlier_camera_counts, read_timeline_status
 from app.ui.keypoint_timeline_widget import KeypointTimelineWidget
 
@@ -3142,21 +3134,6 @@ def _nearest_segment_track_id(
 # before firing a redetect request -- an untuned guess (500ms-1s proposed
 # in the design doc), meant to be adjusted once tried against real editing.
 _HAND_REDETECT_DEBOUNCE_MS = 700
-
-
-def _hand_side_for_kp_idx(kp_idx: int) -> "str | None":
-    """Return "left"/"right" if *kp_idx* is a wrist or elbow index for that
-    side, else None -- the trigger condition for Idea 3's hand redetection.
-    """
-    from posetrak.detection.hand_refinement import _ELBOW_IDX, _WRIST_IDX
-
-    for side, idx in _WRIST_IDX.items():
-        if idx == kp_idx:
-            return side
-    for side, idx in _ELBOW_IDX.items():
-        if idx == kp_idx:
-            return side
-    return None
 
 
 def _kp_overlay_bbox(obs_kp, hidden_indices: "frozenset[int]"):
@@ -3478,6 +3455,7 @@ class _ImageCanvas(QWidget):
         self._show_keypoints: bool = True
         self._show_markers: bool = True
         self._kp_are_markers: bool = False     # an object's _obs_kp are marker corners
+        self._edges = COCO17.edges             # of the sequence's pose model
         self._predicted_markers: frozenset[int] = frozenset()  # indices of _marker_xy
         self._note: str | None = None          # drawn at the bottom of the view
         # Edit mode state
@@ -4070,7 +4048,7 @@ class _ImageCanvas(QWidget):
 
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(210, 210, 210), 1.0))
-            for a, b in () if self._kp_are_markers else _BODY_SKELETON:
+            for a, b in () if self._kp_are_markers else self._edges:
                 if a >= n_kp or b >= n_kp:
                     continue
                 if a in self._hidden_kp or b in self._hidden_kp:
@@ -4349,6 +4327,9 @@ class _CropCell(QWidget):
     def set_note(self, text: "str | None") -> None:
         self._canvas.set_note(text)
 
+    def set_edges(self, edges) -> None:
+        self._canvas._edges = edges
+
     def set_overlay(
         self,
         obs_kp,
@@ -4527,12 +4508,24 @@ class _TrackingRunLoader(QThread):
             for m in layout.markers
             if m["openpose_keypoint"] is not None
         }
-        mi_to_coco: dict[int, int] = {
+        mi_to_kp: dict[int, int] = {
             mi: marker_to_coco[name]
             for mi, name in enumerate(marker_names)
             if name in marker_to_coco
         }
-        n_coco_kp = max((c + 1 for c in mi_to_coco.values()), default=17)
+        from posetrak.db.observation_merge import appended_hand_slots
+
+        # A sequence with a narrow body row (SOMA-77) is not indexed by COCO id: its manifest says
+        # which merged slot each marker's landmark has.
+        slots = appended_hand_slots(conn, run["observation_sequence_id"])
+        if slots:
+            landmarks = {m["name"]: m["landmark"] for m in layout.markers}
+            mi_to_kp = {
+                mi: slots[landmarks[name]]
+                for mi, name in enumerate(marker_names)
+                if landmarks.get(name) in slots
+            }
+        n_obs_kp = max((k + 1 for k in mi_to_kp.values()), default=17)
 
         # Extrinsics: cam_instance_id → (R, t)
         ext_id = run["extrinsic_calibration_id"]
@@ -4586,7 +4579,7 @@ class _TrackingRunLoader(QThread):
         # from ever visually disagreeing.
         # resolved_markers: cam_id -> step -> {marker_name: (u, v, is_outlier)} --
         # every marker with a non-NaN obs_blob position this step, keyed by name
-        # rather than COCO id so it covers dot/prop markers too (mi_to_coco is
+        # rather than keypoint slot so it covers dot/prop markers too (mi_to_kp is
         # empty for a dots-only skeleton, unlike outlier_masks below). This is
         # what PersonCropGridWidget._apply_overlay correlates raw dot_xy
         # candidates against to decide each one's assigned/inlier/unassigned
@@ -4608,11 +4601,11 @@ class _TrackingRunLoader(QThread):
         def _outliers(ci):
             def make(step):
                 obs = _obs(step, ci)
-                mask = np.zeros(n_coco_kp, dtype=bool)
-                for mi, coco_id in mi_to_coco.items():
+                mask = np.zeros(n_obs_kp, dtype=bool)
+                for mi, kp_idx in mi_to_kp.items():
                     is_out = obs[mi, 6]
                     if np.isfinite(is_out) and is_out != 0.0:
-                        mask[coco_id] = True
+                        mask[kp_idx] = True
                 return mask
             return make
 
@@ -4639,7 +4632,7 @@ class _TrackingRunLoader(QThread):
             cam_id = label_to_cam_id.get(label)
             if cam_id is None or not obs_blobs:
                 continue
-            if mi_to_coco:
+            if mi_to_kp:
                 outlier_masks[cam_id] = _LazySteps(obs_blobs, _outliers(ci))
             resolved_markers[cam_id] = _LazySteps(obs_blobs, _resolved(ci))
 
@@ -5233,6 +5226,7 @@ class PersonCropGridWidget(QWidget):
         for i, cam in enumerate(self._cameras):
             row, col = divmod(i, ncols)
             cell = _CropCell(cam["label"])
+            cell.set_edges(self._pose_model.edges)
             cell._canvas.on_view_changed = self._on_view_changed
             self._cells.append(cell)
             self._grid.addWidget(cell, row, col)
@@ -6166,7 +6160,7 @@ class PersonCropGridWidget(QWidget):
         """
         if self._hand_redetect is None or not self._auto_redetect_enabled():
             return
-        side = _hand_side_for_kp_idx(kp_idx)
+        side = self._pose_model.hand_side_of(kp_idx)
         if side is None:
             return
         _log.debug(
@@ -6188,8 +6182,6 @@ class PersonCropGridWidget(QWidget):
         """Debounce timer fired: look up the *current* wrist/elbow position
         (edited if available, tracked otherwise -- same anchor convention as
         Idea 2's batch crop) and queue a single-frame redetect request."""
-        from posetrak.detection.hand_refinement import _ELBOW_IDX, _WRIST_IDX
-
         self._hand_redetect_timers.pop((cam_id, frame_idx, side), None)
         if self._hand_redetect is None or not self._sync_table:
             return
@@ -6200,7 +6192,7 @@ class PersonCropGridWidget(QWidget):
                 "  cam=%s frame=%d side=%s -- skipping", cam_id, frame_idx, side,
             )
             return
-        wrist_idx, elbow_idx = _WRIST_IDX[side], _ELBOW_IDX[side]
+        wrist_idx, elbow_idx = self._pose_model.arms[side]
         if wrist_idx >= kp.shape[0] or kp[wrist_idx, 2] <= 0.0:
             _log.info(
                 "hand-redetect: debounce fired but wrist not confidently known"
@@ -6237,8 +6229,6 @@ class PersonCropGridWidget(QWidget):
 
         On a time map both hands go in one request, so that each frame is
         decoded once; otherwise each hand is its own request."""
-        from posetrak.detection.hand_refinement import _ELBOW_IDX, _WRIST_IDX
-
         if self._hand_redetect is None or not frames_by_side or not self._sync_table:
             return
         if not self._auto_redetect_enabled():
@@ -6249,7 +6239,7 @@ class PersonCropGridWidget(QWidget):
         kp_by_frame = self._obs_kp.get(cam_id, {})
         batches: list[list[HandRequest]] = []
         for side, frames in frames_by_side.items():
-            wrist_idx, elbow_idx = _WRIST_IDX[side], _ELBOW_IDX[side]
+            wrist_idx, elbow_idx = self._pose_model.arms[side]
             requests: list[HandRequest] = []
             for f in sorted(frames):
                 kp = kp_by_frame.get(f)
@@ -6906,7 +6896,7 @@ class PersonCropGridWidget(QWidget):
                 anchors.sort(key=lambda a: a[0])
                 anchor_frames = {a[0] for a in anchors}
 
-                side = _hand_side_for_kp_idx(kp_idx)
+                side = self._pose_model.hand_side_of(kp_idx)
                 for (f0, x0, y0), (f1, x1, y1) in zip(anchors, anchors[1:]):
                     span = f1 - f0
                     if span <= 0:
@@ -7069,7 +7059,7 @@ class PersonCropGridWidget(QWidget):
                     continue  # nothing to interpolate from
 
                 present_frames = {f for f, _, _ in present}
-                side = _hand_side_for_kp_idx(kp_idx)
+                side = self._pose_model.hand_side_of(kp_idx)
                 for (f0, x0, y0), (f1, x1, y1) in zip(present, present[1:]):
                     span = f1 - f0
                     if span <= 0:
@@ -7295,6 +7285,7 @@ class PersonCropGridWidget(QWidget):
     _show_keypoints: "QCheckBox | None" = None
     _show_markers: "QCheckBox | None" = None
     _kp_are_markers = False
+    _pose_model: PoseModel = COCO17
     _predicted_markers: "frozenset[int]" = frozenset()
 
     def _show_run_spans(self) -> None:

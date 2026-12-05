@@ -81,12 +81,18 @@ Keys:
     Space   list of all slots with a filter box; assign
     S       split at the playhead
     W       split off the stretch that may be another dot and assign it there
+    U       next undecided tracklet (or part) without a slot in the focused camera
     Delete  not a marker
     O       marker of another subject
     P       play the selected tracklet or part in a loop; again to stop
     Ctrl+Z  undo
     Z       whole frame / zoom to the selection
     Left, Right  step a frame
+
+U walks every undecided part without a slot, of all groups, of the focused camera in order of
+start time (then tracklet number) from the selected one, or from the playhead where none is
+selected, and starts over after the last. It leaves the walk of N, M and C where it was. With
+Delete it marks false detections one after another without the mouse.
 
 Deciding leaves the selection and the playhead where they are, so that the decision can be
 checked on the frames around it; N, M and C move on.
@@ -796,6 +802,14 @@ class ReviewData:
         nxt = next((r for r in found if r[0] > here), found[0] if found else None)
         return None if nxt is None else (nxt[1], nxt[2])
 
+    def next_unassigned(self, cam: str, at: tuple[int, int]) -> tuple[Tracklet, tuple[int, int]] | None:
+        """The first undecided part without a proposed slot of camera *cam* after *at*, a (first
+        frame, tracklet id), in that order; starts over after the last."""
+        found = sorted(((p[0], t.tracklet_id), t, p) for t in self.tracklets[cam].values()
+                       if t.proposal.slot is None for p in self.parts_of(t) if not self.decided(t, p))
+        nxt = next((r for r in found if r[0] > at), found[0] if found else None)
+        return None if nxt is None else (nxt[1], nxt[2])
+
     def suspect_stretch(self, t: Tracklet) -> tuple[int, int, str] | None:
         """(first, last, slot) of the stretch the proposal pass found sitting on another slot, as long
         as no assign, reject or other edit covers any of it."""
@@ -1445,10 +1459,13 @@ class ReviewWindow(QMainWindow):
         next_btn = QPushButton("Next undecided (N)")
         row_btn = QPushButton("Next slot (M)")
         check_btn = QPushButton("Next to check (C)")
+        unassigned_btn = QPushButton("Next without slot (U)")
         accept_btn = QPushButton("Accept (A)")
+        reject_btn = QPushButton("Not a marker (Del)")
         accept_all = QPushButton("Accept all high confidence")
         bar.addWidget(QLabel("Camera:"))
-        for w in (self.camera_box, none_box, self.by_time_box, next_btn, row_btn, check_btn, accept_btn, accept_all):
+        for w in (self.camera_box, none_box, self.by_time_box, next_btn, row_btn, check_btn, unassigned_btn,
+                  accept_btn, reject_btn, accept_all):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
         bar.addStretch()
@@ -1515,6 +1532,8 @@ class ReviewWindow(QMainWindow):
         next_btn.clicked.connect(lambda: self.go_next())
         row_btn.clicked.connect(lambda: self.go_next(next_row=True))
         check_btn.clicked.connect(lambda: self.go_next(check_only=True))
+        unassigned_btn.clicked.connect(self.go_unassigned)
+        reject_btn.clicked.connect(self.reject_selected)
         accept_btn.clicked.connect(self.accept_selected)
         accept_all.clicked.connect(self.accept_all_high)
         self.sheet.selected.connect(self._selected)
@@ -1533,7 +1552,7 @@ class ReviewWindow(QMainWindow):
         self.frame.tracklet_picked.connect(self._pick_from_frame)
         self.frame.context_requested.connect(self.context_menu)
         keys = [("N", self.go_next), ("M", lambda: self.go_next(next_row=True)),
-                ("C", lambda: self.go_next(check_only=True)), ("A", self.accept_selected),
+                ("C", lambda: self.go_next(check_only=True)), ("U", self.go_unassigned), ("A", self.accept_selected),
                 ("Space", self.pick_slot), ("S", self.split_selected), ("P", self.toggle_play),
                 ("W", self.assign_suspect_stretch), ("R", self.revert_selected), ("F", self.dismiss_selected),
                 ("Delete", self.reject_selected), ("O", self.other_selected), ("Ctrl+Z", self.undo),
@@ -1669,7 +1688,7 @@ class ReviewWindow(QMainWindow):
             why = CHECK_REASONS[reason][1].format(cost=t.proposal.cost_px, margin=t.proposal.margin_px)
             text += f"\ncheck: {why}"
         if self._slot_in(t, part) is None and not self.data.decided(t, part):
-            text += self._group_text(t)
+            text += self._group_text(t) + "\nDelete: not a marker     U: next without a slot"
         stretch = self.data.suspect_stretch(t)
         if stretch:
             first, last, slot = stretch
@@ -2029,6 +2048,19 @@ class ReviewWindow(QMainWindow):
         if nxt is not None:
             self.go_to(*nxt)
 
+    def go_unassigned(self) -> None:
+        target = self._target()
+        at = ((self.data.frame_at(self.camera, self.sheet.playhead), -1) if target is None
+              else (target[1][0], target[0].tracklet_id))
+        nxt = self.data.next_unassigned(self.camera, at)
+        if nxt is None:
+            self.hint.setText("No undecided tracklet without a slot is left in this camera.")
+            return
+        walk = self.walk
+        self.go_to(*nxt)
+        self.walk = walk
+        self._refresh_hint()
+
     def _assign(self, target, slot: str) -> None:
         self.data.decide(*target, "assign", slot)
         self._changed()
@@ -2156,7 +2188,7 @@ class ReviewWindow(QMainWindow):
             act(menu, "Join parts", lambda: self.data.join(t))
         if current and current not in SECTION_OF:
             act(menu, f"Not {current} (forbid)", lambda: self.data.decide(t, part, "forbid", current))
-        act(menu, "Not a marker (clutter)", lambda: self.data.decide(t, part, "reject", None))
+        act(menu, "Not a marker (clutter) (Delete)", lambda: self.data.decide(t, part, "reject", None))
         act(menu, "Marker of another subject", lambda: self.data.decide(t, part, "other", None))
         if split_apart:
             act(menu, "Clear my edits on this part", lambda: self.data.clear(t, part))

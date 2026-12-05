@@ -454,6 +454,14 @@ person and none of 246 of a rigid object comes out as far from everything. Befor
 placed at all, its markers can: 2 of 62 in the person's first pass, both of a slot known only from
 the catalog.
 
+False detections that still need a look, such as specular highlights along the edge of a person lit from
+behind, are mostly not far from everything: of 207 tracklets one reviewer marked as not a marker on a person
+and an object, two cameras holding nearly all, 151 carried a slot proposal in a pass without those decisions,
+52 were near a slot and 2 far. They sit a few pixels inside the mask edge, where real markers also appear, so
+the mask is no rule for them. They are marked one by one from the keyboard: U goes to the next undecided
+tracklet without a slot of the camera, in order of start time, and Delete marks it. Marking many at once needs
+a selection of several tracklets (a box dragged over the sheet), which is not built.
+
 Assigning a cluster records the tracklet it was invoked on as decided by itself, so that it places
 the slot (3.4), and the others as bulk decisions. Bulk marking and cluster assignment leave parts
 with time in a score range. The groups follow the decisions: each refit pass recomputes them, and

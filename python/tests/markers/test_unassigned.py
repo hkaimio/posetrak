@@ -4,7 +4,10 @@
 with them."""
 
 import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
+from app.ui import dot_review
 from app.ui.dot_review import FAR, MISSED, DopeSheet, ReviewData, Tracklet
 from posetrak.db.db import _SESSION_SCHEMA_SQL
 from posetrak.markers import fit
@@ -12,7 +15,7 @@ from posetrak.markers.autolabel import SlotPlacement
 from posetrak.markers.ranges import Range
 from posetrak.markers.review import Proposal, load_edits
 
-from .test_refit import STATES, TRUE, Clock, Pose, app, dots  # noqa: F401
+from .test_refit import RATE, STATES, TRUE, Clock, Pose, _NoFrames, app, dots  # noqa: F401
 
 SLOTS = {n: SlotPlacement(n, "bone", o, None) for n, o in TRUE.items()}
 HELD = np.array([0.10, 0.05, 0.001])        # beside p
@@ -115,3 +118,32 @@ def test_a_cluster_is_assigned_as_one_action_placing_the_slot_by_the_tracklet_lo
     assert sorted((e.camera_id, e.slot, e.method) for e in load_edits(data.conn, "t", "d")) == [
         ("a", "q", "bulk"), ("b", "q", "one"), ("c", "q", "bulk")]
     assert data.undo_last() and not load_edits(data.conn, "t", "d")
+
+
+def test_delete_and_u_mark_the_slotless_ones_of_a_camera_without_the_mouse(app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(dot_review, "FrameService", _NoFrames)
+    data = Data()
+    data.attachment, data.refitter = None, None
+    data.positions, data.svid_by_cam, data.videos, data.labels = {}, {c: c for c in STATES}, dict.fromkeys(STATES, ""), {}
+    data.frame_at = lambda cam, t: int(round(t * RATE))
+    data.progress = lambda: []
+    window = dot_review.ReviewWindow(data)
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    mine = data.tracklets["a"]
+    data.split(mine[5], 100)                                # its second part begins after all the others
+    window.go_to(mine[1], (0, 199))
+    walk, seen = window.walk, []
+    for _ in range(5):
+        QTest.keyClick(window, Qt.Key_U)
+        seen.append((window.sheet.selection.tracklet_id, window.sheet.chosen_part()[0]))
+        assert "Delete: not a marker" in window.hint.text()
+        QTest.keyClick(window, Qt.Key_Delete)
+        assert window.sheet.selection.tracklet_id == seen[-1][0]            # decide and stay
+    assert seen == [(2, 0), (3, 0), (4, 0), (5, 0), (5, 100)] and window.walk == walk and window.camera == "a"
+    assert all(e.kind in ("reject", "split") for v in data.edits.values() for e in v)
+    QTest.keyClick(window, Qt.Key_U)
+    assert "left in this camera" in window.hint.text()
+    window.unsaved = False
+    window.close()

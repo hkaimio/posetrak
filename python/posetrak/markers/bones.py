@@ -96,6 +96,18 @@ def triangulate_undistorted(points: list[np.ndarray], projections: list[np.ndarr
     return X[:3] / X[3]
 
 
+def triangulate_many(points: np.ndarray, projections: np.ndarray) -> np.ndarray:
+    """:func:`triangulate_undistorted` of many moments seen by equally many cameras: points
+    (n, m, 2) and projections (n, m, 3, 4) to world points (n, 3), NaN where there is none."""
+    rows = points[..., None] * projections[:, :, None, 2, :] - projections[:, :, :2, :]
+    _, _, vt = np.linalg.svd(rows.reshape(len(points), -1, 4), full_matrices=False)
+    X = vt[:, -1]
+    out = np.full((len(points), 3), np.nan)
+    good = np.abs(X[:, 3]) >= 1e-12
+    out[good] = X[good, :3] / X[good, 3:]
+    return out
+
+
 def reprojection_error(X: np.ndarray, point: np.ndarray, P: np.ndarray) -> float:
     """Distance in undistorted pixels between *point* and the projection of the world point *X*."""
     q = P @ np.append(X, 1.0)

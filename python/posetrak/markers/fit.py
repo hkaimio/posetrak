@@ -15,6 +15,7 @@ gives:
   slots and slots with too little data keep the saved row;
 * **proposals** for what nobody has decided, assigned and tagged as a proposal pass does
   (autolabel.py), with the slots of the decided dots already taken;
+* **groups** of the tracklets without a slot (unassigned.py);
 * **flags** on decisions that disagree with the geometry. Nothing is changed by them. A person can
   dismiss one; whether a dismissal still holds for a later flag is :func:`still_dismissed`.
 
@@ -47,7 +48,7 @@ from posetrak.markers.autolabel import (
     PERSON_LIMITS, RIGID_LIMITS, VISIBLE_COSINE, Limits, Predictor, SlotPlacement, TrackletScore, assign,
     check_consistency, find_switches, pair_error, pair_verdict, score_tracklets,
 )
-from posetrak.markers.bones import TIME_BUCKETS_PER_SECOND, BodyPose
+from posetrak.markers.bones import TIME_BUCKETS_PER_SECOND, BodyPose, triangulate_many
 from posetrak.markers.calibrate import nominal_placement, slots_of
 from posetrak.markers.catalog import catalog_dir, load_marker_module
 from posetrak.markers.placements import Row, rows_of_markers
@@ -55,6 +56,7 @@ from posetrak.markers.ranges import Range
 from posetrak.markers.reference import rest_bones
 from posetrak.markers.refit import refit_offset, sample_frames
 from posetrak.markers.review import SECTION_SLOTS, Edit, Proposal, tracklet_segments
+from posetrak.markers.unassigned import Groups, group
 
 MIN_TRIANGULATED = 30       # two-camera samples for the median; below, the camera rays are fitted
 RAY_SAMPLES = 40            # frames of one decided tracklet used in a ray fit
@@ -123,6 +125,7 @@ class Result:
     flags: list[Flag]
     inputs: list[tuple[str, int, int, int, str]]     # (camera, tracklet, first, last, slot) the fit used
     seconds: float = 0.0
+    groups: Groups | None = None             # of the tracklets without a slot
 
 
 class _Sync:
@@ -231,19 +234,6 @@ class _Table(Predictor):
         return ok, px, visible
 
 
-def _triangulate(points: np.ndarray, projections: np.ndarray) -> np.ndarray:
-    """:func:`posetrak.markers.bones.triangulate_undistorted` of many moments seen by equally many
-    cameras: points (n, m, 2) and projections (n, m, 3, 4) to world points (n, 3), NaN where there
-    is none."""
-    rows = points[..., None] * projections[:, :, None, 2, :] - projections[:, :, :2, :]
-    _, _, vt = np.linalg.svd(rows.reshape(len(points), -1, 4), full_matrices=False)
-    X = vt[:, -1]
-    out = np.full((len(points), 3), np.nan)
-    good = np.abs(X[:, 3]) >= 1e-12
-    out[good] = X[good, :3] / X[good, 3:]
-    return out
-
-
 @dataclass
 class _Samples:
     """The two-camera moments of one slot's labelled dots, in its bone's frame."""
@@ -289,6 +279,9 @@ class Refitter:
         self._pairs: dict = {}
         self._undistorted: dict[Key, dict[int, np.ndarray]] = {}
         self._times: dict[Key, dict[int, float]] = {}
+        # what unassigned.py remembers between passes; none of it depends on the placements
+        self._rigid_pairs: dict = {}
+        self._tracks: dict = {}
 
     def _predictor(self) -> _Table:
         if self._table is None:
@@ -335,7 +328,7 @@ class Refitter:
         projections = {cam: _proj_matrix(s) for cam, s in self.states.items()}
         local: dict[tuple, np.ndarray] = {}
         for group in jobs.values():
-            X = _triangulate(np.array([[v[1] for _, v in views] for _, _, views in group]),
+            X = triangulate_many(np.array([[v[1] for _, v in views] for _, _, views in group]),
                              np.array([[projections[cam] for cam, _ in views] for _, _, views in group]))
             for (bucket, left_out, _), x in zip(group, X):
                 F = self.pose.joint_frames(bucket / TIME_BUCKETS_PER_SECOND)
@@ -464,6 +457,13 @@ class Refitter:
                 placements[slot] = placed
         return placements, units, undecided, fitted
 
+    def groups(self, edits: dict[Key, list[Edit]], ranges: list[Range] = (),
+               shown: dict[Key, Proposal] | None = None) -> Groups:
+        """The groups of the tracklets without a slot, among the proposals *shown* (by default
+        those the refit started with), leaving the proposals as they are."""
+        placements = self.fit(edits, ranges)[0]
+        return group(self, shown or {}, edits, {n: p.placement for n, p in placements.items()})
+
     # --- proposals and flags --------------------------------------------------------------
 
     def run(self, edits: dict[Key, list[Edit]], ranges: list[Range] = (), *, flags: bool = True,
@@ -531,7 +531,8 @@ class Refitter:
                 float(s.margin), s.support, s.confidence, s.check_reason,
                 *((None, None, None) if s.switch is None else (*s.switch[:2], self.names[s.switch[2]])))
         found_flags = self._flags(decided, switched, fitted, table) if flags else []
-        return Result(placements, proposals, found_flags, inputs_of(fitted), time.perf_counter() - started)
+        groups = group(self, {**(shown or {}), **proposals}, edits, {n: p.placement for n, p in placements.items()})
+        return Result(placements, proposals, found_flags, inputs_of(fitted), time.perf_counter() - started, groups)
 
     def _flags(self, decided, switched, fitted, table: _Table) -> list[Flag]:
         sync, svids = self.sync, self.clock.svid_by_cam

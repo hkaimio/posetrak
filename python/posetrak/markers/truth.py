@@ -33,7 +33,8 @@ from posetrak.markers.catalog import catalog_dir, load_marker_module
 from posetrak.markers.evaluate import FORMAT
 from posetrak.markers.ranges import RunClock, load_ranges, shown_proposals
 from posetrak.markers.review import (
-    NOT_A_MARKER, OTHER_SUBJECT, Edit, Proposal, decisions, is_decided, load_edits, parts, tracklet_segments,
+    NOT_A_MARKER, OTHER_SUBJECT, Edit, Proposal, decisions, is_decided, load_edits, parts, slot_owners,
+    tracklet_segments,
 )
 from posetrak.markers.tracklets import collect_tracklets
 
@@ -143,8 +144,9 @@ def freeze_range(conn: sqlite3.Connection, range_id: str, name: str, *, descript
     number of tracklet parts in the range that are decided one by one, decided in bulk and
     undecided.
 
-    *subject_id* is the subject of decisions that name none; without it, the only subject of the
-    capture with placements. *conn* must return rows by name.
+    One truth set holds the decisions about every subject. A slot decision that names no subject is
+    of the one subject whose placements have a slot of that name; else of *subject_id*, and without
+    that of the only subject of the capture with placements. *conn* must return rows by name.
 
     Raises
     ------
@@ -161,6 +163,7 @@ def freeze_range(conn: sqlite3.Connection, range_id: str, name: str, *, descript
     frozen = next(r for r in ranges if r.id == range_id)
     t0, t1 = frozen.time_start_s, frozen.time_end_s
     subject_id = subject_id or _sole_subject(conn, capture_of(conn, run))
+    owners = slot_owners(conn, run)
     edits: dict = defaultdict(list)
     for e in load_edits(conn, trial_id, run):
         edits[e.camera_id, e.tracklet_id].append(e)
@@ -190,9 +193,11 @@ def freeze_range(conn: sqlite3.Connection, range_id: str, name: str, *, descript
                 continue
             kind = SECTION_KINDS.get(label, "slot")
             for f0, f1, method, subject in _by_decision(a, b, own):
-                if kind == "slot" and (subject or subject_id) is None:
-                    raise ValueError(f"the decision on tracklet {key[1]} names no subject: give one")
-                segments.append(Segment(*key, f0, f1, kind, (subject or subject_id) if kind == "slot" else None,
+                if kind == "slot":
+                    subject = subject or owners.get(label) or subject_id
+                    if subject is None:
+                        raise ValueError(f"the decision on tracklet {key[1]} names no subject: give one")
+                segments.append(Segment(*key, f0, f1, kind, subject if kind == "slot" else None,
                                         label if kind == "slot" else None, method))
     shown = frozen.shown_proposal_set if frozen.role == "score" else None
     truth_id = _store(conn, trial_id, run, range_id, name, description, t0, t1, shown, segments)

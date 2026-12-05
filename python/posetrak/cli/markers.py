@@ -31,7 +31,7 @@ from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.markers.carry import MAX_PX, RESULTS, plan_carry, store_carry
 from posetrak.markers.evaluate import report
 from posetrak.markers.placements import export_attachment, import_attachment, load_set, newest_set
-from posetrak.markers.proposals import MAX_COST_PX, propose_from_set
+from posetrak.markers.proposals import MAX_COST_PX, propose_from_sets
 from posetrak.markers.ranges import ROLES, RunClock, add_range, load_ranges, progress, resolve_proposal_set, shown_proposals
 from posetrak.markers.review import load_edits
 from posetrak.markers.scores import figures, score_proposals, score_tracking
@@ -65,43 +65,59 @@ _dot_run = click.option("--dot-run", required=True, help="Dot detection run id o
 
 
 @markers_group.command("propose")
-@click.option("--subject", help="Person or object, by id, name or id prefix: its newest placement set is used.")
-@click.option("--set", "set_", help="Placement set to use instead.")
+@click.option("--subject", multiple=True,
+              help="Person or object, by id, name or id prefix: its newest placement set is used. Repeatable.")
+@click.option("--set", "set_", multiple=True, help="Placement set to use instead; repeatable, one per subject.")
 @_dot_run
-@click.option("--pose-run", required=True, help="Tracking run whose poses predict the slots.")
+@click.option("--pose-run", multiple=True, required=True,
+              help="Tracking run whose poses predict the slots: one for all subjects, or one per subject in their order.")
 @click.option("--start", type=float, required=True, help="Seconds on the detection run's timing.")
 @click.option("--end", type=float, required=True)
 @click.option("--seg-run", help="Segmentation whose mask the tracklets must lie on; without one, those near a slot.")
 @click.option("--seg-revision", type=int, help="Mask revision; default: the newest saved one.")
-@click.option("--mask-label", type=int, help="The subject's label in the masks; default: as registered.")
+@click.option("--mask-label", type=int, multiple=True,
+              help="A subject's label in the masks, one per subject; default: as registered.")
 @click.option("--skip-camera", multiple=True, help="Leave out cameras whose label contains this; repeatable.")
-@click.option("--max-cost", type=float, default=MAX_COST_PX, show_default=True,
-              help="Furthest a tracklet may be from a slot it is proposed as, px.")
-@click.option("--sure-limit", type=float,
-              help="Furthest a proposal tagged high may be from its slot, px; default: 30 for a person, 10 for a rigid object.")
+@click.option("--max-cost", type=float, multiple=True,
+              help=f"Furthest a tracklet may be from a slot it is proposed as, px: one, or one per subject."
+                   f" Default {MAX_COST_PX:g}.")
+@click.option("--sure-limit", type=float, multiple=True,
+              help="Furthest a proposal tagged high may be from its slot, px: one, or one per subject;"
+                   " default: 30 for a person, 10 for a rigid object.")
 @click.option("--extend", is_flag=True, help="Add the rows to the newest proposal set of the run instead of starting one.")
 @click.pass_context
 def cmd_propose(ctx, subject, set_, dot_run, pose_run, start, end, seg_run, seg_revision, mask_label, skip_camera,
                 max_cost, sure_limit, extend):
-    """Assign the dot tracklets of a time range to the slots of a placement set and store them."""
-    if (subject is None) == (set_ is None):
+    """Assign the dot tracklets of a time range to the slots of placement sets and store them.
+
+    With several subjects it is one pass: a tracklet gets at most one slot among the slots of all of
+    them. It is listed if it lies on the mask of a subject with a mask label, or near a slot of one
+    without.
+    """
+    if bool(subject) == bool(set_):
         fail("give --subject or --set.")
-    conn, subject, set_id, dot_run, pose_run, seg_run = _open(
-        ctx, ("capture_subjects", subject), ("marker_placement_sets", set_), ("detection_runs", dot_run),
-        ("tracking_runs", pose_run), ("seg_quality_runs", seg_run))
-    set_id = set_id or newest_set(conn, subject)
-    if set_id is None:
-        fail("the subject has no placement set: import one first.")
+    named = len(subject or set_)
+    wanted = ([("capture_subjects", s) for s in subject] or [("marker_placement_sets", s) for s in set_])
+    conn, dot_run, seg_run, *found = _open(ctx, ("detection_runs", dot_run), ("seg_quality_runs", seg_run), *wanted,
+                                           *(("tracking_runs", r) for r in pose_run))
+    set_ids = [newest_set(conn, s) for s in found[:named]] if subject else found[:named]
+    if None in set_ids:
+        fail(f"subject {subject[set_ids.index(None)]} has no placement set: import one first.")
     try:
-        proposal_set, rows = propose_from_set(
-            conn, set_id, dot_run, pose_run, start, end, seg_run=seg_run, seg_revision=seg_revision,
-            mask_label=mask_label, skip_cameras=skip_camera, max_cost_px=max_cost, sure_px=sure_limit, extend=extend)
+        proposal_set, rows = propose_from_sets(
+            conn, set_ids, dot_run, found[named:], start, end, seg_run=seg_run, seg_revision=seg_revision,
+            mask_labels=mask_label or None, skip_cameras=skip_camera, max_costs=max_cost or (MAX_COST_PX,),
+            sure_limits=sure_limit or (None,), extend=extend)
     except (ValueError, KeyError, OSError, sqlite3.Error) as error:
         fail(str(error))
     tags = Counter(r.confidence for r in rows)
     reasons = Counter(r.check_reason for r in rows if r.check_reason)
-    record = {"proposal_set": proposal_set, "placement_set": set_id, "tracklets": len(rows),
+    record = {"proposal_set": proposal_set, "placement_set": ", ".join(set_ids), "tracklets": len(rows),
               "tags": dict(sorted(tags.items())), "check_reasons": dict(sorted(reasons.items()))}
+    if len(set_ids) > 1:
+        names = dict(conn.execute("SELECT id, name FROM capture_subjects").fetchall())
+        with_slot = Counter(names[r.subject_id] for r in rows if r.subject_id)
+        record["with_slot"] = dict(sorted(with_slot.items()))
     print_record(record, json_mode=ctx.obj["json_mode"])
 
 
@@ -346,6 +362,7 @@ def cmd_score(ctx, truth, subject, runs, proposals, details):
                             "shown_in_review": bool(row[2]), "precision": f["precision"], "recall": f["recall"],
                             "high_precision": f["high_precision"], "unassigned_placed": f["unassigned_placed"],
                             "tracklets_left_out": left_out, "bulk_frames": f["bulk_frames"],
+                            "across_subjects": sum(f["across"].values()),
                             "unverified": f["unverified"]})
     except (ValueError, KeyError, OSError, sqlite3.Error) as error:
         fail(str(error))
@@ -360,3 +377,6 @@ def cmd_score(ctx, truth, subject, runs, proposals, details):
         print_record(record, json_mode=False)
         if details:
             click.echo(report({**f, "precision": f["precision"] or 0.0, "recall": f["recall"] or 0.0}, 10))
+            if f["across"]:
+                top = sorted(f["across"].items(), key=lambda kv: -kv[1])[:10]
+                click.echo("  across subjects (given, truth): " + ", ".join(f"{a} for {b} {n}" for (a, b), n in top))

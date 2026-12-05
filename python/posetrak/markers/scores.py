@@ -5,7 +5,9 @@
 """scores.py — proposals and tracking runs scored against frozen dot truth, with independence.
 
 A score stores frame counts by what the truth says and what was given (``dot_score_counts``);
-precision, recall and confusions follow from them (:func:`figures`). Proposal scores count as
+precision, recall and confusions follow from them (:func:`figures`). One truth set may hold the
+decisions about several subjects; each is scored by itself, and a dot of one proposed as a slot of
+another is counted, with both named. Proposal scores count as
 :func:`posetrak.markers.evaluate.evaluate` does, except that a labelled tracklet without a proposal
 counts as given no slot; tracking scores count as :mod:`posetrak.markers.evaluate_tracker`.
 
@@ -200,10 +202,18 @@ def independence(conn: sqlite3.Connection, truth: TruthSet, placement_sets: set[
     return "independent", None, left_out
 
 
-def _truth_of(segment: Segment, subject_id: str) -> tuple[str, str]:
+def _named(conn: sqlite3.Connection, subject_id: str, slot: str) -> str:
+    """A slot of a subject that is not the scored one, as ``<subject>:<marker>``."""
+    row = conn.execute("SELECT name FROM capture_subjects WHERE id=?", (subject_id,)).fetchone()
+    return f"{row[0] if row else subject_id[:8]}:{slot}"
+
+
+def _truth_of(conn: sqlite3.Connection, segment: Segment, subject_id: str) -> tuple[str, str]:
     """(truth_kind, truth_slot) of a segment for the scored subject."""
     if segment.label_kind == "slot":
-        return ("slot", segment.slot) if segment.subject_id == subject_id else ("other", "")
+        if segment.subject_id == subject_id:
+            return "slot", segment.slot
+        return "other", _named(conn, segment.subject_id, segment.slot)
     return segment.label_kind, ""
 
 
@@ -254,7 +264,18 @@ def score_proposals(conn: sqlite3.Connection, truth_id: str, subject_id: str,
         unknown.append("the proposals do not record which placement set predicted them")
     if any(row[6] is None for row in used):
         unknown.append("the proposals do not record their pose run")
-    verdict = independence(conn, truth, sets, {row[6] for row in used if row[6]}, unknown)
+    runs = {row[6] for row in used if row[6]}
+    # a pass over several subjects: what predicted the others' slots decided which these could take
+    influence = set(sets)
+    for set_id, run in conn.execute(
+            "SELECT placement_set_id, pose_run_id FROM dot_proposal_passes WHERE proposal_set=?"
+            " AND detection_run_id=? AND time_start_s < ? AND time_end_s > ?",
+            (proposal_set, truth.detection_run_id, truth.time_end_s, truth.time_start_s)):
+        influence |= {set_id} - {None}
+        runs |= {run} - {None}
+    verdict = independence(conn, truth, influence, runs, unknown)
+    sets = {s for s in sets if conn.execute("SELECT 1 FROM marker_placement_sets WHERE id=? AND subject_id=?",
+                                            (s, subject_id)).fetchone()}
     counts: Counter = Counter()
     for s in segments:
         key = s.camera_id, s.tracklet_id
@@ -272,9 +293,10 @@ def score_proposals(conn: sqlite3.Connection, truth_id: str, subject_id: str,
         for n, row in pieces:
             got, confidence = "", "none"
             if row is not None:
-                got = (row[2] or "") if row[4] in (None, subject_id) else ""
+                got = ((row[2] or "") if row[4] in (None, subject_id) or row[2] is None
+                       else _named(conn, row[4], row[2]))
                 confidence = row[3]
-            counts[(*_truth_of(s, subject_id), got, confidence, s.method or "")] += n
+            counts[(*_truth_of(conn, s, subject_id), got, confidence, s.method or "")] += n
     score_id = _store(conn, truth, subject_id, "proposals", None, proposal_set, sets, verdict,
                       proposal_set == truth.proposal_set, counts)
     return score_id, _left_out(verdict, segments)
@@ -303,7 +325,7 @@ def score_tracking(conn: sqlite3.Connection, truth_id: str, subject_id: str, run
     counts: Counter = Counter()
     for i, got in samples(conn, capture_of(conn, truth.detection_run_id), truth.detection_run_id, rows, run_id,
                           person):
-        counts[(*_truth_of(scored[i], subject_id), got or "", "", scored[i].method or "")] += 1
+        counts[(*_truth_of(conn, scored[i], subject_id), got or "", "", scored[i].method or "")] += 1
     score_id = _store(conn, truth, subject_id, "tracking", run_id, None, sets, verdict, False, counts)
     return score_id, _left_out(verdict, segments)
 
@@ -312,8 +334,10 @@ def figures(conn: sqlite3.Connection, score_id: str) -> dict:
     """The figures of a stored score, without the bulk decisions (``bulk_frames``): the keys of
     :func:`posetrak.markers.evaluate.evaluate`, and ``high_precision`` (of what was given a slot by
     a proposal tagged high), ``unassigned_placed`` (share of the truth frames of placed slots given
-    none; None if the placement set is not known) and ``unverified`` (slots the truth sees in fewer
-    than two cameras). A ratio without any frame is None."""
+    none; None if the placement set is not known), ``unverified`` (slots the truth sees in fewer
+    than two cameras) and ``across`` ((given, truth) -> frames of a dot of one subject given a slot
+    of another, the other subject's slot as ``<subject>:<marker>``). A ratio without any frame is
+    None."""
     head = conn.execute("SELECT truth_id, subject_id, placement_set_id FROM dot_scores WHERE id=?",
                         (score_id,)).fetchone()
     if head is None:
@@ -323,6 +347,7 @@ def figures(conn: sqlite3.Connection, score_id: str) -> dict:
     by_conf: dict = defaultdict(Counter)
     per_slot: dict = defaultdict(Counter)
     confusions: Counter = Counter()
+    across: Counter = Counter()
     bulk = placed_n = unassigned = 0
     for kind, slot, got, confidence, method, n in conn.execute(
             "SELECT truth_kind, truth_slot, got_slot, confidence, method, n FROM dot_score_counts WHERE score_id=?",
@@ -331,6 +356,12 @@ def figures(conn: sqlite3.Connection, score_id: str) -> dict:
             bulk += n
             continue
         real = kind == "slot"
+        if ":" in got:                    # another subject's slot: this one gave the dot nothing
+            if real:
+                across[got, slot] += n
+            got = ""
+        elif got and ":" in slot:
+            across[got, slot] += n
         outcome = ("correct" if real and got == slot else "wrong_slot" if got and real else
                    "wrong_class" if got else "missed" if real else "correct_none")
         by_conf[confidence][outcome] += n
@@ -362,6 +393,7 @@ def figures(conn: sqlite3.Connection, score_id: str) -> dict:
         "recall": ratio(sum(s["found"] for s in per_slot.values()), sum(s["truth"] for s in per_slot.values())),
         "per_slot": {k: dict(v) for k, v in per_slot.items()},
         "confusions": dict(confusions),
+        "across": dict(across),
         "high_precision": ratio(high["correct"], high["correct"] + high["wrong_slot"] + high["wrong_class"]),
         "unassigned_placed": ratio(unassigned, placed_n),
         "bulk_frames": bulk,

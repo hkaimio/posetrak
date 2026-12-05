@@ -44,14 +44,14 @@ def collect_tracklets(
 
 
 class SubjectMasks:
-    """The mask of one subject label, per video frame, grown by a margin.
+    """The mask of one subject label, or of several taken together, per video frame, grown by a margin.
 
     Masks are stored at a fraction of the video's size; positions are given in
     video pixels (the intrinsics calibration's size, *native_size*). For speed the
     mask is reduced to *work_width* pixels across before it is grown.
     """
 
-    def __init__(self, conn: sqlite3.Connection, seg_run_id: str, label: int, margin_px: float,
+    def __init__(self, conn: sqlite3.Connection, seg_run_id: str, label: int | tuple[int, ...], margin_px: float,
                  native_size: dict[str, tuple[int, int]], work_width: int = 480,
                  cache_size: int = 64, revision: int | None = None) -> None:
         self._conn, self._run, self._label, self._margin = conn, seg_run_id, label, margin_px
@@ -76,7 +76,7 @@ class SubjectMasks:
                     mask = mask[:, :, 0]
                 width, height = self._native[shot_video_id]
                 size = (self._work_width, max(1, round(self._work_width * height / width)))
-                small = cv2.resize((mask == self._label).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
+                small = cv2.resize(np.isin(mask, self._label).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
                 radius = max(1, round(self._margin * self._work_width / width))
                 grown = cv2.dilate(small, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2))
         self._cache[key] = grown

@@ -323,7 +323,7 @@ def _placement_skeleton(conn: sqlite3.Connection, set_id: str, sequence_id: str,
 
 
 def _dot_inputs(conn: sqlite3.Connection, detection_run: str | None, edits_trial: str | None,
-                proposals: bool, proposal_sets: tuple[str, ...]) -> DotInputs:
+                proposals: bool, proposal_sets: tuple[str, ...], subject_id: str | None = None) -> DotInputs:
     """The dot rules the ``track run`` options ask for, reported to stderr."""
     if edits_trial is None and not proposals and not proposal_sets:
         return DotInputs()
@@ -342,7 +342,7 @@ def _dot_inputs(conn: sqlite3.Connection, detection_run: str | None, edits_trial
     if proposals or sets:
         of_trial = trial or conn.execute("SELECT trial_id FROM detection_runs WHERE id=?", (run,)).fetchone()[0]
         followed = followed_proposals(conn, run, of_trial, sets or None)
-    rules = tracklet_rules(conn, trial, run, followed)
+    rules = tracklet_rules(conn, trial, run, followed, subject_id)
     click.echo(f"Tracklet decisions: {len(rules)} rules of detection run {run}", err=True)
     for set_id, n in Counter(r.proposal_set for r in rules if r.origin == "proposal").items():
         click.echo(f"  {n} from proposal set {set_id}", err=True)
@@ -655,7 +655,8 @@ def cmd_run(
         fail("--seg-label and --seg-revision need --seg-run.")
 
     try:
-        dot = _dot_inputs(conn, dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets)
+        dot = _dot_inputs(conn, dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets,
+                          subject_id_for_sequence(conn, sequence_id, person_id))
     except ValueError as exc:
         fail(str(exc))
     dot = replace(dot, placement_set_id=placement_set_id)

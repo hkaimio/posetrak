@@ -110,6 +110,7 @@ class Predictor:
                 n = placed[j][:3, :3] @ p.normal
                 to_camera = centre - points[i]
                 visible[i] = (n @ to_camera) / (np.linalg.norm(n) * np.linalg.norm(to_camera)) >= VISIBLE_COSINE
+        visible &= np.isfinite(points).all(axis=1)       # a subject without a pose at t (see joint.JointPose)
         rvec = cv2.Rodrigues(state.R)[0]
         project = cv2.fisheye.projectPoints if state.fisheye else cv2.projectPoints
         px, _ = project(points.reshape(-1, 1, 3), rvec, state.t.reshape(3, 1), state.K_orig, state.dist)
@@ -169,7 +170,8 @@ def score_tracklets(
     return out
 
 
-def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX, sure_px: float = PERSON_LIMITS.sure_px,
+def assign(scores: list[TrackletScore], max_cost: float | np.ndarray = MAX_COST_PX,
+           sure_px: float | np.ndarray = PERSON_LIMITS.sure_px,
            held: dict[tuple[str, int], list[tuple[int, int]]] | None = None) -> None:
     """Give tracklets slots, a slot being taken by one tracklet at a time in a camera; sets
     ``slot`` and ``margin`` (the next best slot's extra cost).
@@ -179,11 +181,14 @@ def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX, sure_px: 
     second-best slot. All of them are first offered their nearest slot; only then do the ones
     that found it taken fall back to their next best, so that no fallback takes the nearest
     slot of a tracklet still waiting. *held* are (first, last) frame spans in which a
-    (camera, slot index) is already taken, by something that is not in *scores*.
+    (camera, slot index) is already taken, by something that is not in *scores*. *max_cost* and
+    *sure_px* are one distance for all slots, or one per slot where subjects differ.
     """
     taken: dict[tuple[str, int], list[tuple[int, int]]] = {k: list(v) for k, v in (held or {}).items()}
-    ranked = sorted(scores, key=lambda s: (_best_two(s.cost)[0] > sure_px, s.first_frame - s.last_frame,
-                                           _best_two(s.cost)[0]))
+    def doubtful(s: TrackletScore) -> bool:
+        return _best_two(s.cost)[0] > _of_slot(sure_px, int(np.argmin(s.cost)))
+
+    ranked = sorted(scores, key=lambda s: (doubtful(s), s.first_frame - s.last_frame, _best_two(s.cost)[0]))
     for score in ranked:
         score.slot, score.margin = None, 0.0
     for nearest_only in (True, False):
@@ -192,8 +197,10 @@ def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX, sure_px: 
                 continue
             candidates = np.argsort(score.cost)
             for position, slot in enumerate(candidates[:1] if nearest_only else candidates):
-                if not np.isfinite(score.cost[slot]) or score.cost[slot] > max_cost:
+                if not np.isfinite(score.cost[slot]):
                     break
+                if score.cost[slot] > _of_slot(max_cost, slot):
+                    continue
                 spans = taken.setdefault((score.cam_id, int(slot)), [])
                 if any(a <= score.last_frame and score.first_frame <= b for a, b in spans):
                     continue
@@ -204,8 +211,13 @@ def assign(scores: list[TrackletScore], max_cost: float = MAX_COST_PX, sure_px: 
                 break
 
 
+def _of_slot(distance, slot: int) -> float:
+    """The distance that holds for *slot*, of one for all slots or one per slot."""
+    return float(distance if np.ndim(distance) == 0 else distance[slot])
+
+
 def find_switches(scores: list[TrackletScore], predictor: Predictor, svid_by_cam: dict, sync_table,
-                  limits: Limits = PERSON_LIMITS) -> None:
+                  limits: Limits | list[Limits] = PERSON_LIMITS) -> None:
     """Set ``switch`` of the assigned tracklets: the longest stretch of at least SWITCH_FRAMES
     consecutive frames in which one other visible slot is clearly nearer than the assigned one.
 
@@ -223,10 +235,11 @@ def find_switches(scores: list[TrackletScore], predictor: Predictor, svid_by_cam
         distance = np.where(visible, np.linalg.norm(px - np.array([score.frames[f] for f in order])[:, None], axis=2),
                             np.inf)
         best = distance.argmin(axis=1)
+        mine = limits if isinstance(limits, Limits) else limits[score.slot]       # of the assigned slot
         nearest, own = distance[np.arange(len(order)), best], distance[:, score.slot]
         with np.errstate(invalid="ignore"):          # neither the slot nor any other visible: inf - inf
-            nearer = np.where((best != score.slot) & (nearest < limits.switch_distance_px)
-                              & (own - nearest > limits.switch_margin_px), best, -1)
+            nearer = np.where((best != score.slot) & (nearest < mine.switch_distance_px)
+                              & (own - nearest > mine.switch_margin_px), best, -1)
         longest = 0
         edges = np.flatnonzero(np.diff(nearer)) + 1
         for a, b in zip(np.r_[0, edges], np.r_[edges, len(order)]):
@@ -326,7 +339,7 @@ CONFIDENT_MARGIN_PX = 10.0
 
 
 def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by_cam: dict, sync_table,
-                      sure_px: float = PERSON_LIMITS.sure_px, pair_cache: dict | None = None) -> None:
+                      sure_px: float | np.ndarray = PERSON_LIMITS.sure_px, pair_cache: dict | None = None) -> None:
     """Set ``support`` (``corroborated``, ``conflict`` or ``alone``), ``confidence`` and ``check_reason``
     of the assigned tracklets; call :func:`find_switches` first. *pair_cache* keeps the comparisons
     of tracklet pairs between calls; they do not depend on the placements.
@@ -375,7 +388,7 @@ def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by
         reasons = (("may_switch", score.switch is not None),
                    ("conflict", score.support == "conflict"),
                    ("slot_taken", cost > _best_two(score.cost)[0]),
-                   ("far", cost > sure_px),
+                   ("far", cost > _of_slot(sure_px, score.slot)),
                    ("small_margin", tight or (score.margin < CONFIDENT_MARGIN_PX and score.support != "corroborated")))
         score.check_reason = next((name for name, holds in reasons if holds), None)
         if score.check_reason is None:

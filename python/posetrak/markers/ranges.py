@@ -120,7 +120,7 @@ def _listed(conn: sqlite3.Connection, detection_run_id: str) -> dict[str, dict[t
     rows = conn.execute(
         "SELECT proposal_set, camera_instance_id, tracklet_id, first_frame, last_frame, slot_name, cost_px,"
         " margin_px, support, confidence, check_reason, switch_first_frame, switch_last_frame, switch_slot,"
-        " unsettled_previous_slot, placement_set_id"
+        " unsettled_previous_slot, placement_set_id, subject_id, pose_run_id"
         " FROM dot_assignment_proposals WHERE detection_run_id=? ORDER BY created_at, rowid",
         (detection_run_id,)).fetchall()
     for i, (set_id, *values) in enumerate(tuple(r) for r in rows):
@@ -174,7 +174,8 @@ def shown_proposals(conn: sqlite3.Connection, detection_run_id: str, ranges: lis
         found = sets.get(set_id, {}).get(key)
         shown.append(found[-1] if found else replace(
             sets[newest[key]][key][-1], slot=None, support="alone", confidence="none", check_reason=None,
-            switch_first_frame=None, switch_last_frame=None, switch_slot=None, placement_set_id=None))
+            switch_first_frame=None, switch_last_frame=None, switch_slot=None, placement_set_id=None,
+            subject_id=None, pose_run_id=None))
     return shown
 
 

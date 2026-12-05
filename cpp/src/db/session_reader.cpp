@@ -1556,7 +1556,16 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
 
     // Step 2.6: Build marker parent map (hierarchical RELATIVE pairs, Phase 3) and
     // all-pairs distance matrix (spatial cross-pairs, Phase 4).
-    // For each marker, find the nearest ancestor joint that also has a marker attached.
+    // For each marker, find the nearest ancestor joint with a marker this sequence can feed: a
+    // skeleton can carry the marker sets of several pose models on the same joints, and a pair
+    // against a marker without a keypoint is never observed.
+    std::unordered_set<int> fed_markers;
+    for (auto const& b : bindings)
+        for (auto const& [slot, marker_idx] : b.slot_to_marker)
+            fed_markers.insert(marker_idx);
+    if (!bindings[kPrimaryLayer].has_manifest)
+        for (auto const& [coco_id, marker_idx] : coco_to_marker_idx)
+            fed_markers.insert(marker_idx);
     std::unordered_map<int, int> marker_parent_map;  // marker_id â†’ parent_marker_id (-1 = none)
     // marker_dist_matrix[a][b] = joint-hop distance between marker a and marker b.
     std::vector<std::vector<int>> marker_dist_matrix;
@@ -1565,6 +1574,8 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
         // joint_index â†’ first marker_idx attached to it
         std::unordered_map<uint32_t, int> joint_to_first_marker;
         for (int i = 0; i < static_cast<int>(markers.size()); ++i) {
+            if (fed_markers.count(i) == 0)
+                continue;
             auto key = markers[static_cast<size_t>(i)].joint_index;
             if (joint_to_first_marker.find(key) == joint_to_first_marker.end())
                 joint_to_first_marker[key] = i;

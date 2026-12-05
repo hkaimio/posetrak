@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -1710,6 +1711,38 @@ TEST_CASE("A COCO-133 manifest binds markers by landmark and by COCO index",
         reader.load_observations("seq_coco_manifest", cameras, coco_only, 0.1, 0), coco_only);
     CHECK(xs2.at("left_ankle") == Catch::Approx(1015.0));
     CHECK(xs2.at("nose") == Catch::Approx(1000.0));
+}
+
+TEST_CASE("Relative pairs take the nearest ancestor marker the sequence can feed",
+          "[session_reader][pose_model]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+
+    // Both pose models' wrists on the forearm joint, the COCO one first.
+    Skeleton skeleton;
+    skeleton.add_joint("forearm", std::nullopt, JointType::FIXED, Eigen::Vector3d::Zero());
+    skeleton.add_joint("hand", 0, JointType::FIXED, Eigen::Vector3d::Zero());
+    skeleton.add_marker("coco_wrist", 0, Eigen::Vector3d::Zero(), 9, "", "coco133:left_wrist");
+    skeleton.add_marker("LeftHand", 0, Eigen::Vector3d::Zero(), std::nullopt, "",
+                        "soma77:LeftHand");
+    skeleton.add_marker("finger", 1, Eigen::Vector3d::Zero(), 96, "", "hand21:left_index_1");
+    skeleton.add_marker("coco_ankle", 1, Eigen::Vector3d::Zero(), 15, "", "coco133:left_ankle");
+
+    auto parents = [&](std::string const& seq) {
+        auto cameras = reader.load_cameras_for_sequence(seq);
+        auto set = reader.load_observations(seq, cameras, skeleton, 0.1, 0, true, 0.1, 5.0);
+        std::set<std::string> out;
+        for (auto const& [id, s] : set.sequences())
+            for (auto const& o : s.observations)
+                if (o.mode == MeasurementMode::PAIR_DIFF)
+                    out.insert(skeleton.markers()[static_cast<size_t>(o.marker_id)].name + ">" +
+                               skeleton.markers()[static_cast<size_t>(o.ref_marker_id)].name);
+        return out;
+    };
+
+    CHECK(parents("seq_soma") == std::set<std::string>{"finger>LeftHand"});
+    CHECK(parents("seq_coco_manifest") ==
+          std::set<std::string>{"coco_ankle>coco_wrist", "finger>coco_wrist"});
 }
 
 TEST_CASE("A skeleton that binds no marker of the manifest names the pose model",

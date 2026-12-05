@@ -661,7 +661,9 @@ Several subjects in the pass and the review:
 - Distance limits (furthest proposal, `high` limit, switch distance) stay each subject's own within
   the one assignment.
 - A subject without a mask label in the segmentation takes part with the tracklets that come near
-  its slots; at least one subject needs a label when a segmentation is given.
+  its slots; at least one subject needs a label when a segmentation is given. A tracklet taken only
+  that way gets no slot of a subject that has a label, as a pass over that subject alone would not
+  have listed it.
 - The review (`app.ui.dot_review SESSION TRIAL DETECTION SUBJECT=FILE SUBJECT=FILE`) groups slot
   rows by subject and bone. The subject selector hides rows and keeps their proposals out of the
   walk, "accept all high" and the progress table. Digit keys offer likely slots of one subject.

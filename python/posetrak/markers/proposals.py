@@ -11,7 +11,8 @@ comes within 120 px of a slot are taken instead of those lying on a mask.
 
 One pass may cover several subjects (:func:`propose_subjects`): a tracklet then gets at most one
 slot among the slots of all of them. It is taken if it lies on the mask of any subject that has a
-mask label, or near a slot of one that has none. Distance limits stay each subject's own, and the
+mask label, or near a slot of one that has none; one taken only for the latter gets no slot of a
+subject with a label. Distance limits stay each subject's own, and the
 pass is recorded with one row per subject.
 
 The review shows each tracklet with the proposal of the newest pass listing it, except inside score
@@ -131,14 +132,20 @@ def propose_subjects(conn: sqlite3.Connection, shot_id: str, detection_run: str,
             continue
         found = collect_tracklets(conn, detection_run, svid, *frames)
         taken: set[int] = set()
+        on_mask: set[int] = set()
         if masks is not None:
-            taken |= filter_tracklets(found, svid, masks, min_on_subject=MIN_ON_MASK,
-                                      **({"min_frames": NO_MASK_MIN_FRAMES} if rigid else {}))[0].keys()
+            on_mask = set(filter_tracklets(found, svid, masks, min_on_subject=MIN_ON_MASK,
+                                           **({"min_frames": NO_MASK_MIN_FRAMES} if rigid else {}))[0])
+            taken |= on_mask
         if len(near):
             long = {i: f for i, f in found.items() if len(f) >= NO_MASK_MIN_FRAMES and i not in taken}
             taken |= {s.tracklet_id for s in score_tracklets(long, cam, svid, predictor, sync)
                       if _best_cost(s.cost[near]) <= NEAR_OBJECT_PX}
         cam_scores = score_tracklets({i: f for i, f in found.items() if i in taken}, cam, svid, predictor, sync)
+        if masks is not None:       # taken for being near a slot: not a dot of a subject whose mask it is off
+            for s in cam_scores:
+                if s.tracklet_id not in on_mask:
+                    s.cost[[i for i in range(len(owner)) if i not in near]] = np.inf
         assign(cam_scores, max_cost=cap, sure_px=sure, held=None)
         scores += cam_scores
     find_switches(scores, predictor, svid_by_cam, sync, slot_limits)

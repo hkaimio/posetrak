@@ -90,6 +90,17 @@ def test_one_pass_gives_each_tracklet_one_slot_among_those_of_all_subjects(joint
         proposals.propose_from_sets(conn, [person, person], "dots", ["pose"], 0.0, 6.0)
 
 
+def test_a_tracklet_off_the_mask_gets_no_slot_of_the_masked_subject(joint, monkeypatch):
+    conn, _, person, held, *_ = joint
+    monkeypatch.setattr(proposals, "SubjectMasks", lambda *a, **k: object())
+    monkeypatch.setattr(proposals, "filter_tracklets", lambda found, *a, **k: ({5: None} if 5 in found else {}, None))
+    subjects = [proposals.Subject(s, s, [proposals.SlotPlacement(r.marker_name, r.parent_joint, np.array(r.offset), None)
+                                         for r in placements.load_set(conn, i)[1]], "pose", mask_label=label)
+                for s, i, label in (("person", person, 1), ("obj", held, None))]
+    rows = proposals.propose_subjects(conn, "capture", "dots", "seg", subjects, 0.0, 6.0)
+    assert {r.subject_id for r in rows if r.tracklet_id != 5} <= {"obj", None}
+
+
 def test_the_review_names_subject_and_slot_and_walks_the_shown_subjects(joint):
     conn, _, person, held, *_ = joint
     # a decision made when the object was reviewed alone names no subject

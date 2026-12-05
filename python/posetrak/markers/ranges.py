@@ -37,8 +37,16 @@ class RunClock:
         self.labels = {r[0]: r[1] for r in conn.execute("SELECT id, label FROM camera_instances")}
         # Frames per video of a time map; empty for manual sync points.
         self.frame_counts = require_file_numbering(self.sync, self.labels)
+        self._times: dict[tuple[str, int], float] = {}     # a time map is slow to evaluate
+
 
     def time_of(self, cam: str, frame: int) -> float:
+        t = self._times.get((cam, frame))
+        if t is None:
+            t = self._times[cam, frame] = self._time_of(cam, frame)
+        return t
+
+    def _time_of(self, cam: str, frame: int) -> float:
         svid = self.svid_by_cam[cam]
         t = self.sync.frame_to_global_time(frame, svid)
         if t is None:  # past the last frame of a time map video: one frame period on per frame

@@ -2004,6 +2004,11 @@ def main() -> int:
 
         data = JointReviewData(conn, trial, detection_run, resolve_subjects(conn, trial, args[3:]))
     else:
+        found = conn.execute("SELECT DISTINCT s.name FROM dot_assignment_proposals p JOIN capture_subjects s"
+                             " ON s.id=p.subject_id WHERE p.detection_run_id=?", (detection_run,)).fetchall()
+        if len(found) > 1:
+            print(f"the proposals are of several subjects: give {' '.join(f'{r[0]}=ATTACHMENT.yaml' for r in found)}")
+            return 2
         data = ReviewData(conn, trial, detection_run, attachment, placements)
     window = ReviewWindow(data)
     window.show()

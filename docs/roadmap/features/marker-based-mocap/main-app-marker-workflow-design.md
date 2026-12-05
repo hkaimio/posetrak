@@ -426,18 +426,42 @@ tracklets decided of those with a proposal (count and share of tracklet time), h
 check, bulk decisions and flags. Clicking a cell goes to the first undecided one.
 
 **Unassigned tracklets** [1.10] can be as many as the rest (an object beside the person holding it:
-201 of 423 had no slot, 60 of those shorter than 15 frames). They are not decided
-one by one. They are sorted:
+201 of 423 had no slot, 60 of those shorter than 15 frames). They are not decided one by one. Each
+tracklet without a slot goes into the first of these groups that holds
+(`posetrak.markers.unassigned`):
 
 | group | rule | handling |
 |---|---|---|
-| possibly a missed marker | within the sure limit of a slot that is free at that time, or part of a dot cluster seen by several cameras that moves with a bone near a slot | included in N and C |
-| unplaced cluster | moves with a bone but is near no slot | listed per cluster; "assign cluster to slot" |
-| on another subject | near a slot of a subject that is not selected | shown when that subject is selected |
-| far from everything | the rest, longest first | collapsed; never stepped through; "mark all as not a subject's marker" (bulk), reversible |
+| possibly a missed marker | within the sure limit of a slot that is free at that time, or one of a cluster within 6 cm of such a slot | included in N and C, on the row of that slot; 1 assigns it |
+| unplaced cluster | one of a cluster that is near no free slot | listed per cluster; "assign its cluster to a slot" |
+| near a slot | within the furthest distance a pass proposes at, of a slot that is held or beyond the sure limit | collapsed; not stepped through, not marked in bulk |
+| without a pose | the pose has no state at its frames | collapsed |
+| far from everything | the rest, longest first | collapsed; never stepped through; "mark all as not a subject's marker" (bulk), per camera or per camera and learn range, one undo |
+| on another subject | possibly missed, cluster or near, with the slot belonging to a subject that is not shown | shown under that subject's slot when it is selected |
+
+A **cluster** is a marker no slot accounts for: tracklets of at least two cameras whose rays meet
+(median 3 px, 90th percentile 6 px, joined as in `grouping.py`), at least 30 triangulated moments,
+moving at least 5 cm in the world, staying within 3 cm of one place in a bone's frame and within
+30 cm of some slot. Clusters of one bone within 3 cm are one. Slots without a place count at the
+catalog's expected place.
+
+"Near a slot" is a group of its own because a distance alone cannot tell such a dot from a marker
+the placements are not yet good enough for. On a person's first proposal pass, judged by the places
+the slots had after review, 17 of the 62 tracklets without a slot that were later decided as a
+marker are in it; judged by the places before review, 28. It can be large: on a person and an object
+together, 1158 of 1424. Taken without their proposals, none of 1019 hand-decided tracklets of a
+person and none of 246 of a rigid object comes out as far from everything. Before a slot has been
+placed at all, its markers can: 2 of 62 in the person's first pass, both of a slot known only from
+the catalog.
+
+Assigning a cluster records the tracklet it was invoked on as decided by itself, so that it places
+the slot (3.4), and the others as bulk decisions. Bulk marking and cluster assignment leave parts
+with time in a score range. The groups follow the decisions: each refit pass recomputes them, and
+with the refit switched off a pass computes only them.
 
 A tracklet left alone stays undecided and is not scored; all that is lost is knowledge about false
-detections. Screened-out tracklets (too short, off mask) are a further collapsed row.
+detections. Screened-out tracklets (too short, off mask) are not listed: no pass records them yet
+(`dot_tracklet_screens`, section 4).
 
 **Source, mask, why** [1.11]: a selector chooses "Proposals and decisions" or "Tracking run <name>";
 a mask filter shows all, on mask or off mask. One box explains the selected tracklet: screen outcome;

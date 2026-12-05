@@ -333,6 +333,9 @@ def test_decisions_made_during_a_pass_share_the_next_and_the_selection_does_not_
     go, passes = threading.Event(), []
 
     class Slow:
+        def groups(self, edits, ranges, shown=None):           # the pass on opening a review
+            return dot_review.Groups({}, [])
+
         def run(self, edits, ranges, shown=None):
             passes.append(len(edits))
             go.wait(5)
@@ -345,6 +348,8 @@ def test_decisions_made_during_a_pass_share_the_next_and_the_selection_does_not_
     data.time_of, data.frame_at = (lambda cam, frame: frame / 10.0), (lambda cam, t: int(round(t * 10)))
     data.progress = lambda: []
     window = dot_review.ReviewWindow(data)
+    while window.refit_thread is not None:
+        QTest.qWait(10)
     first, second = data.tracklets["a"].values()
     window.go_to(first, (0, 99))
     for t in (first, second, first):                        # three decisions while the first pass runs

@@ -61,6 +61,15 @@ An undecided proposal that is not high carries the letter of its reason on the b
 found a stretch sitting on another slot, ticks on the bar mark its ends, and W cuts there
 and gives the stretch to that slot.
 
+Tracklets without a slot are sorted into groups on rows of their own
+(posetrak.markers.unassigned). Possibly missed markers are walked by N and C like proposals, on the
+row of the slot they may be, and key 1 assigns that slot. The tracklets of a cluster, a marker that
+moves with a bone and that no slot accounts for, can be assigned together from the menu of one of
+them: that one counts as decided by itself and so places the slot, the others as decided in bulk.
+Right-clicking the heading "Far from everything" marks all of the camera's, or of one learn range,
+as not a marker, in bulk and as one action; tracklets in score ranges are left. "On another
+subject" holds those whose nearest slot belongs to a subject that is not shown.
+
 Keys:
     N       next undecided tracklet (or part) with a proposal on the slot row being walked
     M       first undecided one of the next slot row
@@ -124,15 +133,23 @@ from posetrak.markers.review import (
     remove_flag_dismissal, save_proposals, tracklet_segments,
 )
 from posetrak.markers.tracklets import collect_tracklets
+from posetrak.markers.unassigned import Group, Groups, open_frames
 
 ROW_H = 18
 LABEL_W = 170
 RULER_H = 22
-UNASSIGNED = "Unassigned"           # tracklets nobody has decided about
+UNASSIGNED = "Unassigned"           # tracklets nobody has decided about, while they are not grouped
+MISSED = "Possibly a missed marker"
+CLUSTERS = "Unplaced clusters"
+NEAR = "Near a slot"
+ELSEWHERE = "On another subject"
+FAR = "Far from everything"
+UNSEEN = "Without a pose"
 CLUTTER = "Not a marker"
 OTHER = "Other subject"
 SECTION_OF = {None: UNASSIGNED, NOT_A_MARKER: CLUTTER, OTHER_SUBJECT: OTHER}
-SECTIONS = (UNASSIGNED, CLUTTER, OTHER)
+GROUP_SECTION = {"missed": MISSED, "cluster": CLUSTERS, "near": NEAR, "far": FAR, "unseen": UNSEEN}
+SECTIONS = (UNASSIGNED, MISSED, CLUSTERS, NEAR, ELSEWHERE, FAR, UNSEEN, CLUTTER, OTHER)
 DUPLICATE_COLOUR = "#ff2fd0"
 HISTORY_SLOTS = 4                   # likely slots taken from earlier corrections at most
 PROPOSAL_COLOURS = {"high": "#46a05a", "medium": "#c8aa32", "review": "#d25a3c", "none": "#787878"}
@@ -238,6 +255,7 @@ class ReviewData:
     ranges: list[Range] = []
     group_of: dict[str, str] = {}              # the slots, in the order of their rows
     refit: fit.Result | None = None            # the last refit applied; None while proposals are the stored ones
+    unassigned: Groups | None = None           # groups of the tracklets without a slot, once computed
     changed: dict = {}                         # (camera, tracklet id) -> Change
     stored: dict = {}                          # (camera, tracklet id) -> the stored proposal shown without a refit
     dismissals: list = []                      # the stored FlagDismissals of the review
@@ -515,6 +533,7 @@ class ReviewData:
     def apply_refit(self, result: fit.Result, held: tuple[str, int] | None = None) -> None:
         """Show the proposals of *result*, except on the tracklet *held* (see :meth:`release`)."""
         self.refit = result
+        self.unassigned = result.groups
         for key, p in result.proposals.items():
             if key != held:
                 self._propose(key, p)
@@ -634,8 +653,83 @@ class ReviewData:
         corrections = [(self.tracklets[c][i].proposal.slot, e.slot)
                        for (c, i), edits in self.edits.items() if i in self.tracklets.get(c, {})
                        for e in edits if e.kind == "assign" and e.slot != self.tracklets[c][i].proposal.slot]
-        found = likely_slots(t.proposal.slot, current, corrections, self.positions)
+        anchor = self.anchor_slot(t)
+        found = likely_slots(anchor, current, corrections, self.positions)
+        if current is None and t.proposal.slot is None and anchor is not None:
+            found = list(dict.fromkeys([anchor, *found]))[:8]           # the slot it may be comes first
         return [s for s in found if s in self.group_of]
+
+    # --- tracklets without a slot ----------------------------------------------------------
+
+    def group_for(self, t: Tracklet) -> Group | None:
+        return None if self.unassigned is None else self.unassigned.of.get((t.camera_id, t.tracklet_id))
+
+    def section_for(self, t: Tracklet) -> str:
+        """The section of the frames of *t* that have no slot."""
+        g = self.group_for(t)
+        if g is None:
+            return UNASSIGNED
+        if g.kind in ("missed", "cluster", "near") and not self.visible(g.slot):
+            return ELSEWHERE
+        return GROUP_SECTION[g.kind]
+
+    def anchor_slot(self, t: Tracklet) -> str | None:
+        """The proposed slot; without one, the slot its group names, unless it is far from it."""
+        g = self.group_for(t)
+        if t.proposal.slot is not None or g is None or g.kind in ("far", "unseen"):
+            return t.proposal.slot
+        return g.slot
+
+    def walk_slot(self, t: Tracklet) -> str | None:
+        """The slot row N and C find the tracklet on: its proposal, or the slot it may have missed."""
+        if t.proposal.slot is not None:
+            return t.proposal.slot
+        return self.group_for(t).slot if self.section_for(t) == MISSED else None
+
+    def far_parts(self, cam: str, span: Range | None = None) -> tuple[list, int]:
+        """The undecided parts of the camera's tracklets that are far from everything, of those with
+        time in *span* if given; and how many more are left out for having time in a score range."""
+        found, left = [], 0
+        for t in self.tracklets[cam].values():
+            if self.section_for(t) != FAR:
+                continue
+            frames = open_frames(t.proposal, t.frames, self.edits_of(t))
+            for part in self.parts_of(t):
+                if self.decided(t, part) or not any(part[0] <= f <= part[1] for f in frames):
+                    continue
+                if span is not None and not span.meets(self.time_of(cam, part[0]), self.time_of(cam, part[1] + 1)):
+                    continue
+                if self.in_score_range(t, part):
+                    left += 1
+                else:
+                    found.append((t, part))
+        return found, left
+
+    def mark_far(self, cam: str, span: Range | None = None) -> tuple[int, int]:
+        """Decide :meth:`far_parts` as not a marker, in bulk and as one action; returns how many were
+        marked and how many left in score ranges."""
+        found, left = self.far_parts(cam, span)
+        start = len(self.undo)
+        for t, part in found:
+            self.decide(t, part, "reject", None, "bulk")
+        self._as_one_action(start)
+        return len(found), left
+
+    def assign_cluster(self, cluster: int, slot: str, looked_at: Tracklet) -> int:
+        """Assign the undecided parts of a cluster's tracklets to *slot* as one action, those of
+        *looked_at* as decided by itself and the others in bulk; parts in score ranges are left.
+        Returns how many parts."""
+        start, done = len(self.undo), 0
+        for cam, tid in self.unassigned.clusters[cluster].members:
+            t = self.tracklets[cam][tid]
+            frames = open_frames(t.proposal, t.frames, self.edits_of(t))
+            for part in self.parts_of(t):
+                if (any(part[0] <= f <= part[1] for f in frames) and not self.decided(t, part)
+                        and not self.in_score_range(t, part)):
+                    self.decide(t, part, "assign", slot, "one" if t is looked_at else "bulk")
+                    done += 1
+        self._as_one_action(start)
+        return done
 
     def parts_of(self, t: Tracklet) -> list[tuple[int, int]]:
         return parts(t.first_frame, t.last_frame, self.edits_of(t))
@@ -664,8 +758,10 @@ class ReviewData:
         return is_decided(part, self.edits_of(t))
 
     def needs_review(self, t: Tracklet, part: tuple[int, int], check_only: bool = False) -> bool:
-        """An undecided part with a proposal; with *check_only*, one whose proposal is not high."""
-        return (t.proposal.slot is not None and self.visible(t.proposal.slot) and not self.decided(t, part)
+        """An undecided part with a proposal, or possibly a missed marker; with *check_only*, not one
+        whose proposal is high."""
+        slot = self.walk_slot(t)
+        return (slot is not None and self.visible(slot) and not self.decided(t, part)
                 and not (check_only and t.proposal.confidence == "high"))
 
     def next_part(self, cam: str, at: tuple[Tracklet, tuple[int, int]] | None, check_only: bool = False,
@@ -692,10 +788,10 @@ class ReviewData:
         if at is None:
             here = (float("-inf"),) if by_time else (order[cam],)
         else:
-            here = key(at[0], at[1][0], row or at[0].proposal.slot)
+            here = key(at[0], at[1][0], row or self.walk_slot(at[0]))
             if next_row:
                 here = (*here[:2], float("inf"))
-        found = sorted(((key(t, p[0], t.proposal.slot), t, p) for mine in self.tracklets.values() for t in mine.values()
+        found = sorted(((key(t, p[0], self.walk_slot(t)), t, p) for mine in self.tracklets.values() for t in mine.values()
                         for p in self.parts_of(t) if self.needs_review(t, p, check_only)), key=lambda r: r[0])
         nxt = next((r for r in found if r[0] > here), found[0] if found else None)
         return None if nxt is None else (nxt[1], nxt[2])
@@ -824,16 +920,18 @@ class DopeSheet(QWidget):
     context_requested = Signal(object, object)   # Tracklet, global QPoint
     range_dragged = Signal(float, float, object)   # from, to, global QPoint
     range_menu_requested = Signal(object, object)  # Range, global QPoint
+    section_menu_requested = Signal(str, object)   # section title, global QPoint
 
     def __init__(self, data: ReviewData) -> None:
         super().__init__()
         self._drag: tuple[float, float] | None = None     # times of a range being dragged out in the ruler
         self.data, self.camera = data, None
-        self.collapsed: set[str] = {CLUTTER, OTHER}
+        self.collapsed: set[str] = {NEAR, FAR, UNSEEN, CLUTTER, OTHER}
         self.show_none = True
         # (tracklet id, first frame of segment) -> (section or slot, lane)
         self._lane_of: dict[tuple[int, int], tuple[str, int]] = {}
         self._section_count: dict[str, int] = {}
+        self._lane_label: dict[tuple[str, int], str] = {}  # (section, lane) -> text in the label column
         self._dups: list[tuple[str, float, float]] = []    # slot, from, to: two tracklets of the camera on one slot
         self._dup_groups: set[str] = set()
         self.playhead = 0.0
@@ -867,31 +965,46 @@ class DopeSheet(QWidget):
                     self._rows += [("more", f"{slot}|{i}") for i in range(1, lanes.get(slot, 1))]
         if self.show_none:
             for title in SECTIONS:
+                if title not in (UNASSIGNED, CLUTTER, OTHER) and not self._section_count[title]:
+                    continue
+                if title == UNASSIGNED and self.data.unassigned is not None and not self._section_count[title]:
+                    continue
                 self._rows.append(("group", title))
                 if title not in self.collapsed:
                     self._rows += [("lane", f"{title}|{i}") for i in range(lanes[title])]
 
     def _pack_segments(self) -> dict[str, int]:
-        """Stack the segments of each slot, and those without a slot per section (undecided,
-        clutter, other subject), into as few lanes as hold them without overlap, so that every one
-        is in view and can be clicked. Returns the lanes per slot or section."""
+        """Stack the segments of each slot, and those without a slot per section, into as few lanes
+        as hold them without overlap, so that every one is in view and can be clicked. Those far
+        from everything are stacked longest first, and each unplaced cluster has lanes of its own.
+        Returns the lanes per slot or section."""
         found: dict[str, list] = {title: [] for title in SECTIONS}
         for t in self.data.tracklets[self.camera].values():
             for f0, f1, slot, _ in self.data.segments_of(t):
-                found.setdefault(SECTION_OF.get(slot, slot), []).append(
-                    (self.data.time_of(self.camera, f0), self.data.time_of(self.camera, f1 + 1), t.tracklet_id, f0))
-        self._lane_of, lanes = {}, {}
+                name = self.data.section_for(t) if slot is None else SECTION_OF.get(slot, slot)
+                cluster = self.data.group_for(t).cluster if name == CLUSTERS else 0
+                found.setdefault(name, []).append(
+                    (cluster, self.data.time_of(self.camera, f0), self.data.time_of(self.camera, f1 + 1),
+                     t.tracklet_id, f0))
+        self._lane_of, self._lane_label, lanes = {}, {}, {}
         for name, segs in found.items():
-            ends: list[float] = []
-            for start, end, tid, f0 in sorted(segs):
-                lane = next((i for i, e in enumerate(ends) if e <= start), None)
+            taken: list[list[tuple[float, float]]] = []
+            of, first = None, 0
+            order = (lambda s: (s[1] - s[2], s)) if name == FAR else None
+            for cluster, start, end, tid, f0 in sorted(segs, key=order):
+                if cluster != of:
+                    of, first = cluster, len(taken)
+                    if name == CLUSTERS:
+                        c = self.data.unassigned.clusters[cluster]
+                        self._lane_label[name, first] = f"{cluster + 1}: {c.joint}"
+                lane = next((i for i in range(first, len(taken))
+                             if all(end <= a or b <= start for a, b in taken[i])), None)
                 if lane is None:
-                    ends.append(end)
-                    lane = len(ends) - 1
-                else:
-                    ends[lane] = end
+                    taken.append([])
+                    lane = len(taken) - 1
+                taken[lane].append((start, end))
                 self._lane_of[(tid, f0)] = (name, lane)
-            lanes[name] = len(ends)
+            lanes[name] = len(taken)
         self._section_count = {title: len(found[title]) for title in SECTIONS}
         return lanes
 
@@ -902,9 +1015,9 @@ class DopeSheet(QWidget):
 
     def _row_of(self, slot: str | None, t: Tracklet | None = None, f0: int = 0) -> int | None:
         """The row of the segment of *t* beginning at *f0*; without *t*, the first row of *slot*."""
-        lane = self._lane_of.get((t.tracklet_id, f0), (None, 0))[1] if t is not None else 0
+        name, lane = self._lane_of.get((t.tracklet_id, f0), (None, 0)) if t is not None else (None, 0)
         if slot is None or slot in SECTION_OF:
-            key = ("lane", f"{SECTION_OF[slot]}|{lane}")
+            key = ("lane", f"{name or SECTION_OF[slot]}|{lane}")
         else:
             key = ("more", f"{slot}|{lane}") if lane else ("slot", slot)
         for i, row in enumerate(self._rows):
@@ -930,6 +1043,10 @@ class DopeSheet(QWidget):
                 continue
             if kind in ("lane", "more"):
                 p.setPen(QColor("#2f3136")); p.drawLine(LABEL_W, y + ROW_H, self.width(), y + ROW_H)
+                title, _, lane = name.rpartition("|")
+                if kind == "lane" and (title, int(lane)) in self._lane_label:
+                    p.setPen(QColor("#a0a0a0"))
+                    p.drawText(18, y, LABEL_W - 18, ROW_H, Qt.AlignVCenter, self._lane_label[title, int(lane)])
             elif kind == "group":
                 p.fillRect(0, y, self.width(), ROW_H, QColor("#2b2d31"))
                 p.setPen(QColor("#d0d0d0"))
@@ -1064,17 +1181,19 @@ class DopeSheet(QWidget):
                     self.range_menu_requested.emit(found, e.globalPosition().toPoint())
             return
         t = self._tracklet_at(pos)
+        row = (pos.y() - RULER_H + self.y_off) // ROW_H
+        heading = self._rows[row][1] if 0 <= row < len(self._rows) and self._rows[row][0] == "group" else None
         if e.button() == Qt.RightButton:
+            if t is None and heading is not None:
+                self.section_menu_requested.emit(heading, e.globalPosition().toPoint())
             if t is not None:
                 self.time_picked.emit(max(self.t_of(pos.x()), 0.0))   # the menu acts on the part clicked
                 self.select(t)
                 self.context_requested.emit(t, e.globalPosition().toPoint())
             return
         if pos.x() < LABEL_W:
-            row = (pos.y() - RULER_H + self.y_off) // ROW_H
-            if 0 <= row < len(self._rows) and self._rows[row][0] == "group":
-                name = self._rows[row][1]
-                self.collapsed ^= {name}
+            if heading is not None:
+                self.collapsed ^= {heading}
                 self._build_rows(); self.update()
             return
         if pos.x() >= LABEL_W:
@@ -1114,7 +1233,7 @@ class DopeSheet(QWidget):
     def reveal(self, t: Tracklet) -> None:
         """Scroll so the tracklet's first segment is in view."""
         slot = self.data.slot_at(t, t.first_frame)[0]
-        group = self.data.group_of.get(slot) or SECTION_OF.get(slot, UNASSIGNED)
+        group = self.data.group_of.get(slot) or self._lane_of.get((t.tracklet_id, t.first_frame), (UNASSIGNED,))[0]
         if group in self.collapsed:
             self.collapsed.discard(group); self._build_rows()
         row = self._row_of(slot, t, t.first_frame)
@@ -1282,18 +1401,21 @@ class SlotPicker(QDialog):
 
 
 class RefitThread(QThread):
-    """One pass of the refit over a snapshot of the review."""
+    """One pass of the refit over a snapshot of the review; with *only_groups*, one that only
+    groups the tracklets without a slot."""
 
-    done = Signal(object)              # fit.Result, or the exception that stopped the pass
+    done = Signal(object)              # fit.Result, Groups, or the exception that stopped the pass
 
-    def __init__(self, refitter: fit.Refitter, edits: dict, ranges: list, shown: dict, parent=None) -> None:
+    def __init__(self, refitter: fit.Refitter, edits: dict, ranges: list, shown: dict, only_groups: bool = False,
+                 parent=None) -> None:
         super().__init__(parent)
-        self.args = refitter, edits, ranges, shown
+        self.args = refitter, edits, ranges, shown, only_groups
 
     def run(self) -> None:
-        refitter, edits, ranges, shown = self.args
+        refitter, edits, ranges, shown, only_groups = self.args
         try:
-            self.done.emit(refitter.run(edits, ranges, shown=shown))
+            pass_ = refitter.groups if only_groups else refitter.run
+            self.done.emit(pass_(edits, ranges, shown=shown))
         except Exception as error:      # shown in the window; the review itself goes on
             traceback.print_exc()
             self.done.emit(error)
@@ -1400,6 +1522,7 @@ class ReviewWindow(QMainWindow):
         self.sheet.context_requested.connect(self.context_menu)
         self.sheet.range_dragged.connect(self.range_dragged)
         self.sheet.range_menu_requested.connect(self.range_menu)
+        self.sheet.section_menu_requested.connect(self.section_menu)
         self.table.cellClicked.connect(self.go_to_cell)
         self.refit_box.toggled.connect(self.refit_toggled)
         self.changed_btn.clicked.connect(lambda: self.show_list("changed"))
@@ -1422,8 +1545,7 @@ class ReviewWindow(QMainWindow):
         self._refresh_status()
         self._refresh_progress()
         self._refresh_refit()
-        if self.refitter is not None and data.edits:
-            self.request_refit()
+        self.request_refit(only_groups=not data.edits)
 
     @property
     def camera(self) -> str:
@@ -1484,7 +1606,7 @@ class ReviewWindow(QMainWindow):
         self._hold(t)
         if t is not None:
             part = self.sheet.chosen_part()
-            slot = self._slot_in(t, part)
+            slot = self._slot_in(t, part) or self.data.walk_slot(t)
             # selecting the walked part again, say after giving it another slot, keeps the walk
             if slot is not None and slot not in SECTION_OF and (self.walk is None or self.walk[:2] != (t, part)):
                 self.walk = (t, part, slot)
@@ -1546,6 +1668,8 @@ class ReviewWindow(QMainWindow):
         if reason and not self.data.decided(t, part):
             why = CHECK_REASONS[reason][1].format(cost=t.proposal.cost_px, margin=t.proposal.margin_px)
             text += f"\ncheck: {why}"
+        if self._slot_in(t, part) is None and not self.data.decided(t, part):
+            text += self._group_text(t)
         stretch = self.data.suspect_stretch(t)
         if stretch:
             first, last, slot = stretch
@@ -1576,19 +1700,62 @@ class ReviewWindow(QMainWindow):
             text += f"\nN goes on along {self.walk[2]}"
         self.hint.setText(text)
 
+    def _group_text(self, t: Tracklet) -> str:
+        g = self.data.group_for(t)
+        if g is None:
+            return ""
+        section = self.data.section_for(t)
+        away = "" if g.cost_px is None else f", {g.cost_px:.0f} px away"
+        text = f"\n{section.lower()}"
+        if section == MISSED:
+            text += f": {g.slot}, free at this time{away}     1: assign it"
+        elif section == FAR:
+            text += "" if g.slot is None else f": the nearest slot is {g.slot}{away}"
+        elif section != UNSEEN:
+            text += f": the nearest slot is {g.slot}{away}"
+        if g.cluster is not None:
+            c = self.data.unassigned.clusters[g.cluster]
+            text += (f"\ncluster {g.cluster + 1}: {len(c.members)} tracklets that move with {c.joint}, "
+                     f"{100 * c.distance_m:.0f} cm from {c.slot}     right-click to assign them together")
+        return text
+
+    def section_menu(self, title: str, pos) -> None:
+        if title != FAR:
+            return
+        menu = QMenu(self)
+        scopes = [("of this camera", None)] + [(f"of this camera in range {r.name}", r)
+                                               for r in self.data.ranges if r.role == "learn"]
+        for text, span in scopes:
+            n = len(self.data.far_parts(self.camera, span)[0])
+            action = menu.addAction(f"Mark all {n} {text} as not a subject's marker",
+                                    lambda span=span: self.mark_far(span))
+            action.setEnabled(n > 0)
+        menu.exec(pos)
+
+    def mark_far(self, span: Range | None = None) -> None:
+        marked, left = self.data.mark_far(self.camera, span)
+        self._changed()
+        self.hint.setText(f"Marked {marked} as not a marker (Ctrl+Z undoes all of them)."
+                          + (f" {left} in score ranges were left." if left else ""))
+
+    def assign_cluster(self, cluster: int, slot: str, looked_at: Tracklet) -> None:
+        self.data.assign_cluster(cluster, slot, looked_at)
+        self._changed()
+
     # --- the refit -------------------------------------------------------------------------
 
-    def request_refit(self) -> None:
+    def request_refit(self, only_groups: bool = False) -> None:
         """Start a pass, or have one follow the pass that is running: decisions made meanwhile
-        share it."""
-        if self.refitter is None or not self.refit_box.isChecked():
+        share it. With the refit switched off, or *only_groups*, the pass only groups the tracklets
+        without a slot."""
+        if self.refitter is None:
             return
         if self.refit_thread is not None:
             self.refit_again = True
             return
         self.refit_again = False
         self.refit_thread = RefitThread(self.refitter, self.data.edits_by_key(), list(self.data.ranges),
-                                        dict(self.data.stored), self)
+                                        dict(self.data.stored), only_groups or not self.refit_box.isChecked(), self)
         self.refit_thread.done.connect(self._refit_done)
         self.refit_thread.start()
         self._refresh_refit()
@@ -1600,10 +1767,13 @@ class ReviewWindow(QMainWindow):
         if isinstance(result, Exception):
             self.refit_label.setText(f"refit failed: {result}")
             return
-        if not self.refit_box.isChecked():
-            self._refresh_refit()
+        if isinstance(result, Groups):
+            self.data.unassigned = result
+        elif not self.refit_box.isChecked():
+            self.request_refit()                         # switched off while it ran: group what is shown
             return
-        self.data.apply_refit(result, self.held)
+        else:
+            self.data.apply_refit(result, self.held)
         if self.refit_again:
             self.request_refit()
         self.sheet.refresh()
@@ -1618,6 +1788,7 @@ class ReviewWindow(QMainWindow):
             self.request_refit()
         else:
             self.data.drop_refit(self.held)
+            self.request_refit()
             self.sheet.refresh()
             self.frame.update()
             self._refresh_status()
@@ -1635,7 +1806,8 @@ class ReviewWindow(QMainWindow):
         self.clear_btn.setEnabled(waiting < len(changes))
         if self.refitter is not None:
             if self.refit_thread is not None:
-                self.refit_label.setText("refitting…" if self.data.refit else "first refit, this one takes a while…")
+                self.refit_label.setText("refitting…" if self.data.refit else
+                                         "first pass over the dots, this one takes a while…")
             elif self.data.refit is not None:
                 self.refit_label.setText(f"refitted in {self.data.refit.seconds:.1f} s; "
                                          f"{waiting} changed proposals not settled")
@@ -1760,9 +1932,11 @@ class ReviewWindow(QMainWindow):
         found = [(t, p) for t in mine for p in self.data.parts_of(t)]
         done = sum(1 for t, p in found if self.data.decided(t, p))
         todo = sum(1 for t, p in found if self.data.needs_review(t, p))
+        missed = sum(1 for t, p in found if t.proposal.slot is None and self.data.needs_review(t, p))
         check = sum(1 for t, p in found if self.data.needs_review(t, p, check_only=True))
         self.status.setText(f"{self.camera_box.currentText()}: {len(mine)} tracklets in {len(found)} parts, "
-                            f"{done} decided, {todo} undecided with a proposal ({check} to check), "
+                            f"{done} decided, {todo - missed} undecided with a proposal and {missed} possibly "
+                            f"missed ({check} to check), "
                             f"{len(self.sheet._dups)} slot overlaps")
 
     def _refresh_progress(self) -> None:
@@ -1844,7 +2018,7 @@ class ReviewWindow(QMainWindow):
         frame = (part[0] + part[1]) // 2 if at_frame is None else at_frame
         self.sheet.playhead = self.data.time_of(t.camera_id, frame)
         self.sheet.select(t)
-        self.walk = (t, part, t.proposal.slot)
+        self.walk = (t, part, self.data.walk_slot(t))
         self.sheet.reveal(t)
         self._refresh_hint()
 
@@ -1967,6 +2141,17 @@ class ReviewWindow(QMainWindow):
         stretch = self.data.suspect_stretch(t)
         if stretch:
             menu.addAction(f"Split here and give that part to {stretch[2]} (W)", self.assign_suspect_stretch)
+        g = self.data.group_for(t)
+        if current is None and g is not None and g.cluster is not None:
+            n, members = g.cluster, len(self.data.unassigned.clusters[g.cluster].members)
+            together = menu.addMenu(f"Assign its cluster ({members} tracklets) to")
+            for s in self.likely():
+                together.addAction(s, lambda s=s: self.assign_cluster(n, s, t))
+            together.addSeparator()
+            for bone, slots in self.data.groups.items():
+                sub = together.addMenu(bone)
+                for s in slots:
+                    sub.addAction(s, lambda s=s: self.assign_cluster(n, s, t))
         if split_apart:
             act(menu, "Join parts", lambda: self.data.join(t))
         if current and current not in SECTION_OF:

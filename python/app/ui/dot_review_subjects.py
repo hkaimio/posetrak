@@ -119,7 +119,7 @@ class JointReviewData(ReviewData):
     def likely_slots_of(self, t, current: str | None) -> list[str]:
         """As for one subject, among the slots of the subject of the present or proposed slot:
         places on two subjects cannot be compared."""
-        anchor = current if current in self.slot_of else t.proposal.slot
+        anchor = current if current in self.slot_of else self.anchor_slot(t)
         self.positions = self._positions.get(self.subject_of(anchor) if anchor else None, {})
         return super().likely_slots_of(t, current)
 

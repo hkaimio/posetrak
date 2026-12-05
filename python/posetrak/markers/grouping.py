@@ -181,7 +181,16 @@ def build_groups(
                     if stats is not None:
                         key = tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)]))
                         pair_stats[key] = stats
+    groups = join_pairs(pair_stats, tracklets_by_cam, states, sync_table, svid_by_cam, median_thresh, p90_thresh,
+                        disambiguation_margin)
+    return groups, pair_stats
 
+
+def join_pairs(
+    pair_stats: dict, tracklets_by_cam: dict, states: dict, sync_table, svid_by_cam: dict,
+    median_thresh: float, p90_thresh: float, disambiguation_margin: float,
+) -> list[dict]:
+    """The groups of :func:`build_groups` from the pair statistics."""
     accepted = {k: v for k, v in pair_stats.items() if v["median"] <= median_thresh and v["p90"] <= p90_thresh}
 
     # disambiguate: for each node, per neighboring camera, keep only a clear winner
@@ -229,4 +238,4 @@ def build_groups(
             "flagged_contradiction": flagged,
             "ambiguous": any(m in ambiguous_nodes for m in members),
         })
-    return groups, pair_stats
+    return groups

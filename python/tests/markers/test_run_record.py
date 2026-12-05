@@ -177,3 +177,52 @@ def test_track_run_takes_the_skeleton_of_a_set_and_the_rules_of_named_sets(sessi
     assert dot.edits_trial_id == "trial" and {r.origin for r in dot.rules} == {"edit"}
     with pytest.raises(ValueError, match="need --dot-detection-run"):
         _dot_inputs(conn, None, "trial", False, ())
+
+
+@pytest.mark.parametrize("finishes", [True, False])
+def test_a_joint_run_records_each_subjects_own_rules_and_masks(session, monkeypatch, finishes):
+    conn, base, path = session
+    row(conn, "camera_instances", id="a", label="cam a")
+    row(conn, "tracker_configs", id="config")
+    for sequence in ("seq-0", "seq-1"):
+        row(conn, "pose_observation_sequences", id=sequence)
+    conn.commit()
+    seen = {}
+
+    class Process:
+        returncode = 0 if finishes else 1
+
+        def __init__(self, args, **_):
+            seen["args"] = args
+            seen["rules"] = {args[i + 1]: Path(args[i + 2]).read_text().splitlines()[1:]
+                             for i, a in enumerate(args) if a == "--subject-assignments"}
+            with sqlite3.connect(path) as other:
+                other.execute("PRAGMA foreign_keys = OFF")
+                for index, sequence in enumerate(("seq-0", "seq-1")):
+                    row(other, "tracking_runs", id=f"made-{index}", skeleton_id=base,
+                        observation_sequence_id=sequence, tracker_config_id="config", status="running")
+                    row(other, "tracking_run_persons", run_id=f"made-{index}", person_id=0, skeleton_id=base)
+            self.stdout = io.StringIO("tracking_run_id: made-0\ntracking_run_id: made-1\n" if finishes else "Error\n")
+
+        def wait(self):
+            return None
+
+    monkeypatch.setattr(runner.subprocess, "Popen", Process)
+    monkeypatch.setattr(runner, "_check_binary", lambda *_: True)
+    monkeypatch.setattr(runner, "_record_unversioned_binary", lambda *_: None)
+    monkeypatch.setattr(runner, "_output_of", lambda *_: "--subject-assignments")
+    dots = [runner.DotInputs("dots", "trial", (Rule("a", 1, None, None, "assign", "p", "edit"),), "set-0"),
+            runner.DotInputs("dots", "trial", (Rule("a", 1, None, None, "other", None, "edit"),))]
+    persons = [runner.PersonRunSpec("seq-0", "skel", "config", 0, seg_mask_label=3, dot=dots[0]),
+               runner.PersonRunSpec("seq-1", "skel", "config", 0, dot=dots[1])]
+    runner.run_multi_person_tracker(path, persons, path.parent, binary_path=Path("tracker"),
+                                    seg_run_id="seg", seg_revision=2, trace_assignment_steps=(5, 9))
+
+    assert seen["rules"] == {"0": ["cam a,1,,,assign,p"], "1": ["cam a,1,,,other,"]}
+    args = " ".join(seen["args"])
+    assert "--seg-run-id seg --seg-revision 2 --subject-mask 0 3 " in args and "--subject-mask 1" not in args
+    assert "--trace-assignment-start 5 --trace-assignment-end 9" in args
+    assert [tuple(r) for r in conn.execute(
+        "SELECT p.run_id, p.placement_set_id, r.kind FROM tracking_run_persons p"
+        " JOIN tracking_dot_rules r ON r.run_id = p.run_id ORDER BY p.run_id")] == [
+        ("made-0", "set-0", "assign"), ("made-1", None, "other")]

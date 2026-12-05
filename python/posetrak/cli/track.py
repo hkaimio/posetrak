@@ -356,6 +356,60 @@ def _dot_inputs(conn: sqlite3.Connection, detection_run: str | None, edits_trial
     return DotInputs(run, trial, tuple(rules))
 
 
+def _pin_segmentation(conn: sqlite3.Connection, seg_run_id: str, revision: int | None,
+                      sync_config_ids: list[str | None]) -> int:
+    """The mask revision a run reads: *revision*, else the newest saved one, fixed at the start so that
+    a save made in the segmentation panel meanwhile does not change what the run reads. Fails for a
+    segmentation whose frames are numbered unlike one of the run's timing configs."""
+    from posetrak.db.seg_revisions import identity_refusal, newest_closed_revision, timing_identity
+
+    for config_id in sync_config_ids:
+        if refusal := identity_refusal(conn, seg_run_id, timing_identity(conn, config_id)):
+            fail(refusal)
+    newest = newest_closed_revision(conn, seg_run_id)
+    if newest is None:
+        fail(f"Segmentation {seg_run_id} has no saved mask revision.")
+    if revision is None:
+        return newest
+    if not 0 <= revision <= newest:
+        # An open revision is above every saved one; reading it would see an unsaved edit.
+        fail(f"--seg-revision {revision}: the saved revisions of {seg_run_id} go up to {newest}.")
+    return revision
+
+
+def _dot_source_problem(conn: sqlite3.Connection, subjects: list["ResolvedPerson"], rules_run: str | None) -> str | None:
+    """Why the subjects' dots cannot be assigned jointly: the sequences hold a camera's dots from
+    different detection runs, so one dot would be two candidates; or not from the run the rules name."""
+    held: dict[str, tuple[str, str]] = {}              # camera -> (detection run, subject)
+    for s in subjects:
+        for camera, run in conn.execute(
+                "SELECT DISTINCT o.camera_instance_id, COALESCE(o.detection_run_id, q.detection_run_id)"
+                " FROM pose_observations o JOIN pose_observation_sequences q ON q.id = o.sequence_id"
+                " WHERE o.sequence_id = ? AND o.source = 'dots'", (s.sequence_id,)):
+            other_run, other = held.setdefault(camera, (run, s.name))
+            if other_run != run:
+                return (f"{other} and {s.name} hold dots of camera {camera} from different detection runs"
+                        f" ({other_run}, {run}), so one dot would be a candidate twice. Give each subject a"
+                        " sequence with the dots of one run (--sequence NAME=ID).")
+            if rules_run is not None and run != rules_run:
+                return (f"{s.name} holds the dots of detection run {run}, but the tracklet decisions are of"
+                        f" {rules_run}: their tracklet numbers mean other dots.")
+    return None
+
+
+def _by_subject(items: tuple[str, ...], option: str, names: list[str]) -> dict[str, str]:
+    """Repeated ``NAME=VALUE`` options as a mapping; NAME is one of the run's subjects."""
+    found: dict[str, str] = {}
+    for item in items:
+        name, sep, value = (part.strip() for part in item.partition("="))
+        if not sep or not value or name not in names:
+            fail(f"{option} expects NAME=VALUE with NAME one of {', '.join(names)}, got {item!r}.")
+        if name in found:
+            fail(f"{option} is given twice for {name}.")
+        found[name] = value
+    return found
+
+
 # ---------------------------------------------------------------------------
 # track run
 # ---------------------------------------------------------------------------
@@ -624,10 +678,7 @@ def cmd_run(
             seg_run_id = resolve_id_prefix(conn, "seg_quality_runs", seg_run)
         except ValueError as exc:
             fail(str(exc))
-        from posetrak.db.seg_revisions import identity_refusal, timing_identity
-
-        if refusal := identity_refusal(conn, seg_run_id, timing_identity(conn, run_sync_config_id)):
-            fail(refusal)
+        seg_revision = _pin_segmentation(conn, seg_run_id, seg_revision, [run_sync_config_id])
         if seg_label is None:
             from posetrak.db.manage_subject import seg_mask_label_for_sequence
 
@@ -638,18 +689,6 @@ def cmd_run(
                     f"{seg_run_id}; pass --seg-label, or map the label to the subject "
                     "in the segmentation panel."
                 )
-        # Pinned here, at the start of the run, so a save made in the segmentation panel meanwhile
-        # does not change what the run reads; the tracker records it with the run.
-        from posetrak.db.seg_revisions import newest_closed_revision
-
-        newest = newest_closed_revision(conn, seg_run_id)
-        if newest is None:
-            fail(f"Segmentation {seg_run_id} has no saved mask revision.")
-        if seg_revision is None:
-            seg_revision = newest
-        elif not 0 <= seg_revision <= newest:
-            # An open revision is above every saved one; reading it would see an unsaved edit.
-            fail(f"--seg-revision {seg_revision}: the saved revisions of {seg_run_id} go up to {newest}.")
         click.echo(f"Segmentation: {seg_run_id} (label {seg_label}, revision {seg_revision})", err=True)
     elif seg_label is not None or seg_revision is not None:
         fail("--seg-label and --seg-revision need --seg-run.")
@@ -733,8 +772,14 @@ class ResolvedPerson:
     seed_position: tuple[float, float, float] | None = None
 
 
+def _chosen_sequence(conn: sqlite3.Connection, sequence_id: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT id AS seq_id, time_start_s, time_end_s FROM pose_observation_sequences WHERE id = ?",
+        (resolve_id_prefix(conn, "pose_observation_sequences", sequence_id),)).fetchall()
+
+
 def resolve_trial_persons(
-    conn: sqlite3.Connection, trial_id: str, names: list[str]
+    conn: sqlite3.Connection, trial_id: str, names: list[str], sequences: dict[str, str] | None = None
 ) -> list[ResolvedPerson]:
     """Resolve *names* -- this trial's capture's ``capture_persons`` -- to
     the (sequence, skeleton, time range) a ``--person`` 4-tuple needs.
@@ -747,7 +792,8 @@ def resolve_trial_persons(
     ``default_skeleton_id`` set -- both ambiguity and a missing default are
     reported per-name rather than picked arbitrarily, since a script has no
     one to ask. Use the lower-level ``--person <seq> <skel> <config> <id>``
-    flag directly for anything this can't resolve unambiguously.
+    flag directly for anything this can't resolve unambiguously. *sequences* names the sequence
+    (id or prefix) of the persons whose sequence is chosen by the caller.
 
     Raises
     ------
@@ -793,6 +839,8 @@ def resolve_trial_persons(
             " ORDER BY dr.created_at DESC",
             (trial_id, person_row["id"], name),
         ).fetchall()
+        if chosen := (sequences or {}).get(name):
+            seq_rows = _chosen_sequence(conn, chosen)
         if not seq_rows:
             raise ValueError(
                 f"No detection-run observations for {name!r} in trial {trial_id!r}."
@@ -823,6 +871,7 @@ def resolve_trial_objects(
     conn: sqlite3.Connection,
     trial_id: str,
     specs: list[tuple[str, str, tuple[float, float, float] | None]],
+    sequences: dict[str, str] | None = None,
 ) -> list[ResolvedPerson]:
     """Resolve ``(object name, skeleton id or prefix, seed position)`` triples
     to what a ``--person`` 4-tuple needs.
@@ -831,7 +880,7 @@ def resolve_trial_objects(
     tracking skeleton is generated from its marker body and imported
     separately), so the skeleton is given explicitly. The object's sequence is
     the one finalised from its detection run in this trial; several is
-    ambiguous and reported rather than picked.
+    ambiguous and reported rather than picked, unless *sequences* names it.
 
     Raises
     ------
@@ -861,6 +910,8 @@ def resolve_trial_objects(
             " ORDER BY dr.created_at DESC",
             (trial_id, object_row["id"]),
         ).fetchall()
+        if chosen := (sequences or {}).get(name):
+            seq_rows = _chosen_sequence(conn, chosen)
         if not seq_rows:
             raise ValueError(
                 f"No finalised sequence for object {name!r} in trial {trial_id!r}. An object's sequence "
@@ -891,8 +942,8 @@ def resolve_trial_objects(
 )
 @click.option(
     "--object", "objects", multiple=True,
-    help="NAME=SKELETON[@X,Y,Z]: a capture object to track alongside the persons, "
-         "with the ID (or prefix) of its tracking skeleton and, optionally, an initial "
+    help="NAME[=SKELETON][@X,Y,Z]: a capture object to track alongside the persons, "
+         "with the ID (or prefix) of its tracking skeleton (or --placement-set) and, optionally, an initial "
          "root position in metres. An object whose only markers are anonymous dots "
          "needs the position (e.g. ball=1a2b3c4d@0.0,-0.97,1.1). Repeat for several "
          "objects.",
@@ -911,6 +962,16 @@ def resolve_trial_objects(
 @click.option("--output-dir", default=None, help="Output directory. Default: <session-dir>/posetrak_results/<capture>/<trial>/tracking")
 @click.option("--no-smooth", is_flag=True, default=False, help="Disable RTS smoothing.")
 @click.option("--binary", default=None, help="Path to posetrak-tracker binary. Default: $POSETRAK_TRACKER, else the repository's optbuild, else ~/.posetrak.")
+@click.option("--sequence", "sequence_items", multiple=True, help="NAME=SEQUENCE: the observation sequence of a subject that has several in the trial. Repeatable.")
+@click.option("--placement-set", "placement_items", multiple=True, help="NAME=SET: marker placement set of a subject; the run uses the skeleton composed from it and records the set. Repeatable.")
+@click.option("--seg-run", "seg_run", default=None, help="Segmentation (seg_quality_runs) ID (prefix accepted) whose masks gate the dots of the subjects that have a label in it; needs the tracker config's dot_seg_mask_enabled.")
+@click.option("--seg-revision", "seg_revision", default=None, type=int, help="Revision of --seg-run's masks to read (default: the newest saved one).")
+@click.option("--seg-label", "label_items", multiple=True, help="NAME=LABEL: mask label of a subject in --seg-run instead of the one the subject registry gives; 0 holds the subject against no mask. Repeatable.")
+@click.option("--dot-detection-run", "dot_detection_run", default=None, help="Detection run whose dot tracklet ids the decisions below refer to, as in 'track run'.")
+@click.option("--dot-edits-trial", "dot_edits_trial", default=None, help="Trial whose dot-assignment review decisions the tracker follows, each subject its own and the others' as not its dots.")
+@click.option("--dot-proposals", "dot_proposals", is_flag=True, default=False, help="Also use the automatic dot-to-slot proposals, as in 'track run'.")
+@click.option("--proposal-set", "proposal_sets", multiple=True, help="Use the proposals of this set instead, as in 'track run'. Repeatable.")
+@click.option("--trace-steps", "trace_steps", nargs=2, type=int, default=None, metavar="FIRST LAST", help="Record the dot-assignment decision trace of tracker steps FIRST..LAST, each subject's slots with its own run.")
 @click.pass_context
 def cmd_run_persons(
     ctx: click.Context,
@@ -924,6 +985,16 @@ def cmd_run_persons(
     output_dir: str | None,
     no_smooth: bool,
     binary: str | None,
+    sequence_items: tuple[str, ...],
+    placement_items: tuple[str, ...],
+    seg_run: str | None,
+    seg_revision: int | None,
+    label_items: tuple[str, ...],
+    dot_detection_run: str | None,
+    dot_edits_trial: str | None,
+    dot_proposals: bool,
+    proposal_sets: tuple[str, ...],
+    trace_steps: tuple[int, int] | None,
 ) -> None:
     """Run the tracker for named persons and objects in a trial, resolved automatically.
 
@@ -960,8 +1031,8 @@ def cmd_run_persons(
     names = [n.strip() for n in persons.split(",") if n.strip()]
     object_specs: list[tuple[str, str, tuple[float, float, float] | None]] = []
     for item in objects:
-        name, sep, rest = item.partition("=")
-        skeleton, at, position = rest.partition("@")
+        subject, at, position = item.partition("@")
+        name, sep, skeleton = subject.partition("=")
         seed = None
         if at:
             try:
@@ -969,15 +1040,35 @@ def cmd_run_persons(
                 seed = (x, y, z)
             except ValueError:
                 fail(f"--object position must be X,Y,Z in metres, got {position!r}.")
-        if not sep or not name.strip() or not skeleton.strip():
-            fail(f"--object expects NAME=SKELETON[@X,Y,Z], got {item.strip()!r}.")
+        if not name.strip() or (sep and not skeleton.strip()):
+            fail(f"--object expects NAME[=SKELETON][@X,Y,Z], got {item.strip()!r}.")
         object_specs.append((name.strip(), skeleton.strip(), seed))
     if not names and not object_specs:
         fail("List at least one subject in --persons or --object.")
 
+    subjects = names + [name for name, _, _ in object_specs]
+    chosen = _by_subject(sequence_items, "--sequence", subjects)
+    placements = _by_subject(placement_items, "--placement-set", subjects)
+    labels = _by_subject(label_items, "--seg-label", subjects)
+    if (labels or seg_revision is not None) and seg_run is None:
+        fail("--seg-label and --seg-revision need --seg-run.")
+    if bad := [v for v in labels.values() if not v.isdigit()]:
+        fail(f"--seg-label takes a label number, got {bad[0]!r}.")
     try:
-        resolved = resolve_trial_persons(conn, trial_id, names) if names else []
-        resolved += resolve_trial_objects(conn, trial_id, object_specs)
+        set_ids = {name: resolve_id_prefix(conn, "marker_placement_sets", v) for name, v in placements.items()}
+        set_skeletons = {name: load_set(conn, v)[0].skeleton_id for name, v in set_ids.items()}
+        for index, (name, skeleton, seed) in enumerate(object_specs):
+            if (skeleton == "") == (name not in set_ids):
+                fail(f"Object {name!r} needs one of --object NAME=SKELETON and --placement-set NAME=SET.")
+            object_specs[index] = (name, skeleton or set_skeletons[name] or "", seed)
+        resolved = resolve_trial_persons(conn, trial_id, names, chosen) if names else []
+        resolved += resolve_trial_objects(conn, trial_id, object_specs, chosen)
+        for r in resolved:
+            if r.name in set_ids:
+                r.skeleton_id = _placement_skeleton(conn, set_ids[r.name], r.sequence_id, 0)
+                yaml = conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (r.skeleton_id,)).fetchone()[0]
+                if models := missing_pose_models(conn, r.sequence_id, yaml):
+                    raise ValueError(f"{r.name!r}: {missing_pose_model_message(models)}")
     except ValueError as exc:
         fail(str(exc))
     names = [r.name for r in resolved]
@@ -1021,7 +1112,7 @@ def cmd_run_persons(
     # Subjects are stepped together, so they need one common time range. A run-pinned
     # configuration can move observations relative to the build-time range; in that case
     # leave defaults unset and let the C++ readers derive their ranges after re-timing.
-    if run_sync_config_id is None:
+    if sync_config_argument(conn, run_sync_config_id, [r.sequence_id for r in resolved]) is None:
         range_start = max(r.time_start_s for r in resolved) if start_time is None else start_time
         range_end = min(r.time_end_s for r in resolved) if end_time is None else end_time
         if range_end <= range_start:
@@ -1044,8 +1135,49 @@ def cmd_run_persons(
         trial_label = (trial_row["trial_name"] or trial_id[:8]).replace(" ", "_")
         out_path = Path(session_path).parent / "posetrak_results" / capture_label / trial_label / "tracking"
 
-    out_path.mkdir(parents=True, exist_ok=True)
     sync_argument = sync_config_argument(conn, run_sync_config_id, [r.sequence_id for r in resolved])
+    built = [conn.execute("SELECT sync_config_id FROM pose_observation_sequences WHERE id = ?",
+                          (r.sequence_id,)).fetchone()[0] for r in resolved]
+
+    seg_run_id: str | None = None
+    mask_labels: dict[str, int] = {}
+    if seg_run is not None:
+        from posetrak.db.manage_subject import seg_mask_label_for_sequence
+
+        try:
+            seg_run_id = resolve_id_prefix(conn, "seg_quality_runs", seg_run)
+        except ValueError as exc:
+            fail(str(exc))
+        seg_revision = _pin_segmentation(conn, seg_run_id, seg_revision,
+                                         [run_sync_config_id] if run_sync_config_id else built)
+        for r in resolved:
+            label = (int(labels[r.name]) if r.name in labels
+                     else seg_mask_label_for_sequence(conn, seg_run_id, r.sequence_id, 0))
+            if label:
+                mask_labels[r.name] = label
+            click.echo(f"Segmentation {seg_run_id} revision {seg_revision}, {r.name}: "
+                       + (f"label {label}" if label else "no mask"), err=True)
+        if not mask_labels:
+            fail(f"No subject of the run has a mask label in segmentation {seg_run_id}; map one in the"
+                 " segmentation panel or pass --seg-label NAME=LABEL.")
+
+    dots: dict[str, DotInputs] = {}
+    try:
+        for r in resolved:
+            subject_id = subject_id_for_sequence(conn, r.sequence_id, 0)
+            if dot_edits_trial or dot_proposals or proposal_sets:
+                if subject_id is None:
+                    fail(f"{r.name!r}: its sequence names no subject, so its slots cannot be told from the others'.")
+                click.echo(f"{r.name}:", err=True)
+            dots[r.name] = replace(
+                _dot_inputs(conn, dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets, subject_id),
+                placement_set_id=set_ids.get(r.name))
+    except ValueError as exc:
+        fail(str(exc))
+    rules_run = next((d.detection_run_id for d in dots.values() if d.rules), None)
+    if problem := _dot_source_problem(conn, resolved, rules_run):
+        fail(problem)
+    out_path.mkdir(parents=True, exist_ok=True)
     conn.close()
 
     binary_path = Path(binary) if binary else default_binary_path()
@@ -1056,7 +1188,9 @@ def cmd_run_persons(
         )
 
     person_specs = [
-        PersonRunSpec(r.sequence_id, r.skeleton_id, config_id, 0, r.seed_position) for r in resolved
+        PersonRunSpec(r.sequence_id, r.skeleton_id, config_id, 0, r.seed_position,
+                      mask_labels.get(r.name), dots[r.name])
+        for r in resolved
     ]
 
     click.echo(f"Trial:      {trial_id}", err=True)
@@ -1076,6 +1210,9 @@ def cmd_run_persons(
         end_time=range_end,
         smooth=not no_smooth,
         sync_config_id=sync_argument,
+        seg_run_id=seg_run_id,
+        seg_revision=seg_revision,
+        trace_assignment_steps=trace_steps,
         on_progress=lambda line: click.echo(line, err=True),
     )
 

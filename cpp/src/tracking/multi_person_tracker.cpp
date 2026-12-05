@@ -1477,6 +1477,11 @@ void MultiPersonTracker::check_shared_assignment() const {
 
     // A step of the shared assignment holds one moment, so its subjects count steps alike.
     PersonContext const* first = nullptr;
+    double latest_start = 0.0;
+    for (auto const& ctx : persons_) {
+        if (ctx->uses_candidate_assignment())
+            latest_start = std::max(latest_start, ctx->start_time);
+    }
     for (auto const& ctx : persons_) {
         if (!ctx->uses_candidate_assignment())
             continue;
@@ -1485,10 +1490,11 @@ void MultiPersonTracker::check_shared_assignment() const {
         } else if (std::abs(ctx->start_time - first->start_time) > 1e-6 ||
                    std::abs(ctx->dt - first->dt) > 1e-9) {
             throw std::runtime_error(fmt::format(
-                "Subjects that track dots share one dot assignment, but start at {:.4f} s and "
-                "{:.4f} s with steps of {:.6f} s and {:.6f} s. Give --start-time at a time where "
-                "every subject can initialise, and tracker configs of one frame rate.",
-                first->start_time, ctx->start_time, first->dt, ctx->dt));
+                "Subjects that track dots share one dot assignment, but start at {:.6f} s and "
+                "{:.6f} s with steps of {:.6f} s and {:.6f} s. Give --start-time at a time where "
+                "every subject can initialise (here {:.6f} or later), and tracker configs of one "
+                "frame rate.",
+                first->start_time, ctx->start_time, first->dt, ctx->dt, latest_start));
         }
     }
 }

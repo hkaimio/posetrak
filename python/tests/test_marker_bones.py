@@ -494,10 +494,10 @@ def test_refit_offset_recovers_a_known_offset():
     assert np.linalg.norm(fit.offset - truth) < 0.005 and fit.rms_px < 1.0
 
 
-def test_export_tracklet_rules_writes_edits_after_proposals(tmp_path):
+def test_tracklet_rules_write_edits_after_proposals(tmp_path):
     import sqlite3
     from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87, _migrate_session_v88_to_v89
-    from posetrak.markers.review import Edit, Proposal, add_edit, export_tracklet_rules, save_proposals
+    from posetrak.markers.review import Edit, Proposal, add_edit, load_proposals, save_proposals, tracklet_rules, write_rules
 
     conn = sqlite3.connect(":memory:")
     _migrate_session_v61_to_v62(conn)
@@ -513,7 +513,8 @@ def test_export_tracklet_rules_writes_edits_after_proposals(tmp_path):
                                        Proposal("cam-uuid", 3, 0, 9, None, 99.0, 0.0, "alone", "none")])
     add_edit(conn, "trial", "det", Edit("cam-uuid", 2, "reject", None, 4, 6))
     path = tmp_path / "rules.csv"
-    assert export_tracklet_rules(conn, "trial", "det", path, use_proposals=True) == 3
+    rules = tracklet_rules(conn, "trial", "det", [("set", p) for p in load_proposals(conn, "det")])
+    write_rules(conn, rules, path)
     assert path.read_text().splitlines() == [
         "camera_label,tracklet_id,first_frame,last_frame,kind,marker_name",
         "gopro_1,1,,,assign,wrist", "gopro_1,2,,,suggest,knee", "gopro_1,2,4,6,reject,"]

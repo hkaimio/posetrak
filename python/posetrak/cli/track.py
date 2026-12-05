@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import click
@@ -20,12 +21,18 @@ from posetrak.db.manage_config import (
     resolve_default_tracker_config,
     resolve_sequence_default_tracker_config,
 )
+from posetrak.db.manage_subject import subject_id_for_sequence
 from posetrak.db.wand_candidates import unknown_up_warning
 from posetrak.export.bvh import export_bvh
 from posetrak.export.gltf import export_gltf
 from posetrak.export.usd import export_usd
+from posetrak.markers.placements import load_set
+from posetrak.markers.ranges import RunClock, followed_proposals, load_ranges, resolve_proposal_set
+from posetrak.markers.review import tracklet_rules
+from posetrak.markers.scores import rules_reaching
 from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
 from posetrak.tracker.runner import (
+    DotInputs,
     MultiPersonResult,
     PersonRunSpec,
     TrackerResult,
@@ -304,6 +311,51 @@ def _apply_assignment_options(
                 (*changes.values(), config_id))
 
 
+def _placement_skeleton(conn: sqlite3.Connection, set_id: str, sequence_id: str, person_id: int) -> str:
+    """The skeleton composed from a placement set, for a run on a sequence."""
+    head, _ = load_set(conn, set_id)
+    if head.skeleton_id is None:
+        raise ValueError(f"Placement set '{head.name}' has no usable slot, so no skeleton.")
+    subject = subject_id_for_sequence(conn, sequence_id, person_id)
+    if subject is not None and subject != head.subject_id:
+        raise ValueError(f"Placement set '{head.name}' is of another subject than the sequence tracks.")
+    return head.skeleton_id
+
+
+def _dot_inputs(conn: sqlite3.Connection, detection_run: str | None, edits_trial: str | None,
+                proposals: bool, proposal_sets: tuple[str, ...]) -> DotInputs:
+    """The dot rules the ``track run`` options ask for, reported to stderr."""
+    if edits_trial is None and not proposals and not proposal_sets:
+        return DotInputs()
+    run = None if detection_run is None else resolve_id_prefix(conn, "detection_runs", detection_run)
+    sets = []
+    for prefix in proposal_sets:
+        found, of_run = resolve_proposal_set(conn, prefix)
+        if run is not None and of_run != run:
+            raise ValueError(f"Proposal set {found} is of detection run {of_run}, not {run}.")
+        run = of_run
+        sets.append(found)
+    if run is None:
+        raise ValueError("--dot-edits-trial and --dot-proposals need --dot-detection-run.")
+    trial = None if edits_trial is None else resolve_id_prefix(conn, "trials", edits_trial)
+    followed = []
+    if proposals or sets:
+        of_trial = trial or conn.execute("SELECT trial_id FROM detection_runs WHERE id=?", (run,)).fetchone()[0]
+        followed = followed_proposals(conn, run, of_trial, sets or None)
+    rules = tracklet_rules(conn, trial, run, followed)
+    click.echo(f"Tracklet decisions: {len(rules)} rules of detection run {run}", err=True)
+    for set_id, n in Counter(r.proposal_set for r in rules if r.origin == "proposal").items():
+        click.echo(f"  {n} from proposal set {set_id}", err=True)
+    if edits := [r for r in rules if r.origin == "edit"]:
+        click.echo(f"  {len(edits)} from the decisions of trial {trial}", err=True)
+        clock = RunClock(conn, run)
+        for r in load_ranges(conn, trial, run):
+            if r.role == "score" and (n := len(rules_reaching(conn, clock, run, edits, r.time_start_s, r.time_end_s))):
+                click.echo(f"Warning: {n} decisions reach into score range '{r.name}': the run's score there"
+                           " will not be independent.", err=True)
+    return DotInputs(run, trial, tuple(rules))
+
+
 # ---------------------------------------------------------------------------
 # track run
 # ---------------------------------------------------------------------------
@@ -311,7 +363,8 @@ def _apply_assignment_options(
 
 @track_group.command("run")
 @click.option("--sequence", required=True, help="Pose observation sequence ID (prefix accepted).")
-@click.option("--skeleton", required=True, help="Skeleton ID (prefix accepted).")
+@click.option("--skeleton", default=None, help="Skeleton ID (prefix accepted); or give --placement-set.")
+@click.option("--placement-set", "placement_set", default=None, help="Marker placement set (prefix accepted) of the tracked subject: the run uses the skeleton composed from it and records the set.")
 @click.option("--sync-config", "sync_config", default=None,
               help="Immutable timing config for this run (defaults to the sequence's build-time config).")
 @click.option("--config", "base_config_id", default=None, help="Base tracker config ID (prefix accepted). Default: the trial's default config, else the capture's, else the factory default (hierarchical for a skeleton with hand groups).")
@@ -325,9 +378,10 @@ def _apply_assignment_options(
 @click.option("--seg-revision", "seg_revision", default=None, type=int, help="Revision of --seg-run's masks to read (default: the newest saved revision at the start of the run). Pass the revision a tracking run recorded to reproduce it after the masks were edited.")
 @click.option("--trace-steps", "trace_steps", nargs=2, type=int, default=None, metavar="FIRST LAST", help="Record the full dot-assignment decision trace (every candidate considered per marker slot, its cost, what excluded it, whether it won) for tracker steps FIRST..LAST (inclusive) into tracking_assignment_trace. Keep the range narrow. Step 0 is the run's start time; steps follow the tracker frame rate.")
 @click.option("--seg-label", "seg_label", default=None, type=int, help="Override the mask label looked up for --seg-run (e.g. for a label not yet mapped to a subject).")
-@click.option("--dot-detection-run", "dot_detection_run", default=None, help="Detection run (prefix accepted) whose dot tracklet ids the decisions below refer to; needed with --dot-edits-trial or --dot-proposals.")
+@click.option("--dot-detection-run", "dot_detection_run", default=None, help="Detection run (prefix accepted) whose dot tracklet ids the decisions below refer to; needed with --dot-edits-trial or --dot-proposals, taken from the proposal sets with --proposal-set.")
 @click.option("--dot-edits-trial", "dot_edits_trial", default=None, help="Trial ID (prefix accepted) whose dot-assignment review decisions (assign / forbid / reject / other, from the review tool) the tracker follows for whole dot tracklets.")
-@click.option("--dot-proposals", "dot_proposals", is_flag=True, default=False, help="Also use the newest automatic dot-to-slot proposals of --dot-detection-run: a high-confidence proposal is followed like a review decision, any other makes its slot cheaper; a review decision overrides a proposal.")
+@click.option("--dot-proposals", "dot_proposals", is_flag=True, default=False, help="Also use the automatic dot-to-slot proposals of --dot-detection-run, as the review of --dot-edits-trial (else of the detection run's trial) shows them: each tracklet with the newest proposal set listing it, inside a score range the set pinned on it. A high-confidence proposal is followed like a review decision, any other makes its slot cheaper; a review decision overrides a proposal.")
+@click.option("--proposal-set", "proposal_sets", multiple=True, help="Use the proposals of this set (prefix accepted) instead; repeatable, each tracklet taking the newest of the sets given that lists it.")
 @click.option("--candidates/--no-candidates", "candidates", default=None, help="Take the sequence's keypoint candidates (detect run --candidates) instead of its fixed body observations for the markers bound to the pose model, choosing among them with the tracker's prediction. Default: the base config's setting, off if it has none. Hand stages keep their refined-hand observations.")
 @click.option("--kp-peak-weight", "kp_peak_weight", default=None, type=float, help="Weight of ln(peak) in the assignment cost of a keypoint candidate (cost = distance^2 + ln det S - weight * ln(peak)). Default: the base config's, else 0.")
 @click.option("--kp-tracklet-multiplier", "kp_tracklet_multiplier", default=None, type=float, help="Divisor of the distance^2 of a keypoint candidate that continues the tracklet of the same marker's previous step. Default: the base config's, else 1 (off).")
@@ -372,7 +426,8 @@ def _apply_assignment_options(
 def cmd_run(
     ctx: click.Context,
     sequence: str,
-    skeleton: str,
+    skeleton: str | None,
+    placement_set: str | None,
     sync_config: str | None,
     base_config_id: str | None,
     output_dir: str | None,
@@ -388,6 +443,7 @@ def cmd_run(
     dot_detection_run: str | None,
     dot_edits_trial: str | None,
     dot_proposals: bool,
+    proposal_sets: tuple[str, ...],
     candidates: bool | None,
     kp_peak_weight: float | None,
     kp_tracklet_multiplier: float | None,
@@ -455,8 +511,15 @@ def cmd_run(
     except ValueError as exc:
         fail(str(exc))
 
+    if (skeleton is None) == (placement_set is None):
+        fail("Give --skeleton or --placement-set.")
+    placement_set_id: str | None = None
     try:
-        skeleton_id = resolve_id_prefix(conn, "skeletons", skeleton)
+        if placement_set is None:
+            skeleton_id = resolve_id_prefix(conn, "skeletons", skeleton)
+        else:
+            placement_set_id = resolve_id_prefix(conn, "marker_placement_sets", placement_set)
+            skeleton_id = _placement_skeleton(conn, placement_set_id, sequence_id, person_id)
     except ValueError as exc:
         fail(str(exc))
 
@@ -591,23 +654,11 @@ def cmd_run(
     elif seg_label is not None or seg_revision is not None:
         fail("--seg-label and --seg-revision need --seg-run.")
 
-    rules_path: Path | None = None
-    if dot_edits_trial is not None or dot_proposals:
-        if dot_detection_run is None:
-            fail("--dot-edits-trial and --dot-proposals need --dot-detection-run.")
-        try:
-            detection_run_id = resolve_id_prefix(conn, "detection_runs", dot_detection_run)
-            edits_trial_id = (resolve_id_prefix(conn, "trials", dot_edits_trial)
-                              if dot_edits_trial is not None else None)
-        except ValueError as exc:
-            fail(str(exc))
-        from posetrak.markers.review import export_tracklet_rules
-
-        out_path.mkdir(parents=True, exist_ok=True)
-        rules_path = out_path / "tracklet_assignments.csv"
-        n_rules = export_tracklet_rules(conn, edits_trial_id, detection_run_id, rules_path,
-                                        use_proposals=dot_proposals)
-        click.echo(f"Tracklet decisions: {n_rules} rules -> {rules_path}", err=True)
+    try:
+        dot = _dot_inputs(conn, dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets)
+    except ValueError as exc:
+        fail(str(exc))
+    dot = replace(dot, placement_set_id=placement_set_id)
 
     out_path.mkdir(parents=True, exist_ok=True)
     choice_model_path: Path | None = None
@@ -649,7 +700,7 @@ def cmd_run(
         seg_run_id=seg_run_id,
         seg_mask_label=seg_label,
         seg_revision=seg_revision,
-        tracklet_assignments_path=rules_path,
+        dot=dot,
         kp_choice_model_path=choice_model_path,
         kp_confidence_scale=kp_confidence_scale,
         kp_choice_dump_path=Path(kp_choice_dump) if kp_choice_dump else None,

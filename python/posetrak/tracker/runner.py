@@ -16,6 +16,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 from posetrak.db.db import resolve_id_prefix
+from posetrak.markers.review import Rule, write_rules
 
 #: Environment variable naming the tracker binary to use.
 TRACKER_ENV = "POSETRAK_TRACKER"
@@ -212,6 +214,52 @@ def is_debug_build(build: tuple[str, str] | None) -> bool:
     return build is not None and build[1] in ("0", "g", "plain")
 
 
+@dataclass(frozen=True)
+class DotInputs:
+    """What a run is given for its dots beyond the sequence and the skeleton; recorded with the run."""
+
+    detection_run_id: str | None = None        # whose tracklet ids the rules refer to
+    edits_trial_id: str | None = None          # whose review decisions are among the rules
+    rules: tuple[Rule, ...] = ()
+    placement_set_id: str | None = None        # the placement set the run's skeleton was asked for by
+
+
+def _runs_of(session_path: Path, sequence_id: str, config_id: str) -> set[str]:
+    """The tracking runs of a sequence and configuration; empty if the session cannot be read."""
+    if not session_path.is_file():
+        return set()
+    with closing(sqlite3.connect(session_path)) as conn:
+        try:
+            full = resolve_id_prefix(conn, "pose_observation_sequences", sequence_id)
+            config = resolve_id_prefix(conn, "tracker_configs", config_id)
+            return {r[0] for r in conn.execute(
+                "SELECT id FROM tracking_runs WHERE observation_sequence_id = ? AND tracker_config_id = ?",
+                (full, config))}
+        except (ValueError, sqlite3.Error):
+            return set()
+
+
+def record_dot_inputs(session_path: Path, run_id: str, person_id: int | None, dot: DotInputs) -> None:
+    """Store what a run was given for its dots; *person_id* None: every subject of the run was given
+    nothing."""
+    if not session_path.is_file():
+        return
+    with closing(sqlite3.connect(session_path, timeout=30)) as conn, conn:
+        if "dot_rules_recorded" not in {r[1] for r in conn.execute("PRAGMA table_info(tracking_run_persons)")}:
+            return  # not a session of the current schema
+        conn.execute(
+            "UPDATE tracking_run_persons SET dot_rules_recorded = 1, dot_detection_run_id = ?,"
+            " dot_edits_trial_id = ?, placement_set_id = ? WHERE run_id = ?"
+            + ("" if person_id is None else " AND person_id = ?"),
+            (dot.detection_run_id, dot.edits_trial_id, dot.placement_set_id, run_id,
+             *(() if person_id is None else (person_id,))))
+        conn.executemany(
+            "INSERT INTO tracking_dot_rules (run_id, person_id, row_idx, camera_instance_id, tracklet_id,"
+            " first_frame, last_frame, kind, slot_name, origin, proposal_set) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [(run_id, person_id, i, r.camera_id, r.tracklet_id, r.first_frame, r.last_frame, r.kind, r.slot,
+              r.origin, r.proposal_set) for i, r in enumerate(dot.rules)])
+
+
 def run_tracker(
     session_path: Path,
     sequence_id: str,
@@ -228,7 +276,7 @@ def run_tracker(
     seg_run_id: str | None = None,
     seg_mask_label: int | None = None,
     seg_revision: int | None = None,
-    tracklet_assignments_path: Path | None = None,
+    dot: DotInputs = DotInputs(),
     kp_choice_model_path: Path | None = None,
     kp_confidence_scale: float | None = None,
     kp_choice_dump_path: Path | None = None,
@@ -282,6 +330,10 @@ def run_tracker(
         pin the newest closed revision at its start; callers that want to know it resolve it
         themselves (``posetrak.db.seg_revisions.newest_closed_revision``) and pass it. The binary
         records it in ``tracking_run_persons.seg_revision``.
+    dot:
+        Dot rules and the placement set behind the skeleton. The rules reach the tracker in a
+        temporary file; they and the ids are stored with the run (``tracking_run_persons``,
+        ``tracking_dot_rules``), also when the tracker fails after creating it.
     kp_choice_model_path:
         Choice model file (``posetrak.detection.kp_choice_model``) for the windowed choice of keypoint candidates:
         the pose model's neighbour limits and keypoint classes (``--kp-choice-model``).
@@ -327,8 +379,6 @@ def run_tracker(
         args += ["--seg-run-id", seg_run_id, "--seg-mask-label", str(seg_mask_label)]
         if seg_revision is not None:
             args += ["--seg-revision", str(seg_revision)]
-    if tracklet_assignments_path is not None:
-        args += ["--tracklet-assignments", str(tracklet_assignments_path)]
     if kp_choice_model_path is not None:
         args += ["--kp-choice-model", str(kp_choice_model_path)]
     if kp_confidence_scale is not None:
@@ -342,32 +392,46 @@ def run_tracker(
         ]
 
     run_id: str | None = None
+    before = _runs_of(session_path, sequence_id, config_id)
 
-    proc = subprocess.Popen(
-        args,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,  # line-buffered
-    )
-    assert proc.stdout is not None
-    if on_start is not None:
-        on_start(proc)
+    with tempfile.TemporaryDirectory() as scratch:
+        if dot.rules:
+            rules_path = Path(scratch) / "tracklet_assignments.csv"
+            with closing(sqlite3.connect(session_path)) as conn:
+                write_rules(conn, list(dot.rules), rules_path)
+            args += ["--tracklet-assignments", str(rules_path)]
 
-    for raw_line in proc.stdout:
-        # The binary uses \r for in-place progress updates; split on both so
-        # each update reaches on_progress as a distinct line.
-        for line in raw_line.split("\r"):
-            line = line.strip()
-            if not line:
-                continue
-            m = re.match(r"tracking_run_id:\s*(\S+)", line)
-            if m:
-                run_id = m.group(1)
-            if on_progress is not None:
-                on_progress(line)
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,  # line-buffered
+        )
+        assert proc.stdout is not None
+        try:
+            if on_start is not None:
+                on_start(proc)
 
-    proc.wait()
+            for raw_line in proc.stdout:
+                # The binary uses \r for in-place progress updates; split on both so
+                # each update reaches on_progress as a distinct line.
+                for line in raw_line.split("\r"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    m = re.match(r"tracking_run_id:\s*(\S+)", line)
+                    if m:
+                        run_id = m.group(1)
+                    if on_progress is not None:
+                        on_progress(line)
+        finally:
+            proc.wait()
+            # A tracker that stopped early has not named its run: it is the one that appeared.
+            created = {run_id} if run_id else _runs_of(session_path, sequence_id, config_id) - before
+            if len(created) == 1:
+                record_dot_inputs(session_path, created.pop(), person_id, dot)
+
     _record_unversioned_binary(binary, session_path, [run_id])
     return TrackerResult(exit_code=proc.returncode, run_id=run_id)
 
@@ -510,4 +574,6 @@ def run_multi_person_tracker(
                 on_progress(line)
 
     proc.wait()
+    for done in filter(None, run_ids):      # this mode has no input for dot rules: the run had none
+        record_dot_inputs(session_path, done, None, DotInputs())
     return MultiPersonResult(exit_code=proc.returncode, run_ids=run_ids)

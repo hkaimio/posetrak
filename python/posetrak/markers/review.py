@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 
 
@@ -74,7 +75,7 @@ def save_proposals(conn: sqlite3.Connection, detection_run_id: str, pose_run_id:
         " first_frame, last_frame, slot_name, cost_px, margin_px, support, confidence, pose_run_id, proposal_set,"
         " check_reason, switch_first_frame, switch_last_frame, switch_slot, unsettled_previous_slot,"
         " placement_set_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [(str(uuid.uuid4()), detection_run_id, subject_id, r.camera_id, r.tracklet_id, r.first_frame, r.last_frame,
+        [(str(uuid.uuid4()), detection_run_id, subject_id if r.slot is not None else None, r.camera_id, r.tracklet_id, r.first_frame, r.last_frame,
           r.slot, r.cost_px, r.margin_px, r.support, r.confidence, pose_run_id, proposal_set,
           r.check_reason, r.switch_first_frame, r.switch_last_frame, r.switch_slot,
           r.unsettled_previous_slot, r.placement_set_id) for r in rows])
@@ -189,34 +190,53 @@ def effective_slot(proposal: Proposal | None, edits: list[Edit], frame: int) -> 
     return None, "none"
 
 
-def export_tracklet_rules(conn: sqlite3.Connection, trial_id: str | None, detection_run_id: str, path,
-                          *, use_proposals: bool = False) -> int:
-    """Write the decisions about the tracklets of a detection run as the CSV the tracker reads
-    (``posetrak-tracker track --tracklet-assignments``); returns the number of rows.
+@dataclass(frozen=True)
+class Rule:
+    """One line of the tracker's tracklet-assignment file, and where it came from."""
 
-    Human edits of *trial_id* (if given) become assign / forbid / reject / other rules in the order
-    they were made. With *use_proposals* the slots of the newest proposal set are written first, so that
-    an edit overrides them: a high-confidence proposal as an ``assign`` rule (the tracker follows it),
-    any other as a ``suggest`` rule (its slot only gets cheaper).
+    camera_id: str
+    tracklet_id: int
+    first_frame: int | None            # None with last_frame: the whole tracklet
+    last_frame: int | None
+    kind: str                          # assign | suggest | forbid | reject | other
+    slot: str | None
+    origin: str                        # proposal | edit
+    proposal_set: str | None = None    # of a rule from a proposal
+
+
+def tracklet_rules(conn: sqlite3.Connection, trial_id: str | None, detection_run_id: str,
+                   proposals: list[tuple[str, Proposal]] = ()) -> list[Rule]:
+    """The rules a tracking run gets from *proposals*, each with its proposal set (see
+    :func:`posetrak.markers.ranges.followed_proposals`), and from the human edits of *trial_id*.
+
+    The proposals come first, so that an edit overrides them: a high-confidence proposal as an
+    ``assign`` rule (the tracker follows it), any other as a ``suggest`` rule (its slot only gets
+    cheaper). A tracklet with one proposal gets a rule for all of it; one with several (parts, or
+    passes over two ranges) gets a rule for the frames of each. The edits follow in the order
+    they were made.
     """
-    labels = {r[0]: r[1] for r in conn.execute("SELECT id, label FROM camera_instances")}
-    rows: list[tuple] = []
-    if use_proposals:
-        for p in load_proposals(conn, detection_run_id):
-            if p.slot is not None:
-                kind = "assign" if p.confidence == "high" else "suggest"
-                rows.append((labels[p.camera_id], p.tracklet_id, "", "", kind, p.slot))
+    rows = Counter((p.camera_id, p.tracklet_id) for _, p in proposals)
+    out = []
+    for proposal_set, p in proposals:
+        if p.slot is None:
+            continue
+        frames = (p.first_frame, p.last_frame) if rows[p.camera_id, p.tracklet_id] > 1 else (None, None)
+        out.append(Rule(p.camera_id, p.tracklet_id, *frames, "assign" if p.confidence == "high" else "suggest",
+                        p.slot, "proposal", proposal_set))
     if trial_id is not None:
-        for e in load_edits(conn, trial_id, detection_run_id):
-            if e.kind == "split":
-                continue
-            rows.append((labels[e.camera_id], e.tracklet_id, "" if e.first_frame is None else e.first_frame,
-                         "" if e.last_frame is None else e.last_frame, e.kind, e.slot or ""))
+        out += [Rule(e.camera_id, e.tracklet_id, e.first_frame, e.last_frame, e.kind, e.slot, "edit")
+                for e in load_edits(conn, trial_id, detection_run_id) if e.kind != "split"]
+    return out
+
+
+def write_rules(conn: sqlite3.Connection, rules: list[Rule], path) -> None:
+    """Write *rules* as the CSV the tracker reads (``posetrak-tracker track --tracklet-assignments``)."""
+    labels = {r[0]: r[1] for r in conn.execute("SELECT id, label FROM camera_instances")}
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write("camera_label,tracklet_id,first_frame,last_frame,kind,marker_name\n")
-        for r in rows:
-            f.write(",".join(str(v) for v in r) + "\n")
-    return len(rows)
+        for r in rules:
+            values = (labels[r.camera_id], r.tracklet_id, r.first_frame, r.last_frame, r.kind, r.slot)
+            f.write(",".join("" if v is None else str(v) for v in values) + "\n")
 
 
 def parts(first_frame: int, last_frame: int, edits: list[Edit]) -> list[tuple[int, int]]:

@@ -56,14 +56,13 @@ def test_without_a_mask_only_tracklets_near_a_slot_are_listed(monkeypatch):
     monkeypatch.setattr(proposals, "frame_range", lambda *_: (0, 10))
     monkeypatch.setattr(proposals, "collect_tracklets", lambda *_: tracklets)
     monkeypatch.setattr(proposals, "BodyPose", Pose)
-    monkeypatch.setattr(proposals, "load_placements",
-                        lambda _: [SlotPlacement("dot0", "prop_root", np.array([0.0, 0.0, 2.0]), None)])
     conn = sqlite3.connect(":memory:")
     conn.executescript("CREATE TABLE camera_instances (id, label); INSERT INTO camera_instances VALUES ('cam', 'c');"
                        "CREATE TABLE capture_videos (id, shot_id, camera_mode_id, intrinsics_calibration_id);"
                        "CREATE TABLE camera_modes (id, width_px, height_px);"
                        "CREATE TABLE intrinsics_calibrations (id, image_width, image_height);")
 
-    rows = proposals.propose(conn, "shot", "det", None, "run", "slots.yaml", 0.0, 0.1, max_cost_px=25.0)
+    slots = [SlotPlacement("dot0", "prop_root", np.array([0.0, 0.0, 2.0]), None)]
+    rows = proposals.propose(conn, "shot", "det", None, "run", slots, 0.0, 0.1, max_cost_px=25.0)
 
     assert {r.tracklet_id: r.slot for r in rows} == {1: "dot0", 2: None}

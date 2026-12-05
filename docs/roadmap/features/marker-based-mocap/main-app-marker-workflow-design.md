@@ -142,15 +142,17 @@ calibration and refit refuse another base, because offsets mean nothing in other
 One proposal pass covers a set of subjects over a time range: a tracklet gets at most one slot among
 the slots of all of them.
 
-`dot_proposal_sets` (header, `id` equal to `dot_assignment_proposals.proposal_set`; the migration
-makes one for each existing set): `detection_run_id`, `seg_quality_run_id`, `seg_revision`,
-`max_cost_px`, `created_at`. Columns unknown for old sets are NULL.
-`dot_proposal_set_subjects`: `proposal_set`, `subject_id`, `placement_set_id`, `pose_run_id`,
-`mask_label`, `sure_limit_px`.
+A proposal set is the group of rows of `dot_assignment_proposals` with one `proposal_set` id.
+`dot_assignment_proposals.placement_set_id` names the placement set that predicted a row (NULL for
+proposals made from a file). It is kept per row, not per set, because a set saved from a review holds
+both refitted rows and rows copied from earlier sets, and a set extended over a further range may
+use other placements there.
 
-Until these two tables exist, `dot_assignment_proposals.placement_set_id` names the placement set
-that predicted a row (NULL for proposals made from a file). It is kept per row because a set saved
-from a review holds both refitted rows and rows copied from earlier sets.
+`dot_proposal_passes` has one row per execution of `markers propose`: `proposal_set`,
+`detection_run_id`, `subject_id`, `placement_set_id`, `pose_run_id`, `time_start_s`, `time_end_s`,
+`seg_quality_run_id`, `seg_revision`, `mask_label`, `skipped_cameras`, `max_cost_px`,
+`sure_limit_px`, `created_at`. A set saved from a review has none; a pass over several subjects
+(3.10) would write one row per subject.
 
 `dot_assignment_proposals` has one row per tracklet, or per part of a split tracklet. `subject_id`
 is the subject of the slot (NULL without a slot). New columns: `nearest_slot` and
@@ -245,13 +247,22 @@ else of the only subject of the capture with placements.
 
 ### 2.6 Tracking runs, scores and independence
 
-`tracking_run_persons` gains `dot_detection_run_id`, `placement_set_id`, `dot_proposal_set` and
+`tracking_run_persons` gains `dot_rules_recorded` (1: `tracking_dot_rules` holds every rule the run
+was given, possibly none; NULL: not recorded), `dot_detection_run_id`, `placement_set_id` and
 `dot_edits_trial_id` (each NULL when not used).
 
-`tracking_dot_rules`: `run_id`, `person_id`, `camera_instance_id`, `tracklet_id`, `first_frame`,
-`last_frame`, `kind` (`assign`, `suggest`, `forbid`, `reject`, `other`), `slot_name`, `origin`
-(`proposal` or `edit`). A copy of the rules the run was given, written by the runner. The CSV the
-tracker reads becomes a temporary file; later edits do not change what a run is known to have used.
+`tracking_dot_rules`: `run_id`, `person_id`, `row_idx` (order; a later rule overrides), `camera_instance_id`,
+`tracklet_id`, `first_frame`, `last_frame`, `kind` (`assign`, `suggest`, `forbid`, `reject`, `other`),
+`slot_name`, `origin` (`proposal` or `edit`), `proposal_set` (of a proposal rule; a run may use
+several). A copy of the rules the run was given, written by the runner, for failed runs too. The CSV
+the tracker reads is a temporary file; later edits do not change what a run is known to have used.
+
+Which proposals a run follows: with `--dot-proposals`, what the review of the trial shows, so that
+each tracklet takes the newest set listing it and a tracklet reaching into a score range takes the
+set pinned on that range (none if that set does not list it); with `--proposal-set`, which may be
+repeated, each tracklet takes the newest of the named sets that lists it, and pins do not apply. A
+newer pass therefore replaces older proposals over its own range only, also when it used older
+placements.
 
 `tracking_dot_outcomes`, written by the tracker for runs with dot slots, one row per candidate and
 step: `run_id`, `tracker_step`, `camera_idx`, `candidate_row`, `tracklet_id`, `video_frame`, `x`,
@@ -278,11 +289,14 @@ recorded reason:
 - the pose run behind those placements or proposals followed decisions inside the range;
 - the scored tracking run was given edit rules inside the range.
 
+Rules count where they reach into the part of the range that the run tracked. The proposals a run was
+given there bring in their placement sets and pose runs, which are judged the same way.
+
 A score is **unknown** if none of these is found but the records leave a gap: a placement set in the
 history that was imported without a statement of its footage, or that is no longer in the session;
-proposals that do not name their placement set or pose run; a pose run with dot slots, and every
-tracking run, since no run records the decisions it was given before `tracking_dot_rules` exists. A
-pose run whose skeleton has no dot slots cannot have followed any.
+proposals that do not name their placement set or pose run; a pose run or scored run with dot slots
+that has no record of its rules (`dot_rules_recorded` NULL). A run whose skeleton has no dot slots
+cannot have followed any.
 
 Tracklets that reach across an end of a score range have their frames inside it kept out of every
 fit; those of them with frames used in a fit are left out of the score. Independence from decisions
@@ -660,13 +674,13 @@ or id, repeatable where a command works on several.
 |---|---|---|
 | `markers import FILE.yaml` | `--subject`, `--base-skeleton`, `[--name]`, `[--parent SET]`, `[--drop SLOT]...`, `[--fitted-range START END --dot-run --pose-run]` | new set and composed skeleton; ids |
 | `markers export SET` | `[--output FILE.yaml]` | attachment set YAML |
-| `markers propose` | `--subject...`, `--set...`, `--dot-run`, `--pose-run...`, `[--seg-run]`, `--start`, `--end`, `[--skip-camera]...`, `[--sure-limit]`, `[--extend]` | proposal set id; counts by tag, reason and screen outcome |
+| `markers propose` | `--subject` or `--set`, `--dot-run`, `--pose-run`, `[--seg-run] [--seg-revision] [--mask-label]`, `--start`, `--end`, `[--skip-camera]...`, `[--max-cost]`, `[--sure-limit]`, `[--extend]` | proposal set id; counts by tag and reason |
 | `markers range` | `--trial`, `--dot-run`, `--name`, `--start`, `--end`, `--role` | range id |
 | `markers progress` | `--trial`, `--dot-run` | decided, to check, bulk, flagged per range and camera |
 | `markers freeze` | `--range` or `--from-json FILE`, `--name`, `[--description]`, `[--subject]` | truth set id; decided, bulk and undecided counts |
 | `markers refit` | `--set`, `--truth` (repeatable), `--pose-run`, `[--no-add-slots]`, `[--include-locked]` | new set; per slot: method, samples, cameras, spread, move, or why not fitted |
 | `markers score` | `--truth`, `--subject`, `--run RUN` (repeatable) or `--proposals SET` | stored score with independence |
-| `track run` (existing) | plus `--placement-set` (instead of `--skeleton`), `--proposal-set` (instead of the newest) | run id; rules and inputs recorded |
+| `track run` (existing) | plus `--placement-set` (instead of `--skeleton`), `--proposal-set`... (instead of what the review shows, 2.6) | run id; rules and inputs recorded |
 | `markers calibrate` | `--subject`, `--dot-run`, `--pose-run`, `[--seg-run]`, `--start`, `--end`, `--module`..., `[--parent SET]`, `[--include-locked]` | new set; placed slots; unplaced clusters |
 | `markers sets`, `markers show SET` | | versions of a subject; one set's rows |
 | `markers edit SET` | `--accept/--reject/--lock/--unlock SLOT`, `--offset SLOT=x,y,z`, `--add SLOT=cluster:N` | new set |
@@ -679,11 +693,10 @@ Scoring a held-out range: make range B a score range before reviewing it; refit 
 `propose` over A and B with the new set; review B; freeze B; track with `--proposal-set` and no
 decisions in B; score. The independence stored with the score follows from the records.
 
-`python -m posetrak.markers.proposals`, `python -m posetrak.markers.evaluate_tracker` and the
-attachment-set arguments of `refit.py` are replaced by these commands. A truth JSON written by
-`evaluate.freeze` can be imported with `markers freeze --from-json FILE --subject`. Until
-`markers propose` exists, `python -m posetrak.markers.proposals` takes a placement set id in place of
-the attachment file and records it with the proposals.
+`markers propose` takes the place of running the proposal module by hand.
+`python -m posetrak.markers.evaluate_tracker` and the attachment-set arguments of `refit.py` are
+replaced by these commands. A truth JSON written by
+`evaluate.freeze` can be imported with `markers freeze --from-json FILE --subject`.
 
 ## 5. Implementation cards
 

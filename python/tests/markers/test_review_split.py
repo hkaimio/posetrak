@@ -14,7 +14,7 @@ from posetrak.db.db import (  # noqa: E402
     _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87,
     _migrate_session_v88_to_v89,
 )
-from posetrak.markers.review import Proposal, export_tracklet_rules, load_edits  # noqa: E402
+from posetrak.markers.review import Proposal, load_edits, tracklet_rules, write_rules  # noqa: E402
 
 
 class Data(ReviewData):
@@ -58,7 +58,7 @@ def test_a_split_gives_parts_that_are_decided_separately(tmp_path):
     data.conn.execute("CREATE TABLE camera_instances (id TEXT PRIMARY KEY, label TEXT)")
     data.conn.execute("INSERT INTO camera_instances VALUES ('c', 'cam')")
     path = tmp_path / "rules.csv"
-    assert export_tracklet_rules(data.conn, "trial", "det", path) == 2      # the split is not a rule
+    write_rules(data.conn, tracklet_rules(data.conn, "trial", "det"), path)   # the split is not a rule
     assert path.read_text().splitlines()[1:] == ["cam,1,40,99,assign,b", "cam,1,0,39,assign,a"]
 
     data.join(t)

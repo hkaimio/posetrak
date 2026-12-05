@@ -61,21 +61,6 @@ class TrackerResult:
 
 
 @dataclass
-class PersonRunSpec:
-    """One person's (sequence, skeleton, tracker_config, person_id) tuple for
-    a ``--person`` multi-person tracking run -- see
-    ``run_multi_person_tracker()``."""
-
-    sequence_id: str
-    skeleton_id: str
-    config_id: str
-    person_id: int
-    # Initial root position (x, y, z in metres). Required for a subject that has
-    # only anonymous-dot markers, which cannot initialise from observations.
-    seed_position: tuple[float, float, float] | None = None
-
-
-@dataclass
 class MultiPersonResult:
     exit_code: int
     # run_ids[i] is person i's tracking_run_id (None if the binary exited
@@ -224,8 +209,27 @@ class DotInputs:
     placement_set_id: str | None = None        # the placement set the run's skeleton was asked for by
 
 
-def _runs_of(session_path: Path, sequence_id: str, config_id: str) -> set[str]:
-    """The tracking runs of a sequence and configuration; empty if the session cannot be read."""
+@dataclass
+class PersonRunSpec:
+    """One person's (sequence, skeleton, tracker_config, person_id) tuple for
+    a ``--person`` multi-person tracking run -- see
+    ``run_multi_person_tracker()``."""
+
+    sequence_id: str
+    skeleton_id: str
+    config_id: str
+    person_id: int
+    # Initial root position (x, y, z in metres). Required for a subject that has
+    # only anonymous-dot markers, which cannot initialise from observations.
+    seed_position: tuple[float, float, float] | None = None
+    # This subject's label in the masks of the run's segmentation; None holds it against no mask.
+    seg_mask_label: int | None = None
+    # This subject's dot rules and the placement set behind its skeleton.
+    dot: DotInputs = DotInputs()
+
+
+def _runs_of(session_path: Path, sequence_id: str, config_id: str, person_id: int) -> set[str]:
+    """The tracking runs of a subject of a sequence with a configuration; empty if the session cannot be read."""
     if not session_path.is_file():
         return set()
     with closing(sqlite3.connect(session_path)) as conn:
@@ -233,15 +237,15 @@ def _runs_of(session_path: Path, sequence_id: str, config_id: str) -> set[str]:
             full = resolve_id_prefix(conn, "pose_observation_sequences", sequence_id)
             config = resolve_id_prefix(conn, "tracker_configs", config_id)
             return {r[0] for r in conn.execute(
-                "SELECT id FROM tracking_runs WHERE observation_sequence_id = ? AND tracker_config_id = ?",
-                (full, config))}
+                "SELECT t.id FROM tracking_runs t JOIN tracking_run_persons p ON p.run_id = t.id"
+                " WHERE t.observation_sequence_id = ? AND t.tracker_config_id = ? AND p.person_id = ?",
+                (full, config, person_id))}
         except (ValueError, sqlite3.Error):
             return set()
 
 
-def record_dot_inputs(session_path: Path, run_id: str, person_id: int | None, dot: DotInputs) -> None:
-    """Store what a run was given for its dots; *person_id* None: every subject of the run was given
-    nothing."""
+def record_dot_inputs(session_path: Path, run_id: str, person_id: int, dot: DotInputs) -> None:
+    """Store what subject *person_id* of a run was given for its dots."""
     if not session_path.is_file():
         return
     with closing(sqlite3.connect(session_path, timeout=30)) as conn, conn:
@@ -249,15 +253,20 @@ def record_dot_inputs(session_path: Path, run_id: str, person_id: int | None, do
             return  # not a session of the current schema
         conn.execute(
             "UPDATE tracking_run_persons SET dot_rules_recorded = 1, dot_detection_run_id = ?,"
-            " dot_edits_trial_id = ?, placement_set_id = ? WHERE run_id = ?"
-            + ("" if person_id is None else " AND person_id = ?"),
-            (dot.detection_run_id, dot.edits_trial_id, dot.placement_set_id, run_id,
-             *(() if person_id is None else (person_id,))))
+            " dot_edits_trial_id = ?, placement_set_id = ? WHERE run_id = ? AND person_id = ?",
+            (dot.detection_run_id, dot.edits_trial_id, dot.placement_set_id, run_id, person_id))
         conn.executemany(
             "INSERT INTO tracking_dot_rules (run_id, person_id, row_idx, camera_instance_id, tracklet_id,"
             " first_frame, last_frame, kind, slot_name, origin, proposal_set) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             [(run_id, person_id, i, r.camera_id, r.tracklet_id, r.first_frame, r.last_frame, r.kind, r.slot,
               r.origin, r.proposal_set) for i, r in enumerate(dot.rules)])
+
+
+def _rules_file(session_path: Path, dot: DotInputs, path: Path) -> Path:
+    """The file the tracker reads one subject's rules from."""
+    with closing(sqlite3.connect(session_path)) as conn:
+        write_rules(conn, list(dot.rules), path)
+    return path
 
 
 def run_tracker(
@@ -392,14 +401,11 @@ def run_tracker(
         ]
 
     run_id: str | None = None
-    before = _runs_of(session_path, sequence_id, config_id)
+    before = _runs_of(session_path, sequence_id, config_id, person_id)
 
     with tempfile.TemporaryDirectory() as scratch:
         if dot.rules:
-            rules_path = Path(scratch) / "tracklet_assignments.csv"
-            with closing(sqlite3.connect(session_path)) as conn:
-                write_rules(conn, list(dot.rules), rules_path)
-            args += ["--tracklet-assignments", str(rules_path)]
+            args += ["--tracklet-assignments", str(_rules_file(session_path, dot, Path(scratch) / "rules.csv"))]
 
         proc = subprocess.Popen(
             args,
@@ -428,7 +434,7 @@ def run_tracker(
         finally:
             proc.wait()
             # A tracker that stopped early has not named its run: it is the one that appeared.
-            created = {run_id} if run_id else _runs_of(session_path, sequence_id, config_id) - before
+            created = {run_id} if run_id else _runs_of(session_path, sequence_id, config_id, person_id) - before
             if len(created) == 1:
                 record_dot_inputs(session_path, created.pop(), person_id, dot)
 
@@ -447,6 +453,10 @@ def _build_multi_person_args(
     smooth: bool,
     joint_groups: list[str] | None = None,
     sync_config_id: str | None = None,
+    seg_run_id: str | None = None,
+    seg_revision: int | None = None,
+    trace_assignment_steps: tuple[int, int] | None = None,
+    rules_files: dict[int, Path] | None = None,
 ) -> list[str]:
     """Build the CLI argument list for a ``--person``-mode multi-person run.
 
@@ -467,6 +477,18 @@ def _build_multi_person_args(
     for index, p in enumerate(persons):
         if p.seed_position is not None:
             args += ["--subject-seed", str(index), *[str(v) for v in p.seed_position]]
+    if seg_run_id is not None:
+        args += ["--seg-run-id", seg_run_id]
+        if seg_revision is not None:
+            args += ["--seg-revision", str(seg_revision)]
+        for index, p in enumerate(persons):
+            if p.seg_mask_label is not None:
+                args += ["--subject-mask", str(index), str(p.seg_mask_label)]
+    for index, path in (rules_files or {}).items():
+        args += ["--subject-assignments", str(index), str(path)]
+    if trace_assignment_steps is not None:
+        args += ["--trace-assignment-start", str(trace_assignment_steps[0]),
+                 "--trace-assignment-end", str(trace_assignment_steps[1])]
     if start_time is not None:
         args += ["--start-time", str(start_time)]
     if end_time is not None:
@@ -489,6 +511,9 @@ def run_multi_person_tracker(
     smooth: bool = True,
     joint_groups: list[str] | None = None,
     sync_config_id: str | None = None,
+    seg_run_id: str | None = None,
+    seg_revision: int | None = None,
+    trace_assignment_steps: tuple[int, int] | None = None,
     on_progress: Callable[[str], None] | None = None,
     on_start: Callable[[subprocess.Popen], None] | None = None,
 ) -> MultiPersonResult:
@@ -499,8 +524,7 @@ def run_multi_person_tracker(
     relative observations plan -- see
     docs/roadmap/features/error-improvements/phase5-cross-person-plan.md).
     Each person's output lands in ``<output_dir>/person_<index>/`` (index
-    matching *persons*' order), same convention as
-    ``run_multi_person_track_from_db()`` in cli/track.cpp.
+    matching *persons*' order).
 
     Parameters
     ----------
@@ -524,6 +548,12 @@ def run_multi_person_tracker(
         Restrict the main (parent) stage to these joint groups of the skeleton
         (``--joint-groups``), for every person; a hierarchical run's child stages
         keep their own groups. None leaves the groups to the tracker configuration.
+    seg_run_id, seg_revision:
+        Segmentation the subjects with a ``PersonRunSpec.seg_mask_label`` are held against, as in
+        ``run_tracker()``.
+    trace_assignment_steps:
+        First and last tracker step to record the dot-assignment decision trace for, each
+        subject's slots with its own run.
     on_progress:
         Callback invoked for each non-empty output line.
     on_start:
@@ -537,43 +567,64 @@ def run_multi_person_tracker(
     binary = binary_path or default_binary_path()
     if not _check_binary(binary, session_path, [p.sequence_id for p in persons], on_progress):
         return MultiPersonResult(exit_code=2, run_ids=[None] * len(persons))
-    args = _build_multi_person_args(
-        binary, session_path, persons, output_dir,
-        start_time=start_time, end_time=end_time, smooth=smooth,
-        joint_groups=joint_groups,
-        sync_config_id=sync_config_id,
-    )
+    per_subject = seg_run_id is not None or trace_assignment_steps is not None or any(p.dot.rules for p in persons)
+    # A binary without the per-subject options ignores a trace range given with --person.
+    if per_subject and "--subject-assignments" not in (_output_of(binary, "track", "--help") or "--subject-assignments"):
+        message = (f"Error: tracker binary {binary} ({describe_version(binary)}) takes no rules, masks or trace for"
+                   " several subjects. Build a current tracker or name one with --binary.")
+        (on_progress or (lambda line: print(line, file=sys.stderr)))(message)
+        return MultiPersonResult(exit_code=2, run_ids=[None] * len(persons))
 
+    before = [_runs_of(session_path, p.sequence_id, p.config_id, p.person_id) for p in persons]
     run_ids: list[str | None] = [None] * len(persons)
     next_person_idx = 0
 
-    proc = subprocess.Popen(
-        args,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,  # line-buffered
-    )
-    assert proc.stdout is not None
-    if on_start is not None:
-        on_start(proc)
+    with tempfile.TemporaryDirectory() as scratch:
+        rules_files = {i: _rules_file(session_path, p.dot, Path(scratch) / f"rules_{i}.csv")
+                       for i, p in enumerate(persons) if p.dot.rules}
+        args = _build_multi_person_args(
+            binary, session_path, persons, output_dir,
+            start_time=start_time, end_time=end_time, smooth=smooth,
+            joint_groups=joint_groups,
+            sync_config_id=sync_config_id,
+            seg_run_id=seg_run_id, seg_revision=seg_revision,
+            trace_assignment_steps=trace_assignment_steps,
+            rules_files=rules_files,
+        )
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,  # line-buffered
+        )
+        assert proc.stdout is not None
+        try:
+            if on_start is not None:
+                on_start(proc)
 
-    for raw_line in proc.stdout:
-        for line in raw_line.split("\r"):
-            line = line.strip()
-            if not line:
-                continue
-            m = re.match(r"tracking_run_id:\s*(\S+)", line)
-            if m and next_person_idx < len(run_ids):
-                # finalize_person_context() prints one "tracking_run_id:" line
-                # per person, in the same order MultiPersonTracker::run()
-                # finalizes them -- i.e. `persons` order.
-                run_ids[next_person_idx] = m.group(1)
-                next_person_idx += 1
-            if on_progress is not None:
-                on_progress(line)
+            for raw_line in proc.stdout:
+                for line in raw_line.split("\r"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    m = re.match(r"tracking_run_id:\s*(\S+)", line)
+                    if m and next_person_idx < len(run_ids):
+                        # finalize_person_context() prints one "tracking_run_id:" line
+                        # per person, in the same order MultiPersonTracker::run()
+                        # finalizes them -- i.e. `persons` order.
+                        run_ids[next_person_idx] = m.group(1)
+                        next_person_idx += 1
+                    if on_progress is not None:
+                        on_progress(line)
+        finally:
+            proc.wait()
+            for i, p in enumerate(persons):
+                # A tracker that stopped early has not named its runs: they are the ones that appeared.
+                created = ({run_ids[i]} if run_ids[i]
+                           else _runs_of(session_path, p.sequence_id, p.config_id, p.person_id) - before[i])
+                if len(created) == 1:
+                    record_dot_inputs(session_path, created.pop(), p.person_id, p.dot)
 
-    proc.wait()
-    for done in filter(None, run_ids):      # this mode has no input for dot rules: the run had none
-        record_dot_inputs(session_path, done, None, DotInputs())
+    _record_unversioned_binary(binary, session_path, run_ids)
     return MultiPersonResult(exit_code=proc.returncode, run_ids=run_ids)

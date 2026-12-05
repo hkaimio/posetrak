@@ -18,6 +18,7 @@
 #include <iterator>
 #include <limits>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -441,6 +442,34 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
         }
     }
 
+    // Decisions about whole dot tracklets made outside the tracker (a review of the capture, or an
+    // automatic pass over the tracklets), keyed by camera label and marker name -- see
+    // tracklet_assignment.hpp. Read before the run is created: a bad file leaves no run behind.
+    if (!spec.tracklet_assignments_path.empty()) {
+        std::unordered_map<std::string, int> camera_ids;
+        for (auto const& [name, camera] : ctx->cameras_by_name)
+            camera_ids[name] = camera.id();
+        std::unordered_map<std::string, int> marker_ids;
+        auto const& markers = ctx->skeleton.markers();
+        for (size_t i = 0; i < markers.size(); ++i)
+            marker_ids[markers[i].name] = static_cast<int>(i);
+        auto file =
+            load_tracklet_assignments(spec.tracklet_assignments_path, camera_ids, marker_ids);
+        if (!quiet) {
+            fmt::print("Tracklet assignments: {} rules from {} rows ({} rows skipped)\n",
+                       file.assignments.size(), file.rows_read, file.rows_skipped);
+        }
+        ctx->tracklet_assignments = std::move(file.assignments);
+    }
+    // Segmentation-mask-based dot-assignment trust (segmentation-mask-dot-assignment-design.md):
+    // the label is this subject's own identity, resolved from its name by the caller. The tracker
+    // config's dot_seg_mask_enabled still gates SegmentationMaskModifier.
+    if (!opts.seg_run_id.empty() && spec.seg_mask_label > 0) {
+        ctx->seg_mask = SegMaskSubjectConfig{opts.seg_run_id, spec.seg_mask_label};
+        ctx->camera_shot_video_ids =
+            reader.load_camera_shot_video_ids(ctx->sync_config_id, full_sequence_id);
+    }
+
     std::optional<double> retimed_start;
     std::optional<double> retimed_end;
     if (run_sync_config_id != seq_meta.sync_config_id) {
@@ -545,6 +574,15 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
         std::make_unique<ResultWriter>(db_path, full_sequence_id, full_skeleton_id, full_config_id,
                                        seq_meta.extrinsic_calibration_id, run_sync_config_id,
                                        spec.person_id, run_cameras, ctx->skeleton);
+
+    if (ctx->seg_mask.mask_label > 0) {
+        ctx->result_writer->record_segmentation(opts.seg_run_id, spec.seg_mask_label,
+                                                opts.seg_revision);
+        if (!quiet) {
+            fmt::print("Segmentation: {} label {} revision {}\n", opts.seg_run_id,
+                       spec.seg_mask_label, opts.seg_revision);
+        }
+    }
 
     // Create tracker
     if (!quiet) {
@@ -1383,10 +1421,43 @@ MultiPersonTracker::MultiPersonTracker(std::vector<PersonSpec> const& specs,
     if (specs.size() > 1)
         opts_.run_cameras = load_run_cameras(specs, opts_);
     persons_.reserve(specs.size());
-    for (auto const& spec : specs) {
-        persons_.push_back(build_person_context(spec, opts_, verbose_));
+    try {
+        for (auto const& spec : specs) {
+            persons_.push_back(build_person_context(spec, opts_, verbose_));
+        }
+        check_shared_assignment();
+    } catch (std::exception const& e) {
+        for (auto const& ctx : persons_) {
+            std::string const run_id = ctx->result_writer->run_id();
+            ctx->result_writer.reset();
+            try {
+                finish_tracking_run(opts_.db_path, run_id, "failed", e.what());
+            } catch (std::exception const& failure) {
+                fmt::print(stderr, "Could not mark run {} failed: {}\n", run_id, failure.what());
+            }
+        }
+        throw;
     }
 
+    for (auto const& ctx : persons_) {
+        if (ctx->seg_mask.mask_label <= 0)
+            continue;
+        if (!seg_mask_reader_)
+            seg_mask_reader_ = std::make_unique<SessionReader>(opts_.db_path);
+        camera_shot_video_ids_.insert(ctx->camera_shot_video_ids.begin(),
+                                      ctx->camera_shot_video_ids.end());
+    }
+
+    marker_name_to_id_.resize(persons_.size());
+    for (size_t i = 0; i < persons_.size(); ++i) {
+        auto const& markers = persons_[i]->skeleton.markers();
+        for (size_t m = 0; m < markers.size(); ++m) {
+            marker_name_to_id_[i][markers[m].name] = static_cast<int>(m);
+        }
+    }
+}
+
+void MultiPersonTracker::check_shared_assignment() const {
     // The shared dot assignment takes its settings from one config, so
     // dot-bearing subjects must agree on them.
     {
@@ -1404,16 +1475,70 @@ MultiPersonTracker::MultiPersonTracker(std::vector<PersonSpec> const& specs,
         }
     }
 
-    marker_name_to_id_.resize(persons_.size());
-    for (size_t i = 0; i < persons_.size(); ++i) {
-        auto const& markers = persons_[i]->skeleton.markers();
-        for (size_t m = 0; m < markers.size(); ++m) {
-            marker_name_to_id_[i][markers[m].name] = static_cast<int>(m);
+    // A step of the shared assignment holds one moment, so its subjects count steps alike.
+    PersonContext const* first = nullptr;
+    double latest_start = 0.0;
+    for (auto const& ctx : persons_) {
+        if (ctx->uses_candidate_assignment())
+            latest_start = std::max(latest_start, ctx->start_time);
+    }
+    for (auto const& ctx : persons_) {
+        if (!ctx->uses_candidate_assignment())
+            continue;
+        if (first == nullptr) {
+            first = ctx.get();
+        } else if (std::abs(ctx->start_time - first->start_time) > 1e-6 ||
+                   std::abs(ctx->dt - first->dt) > 1e-9) {
+            throw std::runtime_error(fmt::format(
+                "Subjects that track dots share one dot assignment, but start at {:.6f} s and "
+                "{:.6f} s with steps of {:.6f} s and {:.6f} s. Give --start-time at a time where "
+                "every subject can initialise (here {:.6f} or later), and tracker configs of one "
+                "frame rate.",
+                first->start_time, ctx->start_time, first->dt, ctx->dt, latest_start));
         }
     }
 }
 
+void MultiPersonTracker::load_step_masks(
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates,
+    SegMasksByFrame& masks) {
+    // Decoded fresh every step at the run's pinned revision (segmentation-mask-dot-assignment-
+    // design.md Â§5: no cached derivative to go stale when a segmentation is re-edited). A step
+    // can hold two frames of a camera, and a candidate is only comparable with the mask of its
+    // own frame.
+    bool several_frames = false;
+    auto const& cameras = persons_.front()->cameras_by_id;
+    for (auto const& [camera_id, cam_candidates] : candidates) {
+        auto const svid_it = camera_shot_video_ids_.find(camera_id);
+        if (svid_it == camera_shot_video_ids_.end() || svid_it->second.empty())
+            continue;
+        auto const cam_it = cameras.find(camera_id);
+        if (cam_it == cameras.end())
+            continue;
+        std::set<int> frames;
+        for (auto const& candidate : cam_candidates)
+            frames.insert(candidate.frame_idx);
+        several_frames = several_frames || frames.size() > 1;
+        for (int const frame : frames) {
+            auto blob = seg_mask_reader_->load_seg_mask_blob(opts_.seg_run_id, svid_it->second,
+                                                             frame, opts_.seg_revision);
+            if (!blob.has_value())
+                continue;
+            DecodedSegMask mask;
+            mask.native_w = cam_it->second.intrinsics().width;
+            mask.native_h = cam_it->second.intrinsics().height;
+            if (decode_seg_mask(*blob, mask))
+                masks[{camera_id, frame}] = std::move(mask);
+        }
+    }
+    ++mask_steps_;
+    if (several_frames)
+        ++mask_steps_with_several_frames_;
+}
+
 void MultiPersonTracker::update_contact_gate() {
+    if (persons_.size() < 2)
+        return;
     std::vector<PersonGatingInput> inputs(persons_.size());
     for (size_t i = 0; i < persons_.size(); ++i) {
         auto& ctx = *persons_[i];
@@ -1534,6 +1659,9 @@ void MultiPersonTracker::run() {
     // "for frame: for person", per Stage 1's shape -- Stage 2 fills in the
     // per-frame contact-gate refresh and per-person anchor injection.
     for (int step = 1; step < max_steps; ++step) {
+        using Clock = std::chrono::steady_clock;
+        using Ms = std::chrono::duration<double, std::milli>;
+
         // Rotate the processing order every frame so the "who goes first only
         // sees stale anchors" asymmetry doesn't consistently favor one person.
         if (!order.empty())
@@ -1554,8 +1682,10 @@ void MultiPersonTracker::run() {
             if (step >= ctx.num_steps || !ctx.uses_candidate_assignment())
                 continue;
             auto [t_start, t_end] = person_context_step_window(ctx, step);
+            auto const t_bucket0 = Clock::now();
             auto candidates =
                 bucket_candidates_by_camera(ctx.unlabeled_candidates_by_camera, t_start, t_end);
+            frame_step_profile::add_bucket_candidates_ms(Ms(Clock::now() - t_bucket0).count());
             if (!candidates.empty()) {
                 candidates_by_idx[idx] = std::move(candidates);
             }
@@ -1584,7 +1714,14 @@ void MultiPersonTracker::run() {
                     auto& subject_ctx = *persons_[static_cast<size_t>(idx)];
                     DotAssignmentSubject subject{idx, subject_ctx.tracker.get()};
                     subject.marker_keypoint = subject_ctx.kp_marker_keypoint;
+                    subject.seg_mask = subject_ctx.seg_mask;
+                    subject.tracklet_assignments = &subject_ctx.tracklet_assignments;
                     subjects.push_back(std::move(subject));
+                }
+                // A lone subject owns its whole pool, in its own camera order.
+                if (persons_.size() == 1) {
+                    combined_candidates = it->second;
+                    continue;
                 }
                 for (auto const& [cam_id, cands] : it->second) {
                     append_unique_candidates(combined_candidates[cam_id], cands,
@@ -1598,8 +1735,30 @@ void MultiPersonTracker::run() {
             auto& config_ctx = *persons_[static_cast<size_t>(config_idx)];
             auto [t_start, t_end] = person_context_step_window(config_ctx, step);
             double const dot_timestamp = t_start + config_ctx.dt / 2.0;
+            auto const t_assign0 = Clock::now();
+            // AssignmentTrace::wants() gates on the step, so a step outside the traced range
+            // costs nothing extra.
+            AssignmentTrace trace;
+            trace.start_frame = opts_.trace_assignment_start;
+            trace.end_frame = opts_.trace_assignment_end;
+            SegMasksByFrame seg_masks_by_frame;
+            if (seg_mask_reader_)
+                load_step_masks(combined_candidates, seg_masks_by_frame);
             dot_assignment = resolve_shared_dot_assignment(
-                subjects, combined_candidates, config_ctx.tracker_config, step, dot_timestamp);
+                subjects, combined_candidates, config_ctx.tracker_config, step, dot_timestamp,
+                &trace, seg_masks_by_frame, &tracklet_mask_state_);
+            frame_step_profile::add_dot_assignment_total_ms(Ms(Clock::now() - t_assign0).count());
+            frame_step_profile::add_step();
+            for (auto const& [idx, per_cam] : candidates_by_idx) {
+                std::vector<AssignmentTraceEntry> own;
+                for (auto const& entry : trace.entries) {
+                    if (entry.subject_id == idx)
+                        own.push_back(entry);
+                }
+                if (!own.empty())
+                    persons_[static_cast<size_t>(idx)]->result_writer->write_assignment_trace(step,
+                                                                                              own);
+            }
         }
 
         std::vector<char> processed_this_frame(persons_.size(), 0);
@@ -1627,6 +1786,13 @@ void MultiPersonTracker::run() {
 
     for (auto& ctx : persons_) {
         finalize_person_context(*ctx, opts_.smooth_output, opts_.quiet, verbose_);
+    }
+    bool const mask_gate = std::any_of(persons_.begin(), persons_.end(), [](auto const& ctx) {
+        return ctx->seg_mask.mask_label > 0 && ctx->tracker_config.dot_seg_mask_enabled;
+    });
+    if (!opts_.quiet && mask_gate) {
+        fmt::print("Mask gate: {} of {} assignment steps held two or more frames of a camera\n",
+                   mask_steps_with_several_frames_, mask_steps_);
     }
 }
 

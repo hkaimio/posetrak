@@ -651,8 +651,6 @@ assigns the dots of all of them in one solve per camera, so a dot that the seque
 share goes to at most one slot. A configuration may also couple subjects that come close with
 cross-subject anchor observations (`cross_person_max_world_mm`; 0 turns it off).
 
-What a joint run cannot yet take as input, although a single-subject run can:
-
 Several subjects in the pass and the review:
 
 - A slot is named by its marker name; where two subjects have a marker of that name, the review, the
@@ -674,17 +672,30 @@ Several subjects in the pass and the review:
 - A tracking run of one subject receives the other's assignments and `high` proposals as `other`
   rules, and not its refusals.
 
-| input of a single-subject run | `track run-persons` | tracker with `--person` |
-|---|---|---|
-| review decisions and proposals (`--dot-edits-trial`, `--dot-proposals`; tracker `--tracklet-assignments`) | no option | the file is ignored without a message; the shared solve and the keypoint choice get no rules |
-| segmentation mask (`--seg-run`, label and revision), used to gate dots and by the keypoint choice's mask filter and mask term | no option | `--seg-run-id`, `--seg-mask-label` and `--seg-revision` are ignored without a message |
-| trace of the assignment decisions | no option | `--trace-assignment-start/-end` are ignored |
+A joint run takes the inputs of a single-subject run for each of its subjects:
 
-Both need a way to say which subject they belong to: a subject column in the decision file and a mask
-label per subject (card 18). The settings of the joint solve must also agree between the
-configurations of the dot-bearing subjects, except dot noise, gate and outlier limit, which each
-subject keeps. Until card 18 a joint review is still useful, and each subject can be tracked alone
-with its own rules, the other's tracklets passed as `other`; such runs do not share the assignment.
+| input | `track run-persons` | tracker with `--person` |
+|---|---|---|
+| review decisions and proposals | `--dot-detection-run` with `--dot-edits-trial`, `--dot-proposals` or `--proposal-set`; each subject gets its own rules, with the other subjects' dots as `other` | `--subject-assignments INDEX FILE`, one file per subject |
+| segmentation mask, gating dots and used by the keypoint choice's mask filter and mask term | `--seg-run`, `--seg-revision`; labels from the subject registry, or `--seg-label NAME=LABEL` (0: no mask) | `--seg-run-id`, `--seg-revision`, `--subject-mask INDEX LABEL` |
+| placement set | `--placement-set NAME=SET`, selecting that subject's skeleton | |
+| trace of the assignment decisions | `--trace-steps FIRST LAST` | `--trace-assignment-start/-end`; each subject's entries go to its run |
+| sequence, where a subject has several | `--sequence NAME=SEQUENCE` | in `--person` |
+
+Each subject's run records its rules, detection run and placement set as a single-subject run does.
+Options of the single-subject form (`--tracklet-assignments`, `--seg-mask-label` and the like) are
+refused with `--person`, and the per-subject ones without it.
+
+In the shared assignment a subject follows its own rules. In addition, a dot tracklet that one
+subject's rules assign to a slot goes to no other subject whose rules do not assign it, so rules that
+say nothing about another subject's dots cannot take them. A subject without a mask label is not held
+against any mask.
+
+The sequences of the dot-bearing subjects must hold a camera's dots from one detection run, the one
+the rules name: only then is a dot one candidate. Their steps must start at one time with one step
+length, and the settings of the joint solve must agree between their configurations, except dot noise,
+gate and outlier limit, which each subject keeps. `run-persons` takes one configuration; per-kind
+person and object dot settings of that configuration apply.
 
 ## 4. Command line
 

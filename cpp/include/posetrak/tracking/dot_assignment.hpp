@@ -24,10 +24,8 @@
  * split for the structurally analogous cross-person case
  * (multi_person_tracker.hpp).
  *
- * Wired into run_track_from_db()'s single-subject loop (cpp/cli/track.cpp);
- * MultiPersonTracker::run() still needs the same predict-all/resolve/
- * update-all three-pass wiring (design doc §9/§11) -- real plumbing, not
- * something this file's own scope covers.
+ * MultiPersonTracker::run() drives the predict-all / resolve / update-all passes around it,
+ * for one subject as for several.
  */
 #pragma once
 
@@ -289,10 +287,10 @@ struct DotAssignmentContext {
     /// excluding an established one).
     TrackletMaskState* tracklet_mask_state = nullptr;
 
-    /// Decisions about whole tracklets made outside the tracker (see
-    /// TrackletAssignmentModifier). nullptr or empty means no tracklet has one, and the
-    /// modifier is not registered.
-    TrackletAssignments const* tracklet_assignments = nullptr;
+    /// Per subject, the decisions about whole tracklets made outside the tracker (see
+    /// TrackletAssignmentModifier). A subject absent from the map has none; with no entry
+    /// holding a rule the modifier is not registered.
+    std::unordered_map<int, TrackletAssignments const*> tracklet_assignments;
     /// Cost divisor for a pair an ASSIGN rule names: large enough that the pair passes the
     /// gate whatever the prediction error of the frame, which the rule exists to overrule.
     double dot_assigned_factor = 1000.0;
@@ -510,7 +508,7 @@ class SegmentationMaskModifier final : public CostModifier {
 };
 
 /// @brief Applies decisions made about whole tracklets
-/// (DotAssignmentContext::tracklet_assignments).
+/// (DotAssignmentContext::tracklet_assignments), each subject's rules to that subject's slots.
 ///
 /// For a candidate with a tracklet id, in the frame it was detected in:
 ///  - an ASSIGN rule makes the pair with the named marker cheaper by dot_assigned_factor and
@@ -522,6 +520,9 @@ class SegmentationMaskModifier final : public CostModifier {
 ///    leaves the others alone.
 /// A candidate without a tracklet id, or whose tracklet has no rule covering its frame, is not
 /// touched. See tracklet_assignment.hpp for how a later rule overrides an earlier one.
+///
+/// A dot tracklet is one physical marker, so one that another subject's rules assign is excluded
+/// from every slot of a subject whose own rules do not assign it.
 class TrackletAssignmentModifier final : public CostModifier {
    public:
     CostSupport apply(DotSlotRef const& slot, UnlabeledCandidate const& candidate,
@@ -644,6 +645,9 @@ struct DotAssignmentSubject {
     /// The markers of this subject that take keypoint candidates, marker index -> keypoint_idx
     /// (KeypointCandidates::marker_keypoint). Empty for a subject that tracks dots only.
     std::unordered_map<int, int> marker_keypoint;
+    /// This subject's decisions about whole tracklets (DotAssignmentContext::
+    /// tracklet_assignments), with marker ids of its own skeleton. nullptr means none.
+    TrackletAssignments const* tracklet_assignments = nullptr;
 };
 
 /// @brief Merges one subject's candidates into the shared pool of a camera.
@@ -731,14 +735,11 @@ std::string find_dot_config_disagreement(std::vector<TrackerConfig const*> const
 ///        forwarded unchanged to DotAssignmentContext::tracklet_mask_state.
 ///        nullptr (the default) disables the tracklet-history signal -- see
 ///        that field's own doc comment.
-/// @param tracklet_assignments Decisions about whole tracklets, forwarded to
-///        DotAssignmentContext::tracklet_assignments. nullptr (the default) means none.
 std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     std::vector<DotAssignmentSubject> const& subjects,
     std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates_by_camera,
     TrackerConfig const& config, int frame_idx, double timestamp, AssignmentTrace* trace = nullptr,
     SegMasksByFrame const& seg_masks_by_frame = {},
-    TrackletMaskState* tracklet_mask_state = nullptr,
-    TrackletAssignments const* tracklet_assignments = nullptr);
+    TrackletMaskState* tracklet_mask_state = nullptr);
 
 }  // namespace posetrak

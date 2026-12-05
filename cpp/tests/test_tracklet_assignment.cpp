@@ -45,7 +45,7 @@ MarkerPrediction prediction(double px, double py) {
 DotAssignmentContext context_with(TrackletAssignments const& rules, int frame_idx = 0) {
     DotAssignmentContext context;
     context.frame_idx = frame_idx;
-    context.tracklet_assignments = &rules;
+    context.tracklet_assignments[0] = &rules;
     return context;
 }
 
@@ -165,6 +165,38 @@ TEST_CASE(
     CHECK(
         marker_taken_by(resolve_dot_assignment({two_markers()}, candidates, context_with(later, 4)),
                         101.0) == 1);
+}
+
+TEST_CASE("TrackletAssignmentModifier: each subject follows its own rules in a joint solve",
+          "[tracklet_assignment]") {
+    // Two subjects predict their marker 1 at the same two places, one dot at each.
+    auto subject_0 = two_markers();
+    auto subject_1 = two_markers();
+    subject_1.subject_id = 1;
+    subject_0.predictions_by_camera[0].erase(2);
+    subject_1.predictions_by_camera[0].erase(2);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {candidate(0, 7, 0, 100.0, 100.0), candidate(0, 8, 0, 101.0, 100.0)};
+
+    // Subject 1 is given dot 7. Subject 0 has no rules at all, and still may not take it.
+    TrackletAssignments rules_1;
+    rules_1.add(0, 7, {TrackletRuleKind::ASSIGN, 1, INT_MIN, INT_MAX});
+    DotAssignmentContext context;
+    context.tracklet_assignments[1] = &rules_1;
+    auto result = resolve_dot_assignment({subject_0, subject_1}, candidates, context);
+    REQUIRE(result.at(0).resolved.size() == 1);
+    REQUIRE(result.at(1).resolved.size() == 1);
+    CHECK(result.at(0).resolved.front().tracklet_id == 8);
+    CHECK(result.at(1).resolved.front().tracklet_id == 7);
+
+    // A refusal binds only the subject whose rules hold it.
+    TrackletAssignments rules_0;
+    rules_0.add(0, 8, {TrackletRuleKind::OTHER, -1, INT_MIN, INT_MAX});
+    context.tracklet_assignments[0] = &rules_0;
+    result = resolve_dot_assignment({subject_0, subject_1}, candidates, context);
+    CHECK(result.count(0) == 0);
+    REQUIRE(result.at(1).resolved.size() == 1);
+    CHECK(result.at(1).resolved.front().tracklet_id == 7);
 }
 
 TEST_CASE("load_tracklet_assignments: reads rules and skips unknown cameras and markers",

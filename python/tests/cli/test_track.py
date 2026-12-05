@@ -1211,3 +1211,40 @@ def test_sequence_camera_indices_skip_noncontributing_capture_cameras():
             INSERT INTO pose_observations VALUES ('seq','c'),('seq','b'),('other','a'),('seq','b');
         """)
         assert _get_sequence_cameras(conn, "clock", "seq") == ["B", "C"]
+
+
+def test_joint_subjects_must_take_a_camera_s_dots_from_one_detection_run():
+    from posetrak.cli.track import ResolvedPerson, _dot_source_problem
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE pose_observation_sequences (id TEXT, detection_run_id TEXT);"
+        "CREATE TABLE pose_observations (sequence_id TEXT, camera_instance_id TEXT, source TEXT, detection_run_id TEXT);"
+        "INSERT INTO pose_observation_sequences VALUES ('a', 'pose'), ('b', 'dots');"
+        "INSERT INTO pose_observations VALUES ('a', 'cam', 'dots', 'dots'), ('b', 'cam', 'dots', NULL);")
+    subjects = [ResolvedPerson("Alice", "a", "k", 0.0, 1.0), ResolvedPerson("stick", "b", "k", 0.0, 1.0)]
+    assert _dot_source_problem(conn, subjects, "dots") is None
+    assert "decisions are of other" in _dot_source_problem(conn, subjects, "other")
+    conn.execute("UPDATE pose_observations SET detection_run_id = 'older' WHERE sequence_id = 'a'")
+    assert "candidate twice" in _dot_source_problem(conn, subjects, None)
+
+
+@patch("posetrak.cli.track.run_multi_person_tracker")
+@patch("posetrak.cli.track.default_binary_path")
+def test_run_persons_refuses_inputs_it_cannot_give_a_subject(
+    mock_bin, mock_run, seeded_session_db_path: Path, tmp_path: Path
+) -> None:
+    mock_bin.return_value = tmp_path / "fake"
+    mock_bin.return_value.touch()
+    info = _seed_trial_with_person(seeded_session_db_path)
+    base = ["track", "run-persons", "--trial", info["trial_id"], "--persons", "Alice",
+            "--output-dir", str(tmp_path / "out")]
+    for extra, message in (
+        (["--seg-label", "Alice=1"], "need --seg-run"),
+        (["--placement-set", "Bob=x"], "NAME one of Alice"),
+        (["--sequence", "Alice"], "expects NAME=VALUE"),
+        (["--dot-edits-trial", info["trial_id"]], "names no subject"),
+    ):
+        result = _invoke(base + extra, seeded_session_db_path)
+        assert result.exit_code != 0 and message in result.output, (extra, result.output)
+    mock_run.assert_not_called()

@@ -4514,6 +4514,7 @@ class _TrackingRunLoader(QThread):
             if name in marker_to_coco
         }
         from posetrak.db.observation_merge import appended_hand_slots
+        from posetrak.skeleton.binding import unfed_markers
 
         # A sequence with a narrow body row (SOMA-77) is not indexed by COCO id: its manifest says
         # which merged slot each marker's landmark has.
@@ -4699,6 +4700,11 @@ class _TrackingRunLoader(QThread):
                 return joint_xy
             return make
 
+        # Predictions of keypoints the sequence has no slot for are not compared
+        # with anything, and read as a second tracking solution next to the
+        # fed ones.
+        unfed = unfed_markers(conn, run["observation_sequence_id"], layout.markers)
+
         def _markers(project):
             def make(step):
                 pose = poses.get(step)
@@ -4706,7 +4712,7 @@ class _TrackingRunLoader(QThread):
                     return None
                 marker_xy = np.full((n_markers, 2), np.nan, dtype=np.float64)
                 for mi, mname in enumerate(marker_names):
-                    p_world = pose[1].get(mname)
+                    p_world = None if mname in unfed else pose[1].get(mname)
                     if p_world is None:
                         continue
                     uv = project(p_world)

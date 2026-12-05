@@ -143,3 +143,16 @@ def test_hiding_the_skeleton_follows_the_checkbox_across_runs(panel, qapp):
     assert not _drawn(panel, qapp)._show_tracked
     panel._crop_grid._show_tracked.click()
     _assert_run(_drawn(panel, qapp), *_B)
+
+
+def test_a_keypoint_the_manifest_has_no_slot_for_is_not_predicted(panel, qapp):
+    _drawn(panel, qapp)
+    conn = panel._crop_grid._conn
+    (sequence_id,) = conn.execute("SELECT observation_sequence_id FROM tracking_runs WHERE id='run-b'").fetchone()
+    conn.execute("DELETE FROM pose_sequence_keypoints WHERE sequence_id = ?", (sequence_id,))
+    conn.execute("INSERT INTO pose_sequence_keypoints(sequence_id,obs_source,keypoint_idx,name,source) "
+                 "VALUES (?,'body',0,'coco133:nose','coco133')", (sequence_id,))
+    conn.commit()
+    _select(panel, "run-b")
+    marker_xy = _drawn(panel, qapp)._marker_xy
+    assert np.isfinite(marker_xy[0]).all() and np.isnan(marker_xy[1]).all()

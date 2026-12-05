@@ -366,11 +366,13 @@ class PruneResult(NamedTuple):
 
 
 def referenced_revisions(conn: sqlite3.Connection, run_id: str) -> set[int]:
-    """Revisions of *run_id* that a detection run or a tracking run subject recorded, whatever the run's status."""
+    """Revisions of *run_id* that a detection run, a tracking run subject or a proposal pass recorded,
+    whatever the run's status."""
     rows = conn.execute(
         "SELECT seg_revision FROM detection_runs WHERE seg_quality_run_id = ? AND seg_revision IS NOT NULL"
-        " UNION SELECT seg_revision FROM tracking_run_persons WHERE seg_quality_run_id = ? AND seg_revision IS NOT NULL",
-        (run_id, run_id),
+        " UNION SELECT seg_revision FROM tracking_run_persons WHERE seg_quality_run_id = ? AND seg_revision IS NOT NULL"
+        " UNION SELECT seg_revision FROM dot_proposal_passes WHERE seg_quality_run_id = ? AND seg_revision IS NOT NULL",
+        (run_id, run_id, run_id),
     )
     return {r[0] for r in rows}
 

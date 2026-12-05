@@ -166,6 +166,15 @@ COLUMN_EXCEPTIONS = {
                              ("dot_scores", "run_id"), ("dot_scores", "proposal_set"),
                              ("dot_scores", "placement_set_id"),
                              ("dot_assignment_proposals", "placement_set_id"))},
+    **{(table, column): "Provenance of what a run or pass was given, not followed: it is carried when the scope holds the row."
+       for table, column in (("dot_proposal_passes", "placement_set_id"), ("dot_proposal_passes", "pose_run_id"),
+                             ("dot_proposal_passes", "seg_quality_run_id"), ("tracking_run_persons", "dot_detection_run_id"),
+                             ("tracking_run_persons", "dot_edits_trial_id"), ("tracking_run_persons", "placement_set_id"),
+                             ("tracking_dot_rules", "proposal_set"))},
+    ("dot_proposal_passes", "proposal_set"): "dot_assignment_proposals.proposal_set, a group of rows copied with their detection run.",
+    ("tracking_run_persons", "dot_rules_recorded"): "Flag saying whether tracking_dot_rules is complete, not an identity.",
+    ("tracking_dot_rules", "person_id"): "Run-local subject index.",
+    ("tracking_dot_rules", "tracklet_id"): "Detection-run/camera-local candidate tracklet, not a global row ID.",
     ("dot_truth_segments", "tracklet_id"): "Detection-run/camera-local candidate tracklet, not a global row ID.",
     ("marker_fit_inputs", "tracklet_id"): "Detection-run/camera-local candidate tracklet, not a global row ID.",
     (

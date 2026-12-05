@@ -145,7 +145,9 @@ def test_a_tracking_run_takes_its_results_and_leaves_the_proposals(conn):
     done = delete(conn, Kind.TRACKING_RUN, "A-run")
 
     assert done.deleted["tracking_results"] == 1
-    assert done.unlinked == {"dot_assignment_proposals": 1, "marker_placement_sets": 1, "dot_scores": 1}
+    assert done.deleted["tracking_dot_rules"] == 1
+    assert done.unlinked == {"dot_assignment_proposals": 1, "marker_placement_sets": 1, "dot_scores": 1,
+                             "dot_proposal_passes": 1}
     assert _column(conn, "SELECT pose_run_id FROM dot_assignment_proposals WHERE id='A-proposal'") == [None]
     assert "A-run2" in _column(conn, "SELECT id FROM tracking_runs")
 
@@ -162,7 +164,8 @@ def test_a_segmentation_takes_its_masks_and_labels_and_leaves_the_runs(conn):
     done = delete(conn, Kind.SEGMENTATION, "A-seg")
 
     assert done.deleted["seg_quality_run_subjects"] == 1 and done.deleted["seg_masks"] == 1
-    assert done.unlinked == {"detection_runs": 2, "tracking_run_persons": 2, "marker_placement_sets": 2}
+    assert done.unlinked == {"detection_runs": 2, "tracking_run_persons": 2, "marker_placement_sets": 2,
+                             "dot_proposal_passes": 2}
     assert [tuple(r) for r in conn.execute(
         "SELECT DISTINCT seg_quality_run_id, seg_mask_label, seg_revision FROM tracking_run_persons"
         " WHERE run_id LIKE 'A-%'")] == [(None, None, None)]

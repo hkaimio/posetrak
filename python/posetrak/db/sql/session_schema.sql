@@ -490,8 +490,80 @@ CREATE TABLE IF NOT EXISTS tracking_run_persons (
     seg_quality_run_id TEXT REFERENCES seg_quality_runs(id), -- segmentation run whose masks gated this subject's candidates; NULL without a mask gate
     seg_mask_label INTEGER,        -- the subject's label (1-255) in those masks; NULL when seg_quality_run_id is NULL
     seg_revision INTEGER,          -- mask revision read; NULL when the masks are unversioned or there is no gate
+    dot_rules_recorded INTEGER,    -- 1: tracking_dot_rules holds every dot rule the run was given for this subject, possibly none; NULL: not recorded (older runs, a tracker started outside the Python runner)
+    dot_detection_run_id TEXT,     -- detection_runs.id whose tracklet ids the rules refer to; NULL without rules, or once that run is deleted
+    dot_edits_trial_id TEXT,       -- trials.id whose review decisions the run was given; NULL without decisions, or once the trial is deleted
+    placement_set_id TEXT,         -- marker_placement_sets.id the run was asked to track with (its composed skeleton is skeleton_id); NULL when the run was given a skeleton, or once that set is gone
     PRIMARY KEY (run_id, person_id)
 );
+
+-- The dot-tracklet rules a tracking run was given, one row per rule, copied by the Python
+-- runner so that later edits and proposal passes do not change what the run is known to
+-- have used. A subject with tracking_run_persons.dot_rules_recorded = 1 and no row here
+-- was given none.
+CREATE TABLE IF NOT EXISTS tracking_dot_rules (
+    -- the tracking run
+    run_id             TEXT    NOT NULL REFERENCES tracking_runs(id),
+    -- subject index within the run (as in tracking_run_persons)
+    person_id          INTEGER NOT NULL,
+    -- position of the rule in what the tracker read; a later rule overrides an earlier one
+    row_idx            INTEGER NOT NULL,
+    -- the camera of the tracklet; references registry: camera_instances(id)
+    camera_instance_id TEXT    NOT NULL,
+    -- detector tracklet id in tracking_run_persons.dot_detection_run_id
+    tracklet_id        INTEGER NOT NULL,
+    -- first video frame the rule covers; NULL with last_frame: the whole tracklet
+    first_frame        INTEGER,
+    -- last video frame the rule covers; NULL with first_frame
+    last_frame         INTEGER,
+    -- 'assign' (the tracklet is the slot), 'suggest' (the slot only gets cheaper), 'forbid' (it is
+    -- not the slot), 'reject' (not a marker) or 'other' (a marker of something else)
+    kind               TEXT    NOT NULL CHECK (kind IN ('assign', 'suggest', 'forbid', 'reject', 'other')),
+    -- marker name of the slot; NULL for 'reject' and 'other'
+    slot_name          TEXT,
+    -- 'proposal' (an automatic proposal) or 'edit' (a decision of a person)
+    origin             TEXT    NOT NULL CHECK (origin IN ('proposal', 'edit')),
+    -- dot_assignment_proposals.proposal_set the rule came from; NULL for an 'edit'
+    proposal_set       TEXT,
+    PRIMARY KEY (run_id, person_id, row_idx)
+);
+
+-- One execution of the proposal pass (`posetrak markers propose`): what its rows of
+-- dot_assignment_proposals were computed from. A proposal set that was extended over
+-- further time ranges has one row per pass. Sets saved from a review have none.
+CREATE TABLE IF NOT EXISTS dot_proposal_passes (
+    -- unique id of the pass (generate_id)
+    id                 TEXT    PRIMARY KEY,
+    -- dot_assignment_proposals.proposal_set the pass wrote its rows to
+    proposal_set       TEXT    NOT NULL,
+    -- detection_runs.id of the dot candidates assigned
+    detection_run_id   TEXT    NOT NULL REFERENCES detection_runs(id),
+    -- capture_subjects.id of the person or object whose slots were assigned
+    subject_id         TEXT    NOT NULL,
+    -- marker_placement_sets.id that predicted the slots; NULL once that set is gone
+    placement_set_id   TEXT,
+    -- tracking_runs.id of the pose run that predicted the bones; NULL once that run is deleted
+    pose_run_id        TEXT,
+    -- start of the range, seconds on the detection run's timing
+    time_start_s       REAL    NOT NULL,
+    -- end of the range, same time scale
+    time_end_s         REAL    NOT NULL,
+    -- seg_quality_runs.id of the mask tracklets had to lie on; NULL without a mask, or once deleted
+    seg_quality_run_id TEXT,
+    -- revision of that mask that was read; NULL without a mask or when it is unversioned
+    seg_revision       INTEGER,
+    -- the subject's label (1-255) in that mask; NULL without a mask
+    mask_label         INTEGER,
+    -- JSON array of camera labels left out of the pass; '[]' for none
+    skipped_cameras    TEXT    NOT NULL,
+    -- furthest a tracklet could be from a slot it was proposed as, distorted pixels
+    max_cost_px        REAL    NOT NULL,
+    -- furthest a proposal tagged high could be from its slot, distorted pixels
+    sure_limit_px      REAL    NOT NULL,
+    -- UTC time the pass was stored
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dot_proposal_passes_set ON dot_proposal_passes (proposal_set);
 
 -- When a running job (a tracking_runs or detection_runs row) last made progress, so
 -- a job whose process died can be told from one that is still working: a 'running'

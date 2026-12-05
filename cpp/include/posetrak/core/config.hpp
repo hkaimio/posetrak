@@ -347,6 +347,14 @@ struct TrackerConfig {
     // calib_noise_std (puts edits on par with a normal detection, not privileged).
     double edited_kp_noise_std = 0.0;
 
+    /// A hand pass crops around the body model's wrist, and finds a "hand" there also when the
+    /// arm is hidden. When > 0, the 'hand_l' / 'hand_r' rows (refined ones included) of a camera
+    /// frame are ignored if that frame's body wrist keypoint has a confidence below this value,
+    /// or if there is none. Keypoints edited by hand are kept; a wrist placed by hand counts as
+    /// present, a rejected one as none. The scale of the confidence depends on the pose model.
+    /// 0 = every hand row is used.
+    double hand_wrist_min_confidence = 0.0;
+
     // UKF sigma point parameters
     double ukf_alpha = 0.5;  ///< Sigma point spread (0.001 for Python compatibility)
     double ukf_beta = 2.0;   ///< Gaussian distribution parameter
@@ -543,6 +551,7 @@ struct TrackerAppConfig {
 
     // === Trusted keypoint edits (Phase 0) ===
     double edited_kp_noise_std = 0.0;
+    double hand_wrist_min_confidence = 0.0;  ///< See TrackerConfig's own field doc comment.
 
     // === Per-marker confidence-threshold override (experimental) ===
     // See TrackerConfig's own field doc comment.
@@ -692,6 +701,7 @@ inline TrackerConfig TrackerAppConfig::to_tracker_config() const {
     tc.nis_feedback_threshold = nis_feedback_threshold;
     tc.nis_feedback_max_multiplier = nis_feedback_max_multiplier;
     tc.edited_kp_noise_std = edited_kp_noise_std;
+    tc.hand_wrist_min_confidence = hand_wrist_min_confidence;
     tc.confidence_threshold_marker_names = confidence_threshold_marker_names;
     tc.confidence_threshold_override = confidence_threshold_override;
     tc.ukf_alpha = ukf_alpha;

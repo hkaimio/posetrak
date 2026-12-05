@@ -33,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 24
+REGISTRY_SCHEMA_VERSION: Final[int] = 25
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 93
+SESSION_SCHEMA_VERSION: Final[int] = 94
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -480,6 +480,9 @@ def open_registry(
         actual = 23
     if actual == 23:
         _migrate_registry_v23_to_v24(conn)
+        actual = 24
+    if actual == 24:
+        _migrate_registry_v24_to_v25(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1173,6 +1176,27 @@ def _migrate_session_v92_to_v93(conn: sqlite3.Connection) -> None:
         if column in present:
             sql = sql.replace(f"ALTER TABLE tracking_run_persons ADD COLUMN {column} {kind};", "")
     conn.executescript(sql)
+
+
+def _migrate_registry_v24_to_v25(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 24 to 25.
+
+    v25 adds tracker_configs.hand_wrist_min_confidence (mirroring session v93->v94).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("hand_wrist_min_confidence", "REAL")])
+    _set_schema_version(conn, 25)
+    conn.commit()
+
+
+def _migrate_session_v93_to_v94(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 93 to 94.
+
+    v94 adds tracker_configs.hand_wrist_min_confidence. A configuration from before keeps NULL: every
+    hand row is used.
+    """
+    _add_missing_columns(conn, "tracker_configs", [("hand_wrist_min_confidence", "REAL")])
+    _set_schema_version(conn, 94)
+    conn.commit()
 
 
 def _migrate_registry_v22_to_v23(conn: sqlite3.Connection) -> None:
@@ -3373,6 +3397,9 @@ def open_session(
         actual = 92
     if actual == 92:
         _migrate_session_v92_to_v93(conn)
+        actual = 93
+    if actual == 93:
+        _migrate_session_v93_to_v94(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

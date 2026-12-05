@@ -322,7 +322,8 @@ _CFG_SQL = (
     "       velocity_mode_camera_ids, velocity_measurement_noise_std, "
     "       use_relative_observations, relative_min_confidence, "
     "       cross_pair_max_px, cross_pair_max_n, "
-    "       cross_person_max_world_mm, cross_person_min_confidence, cross_person_max_n "
+    "       cross_person_max_world_mm, cross_person_min_confidence, cross_person_max_n, "
+    "       hand_wrist_min_confidence "
     "FROM tracker_configs WHERE id=?"
 )
 
@@ -418,6 +419,8 @@ def _cfg_text(
         n = cfg["cross_person_max_n"]
         n_suffix = f"×{n}" if n is not None else ""
         parts.append(f"xperson@{cfg['cross_person_max_world_mm']}mm{n_suffix}")
+    if cfg["hand_wrist_min_confidence"]:
+        parts.append(f"hand_wrist>={cfg['hand_wrist_min_confidence']}")
     if hierarchical_groups:
         parts.append(f"hier:{','.join(hierarchical_groups)}")
     return "\n".join(parts)

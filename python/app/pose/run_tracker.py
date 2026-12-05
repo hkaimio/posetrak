@@ -462,6 +462,14 @@ class TrackerConfigWidget(QWidget):
         self._use_relative.toggled.connect(self._relative_min_conf.setEnabled)
         self._relative_min_conf.setEnabled(False)
 
+        self._hand_wrist_min_conf = _numeric(0.0, 99.0, 2)
+        self._hand_wrist_min_conf.setToolTip(
+            "Ignore a camera's hand-pass rows in a frame whose body wrist confidence is below\n"
+            "this value, or that has no body wrist. Keypoints edited by hand stay.\n"
+            "The confidence scale depends on the pose model (SOMA-77: about 3.0 to 3.5).\n"
+            "0 = use every hand row."
+        )
+
         self._cross_pair_max_px = _numeric(0.0, 9999.0, 1)
         self._cross_pair_max_px.setToolTip(
             "Pixel radius for spatial cross-pair relative observations.\n"
@@ -564,6 +572,7 @@ class TrackerConfigWidget(QWidget):
         obs_form.addRow("Relative min confidence:", self._relative_min_conf)
         obs_form.addRow("Cross-pair radius (px):", self._cross_pair_max_px)
         obs_form.addRow("Cross-pair max count:", self._cross_pair_max_n)
+        obs_form.addRow("Hand rows, min wrist confidence:", self._hand_wrist_min_conf)
 
         adaptive_form = QFormLayout()
         adaptive_form.addRow("Gain (joint/core):", self._vel_noise_gain_joint)
@@ -989,6 +998,7 @@ class TrackerConfigWidget(QWidget):
 
         self._cross_pair_max_px.setValue(float(g("cross_pair_max_px", 0.0)))
         self._cross_pair_max_n.setValue(int(g("cross_pair_max_n", 10)))
+        self._hand_wrist_min_conf.setValue(float(g("hand_wrist_min_confidence", 0.0)))
 
         self._cross_person_max_world_mm.setValue(float(g("cross_person_max_world_mm", 0.0)))
         self._cross_person_min_conf.setValue(float(g("cross_person_min_confidence", 0.5)))
@@ -1104,6 +1114,8 @@ class TrackerConfigWidget(QWidget):
             relative_min_confidence=rel_min_conf,
             cross_pair_max_px=cross_px_val,
             cross_pair_max_n=cross_n,
+            # 0, not None, when off: None would keep the source config's minimum.
+            hand_wrist_min_confidence=self._hand_wrist_min_conf.value(),
             cross_person_max_world_mm=cross_person_mm_val,
             cross_person_min_confidence=cross_person_min_conf,
             cross_person_max_n=cross_person_n,
@@ -1147,6 +1159,8 @@ class TrackerConfigWidget(QWidget):
                 f"Cross-pair radius: {self._cross_pair_max_px.value():g}px, "
                 f"max {self._cross_pair_max_n.value()}"
             )
+        if self._hand_wrist_min_conf.value() > 0.0:
+            lines.append(f"Hand rows: min wrist confidence {self._hand_wrist_min_conf.value():g}")
         lines.append("")
         if self._vel_noise_gain_joint.value() > 0.0:
             lines.append(f"Adaptive noise (core): gain {self._vel_noise_gain_joint.value():g}")

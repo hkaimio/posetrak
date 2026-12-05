@@ -159,3 +159,24 @@ class TestConfigRefreshBaselineSkeletons:
         ).fetchone()[0] == "stale: true"
         assert conn.execute("SELECT COUNT(*) FROM skeletons").fetchone()[0] == 3
         conn.close()
+
+
+def test_edit_sets_and_show_prints_the_hand_wrist_minimum(cli_runner: CliRunner, session_db_path: Path) -> None:
+    conn = sqlite3.connect(session_db_path)
+    seed_baseline_tracker_config(conn)
+    conn.close()
+    session = ["--session", str(session_db_path)]
+
+    def show(config_id: str) -> str:
+        result = cli_runner.invoke(main, [*session, "config", "show", config_id])
+        assert result.exit_code == 0, result.output
+        return next(line for line in result.output.splitlines() if "hand_wrist_min_confidence" in line).split()[-1]
+
+    assert show(BASELINE_CONFIG_ID) == "off"
+    result = cli_runner.invoke(main, [*session, "config", "edit", "--id", BASELINE_CONFIG_ID,
+                                      "--hand-wrist-min-confidence", "3.5", "--name", "wrist-35"])
+    assert result.exit_code == 0, result.output
+    assert show(result.output.split()[-1]) == "3.5"
+    assert show("wrist-35") == "3.5"
+    again = cli_runner.invoke(main, [*session, "config", "edit", "--id", BASELINE_CONFIG_ID, "--name", "wrist-35"])
+    assert again.exit_code != 0 and "exists already" in again.output

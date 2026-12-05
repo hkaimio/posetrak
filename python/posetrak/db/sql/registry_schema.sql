@@ -335,7 +335,16 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     object_corner_noise_std           REAL,
     -- Outlier limit of an object's labelled marker points, in the units of outlier_threshold;
     -- NULL = outlier_threshold.
-    object_corner_outlier_threshold   REAL
+    object_corner_outlier_threshold   REAL,
+    -- Added in schema migration v94 (session)/v25 (registry): smallest confidence of a camera's body wrist keypoint
+    -- for using that camera's hand rows. A hand pass crops around the body model's wrist and finds a hand there
+    -- also when the arm is hidden. Per camera, frame and side, the stored rows of source 'hand_l' / 'hand_r'
+    -- (refined ones included) are ignored if the same frame's body wrist keypoint is below the value or there is
+    -- no body row. Keypoints edited by hand are always used; a wrist placed by hand counts as present and a
+    -- rejected one as none. Body keypoints are not affected. The unit is the confidence stored in the sequence,
+    -- whose scale depends on the pose model (SOMA-77 body keypoints run to about 5, where 3.0 to 3.5 separates
+    -- hidden wrists): a value does not carry over to another model. NULL/0 = every hand row is used.
+    hand_wrist_min_confidence         REAL
 );
 
 -- Added in schema migration v37: hierarchical body/hand solver -- per-stage

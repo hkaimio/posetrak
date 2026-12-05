@@ -192,6 +192,7 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
         result.nis_feedback_max_multiplier = tracking["nis_feedback_max_multiplier"].value_or(10.0);
 
         result.edited_kp_noise_std = tracking["edited_kp_noise_std"].value_or(0.0);
+        result.hand_wrist_min_confidence = tracking["hand_wrist_min_confidence"].value_or(0.0);
 
         if (auto names = tracking["confidence_threshold_marker_names"].as_array()) {
             for (auto&& elem : *names) {

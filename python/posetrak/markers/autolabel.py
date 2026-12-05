@@ -36,7 +36,6 @@ from posetrak.markers.bones import BodyPose, triangulate
 from posetrak.markers.tracklets import Tracklets
 
 MAX_COST_PX = 60.0         # a tracklet further than this from a slot (median) is not that slot
-KEEP_SLOT_PX = 5.0         # another slot replaces a tracklet's present one only if this much nearer
 MIN_VISIBLE_FRACTION = 0.5  # the slot must face the camera in this share of the samples
 VISIBLE_COSINE = -0.1       # a slot is hidden when the camera is this far behind its normal
 
@@ -147,7 +146,6 @@ class TrackletScore:
     confidence: str = "none"
     check_reason: str | None = None      # why an assigned tracklet is not ``high``; see check_consistency
     switch: tuple[int, int, int] | None = None   # (first frame, last frame, slot index); see find_switches
-    present: int | None = None           # index of the slot it is shown on, kept unless clearly beaten; see assign
     frames: dict = field(default_factory=dict, repr=False)
 
 
@@ -185,12 +183,6 @@ def assign(scores: list[TrackletScore], max_cost: float | np.ndarray = MAX_COST_
     slot of a tracklet still waiting. *held* are (first, last) frame spans in which a
     (camera, slot index) is already taken, by something that is not in *scores*. *max_cost* and
     *sure_px* are one distance for all slots, or one per slot where subjects differ.
-
-    A tracklet with a ``present`` slot within *max_cost* ranks it :data:`KEEP_SLOT_PX` nearer
-    than it is: another slot is preferred only where it is at least that much closer, both
-    measured as ``cost`` (the median pixel distance over the tracklet's sampled frames). A
-    present slot held by something else is left as any taken slot is, and a tracklet without a
-    present slot is not affected.
     """
     taken: dict[tuple[str, int], list[tuple[int, int]]] = {k: list(v) for k, v in (held or {}).items()}
     def doubtful(s: TrackletScore) -> bool:
@@ -203,7 +195,7 @@ def assign(scores: list[TrackletScore], max_cost: float | np.ndarray = MAX_COST_
         for score in ranked:
             if score.slot is not None:
                 continue
-            candidates = _preferred(score, max_cost)
+            candidates = np.argsort(score.cost)
             for position, slot in enumerate(candidates[:1] if nearest_only else candidates):
                 if not np.isfinite(score.cost[slot]):
                     break
@@ -217,21 +209,6 @@ def assign(scores: list[TrackletScore], max_cost: float | np.ndarray = MAX_COST_
                 rest = [c for c in score.cost[candidates[position + 1:]] if np.isfinite(c)]
                 score.margin = float(min(rest) - score.cost[slot]) if rest else 99.0
                 break
-
-
-def _preferred(score: TrackletScore, max_cost: float | np.ndarray) -> np.ndarray:
-    """Slot indices in the order they are offered to *score*."""
-    j = score.present
-    if j is None or not score.cost[j] <= _of_slot(max_cost, j):
-        return np.argsort(score.cost)
-    ranked = score.cost.copy()
-    ranked[j] -= KEEP_SLOT_PX
-    return np.lexsort((np.arange(len(ranked)) == j, ranked))       # exactly that much closer wins
-
-
-def _kept(score: TrackletScore) -> bool:
-    """Whether the slot is the present one, held on to although another is a little nearer."""
-    return score.slot == score.present and score.cost[score.slot] - _best_two(score.cost)[0] < KEEP_SLOT_PX
 
 
 def _of_slot(distance, slot: int) -> float:
@@ -410,7 +387,7 @@ def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by
         tight = score.margin < 0.5 * CONFIDENT_MARGIN_PX
         reasons = (("may_switch", score.switch is not None),
                    ("conflict", score.support == "conflict"),
-                   ("slot_taken", cost > _best_two(score.cost)[0] and not _kept(score)),
+                   ("slot_taken", cost > _best_two(score.cost)[0]),
                    ("far", cost > _of_slot(sure_px, score.slot)),
                    ("small_margin", tight or (score.margin < CONFIDENT_MARGIN_PX and score.support != "corroborated")))
         score.check_reason = next((name for name, holds in reasons if holds), None)

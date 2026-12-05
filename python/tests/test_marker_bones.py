@@ -304,28 +304,6 @@ def test_a_slot_is_taken_by_one_tracklet_at_a_time_in_a_camera_and_the_loser_tak
     assert a.margin == 20.0 and c.margin == 79.0   # distance to the next best slot
 
 
-def test_a_present_slot_is_left_only_for_one_clearly_nearer():
-    from posetrak.markers.autolabel import KEEP_SLOT_PX, TrackletScore, assign, check_consistency
-
-    def score(tid, cost, present, first=0):
-        return TrackletScore("cam", tid, first, first + 99, np.array(cost, float), present=present)
-
-    near = score(1, [10.0, 13.0, np.inf], 1)                            # 3 px nearer is not enough
-    clear = score(2, [10.0, 10.0 + KEEP_SLOT_PX, np.inf], 1, 200)       # this much is
-    none = score(3, [10.0, 13.0, np.inf], None, 400)
-    gone = score(4, [10.0, np.inf, np.inf], 1, 600)                     # the present slot is out of view
-    assign([near, clear, none, gone])
-    assert (near.slot, clear.slot, none.slot, gone.slot) == (1, 0, 0, 0)
-    check_consistency([near], None, {}, None)
-    assert near.margin == -3.0 and (near.confidence, near.check_reason) == ("review", "small_margin")
-    swapped = [score(5, [10.0, 12.0], 1), score(6, [12.0, 10.0], 0)]    # two at once keep each other's
-    assign(swapped)
-    assert [s.slot for s in swapped] == [1, 0]
-    held = score(7, [10.0, 13.0], 1)
-    assign([held], held={("cam", 1): [(50, 60)]})                      # a taken slot is not kept
-    assert held.slot == 0
-
-
 def test_refit_pulls_a_wrongly_stored_bone_pose_towards_the_dots_assigned_to_it():
     from posetrak.markers.autolabel import Predictor, SlotPlacement, TrackletScore, refit_bones
 

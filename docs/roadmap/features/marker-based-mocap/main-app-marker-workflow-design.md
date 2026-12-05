@@ -501,12 +501,6 @@ proposals of **undecided** tracklets are recomputed.
   92.9 %: with refitted placements the distance says more than the length. A worn marker that the
   slot list lacks, beside one that it has, accounts for further corrections (59 against 52 with its
   14 tracklets removed).
-- A proposal moves from the slot it had when the review opened to another one only if that one is at
-  least 5 px nearer (median pixel distance over the tracklet), or the old one is taken. Moves from and
-  to no slot are not affected. Chosen on the replay above and a second range, from the recorded screens:
-  18 to 11 newly caused corrections, 59 to 55 in all. Rerunning the refit over 766 decisions on a person and
-  an object tracked together, not used to choose the value, it did slightly worse: 252 corrections against 247
-  without it (51 against 56 caused, 53 against 63 avoided).
 - Correcting each bone's pose per window from the decided dots (`autolabel.refit_bones`) is not
   used: 57 corrections against 59, but 22 new ones caused against 18, and no difference with the
   screen one pass behind.

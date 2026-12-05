@@ -99,6 +99,11 @@ def _capture(conn, p, number):
             extra = {"status": "complete"} if table == "tracking_run_stages" else {}
             row(conn, table, run_id=run, **extra)
         row(conn, "run_progress", run_id=run)
+        row(conn, "tracking_dot_rules", run_id=run, person_id=0, row_idx=0, camera_instance_id="cam",
+            kind="reject", origin="edit")
+        row(conn, "dot_proposal_passes", id=f"{p}-pass{suffix}", proposal_set=f"{p}-set{suffix}",
+            detection_run_id=detection, subject_id=person, placement_set_id=f"{p}-places{suffix}",
+            pose_run_id=run, seg_quality_run_id=seg, seg_revision=0)
         row(conn, "dot_assignment_proposals", id=f"{p}-proposal{suffix}", detection_run_id=detection,
             subject_id=person, pose_run_id=run)
         row(conn, "dot_assignment_edits", id=f"{p}-dot{suffix}", trial_id=trial, detection_run_id=detection,

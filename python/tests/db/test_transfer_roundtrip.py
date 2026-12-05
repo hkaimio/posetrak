@@ -31,6 +31,7 @@ VALUES = {
     "dot_assignment_edits": {"kind": "assign", "method": "one"},
     "tracking_runs": {"status": "complete"},
     "dot_review_ranges": {"role": "learn"},
+    "tracking_dot_rules": {"kind": "assign", "origin": "edit"},
     "marker_placement_sets": {"origin": "import"},
     "marker_placements": {"source": "imported", "fit_method": "rays", "locked": 0, "review": "accepted",
                           "confidence": "high"},

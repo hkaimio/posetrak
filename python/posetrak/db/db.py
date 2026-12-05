@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 24
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 92
+SESSION_SCHEMA_VERSION: Final[int] = 93
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1157,6 +1157,21 @@ def _migrate_session_v91_to_v92(conn: sqlite3.Connection) -> None:
     sql = (_DB_DIR / "migrations" / "052_dot_truth_and_scores.sql").read_text(encoding="utf-8")
     if "placement_set_id" in {row[1] for row in conn.execute("PRAGMA table_info(dot_assignment_proposals)")}:
         sql = sql.replace("ALTER TABLE dot_assignment_proposals ADD COLUMN placement_set_id TEXT;", "")
+    conn.executescript(sql)
+
+
+def _migrate_session_v92_to_v93(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 92 to 93.
+
+    v93 adds the record of the dot inputs of tracking runs (tracking_run_persons columns,
+    tracking_dot_rules) and dot_proposal_passes. See 053_dot_run_record.sql.
+    """
+    sql = (_DB_DIR / "migrations" / "053_dot_run_record.sql").read_text(encoding="utf-8")
+    present = {row[1] for row in conn.execute("PRAGMA table_info(tracking_run_persons)")}
+    for column, kind in (("dot_rules_recorded", "INTEGER"), ("dot_detection_run_id", "TEXT"),
+                         ("dot_edits_trial_id", "TEXT"), ("placement_set_id", "TEXT")):
+        if column in present:
+            sql = sql.replace(f"ALTER TABLE tracking_run_persons ADD COLUMN {column} {kind};", "")
     conn.executescript(sql)
 
 
@@ -3355,6 +3370,9 @@ def open_session(
         actual = 91
     if actual == 91:
         _migrate_session_v91_to_v92(conn)
+        actual = 92
+    if actual == 92:
+        _migrate_session_v92_to_v93(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

@@ -11,11 +11,14 @@ counts as given no slot; tracking scores count as :mod:`posetrak.markers.evaluat
 
 A score is **independent** of its truth only if nothing that produced what is scored has seen the
 truth's span. It is ``not_independent`` if the scored placements, or a set they came from, have
-fit inputs or a fitted range inside the span; ``unknown`` where the records do not say: a set
-imported without the footage it was fitted on, proposals that do not name their placement set, a
-pose run or tracking run with dot slots (neither records the decisions it was given). Truth
-tracklets with frames outside the span used in such a fit are left out of the score. Independence
-from decisions is all this says: videos, detection settings and thresholds are shared.
+fit inputs or a fitted range inside the span, or if the scored tracking run, or a pose run behind
+the placements or proposals, was given decisions of a person on tracklets in the part of the span
+it tracked. Proposals such a run was given there bring in what predicted them. It is ``unknown``
+where the records do not say: a set imported without the footage it was fitted on, proposals that
+do not name their placement set, a run with dot slots without a record of the rules it was given.
+Truth tracklets with frames outside the span used in such a fit are left out of the score.
+Independence from decisions is all this says: videos, detection settings and thresholds are
+shared.
 """
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ from posetrak.db.db import generate_id
 from posetrak.markers import placements
 from posetrak.markers.evaluate_tracker import samples
 from posetrak.markers.ranges import RunClock
+from posetrak.markers.review import Rule
 from posetrak.markers.tracklets import collect_tracklets
 from posetrak.markers.truth import Segment, TruthSet, capture_of, load_truth
 
@@ -42,11 +46,32 @@ def _seen(conn: sqlite3.Connection, clock: RunClock, run: str, t0: float, t1: fl
     return out
 
 
+def rules_reaching(conn: sqlite3.Connection, clock: RunClock, detection_run_id: str, rules: list,
+                   t0: float, t1: float) -> list:
+    """Of dot rules (:class:`posetrak.markers.review.Rule`) on a detection run, those that apply to a
+    tracklet in [t0, t1): by their frames, or, for a whole tracklet, by its detections."""
+    seen = _seen(conn, clock, detection_run_id, t0, t1) if any(r.first_frame is None for r in rules) else set()
+    return [r for r in rules
+            if ((r.camera_id, r.tracklet_id) in seen if r.first_frame is None else
+                r.camera_id in clock.svid_by_cam and clock.time_of(r.camera_id, r.first_frame) < t1
+                and clock.time_of(r.camera_id, r.last_frame or r.first_frame) >= t0)]
+
+
+def run_placement_sets(conn: sqlite3.Connection, run_id: str, person_id: int, skeleton_id: str) -> set[str]:
+    """The placement sets behind one subject of a tracking run: the one it was asked for, else every
+    set that composed its skeleton."""
+    row = conn.execute("SELECT placement_set_id FROM tracking_run_persons WHERE run_id=? AND person_id=?",
+                       (run_id, person_id)).fetchone()
+    if row is not None and row[0]:
+        return {row[0]}
+    return {r[0] for r in conn.execute("SELECT id FROM marker_placement_sets WHERE skeleton_id=?", (skeleton_id,))}
+
+
 def independence(conn: sqlite3.Connection, truth: TruthSet, placement_sets: set[str], pose_runs: set[str],
-                 unknown: list[str]) -> tuple[str, str | None, set[tuple[str, int]]]:
+                 unknown: list[str], tracked_run: str | None = None) -> tuple[str, str | None, set[tuple[str, int]]]:
     """(independence, reason, truth-run tracklets to leave out) of something built from
-    *placement_sets* and *pose_runs*; *unknown* are the gaps the caller already found.
-    *conn* must return rows by name."""
+    *placement_sets* and *pose_runs*, or of the tracking run *tracked_run*; *unknown* are the gaps
+    the caller already found. *conn* must return rows by name."""
     capture = capture_of(conn, truth.detection_run_id)
     t0, t1 = truth.time_start_s, truth.time_end_s
     span = f"{t0:g}-{t1:g} s"
@@ -62,23 +87,24 @@ def independence(conn: sqlite3.Connection, truth: TruthSet, placement_sets: set[
             clocks[run] = RunClock(conn, run) if capture_of(conn, run) == capture else None
         return clocks[run]
 
-    pose_runs = set(pose_runs)
-    todo, seen = sorted(placement_sets), set()
-    while todo:
-        set_id = todo.pop(0)
-        if set_id in seen:
-            continue
-        seen.add(set_id)
+    sets_todo, runs_todo = sorted(placement_sets), sorted(pose_runs)
+    if tracked_run is not None:
+        runs_todo.insert(0, tracked_run)
+    sets_seen: set[str] = set()
+    runs_seen: set[str] = set()
+
+    def fitted(set_id: str) -> None:
+        nonlocal inside, outside
         try:
             head, _ = placements.load_set(conn, set_id)
         except ValueError:
             unknown.append(f"an earlier placement set ({set_id[:8]}) is not in the session")
-            continue
+            return
         what = f"placement set '{head.name}'"
         if head.parent_id:
-            todo.append(head.parent_id)
+            sets_todo.append(head.parent_id)
         if head.pose_run_id:
-            pose_runs.add(head.pose_run_id)
+            runs_todo.append(head.pose_run_id)
         ranged = head.time_start_s is not None and head.detection_run_id is not None
         if ranged and clock(head.detection_run_id) and head.time_start_s < t1 and head.time_end_s > t0:
             broken.append(f"{what} was fitted on {head.time_start_s:g}-{head.time_end_s:g} s, "
@@ -105,12 +131,67 @@ def independence(conn: sqlite3.Connection, truth: TruthSet, placement_sets: set[
                 (inside if reaches else outside).add((cam, tid))
         if hits:
             broken.append(f"{what} was fitted on {hits} tracklet stretches inside {span}")
-    for run in sorted(pose_runs):
+
+    def followed(run: str) -> None:
+        what = "the run" if run == tracked_run else f"pose run {run[:8]}"
         row = conn.execute("SELECT skeleton_id FROM tracking_runs WHERE id=?", (run,)).fetchone()
         if row is None:
-            unknown.append(f"pose run {run[:8]} is not in the session")
-        elif placements.has_dot_slots(conn, row[0]):
-            unknown.append(f"pose run {run[:8]} has dot slots and does not record the decisions it followed")
+            unknown.append(f"{what} is not in the session")
+            return
+        persons = conn.execute(
+            "SELECT person_id, skeleton_id, dot_rules_recorded, dot_detection_run_id FROM tracking_run_persons"
+            " WHERE run_id=?", (run,)).fetchall() or [(0, row[0], None, None)]
+        tracked = conn.execute("SELECT MIN(timestamp_s), MAX(timestamp_s) FROM tracking_results WHERE run_id=?",
+                               (run,)).fetchone()
+        # the part of the span the run worked on: all of it if its results do not say
+        a, b = (t0, t1) if tracked[0] is None else (max(t0, tracked[0]), min(t1, tracked[1]))
+        for person_id, skeleton, recorded, detection in persons:
+            if not placements.has_dot_slots(conn, skeleton):
+                continue
+            if not recorded:
+                unknown.append(f"{what} has dot slots and does not record the dot rules it was given")
+                continue
+            sets = run_placement_sets(conn, run, person_id, skeleton)
+            if not sets:
+                unknown.append(f"{what} has a skeleton composed from no placement set of the session")
+            sets_todo.extend(sorted(sets))
+            rules = [Rule(*r) for r in conn.execute(
+                "SELECT camera_instance_id, tracklet_id, first_frame, last_frame, kind, slot_name, origin,"
+                " proposal_set FROM tracking_dot_rules WHERE run_id=? AND person_id=?", (run, person_id))]
+            if not rules or a >= b:
+                continue
+            if detection is None:
+                unknown.append(f"the detection run of the dot rules of {what} is not in the session")
+                continue
+            c = clock(detection)
+            if c is None:
+                continue
+            here = rules_reaching(conn, c, detection, rules, a, b)
+            if edits := sum(r.origin == "edit" for r in here):
+                broken.append(f"{what} was given {edits} decisions on tracklets inside {span}")
+            for r in here:
+                if r.origin != "proposal":
+                    continue
+                made = conn.execute(
+                    "SELECT placement_set_id, pose_run_id FROM dot_assignment_proposals WHERE proposal_set=?"
+                    " AND detection_run_id=? AND camera_instance_id=? AND tracklet_id=?",
+                    (r.proposal_set, detection, r.camera_id, r.tracklet_id)).fetchall()
+                if not made or not all(m[0] and m[1] for m in made):
+                    unknown.append(f"proposals given to {what} do not record their placement set and pose run")
+                sets_todo.extend(m[0] for m in made if m[0])
+                runs_todo.extend(m[1] for m in made if m[1])
+
+    while sets_todo or runs_todo:
+        if runs_todo:
+            run = runs_todo.pop(0)
+            if run not in runs_seen:
+                runs_seen.add(run)
+                followed(run)
+        else:
+            set_id = sets_todo.pop(0)
+            if set_id not in sets_seen:
+                sets_seen.add(set_id)
+                fitted(set_id)
     left_out = outside - inside
     if broken:
         return "not_independent", broken[0], left_out
@@ -213,11 +294,10 @@ def score_tracking(conn: sqlite3.Connection, truth_id: str, subject_id: str, run
             raise ValueError("the run does not track this subject")
         mine = persons[0]
     person, skeleton = (0, run[0]) if mine is None else (mine[0], mine[2])
-    sets = {r[0] for r in conn.execute(
-        "SELECT id FROM marker_placement_sets WHERE skeleton_id=? AND subject_id=?", (skeleton, subject_id))}
+    sets = {s for s in run_placement_sets(conn, run_id, person, skeleton) if conn.execute(
+        "SELECT 1 FROM marker_placement_sets WHERE id=? AND subject_id=?", (s, subject_id)).fetchone()}
     unknown = [] if sets else ["the run's skeleton was composed from no placement set of the session"]
-    unknown.append("the run does not record the dot rules it was given")
-    verdict = independence(conn, truth, sets, set(), unknown)
+    verdict = independence(conn, truth, sets, set(), unknown, tracked_run=run_id)
     scored = [s for s in segments if (s.camera_id, s.tracklet_id) not in verdict[2]]
     rows = [(s.camera_id, s.tracklet_id, s.first_frame, s.last_frame, s.label) for s in scored]
     counts: Counter = Counter()

@@ -113,29 +113,38 @@ def remove_range(conn: sqlite3.Connection, range_id: str) -> None:
     conn.commit()
 
 
-def shown_proposals(conn: sqlite3.Connection, detection_run_id: str, ranges: list[Range], clock,
-                    *, pin: bool = False) -> list[Proposal]:
-    """One proposal per tracklet any pass listed, as the review shows it (see the module docstring).
-
-    A tracklet in a score range that the pinned set does not list is returned without a slot. A
-    score range without a pinned set gets the newest set listing a tracklet in it; with *pin* that
-    choice is stored, which is what putting the range on screen means.
-    """
+def _listed(conn: sqlite3.Connection, detection_run_id: str) -> dict[str, dict[tuple[str, int], list[Proposal]]]:
+    """The proposals of a detection run by set, in the order the sets were first written, and by tracklet."""
+    sets: dict[str, dict[tuple[str, int], list[Proposal]]] = {}
+    newest: dict[str, int] = {}
     rows = conn.execute(
         "SELECT proposal_set, camera_instance_id, tracklet_id, first_frame, last_frame, slot_name, cost_px,"
         " margin_px, support, confidence, check_reason, switch_first_frame, switch_last_frame, switch_slot,"
         " unsettled_previous_slot, placement_set_id"
         " FROM dot_assignment_proposals WHERE detection_run_id=? ORDER BY created_at, rowid",
         (detection_run_id,)).fetchall()
-    newest: dict[tuple[str, int], Proposal] = {}
-    sets: dict[str, dict[tuple[str, int], Proposal]] = {}
-    for set_id, *values in (tuple(r) for r in rows):
+    for i, (set_id, *values) in enumerate(tuple(r) for r in rows):
         p = Proposal(*values)
-        newest[p.camera_id, p.tracklet_id] = sets.setdefault(set_id, {})[p.camera_id, p.tracklet_id] = p
-    shown = dict(newest)
+        sets.setdefault(set_id, {}).setdefault((p.camera_id, p.tracklet_id), []).append(p)
+        newest[set_id] = i
+    return {s: sets[s] for s in sorted(sets, key=newest.get)}      # a set extended later counts as newer
+
+
+def _newest(sets: dict) -> dict[tuple[str, int], str]:
+    """The newest set listing each tracklet."""
+    return {key: set_id for set_id, found in sets.items() for key in found}
+
+
+def _chosen(conn: sqlite3.Connection, sets: dict, ranges: list[Range], clock, *, pin: bool) -> dict:
+    """The set whose proposal each tracklet is shown with: the newest listing it, or the one pinned
+    on a score range it reaches into, which need not list it."""
+    choice = _newest(sets)
     score = [r for r in ranges if r.role == "score"]
-    spans = {key: (clock.time_of(p.camera_id, p.first_frame), clock.time_of(p.camera_id, p.last_frame + 1))
-             for key, p in newest.items()} if score else {}
+    spans = {}
+    if score:
+        for (cam, tid), set_id in choice.items():
+            p = sets[set_id][cam, tid][-1]
+            spans[cam, tid] = clock.time_of(cam, p.first_frame), clock.time_of(cam, p.last_frame + 1)
     for r in score:
         inside = [key for key, span in spans.items() if r.meets(*span)]
         pinned = r.shown_proposal_set
@@ -146,11 +155,66 @@ def shown_proposals(conn: sqlite3.Connection, detection_run_id: str, ranges: lis
             if pin:
                 conn.execute("UPDATE dot_review_ranges SET shown_proposal_set=? WHERE id=?", (pinned, r.id))
                 conn.commit()
-        for key in inside:
-            shown[key] = sets.get(pinned, {}).get(key) or replace(
-                newest[key], slot=None, support="alone", confidence="none", check_reason=None,
-                switch_first_frame=None, switch_last_frame=None, switch_slot=None, placement_set_id=None)
-    return list(shown.values())
+        choice.update(dict.fromkeys(inside, pinned))
+    return choice
+
+
+def shown_proposals(conn: sqlite3.Connection, detection_run_id: str, ranges: list[Range], clock,
+                    *, pin: bool = False) -> list[Proposal]:
+    """One proposal per tracklet any pass listed, as the review shows it (see the module docstring).
+
+    A tracklet in a score range that the pinned set does not list is returned without a slot. A
+    score range without a pinned set gets the newest set listing a tracklet in it; with *pin* that
+    choice is stored, which is what putting the range on screen means.
+    """
+    sets = _listed(conn, detection_run_id)
+    newest = _newest(sets)
+    shown = []
+    for key, set_id in _chosen(conn, sets, ranges, clock, pin=pin).items():
+        found = sets.get(set_id, {}).get(key)
+        shown.append(found[-1] if found else replace(
+            sets[newest[key]][key][-1], slot=None, support="alone", confidence="none", check_reason=None,
+            switch_first_frame=None, switch_last_frame=None, switch_slot=None, placement_set_id=None))
+    return shown
+
+
+def followed_proposals(conn: sqlite3.Connection, detection_run_id: str, trial_id: str | None,
+                       proposal_sets: list[str] | None = None) -> list[tuple[str, Proposal]]:
+    """The proposals a tracking run follows, each with its set: all rows that the chosen set has
+    for a tracklet.
+
+    Without *proposal_sets* the choice is that of the review of *trial_id* (see
+    :func:`shown_proposals`), so that passes over different ranges each apply where they are the
+    newest and a score range keeps its pinned set; nothing is pinned by asking. With them, each
+    tracklet takes the newest of those sets that lists it.
+
+    *conn* must return rows by name.
+
+    Raises
+    ------
+    ValueError
+        If the detection run has no proposal set, or not one of those named.
+    """
+    sets = _listed(conn, detection_run_id)
+    if proposal_sets is not None:
+        if missing := [s for s in proposal_sets if s not in sets]:
+            raise ValueError(f"the detection run has no proposal set {missing[0]}")
+        sets = {s: found for s, found in sets.items() if s in proposal_sets}
+    if not sets:
+        raise ValueError("the detection run has no proposals")
+    ranges = [] if proposal_sets is not None or trial_id is None else load_ranges(conn, trial_id, detection_run_id)
+    clock = RunClock(conn, detection_run_id) if any(r.role == "score" for r in ranges) else None
+    choice = _chosen(conn, sets, ranges, clock, pin=False)
+    return [(choice[key], p) for key in sorted(choice) for p in sets.get(choice[key], {}).get(key, [])]
+
+
+def resolve_proposal_set(conn: sqlite3.Connection, prefix: str) -> tuple[str, str]:
+    """(proposal set, detection run) of the set whose id starts with *prefix*."""
+    found = conn.execute("SELECT DISTINCT proposal_set, detection_run_id FROM dot_assignment_proposals"
+                         " WHERE substr(proposal_set, 1, ?) = ?", (len(prefix), prefix)).fetchall()
+    if len(found) != 1:
+        raise ValueError(f"{len(found)} proposal sets start with '{prefix}'")
+    return found[0][0], found[0][1]
 
 
 @dataclass

@@ -142,12 +142,14 @@ def test_a_pass_stores_its_proposals_and_what_it_ran_on(session, monkeypatch):
     set_id = imported(conn, base)
     seen = {}
 
-    def computed(conn, capture, run, seg, pose, slots, t0, t1, **options):
-        seen.update(capture=capture, slots=[s.name for s in slots], **options)
-        return [Proposal("a", 1, 0, 9, "p", 1.0, 9.0, "alone", "high"),
-                Proposal("a", 2, 0, 9, None, 99.0, 0.0, "alone", "none")]
+    def computed(conn, capture, run, seg, subjects, t0, t1, **options):
+        (who,) = subjects
+        seen.update(capture=capture, slots=[p.name for p in who.placements], **options)
+        made = {"placement_set_id": who.placement_set_id, "pose_run_id": who.pose_run}
+        return [Proposal("a", 1, 0, 9, "p", 1.0, 9.0, "alone", "high", subject_id=who.subject_id, **made),
+                Proposal("a", 2, 0, 9, None, 99.0, 0.0, "alone", "none", **made)]
 
-    monkeypatch.setattr(proposal_pass, "propose", computed)
+    monkeypatch.setattr(proposal_pass, "propose_subjects", computed)
     first, _ = proposal_pass.propose_from_set(conn, set_id, "dots", "pose", 0.0, 2.0)
     again, _ = proposal_pass.propose_from_set(conn, set_id, "dots", "pose", 4.0, 6.0, extend=True, sure_px=12.0)
     assert again == first and seen["capture"] == "capture" and seen["slots"] == ["p", "q"]

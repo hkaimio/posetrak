@@ -5,6 +5,11 @@
 """Dot-assignment review: check and correct which marker slot each dot tracklet is.
 
     python -m app.ui.dot_review SESSION_DB TRIAL DETECTION_RUN ATTACHMENT.yaml [--placements PLACED.yaml]
+    python -m app.ui.dot_review SESSION_DB TRIAL DETECTION_RUN SUBJECT=ATTACHMENT.yaml SUBJECT=ATTACHMENT.yaml ...
+
+The second form reviews several subjects over the same dots: the sheet shows the slot rows of each,
+a selector chooses whose rows are shown and walked, and an assignment names subject and slot (see
+:mod:`app.ui.dot_review_subjects`).
 
 A dope sheet shows, for one camera at a time, a row per marker slot (grouped by body
 part, groups collapsible) and a bar per tracklet on its slot's row; where tracklets of a slot
@@ -188,11 +193,13 @@ def likely_slots(proposed: str | None, current: str | None, corrections, positio
     return [s for s in dict.fromkeys(first + near) if s != current][:n]
 
 
-def rest_positions(conn, detection_run_id: str, slots) -> dict[str, np.ndarray]:
-    """Where the catalog's markers among *slots* sit on the rest pose of the skeleton the newest
-    proposals were made from; empty without such a skeleton or catalog markers."""
-    row = conn.execute("SELECT pose_run_id FROM dot_assignment_proposals WHERE detection_run_id=?"
-                       " ORDER BY created_at DESC LIMIT 1", (detection_run_id,)).fetchone()
+def rest_positions(conn, detection_run_id: str, slots, pose_run: str | None = None) -> dict[str, np.ndarray]:
+    """Where the catalog's markers among *slots* sit on the rest pose of the skeleton of *pose_run*,
+    by default the one the newest proposals were made from; empty without such a skeleton or catalog
+    markers."""
+    row = (pose_run,) if pose_run else conn.execute(
+        "SELECT pose_run_id FROM dot_assignment_proposals WHERE detection_run_id=?"
+        " ORDER BY created_at DESC LIMIT 1", (detection_run_id,)).fetchone()
     placed = [m for path in sorted(catalog_dir().glob("*.marker-module.yaml"))
               for m in load_marker_module(path.read_text(encoding="utf-8")).slots
               if m.name in slots and None not in (m.along, m.lateral, m.anterior)]
@@ -239,6 +246,7 @@ class ReviewData:
     subject_id: str | None = None              # capture_subjects.id of whose markers are reviewed
     placement_set: str | None = None           # the set the review started from; None: from files
     rows: dict = {}                            # slot -> placements.Row the review started from
+    subject_names: dict = {}                   # capture_subjects.id -> name, where several are reviewed
 
     def __init__(self, conn, trial_id: str, detection_run_id: str, attachment: str,
                  placements: str | None = None) -> None:
@@ -249,19 +257,10 @@ class ReviewData:
         self.videos = {r["camera_instance_id"]: r["file_path"]
                        for r in conn.execute("SELECT camera_instance_id, file_path FROM capture_videos WHERE shot_id=?", (shot_id,))}
         self.attachment, self.placements = attachment, placements
-        self.subject_id = self._subject()
-        if placements is None and self.subject_id is not None:
-            self.placement_set = newest_set(conn, self.subject_id)
-        markers = self._markers()
+        self._load_slots()
         self.dismissals = load_flag_dismissals(conn, trial_id, detection_run_id)
-        self.groups: dict[str, list[str]] = {}
-        for m in markers:
-            self.groups.setdefault(m["parent_joint"], []).append(m["name"])
-        self.group_of = {s: g for g, slots in self.groups.items() for s in slots}
-        self.positions = rest_positions(conn, detection_run_id, self.group_of) or rigid_positions(markers)
         self.ranges = load_ranges(conn, trial_id, detection_run_id)
-        proposals = {(p.camera_id, p.tracklet_id): p
-                     for p in shown_proposals(conn, detection_run_id, self.ranges, self.clock, pin=True)}
+        proposals = {(p.camera_id, p.tracklet_id): p for p in self._shown_proposals(self.ranges, self.clock)}
         self.ranges = load_ranges(conn, trial_id, detection_run_id)                    # with new pins
         self.stored = dict(proposals)
         self.tracklets: dict[str, dict[int, Tracklet]] = {}
@@ -275,6 +274,42 @@ class ReviewData:
         self.changed = self._saved_changes()
         # one entry per action: steps ("add"|"remove", Edit) or ("dismiss"|"restore", FlagDismissal)
         self.undo: list[list[tuple[str, Edit | FlagDismissal]]] = []
+
+    # --- the slots; overridden where several subjects are reviewed ---------------------------
+
+    def _load_slots(self) -> None:
+        """Whose markers are reviewed and the slot list: :attr:`groups`, :attr:`group_of`,
+        :attr:`positions`."""
+        self.subject_id = self._subject()
+        if self.placements is None and self.subject_id is not None:
+            self.placement_set = newest_set(self.conn, self.subject_id)
+        markers = self._markers()
+        self.groups: dict[str, list[str]] = {}
+        for m in markers:
+            self.groups.setdefault(m["parent_joint"], []).append(m["name"])
+        self.group_of = {s: g for g, slots in self.groups.items() for s in slots}
+        self.positions = rest_positions(self.conn, self.detection_run_id, self.group_of) or rigid_positions(markers)
+
+    def _shown_proposals(self, ranges: list[Range], clock) -> list[Proposal]:
+        return shown_proposals(self.conn, self.detection_run_id, ranges, clock, pin=True)
+
+    def _edit_in(self, e: Edit) -> Edit:
+        """A stored edit as the review holds it."""
+        return e
+
+    def _edit_out(self, e: Edit) -> Edit:
+        """An edit of the review as it is stored."""
+        return e
+
+    def subject_of(self, slot: str) -> str | None:
+        return self.subject_id
+
+    def visible(self, slot: str | None) -> bool:
+        """Whether *slot* is one that is shown and walked."""
+        return True
+
+    def group_visible(self, group: str) -> bool:
+        return True
 
     def _markers(self) -> list[dict]:
         """The entries of the slot list, overridden and extended by the placements the review starts
@@ -318,7 +353,7 @@ class ReviewData:
 
     def _load_edits(self) -> None:
         self.edits: dict[tuple[str, int], list[Edit]] = {}
-        for e in load_edits(self.conn, self.trial_id, self.detection_run_id):
+        for e in map(self._edit_in, load_edits(self.conn, self.trial_id, self.detection_run_id)):
             self.edits.setdefault((e.camera_id, e.tracklet_id), []).append(e)
 
     def time_of(self, cam: str, frame: int) -> float:
@@ -330,7 +365,7 @@ class ReviewData:
     def reload_ranges(self) -> None:
         """Read the ranges again and give each tracklet the proposal now shown for it."""
         ranges = load_ranges(self.conn, self.trial_id, self.detection_run_id)
-        found = shown_proposals(self.conn, self.detection_run_id, ranges, self, pin=True)
+        found = self._shown_proposals(ranges, self)
         self.ranges = load_ranges(self.conn, self.trial_id, self.detection_run_id)     # with new pins
         for p in found:
             key = p.camera_id, p.tracklet_id
@@ -588,7 +623,8 @@ class ReviewData:
 
     def progress(self):
         """:func:`posetrak.markers.ranges.progress` of the ranges, over what is on screen."""
-        proposals = [t.proposal for mine in self.tracklets.values() for t in mine.values()]
+        proposals = [t.proposal for mine in self.tracklets.values() for t in mine.values()
+                     if t.proposal.slot is None or self.visible(t.proposal.slot)]
         return progress(self, self.ranges, proposals, self.edits, list(self.tracklets))
 
     def edits_of(self, t: Tracklet) -> list[Edit]:
@@ -629,7 +665,7 @@ class ReviewData:
 
     def needs_review(self, t: Tracklet, part: tuple[int, int], check_only: bool = False) -> bool:
         """An undecided part with a proposal; with *check_only*, one whose proposal is not high."""
-        return (t.proposal.slot is not None and not self.decided(t, part)
+        return (t.proposal.slot is not None and self.visible(t.proposal.slot) and not self.decided(t, part)
                 and not (check_only and t.proposal.confidence == "high"))
 
     def next_part(self, cam: str, at: tuple[Tracklet, tuple[int, int]] | None, check_only: bool = False,
@@ -686,8 +722,9 @@ class ReviewData:
     def add(self, t: Tracklet, kind: str, slot: str | None, first: int | None = None, last: int | None = None,
             method: str | None = "one") -> None:
         edit = Edit(t.camera_id, t.tracklet_id, kind, slot, first, last,
-                    datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), method=method)
-        edit_id = add_edit(self.conn, self.trial_id, self.detection_run_id, edit)
+                    datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), method=method,
+                    subject_id=None if slot is None or kind == "split" else self.subject_of(slot))
+        edit_id = add_edit(self.conn, self.trial_id, self.detection_run_id, self._edit_out(edit))
         stored = Edit(**{**edit.__dict__, "id": edit_id})
         self.edits.setdefault((t.camera_id, t.tracklet_id), []).append(stored)
         self.undo.append([("add", stored)])
@@ -704,7 +741,8 @@ class ReviewData:
         start = len(self.undo)
         for t in self.tracklets[cam].values():
             for part in self.parts_of(t):
-                if t.proposal.confidence == "high" and t.proposal.slot and not self.decisions(t, part):
+                if (t.proposal.confidence == "high" and t.proposal.slot and self.visible(t.proposal.slot)
+                        and not self.decisions(t, part)):
                     if self.in_score_range(t, part):
                         left += 1
                     else:
@@ -767,7 +805,7 @@ class ReviewData:
             if action == "add":
                 remove_edit(self.conn, row.id)
             elif action == "remove":
-                add_edit(self.conn, self.trial_id, self.detection_run_id, row)
+                add_edit(self.conn, self.trial_id, self.detection_run_id, self._edit_out(row))
             elif action == "dismiss":
                 remove_flag_dismissal(self.conn, row.id)
                 self.dismissals = [d for d in self.dismissals if d.id != row.id]
@@ -818,8 +856,10 @@ class DopeSheet(QWidget):
         self._rows = []
         lanes = self._pack_segments()
         self._dups = self.data.duplicates(self.camera)
-        self._dup_groups = {self.data.group_of[slot] for slot, _, _ in self._dups}
+        self._dup_groups = {self.data.group_of.get(slot) for slot, _, _ in self._dups}
         for group, slots in self.data.groups.items():
+            if not self.data.group_visible(group):
+                continue
             self._rows.append(("group", group))
             if group not in self.collapsed:
                 for slot in slots:                 # further rows where tracklets of the slot overlap
@@ -1318,6 +1358,14 @@ class ReviewWindow(QMainWindow):
         self.refit_box.setChecked(self.refitter is not None)
         self.refit_box.setEnabled(self.refitter is not None)
         self.refit_label.setText(why_not)
+        if len(data.subject_names) > 1:
+            bar.insertWidget(bar.count() - 1, QLabel("Subjects:"))
+            for subject, name in data.subject_names.items():
+                box = QCheckBox(name)
+                box.setChecked(True)
+                box.setFocusPolicy(Qt.NoFocus)
+                box.toggled.connect(lambda on, subject=subject: self._show_subject(subject, on))
+                bar.insertWidget(bar.count() - 1, box)
         self.hint, self.status = QLabel(), QLabel()
         self.hint.setWordWrap(True)
         self.table = QTableWidget()
@@ -1406,6 +1454,14 @@ class ReviewWindow(QMainWindow):
         self.sheet.set_camera(self.camera)
         self.frame.show_at(self.camera, self.sheet.playhead, None)
         self._refresh_status()
+        self._refresh_hint()
+
+    def _show_subject(self, subject: str, on: bool) -> None:
+        self.data.show_subject(subject, on)
+        self.walk = None
+        self.sheet.refresh()
+        self._refresh_status()
+        self._refresh_progress()
         self._refresh_hint()
 
     def _toggle_none(self, on: bool) -> None:
@@ -1694,7 +1750,8 @@ class ReviewWindow(QMainWindow):
             QMessageBox.warning(self, "Save placements", str(error))
             return False
         self.unsaved = bool(running)
-        self.hint.setText(f"Saved placement set {set_id[:8]} and proposal set {proposal_set[:8]}; the next review "
+        sets = ", ".join(s[:8] for s in set_id.split(", "))
+        self.hint.setText(f"Saved placement set {sets} and proposal set {proposal_set[:8]}; the next review "
                           f"starts from them.{running}")
         return True
 
@@ -1932,16 +1989,28 @@ def main() -> int:
         i = args.index("--placements")
         placements = args[i + 1]
         del args[i:i + 2]
-    if len(args) != 4:
+    several = len(args) > 4 or (len(args) == 4 and "=" in args[3] and not Path(args[3]).is_file())
+    if len(args) < 4 or (several and (placements is not None or not all("=" in a for a in args[3:]))):
         print(__doc__)
         return 2
-    session_db, trial, detection_run, attachment = args
+    session_db, trial, detection_run, attachment = args[:4]
     conn = open_session(Path(session_db))
     conn.row_factory = sqlite3.Row
     trial = resolve_id_prefix(conn, "trials", trial)
     detection_run = resolve_id_prefix(conn, "detection_runs", detection_run)
     app = QApplication(sys.argv)
-    window = ReviewWindow(ReviewData(conn, trial, detection_run, attachment, placements))
+    if several:
+        from app.ui.dot_review_subjects import JointReviewData, resolve_subjects
+
+        data = JointReviewData(conn, trial, detection_run, resolve_subjects(conn, trial, args[3:]))
+    else:
+        found = conn.execute("SELECT DISTINCT s.name FROM dot_assignment_proposals p JOIN capture_subjects s"
+                             " ON s.id=p.subject_id WHERE p.detection_run_id=?", (detection_run,)).fetchall()
+        if len(found) > 1:
+            print(f"the proposals are of several subjects: give {' '.join(f'{r[0]}=ATTACHMENT.yaml' for r in found)}")
+            return 2
+        data = ReviewData(conn, trial, detection_run, attachment, placements)
+    window = ReviewWindow(data)
     window.show()
     return app.exec()
 

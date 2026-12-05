@@ -552,7 +552,8 @@ CREATE TABLE IF NOT EXISTS dot_proposal_passes (
     seg_quality_run_id TEXT,
     -- revision of that mask that was read; NULL without a mask or when it is unversioned
     seg_revision       INTEGER,
-    -- the subject's label (1-255) in that mask; NULL without a mask
+    -- the subject's label (1-255) in that mask; NULL without a mask, and for a subject of a masked
+    -- pass over several that has no label and whose tracklets were taken by nearness to its slots
     mask_label         INTEGER,
     -- JSON array of camera labels left out of the pass; '[]' for none
     skipped_cameras    TEXT    NOT NULL,
@@ -751,7 +752,8 @@ CREATE TABLE IF NOT EXISTS dot_assignment_proposals (
     switch_first_frame INTEGER,
     -- last video frame of that stretch; NULL as above
     switch_last_frame  INTEGER,
-    -- the nearer slot in that stretch, a Marker name of the skeleton; NULL as above
+    -- the nearer slot in that stretch, a Marker name of the skeleton, or '<subject name>/<marker>'
+    -- where subjects of a joint pass share the marker name; NULL as above
     switch_slot        TEXT,
     -- for a proposal that a refit had changed and nobody had decided when the set was saved from a
     -- review: the slot proposed before the change, '' if it had none. NULL: no unsettled change
@@ -1075,9 +1077,12 @@ CREATE TABLE IF NOT EXISTS dot_score_counts (
     -- the truth label: 'slot' (a slot of the scored subject), 'not_a_marker', or 'other' (a marker
     -- that is not the scored subject's, another subject's slot included)
     truth_kind TEXT    NOT NULL CHECK (truth_kind IN ('slot', 'not_a_marker', 'other')),
-    -- the slot of the truth, a Marker name; '' unless truth_kind is 'slot'
+    -- the slot of the truth, a Marker name; for truth_kind 'other' that is another subject's slot,
+    -- '<subject name>:<marker>'; '' otherwise
     truth_slot TEXT    NOT NULL,
-    -- the slot of the scored subject that was proposed or took the dot, a Marker name; '' for none
+    -- the slot of the scored subject that was proposed or took the dot, a Marker name; '<subject
+    -- name>:<marker>' for a proposal of another subject's slot (not a slot given by the scored
+    -- subject); '' for none
     got_slot   TEXT    NOT NULL,
     -- proposal scores: the confidence tag of the scored proposal, 'none' for a tracklet without
     -- one; '' for tracking scores

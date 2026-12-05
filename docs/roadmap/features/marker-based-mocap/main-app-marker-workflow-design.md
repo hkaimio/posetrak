@@ -152,7 +152,7 @@ use other placements there.
 `detection_run_id`, `subject_id`, `placement_set_id`, `pose_run_id`, `time_start_s`, `time_end_s`,
 `seg_quality_run_id`, `seg_revision`, `mask_label`, `skipped_cameras`, `max_cost_px`,
 `sure_limit_px`, `created_at`. A set saved from a review has none; a pass over several subjects
-(3.10) would write one row per subject.
+(3.10) writes one row per subject.
 
 `dot_assignment_proposals` has one row per tracklet, or per part of a split tracklet. `subject_id`
 is the subject of the slot (NULL without a slot). New columns: `nearest_slot` and
@@ -242,8 +242,9 @@ reads the edits themselves, not the tracklets of the newest proposal set, so a d
 tracklet without a proposal is kept. It reports how many tracklets in the range are undecided or
 decided only in bulk. Undecided ones are not scored. Truth is bound to its detection run (tracklet
 ids). `proposal_set` is the set pinned on a score range; for a learn range it is NULL, since what was
-on screen is not recorded. A decision that names no subject is the subject's given to the command,
-else of the only subject of the capture with placements.
+on screen is not recorded. A decision that names no subject is of the one subject whose placements
+have a slot of that name, else of the subject given to the command, else of the only subject of the
+capture with placements.
 
 ### 2.6 Tracking runs, scores and independence
 
@@ -652,6 +653,27 @@ cross-subject anchor observations (`cross_person_max_world_mm`; 0 turns it off).
 
 What a joint run cannot yet take as input, although a single-subject run can:
 
+Several subjects in the pass and the review:
+
+- A slot is named by its marker name; where two subjects have a marker of that name, the review, the
+  refit and `switch_slot` write `<subject name>/<marker>`. Stored decisions and proposals keep the
+  marker name and the subject id.
+- Distance limits (furthest proposal, `high` limit, switch distance) stay each subject's own within
+  the one assignment.
+- A subject without a mask label in the segmentation takes part with the tracklets that come near
+  its slots; at least one subject needs a label when a segmentation is given. A tracklet taken only
+  that way gets no slot of a subject that has a label, as a pass over that subject alone would not
+  have listed it.
+- The review (`app.ui.dot_review SESSION TRIAL DETECTION SUBJECT=FILE SUBJECT=FILE`) groups slot
+  rows by subject and bone. The subject selector hides rows and keeps their proposals out of the
+  walk, "accept all high" and the progress table. Digit keys offer likely slots of one subject.
+- Saving a refit writes one placement set per subject that had fit inputs and one proposal set.
+- A score is per subject; a dot of one given a slot of the other counts against both (it is a missed
+  dot for one and not a slot of the other) and is listed as a confusion across subjects. What
+  predicted the other subjects' slots in the scored pass enters the independence judgement.
+- A tracking run of one subject receives the other's assignments and `high` proposals as `other`
+  rules, and not its refusals.
+
 | input of a single-subject run | `track run-persons` | tracker with `--person` |
 |---|---|---|
 | review decisions and proposals (`--dot-edits-trial`, `--dot-proposals`; tracker `--tracklet-assignments`) | no option | the file is ignored without a message; the shared solve and the keypoint choice get no rules |
@@ -674,7 +696,7 @@ or id, repeatable where a command works on several.
 |---|---|---|
 | `markers import FILE.yaml` | `--subject`, `--base-skeleton`, `[--name]`, `[--parent SET]`, `[--drop SLOT]...`, `[--fitted-range START END --dot-run --pose-run]` | new set and composed skeleton; ids |
 | `markers export SET` | `[--output FILE.yaml]` | attachment set YAML |
-| `markers propose` | `--subject` or `--set`, `--dot-run`, `--pose-run`, `[--seg-run] [--seg-revision] [--mask-label]`, `--start`, `--end`, `[--skip-camera]...`, `[--max-cost]`, `[--sure-limit]`, `[--extend]` | proposal set id; counts by tag and reason |
+| `markers propose` | `--subject`... or `--set`..., `--dot-run`, `--pose-run`..., `[--seg-run] [--seg-revision] [--mask-label]...`, `--start`, `--end`, `[--skip-camera]...`, `[--max-cost]...`, `[--sure-limit]...`, `[--extend]`; repeated options are one for all subjects or one per subject | proposal set id; counts by tag and reason |
 | `markers range` | `--trial`, `--dot-run`, `--name`, `--start`, `--end`, `--role` | range id |
 | `markers progress` | `--trial`, `--dot-run` | decided, to check, bulk, flagged per range and camera |
 | `markers freeze` | `--range` or `--from-json FILE`, `--name`, `[--description]`, `[--subject]` | truth set id; decided, bulk and undecided counts |

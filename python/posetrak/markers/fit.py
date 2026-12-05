@@ -191,13 +191,13 @@ class _Table(Predictor):
         """(pixels, visible) of a slot placed so, at the camera's table *rows*."""
         F = self._joint(cam, placement.joint)[rows]
         points = F[:, :3, :3] @ placement.offset + F[:, :3, 3]
-        visible = np.ones(len(F), bool)
+        visible = np.isfinite(points).all(axis=1)
         if placement.normal is not None:
             s = self.states[cam]
             to_camera = -s.R.T @ s.t.ravel() - points
             n = F[:, :3, :3] @ placement.normal
-            visible = (n * to_camera).sum(1) / (np.linalg.norm(n, axis=1) * np.linalg.norm(to_camera, axis=1)
-                                                 ) >= VISIBLE_COSINE
+            visible &= (n * to_camera).sum(1) / (np.linalg.norm(n, axis=1) * np.linalg.norm(to_camera, axis=1)
+                                                  ) >= VISIBLE_COSINE
         return self.project(cam, points), visible
 
     def place(self, slots: dict[str, SlotPlacement]) -> None:
@@ -270,7 +270,8 @@ class Refitter:
 
     def __init__(self, clock, states: dict, pose: BodyPose, tracklets: dict, slots: dict[str, str],
                  saved: dict[str, SlotPlacement], priors: dict[str, SlotPlacement] | None = None, *,
-                 limits: Limits | None = None, max_cost: float = MAX_COST_PX, locked: frozenset = frozenset()) -> None:
+                 limits: Limits | list[Limits] | None = None, max_cost: float | np.ndarray = MAX_COST_PX,
+                 locked: frozenset = frozenset()) -> None:
         self.clock, self.states, self.pose = clock, states, pose
         self.sync = _Sync(clock.sync)
         self.tracklets = {k: (p, {f: xy for f, xy in frames.items() if p.first_frame <= f <= p.last_frame})
@@ -279,6 +280,9 @@ class Refitter:
         self.slots = {**slots, **{n: p.joint for n, p in saved.items()}}
         self.names = list(self.slots)
         self.limits = limits or (RIGID_LIMITS if len(set(self.slots.values())) == 1 else PERSON_LIMITS)
+        # of one subject, or one per slot of self.names where subjects differ
+        self.sure_px = (self.limits.sure_px if isinstance(self.limits, Limits)
+                        else np.array([x.sure_px for x in self.limits]))
         self._table: _Table | None = None
         self._fits: dict[str, tuple] = {}
         self._loo: dict[tuple, SlotPlacement | None] = {}
@@ -335,7 +339,7 @@ class Refitter:
                              np.array([[projections[cam] for cam, _ in views] for _, _, views in group]))
             for (bucket, left_out, _), x in zip(group, X):
                 F = self.pose.joint_frames(bucket / TIME_BUCKETS_PER_SECOND)
-                if F is not None and joint in F and np.isfinite(x).all():
+                if F is not None and joint in F and np.isfinite(x).all() and np.isfinite(F[joint]).all():
                     local[bucket, left_out] = F[joint][:3, :3].T @ (x - F[joint][:3, 3])
         buckets = sorted(b for b, left_out in local if left_out is None)
         without = {}
@@ -372,7 +376,7 @@ class Refitter:
         cosines = []
         for t, cam, _ in self._observations(units):
             F = self.pose.joint_frames(t)
-            if F is None:
+            if F is None or not np.isfinite(F[placement.joint]).all():
                 continue
             J = F[placement.joint]
             point = J[:3, :3] @ placement.offset + J[:3, 3]
@@ -508,13 +512,13 @@ class Refitter:
                 if forbidden:
                     s.cost[forbidden] = np.inf
                 nearest[s.tracklet_id] = s
-            assign(found, max_cost=self.max_cost, sure_px=self.limits.sure_px, held=held)
+            assign(found, max_cost=self.max_cost, sure_px=self.sure_px, held=held)
             scores += found
         find_switches(scores, table, svids, sync, self.limits)
         if flags:
             find_switches([s for _, s in decided], table, svids, sync, self.limits)
         switched = [s.switch for _, s in decided]
-        check_consistency(scores + [s for _, s in decided], table, svids, sync, sure_px=self.limits.sure_px,
+        check_consistency(scores + [s for _, s in decided], table, svids, sync, sure_px=self.sure_px,
                           pair_cache=self._pairs)
         proposals = {}
         for s in scores:
@@ -614,14 +618,15 @@ class Refitter:
         dots = np.array([s.frames[f] for f in order])
         pixels, _ = table.column(s.cam_id, placement, rows)
         own = float(np.median(np.linalg.norm(pixels - dots, axis=1)))
-        if own <= self.limits.sure_px:
+        sure_px = float(self.sure_px if np.ndim(self.sure_px) == 0 else self.sure_px[self.names.index(u.slot)])
+        if own <= sure_px:
             return None
         placed = [i for i, stamp in enumerate(table._column) if stamp is not None and self.names[i] != u.slot]
         if not placed:
             return None
         others = np.median(np.linalg.norm(table._px[s.cam_id][rows][:, placed] - dots[:, None], axis=2), axis=0)
         best = int(others.argmin())
-        if others[best] >= self.limits.sure_px or own <= FAR_RATIO * others[best]:
+        if others[best] >= sure_px or own <= FAR_RATIO * others[best]:
             return None
         other = self.names[placed[best]]
         return f"{own:.0f} px from {u.slot} placed without it, {others[best]:.0f} px from {other}", other

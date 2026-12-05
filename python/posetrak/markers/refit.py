@@ -40,7 +40,7 @@ def refit_offset(obs: list[tuple[float, str, tuple[float, float]]], pose: BodyPo
     rows = []
     for t, cam, xy in obs:
         F = pose.joint_frames(t)
-        if F is None or joint not in F:
+        if F is None or joint not in F or not np.isfinite(F[joint]).all():
             continue
         state = states[cam]
         ray = _unit_rays(np.array([xy], float), state)[0]

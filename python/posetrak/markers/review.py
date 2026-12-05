@@ -63,20 +63,24 @@ class Proposal:
     # before, "" for none
     unsettled_previous_slot: str | None = None
     placement_set_id: str | None = None       # the placement set that predicted the slot, if recorded
+    subject_id: str | None = None             # capture_subjects.id of whose slot it is, if recorded
+    pose_run_id: str | None = None            # the tracking run that predicted the bones, if recorded
 
 
 def save_proposals(conn: sqlite3.Connection, detection_run_id: str, pose_run_id: str | None,
                    rows: list[Proposal], subject_id: str | None = None, proposal_set: str | None = None) -> str:
     """Write *rows* as a new proposal set, or add them to *proposal_set* (a further time range of the
-    same set); returns the set's id."""
+    same set); returns the set's id. A row that names no subject or pose run is *subject_id*'s, from
+    *pose_run_id*."""
     proposal_set = proposal_set or str(uuid.uuid4())
     conn.executemany(
         "INSERT INTO dot_assignment_proposals (id, detection_run_id, subject_id, camera_instance_id, tracklet_id,"
         " first_frame, last_frame, slot_name, cost_px, margin_px, support, confidence, pose_run_id, proposal_set,"
         " check_reason, switch_first_frame, switch_last_frame, switch_slot, unsettled_previous_slot,"
         " placement_set_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [(str(uuid.uuid4()), detection_run_id, subject_id if r.slot is not None else None, r.camera_id, r.tracklet_id, r.first_frame, r.last_frame,
-          r.slot, r.cost_px, r.margin_px, r.support, r.confidence, pose_run_id, proposal_set,
+        [(str(uuid.uuid4()), detection_run_id, (r.subject_id or subject_id) if r.slot is not None else None,
+          r.camera_id, r.tracklet_id, r.first_frame, r.last_frame,
+          r.slot, r.cost_px, r.margin_px, r.support, r.confidence, r.pose_run_id or pose_run_id, proposal_set,
           r.check_reason, r.switch_first_frame, r.switch_last_frame, r.switch_slot,
           r.unsettled_previous_slot, r.placement_set_id) for r in rows])
     conn.commit()
@@ -94,7 +98,7 @@ def load_proposals(conn: sqlite3.Connection, detection_run_id: str, proposal_set
     return [Proposal(*r) for r in conn.execute(
         "SELECT camera_instance_id, tracklet_id, first_frame, last_frame, slot_name, cost_px, margin_px,"
         " support, confidence, check_reason, switch_first_frame, switch_last_frame, switch_slot,"
-        " unsettled_previous_slot, placement_set_id"
+        " unsettled_previous_slot, placement_set_id, subject_id, pose_run_id"
         " FROM dot_assignment_proposals WHERE proposal_set=?", (proposal_set,))]
 
 
@@ -205,7 +209,7 @@ class Rule:
 
 
 def tracklet_rules(conn: sqlite3.Connection, trial_id: str | None, detection_run_id: str,
-                   proposals: list[tuple[str, Proposal]] = ()) -> list[Rule]:
+                   proposals: list[tuple[str, Proposal]] = (), subject_id: str | None = None) -> list[Rule]:
     """The rules a tracking run gets from *proposals*, each with its proposal set (see
     :func:`posetrak.markers.ranges.followed_proposals`), and from the human edits of *trial_id*.
 
@@ -214,6 +218,10 @@ def tracklet_rules(conn: sqlite3.Connection, trial_id: str | None, detection_run
     cheaper). A tracklet with one proposal gets a rule for all of it; one with several (parts, or
     passes over two ranges) gets a rule for the frames of each. The edits follow in the order
     they were made.
+
+    With *subject_id*, the one subject the run tracks, a slot of another subject says that the dot
+    is not the tracked one's: a high proposal or an assignment of it becomes an ``other`` rule, and
+    a doubtful proposal or a refusal of it says nothing.
     """
     rows = Counter((p.camera_id, p.tracklet_id) for _, p in proposals)
     out = []
@@ -221,12 +229,43 @@ def tracklet_rules(conn: sqlite3.Connection, trial_id: str | None, detection_run
         if p.slot is None:
             continue
         frames = (p.first_frame, p.last_frame) if rows[p.camera_id, p.tracklet_id] > 1 else (None, None)
-        out.append(Rule(p.camera_id, p.tracklet_id, *frames, "assign" if p.confidence == "high" else "suggest",
-                        p.slot, "proposal", proposal_set))
-    if trial_id is not None:
-        out += [Rule(e.camera_id, e.tracklet_id, e.first_frame, e.last_frame, e.kind, e.slot, "edit")
-                for e in load_edits(conn, trial_id, detection_run_id) if e.kind != "split"]
+        kind, slot = "assign" if p.confidence == "high" else "suggest", p.slot
+        if subject_id is not None and p.subject_id not in (None, subject_id):
+            if kind != "assign":
+                continue
+            kind, slot = "other", None
+        out.append(Rule(p.camera_id, p.tracklet_id, *frames, kind, slot, "proposal", proposal_set))
+    if trial_id is None:
+        return out
+    owners = None
+    for e in load_edits(conn, trial_id, detection_run_id):
+        if e.kind == "split":
+            continue
+        kind, slot, whose = e.kind, e.slot, e.subject_id
+        if subject_id is not None and slot is not None:
+            if whose is None:
+                if owners is None:
+                    owners = slot_owners(conn, detection_run_id)
+                whose = owners.get(slot)
+            if whose not in (None, subject_id):
+                if kind != "assign":
+                    continue
+                kind, slot = "other", None
+        out.append(Rule(e.camera_id, e.tracklet_id, e.first_frame, e.last_frame, kind, slot, "edit"))
     return out
+
+
+def slot_owners(conn: sqlite3.Connection, detection_run_id: str) -> dict[str, str]:
+    """slot name -> the one subject of the run's capture whose newest placement set has it; names
+    that several subjects have are left out. For decisions that name no subject."""
+    found: dict[str, set[str]] = {}
+    for subject, name in conn.execute(
+            "SELECT s.id, m.marker_name FROM detection_runs d JOIN capture_subjects s ON s.capture_id = d.shot_id"
+            " JOIN marker_placement_sets p ON p.subject_id = s.id JOIN marker_placements m ON m.set_id = p.id"
+            " WHERE d.id = ? AND s.deleted = 0 AND p.rowid = (SELECT rowid FROM marker_placement_sets"
+            "  WHERE subject_id = s.id ORDER BY created_at DESC, rowid DESC LIMIT 1)", (detection_run_id,)):
+        found.setdefault(name, set()).add(subject)
+    return {name: next(iter(who)) for name, who in found.items() if len(who) == 1}
 
 
 def write_rules(conn: sqlite3.Connection, rules: list[Rule], path) -> None:

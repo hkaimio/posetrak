@@ -23,7 +23,9 @@ the edits made to it. Edits are stored per trial (posetrak.markers.review). "Ass
 with the numbered likely slots (:func:`likely_slots`), followed by every slot under its bone.
 
 Dragging in the ruler makes a time range to learn from or to score against; right-click a range
-in the ruler to delete it. The table under the dope sheet gives the progress per range and camera,
+in the ruler to delete it. The menu of a learn range also marks the rest of the camera in it as
+not a marker: every tracklet lying wholly inside with no part decided, except those proposed for the
+subject or subjects chosen (the entry says how many); in bulk and as one action. The table under the dope sheet gives the progress per range and camera,
 and clicking a cell goes to its first undecided tracklet. Inside a score range the proposals are
 those of the set pinned on it and "accept all high" does nothing (posetrak.markers.ranges).
 
@@ -82,7 +84,7 @@ Keys:
     S       split at the playhead
     W       split off the stretch that may be another dot and assign it there
     U       next undecided tracklet (or part) without a slot in the focused camera
-    Delete  not a marker
+    Delete  not a marker; with several selected, all of the undecided ones
     O       marker of another subject
     P       play the selected tracklet or part in a loop; again to stop
     Ctrl+Z  undo
@@ -93,6 +95,11 @@ U walks every undecided part without a slot, of all groups, of the focused camer
 start time (then tracklet number) from the selected one, or from the playhead where none is
 selected, and starts over after the last. It leaves the walk of N, M and C where it was. With
 Delete it marks false detections one after another without the mouse.
+
+Several parts are selected at once by dragging a box over the bars (every part whose bar the box
+touches), and Ctrl+click adds or removes one. Delete then marks the undecided ones as not a marker,
+in bulk and as one action; decided ones and those with time in a score range are left, and the
+line under the view says how many. The other keys act on a single selection only.
 
 Deciding leaves the selection and the playhead where they are, so that the decision can be
 checked on the frames around it; N, M and C move on.
@@ -112,6 +119,7 @@ import traceback
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -721,6 +729,45 @@ class ReviewData:
         self._as_one_action(start)
         return len(found), left
 
+    def reject_parts(self, found: list) -> tuple[int, int, int]:
+        """Decide the undecided of the (tracklet, part) pairs *found* as not a marker, in bulk and
+        as one action; returns how many were marked, and how many were left because they are
+        decided already or have time in a score range."""
+        marked = done = scored = 0
+        start = len(self.undo)
+        for t, part in found:
+            if part not in self.parts_of(t):               # split or joined since it was picked
+                continue
+            if self.decided(t, part):
+                done += 1
+            elif self.in_score_range(t, part):
+                scored += 1
+            else:
+                self.decide(t, part, "reject", None, "bulk")
+                marked += 1
+        self._as_one_action(start)
+        return marked, done, scored
+
+    def spared_by(self) -> dict:
+        """subject id -> name of the subjects whose proposals :meth:`rest_parts` can spare."""
+        return self.subject_names or {self.subject_id: "a slot"}
+
+    def rest_parts(self, cam: str, span: Range, spared: set) -> list:
+        """The (tracklet, part) pairs of the camera's tracklets that lie wholly inside *span*, have
+        no part decided and are not proposed, on screen or by the last refit, on a slot of one of
+        the *spared* subjects."""
+        found = []
+        for t in self.tracklets[cam].values():
+            if not (span.time_start_s <= self.time_of(cam, t.first_frame)
+                    and self.time_of(cam, t.last_frame + 1) <= span.time_end_s):
+                continue
+            pending = None if self.refit is None else self.refit.proposals.get((cam, t.tracklet_id))
+            slots = {t.proposal.slot, None if pending is None else pending.slot} - {None}
+            parts_ = self.parts_of(t)
+            if not any(self.subject_of(s) in spared for s in slots) and not any(self.decided(t, p) for p in parts_):
+                found += [(t, p) for p in parts_]
+        return found
+
     def assign_cluster(self, cluster: int, slot: str, looked_at: Tracklet) -> int:
         """Assign the undecided parts of a cluster's tracklets to *slot* as one action, those of
         *looked_at* as decided by itself and the others in bulk; parts in score ranges are left.
@@ -939,6 +986,9 @@ class DopeSheet(QWidget):
     def __init__(self, data: ReviewData) -> None:
         super().__init__()
         self._drag: tuple[float, float] | None = None     # times of a range being dragged out in the ruler
+        self._box: tuple[QPointF, QPointF] | None = None  # corners of a selection box being dragged out
+        # (tracklet id, part) -> tracklet: several parts selected at once; there is no selection then
+        self.marked: dict[tuple[int, tuple[int, int]], Tracklet] = {}
         self.data, self.camera = data, None
         self.collapsed: set[str] = {NEAR, FAR, UNSEEN, CLUTTER, OTHER}
         self.show_none = True
@@ -959,6 +1009,7 @@ class DopeSheet(QWidget):
 
     def set_camera(self, cam: str) -> None:
         self.camera = cam
+        self.marked, self._box = {}, None
         starts = [self.data.time_of(cam, t.first_frame) for t in self.data.tracklets[cam].values()]
         self.t_left = min(starts) - 0.5 if starts else 0.0
         self._build_rows()
@@ -1090,7 +1141,7 @@ class DopeSheet(QWidget):
                 rect = QRectF(max(x0, LABEL_W), y + 2, max(x1 - max(x0, LABEL_W), 3.0), ROW_H - 4)
                 colour = EDIT_COLOUR if origin == "edit" else PROPOSAL_COLOURS[t.proposal.confidence]
                 p.setBrush(QBrush(QColor(colour)))
-                if part == chosen:
+                if part == chosen or (t.tracklet_id, part) in self.marked:
                     p.setPen(QPen(QColor("#ffe040"), 2))
                 elif self.data.decisions(t, part):
                     p.setPen(QPen(QColor("#ffffff"), 2))
@@ -1116,7 +1167,7 @@ class DopeSheet(QWidget):
                         for x, cut in ((xa, stretch[0] > t.first_frame), (xb, stretch[1] < t.last_frame)):
                             if cut and rect.left() < x < rect.right():
                                 p.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
-                self._hits.append((rect, t))
+                self._hits.append((rect, t, part))
         for slot, ta, tb in self._dups:           # two tracklets claim one slot at once
             row = self._row_of(slot)
             if row is None:
@@ -1157,6 +1208,10 @@ class DopeSheet(QWidget):
         x = self.x_of(self.playhead)
         if x >= LABEL_W:
             p.setPen(QPen(QColor("#ff5050"), 1)); p.drawLine(int(x), 0, int(x), self.height())
+        if self._box is not None:
+            p.setPen(QPen(QColor("#ffe040"), 1, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(*self._box).normalized())
 
     def event(self, e) -> bool:
         if e.type() == QEvent.ToolTip:
@@ -1176,11 +1231,15 @@ class DopeSheet(QWidget):
             return None
         return self.data.part_at(self.selection, self.data.frame_at(self.camera, self.playhead))
 
-    def _tracklet_at(self, pos) -> Tracklet | None:
-        for rect, t in reversed(self._hits):
+    def _hit_at(self, pos) -> tuple[Tracklet, tuple[int, int]] | None:
+        for rect, t, part in reversed(self._hits):
             if rect.contains(QPointF(pos)):
-                return t
+                return t, part
         return None
+
+    def _tracklet_at(self, pos) -> Tracklet | None:
+        hit = self._hit_at(pos)
+        return None if hit is None else hit[0]
 
     def mousePressEvent(self, e) -> None:
         pos = e.position().toPoint()
@@ -1210,23 +1269,53 @@ class DopeSheet(QWidget):
                 self.collapsed ^= {heading}
                 self._build_rows(); self.update()
             return
-        if pos.x() >= LABEL_W:
-            self.time_picked.emit(max(self.t_of(pos.x()), 0.0))
+        if e.modifiers() & Qt.ControlModifier:
+            if (hit := self._hit_at(pos)) is not None:
+                self._toggle(*hit)
+            return
+        self._box = (e.position(), e.position())
+        self.time_picked.emit(max(self.t_of(pos.x()), 0.0))
         if t is not None:                              # after the time: the part clicked is selected
             self.select(t)
+        elif self.marked:
+            self.select(None)
+
+    def _toggle(self, t: Tracklet, part: tuple[int, int]) -> None:
+        """Add the part to the several selected, or take it out; a single selection joins them."""
+        marked = dict(self.marked)
+        if self.selection is not None:
+            chosen = self.chosen_part()
+            marked[self.selection.tracklet_id, chosen] = self.selection
+        if marked.pop((t.tracklet_id, part), None) is None:
+            marked[t.tracklet_id, part] = t
+        self.mark(marked)
+
+    def mark(self, marked: dict) -> None:
+        """Select several parts at once, as :attr:`marked` holds them."""
+        self.selection, self.marked = None, marked
+        self.selected.emit(None)
+        self.update()
 
     def mouseMoveEvent(self, e) -> None:
+        if self._box is not None:
+            self._box = (self._box[0], QPointF(max(e.position().x(), LABEL_W), max(e.position().y(), RULER_H)))
+            self.update()
         if self._drag:
             self._drag = (self._drag[0], max(self.t_of(max(e.position().x(), LABEL_W)), 0.0))
             self.update()
 
     def mouseReleaseEvent(self, e) -> None:
+        box, self._box = self._box, None
+        if box is not None and (box[1] - box[0]).manhattanLength() >= 6:     # anything shorter is a click
+            area = QRectF(*box).normalized().adjusted(0, 0, 1, 1)      # a straight drag has an area too
+            self.mark({(t.tracklet_id, part): t for rect, t, part in self._hits if rect.intersects(area)})
         drag, self._drag = self._drag, None
         if drag and abs(drag[1] - drag[0]) * self.px_per_s >= 6:      # anything shorter is a click
             self.range_dragged.emit(round(min(drag), 2), round(max(drag), 2), e.globalPosition().toPoint())
         self.update()
 
     def select(self, t: Tracklet | None) -> None:
+        self.marked = {}
         self.selection = t
         self.selected.emit(t)
         self.update()
@@ -1506,6 +1595,7 @@ class ReviewWindow(QMainWindow):
                 box.toggled.connect(lambda on, subject=subject: self._show_subject(subject, on))
                 bar.insertWidget(bar.count() - 1, box)
         self.hint, self.status = QLabel(), QLabel()
+        self.notice = ""                              # what the last action on several parts did
         self.hint.setWordWrap(True)
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1622,6 +1712,7 @@ class ReviewWindow(QMainWindow):
 
     def _selected(self, t: Tracklet | None) -> None:
         self.play_timer.stop()
+        self.notice = ""
         self._hold(t)
         if t is not None:
             part = self.sheet.chosen_part()
@@ -1676,7 +1767,13 @@ class ReviewWindow(QMainWindow):
     def _refresh_hint(self) -> None:
         target = self._target()
         if target is None:
-            self.hint.setText("")
+            marked = self.sheet.marked
+            if marked:
+                done = sum(self.data.decided(t, part) for (_, part), t in marked.items())
+                self.hint.setText(f"{len(marked)} selected, {done} of them decided already     Delete: mark the "
+                                  "undecided as not a marker     Ctrl+click: add or remove one     click: select one")
+            else:
+                self.hint.setText(self.notice or "Drag a box over bars, or Ctrl+click them, to select several.")
             return
         t, part = target
         found = self.data.parts_of(t)
@@ -2019,8 +2116,30 @@ class ReviewWindow(QMainWindow):
             return
         self._changed()
 
+    def rest_menu(self, menu: QMenu, r: Range) -> QMenu:
+        """Offer to mark what is left of the camera in the learn range *r*, sparing the proposals of
+        one or more subjects; each entry says how many tracklets it marks."""
+        names = self.data.spared_by()
+        sub = menu.addMenu(f"Mark the rest of {self.camera_box.currentText()} in range {r.name} as not a marker")
+        for n in range(1, len(names) + 1):
+            for spared in combinations(names, n):
+                count = len({t.tracklet_id for t, _ in self.data.rest_parts(self.camera, r, set(spared))})
+                action = sub.addAction(
+                    f"{count} tracklets: all undecided ones wholly inside, except those proposed for "
+                    + " or ".join(names[s] for s in spared),
+                    lambda spared=set(spared): self.mark_rest(r, spared))
+                action.setEnabled(count > 0)
+        return sub
+
+    def mark_rest(self, r: Range, spared: set) -> None:
+        found = self.data.rest_parts(self.camera, r, spared)
+        self.sheet.mark({(t.tracklet_id, part): t for t, part in found})
+        self.reject_marked()
+
     def range_menu(self, r: Range, pos) -> None:
         menu = QMenu(self)
+        if r.role == "learn":
+            self.rest_menu(menu, r)
         delete = menu.addAction(f"Delete range {r.name} ({r.role}); decisions stay")
         if menu.exec(pos) is delete:
             self.data.remove_range(r.id)
@@ -2121,7 +2240,22 @@ class ReviewWindow(QMainWindow):
         self._show(start + (self.play_clock.elapsed() / 1000.0) % max(end - start, 1e-3))
 
     def reject_selected(self) -> None:
-        self._decide_selected("reject")
+        if self.sheet.marked:
+            self.reject_marked()
+        else:
+            self._decide_selected("reject")
+
+    def reject_marked(self) -> None:
+        marked, done, scored = self.data.reject_parts([(t, part) for (_, part), t in self.sheet.marked.items()])
+        self.sheet.marked = {}
+        self.notice = (f"Marked {marked} as not a marker" + (" (Ctrl+Z undoes all of them)." if marked else ".")
+                       + (f" {done} decided already were left as they are." if done else "")
+                       + (f" {scored} in score ranges were left." if scored else ""))
+        if marked:
+            self._changed()
+        else:
+            self.sheet.update()
+            self._refresh_hint()
 
     def other_selected(self) -> None:
         self._decide_selected("other")
@@ -2140,6 +2274,7 @@ class ReviewWindow(QMainWindow):
 
     def undo(self) -> None:
         self.play_timer.stop()
+        self.notice = ""
         flags_only = bool(self.data.undo) and all(a in ("dismiss", "restore") for a, _ in self.data.undo[-1])
         if self.data.undo_last():
             self._flags_changed() if flags_only else self._changed()

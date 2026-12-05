@@ -459,8 +459,11 @@ behind, are mostly not far from everything: of 207 tracklets one reviewer marked
 and an object, two cameras holding nearly all, 151 carried a slot proposal in a pass without those decisions,
 52 were near a slot and 2 far. They sit a few pixels inside the mask edge, where real markers also appear, so
 the mask is no rule for them. They are marked one by one from the keyboard: U goes to the next undecided
-tracklet without a slot of the camera, in order of start time, and Delete marks it. Marking many at once needs
-a selection of several tracklets (a box dragged over the sheet), which is not built.
+tracklet without a slot of the camera, in order of start time, and Delete marks it. Many are marked at once
+by dragging a box over their bars on the sheet (Ctrl+click adds or removes one) and Delete: the undecided
+ones are marked as bulk decisions with one undo; decided ones and those in score ranges are left and counted.
+The menu of a learn range marks what is left over after the real markers are accepted: every tracklet of the
+camera wholly inside it with no part decided, except those proposed for a chosen subject, as one bulk action.
 
 Assigning a cluster records the tracklet it was invoked on as decided by itself, so that it places
 the slot (3.4), and the others as bulk decisions. Bulk marking and cluster assignment leave parts

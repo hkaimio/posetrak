@@ -24,7 +24,10 @@ import numpy as np
 
 from app.pose.db_cache import DOT_REGION_TYPE, KP_CANDIDATES_REGION
 from posetrak.db.observation_merge import (
+    edit_fits,
+    full_width,
     infer_body_width,
+    widen,
     merge_observation_sources,
     pad_to_common_width,
     refined_indices,
@@ -98,7 +101,7 @@ def read_timeline_status(
     refined_by_frame: dict[int, frozenset[int]] = {}
     for frame, rows in by_frame_rows.items():
         merged = merge_observation_sources(rows, default_width=default_width)
-        obs_by_frame[frame] = merged if merged is not None else rows[0][1]
+        obs_by_frame[frame] = widen(merged if merged is not None else rows[0][1], full_width(default_width or 0))
         refined_by_frame[frame] = refined_indices(rows)
     pad_to_common_width(obs_by_frame)
 
@@ -109,7 +112,7 @@ def read_timeline_status(
     if obs_by_frame:
         n_kp = next(iter(obs_by_frame.values())).shape[0]
     else:
-        n_kp = next(iter(edits.values()))[0].shape[0]
+        n_kp = full_width(next(iter(edits.values()))[0].shape[0])
 
     seg_available = (
         shot_video_id is not None and seg_run_id is not None and track_id_by_frame is not None
@@ -143,8 +146,8 @@ def read_timeline_status(
         edit = edits.get(frame)
         if edit is not None:
             edit_kp, mask = edit
-            if edit_kp.shape[0] == n_kp:
-                for i in range(n_kp):
+            if edit_fits(edit_kp.shape[0], n_kp):
+                for i in range(min(n_kp, edit_kp.shape[0])):
                     byte_idx, bit_idx = divmod(i, 8)
                     if byte_idx < len(mask) and (mask[byte_idx] >> bit_idx) & 1:
                         status[i] = STATUS_GREY if edit_kp[i, 2] != 0.0 else STATUS_BLUE

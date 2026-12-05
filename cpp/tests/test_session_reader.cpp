@@ -776,8 +776,8 @@ static void create_fixture_db() {
                          "', '" + model + "')");
         }
     };
-    for (char const* id :
-         {"seq_soma", "seq_soma_bare", "seq_coco_manifest", "seq_unbound", "seq_kpc"})
+    for (char const* id : {"seq_soma", "seq_soma_bare", "seq_soma_body_edit", "seq_soma_wide_edit",
+                           "seq_coco_manifest", "seq_unbound", "seq_kpc"})
         exec_sql(db, std::string("INSERT INTO pose_observation_sequences "
                                  "(id,shot_id,sync_config_id,time_start_s,time_end_s) "
                                  "VALUES ('") +
@@ -790,6 +790,37 @@ static void create_fixture_db() {
         {{14, "soma77:LeftHand"}, {15, "soma77:LeftHandThumb1"}, {19, "soma77:LeftHandIndex1"}});
     insert_manifest("seq_soma", "hand_l", 21, "hand21",
                     {{0, "hand21:left_hand_root"}, {5, "hand21:left_index_1"}});
+    // SOMA body and left-hand rows with an edit as wide as the body, and with one covering both
+    // hands although the frame has no right-hand row.
+    auto insert_soma_edit = [&](std::string const& seq, int n, std::vector<int> const& rejected,
+                                std::vector<int> const& placed) {
+        insert_blob_row(seq, "body", 77, 1000.f, 500.f);
+        insert_blob_row(seq, "hand_l", 21, 2000.f, 600.f);
+        insert_manifest(seq, "body", 77, "soma77",
+                        {{14, "soma77:LeftHand"}, {19, "soma77:LeftHandIndex1"}});
+        insert_manifest(seq, "hand_l", 21, "hand21", {{0, "hand21:left_hand_root"}});
+        insert_manifest(seq, "hand_r", 21, "hand21", {{5, "hand21:left_index_1"}});
+        std::vector<float> kps(static_cast<size_t>(n) * 3, 0.f);
+        std::vector<uint8_t> mask(static_cast<size_t>((n + 7) / 8), 0);
+        auto flag = [&](int i) { mask[i / 8] |= static_cast<uint8_t>(1u << (i % 8)); };
+        for (int i : rejected) {
+            flag(i);
+            kps[static_cast<size_t>(i) * 3 + 2] = 1.f;
+        }
+        for (int i : placed) {
+            flag(i);
+            kps[static_cast<size_t>(i) * 3] = 3000.f + static_cast<float>(i);
+        }
+        bind_and_step(db,
+                      ("INSERT INTO pose_observation_edits "
+                       "(id, sequence_id, camera_instance_id, video_frame, kp_blob, kp_mask) "
+                       "VALUES ('edit_" +
+                       seq + "', '" + seq + "', 'inst1', 0, ?, ?)")
+                          .c_str(),
+                      encode_float32_blob(kps), mask);
+    };
+    insert_soma_edit("seq_soma_body_edit", 77, {14}, {19});
+    insert_soma_edit("seq_soma_wide_edit", 119, {14}, {98 + 5});
     // SOMA names written before landmarks were model-qualified.
     insert_blob_row("seq_soma_bare", "body", 20, 1000.f, 500.f);
     insert_manifest("seq_soma_bare", "body", 20, "soma77", {{14, "LeftHand"}});
@@ -1619,6 +1650,27 @@ TEST_CASE("Refined hand rows of a SOMA sequence bind through their own manifest"
 
     CHECK(xs.at("hand_l_root") == Catch::Approx(2000.0));
     CHECK(xs.at("hand_l_index") == Catch::Approx(2005.0));
+}
+
+TEST_CASE("Edits of a SOMA sequence apply whether or not they cover the hands",
+          "[session_reader][pose_model]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+    auto skeleton = make_dual_set_skeleton();
+    auto load = [&](std::string const& seq) {
+        auto cameras = reader.load_cameras_for_sequence(seq);
+        return x_by_marker(reader.load_observations(seq, cameras, skeleton, 0.1, 0), skeleton);
+    };
+
+    auto body = load("seq_soma_body_edit");
+    CHECK(body.count("LeftHand") == 0);
+    CHECK(body.at("LeftHandIndex1") == Catch::Approx(3019.0));
+    CHECK(body.at("hand_l_root") == Catch::Approx(2000.0));
+
+    auto wide = load("seq_soma_wide_edit");
+    CHECK(wide.count("LeftHand") == 0);
+    CHECK(wide.at("LeftHandIndex1") == Catch::Approx(1019.0));
+    CHECK(wide.at("hand_l_index") == Catch::Approx(3103.0));  // placed on the absent right hand row
 }
 
 TEST_CASE("A bare SOMA manifest name binds the model-qualified landmark",

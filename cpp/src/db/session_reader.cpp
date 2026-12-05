@@ -1445,6 +1445,8 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     // Full COCO-133 layout width: the size of a primary row that is absent from a (camera, frame)
     // group of a sequence without a primary manifest.
     constexpr int kFullBodyNKp = 133;
+    // Width of a SOMA-77 primary row, which the hand rows are appended to.
+    constexpr int kSomaNKp = 77;
     auto coco_base = [&](int layer) {
         return layer == kHandLeftLayer    ? kHandBaseIdxLeft
                : layer == kHandRightLayer ? kHandBaseIdxRight
@@ -1866,10 +1868,38 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                 auto edit_frame_it = edit_inst_it->second.find(group_frame);
                 if (edit_frame_it != edit_inst_it->second.end()) {
                     active_edit = &edit_frame_it->second;
-                    db::apply_keypoint_edits(merged, active_edit->kp_blob.data(),
-                                             static_cast<int>(active_edit->kp_blob.size()),
-                                             active_edit->mask.data(),
-                                             static_cast<int>(active_edit->mask.size()));
+                    // A SOMA-77 sequence holds edits as wide as the body, the body and one hand,
+                    // or the body and both hands, and a frame's merged array is only as wide as
+                    // its rows. All are prefixes of one layout: the narrower of the two grows.
+                    auto const is_soma_width = [&](int n) {
+                        return n == kSomaNKp || n == kSomaNKp + kHandNKp ||
+                               n == kSomaNKp + 2 * kHandNKp;
+                    };
+                    int const edit_n =
+                        static_cast<int>(active_edit->kp_blob.size() / (3 * sizeof(float)));
+                    std::vector<uint8_t> kp_blob = active_edit->kp_blob;
+                    std::vector<uint8_t> mask = active_edit->mask;
+                    if (primary_width == kSomaNKp && is_soma_width(edit_n)) {
+                        size_t const width = std::max(merged.size(), static_cast<size_t>(edit_n));
+                        merged.resize(width);
+                        merged_crop_scale.resize(width, base_crop_scale);
+                        slot_marker.resize(width);
+                        // An edit can place a hand keypoint on a frame without that hand's row.
+                        for (int k = kSomaNKp; k < edit_n; ++k) {
+                            int const layer =
+                                k < kSomaNKp + kHandNKp ? kHandLeftLayer : kHandRightLayer;
+                            if (!slot_marker[static_cast<size_t>(k)] &&
+                                bindings[layer].has_manifest &&
+                                db::is_kp_edited(mask.data(), static_cast<int>(mask.size()), k))
+                                slot_marker[static_cast<size_t>(k)] =
+                                    resolve_marker_idx(layer, (k - kSomaNKp) % kHandNKp);
+                        }
+                        kp_blob.resize(width * 3 * sizeof(float), 0);
+                        mask.resize((width + 7) / 8, 0);
+                    }
+                    db::apply_keypoint_edits(merged, kp_blob.data(),
+                                             static_cast<int>(kp_blob.size()), mask.data(),
+                                             static_cast<int>(mask.size()));
                 }
             }
         }

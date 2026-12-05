@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from app.pose.colors import person_color
+from posetrak.detection.pose_models import SOMA77
 
 # COCO 17-keypoint skeleton connections used for stick-figure drawing.
 # For models with more keypoints (e.g. COCO133) the extra keypoints are drawn
@@ -22,6 +23,13 @@ _BODY_SKELETON = [
     (5, 11), (6, 12), (11, 12),
     (11, 13), (13, 15), (12, 14), (14, 16),
 ]
+
+def edges_for(n_kp: int):
+    """The lines of a detection row *n_kp* keypoints wide: SOMA-77's own tree, else the COCO body."""
+    if n_kp == len(SOMA77.keypoint_names):
+        return [(parent, child) for child, parent in enumerate(SOMA77.parents) if parent >= 0]
+    return _BODY_SKELETON
+
 
 _MIN_CROP_PX = 4     # minimum crop dimension after clamping
 _CONF_HIGH = 0.5
@@ -133,7 +141,7 @@ def draw_skeleton_on_crop(
     n_kp = keypoints.shape[0]
 
     # Draw body skeleton connections (COCO-17 subset)
-    for a, b in _BODY_SKELETON:
+    for a, b in edges_for(n_kp):
         if a >= n_kp or b >= n_kp:
             continue
         if keypoints[a, 2] < _CONF_MED or keypoints[b, 2] < _CONF_MED:
@@ -168,7 +176,7 @@ def draw_skeleton_qt(
     offset_x: float,
     offset_y: float,
     scale: float,
-    edges=_BODY_SKELETON,
+    edges=None,
 ) -> None:
     """Draw skeleton keypoints and connections using Qt's QPainter.
 
@@ -198,7 +206,7 @@ def draw_skeleton_qt(
     # Skeleton connections
     painter.setPen(QPen(QColor(255, 255, 255, 160), 1))
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    for a, b in edges:
+    for a, b in edges_for(kp.shape[0]) if edges is None else edges:
         if a >= n_kp or b >= n_kp:
             continue
         if kp[a, 2] < _CONF_MED or kp[b, 2] < _CONF_MED:

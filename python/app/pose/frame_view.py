@@ -30,6 +30,7 @@ from app.setup.camera_cell import CameraCell
 from app.setup.db_context import SyncTable
 from app.pose.colors import UNASSIGNED_COLOR, person_color
 from app.pose.db_cache import read_detections_for_run, read_keypoints_for_run
+from app.pose.person_preview import edges_for
 
 
 class _ComboBox(QComboBox):
@@ -145,7 +146,8 @@ class SkeletonDetectionOverlay:
     ) -> None:
         n_kp = kp.shape[0]
         painter.setPen(QPen(QColor(255, 255, 255, 160), 1))
-        for a, b in self._edges:
+        # the default edges fit the COCO layouts; another layout is told by its width
+        for a, b in edges_for(n_kp) if self._edges is COCO_SKELETON else self._edges:
             if a >= n_kp or b >= n_kp:
                 continue
             if kp[a, 2] < 0.1 or kp[b, 2] < 0.1:

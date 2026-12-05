@@ -1,0 +1,1456 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Video-based multi-camera skeletal motion capture">
+      
+      
+      
+        <link rel="canonical" href="https://hkaimio.github.io/posetrak/architecture/observed-wand-admission/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Wand timing qualification, storage and selection - Posetrak</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/video-embed.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Wand timing qualification, storage and selection - Posetrak">
+  <meta property="og:description" content="Video-based multi-camera skeletal motion capture">
+  <meta property="og:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+  <meta property="og:url" content="https://hkaimio.github.io/posetrak/architecture/observed-wand-admission/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wand timing qualification, storage and selection - Posetrak">
+  <meta name="twitter:description" content="Video-based multi-camera skeletal motion capture">
+  <meta name="twitter:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#wand-timing-qualification-storage-and-selection" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Posetrak" class="md-header__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Posetrak
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Wand timing qualification, storage and selection
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Posetrak" class="md-nav__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    Posetrak
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tutorial1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial: tracking a capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/first-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/camera-intrinsics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Camera intrinsics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/extrinsics-calibration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extrinsics calibration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/synchronizing-videos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synchronizing videos
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/segmentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmenting multi-person scenes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/pose-models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pose models and licences
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/analyzing-poses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Analyzing poses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tracking-troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tracking & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/marker-based-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Marker-based capture (command line)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/retargeting-blender/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retargeting to Blender
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cpp-tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    C++ tracker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../data-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../algorithms/ukf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UKF algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../skeleton-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skeleton format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../state-vector-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State vector format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sync-metadata-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync metadata format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/hkaimio/posetrak/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#measurement-rejection-versus-clock-rejection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measurement rejection versus clock rejection
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#producer-computed-clock-validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Producer-computed clock validation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#persistence-and-selection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Persistence and selection
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#requalification-and-legacy-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Requalification and legacy history
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#transfer-and-cleanup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transfer and cleanup
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/hkaimio/posetrak/edit/main/docs/architecture/observed-wand-admission.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="wand-timing-qualification-storage-and-selection">Wand timing qualification, storage and selection<a class="headerlink" href="#wand-timing-qualification-storage-and-selection" title="Permanent link">&para;</a></h1>
+<p>The decoder publishes an immutable diagnostic candidate. Qualification is a
+separate, versioned record referencing that candidate. It never rewrites candidate
+admission, clock parameters, observed-support gates or Python/C++ timing semantics.
+Every candidate frame carries a time and one of three support labels: <code>observed</code>,
+<code>predicted</code> or <code>unqualified</code>. Locally contradictory frames remain unqualified.</p>
+<h2 id="measurement-rejection-versus-clock-rejection">Measurement rejection versus clock rejection<a class="headerlink" href="#measurement-rejection-versus-clock-rejection" title="Permanent link">&para;</a></h2>
+<p>A missing or rejected optical measurement is not, by itself, a claim that a camera
+clock is invalid. Qualification records each camera and native PTS domain:</p>
+<ul>
+<li><strong>Clean:</strong> an already validated fine clock, with no contradictory observation
+  requiring an exception. Missing/unselected/no-usable-phase frames can receive
+  predicted support only inside the measured held-out envelope; otherwise their
+  candidate time remains unqualified.</li>
+<li><strong>Local rejection:</strong> contradictory measurements are excluded and a stored
+  removal/refit check supports the remaining clock, independent PRBS acquisitions
+  support its epoch, and the held-out camera comparisons remain connected.</li>
+<li><strong>Insufficient calibration:</strong> no recoverable calibration/fine clock. The camera
+  cannot contribute to a selected required-camera group.</li>
+<li><strong>Unresolved clock/epoch contradiction:</strong> ambiguous or coarse-only timing,
+  unstable/wrong-cycle recalibration, incompatible epoch/reference, or insufficient
+  validation evidence. Explicit reasons distinguish missing proof from an observed
+  contradiction. The domain remains blocked.</li>
+</ul>
+<p>All required cameras must be usable. A held-out comparison graph must connect at
+least three requested cameras; a clique is not required. Edges retain the existing
+requirements: at least thirty matched held-out observed frames spanning three
+seconds, with raw pair differences within the sum of the unchanged 1 ms per-side
+observed gates. Overlapping camera time domains, absent common observed support,
+unknown epoch compatibility, coarse-only domains and disconnected graphs refuse.
+The graph must remain connected for both the original evidence and the diagnostic
+removal/refit evidence; per-camera fine summaries alone cannot replace this check.</p>
+<p>The current qualification has three outcomes:</p>
+<ul>
+<li><code>ready</code>: no unresolved issue and no local contradictory-observation exception.</li>
+<li><code>partial</code>: the required clocks are usable, the comparison graph is connected,
+  common observed support exists, and locally contradictory exclusions were
+  validated. Selection needs an additional acknowledgement of unsupported intervals.</li>
+<li><code>needs-attention</code>: anything blocking those requirements. It cannot be selected,
+  regardless of acknowledgements.</li>
+</ul>
+<p><code>ready</code> does not mean every frame in an entire video has a direct measurement.
+Coverage gaps can carry a predicted candidate time inside explicit per-camera
+limits. <code>partial</code> highlights validated local contradictions rather than silently
+making those observations usable. Qualification reports counts and longest runs
+for each support kind, the largest span without an observed anchor, and each
+predicted interval's distance/gap limits and evidence label. Only unqualified
+intervals are listed as exclusions. Common comparison spans still use held-out
+observed frames and end at observed frame centres; prediction does not create
+graph edges or extend those spans.</p>
+<p>Prediction limits use the maximum absolute held-out optical residual against the
+existing 1 ms observed-tier criterion. Interpolation requires both nearest-anchor
+distance and bracket-gap limits; a held-out gap wider than the six-second analysis
+window is not used as blind-gap evidence. Before/after extrapolation is tested
+separately from held-out endpoint samples and is capped at the largest distance
+actually supported, never beyond the approximately 18-second endpoint-refit
+evidence. Missing endpoint evidence means no extrapolation support. These are
+image-model consistency limits, not physical timing uncertainty.</p>
+<h2 id="producer-computed-clock-validation">Producer-computed clock validation<a class="headerlink" href="#producer-computed-clock-validation" title="Permanent link">&para;</a></h2>
+<p>A contradictory domain requires an authenticated <code>clock-validation.json</code> sidecar
+and <code>video-NNN/clock-validation-evidence.npz</code> arrays. If absent, qualification names
+these missing fields and refuses the local exception. It never launches an
+optimizer, PRBS search or video decoder to manufacture missing proof.</p>
+<p>The optional <code>posetrak.analysis.wand_validation</code> producer can augment a copy of a
+completed bundle from its numeric traces, without reopening videos. It atomically
+publishes a new bundle directory, retains the original candidate/result/index/
+measurement bytes, and refuses existing destinations. The original bundle and
+stored configuration are not modified. The default capture analysis does not yet
+schedule this extra producer automatically.</p>
+<p>The sidecar schema is <code>posetrak.wand-clock-validation.v1</code>. It binds the candidate,
+request, original result, host sources, complete native indexes, original numeric
+evidence and authenticated trace-file digests. It contains the diagnostic refit
+result, separate refit arrays, frozen exclusion addresses and independent coarse
+acquisitions for the original temporal blocks and modeled faces.</p>
+<p>Two explicit producer methods are supported:</p>
+<ul>
+<li><code>drop-original-contradictory-training-frames-v1</code>: remove all original code-2
+  fitting frames across every face.</li>
+<li><code>drop-contradiction-neighborhood-training-frames-v1</code>: additionally remove fitting
+  observations within 0.25 s of those frames. This is a separately identified
+  stress/validation method, not an observed-support gate change.</li>
+</ul>
+<p>The exclusion decision uses original fitting roles and original rejection codes.
+Held-out contradictions cannot decide which fitting samples are removed. Held-out
+addresses, timestamps, roles and source/window identities cannot change. Every
+excluded fitting frame must be absent from the refit's shape/reliability evidence.
+The unchanged compiler validates the diagnostic refit against the same original
+request, sources, indexes, reference and algorithm checks. Its map is not selected
+or substituted for the original map.</p>
+<p>For a local exception, the original and diagnostic refit must remain fine-decoded,
+with at least thirty originally observed fitting frames that stay observed after
+refit over at least three seconds. The maximum unwrapped centre-row clock change
+over the native domain, plus half the absolute change in fitted full-image
+readout, must fit within the existing 1 ms observed tier. A 12 ms alias is never
+folded away. Ambiguous/unstable candidates are recorded even when their fine clock
+is refused. This is a model-stability criterion, not physical uncertainty.</p>
+<p>Independent cold PRBS acquisitions use original raw traces without selecting faces
+or frames by agreement with the new clock. Confident locks retain the existing
+acquisition thresholds: &gt;=24 symbols, agreement &gt;=0.9 and margin &gt;=0.1. Every
+confident lock must agree with the original clock across its block within the
+existing 8 ms full-code bank-join criterion, without modulo-12 folding. At least
+one confident fitting-block and one held-out-block lock are needed for the domain.
+Unqualified searches remain explicit and cannot be counted as agreement.
+An explicit epoch contradiction in a bank still blocks the domain.</p>
+<p>This numerical evidence is producer output, not a cryptographic or independent
+physical verification of the sensor. Sidecar hashes prevent stale/swapped
+artifacts from being reused; they do not turn an image fit into calibrated truth.
+The relative reference remains image-derived/unverified. Covariance and physical
+systematic uncertainty remain unknown, never zero.</p>
+<h2 id="persistence-and-selection">Persistence and selection<a class="headerlink" href="#persistence-and-selection" title="Permanent link">&para;</a></h2>
+<p><code>store_wand_candidate</code> authenticates bundle files, source hashes and current
+capture/camera/mode/intrinsics bindings. It calls validated transactional
+<code>import_time_map</code>. The normalized repository remains the only timing-map storage;
+there is no duplicated map JSON column. Store/import never selects.</p>
+<p>Session schema remains 78. No SQL migration, wire capability or reader change is
+needed. Existing <code>sync_wand_analyses</code> rows hold the versioned manifest and
+qualification, and <code>capture_sync_selections</code> remains an opt-in pointer that legacy
+automatic selection/readers do not consult. New records use
+<code>posetrak.wand-analysis-manifest.v2</code> and <code>posetrak.wand-qualification.v2</code> with policy
+<code>interval-tested-prediction-v2</code>. Loaders continue to accept legacy records.</p>
+<p><code>load_wand_analysis</code> returns qualification and the excluded interval list for
+inspection. <code>select_wand_candidate</code> always requires
+<code>accept_unknown_uncertainty=True</code>. A <code>partial</code> record additionally requires
+<code>accept_excluded_intervals=True</code>, explicitly acknowledging that the listed frames
+remain unsupported. A partial selection always returns a receipt containing the
+configuration ID, qualification ID, status and full excluded interval list. Ready
+selection retains its configuration-ID return unless <code>return_details=True</code> is
+requested. Needs-attention records always refuse.</p>
+<p>Selection re-qualifies from stored proof and rechecks every required source hash
+(for videos under <a href="../../roadmap/features/video-ingest-index/design/#verification-of-a-file-on-this-computer">file verification</a>),
+complete capture membership, camera/mode metadata, exact analyzed intrinsics and
+all artifact identities. No numeric decoder work is run. A mismatch in any camera
+or a missing acknowledgement leaves the previous selection untouched. Loading a
+normalized configuration or transferring an admitted record is media-free; a new
+selection requires current media and artifacts.</p>
+<h2 id="requalification-and-legacy-history">Requalification and legacy history<a class="headerlink" href="#requalification-and-legacy-history" title="Permanent link">&para;</a></h2>
+<p>An old <code>needs-attention</code> record is historical. It is never rewritten or implicitly
+promoted when the policy changes. <code>requalify_wand_candidate(session, old_id, bundle)</code>
+requires the exact same immutable candidate. It appends a new normalized config
+and qualification, embedding the prior qualification snapshot in the new manifest
+as portable provenance. The old row, old timing map and active pointer stay
+unchanged. A later explicit selection applies the two-acknowledgement rule.</p>
+<p>A legacy ready record remains loadable/selectable if current revalidation is
+still ready; its stored record is not rewritten. Legacy partial/attention records
+cannot acquire selection authority merely because a new policy exists.</p>
+<h2 id="transfer-and-cleanup">Transfer and cleanup<a class="headerlink" href="#transfer-and-cleanup" title="Permanent link">&para;</a></h2>
+<p>The manifest table participates in the schema-driven transfer closure. Active
+selection pointers are intentionally nonportable: import never selects or
+overwrites a destination selection. Public transfer preserves manifest,
+qualification, prior qualification snapshot, references, contributors and unknown
+uncertainty. Missing/conflicting dependencies refuse atomically.</p>
+<p><code>delete_wand_analysis</code> refuses configurations with consumers and requires explicit
+clearing of selected pointers. It removes unused config/companion rows
+transactionally, retaining externally owned bundle files and shared immutable
+ledgers/translations. Unrelated configurations are preserved.</p>
+<p>The <a href="../../roadmap/features/wand-timing-api-refinements/">timing API refinements</a> remain
+design-only. Frame-aligned prediction, physical uncertainty qualification and
+production consumer/UI integration are not implemented by this qualification rule.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://player.vimeo.com/api/player.js"></script>
+      
+        <script src="../../assets/video-embed.js"></script>
+      
+    
+  </body>
+</html>

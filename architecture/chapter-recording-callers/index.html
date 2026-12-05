@@ -1,0 +1,1715 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Video-based multi-camera skeletal motion capture">
+      
+      
+      
+        <link rel="canonical" href="https://hkaimio.github.io/posetrak/architecture/chapter-recording-callers/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Chapter recording caller inventory - Posetrak</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/video-embed.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Chapter recording caller inventory - Posetrak">
+  <meta property="og:description" content="Video-based multi-camera skeletal motion capture">
+  <meta property="og:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+  <meta property="og:url" content="https://hkaimio.github.io/posetrak/architecture/chapter-recording-callers/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Chapter recording caller inventory - Posetrak">
+  <meta name="twitter:description" content="Video-based multi-camera skeletal motion capture">
+  <meta name="twitter:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#chapter-recording-caller-inventory" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Posetrak" class="md-header__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Posetrak
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Chapter recording caller inventory
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Posetrak" class="md-nav__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    Posetrak
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tutorial1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial: tracking a capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/first-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/camera-intrinsics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Camera intrinsics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/extrinsics-calibration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extrinsics calibration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/synchronizing-videos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synchronizing videos
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/segmentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmenting multi-person scenes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/pose-models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pose models and licences
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/analyzing-poses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Analyzing poses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tracking-troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tracking & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/marker-based-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Marker-based capture (command line)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/retargeting-blender/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retargeting to Blender
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cpp-tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    C++ tracker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../data-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../algorithms/ukf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UKF algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../skeleton-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skeleton format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../state-vector-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State vector format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sync-metadata-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync metadata format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/hkaimio/posetrak/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/hkaimio/posetrak/edit/main/docs/architecture/chapter-recording-callers.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="chapter-recording-caller-inventory">Chapter recording caller inventory<a class="headerlink" href="#chapter-recording-caller-inventory" title="Permanent link">&para;</a></h1>
+<p>This is the production-path audit accompanying <a href="../virtual-camera-recordings/">the design</a>.
+Scope: Python app/posetrak and C++ src/include matches for video_frame, first_video_frame,
+CAP_PROP_POS_FRAMES/POS_MSEC, VideoCapture, time_to_frame, actual_fps, FrameDecoder,
+FrameReader, VideoFrames, iter_frames, frame_idx, get_timestamp and policy_video_id.
+The 107 matching paths below are not 107 required rewrites. New schema/repository/source
+modules and adjacent callers discovered during implementation must also be audited.
+In particular db/detection_producers.py, sync/job.py, C++ core/sync_job.hpp, db/transfer_plan.py
+and schema-documentation/drift-guard tests are additional mandatory integration points.</p>
+<p><strong>Adapt</strong> means the complete chapter-support delivery must change or route/guard the applicable path; it does not mean that work is already implemented.
+<strong>Carry/audit</strong> means retain opaque identity or tracker-step semantics and verify boundaries;
+do not blindly reinterpret every frame_idx as a camera ordinal. <strong>Defer/refuse</strong> means the
+full workflow remains unsupported for the new recording policy and must reject at entry,
+including shared widgets that otherwise offer a legacy per-file fallback. Existing single-file
+and legacy data retain their semantics.</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Scope and required treatment</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cpp/include/posetrak/core/camera.hpp</code></td>
+<td>Implemented: explicit recording selection, separate from policy_video_id; file-only diagnostic access refuses recording cameras.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/core/observation.hpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/db/result_writer.hpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/db/session_reader.hpp</code></td>
+<td>Implemented: explicit sequence jobs carry file or recording producers, checked camera-wide ordinals and component-window admission.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/filters/update_result.hpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/io/observation_loader.hpp</code></td>
+<td>File-only OpenPose interface. Recording cameras refuse its per-file clock access; camera-wide database observations use SessionReader.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/tracking/dot_assignment.hpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/tracking/keypoint_window_choice.hpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/tracking/multi_person_tracker.hpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/include/posetrak/tracking/tracker.hpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/core/camera.cpp</code></td>
+<td>Implemented: explicit file/recording owner; legacy timestamps and file serialization cannot reinterpret a recording.</td>
+</tr>
+<tr>
+<td><code>cpp/src/core/observation.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/db/result_writer.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/db/session_reader.cpp</code></td>
+<td>Implemented: validate parent/child sequence ownership once per job; all point types share the mapped camera-wide frame result and component window gate.</td>
+</tr>
+<tr>
+<td><code>cpp/src/db/sync_repository.cpp</code></td>
+<td>Implemented: explicit recording capability admission, immutable normalized manifest and selected proof validation.</td>
+</tr>
+<tr>
+<td><code>cpp/src/filters/ukf.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/io/observation_loader.cpp</code></td>
+<td>File-only OpenPose route; recording cameras reject per-file timing access. No chapter-local import is relabelled as a global observation.</td>
+</tr>
+<tr>
+<td><code>cpp/src/io/sync_loader.cpp</code></td>
+<td>File-only sync interface. Recording Camera serialization is refused; normalized recording policies load through SyncConfigRepository.</td>
+</tr>
+<tr>
+<td><code>cpp/src/tracking/dot_assignment.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/tracking/keypoint_choice_phase.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/tracking/keypoint_window_choice.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/tracking/multi_person_tracker.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/tracking/relative_observations.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>cpp/src/tracking/tracker.cpp</code></td>
+<td>Carry/audit: preserve observation global frame identity and checked integer bounds; tracker-step/output indices remain distinct. Ensure relative/history windows cannot cross unsupported components.</td>
+</tr>
+<tr>
+<td><code>python/app/analysis/cpp_vs_python_comparison.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/mcp/tools/coverage.py</code></td>
+<td>Carry/audit: tracker-step and sequence/camera/edit-frame reports preserve their existing opaque keys; they perform no native seek or FPS conversion. Body-labelled edit summaries are not the marker review UI.</td>
+</tr>
+<tr>
+<td><code>python/app/mcp/tools/workflow.py</code></td>
+<td>Carry metadata listing; person detection delegates to the existing guarded DetectionPipeline. No recording marker review or per-file clock fallback is added here.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/crop_editor.py</code></td>
+<td>Deferred body editor. Recording object marker edits use ObjectCropGridWidget and its validated sequence job, not this per-file editor.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/cutie_init_panel.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/cutie_worker.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/db_cache.py</code></td>
+<td>Carried and verified: observation/edit arrays retain sequence + camera + camera-wide ordinal keys under the validated immutable parent binding. Object review uses no legacy image cache.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/filmstrip_bar.py</code></td>
+<td>Not used by recording object review; its existing slider is retained. Body filmstrip workflows remain deferred.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/filmstrip_stitcher.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/finalise.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/frame_cache.py</code></td>
+<td>Not used by recording object review. Legacy per-file image-cache namespaces cannot receive recording IDs.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/frame_service.py</code></td>
+<td>Not used by recording object review; policy_video_reader uses the shared exact resolver instead of FPS-derived seeks.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/frame_view.py</code></td>
+<td>Deferred per-file pose preview; recording object views receive typed native replies in ObjectCropGridWidget.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/job_queue_runner.py</code></td>
+<td>Deferred Cutie queue. Recording object review never constructs these per-file jobs; the legacy person-view entry remains guarded.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/main.py</code></td>
+<td>Implemented marker worker route: explicit policy preflight and unique completed-camera progress. Deferred pose preview still loads legacy timing and cannot collapse a recording into one file.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/pose_worker.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/stitcher.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/stitcher_panel.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/timeline_status.py</code></td>
+<td>Deferred body timeline. Object review reports unsupported component windows before creating image readers.</td>
+</tr>
+<tr>
+<td><code>python/app/pose/wide_crop_cache.py</code></td>
+<td>Deferred body crop producer. Recording marker review copies exact native crops without this per-file cache.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/box_video.py</code></td>
+<td>Defer/refuse standalone video-calibration workflow until resolver-backed. Marker observation/DB calibration output may be consumed without reopening source files; no global ordinal passed to a local reader.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/db_context.py</code></td>
+<td>Existing automatic selection remains legacy-only. Recording object review loads an explicit persisted sequence job instead of collapsing chapters through SyncTable.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/extrinsics_solver.py</code></td>
+<td>Defer/refuse standalone video-calibration workflow until resolver-backed. Marker observation/DB calibration output may be consumed without reopening source files; no global ordinal passed to a local reader.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/frame_cache.py</code></td>
+<td>Not used by recording object review; typed uncached native requests preserve owner/index/view/crop identity.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/intrinsics_calib_dialog.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/led_sync.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/multi_video_scrubber.py</code></td>
+<td>Deferred legacy scrubber. The minimum recording review path uses the existing object grid and exact policy reader.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/page_extrinsics.py</code></td>
+<td>Deferred file/legacy extrinsics workflow; the delivered recording marker review is in the object grid.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/page_sync.py</code></td>
+<td>Existing file analysis/legacy selection UI; recording policy authoring and a qualified join producer remain deferred. No join is inferred from local point fits.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/pair_scrubber.py</code></td>
+<td>Deferred legacy pair scrubber; it is not constructed by recording object review.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/sync_solver.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/video_probe.py</code></td>
+<td>Carry/audit: probe metadata remains chapter-local and is not continuity proof or camera-wide FPS addressing.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/video_reader.py</code></td>
+<td>Legacy-only reader. Recording-bound object review routes to policy_video_reader.py before construction; no OpenCV/FPS seeking for recordings.</td>
+</tr>
+<tr>
+<td><code>python/app/setup/video_scrub_bar.py</code></td>
+<td>Deferred file scrubber; recording object review selects frames through its bound clock and existing time slider.</td>
+</tr>
+<tr>
+<td><code>python/app/ui/content_panels.py</code></td>
+<td>Implemented for recording-bound object marker review: native seek/crop, shared clock, generation-qualified replies and camera-wide edits. Person/body/Cutie/mask views remain refused for this format.</td>
+</tr>
+<tr>
+<td><code>python/app/ui/hand_redetect_worker.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/analysis/native_source.py</code></td>
+<td>Implemented lower layer: exact source-qualified native identities, shared by RecordingSource and the object policy reader.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/analysis/native_video.py</code></td>
+<td>Carried unchanged: local native decode identities and borrowed-image contract; recording composition does not rewrite PTS.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/analysis/optical_wand.py</code></td>
+<td>File-local producer adapter. A qualified recording-boundary producer remains deferred; only explicit producer-owned evidence can qualify a join.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/calibration/fiducial_markers.py</code></td>
+<td>Defer/refuse standalone video-calibration workflow until resolver-backed. Marker observation/DB calibration output may be consumed without reopening source files; no global ordinal passed to a local reader.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/calibration/marker_domain.py</code></td>
+<td>Defer/refuse standalone video-calibration workflow until resolver-backed. Marker observation/DB calibration output may be consumed without reopening source files; no global ordinal passed to a local reader.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/calibration/rigid_marker_body.py</code></td>
+<td>Defer/refuse standalone video-calibration workflow until resolver-backed. Marker observation/DB calibration output may be consumed without reopening source files; no global ordinal passed to a local reader.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/calibration/session_cameras.py</code></td>
+<td>Defer/refuse standalone video-calibration workflow until resolver-backed. Marker observation/DB calibration output may be consumed without reopening source files; no global ordinal passed to a local reader.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/calibration/video_marker_body.py</code></td>
+<td>Defer/refuse standalone video-calibration workflow until resolver-backed. Marker observation/DB calibration output may be consumed without reopening source files; no global ordinal passed to a local reader.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/cli/detect.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/cli/extrinsics_rig.py</code></td>
+<td>Defer/refuse standalone video-calibration workflow until resolver-backed. Marker observation/DB calibration output may be consumed without reopening source files; no global ordinal passed to a local reader.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/cli/session.py</code></td>
+<td>Carry metadata and session IDs; timing consumers delegate to their explicit repositories/loaders. Legacy observation/sync loaders refuse recording input rather than inventing a file clock.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/cli/video.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/db.py</code></td>
+<td>Implemented: seven-table normalized recording schema and owner-managed transactional migration; no new migration is needed for binding writers.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/finalise_policy_markers.py</code></td>
+<td>Implemented: atomic raw-local to camera-global mapping, immutable sequence parents and complete child verification.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/import_pose_json.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/import_session_yaml.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/import_sync_json.py</code></td>
+<td>Defer/refuse: legacy anchor/FPS addressing is not a recording clock; reject the recording format before arithmetic or import.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/load_session.py</code></td>
+<td>Carry 3D tracker-step results. Legacy Python sync/observation loaders explicitly refuse recording policies; recording marker observations use the native SessionReader route.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/object_marker_run.py</code></td>
+<td>Carried: existing run row and raw local keys. Policy marker processing registers complete child and recording parent proofs before raw publication.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/seg_revisions.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/sequence_dots.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/sync_repository.py</code></td>
+<td>Implemented: explicit recording format/capability admission with normalized immutable manifest and proof revalidation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/time_maps.py</code></td>
+<td>File-only child-clock codec retained. Recording composition is explicit in recording_policy.py and recording_clock.py; old configs keep their keys.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/timed_observations.py</code></td>
+<td>Implemented recording job loads for validation/review. The body reader explicitly refuses recording-bound jobs; native marker reads use SessionReader.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/db/video_export.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/assign_run.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/backends.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/backends_rtmdet.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/box_sources.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/dot_tracklet.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/external_import.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/frame_readers.py</code></td>
+<td>Routed around for recording markers: policy processing uses NativeSource. Per-file body/dot workflows are deferred.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/frame_source.py</code></td>
+<td>Routed around for recording markers: global stride and complete child indexes are owned by policy_markers. Local decoder addresses remain unchanged.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/hand_refinement.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/marker_pipeline.py</code></td>
+<td>Implemented: public recording marker jobs preflight complete normalized selection and qualified component windows; raw file-local proofs remain distinct.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/pipeline.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/policy_markers.py</code></td>
+<td>Implemented: global stride, complete recording parent registration, unchanged chapter-local raw keys.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/proxy_cache.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/detection/stale.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/export/bvh.py</code></td>
+<td>Carry/audit: exported tracking/output sample index is not a source-video seek address; preserve output semantics and reject any unadapted source-image lookup.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/export/common.py</code></td>
+<td>Carry/audit: exported tracking/output sample index is not a source-video seek address; preserve output semantics and reject any unadapted source-image lookup.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/export/gltf.py</code></td>
+<td>Carry/audit: exported tracking/output sample index is not a source-video seek address; preserve output semantics and reject any unadapted source-image lookup.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/export/usd.py</code></td>
+<td>Carry/audit: exported tracking/output sample index is not a source-video seek address; preserve output semantics and reject any unadapted source-image lookup.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/markers/tracklets.py</code></td>
+<td>Defer/refuse: full body/pose/Cutie/mask/dot/import or legacy per-file workflow is outside this delivery. Reject recording-bound input at its entry; never reuse its local/FPS/cache frame interpretation.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/sync/legacy.py</code></td>
+<td>Defer/refuse: legacy anchor/FPS addressing is not a recording clock; reject the recording format before arithmetic or import.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/sync/legacy_bundle.py</code></td>
+<td>Defer/refuse: legacy anchor/FPS addressing is not a recording clock; reject the recording format before arithmetic or import.</td>
+</tr>
+<tr>
+<td><code>python/posetrak/sync/table.py</code></td>
+<td>Defer/refuse: legacy anchor/FPS addressing is not a recording clock; reject the recording format before arithmetic or import.</td>
+</tr>
+</tbody>
+</table>
+<p>Implementation review must trace every enabled image reader back to RecordingIndex,
+including caches and asynchronous replies. A capability guard must be exercised by tests,
+not merely described in a docstring. Shared infrastructure adaptations do not release the
+deferred workflows.</p>
+<p>Recording binding modules (<code>db/recording_policy.py</code>, <code>sync/recording_clock.py</code>,
+C++ <code>core/recording_clock.hpp</code> and <code>db/recording_policy.cpp</code>) own explicit
+recording selection and child composition. The native reader keeps each native
+child estimate, including its source address and unknown uncertainty. Parent
+sequence bindings are validated against the detection run before observation
+reads; unsupported edges reject a window spanning components. Single-chapter
+cameras continue through the existing file binding route. Marker job admission requires a complete explicit recording policy and a window
+inside one qualified component. Unsupported joins remain refused.</p>
+<p>The existing object grid uses <code>app/setup/policy_video_reader.py</code> for recording
+policies. <code>RecordingIndex</code> and <code>RecordingSource</code> supply exact native addresses
+and images; the persisted sequence job supplies shared-time selection. Replies
+carry a file/recording owner, index space, image transform, request serial,
+reader generation and crop. Images are copied before the decoder advances.
+Changed or missing media clears the displayed image and disables edits for
+that request. Existing legacy and single-file policy view admission is unchanged.</p>
+<p>Transfer explicitly admits recording policy capabilities in <code>db/transfer_plan.py</code>
+and <code>db/trial_export.py</code>. Required recording parents, native children and selected
+proof dependencies are copied and revalidated without opening media. Missing
+membership, contradictory proof and skipped dependencies fail before destination
+writes. Native segmentation file lookup explicitly refuses recording policies;
+no first-child mapping is substituted. <code>sync/job.py</code> retains the existing
+one-file-per-camera invariant; recording jobs compose qualified child clocks in
+an explicit separate layer.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://player.vimeo.com/api/player.js"></script>
+      
+        <script src="../../assets/video-embed.js"></script>
+      
+    
+  </body>
+</html>

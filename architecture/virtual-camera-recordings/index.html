@@ -1,0 +1,1723 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Video-based multi-camera skeletal motion capture">
+      
+      
+      
+        <link rel="canonical" href="https://hkaimio.github.io/posetrak/architecture/virtual-camera-recordings/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Virtual camera recordings and verified chapter boundaries - Posetrak</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/video-embed.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Virtual camera recordings and verified chapter boundaries - Posetrak">
+  <meta property="og:description" content="Video-based multi-camera skeletal motion capture">
+  <meta property="og:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+  <meta property="og:url" content="https://hkaimio.github.io/posetrak/architecture/virtual-camera-recordings/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Virtual camera recordings and verified chapter boundaries - Posetrak">
+  <meta name="twitter:description" content="Video-based multi-camera skeletal motion capture">
+  <meta name="twitter:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#virtual-camera-recordings-and-verified-chapter-boundaries" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Posetrak" class="md-header__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Posetrak
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Virtual camera recordings and verified chapter boundaries
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Posetrak" class="md-nav__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    Posetrak
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tutorial1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial: tracking a capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/first-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/camera-intrinsics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Camera intrinsics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/extrinsics-calibration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extrinsics calibration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/synchronizing-videos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synchronizing videos
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/segmentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmenting multi-person scenes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/pose-models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pose models and licences
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/analyzing-poses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Analyzing poses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tracking-troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tracking & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/marker-based-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Marker-based capture (command line)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/retargeting-blender/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retargeting to Blender
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cpp-tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    C++ tracker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../data-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../algorithms/ukf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UKF algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../skeleton-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skeleton format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../state-vector-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State vector format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sync-metadata-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync metadata format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/hkaimio/posetrak/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#decision-and-scope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decision and scope
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#available-material-and-capture-addendum" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Available material and capture addendum
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#identities-and-proposed-schema" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Identities and proposed schema
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#one-typed-resolver-and-clock-interface" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One typed resolver and clock interface
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#optical-evidence-ownership-and-wire-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optical evidence ownership and wire contract
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#boundary-evidence-and-admission" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Boundary evidence and admission
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#generated-fixture-and-release-gates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Generated fixture and release gates
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#proposed-cohesive-commits-after-approval" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Proposed cohesive commits after approval
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#marker-workflow-admission" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Marker workflow admission
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/hkaimio/posetrak/edit/main/docs/architecture/virtual-camera-recordings.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="virtual-camera-recordings-and-verified-chapter-boundaries">Virtual camera recordings and verified chapter boundaries<a class="headerlink" href="#virtual-camera-recordings-and-verified-chapter-boundaries" title="Permanent link">&para;</a></h1>
+<p>Status: proposal for review. No chapter route is enabled by this document.</p>
+<h2 id="decision-and-scope">Decision and scope<a class="headerlink" href="#decision-and-scope" title="Permanent link">&para;</a></h2>
+<p>Use a persisted virtual camera recording (option C): keep original chapter files,
+map their actual decoded frames into a camera-wide ordinal space, and retain each
+chapter's native ledger and clock domains. This avoids capture-sized remux copies
+while preserving the existing camera/frame observation key shape. It requires
+reader changes; concatenating integers is not evidence of continuous capture.</p>
+<p>Option A (remux) is a fallback only if C fails the required gates. It adds storage
+and IO and cannot manufacture missing continuity evidence. Option B (video-addressed
+observation keys) remains a larger alternative if a camera-wide ordinal becomes
+insufficient; it requires a wider persistence and consumer migration.</p>
+<p>This delivery covers marker-based detection/finalisation, synchronization, native
+tracking and the minimum image-review path needed to seek, crop, edit and reopen
+chapter-spanning marker observations. Full body, Cutie, pose, hand, mask and legacy
+workflow integration remains deferred and must reject recording policies clearly.
+The <a href="../chapter-recording-callers/">caller inventory</a> assigns each audited path.</p>
+<h2 id="available-material-and-capture-addendum">Available material and capture addendum<a class="headerlink" href="#available-material-and-capture-addendum" title="Permanent link">&para;</a></h2>
+<p>A read-only inventory of the dated material directories under D:/mocap, its videot,
+calib and fiducial-markers directories, and D:/tmp/apa102-test found 340 media files.
+There were no same-directory original GoPro filename chapter groups and no
+multi-file camera/capture groups in the six inspected databases. There are 61
+media files under apa102-test and seven in the earlier sync-tests directory.
+Several large renamed files exist; neither size nor renamed filenames establish
+an original chapter join. At inventory time, no real join with a continuously running beacon was
+confirmed, nor a confirmed raw join without it. This is an inventory of those
+roots, not a claim about other machines or storage.</p>
+<p>Existing native-marker fixtures render lossless FFV1 images with independent frame
+identities, VFR, missing render samples and duplicate native PTS. They do not yet
+encode multiple chapters. The producer rejection test adds a second database video
+row, not a real decoded join. Camera-control mock clips and long synthetic ledgers
+also do not demonstrate chapter continuity.</p>
+<p>Add a real qualification capture to the protocol:</p>
+<ol>
+<li>Use at least three cameras. Preserve original card filenames, order, mode,
+   source hashes and a chapter manifest. Record through an automatic file split;
+   stopping and restarting the camera is a different experiment. Do not remux or
+   re-encode originals. Split limits depend on camera/mode and must be observed.</li>
+<li>Keep the wand and reference camera stable and visible across the target join.
+   Run one logged emission epoch with the same coarse/fine profile and seed on both
+   sides. Do not restart the beacon at the join. Retain firmware logs and camera
+   settings, including exposure and stabilization/crop mode.</li>
+<li>The capture protocol takes D/E use three HERO13 units and the finite S1/O1
+   program (about 60 seconds of emission). Aim for 20–30 seconds of usable beacon signal on either side, with at least
+   ten seconds initially planned for each cold-lock window. Duration alone never
+   grants acceptance: ambiguity and uncertainty gates still apply. A finite
+   firmware run may need to start near the predicted split, or a separately
+   prepared longer emission mode may be needed. Start approximately 30–35 seconds before the predicted earliest split after a
+   dry run. If the split spread cannot fit one emission with usable signal on
+   both sides, repeat with emission timed for one camera at a time. Optional take
+   E deliberately has no beacon near the join. Do not change camera mode merely
+   to reach a split sooner. Real three-HERO13 joins are expected separately;
+   generated gates proceed without waiting for them.</li>
+<li>Include a stable-mode positive capture and occlusion/long-exposure cases.
+   Create dropped/reordered/replaced negatives from copies; retain raw originals.
+   If the available signal cannot resolve one missing frame, retain an unsupported
+   boundary. A new capture is needed for real qualification, not for this design.</li>
+</ol>
+<h2 id="identities-and-proposed-schema">Identities and proposed schema<a class="headerlink" href="#identities-and-proposed-schema" title="Permanent link">&para;</a></h2>
+<p>All new records below are immutable. Paths remain relocatable locators in
+capture_videos; media ingestion/relink verifies source identity explicitly. DB-only
+tracking never opens or hashes media. Recording identity includes ordered source
+membership and native image identity, excluding paths, decode thread settings,
+verification attempts and clock fits. Changing membership/order creates a new
+recording and index space; no old run, sequence or edit is reinterpreted.</p>
+<p>Proposed columns are listed below. IDs are text content-qualified identities;
+ordinals/counts are checked signed 64-bit integers. Ranges are zero-based,
+half-open. Every column receives an SQL comment and schema-documentation coverage
+when implemented. Composite foreign keys enforce scope, not merely existence.</p>
+<p>The collapsed design has <strong>seven tables</strong>. Complete-file membership makes the
+recording and its index space one-to-one; both IDs live in camera_recordings.
+Each ordered chapter is also its single mapping segment. Native PTS domains are
+derived from the referenced ledger, never copied into a second span table.</p>
+<table>
+<thead>
+<tr>
+<th>Table</th>
+<th>Columns and meaning; reader/writer need</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>camera_recordings</td>
+<td>id (manifest identity), capture_id (captures FK), camera_instance_id (registry identity), identity_version (digest contract), index_space_id (unique segment-map identity), frame_count (retained count). Repository writes immutable owner; resolver loads it once.</td>
+</tr>
+<tr>
+<td>recording_chapters</td>
+<td>recording_id (FK), position (chapter key/order), source_video_id (capture_videos FK), ledger_id (native ledger FK), width/height (native image dimensions; fixed native-distorted-pixels domain), global_first/global_end (half-open mapping segment). Source hash, stream, transform, PTS domains and local count come from the ledger; local range is [0,global_end-global_first). Decoder/resolver need this exact map.</td>
+</tr>
+<tr>
+<td>recording_boundary_verifications</td>
+<td>id (proof digest), recording_id (FK), left_position/right_position (adjacent scoped chapter FKs), evidence_kind, status, reason_code, verifier_version, profile_version, reference_key, emission_epoch_key, delta_lower/delta_upper (nullable seconds), missing_min/missing_max (nullable sample counts), uncertainty_kind, evidence_sha256 (producer evidence digest). Import writes immutable compiled decision; clock/admission read columns only.</td>
+</tr>
+<tr>
+<td>sync_recording_policies</td>
+<td>sync_config_id (FK), recording_id (FK), left_position/right_position (edge), verification_id (scoped proof FK). One row per selected edge; existing sync_map_videos supplies camera/file policy membership. Policy reader validates all expected edges and that they share one recording for each camera. A one-chapter policy continues through the existing file route.</td>
+</tr>
+<tr>
+<td>detection_recording_spaces</td>
+<td>detection_run_id (FK), recording_id (FK), index_space_id (scoped recording FK). Run reader needs one recording per camera; camera is derived from recording, not duplicated.</td>
+</tr>
+<tr>
+<td>sync_recording_spaces</td>
+<td>sequence_id (FK), recording_id (FK), index_space_id (scoped recording FK). Sequence reader needs the explicit interpretation of its global integer keys.</td>
+</tr>
+<tr>
+<td>recording_boundary_evidence</td>
+<td>verification_id (one-to-one proof FK), payload_json (canonical versioned producer evidence only). Needed to re-check optical hypothesis inputs, exact endpoint frame/ledger/source identities and producer digest without media. Decision/status/bounds are absent from this payload, avoiding duplicate authoritative columns.</td>
+</tr>
+</tbody>
+</table>
+<p>The evidence row is retained because a digest alone cannot re-check which endpoint
+samples and uncertainty/hypothesis inputs justified a decision. There are no
+separate sample/hypothesis tables. The validated wire document has only producer
+inputs; compiled decisions exist only in verification columns. Source relationships
+are the chapter positions and ledger references already normalized above; payload
+identities are checked against those rows, never independently selected transfer
+parents. PTS segment spans are always reconstructed from the native ledger.</p>
+<p>Initially chapters retain complete files [0,n); job windows do not renumber frames.
+Chapter segments partition [0,N) densely and reversibly, with equal global/local lengths,
+no duplicate source occurrence, gaps, overlapping segments or integer overflow.
+PTS spans may reset between chapters and remain chapter-qualified. A global
+ordinal denotes a retained image, never a synthetic missing frame or global PTS.
+Reject counts beyond narrower downstream integer limits until those consumers
+are explicitly widened; never truncate an int64 address into an int frame field.</p>
+<p>Proof status does not participate in image index identity. New evidence creates a
+new verification and policy selection, preserving previous decisions. Critical
+relationships/statuses live in normalized columns; versioned diagnostic payloads
+may be stored as JSON but are validated once into typed runtime values. Unknown
+uncertainty and missing-count bounds remain unknown, never zero.</p>
+<p>Raw detections remain chapter/local in detection_keypoints and
+<code>detection_video_spaces</code>. A parent detection_recording_spaces composes the child
+producers; there is no fake capture_videos row or synthetic source SHA. Finalisation
+resolves local addresses into camera ordinals for pose_observations/edits and
+binds the sequence through sync_recording_spaces. Child sync_observation_spaces
+retain source proofs but are not mistaken for independent camera bindings. Old
+file-bound runs keep their old integer semantics. New recording formats must be
+explicitly discriminated from policy-time-map-v2; recording format is
+policy-recording-map-v1 with required camera-recordings-v1/boundary-support-v1
+capabilities. Older readers and deferred workflows fail closed.</p>
+<p>Existing native ledgers, per-file clock models and policy intervals remain the
+source of chapter timing. New recording edge-policy rows select proofs and compose them rather than
+flattening/resetting their domains. A recording binding is unique per camera/job;
+relaxing the current uniqueness check into first-file-wins is prohibited.</p>
+<p>Migration <code>037_camera_recordings.sql</code> installs schema 77 on top of migration
+036 (schema 76). The migration owner runs individual SQL
+statements inside its own transaction, including the version update and rollback.
+No helper commits or nested executescript transaction.
+The seven tables add capture-to-recording, recording-to-chapter/proof,
+proof-to-evidence, configuration-to-proof-selection and run/sequence-to-recording
+closure edges. Registry camera membership remains an explicit soft dependency.
+Add every table/column to DOCUMENTED_TABLES, SQL documentation, the transfer
+CHILDREN/FK and soft-registry closure classifications and the schema drift guard.
+Transfer must validate ordered membership, map/proof digests, scoped references,
+child ledgers and all producer/sequence bindings. Mutation tests add an unclassified
+table, column or reference and require guard failure; incomplete/conflicting copy
+plans roll back. IDs hidden in diagnostic JSON cannot substitute for closure edges.</p>
+<h2 id="one-typed-resolver-and-clock-interface">One typed resolver and clock interface<a class="headerlink" href="#one-typed-resolver-and-clock-interface" title="Permanent link">&para;</a></h2>
+<p>Python frozen values and matching C++ types:</p>
+<ul>
+<li>RecordingSnapshot/RecordingIndex: immutable manifest, segment map and typed
+  selected proofs loaded once per job/session configuration.</li>
+<li>CameraFrameAddress(recording_id, index_space_id, ordinal).</li>
+<li>ChapterFrameAddress(chapter_id, source_video_id, ledger_id, local_ordinal,
+  native_pts, rational_time_base, pts_segment, transform_id).</li>
+<li>locate(CameraFrameAddress) -&gt; ChapterFrameAddress;
+  camera_address(ChapterFrameAddress, RecordingIndex) -&gt; CameraFrameAddress;
+  split_range([first,end)) -&gt; ordered ChapterSlices;
+  boundary(left_address,right_address) -&gt; BoundaryDecision.</li>
+<li>RecordingClock.time_for_frame(global_ordinal) resolves a child BoundFrameClock;
+  frame_at_time searches qualified components and refuses ambiguity. C++ uses an
+  explicit file/recording clock variant instead of overloading policy_video_id.</li>
+</ul>
+<p>Lookup is binary search over segments; no per-frame JSON parsing, source scanning
+or media IO. Both directions check owner, view, range and ledger identity. Golden
+vectors cover identical Python/C++ digest serialization and decisions.</p>
+<p>RecordingSource uses the same resolver for sequential and selected decode, opening
+NativeSource per chapter. Complete index verification and source checks precede a
+canonical producer run. The accepted bounded software decoder configuration is
+preserved. Global stride is applied to camera ordinals, not restarted per chapter.
+Random review seeks may use indexed native seeking only if decoded identity is
+verified; exact sequential fallback is acceptable. FPS arithmetic is not a fallback.</p>
+<p>Raw producer writes remain local; finalisation performs the inverse mapping once
+for each frame. All observation types in SessionReader use the same recording
+clock. Frame caches/review requests include recording ID, index-space ID, global
+ordinal, transform and crop rectangle; asynchronous replies also include request
+serial so stale images cannot appear under a newer address. Existing local caches
+remain local only behind the resolver. Saved edits retain the recording binding.</p>
+<p>app/pose/frame_service.py currently derives indices using average FPS even though
+it uses PyAV. frame_view.py, frame_cache.py and setup/video_reader.py also have
+per-file seek paths. The marker-review route must bypass that arithmetic and
+route the shared services, frame view, crop and scrub widgets through the typed
+resolver. Disable/refuse any unadapted fallback. Missing media reports image
+unavailable; persisted timing, observations, calibration and tracking still work.
+This does not imply full pose/Cutie workflow support.</p>
+<h2 id="optical-evidence-ownership-and-wire-contract">Optical evidence ownership and wire contract<a class="headerlink" href="#optical-evidence-ownership-and-wire-contract" title="Permanent link">&para;</a></h2>
+<p>The sync-device producer owns empirical optical qualification: decoding beacon
+pixels, independent cold-locks, exposure/phase/cadence hypothesis construction and
+uncertainty estimation. Posetrak does not decode the beacon. Posetrak owns native
+source verification, schema/identity validation and deterministic conservative
+policy compilation from supplied optical evidence. Its classifier only checks
+whether producer bounds uniquely exclude loss/overlap alternatives; it is not an
+optical fitter. Generated evidence exercises that boundary without claiming a
+working cross-chapter producer decoder.</p>
+<p>Add a separately versioned <code>sync-device.chapter-boundary-evidence.v1</code> envelope:
+recording/index identities, ordered source/ledger identities, adjacent positions,
+last-left/first-right native ordinal/domain/PTS/rational time-base identities,
+independent endpoint references and emission epochs, profile/verifier version,
+evidence kind, uncertainty status, conservative endpoint time bounds and
+contiguous/missing/overlap hypothesis
+intervals. Canonical sorted-key JSON SHA-256 follows existing fingerprint rules:
+no NaN/infinity, booleans as numbers, unknown versions or unqualified frame keys.
+Unknown bounds are explicit null. The envelope digest is computed over inputs
+without a digest member; it does not sign or prove the physical truth of evidence.</p>
+<p><code>from_analysis</code> validates this envelope before compilation. Re-check source and
+ledger digests, recording/index identity, exact adjacent endpoint addresses,
+compatible views, expected profile/epoch/reference, bound ordering and hypothesis
+completeness. A producer cannot force <code>supported</code>: no decision field is accepted. The
+<a href="../chapter-boundary-evidence/">wire and normalized proof contract</a> specifies the
+exact input fields, conservative compilation and SQL body hydration. No runtime
+JSON-schema dependency is added; schema conformance is checked in development
+and both production language adapters validate the contract explicitly.
+Independent Python/C++ conformance vectors cover parsing, canonical identity and
+compiled support/refusal outcomes. Persisted input is revalidated on load/transfer;
+normal runtime uses owned typed values. Schema and evidence contract additions
+must keep existing versions backwards compatible and reject unknown additions.</p>
+<h2 id="boundary-evidence-and-admission">Boundary evidence and admission<a class="headerlink" href="#boundary-evidence-and-admission" title="Permanent link">&para;</a></h2>
+<p>Evaluate each join using native PTS/stream metadata, declared source order and
+actual last/first decoded images, plus independent optical timing evidence.
+Metadata and image similarity corroborate; neither plausible FPS nor identical
+static images proves no missing frame. Resetting PTS never licenses an invented
+chapter offset.</p>
+<p>The sync-device producer decodes the actual boundary-adjacent frames at native cadence, including the last
+retained left and first retained right frame; a sparse marker-detection stride is
+insufficient. It cold-locks both sides independently to the same emission epoch and
+reference, with coarse unwrapping, fine phase and exposure integration. Do not
+force their offsets to agree. Include exposure, rolling-shutter/reference-location
+changes, correlations and unknown systematic errors. A good residual alone can
+hide a missing frame.</p>
+<p>For endpoint bounds L and R, derive a conservative joint delta interval (simple
+independent bounds give [Rlo-Lhi,Rhi-Llo]; correlated fits require their actual
+joint uncertainty). Test H0, exactly one or more missing samples, overlap/reorder
+and cadence alternatives against a validated cadence profile. Support requires
+uniquely feasible H0, compatible native evidence and qualified optical evidence.
+If H0 and a one-frame-loss hypothesis both fit, the join is unsupported. No beacon,
+occlusion, periodic ambiguity or unbounded systematic error cannot become support.
+Unknown VFR schedules/cadence changes similarly remain unsupported unless an
+independently validated schedule distinguishes the hypotheses. Do not derive that
+schedule from nominal FPS to make the test pass.</p>
+<p>An optically demonstrated missing frame is still an unsupported <em>bridge</em>, with
+known_missing_sample and bounded gap evidence retained. Camera ordinals remain
+dense over actual retained frames, and the measured gap is not compressed.</p>
+<p>Clock fits stay within native domains. Unsupported edges split qualified
+components; interpolation/extrapolation flags cannot cross them. Individual frames
+on either side may retain independently supported timing. Initial marker/tracker
+job windows traversing an unsupported edge are refused early, with camera, edge,
+reason and usable component ranges; offer separate component windows instead.
+Inverse lookup never chooses the first of overlapping/ambiguous chapter times.
+Ordinal image browsing may cross an unsupported edge with a warning, but shared
+time scrubbing cannot invent a frame inside an unknown gap. Python and C++ consume
+the same persisted proof selection and conformance vectors.</p>
+<p>The existing chapter-job rejection remains until <em>all</em> generated pipeline,
+DB-independence and image-review gates pass. Resolver completion alone does not
+flip it. Then admit recording-bound jobs with supported requested components;
+retain explicit capability refusals for deferred workflows and unsupported joins.</p>
+<h2 id="generated-fixture-and-release-gates">Generated fixture and release gates<a class="headerlink" href="#generated-fixture-and-release-gates" title="Permanent link">&para;</a></h2>
+<p>Use at least three cameras and two or three actual encoded chapters. Render an
+independent frame barcode/corner pattern and known 3D trajectory, plus the optical
+beacon. Encode FFV1 truth and a long-GOP variant to exercise random access; inspect
+the decoded PTS/order/identities, not just encoder inputs. Fixture truth is an
+assertion oracle, never evidence handed to the continuity classifier.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Required assertions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Contiguous, strong beacon</td>
+<td>H0 uniquely supported; decode/detect/finalise/clock/tracker pipeline succeeds; N-1/N round-trip to correct chapter/local images</td>
+</tr>
+<tr>
+<td>Same truth, no beacon or join occlusion</td>
+<td>Unsupported optical bridge despite plausible native cadence; useful single-component timing survives</td>
+</tr>
+<tr>
+<td>Drop last-left or first-right frame</td>
+<td>Unique missing hypothesis when resolvable; bridge unsupported, no synthetic frame or compressed gap; otherwise explicitly unresolved</td>
+</tr>
+<tr>
+<td>Right PTS reset/nonzero origin</td>
+<td>Distinct native domains and exact local identities; only independent optical evidence may qualify continuity</td>
+</tr>
+<tr>
+<td>Overlap/duplicate/reorder</td>
+<td>Ambiguity refused; reordered membership creates new recording/index, cannot rebind existing observations</td>
+</tr>
+<tr>
+<td>VFR and cadence change</td>
+<td>Known validated schedule may support unique H0; unknown schedule/change unsupported; FPS never creates addresses</td>
+</tr>
+<tr>
+<td>Missing/replaced chapter</td>
+<td>Admission/index verification fails, including same-count replacement; after admission hidden media affects images only</td>
+</tr>
+<tr>
+<td>View/dimension/stream mismatch</td>
+<td>Explicit incompatible-view refusal; no accidental intrinsics reuse</td>
+</tr>
+<tr>
+<td>Long exposure, phase alias, unknown bias</td>
+<td>Unsupported whenever one lost frame remains feasible; unknown uncertainty preserved</td>
+</tr>
+<tr>
+<td>Cancellation/failure</td>
+<td>No successful partial index/producer/policy/finalisation; retry uses fresh attempt and restores resources</td>
+</tr>
+</tbody>
+</table>
+<p>Exercise every global/local segment endpoint and out-of-range/owner mismatch in
+both languages. Run native duplicate-PTS cases and reversal/selected-vs-sequential
+parity, global stride, transfer round trips and closure mutation negatives.</p>
+<p>DB-only gate: persist the complete multi-camera run, hide every source file, launch
+a fresh process and compare timing decisions, frame identities and new tracker
+results to the media-present baseline (numeric tolerance 1e-9 where appropriate).
+No hidden media access or replacement-media validation may be necessary.</p>
+<p>Separate media-present review gate: actual shared GUI services must seek N-1, N,
+N+1, random and backwards; crop, edit, save and reopen across the join. Assert
+barcode/corner image identity and retained global owner/index key. Exercise stale
+asynchronous replies, cache namespace mismatch, absent media and changed-source
+errors. Testing a resolver helper without the review signal/image path is not
+this gate. Full body workflow controls remain clearly disabled.</p>
+<p>Measure decode wall time and frame counts with default bounded decoder settings,
+record source/ledger/map hashes, and separate software fixture success from real
+GoPro join qualification. Real qualification remains pending the capture above.</p>
+<h2 id="proposed-cohesive-commits-after-approval">Proposed cohesive commits after approval<a class="headerlink" href="#proposed-cohesive-commits-after-approval" title="Permanent link">&para;</a></h2>
+<p>Each commit runs the full Python suite and all native Meson tests without tag
+filters; retain the admission guard until the final gates. Estimates are review
+planning ranges, not targets or authorization to expand scope.</p>
+<ol>
+<li>Schema, immutable recording repository and closure/drift-guard tests (about
+   400–700 source lines, 400–700 test lines).</li>
+<li>Typed Python/C++ resolver and parity vectors (400–700 source, 400–600 tests).</li>
+<li>Generated chapter media and recording source composition, selected/sequential
+   parity and cancellation (300–600 source, 600–900 tests).</li>
+<li>Boundary evidence persistence/classification and hypothesis negatives
+   (400–700 source, 500–900 tests). Leave unverifiable cases unsupported.</li>
+<li>Producer/finaliser and Python/C++ clock bindings, component window admission
+   (500–900 source, 500–800 tests). No raw/global key overloading.</li>
+<li>Minimal shared marker review/crop/cache/edit path and reopen integration tests
+   (500–900 source, 500–800 tests); deferred workflow capability refusals included.</li>
+<li>End-to-end database/media review gates, default-decoder measurements and only
+   then enable qualified recording jobs (100–300 source, 400–700 tests).</li>
+</ol>
+<p>Expected total: roughly 2.6–4.8k source and 3.3–5.4k test lines across seven commits.
+Split a commit further if review cohesion requires it. Discovery of a wider schema
+or GUI dependency should return to review rather than silently enabling a legacy
+fallback. No implementation is included in this checkpoint.</p>
+<h2 id="marker-workflow-admission">Marker workflow admission<a class="headerlink" href="#marker-workflow-admission" title="Permanent link">&para;</a></h2>
+<p>The marker pipeline accepts <code>policy-recording-map-v1</code> only through complete
+normalized recording and boundary selections. It registers native child proofs
+and recording parents before raw writes; finalisation keeps raw chapter-local
+keys and writes camera-wide observation ordinals with a sequence parent binding.
+The native reader resolves those ordinals through their actual child clocks.
+A requested window cannot cross an unsupported boundary. Singleton cameras keep
+the existing file binding route, including in a mixed-camera job.</p>
+<p>The existing object marker grid uses exact native reads for seek/crop and saves
+edits under the validated sequence, camera and camera-wide frame. Replies carry
+owner, index space, image transform, request serial, reader generation and crop;
+images are copied before advancing the decoder. Changed or missing sources clear
+the view and prevent editing a stale request. This is an uncached sequential
+native fallback, not a low-latency long-recording seek implementation.</p>
+<p>Database-only trial transfer preserves and revalidates the complete recording
+closure before writing. Generated three-camera/two-chapter decode, review and
+tracker-equivalence gates cover the public marker entry point. They do not
+qualify a real join: absent producer identity, epoch or endpoint uncertainty
+still yields unsupported evidence. Body, Cutie, masks, proxies and file-oriented
+imports retain their existing refusal paths; recording segmentation lookup is
+explicitly rejected before choosing any child video.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://player.vimeo.com/api/player.js"></script>
+      
+        <script src="../../assets/video-embed.js"></script>
+      
+    
+  </body>
+</html>

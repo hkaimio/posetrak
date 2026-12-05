@@ -286,7 +286,7 @@ def test_every_tracklet_of_an_overlap_on_one_slot_is_in_view_and_can_be_clicked(
     sheet = DopeSheet(data)
     sheet.resize(900, 400)
     sheet.grab()
-    bars = {t.tracklet_id: rect for rect, t in sheet._hits}
+    bars = {t.tracklet_id: rect for rect, t, _ in sheet._hits}
     assert set(bars) == {1, 2} and not bars[1].intersects(bars[2])
     for tid, rect in bars.items():
         assert sheet._tracklet_at(rect.center().toPoint()).tracklet_id == tid

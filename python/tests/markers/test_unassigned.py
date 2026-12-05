@@ -4,7 +4,7 @@
 with them."""
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from app.ui import dot_review
@@ -120,9 +120,72 @@ def test_a_cluster_is_assigned_as_one_action_placing_the_slot_by_the_tracklet_lo
     assert data.undo_last() and not load_edits(data.conn, "t", "d")
 
 
-def test_delete_and_u_mark_the_slotless_ones_of_a_camera_without_the_mouse(app, monkeypatch):  # noqa: F811
+def test_a_box_and_ctrl_click_select_several_and_delete_marks_the_undecided_at_once(app, monkeypatch):  # noqa: F811
+    window = _window(monkeypatch, data := Data())
+    sheet, mine = window.sheet, data.tracklets["a"]
+    sheet.collapsed = set()
+    data.split(mine[5], 100)
+    data.decide(mine[2], (0, 199), "assign", "q")
+    window._changed()
+    sheet.resize(900, 600)
+    sheet.t_left, sheet.px_per_s = -0.5, 20.0
+    sheet.grab()
+    bar = {(t.tracklet_id, part): rect.center().toPoint() for rect, t, part in sheet._hits}
+
+    def drag(a, b):
+        QTest.mousePress(sheet, Qt.LeftButton, Qt.NoModifier, a)
+        QTest.mouseMove(sheet, b)
+        QTest.mouseRelease(sheet, Qt.LeftButton, Qt.NoModifier, b)
+        sheet.grab()
+
+    drag(QPoint(sheet.width() - 5, sheet.height() - 5), QPoint(dot_review.LABEL_W + 1, dot_review.RULER_H + 1))
+    assert set(sheet.marked) == set(bar) and sheet.selection is None and "6 selected, 1 of them" in window.hint.text()
+    QTest.mouseClick(sheet, Qt.LeftButton, Qt.ControlModifier, bar[1, (0, 199)])          # out
+    QTest.mouseClick(sheet, Qt.LeftButton, Qt.NoModifier, bar[3, (0, 199)])               # a click selects one
+    assert not sheet.marked and sheet.selection is mine[3]
+    sheet.grab()
+    QTest.mouseClick(sheet, Qt.LeftButton, Qt.ControlModifier, bar[5, (100, 199)])        # it joins the one clicked
+    QTest.mouseClick(sheet, Qt.LeftButton, Qt.ControlModifier, bar[2, (0, 199)])
+    assert set(sheet.marked) == {(3, (0, 199)), (5, (100, 199)), (2, (0, 199))}
+    before = len(load_edits(data.conn, "t", "d"))
+    QTest.keyClick(window, Qt.Key_Delete)
+    new = load_edits(data.conn, "t", "d")[before:]
+    assert sorted((e.tracklet_id, e.first_frame, e.kind, e.method) for e in new) == [
+        (3, None, "reject", "bulk"), (5, 100, "reject", "bulk")]
+    assert "Marked 2" in window.hint.text() and "1 decided already" in window.hint.text() and not sheet.marked
+    QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+    assert len(load_edits(data.conn, "t", "d")) == before
+    data.ranges = [Range("r", "B", 0.0, 100.0, "score", None)]
+    assert data.reject_parts([(mine[3], (0, 199))]) == (0, 0, 1)
+    window.unsaved = False
+    window.close()
+
+
+def test_the_rest_of_a_learn_range_is_marked_sparing_proposals_and_partly_decided_ones(app, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QMenu
+
+    window = _window(monkeypatch, data := Data())
+    mine = data.tracklets["a"]
+    data.split(mine[5], 100)
+    data.decide(mine[5], (100, 199), "other", None)          # partly decided: its other part stays open
+    span = Range("r", "A", -1.0, 100.0, "learn", None)
+    assert not data.rest_parts("a", Range("r", "A", 0.5, 100.0, "learn", None), set())    # not wholly inside
+    menu = QMenu()
+    sub = window.rest_menu(menu, span)
+    [action] = sub.actions()
+    assert action.text().startswith("3 tracklets") and action.text().endswith("proposed for a slot")
+    before = len(load_edits(data.conn, "t", "d"))
+    action.trigger()                                         # 1 is proposed on p
+    new = load_edits(data.conn, "t", "d")[before:]
+    assert sorted((e.tracklet_id, e.kind, e.method) for e in new) == [(i, "reject", "bulk") for i in (2, 3, 4)]
+    assert "Marked 3 as not a marker" in window.hint.text()
+    assert data.undo_last() and len(load_edits(data.conn, "t", "d")) == before
+    window.unsaved = False
+    window.close()
+
+
+def _window(monkeypatch, data):
     monkeypatch.setattr(dot_review, "FrameService", _NoFrames)
-    data = Data()
     data.attachment, data.refitter = None, None
     data.positions, data.svid_by_cam, data.videos, data.labels = {}, {c: c for c in STATES}, dict.fromkeys(STATES, ""), {}
     data.frame_at = lambda cam, t: int(round(t * RATE))
@@ -131,6 +194,11 @@ def test_delete_and_u_mark_the_slotless_ones_of_a_camera_without_the_mouse(app, 
     window.show()
     window.activateWindow()
     assert QTest.qWaitForWindowActive(window)
+    return window
+
+
+def test_delete_and_u_mark_the_slotless_ones_of_a_camera_without_the_mouse(app, monkeypatch):  # noqa: F811
+    window = _window(monkeypatch, data := Data())
     mine = data.tracklets["a"]
     data.split(mine[5], 100)                                # its second part begins after all the others
     window.go_to(mine[1], (0, 199))

@@ -459,8 +459,11 @@ behind, are mostly not far from everything: of 207 tracklets one reviewer marked
 and an object, two cameras holding nearly all, 151 carried a slot proposal in a pass without those decisions,
 52 were near a slot and 2 far. They sit a few pixels inside the mask edge, where real markers also appear, so
 the mask is no rule for them. They are marked one by one from the keyboard: U goes to the next undecided
-tracklet without a slot of the camera, in order of start time, and Delete marks it. Marking many at once needs
-a selection of several tracklets (a box dragged over the sheet), which is not built.
+tracklet without a slot of the camera, in order of start time, and Delete marks it. Many are marked at once
+by dragging a box over their bars on the sheet (Ctrl+click adds or removes one) and Delete: the undecided
+ones are marked as bulk decisions with one undo; decided ones and those in score ranges are left and counted.
+The menu of a learn range marks what is left over after the real markers are accepted: every tracklet of the
+camera wholly inside it with no part decided, except those proposed for a chosen subject, as one bulk action.
 
 Assigning a cluster records the tracklet it was invoked on as decided by itself, so that it places
 the slot (3.4), and the others as bulk decisions. Bulk marking and cluster assignment leave parts
@@ -498,6 +501,12 @@ proposals of **undecided** tracklets are recomputed.
   92.9 %: with refitted placements the distance says more than the length. A worn marker that the
   slot list lacks, beside one that it has, accounts for further corrections (59 against 52 with its
   14 tracklets removed).
+- A proposal moves from the slot it had when the review opened to another one only if that one is at
+  least 5 px nearer (median pixel distance over the tracklet), or the old one is taken. Moves from and
+  to no slot are not affected. Chosen on the replay above and a second range, from the recorded screens:
+  18 to 11 newly caused corrections, 59 to 55 in all. Rerunning the refit over 766 decisions on a person and
+  an object tracked together, not used to choose the value, it did slightly worse: 252 corrections against 247
+  without it (51 against 56 caused, 53 against 63 avoided).
 - Correcting each bone's pose per window from the decided dots (`autolabel.refit_bones`) is not
   used: 57 corrections against 59, but 22 new ones caused against 18, and no difference with the
   screen one pass behind.

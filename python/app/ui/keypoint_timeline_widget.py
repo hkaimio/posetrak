@@ -64,7 +64,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, QPointF, Signal
+from PySide6.QtCore import Qt, QPointF, QRectF, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -110,6 +110,9 @@ _LABEL_COLOR = QColor(220, 220, 220)
 _SELECTED_ROW_BG = QColor(60, 90, 130, 130)
 _RANGE_OVERLAY = QColor(255, 255, 255, 60)
 _PLAYHEAD_COLOR = QColor(255, 80, 80)
+TRACKED_COLOR = QColor(0, 210, 210)  # also the tracked skeleton's colour on the video
+_SPAN_BG_COLOR = QColor(70, 70, 70)
+_SPAN_BAR_H = 4
 _MARKER_COLOR = QColor(230, 40, 40)
 _MARKER_FLAG_W = 9   # px — width of the flag triangle
 _MARKER_FLAG_H = 7   # px — height of the flag triangle
@@ -866,7 +869,14 @@ class _RulerWidget(QWidget):
         # canvas's actual (scrollbar-shrunk, when a vertical scrollbar is
         # showing) width — see KeypointTimelineWidget._sync_ruler_margin.
         self._right_margin = 0
+        self._tracked_spans: "list[tuple[int, int]] | None" = None
         self.setFixedHeight(RULER_H)
+
+    def set_tracked_spans(self, spans_v: "list[tuple[int, int]] | None") -> None:
+        self._tracked_spans = spans_v
+        self.setToolTip(
+            "" if spans_v is None else "Cyan bar: time tracked by the selected tracking run")
+        self.update()
 
     def set_collapsed(self, collapsed: bool) -> None:
         self._collapsed = collapsed
@@ -968,6 +978,10 @@ class _RulerWidget(QWidget):
                     painter.drawText(int(x) + 2, self.height() - 8, _fmt_tick(t_start + v / 1000.0))
                 v += interval
 
+            if self._tracked_spans is not None:
+                paint_tracked_spans(painter, self._tracked_spans, self._x_at_time_v,
+                                    LABEL_W, self.width() - self._right_margin)
+
             marker_v = self._canvas.marker_v()
             if marker_v is not None and view_start <= marker_v <= view_end:
                 mx = self._x_at_time_v(marker_v)
@@ -989,6 +1003,19 @@ class _RulerWidget(QWidget):
                 painter.drawLine(int(px), 0, int(px), self.height())
         finally:
             painter.end()
+
+
+def paint_tracked_spans(painter: QPainter, spans_v, x_of_v, left: float, right: float) -> None:
+    """Bar along the top of a time axis: a dark track, filled where a tracking
+    run has results. *spans_v* are (start, end) axis values, *x_of_v* maps one
+    to a pixel, and the bar is clipped to *left*..*right*."""
+    painter.fillRect(QRectF(left, 0, right - left, _SPAN_BAR_H), _SPAN_BG_COLOR)
+    for a, b in spans_v:
+        x0, x1 = x_of_v(a), x_of_v(b)
+        if x1 < left or x0 > right:
+            continue
+        x0, x1 = max(x0, left), min(x1, right)
+        painter.fillRect(QRectF(x0, 0, max(2.0, x1 - x0), _SPAN_BAR_H), TRACKED_COLOR)
 
 
 class KeypointTimelineWidget(QWidget):
@@ -1194,6 +1221,11 @@ class KeypointTimelineWidget(QWidget):
     def set_current_time_v(self, v: int) -> None:
         self._canvas.set_current_time_v(v)
         self._ruler.update()
+
+    def set_tracked_spans(self, spans_v: "list[tuple[int, int]] | None") -> None:
+        """Time tracked by the selected run, as (start, end) ms from t_start;
+        None when no run is shown."""
+        self._ruler.set_tracked_spans(spans_v)
 
     def set_hidden(self, hidden: frozenset[int]) -> None:
         self._canvas.set_hidden(hidden)

@@ -2968,17 +2968,39 @@ def _project_point_distorted(
     return u, v
 
 
-def _nearest_tracker_step(t: float, timestamps: list[tuple[float, int]]) -> int:
-    """Binary-search timestamps (sorted list of (timestamp_s, tracker_step)) for closest step."""
+def _step_interval_s(timestamps: list[tuple[float, int]]) -> float:
+    """Median time between a run's steps, which is about one frame; a run of a
+    single step has none and gets a 30 fps frame."""
+    gaps = sorted(b[0] - a[0] for a, b in zip(timestamps, timestamps[1:]))
+    return gaps[len(gaps) // 2] if gaps else 1.0 / 30.0
+
+
+def _tracked_spans(timestamps: list[tuple[float, int]]) -> list[tuple[float, float]]:
+    """(first, last) time of each stretch of steps without a hole in *timestamps*
+    (sorted (timestamp_s, tracker_step)): a hole is more than two intervals, so
+    that every time inside a stretch is within one interval of a step."""
+    if not timestamps:
+        return []
+    limit = 2.0 * _step_interval_s(timestamps) + 1e-6
+    spans = [[timestamps[0][0], timestamps[0][0]]]
+    for ts, _ in timestamps[1:]:
+        if ts - spans[-1][1] > limit:
+            spans.append([ts, ts])
+        else:
+            spans[-1][1] = ts
+    return [(a, b) for a, b in spans]
+
+
+def _nearest_tracker_step(t: float, timestamps: list[tuple[float, int]]) -> "int | None":
+    """The step of *timestamps* (sorted (timestamp_s, tracker_step)) closest to
+    *t*, or None if the run has no step within one step interval of *t*: then
+    *t* is not tracked."""
     import bisect
-    ts_vals = [ts for ts, _ in timestamps]
-    i = bisect.bisect_left(ts_vals, t)
-    if i == 0:
-        return timestamps[0][1]
-    if i >= len(timestamps):
-        return timestamps[-1][1]
-    before, after = timestamps[i - 1], timestamps[i]
-    return before[1] if abs(before[0] - t) <= abs(after[0] - t) else after[1]
+    if not timestamps:
+        return None
+    i = bisect.bisect_left(timestamps, (t,))
+    ts, step = min(timestamps[max(0, i - 1):i + 1], key=lambda s: abs(s[0] - t))
+    return step if abs(ts - t) <= _step_interval_s(timestamps) + 1e-6 else None
 
 
 # ---------------------------------------------------------------------------
@@ -3451,6 +3473,13 @@ class _ImageCanvas(QWidget):
         # Visibility flags
         self._show_detected: bool = True
         self._show_tracked: bool = True
+        # What is drawn of the above: markerless keypoints, markers (reflective
+        # dots, ArUco corners), or both
+        self._show_keypoints: bool = True
+        self._show_markers: bool = True
+        self._kp_are_markers: bool = False     # an object's _obs_kp are marker corners
+        self._predicted_markers: frozenset[int] = frozenset()  # indices of _marker_xy
+        self._note: str | None = None          # drawn at the bottom of the view
         # Edit mode state
         self._edit_mode: bool = False
         self._sel_kp_set: frozenset[int] = frozenset()   # all selected kp indices
@@ -3547,7 +3576,15 @@ class _ImageCanvas(QWidget):
         outlier_mask=None,
         dot_xy=None,
         dot_status=None,
+        show_keypoints: bool = True,
+        show_markers: bool = True,
+        kp_are_markers: bool = False,
+        predicted_markers: frozenset = frozenset(),
     ) -> None:
+        self._show_keypoints = show_keypoints
+        self._show_markers = show_markers
+        self._kp_are_markers = kp_are_markers
+        self._predicted_markers = predicted_markers
         self._obs_kp = obs_kp
         self._joint_xy = joint_xy
         self._bone_pairs = bone_pairs
@@ -3558,6 +3595,14 @@ class _ImageCanvas(QWidget):
         self._show_tracked = show_tracked
         self._outlier_kp_mask = outlier_mask
         self.update()
+
+    def set_note(self, text: "str | None") -> None:
+        if text != self._note:
+            self._note = text
+            self.update()
+
+    def _obs_kp_visible(self) -> bool:
+        return self._show_markers if self._kp_are_markers else self._show_keypoints
 
     def set_debug_label(self, text: "str | None") -> None:
         if text != self._debug_label:
@@ -3655,7 +3700,7 @@ class _ImageCanvas(QWidget):
         return (dx - origin_x) / scale, (dy - origin_y) / scale
 
     def _hit_kp(self, dx: float, dy: float) -> int | None:
-        if self._obs_kp is None:
+        if self._obs_kp is None or not self._obs_kp_visible():
             return None
         scale, origin_x, origin_y, _view = self._view_transform()
         best_i, best_d2 = None, float(_KP_HIT_RADIUS ** 2)
@@ -3959,10 +4004,26 @@ class _ImageCanvas(QWidget):
             font.setBold(False)
             painter.setFont(font)
 
+        def _draw_note() -> None:
+            if not self._note:
+                return
+            fm = painter.fontMetrics()
+            pad = 4
+            text = fm.elidedText(self._note, Qt.TextElideMode.ElideRight, max(0, cw - 4 * pad))
+            tw = fm.horizontalAdvance(text)
+            box = QRectF((cw - tw) / 2 - pad, ch - fm.height() - 3 * pad,
+                         tw + 2 * pad, fm.height() + 2 * pad)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 190))
+            painter.drawRoundedRect(box, 3.0, 3.0)
+            painter.setPen(QColor(255, 170, 60))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+
         if self._pixmap is None:
             painter.setPen(QColor("#666"))
             label = "generating…" if self._loading else "—"
             painter.drawText(QRectF(0, 0, cw, ch), Qt.AlignmentFlag.AlignCenter, label)
+            _draw_note()
             _draw_debug_label()
             _draw_placement_label()
             painter.end()
@@ -3994,14 +4055,22 @@ class _ImageCanvas(QWidget):
         def to_pt(u: float, v: float) -> QPointF:
             return QPointF(u * scale + origin_x, v * scale + origin_y)
 
+        def draw_detected(pt: QPointF, r: float) -> None:
+            # Shape tells the two kinds apart: a circle is a markerless
+            # keypoint, a square a detected marker.
+            if self._kp_are_markers:
+                painter.drawRect(QRectF(pt.x() - r, pt.y() - r, 2 * r, 2 * r))
+            else:
+                painter.drawEllipse(pt, r, r)
+
         # ---- Detected keypoints (white connections, colour-coded dots) ----
-        if self._show_detected and self._obs_kp is not None:
+        if self._show_detected and self._obs_kp is not None and self._obs_kp_visible():
             kp = self._obs_kp
             n_kp = kp.shape[0]
 
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(210, 210, 210), 1.0))
-            for a, b in _BODY_SKELETON:
+            for a, b in () if self._kp_are_markers else _BODY_SKELETON:
                 if a >= n_kp or b >= n_kp:
                     continue
                 if a in self._hidden_kp or b in self._hidden_kp:
@@ -4024,7 +4093,7 @@ class _ImageCanvas(QWidget):
                         pt = to_pt(kp_x, kp_y)
                         if 0 <= pt.x() <= cw and 0 <= pt.y() <= ch:
                             painter.setBrush(QColor(80, 80, 80))
-                            painter.drawEllipse(pt, 4.0, 4.0)
+                            draw_detected(pt, 4.0)
                     continue
                 if (not self._edit_mode
                         and self._outlier_kp_mask is not None
@@ -4037,9 +4106,9 @@ class _ImageCanvas(QWidget):
                     painter.setBrush(QColor(255, 200, 0))   # yellow
                 else:
                     painter.setBrush(QColor(220, 40, 40))   # red
-                painter.drawEllipse(to_pt(kp_x, kp_y), 5.0, 5.0)
+                draw_detected(to_pt(kp_x, kp_y), 5.0)
 
-        if self._show_detected and self._dot_xy is not None:
+        if self._show_detected and self._show_markers and self._dot_xy is not None:
             # Raw detected reflective-dot candidates. Gated with the other
             # *detected* overlays (show_detected), not show_tracked: a
             # candidate is a raw detection, not a tracked/predicted result,
@@ -4081,7 +4150,7 @@ class _ImageCanvas(QWidget):
                 pen.setWidthF(1.5)
                 painter.setPen(pen)
                 pt = to_pt(du, dv)
-                painter.drawEllipse(pt, 4.0, 4.0)
+                painter.drawRect(QRectF(pt.x() - 4.0, pt.y() - 4.0, 8.0, 8.0))
                 if label:
                     self._draw_label(painter, pt, label, color)
 
@@ -4103,13 +4172,25 @@ class _ImageCanvas(QWidget):
                     )
 
             if self._marker_xy is not None:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(255, 220, 0))  # yellow
+                # Predicted: a yellow disc for a keypoint, a cross for a marker.
+                yellow = QColor(255, 220, 0)
                 for i in range(self._marker_xy.shape[0]):
                     mu, mv = float(self._marker_xy[i, 0]), float(self._marker_xy[i, 1])
                     if isnan(mu) or isnan(mv):
                         continue
-                    painter.drawEllipse(to_pt(mu, mv), 5.0, 5.0)
+                    marker = i in self._predicted_markers
+                    if not (self._show_markers if marker else self._show_keypoints):
+                        continue
+                    pt = to_pt(mu, mv)
+                    if marker:
+                        painter.setPen(QPen(yellow, 2.0))
+                        for dy in (-5.0, 5.0):
+                            painter.drawLine(QPointF(pt.x() - 5.0, pt.y() - dy),
+                                             QPointF(pt.x() + 5.0, pt.y() + dy))
+                    else:
+                        painter.setPen(Qt.PenStyle.NoPen)
+                        painter.setBrush(yellow)
+                        painter.drawEllipse(pt, 5.0, 5.0)
 
         # ---- Edit mode: trail overlay ----
         if self._edit_mode and self._trail is not None:
@@ -4194,6 +4275,7 @@ class _ImageCanvas(QWidget):
                 min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)
             ))
 
+        _draw_note()
         _draw_debug_label()
         _draw_legend()
         _draw_placement_label()
@@ -4264,6 +4346,9 @@ class _CropCell(QWidget):
     def set_legend(self, entries) -> None:
         self._canvas.set_legend(entries)
 
+    def set_note(self, text: "str | None") -> None:
+        self._canvas.set_note(text)
+
     def set_overlay(
         self,
         obs_kp,
@@ -4273,12 +4358,11 @@ class _CropCell(QWidget):
         show_detected: bool,
         show_tracked: bool,
         outlier_mask=None,
-        dot_xy=None,
-        dot_status=None,
+        **kwargs,
     ) -> None:
         self._canvas.set_overlay(
             obs_kp, joint_xy, bone_pairs, marker_xy, show_detected, show_tracked,
-            outlier_mask=outlier_mask, dot_xy=dot_xy, dot_status=dot_status,
+            outlier_mask=outlier_mask, **kwargs,
         )
 
     def set_edit_mode(self, enabled: bool) -> None:
@@ -4351,9 +4435,10 @@ class _TrackingRunLoader(QThread):
     The per-camera mappings are passed as ``object`` so that Qt does not copy them.
     """
 
-    loaded = Signal(list, object, object, list, object, object, object)
+    loaded = Signal(list, object, object, list, object, object, object, object)
     # args: tracking_timestamps, marker_proj, joint_proj, bone_pairs, outlier_masks,
-    #       resolved_markers, cam_intrinsics
+    #       resolved_markers, cam_intrinsics, predicted_markers (indices of marker_proj
+    #       rows that are markers rather than markerless keypoints)
 
     def __init__(self, db_path: str, run_id: str) -> None:
         super().__init__()   # no Qt parent — lifetime managed via _ACTIVE_LOADERS
@@ -4378,7 +4463,7 @@ class _TrackingRunLoader(QThread):
             conn.row_factory = _sqlite3.Row
             self._do_load(conn, np, json, SkeletonLayout)
         except Exception:
-            self.loaded.emit([], {}, {}, [], {}, {}, {})
+            self.loaded.emit([], {}, {}, [], {}, {}, {}, frozenset())
         finally:
             if conn is not None:
                 conn.close()
@@ -4392,14 +4477,14 @@ class _TrackingRunLoader(QThread):
             (run_id,),
         ).fetchone()
         if run is None:
-            self.loaded.emit([], {}, {}, [], {}, {}, {})
+            self.loaded.emit([], {}, {}, [], {}, {}, {}, frozenset())
             return
 
         cam_labels: list[str] = json.loads(run["active_camera_ids"] or "[]")
         marker_names: list[str] = json.loads(run["marker_names"] or "[]")
         n_cams, n_markers = len(cam_labels), len(marker_names)
         if n_cams == 0 or n_markers == 0:
-            self.loaded.emit([], {}, {}, [], {}, {}, {})
+            self.loaded.emit([], {}, {}, [], {}, {}, {}, frozenset())
             return
 
         # Map camera label → camera_instance_id
@@ -4427,10 +4512,15 @@ class _TrackingRunLoader(QThread):
             (run["skeleton_id"],),
         ).fetchone()
         if not skel or not skel["yaml_content"]:
-            self.loaded.emit([], {}, {}, [], {}, {}, {})
+            self.loaded.emit([], {}, {}, [], {}, {}, {}, frozenset())
             return
         layout = SkeletonLayout(skel["yaml_content"])
         bone_pairs = layout.bone_pairs
+        # A marker bound to an input track is a physical marker (dot, ArUco
+        # corner); the others are the pose model's keypoints.
+        tracked_names = {m["name"] for m in layout.markers if m["track"]}
+        predicted_markers = frozenset(
+            i for i, name in enumerate(marker_names) if name in tracked_names)
 
         marker_to_coco = {
             m["name"]: m["openpose_keypoint"]
@@ -4644,7 +4734,7 @@ class _TrackingRunLoader(QThread):
 
         self.loaded.emit(
             tracking_timestamps, marker_proj, joint_proj, bone_pairs, outlier_masks,
-            resolved_markers, cam_intrinsics,
+            resolved_markers, cam_intrinsics, predicted_markers,
         )
 
 
@@ -5197,12 +5287,32 @@ class PersonCropGridWidget(QWidget):
         self._time_label = QLabel(_fmt_time(self._t_start))
         self._time_label.setMinimumWidth(70)
 
-        self._show_detected = QCheckBox("Detected keypoints")
-        self._show_detected.setChecked(True)
-        self._show_detected.stateChanged.connect(lambda _: self._load_frame(self._current_t))
-        self._show_tracked = QCheckBox("Tracked skeleton")
-        self._show_tracked.setChecked(True)
-        self._show_tracked.stateChanged.connect(lambda _: self._load_frame(self._current_t))
+        self._kp_are_markers = self._is_object_view()
+
+        def _overlay_box(text: str, tip: str) -> QCheckBox:
+            box = QCheckBox(text)
+            box.setChecked(True)
+            box.setToolTip(tip)
+            box.stateChanged.connect(lambda _: self._load_frame(self._current_t))
+            return box
+
+        self._show_detected = _overlay_box(
+            "Detected",
+            "What the detectors found.\n"
+            "Keypoints: filled circles, green / yellow / red by confidence,\n"
+            "grey if the tracker rejected them.\n"
+            "Markers: squares. Dots are hollow: green used, orange rejected,\n"
+            "blue not assigned, magenta unknown.")
+        self._show_tracked = _overlay_box(
+            "Tracked",
+            "The tracking run's result: cyan skeleton lines,\n"
+            "yellow discs for predicted keypoints, yellow crosses for predicted markers.")
+        self._show_keypoints = _overlay_box(
+            "Keypoints",
+            "Markerless keypoints, detected (circle) and predicted (yellow disc).")
+        self._show_markers = _overlay_box(
+            "Markers",
+            "Reflective dots and other markers, detected (square) and predicted (yellow cross).")
         has_seg = any(v is not None for v in self._seg_sources.values())
         self._show_seg = QCheckBox("Segmentation")
         self._show_seg.setChecked(has_seg)
@@ -5251,6 +5361,10 @@ class PersonCropGridWidget(QWidget):
         overlay_row.addWidget(QLabel("Show:"))
         overlay_row.addWidget(self._show_detected)
         overlay_row.addWidget(self._show_tracked)
+        overlay_row.addWidget(QLabel("of"))
+        overlay_row.addWidget(self._show_keypoints)
+        overlay_row.addWidget(self._show_markers)
+        overlay_row.addSpacing(12)
         overlay_row.addWidget(self._show_seg)
         overlay_row.addWidget(self._show_debug)
         overlay_row.addStretch()
@@ -6199,7 +6313,7 @@ class PersonCropGridWidget(QWidget):
             return
         frame_idx = self._edit_frame(cam_idx)
         obs_kp = self._obs_kp.get(cam_id, {}).get(frame_idx) if frame_idx is not None else None
-        if obs_kp is None:
+        if obs_kp is None or not cell._canvas._obs_kp_visible():
             return
         fx1, fy1 = cell._canvas._display_to_full(x1, y1)
         fx2, fy2 = cell._canvas._display_to_full(x2, y2)
@@ -7178,6 +7292,27 @@ class PersonCropGridWidget(QWidget):
             self._time_label.setText(_fmt_time(t))
         self._load_frame(t)
 
+    _show_keypoints: "QCheckBox | None" = None
+    _show_markers: "QCheckBox | None" = None
+    _kp_are_markers = False
+    _predicted_markers: "frozenset[int]" = frozenset()
+
+    def _show_run_spans(self) -> None:
+        """Mark on the timeline the time the loaded run has results for."""
+        if self._timeline is None:
+            return
+        spans = _tracked_spans(self._tracking_timestamps)
+        self._timeline.set_tracked_spans(
+            [(round((a - self._t_start) * 1000), round((b - self._t_start) * 1000))
+             for a, b in spans] if spans else None)
+
+    def _untracked_note(self, tracking_step: "int | None") -> "str | None":
+        """What to say on a view when the shown time is outside the run."""
+        if tracking_step is not None or not self._tracking_timestamps:
+            return None
+        return (f"Not tracked at this time (run: {_fmt_time(self._tracking_timestamps[0][0])}"
+                f" – {_fmt_time(self._tracking_timestamps[-1][0])})")
+
     def set_tracking_run(self, run_id: str | None) -> None:
         """Load tracking run overlay data; called by PersonPanel when run selection changes."""
         self._stop_play()
@@ -7521,6 +7656,8 @@ class PersonCropGridWidget(QWidget):
         self._outlier_masks.clear()
         self._resolved_markers.clear()
         self._cam_intrinsics.clear()
+        self._predicted_markers = frozenset()
+        self._show_run_spans()
 
         if not run_id:
             self._load_frame(self._current_t)
@@ -7561,6 +7698,7 @@ class PersonCropGridWidget(QWidget):
         outlier_masks: dict,
         resolved_markers: dict,
         cam_intrinsics: dict,
+        predicted_markers: frozenset,
     ) -> None:
         # Do NOT clear self._loader here — the thread's run() may still be executing
         # its finally block.  _on_loader_finished (connected to finished) does it safely.
@@ -7571,6 +7709,8 @@ class PersonCropGridWidget(QWidget):
         self._outlier_masks = outlier_masks
         self._resolved_markers = resolved_markers
         self._cam_intrinsics = cam_intrinsics
+        self._predicted_markers = predicted_markers
+        self._show_run_spans()
         self._load_frame(self._current_t)
 
     def _on_loader_finished(self) -> None:
@@ -7634,6 +7774,10 @@ class PersonCropGridWidget(QWidget):
             show_tracked=show_tracked,
             dot_xy=dot_xy,
             dot_status=dot_status,
+            show_keypoints=self._show_keypoints is None or self._show_keypoints.isChecked(),
+            show_markers=self._show_markers is None or self._show_markers.isChecked(),
+            kp_are_markers=self._kp_are_markers,
+            predicted_markers=self._predicted_markers,
         )
         cell.set_hidden(frozenset(self._hidden_kp_indices))
         if self._edit_mode:
@@ -8011,6 +8155,7 @@ class PersonCropGridWidget(QWidget):
             cam_id = cam["camera_instance_id"]
             cell = self._cells[i]
 
+            cell.set_note(self._untracked_note(tracking_step))
             frame_idx = self._sync_table.lookup(global_time, svid)
             if self._on_time_map:
                 self._show_frame_status(cell, svid, frame_idx)
@@ -8606,6 +8751,15 @@ class _RunInfoPane(QWidget):
         if not self._tracking_timestamps:
             return
         step = _nearest_tracker_step(t, self._tracking_timestamps)
+        if step is None:
+            self._cur_step, self._cur_ts = None, t
+            self._fi_step.setText("not tracked")
+            self._fi_time.setText(f"{t:.3f} s")
+            for lbl in (self._fi_inliers, self._fi_nis, self._fi_cov):
+                lbl.setText("—")
+            self._nis_chart.set_cursor(None)
+            self._cov_chart.set_cursor(None)
+            return
         row = self._step_stats.get(step)
         if row is None:
             return
@@ -8844,7 +8998,7 @@ class ObjectCropGridWidget(QWidget):
             reader.request(frame_idx)
             kp = self._obs_kp.get(cid, {}).get(frame_idx)
             dot_xy = self._obs_dots.get(cid, {}).get(frame_idx)
-            cell.set_overlay(kp, None, [], None, True, False, dot_xy=dot_xy)
+            cell.set_overlay(kp, None, [], None, True, False, dot_xy=dot_xy, kp_are_markers=True)
 
     def _on_frame_ready(self, cam_id: str, frame_idx: int, frame) -> None:
         import cv2
@@ -8926,7 +9080,7 @@ class ObjectCropGridWidget(QWidget):
         )
         self._cells[self._cell_index(cam_id)].set_overlay(
             self._obs_kp[cam_id].get(frame_idx), None, [], None, True, False,
-            dot_xy=self._obs_dots.get(cam_id, {}).get(frame_idx),
+            dot_xy=self._obs_dots.get(cam_id, {}).get(frame_idx), kp_are_markers=True,
         )
 
     def shutdown(self) -> None:
@@ -9899,6 +10053,14 @@ class TrackingRunPanel(QWidget):
             self._nis_chart.set_cursor(step)
         if self._cov_chart:
             self._cov_chart.set_cursor(step)
+        if step is None:
+            self._trp_cur_step, self._trp_cur_ts = None, t
+            for lbl, text in ((self._trp_fi_step, "not tracked"), (self._trp_fi_time, f"{t:.3f} s"),
+                              (self._trp_fi_inliers, "—"), (self._trp_fi_nis, "—"),
+                              (self._trp_fi_cov, "—")):
+                if lbl:
+                    lbl.setText(text)
+            return
         row = self._trp_step_stats.get(step)
         if row is None:
             return

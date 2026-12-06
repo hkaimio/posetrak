@@ -245,6 +245,10 @@ def test_the_mask_filter_shows_the_dots_on_or_off_the_mask(view):
             return x < 960                                # the left half of the picture is the subject
 
     view.aids._masks = Masks()
+    view.aids._mask_key = None
+    view.aids._flags = None
+    assert all(view.aids.on_mask(t) is None for t in view.data.tracklets["b"].values())   # not known yet
+    assert view.aids.compute_flags(view.aids.wanted_flags())
     on = {t.tracklet_id: view.aids.on_mask(t) for t in view.data.tracklets["b"].values()}
     assert set(on.values()) == {True, False}
     view.mask_box.setEnabled(True)
@@ -255,6 +259,51 @@ def test_the_mask_filter_shows_the_dots_on_or_off_the_mask(view):
     assert all(not view.aids.on_mask(t) for t in view.data.tracklets["b"].values() if view.sheet.keep(t))
     view.mask_box.setCurrentIndex(0)
     assert view.sheet.keep is None and view.frame.keep is None
+
+
+def test_each_mask_is_read_once_for_all_the_tracklets_that_sample_it():
+    reads = []
+
+    class Masks:
+        def contains(self, svid, frame, x, y):
+            reads.append((svid, frame))
+            return x < 10
+
+    # 40 tracklets over the same frames, the frames visited in an order that would thrash a small cache
+    wanted = {k: ("v", {f: (5.0 if k % 2 else 50.0, 0.0) for f in range(0, 600, 6)}) for k in range(40)}
+    seen = []
+    flags = dotview.mask_flags_all(Masks(), wanted, lambda d, n: seen.append((d, n)))
+    assert flags == {k: bool(k % 2) for k in range(40)}
+    assert len(reads) == 40 * 100 and len(set(reads)) == 100
+    # decoding happens per frame: sorted visits mean each frame's 40 lookups are adjacent
+    assert [r for i, r in enumerate(reads) if i % 40 == 0] == sorted(set(reads))
+    assert seen[-1] == (100, 100)
+    assert flags == {k: dotview.mask_flags(Masks(), "v", f) for k, (_, f) in wanted.items()}
+    assert dotview.mask_flags_all(Masks(), wanted, cancelled=lambda: True) is None
+
+
+def test_flags_unknown_without_mask_and_unknown_dots_are_shown():
+    class Masks:
+        def contains(self, svid, frame, x, y):
+            return None
+
+    assert dotview.mask_flags_all(Masks(), {1: ("v", {0: (1.0, 1.0)})}) == {1: None}
+
+
+def test_painting_with_the_filter_does_not_read_masks(view):
+    _wait_refit(view)
+
+    class Masks:
+        def contains(self, *a):
+            raise AssertionError("a mask was read on the GUI thread")
+
+    view.aids._masks, view.aids._mask_key, view.aids._flags = Masks(), None, None
+    view.mask_box.setEnabled(True)
+    view.mask_box.setCurrentIndex(1)
+    view.mask_thread.cancel() if view.mask_thread else None
+    view.frame.panes["b"].repaint()
+    view.sheet.repaint()
+    view.shutdown()
 
 
 def test_empty_spans_ignore_short_stretches_and_slots_not_in_view():

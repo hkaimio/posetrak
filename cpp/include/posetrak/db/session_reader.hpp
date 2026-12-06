@@ -252,6 +252,7 @@ struct LabelledReadOptions {
     double edited_kp_noise_std = 0.;
     std::vector<std::string> confidence_threshold_marker_names;
     double confidence_threshold_override = 0.;
+    double hand_wrist_min_confidence = 0.;
     KeypointRowOverrides const* row_overrides = nullptr;
 };
 
@@ -403,6 +404,8 @@ class SessionReader {
     ///   sequence are the largest part of the tracker's memory otherwise.
     /// @param row_overrides Rows that replace the stored primary row of a (camera, frame) before
     ///   the observations are built; null: the stored rows.
+    /// @param hand_wrist_min_confidence When > 0, hand rows of a camera frame whose body wrist
+    ///   is below this confidence are ignored (see TrackerConfig::hand_wrist_min_confidence).
     /// @return ObservationSet ready for the tracker
     ObservationSet
     load_observations(std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
@@ -414,7 +417,8 @@ class SessionReader {
                       double confidence_threshold_override = 0.0,
                       double window_start_s = -std::numeric_limits<double>::infinity(),
                       double window_end_s = std::numeric_limits<double>::infinity(),
-                      KeypointRowOverrides const* row_overrides = nullptr);
+                      KeypointRowOverrides const* row_overrides = nullptr,
+                      double hand_wrist_min_confidence = 0.0);
 
     /// @brief Load anonymous reflective-dot candidates for a sequence.
     ///

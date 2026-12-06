@@ -44,7 +44,7 @@ def conn():
             velocity_measurement_noise_std REAL, use_relative_observations INTEGER,
             relative_min_confidence REAL, cross_pair_max_px REAL, cross_pair_max_n INTEGER,
             cross_person_max_world_mm REAL, cross_person_min_confidence REAL,
-            cross_person_max_n INTEGER
+            cross_person_max_n INTEGER, hand_wrist_min_confidence REAL
         );
     """)
     conn.execute("""

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -239,7 +240,8 @@ static void create_fixture_db() {
             person_dot_noise_std REAL, person_dot_gate_mahalanobis REAL,
             person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
             object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
-            object_corner_noise_std REAL, object_corner_outlier_threshold REAL
+            object_corner_noise_std REAL, object_corner_outlier_threshold REAL,
+            hand_wrist_min_confidence REAL
         );
     )");
 
@@ -460,8 +462,8 @@ static void create_fixture_db() {
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,person_dot_noise_std,"
              "object_dot_gate_mahalanobis,object_dot_outlier_threshold,object_corner_noise_std,"
-             "object_corner_outlier_threshold) "
-             "VALUES ('tc_dots','per kind','2024-01-01',120.0,3.0,1.0,20.0,4.0,15.0);");
+             "object_corner_outlier_threshold,hand_wrist_min_confidence) "
+             "VALUES ('tc_dots','per kind','2024-01-01',120.0,3.0,1.0,20.0,4.0,15.0,3.5);");
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,object_dot_noise_std) "
              "VALUES ('tc_bad_dots','zero noise','2024-01-01',120.0,0.0);");
@@ -778,7 +780,8 @@ static void create_fixture_db() {
         }
     };
     for (char const* id : {"seq_soma", "seq_soma_bare", "seq_soma_body_edit", "seq_soma_wide_edit",
-                           "seq_coco_manifest", "seq_unbound", "seq_kpc"})
+                           "seq_coco_manifest", "seq_unbound", "seq_kpc", "seq_soma_wrist_rejected",
+                           "seq_soma_wrist_placed", "seq_soma_no_body"})
         exec_sql(db, std::string("INSERT INTO pose_observation_sequences "
                                  "(id,shot_id,sync_config_id,time_start_s,time_end_s) "
                                  "VALUES ('") +
@@ -822,6 +825,17 @@ static void create_fixture_db() {
     };
     insert_soma_edit("seq_soma_body_edit", 77, {14}, {19});
     insert_soma_edit("seq_soma_wide_edit", 119, {14}, {98 + 5});
+    // Hand rows against the body wrist: a rejected left wrist beside an untouched right one; a
+    // hand-placed left wrist; a frame without a body row. The last two and the first have a
+    // left-hand keypoint (slot 77) or the wrist placed by hand.
+    insert_soma_edit("seq_soma_wrist_rejected", 119, {14}, {77});
+    insert_blob_row("seq_soma_wrist_rejected", "hand_l.refined", 21, 2500.f, 600.f);
+    insert_blob_row("seq_soma_wrist_rejected", "hand_r", 21, 4000.f, 600.f);
+    insert_soma_edit("seq_soma_wrist_placed", 119, {}, {14});
+    insert_soma_edit("seq_soma_no_body", 119, {}, {77});
+    exec_sql(db,
+             "DELETE FROM pose_observations WHERE sequence_id = 'seq_soma_no_body' AND "
+             "source = 'body'");
     // SOMA names written before landmarks were model-qualified.
     insert_blob_row("seq_soma_bare", "body", 20, 1000.f, 500.f);
     insert_manifest("seq_soma_bare", "body", 20, "soma77", {{14, "LeftHand"}});
@@ -1024,6 +1038,8 @@ TEST_CASE("SessionReader load_tracker_config reads the dot settings of each subj
     REQUIRE(config.subject_dot().outlier_threshold == 20.0);
     REQUIRE(config.object_corner_noise_std == 4.0);
     REQUIRE(config.object_corner_outlier_threshold == 15.0);
+    REQUIRE(config.hand_wrist_min_confidence == 3.5);
+    REQUIRE(plain.hand_wrist_min_confidence == 0.0);
     REQUIRE_FALSE(plain.object_corner_noise_std.has_value());
     REQUIRE_FALSE(plain.object_corner_outlier_threshold.has_value());
 
@@ -1672,6 +1688,56 @@ TEST_CASE("Edits of a SOMA sequence apply whether or not they cover the hands",
     CHECK(wide.count("LeftHand") == 0);
     CHECK(wide.at("LeftHandIndex1") == Catch::Approx(1019.0));
     CHECK(wide.at("hand_l_index") == Catch::Approx(3103.0));  // placed on the absent right hand row
+}
+
+TEST_CASE("Hand rows are ignored where the body wrist is below hand_wrist_min_confidence",
+          "[session_reader][pose_model]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+    auto skeleton = make_dual_set_skeleton();
+    // Every detected keypoint of the SOMA fixtures has confidence 1.
+    auto load = [&](std::string const& seq, double floor) {
+        auto cameras = reader.load_cameras_for_sequence(seq);
+        double const inf = std::numeric_limits<double>::infinity();
+        return x_by_marker(reader.load_observations(seq, cameras, skeleton, 0.1, 0, false, 0.5, 0.0,
+                                                    0.0, 10, 0.0, {}, 0.0, -inf, inf, nullptr,
+                                                    floor),
+                           skeleton);
+    };
+
+    CHECK(load("seq_soma", 0.0) == load("seq_soma", 1.0));
+    auto low = load("seq_soma", 1.5);
+    CHECK(low.count("hand_l_root") == 0);
+    CHECK(low.count("hand_l_index") == 0);
+    CHECK(low.at("LeftHand") == Catch::Approx(1014.0));  // body keypoints stay
+    CHECK(low.at("LeftHandIndex1") == Catch::Approx(1019.0));
+
+    // A rejected wrist counts as none, for its own side only; the hand keypoint placed by hand
+    // stays. The right hand's row binds hand_l_index in this fixture.
+    auto rejected = load("seq_soma_wrist_rejected", 0.5);
+    CHECK(rejected.count("LeftHand") == 0);
+    CHECK(rejected.at("hand_l_root") == Catch::Approx(3077.0));
+    CHECK(rejected.at("hand_l_index") == Catch::Approx(4005.0));
+
+    // A wrist placed by hand counts as present whatever the minimum.
+    auto placed = load("seq_soma_wrist_placed", 3.0);
+    CHECK(placed.at("hand_l_root") == Catch::Approx(2000.0));
+    CHECK(placed.at("hand_l_index") == Catch::Approx(2005.0));
+
+    // Without a body row there is no wrist: only the keypoint placed by hand is left.
+    CHECK(load("seq_soma_no_body", 0.0).at("hand_l_index") == Catch::Approx(2005.0));
+    auto no_body = load("seq_soma_no_body", 0.5);
+    CHECK(no_body.count("hand_l_index") == 0);
+    CHECK(no_body.at("hand_l_root") == Catch::Approx(3077.0));
+
+    // COCO numbering: the wrists are slots 9 and 10, without confidence in these rows. Of the
+    // 16 observations, the hand rows' unedited ones go; slot 95 edited in frame 0 stays.
+    auto cameras = reader.load_cameras_for_sequence("seq_hands");
+    double const inf = std::numeric_limits<double>::infinity();
+    auto coco =
+        reader.load_observations("seq_hands", cameras, make_test_skeleton_with_hands(), 0.1, 0,
+                                 false, 0.5, 0.0, 0.0, 10, 0.0, {}, 0.0, -inf, inf, nullptr, 0.5);
+    CHECK(coco.total_observations() == 10);
 }
 
 TEST_CASE("A bare SOMA manifest name binds the model-qualified landmark",

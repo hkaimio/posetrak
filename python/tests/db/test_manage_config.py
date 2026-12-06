@@ -677,6 +677,37 @@ def test_an_older_database_gains_the_subject_dot_columns(tmp_path: Path, kind: s
     conn.close()
 
 
+@pytest.mark.parametrize("kind, old", [("session", 93), ("registry", 24)])
+def test_an_older_database_gains_the_hand_wrist_minimum(tmp_path: Path, kind: str, old: int) -> None:
+    from posetrak.db.db import create_registry, create_session, open_registry, open_session
+
+    create, reopen = ((create_session, open_session) if kind == "session"
+                      else (create_registry, open_registry))
+    path = tmp_path / "old.db"
+    conn = create(path)
+    seed_baseline_tracker_config(conn)
+    kept = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)")
+                     if r[1] != "hand_wrist_min_confidence")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"CREATE TABLE older AS SELECT {kept} FROM tracker_configs")
+    conn.execute("DROP TABLE tracker_configs")
+    conn.execute("ALTER TABLE older RENAME TO tracker_configs")
+    conn.execute(f"PRAGMA user_version = {old}")
+    conn.commit()
+    conn.close()
+
+    conn = reopen(path)
+    query = "SELECT hand_wrist_min_confidence FROM tracker_configs WHERE id = ?"
+    assert conn.execute(query, (BASELINE_CONFIG_ID,)).fetchone()[0] is None
+    child = edit_config(conn, BASELINE_CONFIG_ID, hand_wrist_min_confidence=3.0)
+    grandchild = edit_config(conn, child, outlier_threshold=5.0)
+    assert conn.execute(query, (grandchild,)).fetchone()[0] == 3.0   # inherited
+    off = edit_config(conn, child, hand_wrist_min_confidence=0.0)
+    assert conn.execute(query, (off,)).fetchone()[0] == 0.0
+    conn.close()
+
+
 def test_resolve_default_tracker_config_picks_the_hierarchical_default_for_hand_groups(
     session_db: sqlite3.Connection,
 ) -> None:

@@ -581,7 +581,8 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
         "       kp_choice_switch_penalty, kp_choice_jump_box,"
         "       person_dot_noise_std, person_dot_gate_mahalanobis, person_dot_outlier_threshold,"
         "       object_dot_noise_std, object_dot_gate_mahalanobis, object_dot_outlier_threshold,"
-        "       object_corner_noise_std, object_corner_outlier_threshold"
+        "       object_corner_noise_std, object_corner_outlier_threshold,"
+        "       hand_wrist_min_confidence"
         " FROM tracker_configs WHERE id = ?");
     sqlite3_bind_text(stmt.ptr, 1, config_id.c_str(), -1, SQLITE_STATIC);
 
@@ -912,6 +913,7 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
         }
         positive(col++, out.tracker.object_corner_noise_std);
         positive(col++, out.tracker.object_corner_outlier_threshold);
+        apply_real(col++, out.tracker.hand_wrist_min_confidence);
     }
 
     // active_joint_groups: stored as a JSON string array, e.g. ["main"]; NULL or [] tracks the
@@ -1386,8 +1388,8 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     auto inst_to_cam = load_instance_camera_map(sequence_id, cameras, job);
     auto const& [min_confidence, use_relative_obs, relative_min_conf, pose_noise_std,
                  cross_pair_max_px, cross_pair_max_n, edited_kp_noise_std,
-                 confidence_threshold_marker_names, confidence_threshold_override, row_overrides] =
-        options;
+                 confidence_threshold_marker_names, confidence_threshold_override,
+                 hand_wrist_min_confidence, row_overrides] = options;
     if (query.source != ObservationSource::Labelled && query.source != ObservationSource::Body)
         throw std::invalid_argument("Invalid source or person selection for this reader");
     int const person_id = resolve_observation_person(query);
@@ -1447,6 +1449,10 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     constexpr int kFullBodyNKp = 133;
     // Width of a SOMA-77 primary row, which the hand rows are appended to.
     constexpr int kSomaNKp = 77;
+    // Slots of the body wrists in a SOMA-77 primary row (LeftHand, RightHand) and in a
+    // COCO-numbered one.
+    constexpr int kSomaLeftWrist = 14, kSomaRightWrist = 42;
+    constexpr int kCocoLeftWrist = 9, kCocoRightWrist = 10;
     auto coco_base = [&](int layer) {
         return layer == kHandLeftLayer    ? kHandBaseIdxLeft
                : layer == kHandRightLayer ? kHandBaseIdxRight
@@ -1737,6 +1743,8 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     int rows_skipped_camera = 0;
     int rows_skipped_confidence = 0;
     int rows_skipped_coco = 0;
+    // (camera name, hand layer) -> hand rows read, and of those ignored by the wrist gate.
+    std::map<std::pair<std::string, int>, std::pair<int, int>> hand_row_counts;
 
     // Processes one buffered (camera, frame) group: merges its source rows
     // into one dense array ('body' as the base layer, hand_l/hand_r
@@ -1837,6 +1845,36 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
         // the left hand and then the right hand, and the array grows only when a hand row is
         // present.
         int const primary_width = static_cast<int>(merged.size());
+        FrameEdit const* active_edit = nullptr;
+        if (auto inst_it = edits.find(group_inst_id); inst_it != edits.end()) {
+            if (auto frame_it = inst_it->second.find(group_frame);
+                frame_it != inst_it->second.end())
+                active_edit = &frame_it->second;
+        }
+        auto const is_edited = [&](int slot) {
+            return active_edit != nullptr &&
+                   db::is_kp_edited(active_edit->mask.data(),
+                                    static_cast<int>(active_edit->mask.size()), slot);
+        };
+        // Whether the hand rows of a side are ignored (hand_wrist_min_confidence). A wrist
+        // edited by hand decides alone: placed counts as present, rejected as none. Otherwise
+        // the detected body wrist of this camera frame has to reach the minimum; without a body
+        // row there is nothing that says the hand crop was taken around a visible wrist.
+        auto const ignores_hand = [&](int layer) {
+            if (!(hand_wrist_min_confidence > 0.0))
+                return false;
+            bool const left = layer == kHandLeftLayer;
+            int const wrist = primary_width == kSomaNKp ? (left ? kSomaLeftWrist : kSomaRightWrist)
+                                                        : (left ? kCocoLeftWrist : kCocoRightWrist);
+            size_t const outlier_at = (static_cast<size_t>(wrist) * 3 + 2) * sizeof(float);
+            if (is_edited(wrist) && outlier_at + sizeof(float) <= active_edit->kp_blob.size()) {
+                float is_outlier = 0.f;
+                std::memcpy(&is_outlier, active_edit->kp_blob.data() + outlier_at, sizeof(float));
+                return is_outlier != 0.f;
+            }
+            return wrist >= primary_width || merged[static_cast<size_t>(wrist)].confidence <
+                                                 static_cast<float>(hand_wrist_min_confidence);
+        };
         // Two explicit passes -- plain sources, then '.refined' sources on
         // top -- rather than a single loop over group_rows in fetch order:
         // the SQL query has no ORDER BY on source, so nothing guarantees a
@@ -1856,12 +1894,21 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                                      ? coco_base(layer)
                                      : primary_width + (layer == kHandRightLayer ? kHandNKp : 0);
                 int const n = std::min(kHandNKp, static_cast<int>(r.kps.size()));
+                bool const ignored = ignores_hand(layer);
+                if (hand_wrist_min_confidence > 0.0) {
+                    auto& count = hand_row_counts[{camera->name(), layer}];
+                    ++count.first;
+                    count.second += ignored;
+                }
                 if (base + n > static_cast<int>(merged.size())) {
                     merged.resize(static_cast<size_t>(base + n));
                     merged_crop_scale.resize(merged.size(), base_crop_scale);
                     slot_marker.resize(merged.size());
                 }
                 for (int k = 0; k < n; ++k) {
+                    // An ignored row still carries the keypoints edited by hand.
+                    if (ignored && !is_edited(base + k))
+                        continue;
                     merged[static_cast<size_t>(base + k)] = r.kps[static_cast<size_t>(k)];
                     merged_crop_scale[static_cast<size_t>(base + k)] = r.crop_scale;
                     slot_marker[static_cast<size_t>(base + k)] = resolve_marker_idx(layer, k);
@@ -1870,49 +1917,36 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
         }
 
         // Step 4: apply any edits to the merged array, then create Observation objects.
-        // Kept past the edit-lookup block so the per-keypoint loop below can test which
-        // slots came from this human edit (db::is_kp_edited) -- see edited_kp_noise_std.
-        FrameEdit const* active_edit = nullptr;
-        {
-            auto edit_inst_it = edits.find(group_inst_id);
-            if (edit_inst_it != edits.end()) {
-                auto edit_frame_it = edit_inst_it->second.find(group_frame);
-                if (edit_frame_it != edit_inst_it->second.end()) {
-                    active_edit = &edit_frame_it->second;
-                    // A SOMA-77 sequence holds edits as wide as the body, the body and one hand,
-                    // or the body and both hands, and a frame's merged array is only as wide as
-                    // its rows. All are prefixes of one layout: the narrower of the two grows.
-                    auto const is_soma_width = [&](int n) {
-                        return n == kSomaNKp || n == kSomaNKp + kHandNKp ||
-                               n == kSomaNKp + 2 * kHandNKp;
-                    };
-                    int const edit_n =
-                        static_cast<int>(active_edit->kp_blob.size() / (3 * sizeof(float)));
-                    std::vector<uint8_t> kp_blob = active_edit->kp_blob;
-                    std::vector<uint8_t> mask = active_edit->mask;
-                    if (primary_width == kSomaNKp && is_soma_width(edit_n)) {
-                        size_t const width = std::max(merged.size(), static_cast<size_t>(edit_n));
-                        merged.resize(width);
-                        merged_crop_scale.resize(width, base_crop_scale);
-                        slot_marker.resize(width);
-                        // An edit can place a hand keypoint on a frame without that hand's row.
-                        for (int k = kSomaNKp; k < edit_n; ++k) {
-                            int const layer =
-                                k < kSomaNKp + kHandNKp ? kHandLeftLayer : kHandRightLayer;
-                            if (!slot_marker[static_cast<size_t>(k)] &&
-                                bindings[layer].has_manifest &&
-                                db::is_kp_edited(mask.data(), static_cast<int>(mask.size()), k))
-                                slot_marker[static_cast<size_t>(k)] =
-                                    resolve_marker_idx(layer, (k - kSomaNKp) % kHandNKp);
-                        }
-                        kp_blob.resize(width * 3 * sizeof(float), 0);
-                        mask.resize((width + 7) / 8, 0);
-                    }
-                    db::apply_keypoint_edits(merged, kp_blob.data(),
-                                             static_cast<int>(kp_blob.size()), mask.data(),
-                                             static_cast<int>(mask.size()));
+        // active_edit stays set for the per-keypoint loop below, which tests which slots came
+        // from this human edit (db::is_kp_edited) -- see edited_kp_noise_std.
+        if (active_edit != nullptr) {
+            // A SOMA-77 sequence holds edits as wide as the body, the body and one hand,
+            // or the body and both hands, and a frame's merged array is only as wide as
+            // its rows. All are prefixes of one layout: the narrower of the two grows.
+            auto const is_soma_width = [&](int n) {
+                return n == kSomaNKp || n == kSomaNKp + kHandNKp || n == kSomaNKp + 2 * kHandNKp;
+            };
+            int const edit_n = static_cast<int>(active_edit->kp_blob.size() / (3 * sizeof(float)));
+            std::vector<uint8_t> kp_blob = active_edit->kp_blob;
+            std::vector<uint8_t> mask = active_edit->mask;
+            if (primary_width == kSomaNKp && is_soma_width(edit_n)) {
+                size_t const width = std::max(merged.size(), static_cast<size_t>(edit_n));
+                merged.resize(width);
+                merged_crop_scale.resize(width, base_crop_scale);
+                slot_marker.resize(width);
+                // An edit can place a hand keypoint on a frame without that hand's row.
+                for (int k = kSomaNKp; k < edit_n; ++k) {
+                    int const layer = k < kSomaNKp + kHandNKp ? kHandLeftLayer : kHandRightLayer;
+                    if (!slot_marker[static_cast<size_t>(k)] && bindings[layer].has_manifest &&
+                        db::is_kp_edited(mask.data(), static_cast<int>(mask.size()), k))
+                        slot_marker[static_cast<size_t>(k)] =
+                            resolve_marker_idx(layer, (k - kSomaNKp) % kHandNKp);
                 }
+                kp_blob.resize(width * 3 * sizeof(float), 0);
+                mask.resize((width + 7) / 8, 0);
             }
+            db::apply_keypoint_edits(merged, kp_blob.data(), static_cast<int>(kp_blob.size()),
+                                     mask.data(), static_cast<int>(mask.size()));
         }
 
         // Collect POSITION observations for this frame/camera first, then generate RELATIVE pairs.
@@ -2125,6 +2159,14 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                                  ". Available person_ids: [" +
                                  (available.empty() ? "none" : available) + "]");
     }
+    for (auto const& [key, count] : hand_row_counts) {
+        fmt::print(stderr,
+                   "Hand rows ignored for a body wrist confidence below {}: sequence={} camera={} "
+                   "hand={} ignored={} of {}\n",
+                   hand_wrist_min_confidence, sequence_id, key.first,
+                   key.second == kHandLeftLayer ? "left" : "right", count.second, count.first);
+    }
+
     if (seq_observations.empty() && rows_total > 0) {
         throw std::runtime_error(
             "load_observations: " + std::to_string(rows_total) + " DB rows found for sequence '" +
@@ -2724,19 +2766,19 @@ ObservationSet SessionReader::load_observations(
     double relative_min_conf, double pose_noise_std, double cross_pair_max_px, int cross_pair_max_n,
     double edited_kp_noise_std, std::vector<std::string> const& confidence_threshold_marker_names,
     double confidence_threshold_override, double window_start_s, double window_end_s,
-    KeypointRowOverrides const* row_overrides) {
+    KeypointRowOverrides const* row_overrides, double hand_wrist_min_confidence) {
     auto job = build_sync_job(sequence_id, cameras);
     return legacy_reader_result([&] {
-        return read_observations({sequence_id,
-                                  person_id,
-                                  {},
-                                  ObservationSource::Labelled,
-                                  window(window_start_s, window_end_s)},
-                                 job.get(), cameras, skeleton,
-                                 {min_confidence, use_relative_obs, relative_min_conf,
-                                  pose_noise_std, cross_pair_max_px, cross_pair_max_n,
-                                  edited_kp_noise_std, confidence_threshold_marker_names,
-                                  confidence_threshold_override, row_overrides});
+        return read_observations(
+            {sequence_id,
+             person_id,
+             {},
+             ObservationSource::Labelled,
+             window(window_start_s, window_end_s)},
+            job.get(), cameras, skeleton,
+            {min_confidence, use_relative_obs, relative_min_conf, pose_noise_std, cross_pair_max_px,
+             cross_pair_max_n, edited_kp_noise_std, confidence_threshold_marker_names,
+             confidence_threshold_override, hand_wrist_min_confidence, row_overrides});
     });
 }
 

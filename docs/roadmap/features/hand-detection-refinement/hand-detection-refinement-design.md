@@ -1131,3 +1131,23 @@ reduce how long manual hand-editing takes).
     either, so there's no existing-convention argument for extending this
     one to the crop view.
 12. ~~The suffix name itself~~ — resolved 2026-07-14: `.refined`.
+
+## Ignoring hand rows of an unsure body wrist
+
+The hand pass crops around the body model's wrist. When an arm is hidden from a camera, the body model
+still places the wrist somewhere (on the neck, an ear), and the hand model draws a hand there, often with
+high confidence of its own. The measurement noise of a hand point is large enough that the outlier gate
+accepts errors of 150-240 px, and a lower gate would reject good points too. The body model's confidence
+of the same camera's wrist does separate the cases: on a SOMA-77 sequence (confidence scale about 0 to 5),
+a minimum of 3.0 drops about 90 % of the hidden hand's rows and 1.5 % of the good ones.
+
+`tracker_configs.hand_wrist_min_confidence` (unset or 0 = off) makes the session reader ignore a camera
+frame's `hand_l` / `hand_r` rows, refined ones included, when the frame's body wrist is below the value:
+
+- No body wrist (no body row for the frame, or a wrist without confidence) ignores the hand too: nothing
+  says the crop was taken around a visible wrist.
+- A wrist edited by hand decides alone: placed counts as present, rejected as none.
+- Keypoints edited by hand are always used. Body keypoints, including a COCO-133 body row's own hand
+  slots, are not affected; nothing is deleted or detected again.
+- The scale of the confidence depends on the pose model, so a value does not carry over between models.
+  Wrong wrists above the minimum still pass, and the wrist and elbow keypoints of a hidden arm stay in use.

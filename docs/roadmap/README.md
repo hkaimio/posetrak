@@ -228,6 +228,7 @@ Documents:
 - [capture-protocol.md](features/marker-based-mocap/capture-protocol.md)
 - [dot-assignment-architecture-design.md](features/marker-based-mocap/dot-assignment-architecture-design.md)
 - [gpt-sol-review-20260831.md](features/marker-based-mocap/gpt-sol-review-20260831.md)
+- [main-app-marker-workflow-design.md](features/marker-based-mocap/main-app-marker-workflow-design.md)
 - [marker-catalog-and-assignment-redesign.md](features/marker-based-mocap/marker-catalog-and-assignment-redesign.md)
 - [marker-mocap-algorithms.md](features/marker-based-mocap/marker-mocap-algorithms.md)
 - [marker-mocap-brief.md](features/marker-based-mocap/marker-mocap-brief.md)
@@ -272,6 +273,16 @@ Run time and memory of long tracking runs for 77-keypoint skeletons: hierarchica
 Documents:
 - [status.md](features/tracker-performance/status.md)
 - [tracker-performance-design.md](features/tracker-performance/tracker-performance-design.md)
+
+#### Physics-Based Process Model
+
+**Status:** 📝 Proposal · **Categories:** `tracker-core`, `ukf-tuning` · **Last updated:** 2026-12-06
+
+A process model that knows about body mass, contacts and grips instead of treating every joint as an independent constant-velocity random walk: per-segment acceleration limits from inertia, a grip constraint between a subject and a held object, ground and body-to-body contacts (including in pair techniques and rolling falls), with the changing contact state inferred from the data.
+
+Documents:
+- [status.md](features/physics-process-model/status.md)
+- [physics-process-model-feasibility.md](features/physics-process-model/physics-process-model-feasibility.md)
 
 #### Pose Regularization for Kinematically Redundant Chains
 

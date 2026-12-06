@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 25
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 94
+SESSION_SCHEMA_VERSION: Final[int] = 95
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1197,6 +1197,14 @@ def _migrate_session_v93_to_v94(conn: sqlite3.Connection) -> None:
     _add_missing_columns(conn, "tracker_configs", [("hand_wrist_min_confidence", "REAL")])
     _set_schema_version(conn, 94)
     conn.commit()
+
+
+def _migrate_session_v94_to_v95(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 94 to 95.
+
+    v95 adds tracking_dot_outcomes. See 054_tracking_dot_outcomes.sql.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "054_tracking_dot_outcomes.sql").read_text(encoding="utf-8"))
 
 
 def _migrate_registry_v22_to_v23(conn: sqlite3.Connection) -> None:
@@ -3400,6 +3408,9 @@ def open_session(
         actual = 93
     if actual == 93:
         _migrate_session_v93_to_v94(conn)
+        actual = 94
+    if actual == 94:
+        _migrate_session_v94_to_v95(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

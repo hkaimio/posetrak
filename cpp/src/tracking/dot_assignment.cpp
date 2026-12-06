@@ -6,7 +6,10 @@
 
 #include "posetrak/tracking/assignment.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <limits>
+#include <string_view>
 #include <utility>
 
 namespace posetrak {
@@ -343,12 +346,58 @@ CameraPairFundamental build_camera_fundamentals(std::unordered_map<int, Camera> 
     return result;
 }
 
+namespace {
+
+/// What one dot candidate's row of the cost matrix says, for DotOutcomeEntry.
+struct RowSummary {
+    int best_col = -1;  ///< Slot with the lowest cost relative to its gate among the unexcluded.
+    double best_ratio = std::numeric_limits<double>::infinity();
+    double best_cost = 0.0;
+    int excluded_col = -1;  ///< Cheapest slot excluded by a non-structural modifier.
+    double excluded_raw = 0.0;
+    double excluded_ratio = std::numeric_limits<double>::infinity();  ///< excluded_raw / gate
+    char const* excluded_by = "";
+
+    void add(int col, double cost, double raw, double gate, char const* by) {
+        if (by[0] == '\0') {
+            double const ratio = cost / std::max(gate, 1e-12);
+            if (ratio < best_ratio) {
+                best_ratio = ratio;
+                best_col = col;
+                best_cost = cost;
+            }
+        } else if (std::string_view(by) != "keypoint_class" &&
+                   std::string_view(by) != "candidate_ownership" &&
+                   raw / std::max(gate, 1e-12) < excluded_ratio) {
+            excluded_raw = raw;
+            excluded_ratio = raw / std::max(gate, 1e-12);
+            excluded_col = col;
+            excluded_by = by;
+        }
+    }
+};
+
+void push_no_slot_outcome(AssignmentTrace& trace, int camera_id, int row,
+                          UnlabeledCandidate const& cand) {
+    if (cand.keypoint_idx >= 0)
+        return;
+    int const owner = cand.subject_mask != 0
+                          ? std::countr_zero(static_cast<std::uint64_t>(cand.subject_mask))
+                          : -1;
+    trace.outcomes.push_back(DotOutcomeEntry{
+        camera_id, row, cand.tracklet_id, cand.frame_idx, cand.position.x(), cand.position.y(),
+        DotOutcomeEntry::Kind::NoSlot, owner, -1, std::numeric_limits<double>::quiet_NaN(), ""});
+}
+
+}  // namespace
+
 std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
     std::vector<SubjectDotPredictions> const& subjects,
     std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates_by_camera,
     DotAssignmentContext const& context, AssignmentTrace* trace) {
     std::unordered_map<int, SubjectDotAssignment> result;
     bool const tracing = trace != nullptr && trace->wants(context.frame_idx);
+    bool const outcomes_on = trace != nullptr && trace->record_outcomes;
 
     double const gate_mahalanobis = context.gate_mahalanobis;
     int const frame_idx = context.frame_idx;
@@ -395,8 +444,13 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                 columns.push_back(Column{subject.subject_id, marker_id, &prediction});
             }
         }
-        if (columns.empty())
+        if (columns.empty()) {
+            if (outcomes_on) {
+                for (int r = 0; r < static_cast<int>(candidates.size()); ++r)
+                    push_no_slot_outcome(*trace, camera_id, r, candidates[static_cast<size_t>(r)]);
+            }
             continue;
+        }
 
         int const n_rows = static_cast<int>(candidates.size());
         int const n_cols = static_cast<int>(columns.size());
@@ -411,6 +465,11 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
         double camera_gate = 0.0;
         std::vector<size_t> hopeless;
         size_t const trace_start = tracing ? trace->entries.size() : 0;
+        // Per candidate: the slot cheapest against its own gate among those no modifier excluded,
+        // and the cheapest excluded one. The structural exclusions (a slot of another keypoint
+        // class or of a subject that does not own the candidate) are not slots for the candidate.
+        std::vector<RowSummary> rows(outcomes_on ? static_cast<size_t>(n_rows) : 0);
+        std::vector<double> final_cost(outcomes_on ? cost.size() : 0);
         for (int r = 0; r < n_rows; ++r) {
             UnlabeledCandidate const& row_cand = candidates[static_cast<size_t>(r)];
             Eigen::Vector2d const cand_pos = row_cand.position;
@@ -453,6 +512,13 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                     }
                     if (support.factor != 1.0)
                         mahal_sq /= support.factor;
+                }
+
+                if (outcomes_on && row_cand.keypoint_idx < 0) {
+                    final_cost[static_cast<size_t>(r) * static_cast<size_t>(n_cols) +
+                               static_cast<size_t>(c)] = mahal_sq;
+                    rows[static_cast<size_t>(r)].add(c, mahal_sq, raw_mahal_sq, pair_gate,
+                                                     excluded_by);
                 }
 
                 if (tracing) {
@@ -543,6 +609,52 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                                    static_cast<size_t>(pair.row) * static_cast<size_t>(n_cols) +
                                    static_cast<size_t>(pair.col);
                 trace->entries[idx].in_final_assignment = true;
+            }
+        }
+        if (outcomes_on) {
+            std::vector<int> assigned_col(static_cast<size_t>(n_rows), -1);
+            for (auto const& pair : pairs)
+                assigned_col[static_cast<size_t>(pair.row)] = pair.col;
+            for (int r = 0; r < n_rows; ++r) {
+                UnlabeledCandidate const& cand = candidates[static_cast<size_t>(r)];
+                if (cand.keypoint_idx >= 0)
+                    continue;
+                RowSummary const& row = rows[static_cast<size_t>(r)];
+                using Kind = DotOutcomeEntry::Kind;
+                int col = -1;
+                double value = 0.0;
+                Kind kind = Kind::NoSlot;
+                char const* by = "";
+                if (assigned_col[static_cast<size_t>(r)] >= 0) {
+                    col = assigned_col[static_cast<size_t>(r)];
+                    value = final_cost[static_cast<size_t>(r) * static_cast<size_t>(n_cols) +
+                                       static_cast<size_t>(col)];
+                    kind = Kind::Assigned;
+                } else if (row.excluded_col >= 0 && (row.best_col < 0 || row.best_ratio > 1.0) &&
+                           row.excluded_ratio <= 1.0) {
+                    // Near a slot that a modifier excluded, and within no slot's gate otherwise.
+                    col = row.excluded_col;
+                    value = row.excluded_raw;
+                    kind = Kind::Excluded;
+                    by = row.excluded_by;
+                } else if (row.best_col >= 0) {
+                    col = row.best_col;
+                    value = row.best_cost;
+                    kind = row.best_ratio <= 1.0 ? Kind::SlotTaken : Kind::OutsideGate;
+                } else if (row.excluded_col >= 0) {
+                    col = row.excluded_col;
+                    value = row.excluded_raw;
+                    kind = Kind::Excluded;
+                    by = row.excluded_by;
+                }
+                if (col < 0) {
+                    push_no_slot_outcome(*trace, camera_id, r, cand);
+                    continue;
+                }
+                trace->outcomes.push_back(DotOutcomeEntry{
+                    camera_id, r, cand.tracklet_id, cand.frame_idx, cand.position.x(),
+                    cand.position.y(), kind, columns[static_cast<size_t>(col)].subject_id,
+                    columns[static_cast<size_t>(col)].marker_id, value, by});
             }
         }
         for (auto const& pair : pairs) {

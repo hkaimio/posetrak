@@ -982,3 +982,60 @@ TEST_CASE("ResultWriter::write_kp_picks stores the picks of a camera and replace
                      "length(ranks) FROM tracking_kp_picks") == "8,24,6");
     fs::remove(path);
 }
+
+TEST_CASE("ResultWriter::write_dot_outcomes stores one row per candidate", "[result_writer]") {
+    fs::path path = fs::temp_directory_path() / "test_result_writer_dot_outcomes.db";
+    std::string run_id = "run1";
+    make_obs_fixture_db(path, run_id, 0, 4, R"(["cam0"])", R"(["MRK-a"])", make_nan_obs_blob(1, 1));
+    {
+        sqlite3* db = nullptr;
+        REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+        exec_sql(db, R"(
+            CREATE TABLE tracking_dot_outcomes (
+                run_id TEXT NOT NULL REFERENCES tracking_runs(id), tracker_step INTEGER NOT NULL,
+                camera_idx INTEGER NOT NULL, candidate_row INTEGER NOT NULL,
+                tracklet_id INTEGER NOT NULL, video_frame INTEGER NOT NULL,
+                x REAL NOT NULL, y REAL NOT NULL, outcome TEXT NOT NULL, person_id INTEGER NOT NULL,
+                marker_idx INTEGER, mahal_cost REAL, excluded_by TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (run_id, tracker_step, camera_idx, candidate_row)
+            ) WITHOUT ROWID;)");
+        sqlite3_close(db);
+    }
+    using Kind = DotOutcomeEntry::Kind;
+    {
+        ResultWriter writer(path.string(), run_id, 2);
+        writer.write_dot_outcomes(4, {});
+        writer.write_dot_outcomes(
+            4, {DotOutcomeEntry{0, 0, 9, 120, 1.5, 2.5, Kind::Assigned, 2, 0, 3.0, ""},
+                DotOutcomeEntry{0, 1, -1, 120, 5.0, 6.0, Kind::Excluded, 2, 0, 4.0,
+                                "segmentation_mask"},
+                DotOutcomeEntry{0, 2, -1, 120, 7.0, 8.0, Kind::NoSlot, 2, -1,
+                                std::numeric_limits<double>::quiet_NaN(), ""}});
+    }
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open_v2(path.string().c_str(), &db, SQLITE_OPEN_READONLY, nullptr) ==
+            SQLITE_OK);
+    sqlite3_stmt* stmt = nullptr;
+    REQUIRE(sqlite3_prepare_v2(db,
+                               "SELECT candidate_row, tracklet_id, video_frame, outcome, person_id,"
+                               " marker_idx, mahal_cost, excluded_by FROM tracking_dot_outcomes"
+                               " ORDER BY candidate_row",
+                               -1, &stmt, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(stmt) == SQLITE_ROW);
+    CHECK(sqlite3_column_int(stmt, 1) == 9);
+    CHECK(sqlite3_column_int(stmt, 2) == 120);
+    CHECK(std::string(reinterpret_cast<char const*>(sqlite3_column_text(stmt, 3))) == "assigned");
+    CHECK(sqlite3_column_int(stmt, 4) == 2);  // the writer's own person
+    CHECK(sqlite3_column_int(stmt, 5) == 0);
+    CHECK(sqlite3_column_double(stmt, 6) == 3.0);
+    REQUIRE(sqlite3_step(stmt) == SQLITE_ROW);
+    CHECK(std::string(reinterpret_cast<char const*>(sqlite3_column_text(stmt, 7))) ==
+          "segmentation_mask");
+    REQUIRE(sqlite3_step(stmt) == SQLITE_ROW);
+    CHECK(std::string(reinterpret_cast<char const*>(sqlite3_column_text(stmt, 3))) == "no_slot");
+    CHECK(sqlite3_column_type(stmt, 5) == SQLITE_NULL);
+    CHECK(sqlite3_column_type(stmt, 6) == SQLITE_NULL);
+    CHECK(sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+}

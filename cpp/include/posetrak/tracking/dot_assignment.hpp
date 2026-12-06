@@ -577,6 +577,33 @@ struct AssignmentTraceEntry {
         false;  ///< True iff this exact pair won the camera's Hungarian solve.
 };
 
+/// @brief What the dot assignment did with one dot candidate in one camera and step (the row of
+/// tracking_dot_outcomes). Keypoint candidates have none.
+struct DotOutcomeEntry {
+    enum class Kind {
+        Assigned,     ///< Won a slot of its camera's solve.
+        SlotTaken,    ///< Within the gate of a slot, but the solve gave the slot or the candidate
+                      ///< away.
+        OutsideGate,  ///< No slot not excluded by a modifier was within its gate.
+        Excluded,  ///< Every slot was excluded by a cost modifier other than the structural ones.
+        NoSlot,    ///< The camera had no slot the candidate could be compared against.
+    };
+    int camera_id;
+    int candidate_row;  ///< Index into that camera's *this-frame* candidate list.
+    int tracklet_id;    ///< -1 if the candidate has none.
+    int video_frame;    ///< UnlabeledCandidate::frame_idx.
+    double x;
+    double y;
+    Kind kind;
+    /// The subject of the slot below: the assigned one, else the cheapest. For NoSlot the lowest
+    /// owner of the candidate, or -1 when the candidate has no owner recorded.
+    int subject_id;
+    int marker_id;  ///< The assigned slot, else the cheapest; -1 for NoSlot.
+    double cost;    ///< Cost to that slot after modifiers (raw when Excluded); NaN for NoSlot.
+    std::string
+        excluded_by;  ///< The excluding modifier of the cheapest excluded slot (Excluded only).
+};
+
 /// @brief Sink for resolve_dot_assignment()'s optional per-cell trace. A
 /// caller not debugging assignment leaves this out entirely (the parameter
 /// defaults to nullptr); one that wants to see every candidate considered for
@@ -586,6 +613,10 @@ struct AssignmentTrace {
     int start_frame = 0;
     int end_frame = -1;  ///< Inclusive; -1 (the default) means "never wanted".
     std::vector<AssignmentTraceEntry> entries;
+    /// True: also collect one DotOutcomeEntry per dot candidate and camera into *outcomes*, for
+    /// every frame, independent of the traced range.
+    bool record_outcomes = false;
+    std::vector<DotOutcomeEntry> outcomes;
 
     bool wants(int frame_idx) const {
         return end_frame >= start_frame && frame_idx >= start_frame && frame_idx <= end_frame;

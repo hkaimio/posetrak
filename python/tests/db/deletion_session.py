@@ -94,9 +94,9 @@ def _capture(conn, p, number):
             sync_config_id=sync, trial_id=trial, status="complete")
         row(conn, "tracking_run_persons", run_id=run, person_id=0, capture_object_id=thing, subject_id=person,
             seg_quality_run_id=seg, seg_mask_label=1, seg_revision=0)
-        for table in ("tracking_results", "tracking_obs_results", "tracking_assignment_trace",
+        for table in ("tracking_results", "tracking_obs_results", "tracking_assignment_trace", "tracking_dot_outcomes",
                       "tracking_kp_picks", "tracking_run_stages"):
-            extra = {"status": "complete"} if table == "tracking_run_stages" else {}
+            extra = {"tracking_run_stages": {"status": "complete"}, "tracking_dot_outcomes": {"outcome": "no_slot"}}.get(table, {})
             row(conn, table, run_id=run, **extra)
         row(conn, "run_progress", run_id=run)
         row(conn, "tracking_dot_rules", run_id=run, person_id=0, row_idx=0, camera_instance_id="cam",

@@ -1742,6 +1742,7 @@ void MultiPersonTracker::run() {
             AssignmentTrace trace;
             trace.start_frame = opts_.trace_assignment_start;
             trace.end_frame = opts_.trace_assignment_end;
+            trace.record_outcomes = opts_.record_dot_outcomes;
             SegMasksByFrame seg_masks_by_frame;
             if (seg_mask_reader_)
                 load_step_masks(combined_candidates, seg_masks_by_frame);
@@ -1759,6 +1760,15 @@ void MultiPersonTracker::run() {
                 if (!own.empty())
                     persons_[static_cast<size_t>(idx)]->result_writer->write_assignment_trace(step,
                                                                                               own);
+            }
+            if (!trace.outcomes.empty()) {
+                std::map<int, std::vector<DotOutcomeEntry>> by_subject;
+                for (auto& entry : trace.outcomes)
+                    by_subject[entry.subject_id >= 0 ? entry.subject_id : config_idx].push_back(
+                        std::move(entry));
+                for (auto const& [idx, entries] : by_subject)
+                    persons_[static_cast<size_t>(idx)]->result_writer->write_dot_outcomes(step,
+                                                                                          entries);
             }
         }
 

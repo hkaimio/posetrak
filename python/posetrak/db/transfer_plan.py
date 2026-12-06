@@ -128,6 +128,7 @@ CHILDREN = (
     ("tracking_results", "run_id", "tracking_runs", "id"),
     ("tracking_obs_results", "run_id", "tracking_runs", "id"),
     ("tracking_assignment_trace", "run_id", "tracking_runs", "id"),
+    ("tracking_dot_outcomes", "run_id", "tracking_runs", "id"),
     ("tracking_kp_picks", "run_id", "tracking_runs", "id"),
     ("tracking_run_stages", "run_id", "tracking_runs", "id"),
     ("tracking_dot_rules", "run_id", "tracking_runs", "id"),

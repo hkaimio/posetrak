@@ -146,6 +146,8 @@ struct BuildPersonContextOptions {
     int seg_revision = -1;
     /// First and last tracker step (inclusive) whose dot-assignment decisions are recorded in
     /// tracking_assignment_trace, each subject's slots with its own run. None when last < first.
+    /// Record what the dot assignment did with every dot candidate in tracking_dot_outcomes.
+    bool record_dot_outcomes = true;
     int trace_assignment_start = -1;
     int trace_assignment_end = -1;
 };

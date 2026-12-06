@@ -201,6 +201,9 @@ COLUMN_EXCEPTIONS = {
         "tracking_assignment_trace",
         "tracklet_id",
     ): "Camera/detector-local tracklet index in a copied trace.",
+    ("tracking_dot_outcomes", "candidate_row"): "Index into the step's raw candidate list, not a row ID.",
+    ("tracking_dot_outcomes", "person_id"): "Run-local subject index, not a subject UUID.",
+    ("tracking_dot_outcomes", "tracklet_id"): "Camera/detector-local tracklet index in a copied run.",
     ("tracking_kp_picks", "person_id"): "Run-local subject index, not a subject UUID.",
     (
         "tracking_kp_picks",

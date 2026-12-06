@@ -120,6 +120,7 @@ RULES: dict[str, tuple[_Delete | _Unlink, ...]] = {
         _Delete("tracking_results", "run_id"),
         _Delete("tracking_obs_results", "run_id"),
         _Delete("tracking_assignment_trace", "run_id"),
+        _Delete("tracking_dot_outcomes", "run_id"),
         _Delete("tracking_kp_picks", "run_id"),
         _Delete("tracking_run_persons", "run_id"),
         _Delete("tracking_dot_rules", "run_id"),

@@ -663,6 +663,77 @@ void ResultWriter::write_assignment_trace(int step,
 
 // ---------------------------------------------------------------------------
 
+void ResultWriter::write_dot_outcomes(int step, std::vector<DotOutcomeEntry> const& entries) {
+    if (entries.empty())
+        return;
+    auto check = [&](int rc, char const* what) {
+        if (rc != SQLITE_OK && rc != SQLITE_DONE) {
+            std::string const err = sqlite3_errmsg(db_);
+            sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+            throw std::runtime_error(std::string("ResultWriter: ") + what +
+                                     " tracking_dot_outcomes: " + err);
+        }
+    };
+    check(sqlite3_exec(db_, "BEGIN;", nullptr, nullptr, nullptr), "BEGIN");
+    sqlite3_stmt* stmt = nullptr;
+    check(sqlite3_prepare_v2(
+              db_,
+              "INSERT OR REPLACE INTO tracking_dot_outcomes"
+              " (run_id, tracker_step, camera_idx, candidate_row, tracklet_id, video_frame, x, y,"
+              "  outcome, person_id, marker_idx, mahal_cost, excluded_by)"
+              " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              -1, &stmt, nullptr),
+          "prepare INSERT");
+    using Kind = DotOutcomeEntry::Kind;
+    for (auto const& e : entries) {
+        char const* outcome = "no_slot";
+        switch (e.kind) {
+            case Kind::Assigned:
+                outcome = "assigned";
+                break;
+            case Kind::SlotTaken:
+                outcome = "slot_taken";
+                break;
+            case Kind::OutsideGate:
+                outcome = "outside_gate";
+                break;
+            case Kind::Excluded:
+                outcome = "excluded";
+                break;
+            case Kind::NoSlot:
+                break;
+        }
+        sqlite3_bind_text(stmt, 1, run_id_.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_int(stmt, 2, step);
+        sqlite3_bind_int(stmt, 3, e.camera_id);
+        sqlite3_bind_int(stmt, 4, e.candidate_row);
+        sqlite3_bind_int(stmt, 5, e.tracklet_id);
+        sqlite3_bind_int(stmt, 6, e.video_frame);
+        sqlite3_bind_double(stmt, 7, e.x);
+        sqlite3_bind_double(stmt, 8, e.y);
+        sqlite3_bind_text(stmt, 9, outcome, -1, SQLITE_STATIC);
+        sqlite3_bind_int(stmt, 10, person_id_);
+        if (e.kind == Kind::NoSlot) {
+            sqlite3_bind_null(stmt, 11);
+            sqlite3_bind_null(stmt, 12);
+        } else {
+            sqlite3_bind_int(stmt, 11, e.marker_id);
+            sqlite3_bind_double(stmt, 12, e.cost);
+        }
+        sqlite3_bind_text(stmt, 13, e.excluded_by.c_str(), -1, SQLITE_TRANSIENT);
+        int const rc = sqlite3_step(stmt);
+        sqlite3_reset(stmt);
+        if (rc != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            check(rc, "INSERT");
+        }
+    }
+    sqlite3_finalize(stmt);
+    check(sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, nullptr), "COMMIT");
+}
+
+// ---------------------------------------------------------------------------
+
 void ResultWriter::patch_obs_results(int step, std::vector<ObservationResult> const& observations,
                                      std::vector<uint8_t> const& pair_diff_reconstructed,
                                      std::vector<std::string> const& parent_owned_markers) {

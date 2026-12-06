@@ -1099,6 +1099,7 @@ int main(int argc, char* argv[]) {
     std::vector<double> db_seed_position;  // see PersonSpec::seed_position
     int db_trace_assignment_start = -1;
     int db_trace_assignment_end = -1;
+    bool db_no_dot_outcomes = false;
     std::string db_seg_run_id;
     int db_seg_mask_label = 0;
     int db_seg_revision = -1;
@@ -1164,6 +1165,9 @@ int main(int argc, char* argv[]) {
         "won the Hungarian solve. Off by default (no rows written); requires "
         "--trace-assignment-end too. With --person each subject's slots are recorded with its "
         "own run. DB mode only.");
+    track_cmd->add_flag("--no-dot-outcomes", db_no_dot_outcomes,
+                        "Do not record the per-candidate outcomes of the dot assignment "
+                        "(tracking_dot_outcomes). DB mode only.");
     track_cmd->add_option("--trace-assignment-end", db_trace_assignment_end,
                           "Last tracker step (inclusive) to trace -- see --trace-assignment-start. "
                           "Keep the range narrow: this is per-candidate-per-slot detail, not a "
@@ -1400,6 +1404,7 @@ int main(int argc, char* argv[]) {
         opts.seg_revision = db_seg_revision;
         opts.trace_assignment_start = db_trace_assignment_start;
         opts.trace_assignment_end = db_trace_assignment_end;
+        opts.record_dot_outcomes = !db_no_dot_outcomes;
         return run_track_from_db(specs, opts, verbose, db_kp_choice_model, db_kp_confidence_scale,
                                  db_kp_choice_dump);
     }

@@ -175,6 +175,13 @@ class ResultWriter {
     /// @param entries One row per (candidate, slot) pair costed this step
     void write_assignment_trace(int step, std::vector<AssignmentTraceEntry> const& entries);
 
+    /// @brief Write the per-candidate outcomes of one step's dot assignment
+    /// (tracking_dot_outcomes). An empty *entries* is a no-op.
+    ///
+    /// @param step Tracker step index the entries were captured on
+    /// @param entries One row per dot candidate and camera
+    void write_dot_outcomes(int step, std::vector<DotOutcomeEntry> const& entries);
+
     /// @brief Store the keypoint candidates a windowed choice picked for one camera
     /// (tracking_kp_picks, one row per run, person and camera; replaces an earlier row).
     void write_kp_picks(KeypointPicks const& picks);

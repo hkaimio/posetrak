@@ -273,12 +273,20 @@ repeated, each tracklet takes the newest of the named sets that lists it, and pi
 newer pass therefore replaces older proposals over its own range only, also when it used older
 placements.
 
-`tracking_dot_outcomes`, written by the tracker for runs with dot slots, one row per candidate and
-step: `run_id`, `tracker_step`, `camera_idx`, `candidate_row`, `tracklet_id`, `video_frame`, `x`,
-`y` (undistorted px), `outcome` (`assigned`, `slot_taken`, `outside_gate`, `excluded`, `no_slot`),
-`person_id`, `marker_idx` (assigned slot, else the cheapest; NULL for `no_slot`), `mahal_cost`,
-`excluded_by`. About 400 000 rows per minute of six-camera footage with 60 dots a step; the full
-per-slot trace stays opt-in.
+`tracking_dot_outcomes`, written by the tracker for runs with dot slots (`--no-dot-outcomes` leaves it
+out), one row per dot candidate, camera and step: `run_id`, `tracker_step`, `camera_idx`,
+`candidate_row`, `tracklet_id`, `video_frame`, `x`, `y` (undistorted px), `outcome`, `person_id`,
+`marker_idx`, `mahal_cost`, `excluded_by`. The outcomes: `assigned` (won a slot); `slot_taken` (within
+the gate of a slot that the solve gave to another candidate, or the candidate to another slot);
+`outside_gate` (no slot that no modifier excluded was within its gate); `excluded` (a slot within the
+gate was excluded by a cost modifier such as the mask gate, named in `excluded_by`); `no_slot` (the
+camera had no slot to compare with; `marker_idx` and `mahal_cost` are NULL). `marker_idx` is the
+assigned slot, else the cheapest one; `mahal_cost` is its cost after the modifiers. Slots of another
+keypoint class and slots of subjects that do not own the candidate do not count as slots. A candidate
+that several subjects of a joint run may claim is written once, to the run of the subject it was
+assigned to, else of its cheapest slot. About 400 000 rows per minute of six-camera footage with 60
+dots a step; the full per-slot trace stays opt-in. `posetrak.markers.dot_outcomes` reads it for the
+"why" box.
 
 `dot_scores`: `id`, `truth_id`, `subject_id`, `kind` (`tracking` or `proposals`), `run_id`,
 `proposal_set` (the one that applies to `kind`), `placement_set_id`, `independence` (`independent`,

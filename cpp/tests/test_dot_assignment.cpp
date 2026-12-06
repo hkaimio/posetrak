@@ -23,6 +23,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <map>
 #include <tuple>
 
 using namespace posetrak;
@@ -1358,6 +1359,64 @@ TEST_CASE(
     CHECK(far_entry.excluded_by.empty());  // no modifier fired -- cost alone gated it out
     CHECK(far_entry.mahal_cost > kGate);
     CHECK_FALSE(far_entry.in_final_assignment);
+}
+
+TEST_CASE("resolve_dot_assignment: outcomes classify every dot candidate once",
+          "[dot_assignment]") {
+    SubjectDotPredictions subject;
+    subject.subject_id = 0;
+    subject.predictions_by_camera[0][7] = make_prediction(100.0, 200.0);
+
+    UnlabeledCandidate winner = make_candidate(0, 100.2, 200.2);
+    UnlabeledCandidate loser = make_candidate(0, 100.6, 200.6);  // same slot, further away
+    loser.tracklet_id = 5;
+    UnlabeledCandidate far_away = make_candidate(0, 500.0, 900.0);
+    UnlabeledCandidate unowned = make_candidate(0, 100.4, 200.4);
+    unowned.subject_mask = 0;
+    UnlabeledCandidate keypoint = make_candidate(0, 100.1, 200.1);
+    keypoint.keypoint_idx = 3;
+    UnlabeledCandidate no_camera_slot = make_candidate(1, 10.0, 10.0);  // camera 1 has no slot
+
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {winner, loser, far_away, unowned, keypoint};
+    candidates[1] = {no_camera_slot};
+
+    AssignmentTrace trace;  // no traced range: outcomes do not depend on it
+    trace.record_outcomes = true;
+    auto result = resolve_dot_assignment({subject}, candidates, make_context(), &trace);
+
+    REQUIRE(result.at(0).resolved.size() == 1);
+    CHECK(trace.entries.empty());
+    using Kind = DotOutcomeEntry::Kind;
+    std::map<std::pair<int, int>, DotOutcomeEntry> by_row;
+    for (auto const& e : trace.outcomes)
+        by_row.emplace(std::pair{e.camera_id, e.candidate_row}, e);
+    REQUIRE(trace.outcomes.size() == 5);  // the keypoint candidate has none
+
+    CHECK(by_row.at({0, 0}).kind == Kind::Assigned);
+    CHECK(by_row.at({0, 0}).marker_id == 7);
+    CHECK(by_row.at({0, 0}).subject_id == 0);
+    CHECK(by_row.at({0, 1}).kind == Kind::SlotTaken);
+    CHECK(by_row.at({0, 1}).marker_id == 7);
+    CHECK(by_row.at({0, 1}).tracklet_id == 5);
+    CHECK(by_row.at({0, 1}).cost <= kGate);
+    CHECK(by_row.at({0, 2}).kind == Kind::OutsideGate);
+    CHECK(by_row.at({0, 2}).cost > kGate);
+    CHECK(by_row.at({0, 3}).kind == Kind::NoSlot);
+    CHECK(by_row.at({0, 3}).marker_id == -1);
+    CHECK(by_row.count({0, 4}) == 0);
+    CHECK(by_row.at({1, 0}).kind == Kind::NoSlot);
+}
+
+TEST_CASE("resolve_dot_assignment: no outcomes unless asked for", "[dot_assignment]") {
+    SubjectDotPredictions subject;
+    subject.subject_id = 0;
+    subject.predictions_by_camera[0][7] = make_prediction(100.0, 200.0);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {make_candidate(0, 100.2, 200.2)};
+    AssignmentTrace trace;
+    resolve_dot_assignment({subject}, candidates, make_context(), &trace);
+    CHECK(trace.outcomes.empty());
 }
 
 TEST_CASE("resolve_dot_assignment: trace outside its requested frame range stays empty",

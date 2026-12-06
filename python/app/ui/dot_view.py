@@ -56,9 +56,10 @@ from __future__ import annotations
 
 import bisect
 import sqlite3
+import traceback
 from itertools import combinations
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
@@ -132,6 +133,11 @@ def nearest_position(tr: Tracklet, frame: int, extend: bool = False):
     return frames[min(near, key=lambda f: abs(f - frame))] if near else None
 
 
+# Mask flags per (session file, detection run, segmentation run, labels, revision): switching mode,
+# camera or subject, or reopening the view, does not compute them again; a new revision is a new key.
+_FLAG_CACHE: dict[tuple, dict] = {}
+
+
 class DotAids:
     """What the frames and the sheet show besides the tracklets: empty outlines, the mask filter and
     the dots of other cameras that meet the selected one. Each is available only where its inputs are:
@@ -143,8 +149,10 @@ class DotAids:
         self.why_no_outlines = "" if refitter is not None else "no placements or pose run to predict the slots from"
         self._tables: dict[str, tuple] = {}
         self._empties: dict[str, list] = {}
-        self._on_mask: dict[tuple[str, int], bool | None] = {}
+        self._flags: dict[tuple[str, int], bool | None] | None = None   # None until computed
         self._masks = None
+        self._mask_key = None
+        self._mask_args = (("",) + (None,) * 4)
         self.states = getattr(refitter, "states", None)
         try:
             source = dotview.mask_source(data.conn, data.detection_run_id)
@@ -162,6 +170,11 @@ class DotAids:
                     self._masks = SubjectMasks(data.conn, run, tuple(labels.values()), 8.0, native, revision=revision)
                 except (sqlite3.Error, ValueError):
                     self._masks = None
+                else:
+                    path = next((r[2] for r in data.conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+                    self._mask_args = (path, run, tuple(labels.values()), native, self._masks.revision)
+                    self._mask_key = (path, data.detection_run_id) + self._mask_args[1:3] + (self._masks.revision,)
+                    self._flags = _FLAG_CACHE.get(self._mask_key)
 
     @property
     def has_mask(self) -> bool:
@@ -171,14 +184,43 @@ class DotAids:
         """Decisions changed which tracklet holds which slot."""
         self._empties = {}
 
+    @property
+    def flags_ready(self) -> bool:
+        return self._flags is not None
+
+    def wanted_flags(self) -> dict:
+        """What :meth:`compute_flags` needs, taken on the calling thread: {(camera, tracklet id): (video, frames)}."""
+        return {(cam, tid): (self.data.svid_by_cam[cam], dict(t.frames))
+                for cam, mine in self.data.tracklets.items() for tid, t in mine.items()}
+
+    def compute_flags(self, wanted: dict, progress=None, cancelled=None) -> bool:
+        """The mask flags of all tracklets of all cameras, each mask decoded once. Reads the masks through
+        a connection of its own where the session is a file, so that it may run on a worker thread.
+        Returns False if cancelled."""
+        masks = self._masks
+        if self._mask_args[0]:
+            path, run, labels, native, revision = self._mask_args
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                masks = SubjectMasks(conn, run, labels, 8.0, native, revision=revision)
+                flags = dotview.mask_flags_all(masks, wanted, progress, cancelled)
+            finally:
+                conn.close()
+        else:
+            flags = dotview.mask_flags_all(masks, wanted, progress, cancelled)
+        if flags is None:
+            return False
+        self._flags = flags
+        if self._mask_key is not None:
+            _FLAG_CACHE[self._mask_key] = flags
+        return True
+
     def on_mask(self, t: Tracklet) -> bool | None:
-        """Whether the tracklet lies on the subject's mask; None without a mask for its frames."""
-        if self._masks is None:
+        """Whether the tracklet lies on the subject's mask; None without a mask for its frames, or while
+        the flags are still being computed."""
+        if self._flags is None:
             return None
-        key = t.camera_id, t.tracklet_id
-        if key not in self._on_mask:
-            self._on_mask[key] = dotview.mask_flags(self._masks, self.data.svid_by_cam[t.camera_id], t.frames)
-        return self._on_mask[key]
+        return self._flags.get((t.camera_id, t.tracklet_id))
 
     def keep(self, mode: int):
         """Filter for the shown tracklets: 0 all, 1 those on the mask, 2 those off it; a tracklet with no
@@ -244,6 +286,27 @@ class DotAids:
             found = [(tid, p) for tid, tr in mine.items() if (p := nearest_position(tr, f)) is not None]
             others[other] = found
         return dotview.meeting((cam, xy), others, self.states)
+
+
+class MaskFlagThread(QThread):
+    """Computes the mask flags of all tracklets off the GUI thread."""
+
+    progress = Signal(int, int)
+    done = Signal(bool)                 # False: cancelled, or failed
+
+    def __init__(self, aids: DotAids, parent=None) -> None:
+        super().__init__(parent)
+        self.aids, self.wanted, self._stop = aids, aids.wanted_flags(), False
+
+    def cancel(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:
+        try:
+            self.done.emit(self.aids.compute_flags(self.wanted, self.progress.emit, lambda: self._stop))
+        except Exception:               # the filter then shows everything, as without a mask
+            traceback.print_exc()
+            self.done.emit(False)
 
 
 class CameraPane(QWidget):
@@ -515,6 +578,7 @@ class DotView(QWidget):
             except (ValueError, OSError, KeyError) as error:
                 why_not = str(error)
         self.aids = DotAids(data, self.refitter)
+        self.mask_thread = None
         self.frame = CameraGrid(data, self.service, self.aids)
         split = QSplitter(); split.addWidget(self.sheet); split.addWidget(self.frame)
         split.setStretchFactor(0, 1); split.setStretchFactor(1, 1)
@@ -546,9 +610,11 @@ class DotView(QWidget):
                   accept_btn, reject_btn, accept_all):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
+        self.mask_status = QLabel()
         for w in (none_box, self.by_time_box, self.follow_box, reset_btn, self.mask_box):
             w.setFocusPolicy(Qt.NoFocus)
             view_bar.addWidget(w)
+        view_bar.addWidget(self.mask_status)
         view_bar.addStretch()
         bar.addStretch()
         refit_bar = QHBoxLayout()
@@ -670,6 +736,12 @@ class DotView(QWidget):
         """Stop the refit pass and the decoders."""
         self.refit_again = False
         self.play_timer.stop()
+        if self.mask_thread is not None:
+            self.mask_thread.done.disconnect()
+            self.mask_thread.progress.disconnect()
+            self.mask_thread.cancel()
+            self.mask_thread.wait()
+            self.mask_thread = None
         if self.refit_thread is not None:
             self.refit_thread.done.disconnect()
             self.refit_thread.wait()
@@ -697,6 +769,30 @@ class DotView(QWidget):
         self.frame.show_at(self.camera, self.sheet.playhead, self.sheet.selection)
 
     def _mask_changed(self) -> None:
+        if self.mask_box.currentIndex() and not self.aids.flags_ready:
+            self._start_mask_flags()
+        self._apply_mask_filter()
+
+    def _start_mask_flags(self) -> None:
+        """Compute the flags in the background; until they are there every dot is shown."""
+        if self.mask_thread is not None:
+            return
+        thread = self.mask_thread = MaskFlagThread(self.aids)
+        thread.progress.connect(self._mask_progress)
+        thread.done.connect(self._mask_flags_done)
+        thread.start()
+
+    def _mask_progress(self, done: int, total: int) -> None:
+        self.mask_status.setText(f"mask flags: {done} of {total} frames")
+
+    def _mask_flags_done(self, ok: bool) -> None:
+        self.mask_thread.wait()
+        self.mask_thread = None
+        self.mask_status.setText("" if ok else "mask flags could not be computed")
+        if ok:
+            self._apply_mask_filter()
+
+    def _apply_mask_filter(self) -> None:
         keep = self.aids.keep(self.mask_box.currentIndex())
         self.sheet.keep = self.frame.keep = keep
         self.sheet.update()

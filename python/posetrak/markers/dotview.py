@@ -120,6 +120,37 @@ def mask_flags(masks, svid: str, frames: dict[int, tuple[float, float]]) -> bool
     return None if not total else hit / total >= MASK_SHARE
 
 
+def mask_flags_all(masks, wanted: dict, progress=None, cancelled=None) -> dict:
+    """:func:`mask_flags` of many tracklets at once, reading each mask a single time.
+
+    *wanted* maps a key to (video id, {frame: (x, y)}). The lookups are made in (video, frame) order, so
+    a frame's mask is decoded once however many tracklets sample it, however small the mask cache is.
+    *progress(done, total)* is called every few frames of masks; *cancelled()* true stops early and
+    returns None.
+    """
+    at: dict[tuple[str, int], list] = {}
+    for key, (svid, frames) in wanted.items():
+        for frame, xy in frames.items():
+            if frame % MASK_STEP == 0:
+                at.setdefault((svid, frame), []).append((key, xy))
+    hits: dict = {}
+    total = len(at)
+    for i, ((svid, frame), points) in enumerate(sorted(at.items())):
+        if cancelled is not None and cancelled():
+            return None
+        if progress is not None and i % 25 == 0:
+            progress(i, total)
+        for key, (x, y) in points:
+            inside = masks.contains(svid, frame, x, y)
+            if inside is not None:
+                h = hits.setdefault(key, [0, 0])
+                h[0] += int(inside)
+                h[1] += 1
+    if progress is not None:
+        progress(total, total)
+    return {key: (hits[key][0] / hits[key][1] >= MASK_SHARE if key in hits else None) for key in wanted}
+
+
 def meeting(selected: tuple[str, tuple[float, float]], others: dict[str, list[tuple[int, tuple[float, float]]]],
             states: dict, max_px: float = MEET_PX) -> set[tuple[str, int]]:
     """The tracklets of other cameras whose dot, at the moment of *selected*, lies on the ray of the

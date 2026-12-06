@@ -14,7 +14,7 @@ pytest.importorskip("cv2")
 pytest.importorskip("PySide6")
 
 from app.setup.extrinsics_solver import CamCalibState  # noqa: E402
-from app.ui.dot_review import likely_slots, rigid_positions  # noqa: E402
+from app.ui.dot_timeline import likely_slots, rigid_positions  # noqa: E402
 from posetrak.markers import proposals  # noqa: E402
 from posetrak.markers.autolabel import SlotPlacement  # noqa: E402
 

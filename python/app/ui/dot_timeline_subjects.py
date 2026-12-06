@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The data of a dot review over several subjects (:mod:`app.ui.dot_review`).
+"""The data of a dot review over several subjects (:mod:`app.ui.dot_timeline`).
 
 The slots of all subjects are in one list, grouped by subject and bone. In the review a slot is a
 key (:func:`posetrak.markers.joint.slot_keys`): the marker name, preceded by the subject's name
@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import numpy as np
 import yaml
 
-from app.ui.dot_review import SECTION_OF, ReviewData, rest_positions, rigid_positions
+from app.ui.dot_timeline import SECTION_OF, ReviewData, rest_positions, rigid_positions
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.db.db import resolve_id_prefix
 from posetrak.markers import fit

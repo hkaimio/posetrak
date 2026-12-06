@@ -9088,6 +9088,14 @@ class ObjectCropGridWidget(QWidget):
             reader.shutdown()
 
 
+def _dot_switch(conn: sqlite3.Connection, sequence_id: str, own: QWidget, title: str) -> QWidget:
+    """*own* behind a switch to the dot view of the sequence's capture (design: dot timeline)."""
+    from app.ui.dot_view import DotSwitch
+
+    capture = conn.execute("SELECT shot_id FROM pose_observation_sequences WHERE id = ?", (sequence_id,)).fetchone()
+    return DotSwitch(conn, capture[0], own, title)
+
+
 def _warn_unknown_up(parent: QWidget, conn: sqlite3.Connection, run_id: str) -> None:
     """Tell the user before an export when the run has no ground frame."""
     warning = unknown_up_warning(conn, run_id)
@@ -9150,7 +9158,8 @@ class ObjectPanel(QWidget):
         layout.addWidget(form_box)
 
         self._crop_grid = ObjectCropGridWidget(self._conn, self._sequence_id)
-        layout.addWidget(self._crop_grid, stretch=1)
+        self._dots = _dot_switch(self._conn, self._sequence_id, self._crop_grid, "Marker corners")
+        layout.addWidget(self._dots, stretch=1)
 
         # --- Tracking runs section ---
         self._run_box = _section("Tracking runs (0)")
@@ -9205,6 +9214,8 @@ class ObjectPanel(QWidget):
     def shutdown(self) -> None:
         if self._crop_grid is not None:
             self._crop_grid.shutdown()
+        if getattr(self, "_dots", None) is not None:
+            self._dots.shutdown()
 
 
 # ---------------------------------------------------------------------------
@@ -9429,7 +9440,8 @@ class PersonPanel(QWidget):
         left_v.setContentsMargins(0, 0, 0, 0)
         left_v.setSpacing(0)
         left_v.addWidget(top_bar)
-        left_v.addWidget(self._crop_grid, stretch=1)
+        self._dots = self._dot_switch(self._crop_grid, "Person tracks")
+        left_v.addWidget(self._dots, stretch=1)
 
         self._splitter.addWidget(left_w)
         self._splitter.addWidget(sidebar_scroll)
@@ -9452,6 +9464,11 @@ class PersonPanel(QWidget):
 
     def shutdown(self) -> None:
         _shutdown_crop_grids(self)
+        if getattr(self, "_dots", None) is not None:
+            self._dots.shutdown()
+
+    def _dot_switch(self, own: QWidget, title: str):
+        return _dot_switch(self._conn, self._sequence_id, own, title)
 
     # ------------------------------------------------------------------
     # Tracking runs list

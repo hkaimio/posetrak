@@ -9,7 +9,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from app.ui.dot_review import ReviewData, SlotPicker, Tracklet, likely_slots  # noqa: E402
+from app.ui.dot_timeline import ReviewData, SlotPicker, Tracklet, likely_slots  # noqa: E402
 from posetrak.db.db import (  # noqa: E402
     _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87,
     _migrate_session_v88_to_v89,
@@ -196,20 +196,21 @@ def test_the_keys_split_assign_and_step(app, monkeypatch):
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QMenu
 
-    import app.ui.dot_review as dot_review
+    import app.ui.dot_timeline as dot_timeline
+    import app.ui.dot_view as dot_view
 
     class Menu(QMenu):
         def exec(self, *_):
             pass
 
-    monkeypatch.setattr(dot_review, "FrameService", _NoFrames)
-    monkeypatch.setattr(dot_review, "QMenu", Menu)
+    monkeypatch.setattr(dot_view, "FrameService", _NoFrames)
+    monkeypatch.setattr(dot_view, "QMenu", Menu)
     data = Data([("a", 1, 0, 99, "s", "high"), ("a", 2, 200, 299, "s", "review"), ("b", 1, 0, 99, "u", "high")])
     data.groups, data.group_of = {"g": ["s", "u"]}, {"s": "g", "u": "g"}
     data.positions = {"s": (0.0, 0.0, 0.0), "u": (1.0, 0.0, 0.0)}
     data.svid_by_cam, data.videos, data.labels = {"a": "va", "b": "vb"}, {"a": "", "b": ""}, {}
     data.frame_at = lambda cam, t: int(round(t * 10))
-    window = dot_review.ReviewWindow(data)
+    window = dot_view.DotView(data)
     window.show()
     window.activateWindow()
     assert QTest.qWaitForWindowActive(window)
@@ -302,15 +303,16 @@ def test_the_review_shows_the_reason_and_w_gives_the_stretch_away(app, monkeypat
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
 
-    import app.ui.dot_review as dot_review
+    import app.ui.dot_timeline as dot_timeline
+    import app.ui.dot_view as dot_view
 
-    monkeypatch.setattr(dot_review, "FrameService", _NoFrames)
+    monkeypatch.setattr(dot_view, "FrameService", _NoFrames)
     data = Data([("c", 1, 0, 99, "a", "review")])
     data.groups, data.group_of, data.positions = {"g": ["a", "b"]}, {"a": "g", "b": "g"}, {}
     data.svid_by_cam, data.videos, data.labels = {"c": "v"}, {"c": ""}, {}
     data.frame_at = lambda cam, t: int(round(t * 10))
     t = _switching(data, 0, 39)
-    window = dot_review.ReviewWindow(data)
+    window = dot_view.DotView(data)
     window.show()
     window.activateWindow()
     assert QTest.qWaitForWindowActive(window)

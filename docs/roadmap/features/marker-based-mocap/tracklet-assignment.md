@@ -8,7 +8,7 @@ about whole tracklets reach the tracker, where they come from, and what they wer
 
 ## Where the decisions come from
 
-- **Review decisions.** The dot-assignment review (`app/ui/dot_review.py`) stores, per trial,
+- **Review decisions.** The dot-assignment review (`app/ui/dot_view.py`) stores, per trial,
   rules for a tracklet over a range of its video frames: `assign` (the tracklet is this marker),
   `forbid` (it is not this marker), `reject` (it is not a marker) and `other` (it is a marker of
   another subject). A later rule overrides an earlier one. Table `dot_assignment_edits`.

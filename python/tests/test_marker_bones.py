@@ -451,7 +451,7 @@ def test_edits_round_trip_through_the_session_tables():
 def test_duplicate_slot_overlap_detected():
     from types import SimpleNamespace
     from posetrak.markers.review import Proposal
-    from app.ui.dot_review import ReviewData, Tracklet
+    from app.ui.dot_timeline import ReviewData, Tracklet
 
     def tracklet(tid, first, last, slot):
         return Tracklet("c", tid, first, last, {}, Proposal("c", tid, first, last, slot, 1.0, 1.0, "alone", "high"))
@@ -521,7 +521,7 @@ def test_tracklet_rules_write_edits_after_proposals(tmp_path):
 
 
 def test_likely_slots_lists_earlier_corrections_then_nearest():
-    from app.ui.dot_review import likely_slots
+    from app.ui.dot_timeline import likely_slots
 
     positions = {"asis_R": (0.1, 0, 1.0), "asis_L": (-0.1, 0, 1.0), "chest_R": (0.1, 0, 1.4),
                  "hip_R": (0.15, 0, 0.9), "sacrum": (0.0, -0.1, 1.0), "heel_R": (0.1, 0, 0.0)}

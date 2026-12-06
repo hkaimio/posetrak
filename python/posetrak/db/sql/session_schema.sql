@@ -696,7 +696,7 @@ CREATE TABLE IF NOT EXISTS tracking_dot_outcomes (
     mahal_cost    REAL,              -- squared Mahalanobis distance to marker_idx after cost modifiers (raw when excluded); NULL for no_slot
     excluded_by   TEXT    NOT NULL DEFAULT '',  -- name of the cost modifier that excluded the pair (e.g. segmentation_mask) when outcome is excluded, else ''
     PRIMARY KEY (run_id, tracker_step, camera_idx, candidate_row)
-) WITHOUT ROWID;
+);
 
 -- The heatmap maximum a tracking run took for each keypoint of each frame when it chose keypoint candidates
 -- over a time window (tracker_configs.kp_candidate_choice = 'window'): the picks the run's filter used as its
@@ -1686,7 +1686,7 @@ CREATE TABLE IF NOT EXISTS video_index_frames (
     is_keyframe   INTEGER NOT NULL CHECK (is_keyframe IN (0, 1)), -- 1 if the decoder reports a key frame; no proof that decoding can start here
     packet_offset INTEGER, -- byte position in the file of the packet with this pts; NULL if the demuxer gives none
     PRIMARY KEY (index_id, ordinal)
-) WITHOUT ROWID;
+);
 
 -- The index of a capture video's file, as last built. One row per capture video.
 CREATE TABLE IF NOT EXISTS capture_video_indexes (

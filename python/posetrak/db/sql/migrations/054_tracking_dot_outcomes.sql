@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS tracking_dot_outcomes (
     mahal_cost    REAL,              -- squared Mahalanobis distance to marker_idx after cost modifiers (raw when excluded); NULL for no_slot
     excluded_by   TEXT    NOT NULL DEFAULT '',  -- name of the cost modifier that excluded the pair (e.g. segmentation_mask) when outcome is excluded, else ''
     PRIMARY KEY (run_id, tracker_step, camera_idx, candidate_row)
-) WITHOUT ROWID;
+);
 
 PRAGMA user_version = 95;
 COMMIT;

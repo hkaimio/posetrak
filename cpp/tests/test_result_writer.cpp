@@ -998,7 +998,7 @@ TEST_CASE("ResultWriter::write_dot_outcomes stores one row per candidate", "[res
                 x REAL NOT NULL, y REAL NOT NULL, outcome TEXT NOT NULL, person_id INTEGER NOT NULL,
                 marker_idx INTEGER, mahal_cost REAL, excluded_by TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (run_id, tracker_step, camera_idx, candidate_row)
-            ) WITHOUT ROWID;)");
+            );)");
         sqlite3_close(db);
     }
     using Kind = DotOutcomeEntry::Kind;

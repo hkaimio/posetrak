@@ -69,7 +69,7 @@ from itertools import combinations
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QScrollBar, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
+    QAbstractItemView, QApplication, QScrollBar, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
     QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -104,6 +104,20 @@ def data_for(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -> 
 
         return JointReviewData(conn, trial_id, detection_run_id, [(s, None) for s in found if s is not None])
     return ReviewData(conn, trial_id, detection_run_id, None)
+
+
+def warm_clock(data: ReviewData, progress=None) -> None:
+    """Make every camera's clock answer ``frame_at`` quickly: the first one builds the camera's table of
+    frame times (about a second a camera on a time map). The table belongs to the thread that made the time
+    map and cannot be built on another, so this runs on the calling thread; *progress(done, total)* is
+    called between the cameras so that the caller can show it and keep the window alive."""
+    cams = list(data.tracklets)
+    for i, cam in enumerate(cams):
+        if progress is not None:
+            progress(i, len(cams))
+        data.frame_at(cam, data.time_of(cam, min((t.first_frame for t in data.tracklets[cam].values()), default=0)))
+    if progress is not None:
+        progress(len(cams), len(cams))
 
 
 def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, int]]:
@@ -1642,6 +1656,12 @@ class DotSwitch(QWidget):
         self.dots_button.setChecked(on)
         return on
 
+    def _show_preparing(self, done: int, total: int) -> None:
+        """Say that the cameras' time maps are being prepared, and let the window repaint."""
+        self.notice.setText(f"Preparing the cameras' time maps ({done} of {total})…" if done < total else "")
+        self.notice.setVisible(done < total)
+        QApplication.processEvents()
+
     def _carry_time(self, to_dots: bool) -> None:
         """The view switched to starts where the one left was, where that time is in it."""
         if self.view is None:
@@ -1660,7 +1680,9 @@ class DotSwitch(QWidget):
     def _make(self) -> bool:
         trial, run = self.run_box.currentData()
         try:
-            view = DotView(data_for(self.conn, trial, run))
+            data = data_for(self.conn, trial, run)
+            warm_clock(data, self._show_preparing)
+            view = DotView(data)
         except (ValueError, OSError, KeyError, sqlite3.Error) as error:
             self.notice.setText(f"The dot view cannot be opened: {error}")
             self.notice.show()

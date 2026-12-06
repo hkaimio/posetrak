@@ -466,3 +466,12 @@ def test_the_host_follows_the_dot_view_playhead_and_the_dot_view_starts_where_th
     finally:
         switch.view.confirm_close = lambda: True
         switch.shutdown()
+
+
+def test_the_time_maps_are_prepared_when_the_view_opens_with_progress(app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(dot_view, "FrameService", Frames)
+    data, asked, seen = Data(), [], []
+    monkeypatch.setattr(data, "frame_at", lambda cam, t: asked.append(cam) or 0)
+    dot_view.warm_clock(data, lambda done, total: seen.append((done, total)))
+    assert sorted(asked) == sorted(data.tracklets)               # every camera's clock was used once
+    assert seen[0] == (0, len(data.tracklets)) and seen[-1] == (len(data.tracklets), len(data.tracklets))

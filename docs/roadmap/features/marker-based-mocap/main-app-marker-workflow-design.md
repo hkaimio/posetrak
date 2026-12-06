@@ -315,7 +315,7 @@ score are shared.
 ## 3. Screens
 
 Everything is in `PersonPanel` of the main viewer and the corresponding object view.
-`app/ui/dot_review.py` is moved into them and then removed.
+The dot view (`app/ui/dot_view.py`, data and dope sheet in `app/ui/dot_timeline.py`) is in them, behind the switch "Person tracks | Dots" above the crop grid.
 
 ### 3.1 Markers box in the sidebar [1.1]
 
@@ -358,7 +358,7 @@ shown; rows are grouped by subject, then body part. The slot list is the catalog
 skeleton) plus the placement set's slots, so a slot that is not placed yet can be assigned, which is
 how it gets placed.
 
-Reused from `dot_review`: `ReviewData` (extended), `DopeSheet` (moved to `app/ui/dot_timeline.py`),
+Reused from the former standalone review: `ReviewData` (extended), `DopeSheet` (moved to `app/ui/dot_timeline.py`),
 the context menu, keys, duplicate-claim marking, undo. `posetrak.markers.review` stays the edit
 store. Dropped: `FramePane`, `ReviewWindow`, the command line entry, and the "edit applies to"
 selector, whose job splitting does visibly.
@@ -705,7 +705,7 @@ Several subjects in the pass and the review:
   its slots; at least one subject needs a label when a segmentation is given. A tracklet taken only
   that way gets no slot of a subject that has a label, as a pass over that subject alone would not
   have listed it.
-- The review (`app.ui.dot_review SESSION TRIAL DETECTION SUBJECT=FILE SUBJECT=FILE`) groups slot
+- The review (the dot view, which opens one subject's or all subjects' data by the proposals of the detection run) groups slot
   rows by subject and bone. The subject selector hides rows and keeps their proposals out of the
   walk, "accept all high" and the progress table. Digit keys offer likely slots of one subject.
 - Saving a refit writes one placement set per subject that had fit inputs and one proposal set.

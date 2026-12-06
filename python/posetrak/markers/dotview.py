@@ -1,0 +1,144 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""dotview.py — what the dot view of the main application shows besides the tracklets themselves.
+
+* :func:`empty_spans`: where a slot should be seen by a camera and no tracklet is on it ("empty
+  outline" on the slot's row; its predicted pixel position is where to look for a missed dot).
+* :func:`mask_flags` and :func:`mask_source`: whether a tracklet lies on the subject's mask, for the
+  mask filter.
+* :func:`meeting`: the tracklets of other cameras whose rays meet a selected one, as a help to look.
+
+Everything is computed from stored data and the placements the review started from; nothing is written.
+"""
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+
+import numpy as np
+
+from app.setup.extrinsics_solver import _proj_matrix, _undistort_pts
+from posetrak.markers.bones import reprojection_error, triangulate_undistorted
+
+MIN_EMPTY_FRAMES = 5       # a shorter stretch without a tracklet is not worth an outline
+MAX_TABLE_ROWS = 2500      # the frames of a camera the slots' places are computed for, at most
+MEET_PX = 6.0              # undistorted pixels: two dots meet if their triangulation reprojects this close
+MASK_SHARE = 0.7           # a tracklet is "on the mask" when this share of its sampled frames is
+MASK_STEP = 6              # every n-th frame of a tracklet is looked at
+
+
+@dataclass(frozen=True)
+class EmptySpan:
+    """A stretch in which *slot* should be visible in a camera and no tracklet holds it."""
+
+    slot: str
+    first_frame: int
+    last_frame: int
+    pixels: dict          # frame -> (x, y) distorted pixels of the predicted place, at the sampled frames
+
+
+def empty_spans(table, cam: str, slots: list[str], frames: list[int], occupied: dict[str, set[int]],
+                size: tuple[float, float], min_frames: int = MIN_EMPTY_FRAMES) -> list[EmptySpan]:
+    """Stretches where a slot's predicted place is on the image, visible from the camera, and not on
+    any tracklet.
+
+    Parameters
+    ----------
+    table:
+        :class:`posetrak.markers.fit._Table` placed with the slots' placements, built over *frames* of
+        *cam*; its row of a frame is ``table.rows(cam, frames)``.
+    frames:
+        The video frames of *cam* the table was built for, ascending; a stride above 1 is allowed.
+    occupied:
+        slot -> frames of *cam* on which some tracklet is on the slot (proposed or decided).
+    size:
+        Image width and height in distorted pixels.
+    """
+    rows = table.rows(cam, frames)
+    ok = rows >= 0
+    if not ok.any():
+        return []
+    px, visible = table._px[cam][rows[ok]], table._visible[cam][rows[ok]]
+    at = np.array(frames)[ok]
+    inside = (px[..., 0] >= 0) & (px[..., 0] < size[0]) & (px[..., 1] >= 0) & (px[..., 1] < size[1])
+    step = max(1, int(np.median(np.diff(at)))) if len(at) > 1 else 1
+    out: list[EmptySpan] = []
+    for i, slot in enumerate(table.names):
+        if slot not in slots:
+            continue
+        held = occupied.get(slot, ())
+        empty = visible[:, i] & inside[:, i] & np.array([f not in held and all(
+            g not in held for g in range(f, f + step)) for f in at], bool)
+        start = None
+        for k in range(len(at) + 1):
+            on = k < len(at) and empty[k] and (start is None or at[k] - at[k - 1] <= step)
+            if on and start is None:
+                start = k
+            elif not on and start is not None:
+                end = k - 1
+                if at[end] - at[start] + step >= min_frames:
+                    out.append(EmptySpan(slot, int(at[start]), int(at[end] + step - 1),
+                                         {int(at[j]): (float(px[j, i, 0]), float(px[j, i, 1]))
+                                          for j in range(start, end + 1)}))
+                start = k if k < len(at) and empty[k] else None
+    return out
+
+
+def sampled_frames(first: int, last: int) -> list[int]:
+    """The frames a table is built over: all of them, or every n-th where that would be too many."""
+    n = last - first + 1
+    stride = max(1, -(-n // MAX_TABLE_ROWS))
+    return list(range(first, last + 1, stride))
+
+
+def mask_source(conn: sqlite3.Connection, detection_run_id: str) -> tuple[str, int | None, dict[str, int]] | None:
+    """(segmentation run, mask revision, {subject id: label}) of the newest proposal pass of the detection
+    run that was made with a mask; None if no set used one."""
+    row = conn.execute(
+        "SELECT seg_quality_run_id, seg_revision, proposal_set FROM dot_proposal_passes WHERE detection_run_id=?"
+        " AND seg_quality_run_id IS NOT NULL ORDER BY created_at DESC LIMIT 1", (detection_run_id,)).fetchone()
+    if row is None:
+        return None
+    labels = {r[0]: r[1] for r in conn.execute(
+        "SELECT subject_id, mask_label FROM dot_proposal_passes WHERE detection_run_id=? AND proposal_set=?"
+        " AND seg_quality_run_id=? AND mask_label IS NOT NULL", (detection_run_id, row[2], row[0]))}
+    return row[0], row[1], labels
+
+
+def mask_flags(masks, svid: str, frames: dict[int, tuple[float, float]]) -> bool | None:
+    """Whether the dots of a tracklet lie on the mask in at least :data:`MASK_SHARE` of the sampled
+    frames that have a mask; None where no sampled frame has one."""
+    hit = total = 0
+    for frame, (x, y) in frames.items():
+        if frame % MASK_STEP:
+            continue
+        inside = masks.contains(svid, frame, x, y)
+        if inside is not None:
+            hit, total = hit + int(inside), total + 1
+    return None if not total else hit / total >= MASK_SHARE
+
+
+def meeting(selected: tuple[str, tuple[float, float]], others: dict[str, list[tuple[int, tuple[float, float]]]],
+            states: dict, max_px: float = MEET_PX) -> set[tuple[str, int]]:
+    """The tracklets of other cameras whose dot, at the moment of *selected*, lies on the ray of the
+    selected one: both are triangulated and the reprojection into both cameras must be within *max_px*.
+
+    *selected* is (camera, distorted pixel); *others* maps a camera to (tracklet id, distorted pixel)
+    of its dots at that moment.
+    """
+    cam, xy = selected
+    a = _undistort_pts(np.array([xy], float), states[cam])[0]
+    Pa = _proj_matrix(states[cam])
+    found = set()
+    for other, dots in others.items():
+        if other == cam or other not in states:
+            continue
+        Pb = _proj_matrix(states[other])
+        for tid, dot in dots:
+            b = _undistort_pts(np.array([dot], float), states[other])[0]
+            X = triangulate_undistorted([a, b], [Pa, Pb])
+            if X is not None and max(reprojection_error(X, a, Pa), reprojection_error(X, b, Pb)) <= max_px:
+                found.add((other, tid))
+    return found

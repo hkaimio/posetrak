@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("cv2")
 
 from app.setup.extrinsics_solver import CamCalibState  # noqa: E402
-from app.ui.dot_review import ReviewData, Tracklet  # noqa: E402
+from app.ui.dot_timeline import ReviewData, Tracklet  # noqa: E402
 from posetrak.db.db import _SESSION_SCHEMA_SQL  # noqa: E402
 from posetrak.markers import fit  # noqa: E402
 from posetrak.markers.autolabel import SlotPlacement  # noqa: E402
@@ -275,7 +275,7 @@ def test_a_cleared_flag_stays_cleared_until_it_says_something_new_and_the_decisi
 
 
 def test_every_tracklet_of_an_overlap_on_one_slot_is_in_view_and_can_be_clicked(app):
-    from app.ui.dot_review import DopeSheet
+    from app.ui.dot_timeline import DopeSheet
 
     data = Data()                                           # two tracklets of one camera, both on p
     data.groups, data.group_of = {"g": ["p", "q"]}, {"p": "g", "q": "g"}
@@ -325,16 +325,17 @@ def app():
 def test_decisions_made_during_a_pass_share_the_next_and_the_selection_does_not_change(app, monkeypatch):
     import threading
 
-    import app.ui.dot_review as dot_review
+    import app.ui.dot_timeline as dot_timeline
+    import app.ui.dot_view as dot_view
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QPushButton
 
-    monkeypatch.setattr(dot_review, "FrameService", _NoFrames)
+    monkeypatch.setattr(dot_view, "FrameService", _NoFrames)
     go, passes = threading.Event(), []
 
     class Slow:
         def groups(self, edits, ranges, shown=None):           # the pass on opening a review
-            return dot_review.Groups({}, [])
+            return dot_timeline.Groups({}, [])
 
         def run(self, edits, ranges, shown=None):
             passes.append(len(edits))
@@ -347,7 +348,7 @@ def test_decisions_made_during_a_pass_share_the_next_and_the_selection_does_not_
     data.positions, data.svid_by_cam, data.videos, data.labels = {}, {"a": "va"}, {"a": ""}, {}
     data.time_of, data.frame_at = (lambda cam, frame: frame / 10.0), (lambda cam, t: int(round(t * 10)))
     data.progress = lambda: []
-    window = dot_review.ReviewWindow(data)
+    window = dot_view.DotView(data)
     while window.refit_thread is not None:
         QTest.qWait(10)
     first, second = data.tracklets["a"].values()

@@ -1,0 +1,1460 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Dot view of the main application: check and correct which marker slot each dot tracklet is.
+
+The view is in the person and object views, behind the switch "Person tracks | Dots"
+(:class:`DotSwitch`). It has
+
+* every camera's frame at the playhead, one of them large (the focused camera) and the others
+  beside it; clicking another makes it the large one, the time and the selected tracklet stay. Each
+  camera zooms with the wheel and pans by dragging, and keeps its view while the time changes;
+  "follow selection" keeps the focused camera's view on the selected dot, and Z returns to the whole
+  frame. The dots are rings labelled with their slot; clicking one selects the tracklet and
+  right-clicking opens its menu. Where the selected dot is seen in the focused camera, the other
+  cameras mark the dots that meet it in 3D (a help to look; nothing is assigned);
+* the dope sheet of the focused camera (:mod:`app.ui.dot_timeline`) with the slot rows of the
+  subjects chosen, ranges and the progress table. A dashed amber outline on a slot's row is a stretch
+  in which the slot should be seen by the camera and no tracklet is on it; clicking it puts the
+  playhead there and shows in the frame where the dot is expected, so that a dot the detection missed
+  can be found. The mask filter shows only the dots on, or off, the subject's mask;
+* the line under the view says what is known of the selected tracklet: proposal, distance, margin,
+  check reason, mask, flags, the changes the refit made.
+
+Edits are stored per trial (:mod:`posetrak.markers.review`). "Assign to" begins with the numbered
+likely slots (:func:`app.ui.dot_timeline.likely_slots`), followed by every slot under its bone.
+
+Keys (when the view has the focus):
+    N       next undecided tracklet (or part) with a proposal on the slot row being walked
+    M       first undecided one of the next slot row
+    C       like N, among those whose proposal is not high confidence
+    A       accept the proposal; on a changed one: the change is right
+    R       revert a changed proposal to the previous one
+    F       clear the flags of the part under the playhead
+    1-8     assign the likely slot of that number
+    Space   list of all slots with a filter box; assign
+    S       split at the playhead
+    W       split off the stretch that may be another dot and assign it there
+    U       next undecided tracklet (or part) without a slot in the focused camera
+    Delete  not a marker; with several selected, all of the undecided ones
+    O       marker of another subject
+    P       play the selected tracklet or part in a loop; again to stop
+    Ctrl+Z  undo
+    Z       whole frame in the focused camera
+    Left, Right  step a frame
+
+Deciding leaves the selection and the playhead where they are, so that the decision can be
+checked on the frames around it; N, M and C move on. N and C walk one slot row of the focused
+camera in time order, then the next row down the sheet, then the next camera; with "all cameras by
+time" they go through all cameras and slots by time instead, M going to the next slot row either way.
+U walks every undecided part without a slot of the focused camera, so that false detections can be
+marked one after another with Delete. Several parts are selected by dragging a box over the bars
+and Ctrl+click; Delete then marks the undecided ones as not a marker, in bulk and as one action.
+"""
+from __future__ import annotations
+
+import bisect
+import sqlite3
+from itertools import combinations
+
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
+    QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from app.pose.frame_service import FrameService
+from app.ui.dot_timeline import (
+    CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
+    DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, Tracklet,
+)
+from posetrak.markers import dotview, fit
+from posetrak.markers.ranges import Range
+from posetrak.markers.tracklets import SubjectMasks
+
+
+def data_for(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -> ReviewData:
+    """The review data of a detection run: one subject's, or all subjects' where the proposals are of
+    several.
+
+    Raises
+    ------
+    ValueError
+        Where the run has no proposals, or a subject has no placement set to start from.
+    """
+    conn.row_factory = sqlite3.Row
+    found = [r[0] for r in conn.execute(
+        "SELECT DISTINCT subject_id FROM dot_assignment_proposals WHERE detection_run_id=?", (detection_run_id,))]
+    if not found:
+        raise ValueError("this detection run has no dot proposals: make some with 'posetrak markers propose'")
+    if len([s for s in found if s is not None]) > 1:
+        from app.ui.dot_timeline_subjects import JointReviewData
+
+        return JointReviewData(conn, trial_id, detection_run_id, [(s, None) for s in found if s is not None])
+    return ReviewData(conn, trial_id, detection_run_id, None)
+
+
+def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, int]]:
+    """(trial id, detection run id, proposals) of the runs of a capture that have dot proposals, the
+    newest first; the trial is the run's, else the one the run's decisions or ranges belong to, else the
+    capture's only trial."""
+    out = []
+    for r in conn.execute(
+            "SELECT dr.id, dr.trial_id, COUNT(*) FROM detection_runs dr JOIN dot_assignment_proposals p"
+            " ON p.detection_run_id=dr.id WHERE dr.shot_id=? GROUP BY dr.id ORDER BY MAX(p.created_at) DESC",
+            (capture_id,)):
+        trial = r[1] or next(iter(
+            [x[0] for x in conn.execute("SELECT DISTINCT trial_id FROM dot_assignment_edits WHERE detection_run_id=?",
+                                        (r[0],))]
+            + [x[0] for x in conn.execute("SELECT DISTINCT trial_id FROM dot_review_ranges WHERE detection_run_id=?",
+                                          (r[0],))]
+            + [x[0] for x in conn.execute("SELECT id FROM trials WHERE capture_id=?", (capture_id,))]), None)
+        if trial is not None:
+            out.append((trial, r[0], r[2]))
+    return out
+
+
+def nearest_position(tr: Tracklet, frame: int, extend: bool = False):
+    """Where the tracklet's dot is at *frame*: the detection itself, or across a dropout of up to
+    three frames the nearest one. Outside the frames the tracklet was detected in there is none,
+    unless *extend* (to keep the view on the selection when the playhead is past its ends)."""
+    frames = tr.frames
+    if frame in frames:
+        return frames[frame]
+    order = sorted(frames)
+    if not order or not (extend or order[0] <= frame <= order[-1]):
+        return None
+    k = bisect.bisect_left(order, frame)
+    near = [order[i] for i in (k - 1, k) if 0 <= i < len(order) and (extend or abs(order[i] - frame) <= 3)]
+    return frames[min(near, key=lambda f: abs(f - frame))] if near else None
+
+
+class DotAids:
+    """What the frames and the sheet show besides the tracklets: empty outlines, the mask filter and
+    the dots of other cameras that meet the selected one. Each is available only where its inputs are:
+    outlines need the placements and pose run of a refit, the mask filter a proposal pass made with a
+    mask, and the meeting dots the cameras' calibration."""
+
+    def __init__(self, data: ReviewData, refitter: fit.Refitter | None) -> None:
+        self.data, self.refitter = data, refitter
+        self.why_no_outlines = "" if refitter is not None else "no placements or pose run to predict the slots from"
+        self._tables: dict[str, tuple] = {}
+        self._empties: dict[str, list] = {}
+        self._on_mask: dict[tuple[str, int], bool | None] = {}
+        self._masks = None
+        self.states = getattr(refitter, "states", None)
+        try:
+            source = dotview.mask_source(data.conn, data.detection_run_id)
+        except (AttributeError, sqlite3.Error):      # no session behind the data, or one without the table
+            source = None
+        if source is not None:
+            run, revision, labels = source
+            if labels:
+                native = {r[0]: (r[1], r[2]) for r in data.conn.execute(
+                    "SELECT cv.id, COALESCE(ic.image_width, cm.width_px), COALESCE(ic.image_height, cm.height_px)"
+                    " FROM capture_videos cv LEFT JOIN camera_modes cm ON cm.id = cv.camera_mode_id"
+                    " LEFT JOIN intrinsics_calibrations ic ON ic.id = cv.intrinsics_calibration_id"
+                    " WHERE cv.id IN (%s)" % ",".join("?" * len(data.svid_by_cam)), tuple(data.svid_by_cam.values()))}
+                try:
+                    self._masks = SubjectMasks(data.conn, run, tuple(labels.values()), 8.0, native, revision=revision)
+                except (sqlite3.Error, ValueError):
+                    self._masks = None
+
+    @property
+    def has_mask(self) -> bool:
+        return self._masks is not None
+
+    def invalidate(self) -> None:
+        """Decisions changed which tracklet holds which slot."""
+        self._empties = {}
+
+    def on_mask(self, t: Tracklet) -> bool | None:
+        """Whether the tracklet lies on the subject's mask; None without a mask for its frames."""
+        if self._masks is None:
+            return None
+        key = t.camera_id, t.tracklet_id
+        if key not in self._on_mask:
+            self._on_mask[key] = dotview.mask_flags(self._masks, self.data.svid_by_cam[t.camera_id], t.frames)
+        return self._on_mask[key]
+
+    def keep(self, mode: int):
+        """Filter for the shown tracklets: 0 all, 1 those on the mask, 2 those off it; a tracklet with no
+        mask to judge by is shown in all modes."""
+        if mode == 0 or self._masks is None:
+            return None
+        return lambda t: (lambda on: on is None or on == (mode == 1))(self.on_mask(t))
+
+    # --- empty outlines ----------------------------------------------------------------------
+
+    def _table(self, cam: str):
+        if cam not in self._tables:
+            r = self.refitter
+            mine = self.data.tracklets[cam].values()
+            frames = dotview.sampled_frames(min(t.first_frame for t in mine), max(t.last_frame for t in mine))
+            table = fit._Table(r.pose, r.states, r.names, r.sync, r.clock.svid_by_cam, {cam: set(frames)})
+            table.place({n: r.saved.get(n) or r.priors.get(n) for n in r.names
+                         if r.saved.get(n) or r.priors.get(n)})
+            self._tables[cam] = (table, frames)
+        return self._tables[cam]
+
+    def empties(self, cam: str) -> list:
+        """Stretches of the camera in which a shown slot should be seen and no tracklet is on it."""
+        if self.states is None or not self.data.tracklets.get(cam):
+            return []
+        if cam not in self._empties:
+            table, frames = self._table(cam)
+            occupied: dict[str, set[int]] = {}
+            for t in self.data.tracklets[cam].values():
+                for f0, f1, slot, _ in self.data.segments_of(t):
+                    if slot is not None and slot not in SECTION_OF:
+                        occupied.setdefault(slot, set()).update(range(f0, f1 + 1))
+            s = self.refitter.states[cam]
+            size = (2 * float(s.K_orig[0, 2]), 2 * float(s.K_orig[1, 2]))
+            slots = [n for n in table.names if self.data.visible(n) and self.data.group_of.get(n) is not None]
+            self._empties[cam] = dotview.empty_spans(table, cam, slots, frames, occupied, size)
+        return self._empties[cam]
+
+    def empty_at(self, cam: str, frame: int) -> list[tuple[str, tuple[float, float]]]:
+        """(slot, expected distorted pixel) of the empty outlines holding *frame*."""
+        out = []
+        for span in self.empties(cam):
+            if span.first_frame <= frame <= span.last_frame:
+                near = min(span.pixels, key=lambda f: abs(f - frame))
+                out.append((span.slot, span.pixels[near]))
+        return out
+
+    # --- the dots that meet the selected one ----------------------------------------------------
+
+    def meets(self, t: Tracklet | None, frame: int, cam: str) -> set[tuple[str, int]]:
+        """The (camera, tracklet) whose dot at the moment of *frame* of *cam* meets the selected one's."""
+        if t is None or self.states is None or t.camera_id != cam:
+            return set()
+        xy = nearest_position(t, frame)
+        if xy is None:
+            return set()
+        at = self.data.time_of(cam, frame)
+        others = {}
+        for other, mine in self.data.tracklets.items():
+            if other == cam or other not in self.states:
+                continue
+            f = self.data.frame_at(other, at)
+            found = [(tid, p) for tid, tr in mine.items() if (p := nearest_position(tr, f)) is not None]
+            others[other] = found
+        return dotview.meeting((cam, xy), others, self.states)
+
+
+class CameraPane(QWidget):
+    """One camera's frame at the playhead with the dots of the camera as rings; its own zoom and pan."""
+
+    tracklet_picked = Signal(object)
+    context_requested = Signal(object, object)
+    focus_requested = Signal(str)
+    view_changed = Signal()
+    FOLLOW_VIEW = 360.0          # source pixels across when following the selection with no zoom set
+
+    def __init__(self, data: ReviewData, service: FrameService, aids: DotAids, camera: str) -> None:
+        super().__init__()
+        self.data, self.service, self.aids, self.camera = data, service, aids, camera
+        self.t, self.selection, self.meeting = 0.0, None, set()
+        self.focused, self.follow, self.keep = False, False, None
+        self.view: list[float] | None = None        # [centre x, centre y, source pixels across]; None: whole frame
+        self.looking: tuple[str, float, float] | None = None     # slot, x, y of a place to look at
+        self._rings: list[tuple[QPointF, Tracklet]] = []
+        self._outlines: list[tuple[QPointF, str]] = []
+        self._press: QPointF | None = None
+        self._moved = False
+        self.setMinimumSize(120, 90)
+        self.setMouseTracking(False)
+
+    # --- view -----------------------------------------------------------------------------------
+
+    def _frame(self) -> tuple | None:
+        return self.service.get(self.data.svid_by_cam[self.camera], self.data.frame_at(self.camera, self.t))
+
+    def _geometry(self, got) -> tuple[float, float, float, float]:
+        """(centre x, centre y, source pixels across, widget pixels per source pixel) of what is drawn."""
+        _, _, _, sx, sy, sw, sh = got
+        cx, cy, across = sx + sw / 2, sy + sh / 2, sw
+        if self.view is not None:
+            cx, cy, across = self.view
+        if self.follow and self.focused and self.selection is not None:
+            xy = nearest_position(self.selection, self.data.frame_at(self.camera, self.t), extend=True)
+            if xy is not None:
+                cx, cy = xy
+                if self.view is None:
+                    across = min(self.FOLLOW_VIEW, sw)
+        return cx, cy, across, self.width() / across
+
+    def reset(self) -> None:
+        self.view, self.looking = None, None
+        self.update()
+        self.view_changed.emit()
+
+    def set_view(self, cx: float, cy: float, across: float) -> None:
+        self.view = [cx, cy, across]
+        self.update()
+
+    def wheelEvent(self, e) -> None:
+        got = self._frame()
+        if got is None:
+            return
+        cx, cy, across, scale = self._geometry(got)
+        sw = got[5]
+        new = min(max(across * (0.8 if e.angleDelta().y() > 0 else 1.25), 40.0), sw)
+        pos = e.position()
+        # keep the source point under the cursor where it is
+        ux, uy = cx + (pos.x() - self.width() / 2) / scale, cy + (pos.y() - self.height() / 2) / scale
+        k = new / across
+        self.view = [ux - (ux - cx) * k, uy - (uy - cy) * k, new]
+        if new >= sw:
+            self.view = None
+        self.update()
+        self.view_changed.emit()
+
+    def mousePressEvent(self, e) -> None:
+        self._press, self._moved = e.position(), False
+        if e.button() == Qt.RightButton:
+            tr = self._ring_at(e.position())
+            if tr is not None:
+                self.tracklet_picked.emit(tr)
+                self.context_requested.emit(tr, e.globalPosition().toPoint())
+
+    def mouseMoveEvent(self, e) -> None:
+        if self._press is None or not (e.buttons() & Qt.LeftButton):
+            return
+        got = self._frame()
+        if got is None:
+            return
+        d = e.position() - self._press
+        if not self._moved and d.manhattanLength() < 5:
+            return
+        self._moved = True
+        cx, cy, across, scale = self._geometry(got)
+        if across >= got[5]:
+            return
+        self.view = [cx - d.x() / scale, cy - d.y() / scale, across]
+        self.follow = False
+        self._press = e.position()
+        self.update()
+        self.view_changed.emit()
+
+    def mouseReleaseEvent(self, e) -> None:
+        was_click = self._press is not None and not self._moved and e.button() == Qt.LeftButton
+        self._press = None
+        if not was_click:
+            return
+        tr = self._ring_at(e.position())
+        if tr is not None:
+            self.tracklet_picked.emit(tr)
+        elif not self.focused:
+            self.focus_requested.emit(self.camera)
+
+    def _ring_at(self, pos) -> Tracklet | None:
+        best = min(((abs(pt.x() - pos.x()) + abs(pt.y() - pos.y()), tr) for pt, tr in self._rings), default=None,
+                   key=lambda r: r[0])
+        return best[1] if best and best[0] < 26 else None
+
+    # --- drawing --------------------------------------------------------------------------------
+
+    def show_at(self, t: float, selection: Tracklet | None, meeting: set) -> None:
+        self.t, self.selection, self.meeting = t, selection, meeting
+        self.service.request(self.data.svid_by_cam[self.camera], self.data.frame_at(self.camera, t))
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#101010"))
+        self._rings, self._outlines = [], []
+        svid = self.data.svid_by_cam[self.camera]
+        frame = self.data.frame_at(self.camera, self.t)
+        got = self.service.get(svid, frame)
+        label = self.data.labels.get(self.camera, self.camera)
+        if got is None:
+            p.setPen(QColor("#a0a0a0")); p.drawText(self.rect(), Qt.AlignCenter, f"{label}: decoding…")
+            return
+        cx, cy, across, scale = self._geometry(got)
+        sw = got[5]
+        if across < sw * 0.95:                                   # zoomed in: a sharper crop of what is shown
+            h = self.height() / scale
+            self.service.request_region(svid, frame, (cx - across / 2, cy - h / 2, cx + across / 2, cy + h / 2), 1.0)
+            got = self.service.get_region(svid, frame) or got
+        jpeg, w, h_img, sx, sy, sw_, sh_ = got
+        image = QImage.fromData(jpeg)
+        left, top = self.width() / 2 - (cx - sx) * scale, self.height() / 2 - (cy - sy) * scale
+        p.drawImage(QRectF(left, top, sw_ * scale, sh_ * scale), image)
+
+        def at(xy) -> QPointF:
+            return QPointF((xy[0] - cx) * scale + self.width() / 2, (xy[1] - cy) * scale + self.height() / 2)
+
+        small = self.width() < 260
+        radius = 6 if small else 11
+        for tr in self.data.tracklets[self.camera].values():
+            if self.keep is not None and not self.keep(tr):
+                continue
+            xy = nearest_position(tr, frame)
+            if xy is None:
+                continue
+            pt = at(xy)
+            if not (-radius <= pt.x() <= self.width() + radius and -radius <= pt.y() <= self.height() + radius):
+                continue
+            slot, origin = self.data.slot_at(tr, frame)
+            colour = QColor(EDIT_COLOUR if origin == "edit" else PROPOSAL_COLOURS[tr.proposal.confidence])
+            chosen = tr is self.selection
+            met = (tr.camera_id, tr.tracklet_id) in self.meeting
+            p.setPen(QPen(QColor("#ffe040") if chosen else QColor("#40e0ff") if met else colour,
+                          3 if chosen or met else 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(pt, radius, radius)
+            if not small or chosen or met:
+                p.setPen(QColor("#ffffff"))
+                p.drawText(int(pt.x()) + radius + 3, int(pt.y()) - 6, SECTION_OF[slot] if slot in SECTION_OF else slot)
+            self._rings.append((pt, tr))
+        for slot, xy in self.aids.empty_at(self.camera, frame):
+            pt = at(xy)
+            self._outlines.append((pt, slot))
+            looked = self.looking is not None and self.looking[0] == slot
+            p.setPen(QPen(QColor(EMPTY_COLOUR), 3 if looked else 1, Qt.DashLine)); p.setBrush(Qt.NoBrush)
+            p.drawEllipse(pt, radius + 3, radius + 3)
+            if not small or looked:
+                p.drawText(int(pt.x()) + radius + 6, int(pt.y()) + 14, f"{slot}?")
+        p.setPen(QColor("#ffffff" if self.focused else "#c0c0c0"))
+        p.drawText(6, 14, label)
+        if self.focused:
+            p.setPen(QPen(QColor("#ffe040"), 2)); p.setBrush(Qt.NoBrush)
+            p.drawRect(self.rect().adjusted(1, 1, -1, -1))
+
+
+class CameraGrid(QWidget):
+    """Every camera's :class:`CameraPane`, the focused one large and the others in a column beside it."""
+
+    tracklet_picked = Signal(object)
+    context_requested = Signal(object, object)
+    camera_picked = Signal(str)
+    view_changed = Signal()
+
+    def __init__(self, data: ReviewData, service: FrameService, aids: DotAids) -> None:
+        super().__init__()
+        self.data, self.aids = data, aids
+        self.camera, self.t, self.selection = None, 0.0, None
+        self.follow, self.keep = False, None
+        self.panes = {cam: CameraPane(data, service, aids, cam) for cam in data.tracklets}
+        for pane in self.panes.values():
+            pane.tracklet_picked.connect(self.tracklet_picked)
+            pane.context_requested.connect(self.context_requested)
+            pane.focus_requested.connect(self.camera_picked)
+            pane.view_changed.connect(self.view_changed)
+        self.big = QVBoxLayout()
+        self.side = QVBoxLayout()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(self.big, 3)
+        lay.addLayout(self.side, 1)
+        self.setMinimumSize(420, 300)
+
+    def set_focus(self, camera: str) -> None:
+        self.camera = camera
+        for lay in (self.big, self.side):
+            while lay.count():
+                lay.takeAt(0)
+        for cam, pane in self.panes.items():
+            pane.focused = cam == camera
+            (self.big if pane.focused else self.side).addWidget(pane)
+        self.setMinimumSize(420, 300)
+
+    def show_at(self, camera: str, t: float, selection: Tracklet | None) -> None:
+        self.camera, self.t, self.selection = camera, t, selection
+        frame = self.data.frame_at(camera, t)
+        meeting = self.aids.meets(selection, frame, camera)
+        for cam, pane in self.panes.items():
+            pane.follow, pane.keep = self.follow, self.keep
+            pane.show_at(t, selection, meeting)
+
+    def refresh(self) -> None:
+        for pane in self.panes.values():
+            pane.keep = self.keep
+            pane.update()
+
+    def reset_view(self, camera: str) -> None:
+        self.panes[camera].reset()
+
+    def look_for(self, camera: str, slot: str, frame: int) -> None:
+        """Centre the camera's view on the place where *slot* is expected at *frame*, in a zoom that shows
+        the dot's surroundings."""
+        found = [xy for s, xy in self.aids.empty_at(camera, frame) if s == slot]
+        pane = self.panes[camera]
+        if found:
+            pane.looking = (slot, *found[0])
+            pane.set_view(found[0][0], found[0][1], pane.FOLLOW_VIEW)
+            pane.update()
+            self.view_changed.emit()
+
+
+class DotView(QWidget):
+    """The dot review of one detection run: the dope sheet of the focused camera, every camera's frame
+    with the dots as rings, the decisions' progress and the refit. Embedded in the person and object
+    views; :meth:`confirm_close` and :meth:`shutdown` are for the host to call when it goes away."""
+
+    def __init__(self, data: ReviewData, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.data = data
+        self.setFocusPolicy(Qt.StrongFocus)
+        cameras = [{"shot_video_id": data.svid_by_cam[c], "file_path": data.videos[c]} for c in data.tracklets]
+        self.service = FrameService(cameras)
+        self.frame = None
+        self.service.frame_ready.connect(lambda *_: self.frame is not None and self.frame.refresh())
+        for cam in data.tracklets:               # a decoder needs a first request before it can run
+            self.service.request(data.svid_by_cam[cam], 0)
+        self.sheet = DopeSheet(data)
+        self.refitter, why_not = None, ""
+        if data.attachment is not None or data.placement_set is not None:
+            try:
+                self.refitter = data.refitter()
+            except (ValueError, OSError, KeyError) as error:
+                why_not = str(error)
+        self.aids = DotAids(data, self.refitter)
+        self.frame = CameraGrid(data, self.service, self.aids)
+        split = QSplitter(); split.addWidget(self.sheet); split.addWidget(self.frame)
+        split.setStretchFactor(0, 1); split.setStretchFactor(1, 1)
+        split.setSizes([700, 800])
+        bar, view_bar = QHBoxLayout(), QHBoxLayout()
+        self.camera_box = QComboBox()
+        for cam in data.tracklets:
+            self.camera_box.addItem(data.labels.get(cam, cam), cam)
+        none_box = QCheckBox("show unassigned")
+        none_box.setChecked(True)
+        self.by_time_box = QCheckBox("all cameras by time")
+        self.follow_box = QCheckBox("follow selection")
+        self.follow_box.setToolTip("Keep the focused camera's view on the selected dot (Z: back to the whole frame)")
+        reset_btn = QPushButton("Whole frame (Z)")
+        self.mask_box = QComboBox()
+        self.mask_box.addItems(["all dots", "on mask", "off mask"])
+        self.mask_box.setEnabled(self.aids.has_mask)
+        self.mask_box.setToolTip("Show the dots of the subject's mask, or those off it" if self.aids.has_mask else
+                                 "The proposals were made without a mask")
+        next_btn = QPushButton("Next undecided (N)")
+        row_btn = QPushButton("Next slot (M)")
+        check_btn = QPushButton("Next to check (C)")
+        unassigned_btn = QPushButton("Next without slot (U)")
+        accept_btn = QPushButton("Accept (A)")
+        reject_btn = QPushButton("Not a marker (Del)")
+        accept_all = QPushButton("Accept all high confidence")
+        bar.addWidget(QLabel("Camera:"))
+        for w in (self.camera_box, next_btn, row_btn, check_btn, unassigned_btn,
+                  accept_btn, reject_btn, accept_all):
+            w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
+            bar.addWidget(w)
+        for w in (none_box, self.by_time_box, self.follow_box, reset_btn, self.mask_box):
+            w.setFocusPolicy(Qt.NoFocus)
+            view_bar.addWidget(w)
+        view_bar.addStretch()
+        bar.addStretch()
+        refit_bar = QHBoxLayout()
+        self.refit_box = QCheckBox("refit while reviewing")
+        self.changed_btn, self.flags_btn = QPushButton(), QPushButton()
+        self.clear_btn, self.save_btn = QPushButton("Clear settled"), QPushButton("Save placements")
+        self.refit_label = QLabel()
+        for w in (self.refit_box, self.changed_btn, self.flags_btn, self.clear_btn, self.save_btn):
+            w.setFocusPolicy(Qt.NoFocus)
+            refit_bar.addWidget(w)
+        refit_bar.addWidget(self.refit_label, 1)
+        self.found = QListWidget()                     # changed proposals or flags
+        self.found.setFocusPolicy(Qt.NoFocus)
+        self.found.setMaximumHeight(200)
+        self.found.hide()
+        self.listing: str | None = None                # "changed" | "flags"
+        self.refit_thread: RefitThread | None = None
+        self.refit_again = False                       # a decision was made while a pass was running
+        self.unsaved = False                           # decisions made since the refit was last saved
+        self.held: tuple[str, int] | None = None       # the selected tracklet, whose proposal stays
+        self._flag: tuple | None = None                # id of the flag last picked in the list
+        self.refit_box.setChecked(self.refitter is not None)
+        self.refit_box.setEnabled(self.refitter is not None)
+        self.refit_label.setText(why_not)
+        if len(data.subject_names) > 1:
+            bar.insertWidget(bar.count() - 1, QLabel("Subjects:"))
+            for subject, name in data.subject_names.items():
+                box = QCheckBox(name)
+                box.setChecked(True)
+                box.setFocusPolicy(Qt.NoFocus)
+                box.toggled.connect(lambda on, subject=subject: self._show_subject(subject, on))
+                bar.insertWidget(bar.count() - 1, box)
+        self.hint, self.status = QLabel(), QLabel()
+        self.notice = ""                              # what the last action on several parts did
+        self.hint.setWordWrap(True)
+        self.table = QTableWidget()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.table.setFocusPolicy(Qt.NoFocus)         # the keys belong to the review
+        self._cells: dict = {}                        # (row, column) -> progress cell
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(bar)
+        lay.addLayout(view_bar)
+        lay.addLayout(refit_bar)
+        lay.addWidget(split, 1)
+        lay.addWidget(self.found)
+        lay.addWidget(self.table)
+        lay.addWidget(self.hint)
+        lay.addWidget(self.status)
+        self.walk: tuple | None = None              # (tracklet, part, slot row) N, M and C go on from
+        self.play_timer, self.play_clock, self.play_span = QTimer(self), QElapsedTimer(), (0.0, 0.0)
+        self.play_timer.setInterval(40)
+        self.play_timer.timeout.connect(self._play_tick)
+        self.camera_box.currentIndexChanged.connect(self._camera_changed)
+        none_box.toggled.connect(self._toggle_none)
+        next_btn.clicked.connect(lambda: self.go_next())
+        row_btn.clicked.connect(lambda: self.go_next(next_row=True))
+        check_btn.clicked.connect(lambda: self.go_next(check_only=True))
+        unassigned_btn.clicked.connect(self.go_unassigned)
+        reject_btn.clicked.connect(self.reject_selected)
+        accept_btn.clicked.connect(self.accept_selected)
+        accept_all.clicked.connect(self.accept_all_high)
+        self.sheet.selected.connect(self._selected)
+        self.sheet.time_picked.connect(self._time)
+        self.sheet.context_requested.connect(self.context_menu)
+        self.sheet.range_dragged.connect(self.range_dragged)
+        self.sheet.range_menu_requested.connect(self.range_menu)
+        self.sheet.section_menu_requested.connect(self.section_menu)
+        self.table.cellClicked.connect(self.go_to_cell)
+        self.refit_box.toggled.connect(self.refit_toggled)
+        self.changed_btn.clicked.connect(lambda: self.show_list("changed"))
+        self.flags_btn.clicked.connect(lambda: self.show_list("flags"))
+        self.clear_btn.clicked.connect(self.clear_settled)
+        self.save_btn.clicked.connect(self.save_placements)
+        self.found.itemClicked.connect(self.go_to_entry)
+        self.frame.tracklet_picked.connect(self._pick_from_frame)
+        self.frame.camera_picked.connect(self._focus_camera)
+        self.frame.view_changed.connect(self._refresh_hint)
+        self.follow_box.toggled.connect(self._follow_toggled)
+        reset_btn.clicked.connect(self.toggle_zoom)
+        self.mask_box.currentIndexChanged.connect(self._mask_changed)
+        self.sheet.outline_picked.connect(self._outline_picked)
+        self.frame.context_requested.connect(self.context_menu)
+        keys = [("N", self.go_next), ("M", lambda: self.go_next(next_row=True)),
+                ("C", lambda: self.go_next(check_only=True)), ("U", self.go_unassigned), ("A", self.accept_selected),
+                ("Space", self.pick_slot), ("S", self.split_selected), ("P", self.toggle_play),
+                ("W", self.assign_suspect_stretch), ("R", self.revert_selected), ("F", self.dismiss_selected),
+                ("Delete", self.reject_selected), ("O", self.other_selected), ("Ctrl+Z", self.undo),
+                ("Z", self.toggle_zoom), ("Left", lambda: self.step(-1)), ("Right", lambda: self.step(1))]
+        keys += [(str(n), lambda n=n: self.assign_likely(n)) for n in range(1, 9)]
+        for key, fn in keys:
+            QShortcut(QKeySequence(key), self, activated=fn, context=Qt.WidgetWithChildrenShortcut)
+        self.sheet.playhead = self.sheet.t_left + 0.5
+        self.sheet.empties = self.aids.empties(self.camera)
+        self.frame.set_focus(self.camera)
+        self.frame.show_at(self.camera, self.sheet.playhead, None)
+        self._refresh_status()
+        self._refresh_progress()
+        self._refresh_refit()
+        self.request_refit(only_groups=not data.edits)
+
+    @property
+    def camera(self) -> str:
+        return self.camera_box.currentData()
+
+    def confirm_close(self) -> bool:
+        """Ask whether to save refitted placements that are not saved; False if the user cancelled."""
+        if self.unsaved and self.data.refit is not None:
+            answer = QMessageBox.question(
+                self, "Dot review", "Save the refitted placements and proposals?\nYour decisions are saved already.",
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+            if answer == QMessageBox.Cancel or (answer == QMessageBox.Save and not self.save_placements()):
+                return False
+            self.unsaved = False
+        return True
+
+    def shutdown(self) -> None:
+        """Stop the refit pass and the decoders."""
+        self.refit_again = False
+        self.play_timer.stop()
+        if self.refit_thread is not None:
+            self.refit_thread.done.disconnect()
+            self.refit_thread.wait()
+            self.refit_thread = None
+        self.service.shutdown()
+
+    def closeEvent(self, e) -> None:
+        if not self.confirm_close():
+            e.ignore()
+            return
+        self.shutdown()
+        super().closeEvent(e)
+
+    def _focus_camera(self, camera: str) -> None:
+        """Another camera is made the large one; the time and the selected tracklet stay."""
+        index = self.camera_box.findData(camera)
+        if index >= 0 and index != self.camera_box.currentIndex():
+            keep = self.sheet.selection
+            self.camera_box.setCurrentIndex(index)
+            if keep is not None and keep.camera_id == camera:
+                self.sheet.select(keep)
+
+    def _follow_toggled(self, on: bool) -> None:
+        self.frame.follow = on
+        self.frame.show_at(self.camera, self.sheet.playhead, self.sheet.selection)
+
+    def _mask_changed(self) -> None:
+        keep = self.aids.keep(self.mask_box.currentIndex())
+        self.sheet.keep = self.frame.keep = keep
+        self.sheet.update()
+        self.frame.refresh()
+
+    def _outline_picked(self, slot: str, first: int, last: int) -> None:
+        """An empty outline was clicked: the playhead is in it; show where the dot is expected."""
+        self.play_timer.stop()
+        self.notice = (f"{slot} should be seen here and no tracklet is on it: look at the dashed ring in the "
+                       f"frame (frames {first}-{last}).")
+        self.frame.show_at(self.camera, self.sheet.playhead, self.sheet.selection)
+        self.frame.look_for(self.camera, slot, self.data.frame_at(self.camera, self.sheet.playhead))
+        self._refresh_hint()
+
+    def _camera_changed(self) -> None:
+        self.walk = None
+        self.play_timer.stop()
+        self.sheet.selection = None
+        self._hold(None)
+        self.sheet.set_camera(self.camera)
+        self.sheet.empties = self.aids.empties(self.camera)
+        self.frame.set_focus(self.camera)
+        self.frame.show_at(self.camera, self.sheet.playhead, None)
+        self._refresh_status()
+        self._refresh_hint()
+
+    def _show_subject(self, subject: str, on: bool) -> None:
+        self.data.show_subject(subject, on)
+        self.walk = None
+        self.sheet.refresh()
+        self._refresh_status()
+        self._refresh_progress()
+        self._refresh_hint()
+
+    def _toggle_none(self, on: bool) -> None:
+        self.sheet.show_none = on
+        self.sheet.refresh()
+
+    def _hold(self, t: Tracklet | None) -> None:
+        """Keep the proposal of the selected tracklet as it is, and let the one left take the refit's."""
+        key = None if t is None else (t.camera_id, t.tracklet_id)
+        if key == self.held:
+            return
+        left, self.held = self.held, key
+        if left is not None:
+            self.data.release(left)
+        self.sheet.refresh()
+        self._refresh_refit()
+
+    def _selected(self, t: Tracklet | None) -> None:
+        self.play_timer.stop()
+        self.notice = ""
+        self._hold(t)
+        if t is not None:
+            part = self.sheet.chosen_part()
+            slot = self._slot_in(t, part) or self.data.walk_slot(t)
+            # selecting the walked part again, say after giving it another slot, keeps the walk
+            if slot is not None and slot not in SECTION_OF and (self.walk is None or self.walk[:2] != (t, part)):
+                self.walk = (t, part, slot)
+        self.frame.show_at(self.camera, self.sheet.playhead, t)
+        self._refresh_hint()
+
+    def _pick_from_frame(self, t: Tracklet) -> None:
+        self.sheet.select(t)
+        self.sheet.reveal(t)
+
+    def _time(self, t: float) -> None:
+        self.play_timer.stop()
+        self._show(t)
+        self._refresh_hint()
+
+    def _show(self, t: float) -> None:
+        self.sheet.playhead = t
+        self.frame.show_at(self.camera, t, self.sheet.selection)
+        self.sheet.update()
+
+    def step(self, n: int) -> None:
+        frame = self.data.frame_at(self.camera, self.sheet.playhead) + n
+        self._time(self.data.time_of(self.camera, frame))
+
+    def _target(self) -> tuple[Tracklet, tuple[int, int]] | None:
+        """What the keys act on: the selected tracklet's part under the playhead."""
+        t = self.sheet.selection
+        return None if t is None else (t, self.sheet.chosen_part())
+
+    def _slot_in(self, t: Tracklet, part: tuple[int, int]) -> str | None:
+        frame = self.data.frame_at(self.camera, self.sheet.playhead)
+        return self.data.slot_at(t, min(max(frame, part[0]), part[1]))[0]
+
+    def likely(self) -> list[str]:
+        target = self._target()
+        return [] if target is None else self.data.likely_slots_of(target[0], self._slot_in(*target))
+
+    def _changed(self) -> None:
+        self.unsaved = True
+        self.aids.invalidate()
+        self.sheet.empties = self.aids.empties(self.camera)
+        self.request_refit()
+        self.sheet.refresh()
+        self.frame.refresh()
+        self._refresh_status()
+        self._refresh_progress()
+        self._refresh_hint()
+        self._refresh_refit()
+
+    def _refresh_hint(self) -> None:
+        target = self._target()
+        if target is None:
+            marked = self.sheet.marked
+            if marked:
+                done = sum(self.data.decided(t, part) for (_, part), t in marked.items())
+                self.hint.setText(f"{len(marked)} selected, {done} of them decided already     Delete: mark the "
+                                  "undecided as not a marker     Ctrl+click: add or remove one     click: select one")
+            else:
+                self.hint.setText(self.notice or "Drag a box over bars, or Ctrl+click them, to select several.")
+            return
+        t, part = target
+        found = self.data.parts_of(t)
+        name = f"#{t.tracklet_id}" + (f" part {found.index(part) + 1} of {len(found)}" if len(found) > 1 else "")
+        slots = "   ".join(f"{i}: {s}" for i, s in enumerate(self.likely(), 1))
+        text = f"{name}, proposed {t.proposal.slot or 'nothing'} ({t.proposal.confidence})     {slots}"
+        reason = self.data.check_reason(t, *part)
+        if reason and not self.data.decided(t, part):
+            why = CHECK_REASONS[reason][1].format(cost=t.proposal.cost_px, margin=t.proposal.margin_px)
+            text += f"\ncheck: {why}"
+        if self._slot_in(t, part) is None and not self.data.decided(t, part):
+            text += self._group_text(t) + "\nDelete: not a marker     U: next without a slot"
+        stretch = self.data.suspect_stretch(t)
+        if stretch:
+            first, last, slot = stretch
+            t0, t1 = self.data.time_of(t.camera_id, first), self.data.time_of(t.camera_id, last + 1)
+            span = f"{t0:.2f}-{t1:.2f} s (frames {first}-{last})"
+            text += (f"\nthe proposal pass found the dot clearly nearer {slot} than the proposed {t.proposal.slot}"
+                     f" during {span}"
+                     f"\nW: cut the tracklet at the ends of that stretch and assign those frames to {slot};"
+                     " the other frames stay as they are")
+        key = t.camera_id, t.tracklet_id
+        change = self.data.changed.get(key)
+        if change is not None:
+            settled = self.data.settled_as(key)
+            if settled is None:
+                text += (f"\nthe refit changed this proposal from {change.previous or 'nothing'} to "
+                         f"{t.proposal.slot or 'nothing'}     A: the change is right     R: revert")
+            else:
+                text += f"\nrefit change {change.previous or 'nothing'} → {change.new or 'nothing'}: {settled}"
+        pending = None if self.data.refit is None else self.data.refit.proposals.get((t.camera_id, t.tracklet_id))
+        if pending is not None and pending.slot != t.proposal.slot and not self.data.decided(t, part):
+            text += f"\nthe refit now proposes {pending.slot or 'nothing'}; shown when you select another"
+        found = self.data.flags_of(t, part)
+        for flag in found:
+            text += "".join(f"\nflag: {evidence}" for _, evidence in flag.reasons)
+        if found:
+            text += "\nF: clear the flag; the assignment stays"
+        on_mask = self.aids.on_mask(t)
+        if on_mask is not None:
+            text += "\nmask: " + ("the dot lies on the subject's mask" if on_mask else "the dot lies off the subject's mask")
+        if self.walk and self.walk[2]:
+            text += f"\nN goes on along {self.walk[2]}"
+        self.hint.setText(text)
+
+    def _group_text(self, t: Tracklet) -> str:
+        g = self.data.group_for(t)
+        if g is None:
+            return ""
+        section = self.data.section_for(t)
+        away = "" if g.cost_px is None else f", {g.cost_px:.0f} px away"
+        text = f"\n{section.lower()}"
+        if section == MISSED:
+            text += f": {g.slot}, free at this time{away}     1: assign it"
+        elif section == FAR:
+            text += "" if g.slot is None else f": the nearest slot is {g.slot}{away}"
+        elif section != UNSEEN:
+            text += f": the nearest slot is {g.slot}{away}"
+        if g.cluster is not None:
+            c = self.data.unassigned.clusters[g.cluster]
+            text += (f"\ncluster {g.cluster + 1}: {len(c.members)} tracklets that move with {c.joint}, "
+                     f"{100 * c.distance_m:.0f} cm from {c.slot}     right-click to assign them together")
+        return text
+
+    def section_menu(self, title: str, pos) -> None:
+        if title != FAR:
+            return
+        menu = QMenu(self)
+        scopes = [("of this camera", None)] + [(f"of this camera in range {r.name}", r)
+                                               for r in self.data.ranges if r.role == "learn"]
+        for text, span in scopes:
+            n = len(self.data.far_parts(self.camera, span)[0])
+            action = menu.addAction(f"Mark all {n} {text} as not a subject's marker",
+                                    lambda span=span: self.mark_far(span))
+            action.setEnabled(n > 0)
+        menu.exec(pos)
+
+    def mark_far(self, span: Range | None = None) -> None:
+        marked, left = self.data.mark_far(self.camera, span)
+        self._changed()
+        self.hint.setText(f"Marked {marked} as not a marker (Ctrl+Z undoes all of them)."
+                          + (f" {left} in score ranges were left." if left else ""))
+
+    def assign_cluster(self, cluster: int, slot: str, looked_at: Tracklet) -> None:
+        self.data.assign_cluster(cluster, slot, looked_at)
+        self._changed()
+
+    # --- the refit -------------------------------------------------------------------------
+
+    def request_refit(self, only_groups: bool = False) -> None:
+        """Start a pass, or have one follow the pass that is running: decisions made meanwhile
+        share it. With the refit switched off, or *only_groups*, the pass only groups the tracklets
+        without a slot."""
+        if self.refitter is None:
+            return
+        if self.refit_thread is not None:
+            self.refit_again = True
+            return
+        self.refit_again = False
+        self.refit_thread = RefitThread(self.refitter, self.data.edits_by_key(), list(self.data.ranges),
+                                        dict(self.data.stored), only_groups or not self.refit_box.isChecked(), self)
+        self.refit_thread.done.connect(self._refit_done)
+        self.refit_thread.start()
+        self._refresh_refit()
+
+    def _refit_done(self, result) -> None:
+        thread, self.refit_thread = self.refit_thread, None
+        thread.wait()
+        thread.deleteLater()
+        if isinstance(result, Exception):
+            self.refit_label.setText(f"refit failed: {result}")
+            return
+        if isinstance(result, Groups):
+            self.data.unassigned = result
+        elif not self.refit_box.isChecked():
+            self.request_refit()                         # switched off while it ran: group what is shown
+            return
+        else:
+            self.data.apply_refit(result, self.held)
+        if self.refit_again:
+            self.request_refit()
+        self.sheet.refresh()
+        self.frame.refresh()
+        self._refresh_status()
+        self._refresh_progress()
+        self._refresh_hint()
+        self._refresh_refit()
+
+    def refit_toggled(self, on: bool) -> None:
+        if on:
+            self.request_refit()
+        else:
+            self.data.drop_refit(self.held)
+            self.request_refit()
+            self.sheet.refresh()
+            self.frame.refresh()
+            self._refresh_status()
+            self._refresh_progress()
+            self._refresh_hint()
+        self._refresh_refit()
+
+    def _refresh_refit(self) -> None:
+        changes, flags = self.data.changes(), self.data.flags()
+        waiting = sum(settled is None for _, _, settled in changes)
+        self.changed_btn.setText(f"Changed ({waiting})")
+        self.flags_btn.setText(f"Flags ({len(flags)})")
+        self.save_btn.setEnabled(self.data.refit is not None)
+        self.clear_btn.setVisible(self.listing == "changed")
+        self.clear_btn.setEnabled(waiting < len(changes))
+        if self.refitter is not None:
+            if self.refit_thread is not None:
+                self.refit_label.setText("refitting…" if self.data.refit else
+                                         "first pass over the dots, this one takes a while…")
+            elif self.data.refit is not None:
+                self.refit_label.setText(f"refitted in {self.data.refit.seconds:.1f} s; "
+                                         f"{waiting} changed proposals not settled")
+            else:
+                self.refit_label.setText("" if self.refit_box.isChecked() else "off: the stored proposals")
+        if self.listing is None:
+            return
+        at = self.found.verticalScrollBar().value()
+        self.found.clear()
+        if self.listing == "changed":
+            for key, change, settled in changes:
+                t = self.data.tracklets[key[0]][key[1]]
+                if settled is None:
+                    text = f"{change.previous or 'nothing'} → {t.proposal.slot or 'nothing'} ({t.proposal.confidence})"
+                    buttons = [("Right (A)", lambda k=key: self._on_change(k, self.accept_selected)),
+                               ("Revert (R)", lambda k=key: self._on_change(k, self.revert_selected))]
+                else:
+                    mark = {"right": "✓ right", "reverted": "↩ reverted", "decided": "✓ decided otherwise"}[settled]
+                    text, buttons = f"{change.previous or 'nothing'} → {change.new or 'nothing'}   {mark}", []
+                self._list_entry(t, t.first_frame, t.last_frame, text, None, buttons, settled is not None)
+        else:
+            for f, cleared in [(f, False) for f in flags] + [(f, True) for f in self.data.cleared_flags()]:
+                t = self.data.tracklets[f.camera_id][f.tracklet_id]
+                text = f"{f.slot}: " + "; ".join(evidence for _, evidence in f.reasons)
+                button = (("Restore", lambda f=f: self.restore_flag(f)) if cleared
+                          else ("Clear flag (F)", lambda f=f: self.dismiss_flags([f])))
+                self._list_entry(t, f.first_frame, f.last_frame, ("cleared   " if cleared else "") + text, f.id,
+                                 [button], cleared)
+        self.found.verticalScrollBar().setValue(at)
+
+    def _list_entry(self, t: Tracklet, first: int, last: int, text: str, flag_id, buttons: list, done: bool) -> None:
+        """A row of the list: its buttons first, so that long evidence does not push them out of view."""
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(4, 1, 4, 1)
+        for name, fn in buttons:
+            button = QPushButton(name)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(lambda _=False, fn=fn: fn())
+            lay.addWidget(button)
+        label = QLabel(f"{self.data.labels.get(t.camera_id, t.camera_id)} #{t.tracklet_id} "
+                       f"{self.data.time_of(t.camera_id, first):.2f} s   {text}")
+        label.setEnabled(not done)                   # greyed
+        lay.addWidget(label)
+        lay.addStretch()
+        item = QListWidgetItem()
+        item.setToolTip(text.replace("; ", "\n"))
+        item.setData(Qt.UserRole, (t.camera_id, t.tracklet_id, first, last, flag_id))
+        item.setSizeHint(row.sizeHint())
+        self.found.addItem(item)
+        self.found.setItemWidget(item, row)
+        if t is self.sheet.selection and flag_id in (None, self._flag):
+            self.found.setCurrentItem(item)
+
+    def show_list(self, which: str) -> None:
+        """Show the changed proposals or the flags; again to hide."""
+        self.listing = None if self.listing == which else which
+        self.found.setVisible(self.listing is not None)
+        self._refresh_refit()
+
+    def go_to_entry(self, item: QListWidgetItem) -> None:
+        camera, tracklet_id, first, last, self._flag = item.data(Qt.UserRole)
+        self._go_to_stretch(self.data.tracklets[camera][tracklet_id], first, last)
+
+    def _go_to_stretch(self, t: Tracklet, first: int, last: int) -> None:
+        """Select the part in the middle of the stretch; from the changed list, an undecided part."""
+        part = self.data.part_at(t, (first + last) // 2)
+        if self.listing == "changed" and self.data.decided(t, part):
+            part = next((p for p in self.data.parts_of(t) if not self.data.decided(t, p)), part)
+        self.go_to(t, part)
+        self._refresh_refit()
+
+    def _on_change(self, key: tuple[str, int], action) -> None:
+        """A button of a changed entry: select its tracklet, then do what its key does."""
+        t = self.data.tracklets[key[0]][key[1]]
+        self._go_to_stretch(t, t.first_frame, t.last_frame)
+        action()
+
+    def clear_settled(self) -> None:
+        self.data.clear_settled()
+        self._refresh_refit()
+        self._refresh_hint()
+
+    def _flags_changed(self) -> None:
+        """After a flag was cleared or restored: the decisions are as they were, nothing to refit."""
+        self.sheet.refresh()
+        self._refresh_progress()
+        self._refresh_hint()
+        self._refresh_refit()
+
+    def dismiss_flags(self, flags: list) -> None:
+        if self.data.dismiss(flags):
+            self._flags_changed()
+
+    def dismiss_selected(self) -> None:
+        target = self._target()
+        if target is not None:
+            self.dismiss_flags(self.data.flags_of(*target))
+
+    def restore_flag(self, flag) -> None:
+        self.data.restore(flag)
+        self._flags_changed()
+
+    def save_placements(self) -> bool:
+        """Store the refitted placements and proposals; False if not done."""
+        if self.data.refit is None:
+            return False
+        running = " A refit was still running: the last decisions are not in them." if self.refit_thread else ""
+        try:
+            set_id, proposal_set = self.data.save_refit(self.held)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "Save placements", str(error))
+            return False
+        self.unsaved = bool(running)
+        sets = ", ".join(s[:8] for s in set_id.split(", "))
+        self.hint.setText(f"Saved placement set {sets} and proposal set {proposal_set[:8]}; the next review "
+                          f"starts from them.{running}")
+        return True
+
+    def _refresh_status(self) -> None:
+        mine = list(self.data.tracklets[self.camera].values())
+        found = [(t, p) for t in mine for p in self.data.parts_of(t)]
+        done = sum(1 for t, p in found if self.data.decided(t, p))
+        todo = sum(1 for t, p in found if self.data.needs_review(t, p))
+        missed = sum(1 for t, p in found if t.proposal.slot is None and self.data.needs_review(t, p))
+        check = sum(1 for t, p in found if self.data.needs_review(t, p, check_only=True))
+        self.status.setText(f"{self.camera_box.currentText()}: {len(mine)} tracklets in {len(found)} parts, "
+                            f"{done} decided, {todo - missed} undecided with a proposal and {missed} possibly "
+                            f"missed ({check} to check), "
+                            f"{len(self.sheet._dups)} slot overlaps")
+
+    def _refresh_progress(self) -> None:
+        ranges, cameras = self.data.ranges, list(self.data.tracklets)
+        self.table.setVisible(bool(ranges))
+        self.table.setRowCount(len(ranges))
+        self.table.setColumnCount(len(cameras))
+        self.table.setHorizontalHeaderLabels([self.data.labels.get(c, c) for c in cameras])
+        self.table.setVerticalHeaderLabels(
+            [f"{r.name} {r.role} {r.time_start_s:g}-{r.time_end_s:g} s" for r in ranges])
+        self._cells = {}
+        for i, cell in enumerate(self.data.progress()):
+            if self.data.refit is not None:       # the refit's checks, not just two dots on one slot
+                cell.flagged = sum(f.camera_id == cell.camera_id and cell.range.meets(
+                    self.data.time_of(f.camera_id, f.first_frame), self.data.time_of(f.camera_id, f.last_frame + 1))
+                    for f in self.data.flags())
+            row, col = divmod(i, len(cameras))
+            self._cells[row, col] = cell
+            share = f" · {int(100 * cell.decided_s / cell.proposed_s)}% time" if cell.proposed_s else ""
+            item = QTableWidgetItem(f"{cell.decided}/{cell.proposed}{share}\n"
+                                    f"check {cell.to_check} · bulk {cell.bulk} · flags {cell.flagged}")
+            item.setToolTip(f"Decided, of the tracklets or parts with a proposal: {cell.decided} of {cell.proposed}\n"
+                            f"Decided without a proposal: {cell.other_decided}\n"
+                            "check: undecided and not high; flags: decisions that disagree with the geometry "
+                            "(without a refit, only a slot that another dot holds at the same time)\n"
+                            "Click: the first undecided one")
+            self.table.setItem(row, col, item)
+        self.table.resizeColumnsToContents()
+        self.table.resizeRowsToContents()
+        rows = sum(self.table.rowHeight(i) for i in range(min(len(ranges), 4)))     # more ranges scroll
+        self.table.setFixedHeight(self.table.horizontalHeader().sizeHint().height() + rows
+                                  + self.table.horizontalScrollBar().sizeHint().height() + 4)
+
+    def go_to_cell(self, row: int, col: int) -> None:
+        cell = self._cells[row, col]
+        if cell.first_undecided is None:
+            self.hint.setText(f"Nothing undecided with a proposal in range {cell.range.name} of this camera.")
+            return
+        tid, first, last = cell.first_undecided
+        t = self.data.tracklets[cell.camera_id][tid]
+        # the middle of the part's time inside the range
+        a = max(first, self.data.frame_at(cell.camera_id, cell.range.time_start_s))
+        b = min(last, self.data.frame_at(cell.camera_id, cell.range.time_end_s))
+        self.go_to(t, (first, last), at_frame=(a + max(a, b)) // 2)
+
+    def range_dragged(self, t0: float, t1: float, pos) -> None:
+        menu = QMenu(self)
+        roles = {menu.addAction(f"New {role} range, {t0:g}-{t1:g} s"): role for role in RANGE_COLOURS}
+        role = roles.get(menu.exec(pos))
+        if role is None:
+            return
+        used = {r.name for r in self.data.ranges}
+        suggested = next((n for n in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if n not in used), "")
+        name, ok = QInputDialog.getText(self, f"New {role} range", "Name:", text=suggested)
+        if not ok:
+            return
+        try:
+            self.data.add_range(name, t0, t1, role)
+        except ValueError as error:
+            QMessageBox.warning(self, "New range", str(error))
+            return
+        self._changed()
+
+    def rest_menu(self, menu: QMenu, r: Range) -> QMenu:
+        """Offer to mark what is left of the camera in the learn range *r*, sparing the proposals of
+        one or more subjects; each entry says how many tracklets it marks."""
+        names = self.data.spared_by()
+        sub = menu.addMenu(f"Mark the rest of {self.camera_box.currentText()} in range {r.name} as not a marker")
+        for n in range(1, len(names) + 1):
+            for spared in combinations(names, n):
+                count = len({t.tracklet_id for t, _ in self.data.rest_parts(self.camera, r, set(spared))})
+                action = sub.addAction(
+                    f"{count} tracklets: all undecided ones wholly inside, except those proposed for "
+                    + " or ".join(names[s] for s in spared),
+                    lambda spared=set(spared): self.mark_rest(r, spared))
+                action.setEnabled(count > 0)
+        return sub
+
+    def mark_rest(self, r: Range, spared: set) -> None:
+        found = self.data.rest_parts(self.camera, r, spared)
+        self.sheet.mark({(t.tracklet_id, part): t for t, part in found})
+        self.reject_marked()
+
+    def range_menu(self, r: Range, pos) -> None:
+        menu = QMenu(self)
+        if r.role == "learn":
+            self.rest_menu(menu, r)
+        delete = menu.addAction(f"Delete range {r.name} ({r.role}); decisions stay")
+        if menu.exec(pos) is delete:
+            self.data.remove_range(r.id)
+            self._changed()
+
+    def toggle_zoom(self) -> None:
+        """Back to the whole frame in the focused camera, and stop following the selection."""
+        self.follow_box.setChecked(False)
+        self.frame.reset_view(self.camera)
+
+    def go_to(self, t: Tracklet, part: tuple[int, int], at_frame: int | None = None) -> None:
+        """Select the tracklet with the playhead on *at_frame*, by default the middle of *part*."""
+        if t.camera_id != self.camera:
+            self.camera_box.setCurrentIndex(self.camera_box.findData(t.camera_id))
+        frame = (part[0] + part[1]) // 2 if at_frame is None else at_frame
+        self.sheet.playhead = self.data.time_of(t.camera_id, frame)
+        self.sheet.select(t)
+        self.walk = (t, part, self.data.walk_slot(t))
+        self.sheet.reveal(t)
+        self._refresh_hint()
+
+    def go_next(self, check_only: bool = False, next_row: bool = False) -> None:
+        walk = self.walk
+        nxt = self.data.next_part(self.camera, None if walk is None else walk[:2], check_only,
+                                  self.by_time_box.isChecked(), None if walk is None else walk[2], next_row)
+        if nxt is not None:
+            self.go_to(*nxt)
+
+    def go_unassigned(self) -> None:
+        target = self._target()
+        at = ((self.data.frame_at(self.camera, self.sheet.playhead), -1) if target is None
+              else (target[1][0], target[0].tracklet_id))
+        nxt = self.data.next_unassigned(self.camera, at)
+        if nxt is None:
+            self.hint.setText("No undecided tracklet without a slot is left in this camera.")
+            return
+        walk = self.walk
+        self.go_to(*nxt)
+        self.walk = walk
+        self._refresh_hint()
+
+    def _assign(self, target, slot: str) -> None:
+        self.data.decide(*target, "assign", slot)
+        self._changed()
+
+    def accept_selected(self) -> None:
+        target = self._target()
+        if target is not None and self.data.accept(*target):
+            self._changed()
+
+    def revert_selected(self) -> None:
+        target = self._target()
+        if target is not None and self.data.revert(*target):
+            self._changed()
+
+    def assign_likely(self, n: int) -> None:
+        target, likely = self._target(), self.likely()
+        if target is not None and n <= len(likely):
+            self._assign(target, likely[n - 1])
+
+    def pick_slot(self) -> None:
+        target = self._target()
+        if target is None:
+            return
+        self.play_timer.stop()
+        picker = SlotPicker(self, self.likely(), self.data.groups)
+        if picker.exec() and picker.slot:
+            self._assign(target, picker.slot)
+
+    def split_selected(self) -> None:
+        t = self.sheet.selection
+        if t is None:
+            return
+        self.play_timer.stop()
+        if self.data.split(t, self.data.frame_at(self.camera, self.sheet.playhead)):
+            self._changed()
+        else:
+            self.hint.setText("To split, put the playhead inside the selected tracklet, after its first frame.")
+
+    def assign_suspect_stretch(self) -> None:
+        t = self.sheet.selection
+        if t is None:
+            return
+        self.play_timer.stop()
+        if self.data.assign_suspect_stretch(t):
+            self._changed()
+
+    def toggle_play(self) -> None:
+        if self.play_timer.isActive():
+            self.play_timer.stop()
+        elif self.sheet.selection is not None:
+            part = self.sheet.chosen_part()
+            self.play_span = (self.data.time_of(self.camera, part[0]), self.data.time_of(self.camera, part[1] + 1))
+            self.play_clock.start()
+            self.play_timer.start()
+
+    def _play_tick(self) -> None:
+        start, end = self.play_span
+        self._show(start + (self.play_clock.elapsed() / 1000.0) % max(end - start, 1e-3))
+
+    def reject_selected(self) -> None:
+        if self.sheet.marked:
+            self.reject_marked()
+        else:
+            self._decide_selected("reject")
+
+    def reject_marked(self) -> None:
+        marked, done, scored = self.data.reject_parts([(t, part) for (_, part), t in self.sheet.marked.items()])
+        self.sheet.marked = {}
+        self.notice = (f"Marked {marked} as not a marker" + (" (Ctrl+Z undoes all of them)." if marked else ".")
+                       + (f" {done} decided already were left as they are." if done else "")
+                       + (f" {scored} in score ranges were left." if scored else ""))
+        if marked:
+            self._changed()
+        else:
+            self.sheet.update()
+            self._refresh_hint()
+
+    def other_selected(self) -> None:
+        self._decide_selected("other")
+
+    def _decide_selected(self, kind: str) -> None:
+        target = self._target()
+        if target is not None:
+            self.data.decide(*target, kind, None)
+            self._changed()
+
+    def accept_all_high(self) -> None:
+        left = self.data.accept_all_high(self.camera)
+        self._changed()
+        if left:
+            self.hint.setText(f"{left} in score ranges were left to be decided one by one.")
+
+    def undo(self) -> None:
+        self.play_timer.stop()
+        self.notice = ""
+        flags_only = bool(self.data.undo) and all(a in ("dismiss", "restore") for a, _ in self.data.undo[-1])
+        if self.data.undo_last():
+            self._flags_changed() if flags_only else self._changed()
+
+    def context_menu(self, t: Tracklet, pos) -> None:
+        if t is not self.sheet.selection:
+            self.sheet.select(t)
+        part = self.sheet.chosen_part()
+        current = self._slot_in(t, part)
+        split_apart = len(self.data.parts_of(t)) > 1
+        menu = QMenu(self)
+
+        def act(to: QMenu, text: str, fn) -> None:
+            to.addAction(text, lambda: (fn(), self._changed()))
+
+        def add_slot(to: QMenu, text: str, s: str) -> None:
+            act(to, text, lambda: self.data.decide(t, part, "assign", s))
+
+        if t.proposal.slot and not self.data.decided(t, part):
+            add_slot(menu, f"Accept {t.proposal.slot}", t.proposal.slot)
+        assign = menu.addMenu("Assign to")
+        for i, s in enumerate(self.likely(), 1):
+            add_slot(assign, f"&{i}  {s}", s)
+        assign.addAction("Find a slot… (Space)", self.pick_slot)
+        assign.addSeparator()
+        for g, slots in self.data.groups.items():
+            sub = assign.addMenu(g)
+            for s in slots:
+                add_slot(sub, s, s)
+        menu.addAction("Split here (S)", self.split_selected)
+        stretch = self.data.suspect_stretch(t)
+        if stretch:
+            menu.addAction(f"Split here and give that part to {stretch[2]} (W)", self.assign_suspect_stretch)
+        g = self.data.group_for(t)
+        if current is None and g is not None and g.cluster is not None:
+            n, members = g.cluster, len(self.data.unassigned.clusters[g.cluster].members)
+            together = menu.addMenu(f"Assign its cluster ({members} tracklets) to")
+            for s in self.likely():
+                together.addAction(s, lambda s=s: self.assign_cluster(n, s, t))
+            together.addSeparator()
+            for bone, slots in self.data.groups.items():
+                sub = together.addMenu(bone)
+                for s in slots:
+                    sub.addAction(s, lambda s=s: self.assign_cluster(n, s, t))
+        if split_apart:
+            act(menu, "Join parts", lambda: self.data.join(t))
+        if current and current not in SECTION_OF:
+            act(menu, f"Not {current} (forbid)", lambda: self.data.decide(t, part, "forbid", current))
+        act(menu, "Not a marker (clutter) (Delete)", lambda: self.data.decide(t, part, "reject", None))
+        act(menu, "Marker of another subject", lambda: self.data.decide(t, part, "other", None))
+        if split_apart:
+            act(menu, "Clear my edits on this part", lambda: self.data.clear(t, part))
+        if any(e.kind != "split" for e in self.data.edits_of(t)):
+            act(menu, "Clear my edits on all parts" if split_apart else "Clear my edits", lambda: self.data.clear(t))
+        menu.exec(pos)
+
+
+
+class DotSwitch(QWidget):
+    """Host of the dot view in a person or object view: a switch "Person tracks | Dots" above the
+    host's own widget. The dot view is made when first shown; where the capture has no dot proposals
+    the switch says so instead."""
+
+    def __init__(self, conn: sqlite3.Connection, capture_id: str, own: QWidget, own_title: str,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.conn, self.own = conn, own
+        self.view: DotView | None = None
+        self.runs = dot_runs(conn, capture_id)
+        self.own_button, self.dots_button = QPushButton(own_title), QPushButton("Dots")
+        for b in (self.own_button, self.dots_button):
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.NoFocus)
+        self.own_button.setChecked(True)
+        self.run_box = QComboBox()
+        for trial, run, n in self.runs:
+            self.run_box.addItem(f"detection run {run[:8]} · {n} proposals", (trial, run))
+        self.run_box.setVisible(len(self.runs) > 1)
+        self.notice = QLabel()
+        self.notice.setWordWrap(True)
+        self.notice.hide()
+        if not self.runs:
+            self.dots_button.setEnabled(False)
+            self.dots_button.setToolTip("This capture has no dot proposals: 'posetrak markers propose' makes them")
+        bar = QHBoxLayout()
+        bar.setContentsMargins(4, 2, 4, 2)
+        for w in (self.own_button, self.dots_button, self.run_box):
+            bar.addWidget(w)
+        bar.addWidget(self.notice, 1)
+        bar.addStretch()
+        self.stack = QStackedWidget()
+        self.stack.addWidget(own)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addLayout(bar)
+        lay.addWidget(self.stack, 1)
+        self.own_button.clicked.connect(lambda: self.show_dots(False))
+        self.dots_button.clicked.connect(lambda: self.show_dots(True))
+        self.run_box.currentIndexChanged.connect(self._run_changed)
+
+    def show_dots(self, on: bool) -> bool:
+        """Switch to the dot view (made on first use) or back; False if the dot view could not be made."""
+        if on and self.view is None and not self._make():
+            on = False
+        if not on and self.view is not None and self.stack.currentWidget() is self.view \
+                and not self.view.confirm_close():
+            on = True
+        self.stack.setCurrentWidget(self.view if on else self.own)
+        self.own_button.setChecked(not on)
+        self.dots_button.setChecked(on)
+        return on
+
+    def _make(self) -> bool:
+        trial, run = self.run_box.currentData()
+        try:
+            view = DotView(data_for(self.conn, trial, run))
+        except (ValueError, OSError, KeyError, sqlite3.Error) as error:
+            self.notice.setText(f"The dot view cannot be opened: {error}")
+            self.notice.show()
+            return False
+        self.notice.hide()
+        self.view = view
+        self.stack.addWidget(view)
+        return True
+
+    def _run_changed(self) -> None:
+        if self.view is None:
+            return
+        showing = self.stack.currentWidget() is self.view
+        if not self.view.confirm_close():
+            return
+        self.stack.removeWidget(self.view)
+        self.view.shutdown()
+        self.view.deleteLater()
+        self.view = None
+        self.show_dots(showing)
+
+    def shutdown(self) -> None:
+        if self.view is not None:
+            self.view.shutdown()

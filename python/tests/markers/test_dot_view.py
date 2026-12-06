@@ -1,0 +1,270 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""The dot view of the main application: cameras, zoom, empty outlines, mask filter and the dots that
+meet the selected one."""
+
+import os
+import sqlite3
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("cv2")
+
+from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+
+from app.ui import dot_view  # noqa: E402
+from app.ui.dot_timeline import ReviewData, Tracklet  # noqa: E402
+from posetrak.db.db import _SESSION_SCHEMA_SQL  # noqa: E402
+from posetrak.markers import dotview, fit  # noqa: E402
+from posetrak.markers.autolabel import SlotPlacement  # noqa: E402
+from posetrak.markers.review import Proposal  # noqa: E402
+
+from .test_refit import RATE, STATES, TRUE, Clock, Pose, dots  # noqa: E402,F401
+from .test_refit import app as app  # noqa: E402,F401
+
+SAVED = {n: SlotPlacement(n, "bone", o, None) for n, o in TRUE.items()}
+# slot p is seen in frames 0-99 and 200-299 by every camera; frames 100-199 are a gap in camera a
+ROWS = [(c, i, slot, first, first + 99) for c in STATES
+        for i, slot, first in ((1, "p", 0), (2, "q", 0), (3, "p", 200), (4, "q", 200))
+        if not (c == "a" and first == 0 and slot == "p") or True]
+GAP = (100, 199)
+
+
+def _tracklets(skip=()):
+    out = {}
+    for c, i, slot, first, last in ROWS:
+        if (c, i) in skip:
+            continue
+        out.setdefault(c, {})[i] = Tracklet(
+            c, i, first, last, dots(c, TRUE[slot], first, last),
+            Proposal(c, i, first, last, slot, 1.0, 5.0, "corroborated", "high"))
+    return out
+
+
+class Frames:
+    """A frame service with a grey 1920x1080 picture for every frame."""
+
+    def __init__(self, cameras):
+        from types import SimpleNamespace
+        self.frame_ready = SimpleNamespace(connect=lambda *_: None)
+        image = QImage(480, 270, QImage.Format_RGB888)
+        image.fill(0x303030)
+        from PySide6.QtCore import QBuffer, QByteArray
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QBuffer.WriteOnly)
+        image.save(buffer, "JPG")
+        self.picture = (bytes(data), 480, 270, 0, 0, 1920, 1080)
+        self.regions = []
+
+    def request(self, *_):
+        pass
+
+    def get(self, *_):
+        return self.picture
+
+    def request_region(self, svid, frame, rect, scale):
+        self.regions.append(rect)
+
+    def get_region(self, *_):
+        return None
+
+    def shutdown(self):
+        pass
+
+
+class Data(ReviewData):
+    def __init__(self, skip=()):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.executescript(_SESSION_SCHEMA_SQL.read_text(encoding="utf-8"))
+        self.conn.execute("PRAGMA foreign_keys=OFF")
+        self.trial_id, self.detection_run_id, self.subject_id, self.clock = "t", "d", None, Clock()
+        self.tracklets = _tracklets(skip)
+        self.groups, self.group_of = {"bone": ["p", "q"]}, {"p": "bone", "q": "bone"}
+        self.positions = {n: tuple(o) for n, o in TRUE.items()}
+        self.svid_by_cam, self.videos, self.labels = {c: c for c in STATES}, {c: "" for c in STATES}, {}
+        self.attachment = "slots.yaml"
+        self.refitter = lambda: fit.Refitter(Clock(), STATES, Pose(), {
+            (c, t.tracklet_id): (t.proposal, t.frames) for c, mine in self.tracklets.items() for t in mine.values()},
+            {"p": "bone", "q": "bone"}, dict(SAVED))
+        self._load_edits()
+        self.undo = []
+        self.ranges = []
+
+    def time_of(self, cam, frame):
+        return frame / RATE
+
+    def frame_at(self, cam, t):
+        return int(round(t * RATE))
+
+    def progress(self):
+        return []
+
+
+@pytest.fixture
+def view(app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(dot_view, "FrameService", Frames)
+    data = Data(skip={("a", 3)})                      # camera a lost p from frame 200: an empty outline
+    w = dot_view.DotView(data)
+    w.resize(1500, 900)
+    w.show()
+    yield w
+    w.confirm_close = lambda: True
+    w.close()
+
+
+def _wait_refit(w):
+    while w.refit_thread is not None:
+        QTest.qWait(10)
+
+
+def test_all_cameras_are_shown_one_large_and_a_click_switches_without_moving_time(view):
+    _wait_refit(view)
+    assert set(view.frame.panes) == set(STATES)
+    focused = [c for c, p in view.frame.panes.items() if p.focused]
+    assert focused == [view.camera]
+    other = next(c for c in STATES if c != view.camera)
+    big, small = view.frame.panes[view.camera], view.frame.panes[other]
+    assert big.width() > 2 * small.width()
+    view._time(2.5)
+    view.sheet.select(view.data.tracklets[other][1])
+    t_before = view.sheet.playhead
+    # a click on a small camera makes it the large one; the playhead and the selection stay
+    QTest.mouseClick(small, Qt.LeftButton, Qt.NoModifier, QPoint(3, small.height() - 3))
+    QTest.qWait(50)
+    assert view.camera == other and view.frame.panes[other].focused and view.sheet.playhead == t_before
+    assert view.sheet.selection is view.data.tracklets[other][1]
+    assert view.frame.panes[other].width() > 2 * view.frame.panes[big.camera].width()
+
+
+def test_zoom_and_pan_in_a_camera_are_kept_while_time_changes_and_z_returns_to_the_whole_frame(view):
+    _wait_refit(view)
+    pane = view.frame.panes[view.camera]
+    assert pane.view is None
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtCore import QPointF
+    centre = QPointF(pane.width() / 2, pane.height() / 2)
+    for _ in range(3):
+        pane.wheelEvent(QWheelEvent(centre, pane.mapToGlobal(centre), QPoint(), QPoint(0, 120), Qt.NoButton,
+                                    Qt.NoModifier, Qt.NoScrollPhase, False))
+    zoomed = list(pane.view)
+    assert zoomed[2] < 1920 * 0.6
+    QTest.mousePress(pane, Qt.LeftButton, Qt.NoModifier, QPoint(100, 100))
+    QTest.mouseMove(pane, QPoint(160, 130))
+    QTest.mouseRelease(pane, Qt.LeftButton, Qt.NoModifier, QPoint(160, 130))
+    panned = list(pane.view)
+    assert panned[2] == zoomed[2] and (panned[0], panned[1]) != (zoomed[0], zoomed[1])
+    view._time(3.0)
+    view.step(1)
+    assert pane.view == panned                           # kept while time changes
+    assert view.frame.panes[view.camera].view == panned
+    view.toggle_zoom()                                    # the Z key
+    assert pane.view is None
+
+
+def test_follow_selection_is_a_toggle_and_zoom_is_not_lost_without_it(view):
+    _wait_refit(view)
+    t = view.data.tracklets[view.camera][1]
+    view.go_to(t, (0, 99))
+    pane = view.frame.panes[view.camera]
+    assert pane.view is None
+    view.follow_box.setChecked(True)
+    got = view.frame.panes[view.camera]._geometry(view.frame.panes[view.camera]._frame())
+    x, y = t.frames[view.data.frame_at(view.camera, view.sheet.playhead)]
+    assert abs(got[0] - x) < 1e-6 and abs(got[1] - y) < 1e-6 and got[2] < 1920
+    view.follow_box.setChecked(False)
+    assert pane.view is None
+
+
+def test_a_dot_the_detection_missed_is_found_through_its_empty_outline(view):
+    _wait_refit(view)
+    cam = "a"
+    view.camera_box.setCurrentIndex(view.camera_box.findData(cam))
+    spans = [s for s in view.aids.empties(cam) if s.slot == "p"]
+    assert spans, "slot p should be expected in camera a where its tracklet is missing"
+    span = max(spans, key=lambda s: s.last_frame - s.first_frame)
+    assert span.first_frame <= 200 <= span.last_frame
+    assert view.sheet.empties == view.aids.empties(cam)
+    # draw, then click the outline on the p row
+    view.sheet.repaint()
+    rect, found = next((r, s) for r, s in view.sheet._empty_hits if s.slot == "p" and s.first_frame <= 250 <= s.last_frame)
+    QTest.mouseClick(view.sheet, Qt.LeftButton, Qt.NoModifier, rect.center().toPoint())
+    frame = view.data.frame_at(cam, view.sheet.playhead)
+    assert found.first_frame <= frame <= found.last_frame
+    assert "should be seen here" in view.hint.text()
+    pane = view.frame.panes[cam]
+    where = dict(view.aids.empty_at(cam, frame))["p"]
+    truth = dots(cam, TRUE["p"], frame, frame)[frame]                # where the missed dot really is
+    assert np.hypot(where[0] - truth[0], where[1] - truth[1]) < 1.0
+    assert pane.looking[0] == "p" and pane.view[:2] == list(where)   # the view is on the expected place
+    pane.repaint()
+    assert any(slot == "p" for _, slot in pane._outlines)
+
+
+def test_no_outline_where_a_tracklet_is_on_the_slot(view):
+    _wait_refit(view)
+    spans = view.aids.empties("b")
+    assert not [s for s in spans if s.first_frame < 99 and s.slot in "pq" and s.last_frame < 99]
+    view.aids.invalidate()
+    # deciding a tracklet onto another slot leaves its old slot empty over the tracklet's frames
+    t = view.data.tracklets["b"][1]
+    view.data.decide(t, (0, 99), "reject", None)
+    view.aids.invalidate()
+    assert any(s.slot == "p" and s.first_frame <= 50 <= s.last_frame for s in view.aids.empties("b"))
+
+
+def test_the_dots_that_meet_the_selected_one_are_marked_in_other_cameras(view):
+    _wait_refit(view)
+    t = view.data.tracklets["b"][1]
+    view.camera_box.setCurrentIndex(view.camera_box.findData("b"))
+    view.go_to(t, (0, 99))
+    frame = view.data.frame_at("b", view.sheet.playhead)
+    met = view.aids.meets(t, frame, "b")
+    assert ("a", 1) in met and ("c", 1) in met            # the same slot in the other cameras
+    assert ("a", 2) not in met and ("c", 2) not in met    # another slot does not meet it
+    assert view.frame.panes["a"].meeting == met
+
+
+def test_meeting_needs_the_rays_to_meet():
+    far = {"b": [(7, (100.0, 100.0))]}
+    xy = dots("a", TRUE["p"], 10, 10)[10]
+    assert dotview.meeting(("a", xy), far, STATES) == set()
+    near = {"b": [(7, dots("b", TRUE["p"], 10, 10)[10])]}
+    assert dotview.meeting(("a", xy), near, STATES) == {("b", 7)}
+
+
+def test_the_mask_filter_shows_the_dots_on_or_off_the_mask(view):
+    _wait_refit(view)
+
+    class Masks:
+        def contains(self, svid, frame, x, y):
+            return x < 960                                # the left half of the picture is the subject
+
+    view.aids._masks = Masks()
+    on = {t.tracklet_id: view.aids.on_mask(t) for t in view.data.tracklets["b"].values()}
+    assert set(on.values()) == {True, False}
+    view.mask_box.setEnabled(True)
+    view.mask_box.setCurrentIndex(1)
+    shown = [t for t in view.data.tracklets["b"].values() if view.sheet.keep(t)]
+    assert shown and all(view.aids.on_mask(t) for t in shown)
+    view.mask_box.setCurrentIndex(2)
+    assert all(not view.aids.on_mask(t) for t in view.data.tracklets["b"].values() if view.sheet.keep(t))
+    view.mask_box.setCurrentIndex(0)
+    assert view.sheet.keep is None and view.frame.keep is None
+
+
+def test_empty_spans_ignore_short_stretches_and_slots_not_in_view():
+    r = fit.Refitter(Clock(), STATES, Pose(), {}, {"p": "bone"}, dict(SAVED))
+    frames = list(range(0, 300))
+    table = fit._Table(r.pose, r.states, r.names, r.sync, r.clock.svid_by_cam, {"a": set(frames)})
+    table.place(SAVED)
+    held = {"p": set(range(0, 100)) | set(range(103, 300))}          # a hole of three frames
+    assert dotview.empty_spans(table, "a", ["p"], frames, held, (1920, 1080)) == []
+    held = {"p": set(range(0, 100))}
+    spans = dotview.empty_spans(table, "a", ["p"], frames, held, (1920, 1080))
+    assert [(s.first_frame, s.last_frame) for s in spans] == [(100, 299)]
+    assert dotview.empty_spans(table, "a", ["p"], frames, {}, (10, 10)) == []            # nothing on a tiny image

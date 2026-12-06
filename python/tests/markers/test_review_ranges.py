@@ -10,7 +10,7 @@ from click.testing import CliRunner
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from app.ui.dot_review import ReviewData, Tracklet  # noqa: E402
+from app.ui.dot_timeline import ReviewData, Tracklet  # noqa: E402
 from posetrak.cli.main import main  # noqa: E402
 from posetrak.db.db import (  # noqa: E402
     create_session, _migrate_session_v61_to_v62, _migrate_session_v85_to_v86, _migrate_session_v86_to_v87,

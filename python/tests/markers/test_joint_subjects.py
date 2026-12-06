@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("cv2")
 pytest.importorskip("PySide6")
 
-from app.ui import dot_review, dot_review_subjects  # noqa: E402
+from app.ui import dot_timeline, dot_timeline_subjects  # noqa: E402
 from posetrak.markers import placements, proposals, scores, truth  # noqa: E402
 from posetrak.markers.joint import slot_keys  # noqa: E402
 from posetrak.markers.review import Edit, add_edit, load_edits, load_proposals, tracklet_rules  # noqa: E402
@@ -51,19 +51,19 @@ def joint(session, monkeypatch):
         sync = RunClock.sync
         svid_by_cam = {c: c for c in STATES}
 
-    for module in (proposals, dot_review, truth, scores):
+    for module in (proposals, dot_timeline, truth, scores):
         monkeypatch.setattr(module, "collect_tracklets", all_tracklets)
-    for module in (proposals, dot_review_subjects):
+    for module in (proposals, dot_timeline_subjects):
         monkeypatch.setattr(module, "load_camera_states", lambda *_: STATES)
         monkeypatch.setattr(module, "BodyPose", lambda *_: Pose())
     monkeypatch.setattr(proposals, "load_run_timing", lambda *_: (Timing.sync, Timing.svid_by_cam))
     monkeypatch.setattr(proposals, "frame_range", lambda sync, svid, t0, t1: (int(t0 * 50), int(t1 * 50)))
-    monkeypatch.setattr(dot_review, "RunClock", RunClock)
-    monkeypatch.setattr(dot_review, "rest_positions", lambda *a: {})
-    monkeypatch.setattr(dot_review_subjects, "rest_positions", lambda *a: {})
-    monkeypatch.setattr(dot_review_subjects.fit, "catalog_priors", lambda pose, slots: {})
+    monkeypatch.setattr(dot_timeline, "RunClock", RunClock)
+    monkeypatch.setattr(dot_timeline, "rest_positions", lambda *a: {})
+    monkeypatch.setattr(dot_timeline_subjects, "rest_positions", lambda *a: {})
+    monkeypatch.setattr(dot_timeline_subjects.fit, "catalog_priors", lambda pose, slots: {})
     monkeypatch.setattr(proposals.sets, "same_bones", lambda *_: True)
-    monkeypatch.setattr(dot_review_subjects, "same_bones", lambda *_: True)
+    monkeypatch.setattr(dot_timeline_subjects, "same_bones", lambda *_: True)
     monkeypatch.setattr(proposals, "capture_of", lambda *_: "capture")
     proposal_set, rows = proposals.propose_from_sets(conn, [person, held], "dots", ["pose"], 0.0, 6.0,
                                                      max_costs=[120.0, 40.0])
@@ -105,7 +105,7 @@ def test_the_review_names_subject_and_slot_and_walks_the_shown_subjects(joint):
     conn, _, person, held, *_ = joint
     # a decision made when the object was reviewed alone names no subject
     add_edit(conn, "trial", "dots", Edit("b", 2, "assign", "p"))
-    data = dot_review_subjects.JointReviewData(conn, "trial", "dots", [("person", None), ("obj", None)])
+    data = dot_timeline_subjects.JointReviewData(conn, "trial", "dots", [("person", None), ("obj", None)])
     assert data.groups == {"Ann · bone": ["p", "Ann/q"], "stick · bone": ["stick/q", "r"]}
     q, r = data.tracklets["a"][2], data.tracklets["a"][5]
     assert (q.proposal.slot, r.proposal.slot) == ("Ann/q", "r")

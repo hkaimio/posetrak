@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from app.pose.finalise import finalise_object_to_db
-from app.ui.dot_review import ReviewData
+from app.ui.dot_timeline import ReviewData
 from posetrak.analysis.decoder_configuration import DecoderConfiguration
 from posetrak.calibration.session_cameras import (
     frame_range,

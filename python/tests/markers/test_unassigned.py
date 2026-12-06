@@ -7,8 +7,8 @@ import numpy as np
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
-from app.ui import dot_review
-from app.ui.dot_review import FAR, MISSED, DopeSheet, ReviewData, Tracklet
+from app.ui import dot_timeline, dot_view
+from app.ui.dot_timeline import FAR, MISSED, DopeSheet, ReviewData, Tracklet
 from posetrak.db.db import _SESSION_SCHEMA_SQL
 from posetrak.markers import fit
 from posetrak.markers.autolabel import SlotPlacement
@@ -138,7 +138,7 @@ def test_a_box_and_ctrl_click_select_several_and_delete_marks_the_undecided_at_o
         QTest.mouseRelease(sheet, Qt.LeftButton, Qt.NoModifier, b)
         sheet.grab()
 
-    drag(QPoint(sheet.width() - 5, sheet.height() - 5), QPoint(dot_review.LABEL_W + 1, dot_review.RULER_H + 1))
+    drag(QPoint(sheet.width() - 5, sheet.height() - 5), QPoint(dot_timeline.LABEL_W + 1, dot_timeline.RULER_H + 1))
     assert set(sheet.marked) == set(bar) and sheet.selection is None and "6 selected, 1 of them" in window.hint.text()
     QTest.mouseClick(sheet, Qt.LeftButton, Qt.ControlModifier, bar[1, (0, 199)])          # out
     QTest.mouseClick(sheet, Qt.LeftButton, Qt.NoModifier, bar[3, (0, 199)])               # a click selects one
@@ -185,12 +185,12 @@ def test_the_rest_of_a_learn_range_is_marked_sparing_proposals_and_partly_decide
 
 
 def _window(monkeypatch, data):
-    monkeypatch.setattr(dot_review, "FrameService", _NoFrames)
+    monkeypatch.setattr(dot_view, "FrameService", _NoFrames)
     data.attachment, data.refitter = None, None
     data.positions, data.svid_by_cam, data.videos, data.labels = {}, {c: c for c in STATES}, dict.fromkeys(STATES, ""), {}
     data.frame_at = lambda cam, t: int(round(t * RATE))
     data.progress = lambda: []
-    window = dot_review.ReviewWindow(data)
+    window = dot_view.DotView(data)
     window.show()
     window.activateWindow()
     assert QTest.qWaitForWindowActive(window)

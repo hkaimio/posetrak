@@ -3,6 +3,7 @@
 """The dot view of the main application: cameras, zoom, empty outlines, mask filter and the dots that
 meet the selected one."""
 
+import dataclasses
 import os
 import sqlite3
 
@@ -232,9 +233,26 @@ def test_the_dots_that_meet_the_selected_one_are_marked_in_other_cameras(view):
 def test_meeting_needs_the_rays_to_meet():
     far = {"b": [(7, (100.0, 100.0))]}
     xy = dots("a", TRUE["p"], 10, 10)[10]
-    assert dotview.meeting(("a", xy), far, STATES) == set()
+    assert dotview.meeting(("a", xy), far, STATES) == {}
     near = {"b": [(7, dots("b", TRUE["p"], 10, 10)[10])]}
-    assert dotview.meeting(("a", xy), near, STATES) == {("b", 7)}
+    assert dotview.meeting(("a", xy), near, STATES) == {("b", 7): 2}
+
+
+def test_a_third_camera_on_the_same_point_makes_the_meeting_strong_and_one_off_it_does_not():
+    xy = dots("a", TRUE["p"], 10, 10)[10]
+    others = {"b": [(7, dots("b", TRUE["p"], 10, 10)[10])], "c": [(8, dots("c", TRUE["p"], 10, 10)[10])]}
+    assert dotview.meeting(("a", xy), others, STATES) == {("b", 7): 3, ("c", 8): 3}
+    # a dot of c on the ray of a but not of b's view of the point: b's stays a weak hint
+    stray = dict(others, c=[(8, dots("c", TRUE["q"], 10, 10)[10])])
+    assert dotview.meeting(("a", xy), stray, STATES).get(("b", 7)) == 2
+
+
+def test_a_point_behind_a_camera_is_not_a_meeting():
+    xy = dots("a", TRUE["p"], 10, 10)[10]
+    other = {"b": [(7, dots("b", TRUE["p"], 10, 10)[10])]}
+    flipped = dict(STATES)
+    flipped["b"] = dataclasses.replace(STATES["b"], R=-STATES["b"].R, t=-STATES["b"].t)   # looks away
+    assert dotview.meeting(("a", xy), other, flipped) == {}
 
 
 def test_the_mask_filter_shows_the_dots_on_or_off_the_mask(view):

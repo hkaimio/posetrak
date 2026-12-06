@@ -13,7 +13,9 @@ The view is in the person and object views, behind the switch "Person tracks | D
   "follow selection" keeps the focused camera's view on the selected dot, and Z returns to the whole
   frame. The dots are rings labelled with their slot; clicking one selects the tracklet and
   right-clicking opens its menu. Where the selected dot is seen in the focused camera, the other
-  cameras mark the dots that meet it in 3D (a help to look; nothing is assigned);
+  cameras mark the dots that meet it in 3D (a help to look; nothing is assigned): a solid cyan ring where
+  at least one more camera has a dot on the same point, a thin dotted one where only the dot's own
+  camera does, which two cameras alone cannot tell from a chance;
 * the dope sheet of the focused camera (:mod:`app.ui.dot_timeline`) with the slot rows of the
   subjects chosen, ranges and the progress table. A dashed amber outline on a slot's row is a stretch
   in which the slot should be seen by the camera and no tracklet is on it; clicking it puts the
@@ -270,13 +272,14 @@ class DotAids:
 
     # --- the dots that meet the selected one ----------------------------------------------------
 
-    def meets(self, t: Tracklet | None, frame: int, cam: str) -> set[tuple[str, int]]:
-        """The (camera, tracklet) whose dot at the moment of *frame* of *cam* meets the selected one's."""
+    def meets(self, t: Tracklet | None, frame: int, cam: str) -> dict[tuple[str, int], int]:
+        """The (camera, tracklet) whose dot at the moment of *frame* of *cam* meets the selected one's, with
+        the number of cameras that agree (see :func:`posetrak.markers.dotview.meeting`)."""
         if t is None or self.states is None or t.camera_id != cam:
-            return set()
+            return {}
         xy = nearest_position(t, frame)
         if xy is None:
-            return set()
+            return {}
         at = self.data.time_of(cam, frame)
         others = {}
         for other, mine in self.data.tracklets.items():
@@ -321,7 +324,7 @@ class CameraPane(QWidget):
     def __init__(self, data: ReviewData, service: FrameService, aids: DotAids, camera: str) -> None:
         super().__init__()
         self.data, self.service, self.aids, self.camera = data, service, aids, camera
-        self.t, self.selection, self.meeting = 0.0, None, set()
+        self.t, self.selection, self.meeting = 0.0, None, {}
         self.focused, self.follow, self.keep = False, False, None
         self.view: list[float] | None = None        # [centre x, centre y, source pixels across]; None: whole frame
         self.looking: tuple[str, float, float] | None = None     # slot, x, y of a place to look at
@@ -422,7 +425,7 @@ class CameraPane(QWidget):
 
     # --- drawing --------------------------------------------------------------------------------
 
-    def show_at(self, t: float, selection: Tracklet | None, meeting: set) -> None:
+    def show_at(self, t: float, selection: Tracklet | None, meeting: dict) -> None:
         self.t, self.selection, self.meeting = t, selection, meeting
         self.service.request(self.data.svid_by_cam[self.camera], self.data.frame_at(self.camera, t))
         self.update()
@@ -466,11 +469,15 @@ class CameraPane(QWidget):
             slot, origin = self.data.slot_at(tr, frame)
             colour = QColor(EDIT_COLOUR if origin == "edit" else PROPOSAL_COLOURS[tr.proposal.confidence])
             chosen = tr is self.selection
-            met = (tr.camera_id, tr.tracklet_id) in self.meeting
+            agree = self.meeting.get((tr.camera_id, tr.tracklet_id), 0)
+            met, weak = agree >= 3, agree == 2
             p.setPen(QPen(QColor("#ffe040") if chosen else QColor("#40e0ff") if met else colour,
                           3 if chosen or met else 2))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(pt, radius, radius)
+            if weak and not chosen:                       # on the ray of the selected dot, no other camera confirms
+                p.setPen(QPen(QColor("#40e0ff"), 1, Qt.DotLine))
+                p.drawEllipse(pt, radius + 3, radius + 3)
             if not small or chosen or met:
                 p.setPen(QColor("#ffffff"))
                 p.drawText(int(pt.x()) + radius + 3, int(pt.y()) - 6, SECTION_OF[slot] if slot in SECTION_OF else slot)

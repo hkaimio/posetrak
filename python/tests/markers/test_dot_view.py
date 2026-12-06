@@ -350,3 +350,19 @@ def test_selected_bar_has_a_border_colour_no_bar_state_uses(view):
     rect = next(r for r, tr, _ in view.sheet._hits if tr is t)
     assert QColor(image.pixel(int(rect.left()) + 1, int(rect.center().y()))).name() == SELECTION_COLOUR
     assert SELECTION_COLOUR not in {EDIT_COLOUR, "#ffffff", "#ffe040", *PROPOSAL_COLOURS.values()}
+
+
+def test_a_gap_is_expected_where_the_last_seen_dot_moved_with_the_pose_and_far_from_it_where_predicted():
+    r = fit.Refitter(Clock(), STATES, Pose(), {}, {"p": "bone"}, dict(SAVED))
+    frames = list(range(0, 300))
+    table = fit._Table(r.pose, r.states, r.names, r.sync, r.clock.svid_by_cam, {"a": set(frames)})
+    table.place(SAVED)
+    held = {"p": set(range(0, 100))}
+    plain = dotview.empty_spans(table, "a", ["p"], frames, held, (1920, 1080))[0]
+    seen = dots("a", TRUE["p"], 0, 99)
+    shifted = {f: (x + 20.0, y) for f, (x, y) in seen.items()}      # the real dot is 20 px off the prediction
+    fs = sorted(shifted)
+    span = dotview.empty_spans(table, "a", ["p"], frames, held, (1920, 1080), seen={"p": (fs, [shifted[f] for f in fs])})[0]
+    near, far = 101, 290
+    assert abs(span.pixels[near][0] - plain.pixels[near][0] - 20.0) < 1.0
+    assert abs(span.pixels[far][0] - plain.pixels[far][0]) < 5.0      # most of the offset has faded

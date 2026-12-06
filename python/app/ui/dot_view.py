@@ -251,14 +251,18 @@ class DotAids:
         if cam not in self._empties:
             table, frames = self._table(cam)
             occupied: dict[str, set[int]] = {}
+            dots: dict[str, dict[int, tuple[float, float]]] = {}     # the dots to trust as the slot's own
             for t in self.data.tracklets[cam].values():
-                for f0, f1, slot, _ in self.data.segments_of(t):
+                for f0, f1, slot, origin in self.data.segments_of(t):
                     if slot is not None and slot not in SECTION_OF:
                         occupied.setdefault(slot, set()).update(range(f0, f1 + 1))
+                        if origin == "edit" or t.proposal.confidence == "high":
+                            dots.setdefault(slot, {}).update((f, xy) for f, xy in t.frames.items() if f0 <= f <= f1)
+            seen = {slot: (sorted(d), [d[f] for f in sorted(d)]) for slot, d in dots.items()}
             s = self.refitter.states[cam]
             size = (2 * float(s.K_orig[0, 2]), 2 * float(s.K_orig[1, 2]))
             slots = [n for n in table.names if self.data.visible(n) and self.data.group_of.get(n) is not None]
-            self._empties[cam] = dotview.empty_spans(table, cam, slots, frames, occupied, size)
+            self._empties[cam] = dotview.empty_spans(table, cam, slots, frames, occupied, size, seen=seen)
         return self._empties[cam]
 
     def empty_at(self, cam: str, frame: int) -> list[tuple[str, tuple[float, float]]]:

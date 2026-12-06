@@ -14,8 +14,10 @@ Everything is computed from stored data and the placements the review started fr
 """
 from __future__ import annotations
 
+import bisect
 import sqlite3
 from dataclasses import dataclass
+from itertools import combinations
 
 import numpy as np
 
@@ -24,7 +26,8 @@ from posetrak.markers.bones import reprojection_error, triangulate_undistorted
 
 MIN_EMPTY_FRAMES = 5       # a shorter stretch without a tracklet is not worth an outline
 MAX_TABLE_ROWS = 2500      # the frames of a camera the slots' places are computed for, at most
-MEET_PX = 6.0              # undistorted pixels: two dots meet if their triangulation reprojects this close
+CARRY_FRAMES = 120.0       # how far from a seen dot of the slot its offset from the predicted place still counts (e-folding)
+MEET_PX = 3.0              # undistorted pixels: dots meet if their triangulation reprojects this close
 MASK_SHARE = 0.7           # a tracklet is "on the mask" when this share of its sampled frames is
 MASK_STEP = 6              # every n-th frame of a tracklet is looked at
 
@@ -39,8 +42,37 @@ class EmptySpan:
     pixels: dict          # frame -> (x, y) distorted pixels of the predicted place, at the sampled frames
 
 
+def _predicted_at(at: np.ndarray, px: np.ndarray, visible: np.ndarray, frame: int) -> np.ndarray | None:
+    """The predicted pixel of one slot at *frame*, linearly between the two sampled frames around it;
+    None where either is not visible or *frame* is outside the sampled ones."""
+    k = int(np.searchsorted(at, frame))
+    if k < len(at) and at[k] == frame:
+        return px[k] if visible[k] else None
+    if k == 0 or k == len(at) or not (visible[k - 1] and visible[k]):
+        return None
+    w = (frame - at[k - 1]) / (at[k] - at[k - 1])
+    return px[k - 1] * (1 - w) + px[k] * w
+
+
+def _carried_offset(frame: int, seen: tuple[list[int], list], at, px, visible) -> np.ndarray:
+    """How far the slot's own dots lie from the predicted place, carried to *frame*: the offsets at the
+    last dot before and the first after it, each weighted ``exp(-distance / CARRY_FRAMES)`` and
+    combined so that the weights never add to more than one. Zero far from any dot."""
+    frames, xy = seen
+    k = bisect.bisect_left(frames, frame)
+    total, weight = np.zeros(2), 0.0
+    for j in (k - 1, k):
+        if 0 <= j < len(frames):
+            predicted = _predicted_at(at, px, visible, frames[j])
+            if predicted is not None:
+                w = float(np.exp(-abs(frames[j] - frame) / CARRY_FRAMES))
+                total, weight = total + w * (np.asarray(xy[j]) - predicted), weight + w
+    return total / max(1.0, weight)
+
+
 def empty_spans(table, cam: str, slots: list[str], frames: list[int], occupied: dict[str, set[int]],
-                size: tuple[float, float], min_frames: int = MIN_EMPTY_FRAMES) -> list[EmptySpan]:
+                size: tuple[float, float], min_frames: int = MIN_EMPTY_FRAMES,
+                seen: dict[str, tuple[list[int], list]] | None = None) -> list[EmptySpan]:
     """Stretches where a slot's predicted place is on the image, visible from the camera, and not on
     any tracklet.
 
@@ -55,6 +87,13 @@ def empty_spans(table, cam: str, slots: list[str], frames: list[int], occupied: 
         slot -> frames of *cam* on which some tracklet is on the slot (proposed or decided).
     size:
         Image width and height in distorted pixels.
+    seen:
+        slot -> (ascending frames, distorted pixels) of the dots of the slot's own tracklets in *cam*. The
+        pose and the slot's offset on its bone are only so exact: the dots seen just before and after a
+        stretch show how far the real dot is from the predicted place, and that offset is carried into
+        the stretch with a weight that falls with the distance in frames, so that a short gap gets the last
+        dot's place moved with the pose and a long one the predicted place alone. Without *seen* the
+        predicted place is used as it is.
     """
     rows = table.rows(cam, frames)
     ok = rows >= 0
@@ -79,9 +118,12 @@ def empty_spans(table, cam: str, slots: list[str], frames: list[int], occupied: 
             elif not on and start is not None:
                 end = k - 1
                 if at[end] - at[start] + step >= min_frames:
+                    place = {int(at[j]): px[j, i] for j in range(start, end + 1)}
+                    if seen is not None and slot in seen:
+                        place = {f: xy + _carried_offset(f, seen[slot], at, px[:, i], visible[:, i])
+                                 for f, xy in place.items()}
                     out.append(EmptySpan(slot, int(at[start]), int(at[end] + step - 1),
-                                         {int(at[j]): (float(px[j, i, 0]), float(px[j, i, 1]))
-                                          for j in range(start, end + 1)}))
+                                         {f: (float(xy[0]), float(xy[1])) for f, xy in place.items()}))
                 start = k if k < len(at) and empty[k] else None
     return out
 
@@ -151,25 +193,50 @@ def mask_flags_all(masks, wanted: dict, progress=None, cancelled=None) -> dict:
     return {key: (hits[key][0] / hits[key][1] >= MASK_SHARE if key in hits else None) for key in wanted}
 
 
+def _in_front(X: np.ndarray, P: np.ndarray) -> bool:
+    """Whether the world point *X* is in front of the camera of projection matrix *P*."""
+    return bool((P @ np.append(X, 1.0))[2] > 0)
+
+
+def _meets(points: list, projections: list, max_px: float) -> bool:
+    """Whether the undistorted pixels are views of one world point seen by all of the cameras: it is in
+    front of each and reprojects within *max_px* of each pixel."""
+    X = triangulate_undistorted(points, projections)
+    return X is not None and all(
+        _in_front(X, P) and reprojection_error(X, a, P) <= max_px for a, P in zip(points, projections))
+
+
 def meeting(selected: tuple[str, tuple[float, float]], others: dict[str, list[tuple[int, tuple[float, float]]]],
-            states: dict, max_px: float = MEET_PX) -> set[tuple[str, int]]:
-    """The tracklets of other cameras whose dot, at the moment of *selected*, lies on the ray of the
-    selected one: both are triangulated and the reprojection into both cameras must be within *max_px*.
+            states: dict, max_px: float = MEET_PX) -> dict[tuple[str, int], int]:
+    """The tracklets of other cameras whose dot, at the moment of *selected*, may be the selected one's, and
+    by how many cameras that is supported.
+
+    A dot of one other camera meets the selected one when the two are views of one point in front of both
+    cameras (reprojecting within *max_px*). Two cameras only constrain a dot to a line, so a dot of the
+    right depth range lies on it by chance often; the value is therefore the number of cameras, the
+    selected one included, whose dots together are views of one point: 2 is a weak hint, 3 means
+    that at least one more camera has a dot on the same point.
 
     *selected* is (camera, distorted pixel); *others* maps a camera to (tracklet id, distorted pixel)
-    of its dots at that moment.
+    of its dots at that moment. Returns {(camera, tracklet id): 2 or 3}.
     """
     cam, xy = selected
     a = _undistort_pts(np.array([xy], float), states[cam])[0]
     Pa = _proj_matrix(states[cam])
-    found = set()
+    pairs: dict[str, list] = {}               # camera -> [(tracklet id, undistorted pixel, projection)]
     for other, dots in others.items():
         if other == cam or other not in states:
             continue
         Pb = _proj_matrix(states[other])
         for tid, dot in dots:
             b = _undistort_pts(np.array([dot], float), states[other])[0]
-            X = triangulate_undistorted([a, b], [Pa, Pb])
-            if X is not None and max(reprojection_error(X, a, Pa), reprojection_error(X, b, Pb)) <= max_px:
-                found.add((other, tid))
+            if _meets([a, b], [Pa, Pb], max_px):
+                pairs.setdefault(other, []).append((tid, b, Pb))
+    found = {(other, tid): 2 for other, mine in pairs.items() for tid, _, _ in mine}
+    for ca, cb in combinations(pairs, 2):
+        for ta, ba, Pba in pairs[ca]:
+            for tb, bb, Pbb in pairs[cb]:
+                if _meets([a, ba, bb], [Pa, Pba, Pbb], max_px):
+                    for key in ((ca, ta), (cb, tb)):
+                        found[key] = max(found[key], 3)
     return found

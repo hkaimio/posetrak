@@ -3,6 +3,7 @@
 """The dot view of the main application: cameras, zoom, empty outlines, mask filter and the dots that
 meet the selected one."""
 
+import dataclasses
 import os
 import sqlite3
 
@@ -232,9 +233,26 @@ def test_the_dots_that_meet_the_selected_one_are_marked_in_other_cameras(view):
 def test_meeting_needs_the_rays_to_meet():
     far = {"b": [(7, (100.0, 100.0))]}
     xy = dots("a", TRUE["p"], 10, 10)[10]
-    assert dotview.meeting(("a", xy), far, STATES) == set()
+    assert dotview.meeting(("a", xy), far, STATES) == {}
     near = {"b": [(7, dots("b", TRUE["p"], 10, 10)[10])]}
-    assert dotview.meeting(("a", xy), near, STATES) == {("b", 7)}
+    assert dotview.meeting(("a", xy), near, STATES) == {("b", 7): 2}
+
+
+def test_a_third_camera_on_the_same_point_makes_the_meeting_strong_and_one_off_it_does_not():
+    xy = dots("a", TRUE["p"], 10, 10)[10]
+    others = {"b": [(7, dots("b", TRUE["p"], 10, 10)[10])], "c": [(8, dots("c", TRUE["p"], 10, 10)[10])]}
+    assert dotview.meeting(("a", xy), others, STATES) == {("b", 7): 3, ("c", 8): 3}
+    # a dot of c on the ray of a but not of b's view of the point: b's stays a weak hint
+    stray = dict(others, c=[(8, dots("c", TRUE["q"], 10, 10)[10])])
+    assert dotview.meeting(("a", xy), stray, STATES).get(("b", 7)) == 2
+
+
+def test_a_point_behind_a_camera_is_not_a_meeting():
+    xy = dots("a", TRUE["p"], 10, 10)[10]
+    other = {"b": [(7, dots("b", TRUE["p"], 10, 10)[10])]}
+    flipped = dict(STATES)
+    flipped["b"] = dataclasses.replace(STATES["b"], R=-STATES["b"].R, t=-STATES["b"].t)   # looks away
+    assert dotview.meeting(("a", xy), other, flipped) == {}
 
 
 def test_the_mask_filter_shows_the_dots_on_or_off_the_mask(view):
@@ -317,3 +335,143 @@ def test_empty_spans_ignore_short_stretches_and_slots_not_in_view():
     spans = dotview.empty_spans(table, "a", ["p"], frames, held, (1920, 1080))
     assert [(s.first_frame, s.last_frame) for s in spans] == [(100, 299)]
     assert dotview.empty_spans(table, "a", ["p"], frames, {}, (10, 10)) == []            # nothing on a tiny image
+
+
+def test_selected_bar_has_a_border_colour_no_bar_state_uses(view):
+    from PySide6.QtGui import QColor
+
+    from app.ui.dot_timeline import EDIT_COLOUR, PROPOSAL_COLOURS, SELECTION_COLOUR
+    _wait_refit(view)
+    view.camera_box.setCurrentIndex(view.camera_box.findData("b"))
+    t = view.data.tracklets["b"][1]
+    view.data.decide(t, (0, 99), "assign", "p")                 # a decided bar has a white border
+    view.sheet.select(t)
+    image = view.sheet.grab().toImage()
+    rect = next(r for r, tr, _ in view.sheet._hits if tr is t)
+    assert QColor(image.pixel(int(rect.left()) + 1, int(rect.center().y()))).name() == SELECTION_COLOUR
+    assert SELECTION_COLOUR not in {EDIT_COLOUR, "#ffffff", "#ffe040", *PROPOSAL_COLOURS.values()}
+
+
+def test_a_gap_is_expected_where_the_last_seen_dot_moved_with_the_pose_and_far_from_it_where_predicted():
+    r = fit.Refitter(Clock(), STATES, Pose(), {}, {"p": "bone"}, dict(SAVED))
+    frames = list(range(0, 300))
+    table = fit._Table(r.pose, r.states, r.names, r.sync, r.clock.svid_by_cam, {"a": set(frames)})
+    table.place(SAVED)
+    held = {"p": set(range(0, 100))}
+    plain = dotview.empty_spans(table, "a", ["p"], frames, held, (1920, 1080))[0]
+    seen = dots("a", TRUE["p"], 0, 99)
+    shifted = {f: (x + 20.0, y) for f, (x, y) in seen.items()}      # the real dot is 20 px off the prediction
+    fs = sorted(shifted)
+    span = dotview.empty_spans(table, "a", ["p"], frames, held, (1920, 1080), seen={"p": (fs, [shifted[f] for f in fs])})[0]
+    near, far = 101, 290
+    assert abs(span.pixels[near][0] - plain.pixels[near][0] - 20.0) < 1.0
+    assert abs(span.pixels[far][0] - plain.pixels[far][0]) < 5.0      # most of the offset has faded
+
+
+def test_dragging_in_the_ruler_scrubs_and_shift_drag_makes_a_range(view):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    from app.ui.dot_timeline import LABEL_W
+    _wait_refit(view)
+    sheet = view.sheet
+
+    def mouse(kind, x, mods=Qt.NoModifier, button=Qt.LeftButton):
+        pos = QPointF(x, 5)
+        e = QMouseEvent(kind, pos, sheet.mapToGlobal(pos), button, button, mods)
+        {QEvent.MouseButtonPress: sheet.mousePressEvent, QEvent.MouseMove: sheet.mouseMoveEvent,
+         QEvent.MouseButtonRelease: sheet.mouseReleaseEvent}[kind](e)
+
+    mouse(QEvent.MouseButtonPress, LABEL_W + 100)
+    mouse(QEvent.MouseMove, LABEL_W + 300)
+    assert abs(sheet.playhead - sheet.t_of(LABEL_W + 300)) < 1e-6
+    mouse(QEvent.MouseButtonRelease, LABEL_W + 300)
+    assert sheet._drag is None
+    mouse(QEvent.MouseButtonPress, LABEL_W + 100, Qt.ShiftModifier)    # not released: that opens a dialog
+    mouse(QEvent.MouseMove, LABEL_W + 300, Qt.ShiftModifier)
+    assert sheet._drag is not None and not sheet._scrub
+    sheet._drag = None
+
+
+def test_ctrl_wheel_zooms_around_the_playhead_and_the_scrollbar_follows(view):
+    _wait_refit(view)
+    sheet = view.sheet
+    sheet.px_per_s, sheet.t_left = 300.0, sheet.extent[0]          # the window is narrower than the data
+    view._time(sheet.extent[0] + 1.0)
+    x = sheet.x_of(sheet.playhead)
+    sheet.zoom(0.8)
+    assert abs(sheet.x_of(sheet.playhead) - x) < 1.0
+    assert sheet.px_per_s > 40.0
+    assert view.hscroll.pageStep() == int(sheet.visible_span() * 1000)
+    sheet.zoom_fit()
+    assert abs(sheet.visible_span() - (sheet.extent[1] - sheet.extent[0])) < 1e-6 or sheet.px_per_s == 400.0
+    view.hscroll.setValue(10)
+    assert abs(sheet.t_left - (sheet.extent[0] + 0.01)) < 1e-6 or view.hscroll.maximum() == 0
+
+
+def test_play_steps_and_the_time_label_follow_the_playhead(view):
+    _wait_refit(view)
+    heard = []
+    view.time_changed.connect(heard.append)
+    view._time(1.0)
+    frame = view.data.frame_at(view.camera, 1.0)
+    assert view.time_label.text() == f"1.000 s · frame {frame}"
+    view.step(10)
+    assert heard[-1] == view.sheet.playhead and view.sheet.playhead > 1.0
+    before = view.sheet.playhead
+    view.play_btn.click()
+    assert view.play_btn.text() == dot_view.PAUSE_TEXT and view.play_timer.isActive()
+    QTest.qWait(200)
+    assert view.sheet.playhead > before
+    view.play_btn.click()
+    assert not view.play_timer.isActive() and view.play_btn.text() == dot_view.PLAY_TEXT
+    stopped = view.sheet.playhead
+    QTest.qWait(100)
+    assert view.sheet.playhead == stopped
+
+
+def test_the_shared_zoom_keeps_the_anchor_in_place_and_stays_inside_the_limits():
+    from app.ui.timeline_nav import fmt_time, zoomed_window
+    start, end = zoomed_window(10.0, 20.0, 0.0, 100.0, 12.0, 0.5, 1.0)
+    assert (end - start) == 5.0 and abs((12.0 - start) / 5.0 - 0.2) < 1e-9
+    assert zoomed_window(10.0, 20.0, 0.0, 25.0, 12.0, 5.0, 1.0) == (0.0, 25.0)
+    assert zoomed_window(0.0, 2.0, 0.0, 100.0, 1.0, 0.01, 1.0)[1] - zoomed_window(0.0, 2.0, 0.0, 100.0, 1.0, 0.01, 1.0)[0] == 1.0
+    assert fmt_time(1.5) == "1.500 s" and fmt_time(None) == "—"
+
+
+def test_the_host_follows_the_dot_view_playhead_and_the_dot_view_starts_where_the_host_was(app, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QWidget
+    monkeypatch.setattr(dot_view, "FrameService", Frames)
+    monkeypatch.setattr(dot_view, "dot_runs", lambda *_: [("t", "d", 1)])
+    monkeypatch.setattr(dot_view, "data_for", lambda *_: Data())
+
+    class Own(QWidget):
+        _current_t = 1.5
+        sought = None
+
+        def seek(self, t):
+            self.sought = t
+
+    own = Own()
+    switch = dot_view.DotSwitch(None, "capture", own, "Person tracks")
+    heard = []
+    switch.time_changed.connect(heard.append)
+    try:
+        assert switch.show_dots(True)
+        assert abs(switch.view.sheet.playhead - 1.5) < 1e-9          # starts where the host's frame was
+        switch.view.step(5)
+        assert heard and heard[-1] == switch.view.sheet.playhead      # the host's panels follow the playhead
+        switch.show_dots(False)
+        assert own.sought == switch.view.sheet.playhead and heard[-1] == own.sought
+    finally:
+        switch.view.confirm_close = lambda: True
+        switch.shutdown()
+
+
+def test_the_time_maps_are_prepared_when_the_view_opens_with_progress(app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(dot_view, "FrameService", Frames)
+    data, asked, seen = Data(), [], []
+    monkeypatch.setattr(data, "frame_at", lambda cam, t: asked.append(cam) or 0)
+    dot_view.warm_clock(data, lambda done, total: seen.append((done, total)))
+    assert sorted(asked) == sorted(data.tracklets)               # every camera's clock was used once
+    assert seen[0] == (0, len(data.tracklets)) and seen[-1] == (len(data.tracklets), len(data.tracklets))

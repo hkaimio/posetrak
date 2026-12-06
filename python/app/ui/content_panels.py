@@ -13,6 +13,7 @@ import sqlite3
 from app.ui.calibration_panel import CalibrationPanel, Method
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
 from app.ui.delete_dialog import confirm_and_delete
+from app.ui.timeline_nav import fmt_time
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
@@ -481,8 +482,7 @@ def _set_run_config_as_trial_default(
     QMessageBox.information(parent, "Done", "Set as this trial's default configuration.")
 
 
-def _fmt_time(s: float | None) -> str:
-    return f"{s:.3f} s" if s is not None else "—"
+_fmt_time = fmt_time
 
 
 # ---------------------------------------------------------------------------
@@ -3702,7 +3702,9 @@ class _ImageCanvas(QWidget):
         # Middle-mouse pan works regardless of edit mode -- it's a view-only
         # operation, not an edit action, and doesn't compete with left/right
         # button handling below.
-        if event.button() == Qt.MouseButton.MiddleButton:
+        # Plain left-drag pans too where the left button has no edit meaning (as in the dot view).
+        if event.button() == Qt.MouseButton.MiddleButton or (
+                event.button() == Qt.MouseButton.LeftButton and not self._edit_mode and self._zoom_rect is not None):
             pos = event.position()
             self._pan_active = True
             self._pan_start_disp = (pos.x(), pos.y())
@@ -3750,7 +3752,7 @@ class _ImageCanvas(QWidget):
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        if self._pan_active and (event.buttons() & Qt.MouseButton.MiddleButton):
+        if self._pan_active and (event.buttons() & (Qt.MouseButton.MiddleButton | Qt.MouseButton.LeftButton)):
             if self._pan_start_disp is not None and self._pan_start_rect is not None:
                 pos = event.position()
                 scale, _ox, _oy, _view = self._view_transform()
@@ -3786,7 +3788,7 @@ class _ImageCanvas(QWidget):
             super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if self._pan_active and event.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.LeftButton):
             self._pan_active = False
             self._pan_start_disp = None
             self._pan_start_rect = None
@@ -9441,6 +9443,7 @@ class PersonPanel(QWidget):
         left_v.setSpacing(0)
         left_v.addWidget(top_bar)
         self._dots = self._dot_switch(self._crop_grid, "Person tracks")
+        self._dots.time_changed.connect(self._info_pane.on_time_changed)
         left_v.addWidget(self._dots, stretch=1)
 
         self._splitter.addWidget(left_w)

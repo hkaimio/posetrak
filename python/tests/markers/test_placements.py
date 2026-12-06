@@ -156,3 +156,54 @@ def test_saving_from_a_review_writes_a_set_and_keeps_what_is_unsettled(session):
     assert len(opened.changes()) == 2
     assert opened.revert(opened.tracklets["a"][1], (0, 99))
     assert [s for _, _, s in opened.changes()] == ["reverted", None]
+
+
+def _fitted_set(conn, base):
+    rows = [placements.Row("p", "bone", (0.1, 0.0, 0.0), source="fitted", fit_method="window"),
+            placements.Row("q", "bone", (0.0, 0.1, 0.0), source="fitted", fit_method="window")]
+    set_id = placements.write_set(conn, "person", "calibrate", base, rows, name="cal")
+    conn.execute("INSERT INTO marker_unplaced_clusters VALUES (?,?,?,?,?,?,?,?)", (set_id, 0, "bone", 0.0, 0.0, 0.2, 90, 2))
+    conn.commit()
+    return set_id
+
+
+def test_an_edit_writes_a_new_set_and_never_changes_the_old_one(session):
+    conn, base, _ = session
+    first = _fitted_set(conn, base)
+    second = placements.edit_set(conn, first, accept=("p",), reject=("q",), offsets={"p": (0.2, 0.0, 0.0)},
+                                 add={"r": 0})
+    head, rows = placements.load_set(conn, second)
+    by_name = {r.marker_name: r for r in rows}
+    assert (head.origin, head.parent_id) == ("edit", first)
+    assert by_name["p"].offset == (0.2, 0.0, 0.0) and by_name["p"].locked and by_name["p"].source == "manual"
+    assert by_name["p"].review is None                       # moving a slot undoes its judgement
+    assert by_name["q"].review == "rejected"
+    assert by_name["r"].offset == (0.0, 0.0, 0.2) and by_name["r"].locked
+    assert [r.review for r in placements.load_set(conn, first)[1]] == [None, None]
+    with pytest.raises(ValueError, match="no slot"):
+        placements.edit_set(conn, first, lock=("nope",))
+    with pytest.raises(ValueError, match="already has"):
+        placements.edit_set(conn, first, add={"p": 0})
+
+
+def test_use_makes_the_composed_skeleton_the_default_and_returns_the_previous_one(session):
+    conn, base, _ = session
+    conn.execute("UPDATE capture_persons SET default_skeleton_id=? WHERE id='person'", (base,))
+    set_id = _fitted_set(conn, base)
+    assert placements.use_set(conn, set_id) == base
+    assert conn.execute("SELECT default_skeleton_id FROM capture_persons").fetchone()[0] == \
+        placements.load_set(conn, set_id)[0].skeleton_id
+
+
+def test_the_command_line_lists_shows_edits_and_uses_sets(session):
+    conn, base, path = session
+    set_id = _fitted_set(conn, base)
+    conn.close()
+    run = lambda *a: CliRunner().invoke(main, ["--session", str(path), "markers", *a], catch_exceptions=False)
+    assert set_id[:8] in run("sets", "--subject", "Ann").output
+    shown = run("show", set_id).output
+    assert "unplaced clusters" in shown and "q" in shown
+    edited = run("edit", set_id, "--lock", "p", "--offset", "q=0.01,0.02,0.03", "--add", "r=cluster:0")
+    assert edited.exit_code == 0, edited.output
+    assert run("edit", set_id, "--add", "r=cluster:9").exit_code != 0
+    assert run("use", set_id).exit_code == 0

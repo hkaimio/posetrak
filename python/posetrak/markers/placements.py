@@ -12,7 +12,7 @@ either measured or accepted. Attachment set files (catalog.py) are the import an
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 
 import yaml
 
@@ -286,3 +286,64 @@ def export_attachment(conn: sqlite3.Connection, set_id: str) -> str:
         "calibration": {k: v for k, v in calibration.items() if v is not None},
         "markers": markers,
     }, sort_keys=False)
+
+
+# --- editing and use ----------------------------------------------------------------------
+
+def edit_set(conn: sqlite3.Connection, set_id: str, *, accept: tuple[str, ...] = (), reject: tuple[str, ...] = (),
+             lock: tuple[str, ...] = (), unlock: tuple[str, ...] = (),
+             offsets: dict[str, Vector] | None = None, add: dict[str, int] | None = None,
+             name: str | None = None) -> str:
+    """Write a new set (origin ``edit``) with the changes applied to the rows of *set_id*; returns its id.
+
+    A hand-set offset or a slot added from an unplaced cluster of *set_id* (*add*: slot -> cluster
+    number) is ``manual`` and locked. Accepting does not lock.
+
+    Raises
+    ------
+    ValueError
+        For a slot the set does not have, a slot added that it already has, or an unknown cluster.
+    """
+    head, rows = load_set(conn, set_id)
+    by_name = {r.marker_name: r for r in rows}
+    offsets, add = offsets or {}, add or {}
+    for slot in (*accept, *reject, *lock, *unlock, *offsets):
+        if slot not in by_name:
+            raise ValueError(f"the set has no slot {slot}")
+    for slot, cluster in add.items():
+        if slot in by_name:
+            raise ValueError(f"the set already has slot {slot}")
+        found = conn.execute("SELECT parent_joint, offset_x, offset_y, offset_z FROM marker_unplaced_clusters"
+                             " WHERE set_id=? AND cluster_idx=?", (set_id, cluster)).fetchone()
+        if found is None:
+            raise ValueError(f"the set has no unplaced cluster {cluster}")
+        rows.append(Row(marker_name=slot, parent_joint=found[0], offset=tuple(found[1:]), source="manual",
+                        locked=True))
+    changed = {r.marker_name: r for r in rows}
+    for names, change in ((accept, {"review": "accepted"}), (reject, {"review": "rejected"}),
+                          (lock, {"locked": True}), (unlock, {"locked": False})):
+        for slot in names:
+            changed[slot] = replace(changed[slot], **change)
+    for slot, offset in offsets.items():
+        changed[slot] = replace(changed[slot], offset=tuple(float(v) for v in offset), source="manual", locked=True,
+                                review=None, fit_method=None)
+    return write_set(conn, head.subject_id, "edit", head.base_skeleton_id, [changed[r.marker_name] for r in rows],
+                     name=name or head.name, parent_id=set_id)
+
+
+def use_set(conn: sqlite3.Connection, set_id: str) -> str | None:
+    """Make the skeleton of the set the default one of its subject; returns the default it replaced.
+
+    Raises
+    ------
+    ValueError
+        For a set none of whose slots is usable, so that it composed no skeleton.
+    """
+    head, _ = load_set(conn, set_id)
+    if head.skeleton_id is None:
+        raise ValueError("the set has no usable slot, so no skeleton")
+    table = "capture_persons" if _subject_kind(conn, head.subject_id) == "person" else "capture_objects"
+    previous = conn.execute(f"SELECT default_skeleton_id FROM {table} WHERE id=?", (head.subject_id,)).fetchone()[0]
+    with conn:
+        conn.execute(f"UPDATE {table} SET default_skeleton_id=? WHERE id=?", (head.skeleton_id, head.subject_id))
+    return previous

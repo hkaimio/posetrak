@@ -21,12 +21,31 @@ way to make it depend on what a body part can actually do.
 ## Stages
 
 1. **Acceleration-level noise.** Express the uncertainty as an allowed acceleration (rad/s², m/s²)
-   per joint, so it no longer depends on the frame rate and the units mean something.
-2. **Segment mass and inertia.** Anthropometric tables (segment mass fraction, centre of mass,
-   radius of gyration) scaled by the subject's height and mass give each joint axis a maximum
-   angular acceleration from inertia and a strength bound. Fingers and forearms may move quickly,
-   the trunk may not; the per-joint noise follows. Absolute mass is not observable from video, so
-   the tables are priors and only their ratios matter.
+   per joint, so it no longer depends on the frame rate and the units mean something. This needs
+   no new state: the state already holds velocities, and a velocity that diffuses with a given
+   intensity is the standard white-noise-acceleration model. Only the structure of `Q` changes,
+   from independent diagonal terms to the coupled position-velocity block
+   `q * [[dt³/3, dt²/2], [dt²/2, dt]]`. That model implies a much smaller position noise than the
+   independent diagonal one now used. A constant-acceleration (Singer) model with acceleration as a
+   state would add a third block to the state and is a later option, not part of this stage.
+2. **Mass and inertia.** Anthropometric tables (segment mass fraction, centre of mass, radius of
+   gyration) scaled by the subject's height and mass give each segment its inertia. Two levels:
+   - *Per joint, from the distal chain.* The inertia a joint axis sees is that of everything beyond
+     it, not of its own segment: the shoulder carries the arm, the hand and a held object (the
+     object's mass is known). The composite inertia depends on the pose and follows from the
+     kinematics (a composite-rigid-body computation, available in Pinocchio). With a strength bound
+     it gives each joint axis a maximum angular acceleration and the noise follows: fingers and
+     forearms may move quickly, the trunk may not. Evaluated once per step at the current estimate
+     it is cheap.
+   - *Whole body.* The centre of mass, the centroidal momentum and an inertia tensor per major
+     sub-hierarchy (trunk, each limb with its load) make the prediction physically plausible as a
+     whole: momentum is conserved in a flight phase, the centre of mass stays over the support
+     while standing, and a rolling fall turns about a plausible centre. This is more accurate and
+     needs the contact forces of stage 3 to mean anything. If it is carried through the sigma points
+     instead of being evaluated at the mean, the cost is multiplied by their number (over a hundred
+     for this state size).
+
+   Absolute mass is not observable from video, so the tables are priors and only their ratios matter.
 3. **Constraints as pseudo-measurements** (the mechanism the soft joint limits and the pose
    regularisation already use):
    - *Grip*: while a hand holds an object, the hand's pose relative to the object is constant (all
@@ -62,10 +81,11 @@ Approaches, in order of cost:
 
 ## Feasibility and risks
 
-- The UKF structure takes stages 1-3 without change: the first two alter `Q`, the third is more of
+- The UKF structure takes stages 1-3 without change: the first two alter `Q` (at the first level of stage 2), the third is more of
   the pseudo-measurements already in use. Stage 4 needs a dynamics library; Pinocchio is already
   used for kinematics and provides the algorithms.
-- Cost: negligible for stages 1-2 and small per constraint for stage 3. The tracker already runs at
+- Cost: negligible for stage 1 and for stage 2 evaluated at the estimate, which adds no dimension to the
+  state; whole-body dynamics through the sigma points is expensive. Small per constraint for stage 3. The tracker already runs at
   a few steps per second with six cameras, so the real-time variants are the risk.
 - Model error: explosive techniques exceed any torque bound. Bounds must scale uncertainty, never
   clip, and every mass or strength figure is a prior.
@@ -76,7 +96,7 @@ Approaches, in order of cost:
 
 ## Recommended order
 
-1. Acceleration-level noise with per-segment scaling from inertia (stages 1-2). Small and testable.
+1. Acceleration-level noise with per-joint scaling from the distal chain's inertia (stages 1 and 2, first level). Small and testable.
 2. The grip constraint between a subject and a held object, in the joint tracking of subject and
    object.
 3. Ground contact with the floor plane.

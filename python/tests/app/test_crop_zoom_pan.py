@@ -179,3 +179,51 @@ def test_view_transform_aspect_fill_clamps_when_extent_lacks_margin():
         zoom_rect=None,
     )
     assert view == (0, 0, 100, 400)
+
+
+def _zoomed_canvas(qapp):
+    from PySide6.QtGui import QPixmap
+
+    from app.ui.content_panels import _ImageCanvas
+
+    canvas = _ImageCanvas()
+    canvas.resize(200, 200)
+    canvas.show_image(QPixmap(400, 400), 0.0, 0.0, 1.0)
+    canvas._zoom_rect = (100.0, 100.0, 300.0, 300.0)
+    return canvas
+
+
+def _drag(canvas, button, buttons, start, end):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    def ev(kind, pt, b, bs):
+        return QMouseEvent(kind, QPointF(*pt), QPointF(*pt), b, bs, Qt.KeyboardModifier.NoModifier)
+
+    canvas.mousePressEvent(ev(QEvent.Type.MouseButtonPress, start, button, buttons))
+    canvas.mouseMoveEvent(ev(QEvent.Type.MouseMove, end, Qt.MouseButton.NoButton, buttons))
+    canvas.mouseReleaseEvent(ev(QEvent.Type.MouseButtonRelease, end, button, Qt.MouseButton.NoButton))
+
+
+def test_left_drag_pans_a_zoomed_view_like_the_middle_button(qapp):
+    from PySide6.QtCore import Qt
+
+    left = _zoomed_canvas(qapp)
+    _drag(left, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, (100, 100), (150, 120))
+    mid = _zoomed_canvas(qapp)
+    _drag(mid, Qt.MouseButton.MiddleButton, Qt.MouseButton.MiddleButton, (100, 100), (150, 120))
+    assert left._zoom_rect == mid._zoom_rect != (100.0, 100.0, 300.0, 300.0)
+    assert not left._pan_active
+
+
+def test_left_drag_does_not_pan_in_edit_mode_or_unzoomed(qapp):
+    from PySide6.QtCore import Qt
+
+    edit = _zoomed_canvas(qapp)
+    edit.set_edit_mode(True)
+    _drag(edit, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, (100, 100), (150, 120))
+    assert edit._zoom_rect == (100.0, 100.0, 300.0, 300.0)
+    whole = _zoomed_canvas(qapp)
+    whole._zoom_rect = None
+    _drag(whole, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, (100, 100), (150, 120))
+    assert whole._zoom_rect is None

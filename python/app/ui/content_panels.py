@@ -13,6 +13,7 @@ import sqlite3
 from app.ui.calibration_panel import CalibrationPanel, Method
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
 from app.ui.delete_dialog import confirm_and_delete
+from app.ui.timeline_nav import fmt_time
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
@@ -481,8 +482,7 @@ def _set_run_config_as_trial_default(
     QMessageBox.information(parent, "Done", "Set as this trial's default configuration.")
 
 
-def _fmt_time(s: float | None) -> str:
-    return f"{s:.3f} s" if s is not None else "—"
+_fmt_time = fmt_time
 
 
 # ---------------------------------------------------------------------------
@@ -9443,6 +9443,7 @@ class PersonPanel(QWidget):
         left_v.setSpacing(0)
         left_v.addWidget(top_bar)
         self._dots = self._dot_switch(self._crop_grid, "Person tracks")
+        self._dots.time_changed.connect(self._info_pane.on_time_changed)
         left_v.addWidget(self._dots, stretch=1)
 
         self._splitter.addWidget(left_w)

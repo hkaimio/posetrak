@@ -366,3 +366,103 @@ def test_a_gap_is_expected_where_the_last_seen_dot_moved_with_the_pose_and_far_f
     near, far = 101, 290
     assert abs(span.pixels[near][0] - plain.pixels[near][0] - 20.0) < 1.0
     assert abs(span.pixels[far][0] - plain.pixels[far][0]) < 5.0      # most of the offset has faded
+
+
+def test_dragging_in_the_ruler_scrubs_and_shift_drag_makes_a_range(view):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    from app.ui.dot_timeline import LABEL_W
+    _wait_refit(view)
+    sheet = view.sheet
+
+    def mouse(kind, x, mods=Qt.NoModifier, button=Qt.LeftButton):
+        pos = QPointF(x, 5)
+        e = QMouseEvent(kind, pos, sheet.mapToGlobal(pos), button, button, mods)
+        {QEvent.MouseButtonPress: sheet.mousePressEvent, QEvent.MouseMove: sheet.mouseMoveEvent,
+         QEvent.MouseButtonRelease: sheet.mouseReleaseEvent}[kind](e)
+
+    mouse(QEvent.MouseButtonPress, LABEL_W + 100)
+    mouse(QEvent.MouseMove, LABEL_W + 300)
+    assert abs(sheet.playhead - sheet.t_of(LABEL_W + 300)) < 1e-6
+    mouse(QEvent.MouseButtonRelease, LABEL_W + 300)
+    assert sheet._drag is None
+    mouse(QEvent.MouseButtonPress, LABEL_W + 100, Qt.ShiftModifier)    # not released: that opens a dialog
+    mouse(QEvent.MouseMove, LABEL_W + 300, Qt.ShiftModifier)
+    assert sheet._drag is not None and not sheet._scrub
+    sheet._drag = None
+
+
+def test_ctrl_wheel_zooms_around_the_playhead_and_the_scrollbar_follows(view):
+    _wait_refit(view)
+    sheet = view.sheet
+    sheet.px_per_s, sheet.t_left = 300.0, sheet.extent[0]          # the window is narrower than the data
+    view._time(sheet.extent[0] + 1.0)
+    x = sheet.x_of(sheet.playhead)
+    sheet.zoom(0.8)
+    assert abs(sheet.x_of(sheet.playhead) - x) < 1.0
+    assert sheet.px_per_s > 40.0
+    assert view.hscroll.pageStep() == int(sheet.visible_span() * 1000)
+    sheet.zoom_fit()
+    assert abs(sheet.visible_span() - (sheet.extent[1] - sheet.extent[0])) < 1e-6 or sheet.px_per_s == 400.0
+    view.hscroll.setValue(10)
+    assert abs(sheet.t_left - (sheet.extent[0] + 0.01)) < 1e-6 or view.hscroll.maximum() == 0
+
+
+def test_play_steps_and_the_time_label_follow_the_playhead(view):
+    _wait_refit(view)
+    heard = []
+    view.time_changed.connect(heard.append)
+    view._time(1.0)
+    frame = view.data.frame_at(view.camera, 1.0)
+    assert view.time_label.text() == f"1.000 s · frame {frame}"
+    view.step(10)
+    assert heard[-1] == view.sheet.playhead and view.sheet.playhead > 1.0
+    before = view.sheet.playhead
+    view.play_btn.click()
+    assert view.play_btn.text() == dot_view.PAUSE_TEXT and view.play_timer.isActive()
+    QTest.qWait(200)
+    assert view.sheet.playhead > before
+    view.play_btn.click()
+    assert not view.play_timer.isActive() and view.play_btn.text() == dot_view.PLAY_TEXT
+    stopped = view.sheet.playhead
+    QTest.qWait(100)
+    assert view.sheet.playhead == stopped
+
+
+def test_the_shared_zoom_keeps_the_anchor_in_place_and_stays_inside_the_limits():
+    from app.ui.timeline_nav import fmt_time, zoomed_window
+    start, end = zoomed_window(10.0, 20.0, 0.0, 100.0, 12.0, 0.5, 1.0)
+    assert (end - start) == 5.0 and abs((12.0 - start) / 5.0 - 0.2) < 1e-9
+    assert zoomed_window(10.0, 20.0, 0.0, 25.0, 12.0, 5.0, 1.0) == (0.0, 25.0)
+    assert zoomed_window(0.0, 2.0, 0.0, 100.0, 1.0, 0.01, 1.0)[1] - zoomed_window(0.0, 2.0, 0.0, 100.0, 1.0, 0.01, 1.0)[0] == 1.0
+    assert fmt_time(1.5) == "1.500 s" and fmt_time(None) == "—"
+
+
+def test_the_host_follows_the_dot_view_playhead_and_the_dot_view_starts_where_the_host_was(app, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QWidget
+    monkeypatch.setattr(dot_view, "FrameService", Frames)
+    monkeypatch.setattr(dot_view, "dot_runs", lambda *_: [("t", "d", 1)])
+    monkeypatch.setattr(dot_view, "data_for", lambda *_: Data())
+
+    class Own(QWidget):
+        _current_t = 1.5
+        sought = None
+
+        def seek(self, t):
+            self.sought = t
+
+    own = Own()
+    switch = dot_view.DotSwitch(None, "capture", own, "Person tracks")
+    heard = []
+    switch.time_changed.connect(heard.append)
+    try:
+        assert switch.show_dots(True)
+        assert abs(switch.view.sheet.playhead - 1.5) < 1e-9          # starts where the host's frame was
+        switch.view.step(5)
+        assert heard and heard[-1] == switch.view.sheet.playhead      # the host's panels follow the playhead
+        switch.show_dots(False)
+        assert own.sought == switch.view.sheet.playhead and heard[-1] == own.sought
+    finally:
+        switch.view.confirm_close = lambda: True
+        switch.shutdown()

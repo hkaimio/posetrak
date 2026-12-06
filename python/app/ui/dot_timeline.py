@@ -20,7 +20,8 @@ or ring to assign it to a slot, split it, forbid its slot, mark it as not a mark
 the edits made to it. Edits are stored per trial (posetrak.markers.review). "Assign to" begins
 with the numbered likely slots (:func:`likely_slots`), followed by every slot under its bone.
 
-Dragging in the ruler makes a time range to learn from or to score against; right-click a range
+Dragging in the ruler scrubs, as in the other timelines; Shift+drag makes a time range to learn from or to
+score against, and right-click a range
 in the ruler to delete it. The menu of a learn range also marks the rest of the camera in it as
 not a marker: every tracklet lying wholly inside with no part decided, except those proposed for the
 subject or subjects chosen (the entry says how many); in bulk and as one action. The table under the dope sheet gives the progress per range and camera,
@@ -123,6 +124,7 @@ from PySide6.QtWidgets import (
     QApplication, QDialog, QLineEdit, QListWidget, QListWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 
+from app.ui.timeline_nav import wheel_zoom_factor, zoomed_window
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.markers import fit
 from posetrak.markers.bones import BodyPose
@@ -977,10 +979,13 @@ class DopeSheet(QWidget):
     range_menu_requested = Signal(object, object)  # Range, global QPoint
     section_menu_requested = Signal(str, object)   # section title, global QPoint
     outline_picked = Signal(str, int, int)         # slot, first and last frame of an empty outline clicked
+    view_changed = Signal()                        # the visible span or its start changed
 
     def __init__(self, data: ReviewData) -> None:
         super().__init__()
         self._drag: tuple[float, float] | None = None     # times of a range being dragged out in the ruler
+        self._scrub = False                               # the left button is down in the ruler
+        self.extent = (0.0, 1.0)                          # first and last time of the camera's tracklets
         self._box: tuple[QPointF, QPointF] | None = None  # corners of a selection box being dragged out
         # (tracklet id, part) -> tracklet: several parts selected at once; there is no selection then
         self.marked: dict[tuple[int, tuple[int, int]], Tracklet] = {}
@@ -1012,6 +1017,9 @@ class DopeSheet(QWidget):
         self.marked, self._box = {}, None
         starts = [self.data.time_of(cam, t.first_frame) for t in self.data.tracklets[cam].values()]
         self.t_left = min(starts) - 0.5 if starts else 0.0
+        ends = [self.data.time_of(cam, t.last_frame + 1) for t in self.data.tracklets[cam].values()]
+        self.extent = (self.t_left, max(ends) + 0.5 if ends else self.t_left + 1.0)
+        self.view_changed.emit()
         self._build_rows()
         self.update()
 
@@ -1271,7 +1279,10 @@ class DopeSheet(QWidget):
         if pos.y() < RULER_H and pos.x() >= LABEL_W:
             at = max(self.t_of(pos.x()), 0.0)
             if e.button() == Qt.LeftButton:
-                self._drag = (at, at)
+                if e.modifiers() & Qt.ShiftModifier:
+                    self._drag = (at, at)
+                else:
+                    self._scrub = True
                 self.time_picked.emit(at)
             elif e.button() == Qt.RightButton:
                 found = next((r for r in self.data.ranges if r.time_start_s <= at < r.time_end_s), None)
@@ -1335,8 +1346,11 @@ class DopeSheet(QWidget):
         if self._drag:
             self._drag = (self._drag[0], max(self.t_of(max(e.position().x(), LABEL_W)), 0.0))
             self.update()
+        if self._scrub:
+            self.time_picked.emit(max(self.t_of(max(e.position().x(), LABEL_W)), 0.0))
 
     def mouseReleaseEvent(self, e) -> None:
+        self._scrub = False
         box, self._box = self._box, None
         if box is not None and (box[1] - box[0]).manhattanLength() >= 6:     # anything shorter is a click
             area = QRectF(*box).normalized().adjusted(0, 0, 1, 1)      # a straight drag has an area too
@@ -1354,15 +1368,46 @@ class DopeSheet(QWidget):
 
     def wheelEvent(self, e) -> None:
         dy = e.angleDelta().y()
-        if e.modifiers() & Qt.ControlModifier:
-            anchor = self.t_of(e.position().x())
-            self.px_per_s = min(max(self.px_per_s * (1.2 if dy > 0 else 1 / 1.2), 2.0), 400.0)
-            self.t_left = anchor - (e.position().x() - LABEL_W) / self.px_per_s
-        elif e.modifiers() & Qt.ShiftModifier:
+        if e.modifiers() & Qt.ControlModifier:                    # as in the other timelines: around the playhead
+            self.zoom(wheel_zoom_factor(dy))
+            return
+        if e.modifiers() & Qt.ShiftModifier:
             self.t_left -= dy / self.px_per_s
+            self.view_changed.emit()
         else:
             limit = max(0, len(self._rows) * ROW_H - (self.height() - RULER_H))
             self.y_off = min(max(self.y_off - dy // 2, 0), limit)
+        self.update()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self.view_changed.emit()
+
+    def visible_span(self) -> float:
+        """Seconds across the part of the sheet that shows time."""
+        return max(self.width() - LABEL_W, 1) / self.px_per_s
+
+    def zoom(self, factor: float) -> None:
+        """Scale the visible span by *factor* (below 1 zooms in) around the playhead, within the camera's
+        time and between 2 and 400 pixels a second."""
+        start, end = self.t_left, self.t_left + self.visible_span()
+        width = max(self.width() - LABEL_W, 1)
+        new_start, new_end = zoomed_window(start, end, *self.extent, min(max(self.playhead, start), end), factor,
+                                           width / 400.0)
+        self.px_per_s = min(max(width / (new_end - new_start), 2.0), 400.0)
+        self.t_left = new_start
+        self.view_changed.emit()
+        self.update()
+
+    def zoom_fit(self) -> None:
+        self.px_per_s = min(max(max(self.width() - LABEL_W, 1) / (self.extent[1] - self.extent[0]), 2.0), 400.0)
+        self.t_left = self.extent[0]
+        self.view_changed.emit()
+        self.update()
+
+    def set_view_start(self, t: float) -> None:
+        """Pan without changing the zoom; for the host's scrollbar."""
+        self.t_left = t
         self.update()
 
     def reveal(self, t: Tracklet) -> None:
@@ -1377,6 +1422,7 @@ class DopeSheet(QWidget):
         start = self.data.time_of(t.camera_id, t.first_frame)
         if not (self.t_of(LABEL_W) <= start <= self.t_of(self.width() - 100)):
             self.t_left = start - 2.0
+            self.view_changed.emit()
 
 
 class SlotPicker(QDialog):

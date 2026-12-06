@@ -77,6 +77,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.timeline_nav import ZOOM_IN, ZOOM_OUT, wheel_zoom_factor, zoomed_window
 from app.pose.kp_models import PoseModel
 from app.pose.timeline_status import (
     STATUS_BLUE,
@@ -406,15 +407,9 @@ class _TimelineCanvas(QWidget):
         the playhead — not the cursor — per user feedback: zooming around
         wherever the mouse happens to be was disorienting; the playhead is
         the one fixed reference point you're always looking at."""
-        total = self._total_ms()
-        span = max(1, self._view_end_v - self._view_start_v)
-        anchor_v = self._current_v
-        new_span = max(MIN_VIEW_SPAN_MS, min(total, int(round(span * factor))))
-        frac = (anchor_v - self._view_start_v) / span
-        new_start = int(round(anchor_v - frac * new_span))
-        new_start = max(0, min(new_start, total - new_span))
-        self._view_start_v = new_start
-        self._view_end_v = new_start + new_span
+        new_start, new_end = zoomed_window(self._view_start_v, self._view_end_v, 0, self._total_ms(),
+                                           self._current_v, factor, MIN_VIEW_SPAN_MS)
+        self._view_start_v, self._view_end_v = int(round(new_start)), int(round(new_end))
         self.view_changed.emit()
         self.update()
 
@@ -752,7 +747,7 @@ class _TimelineCanvas(QWidget):
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 0.8 if event.angleDelta().y() > 0 else 1.25
+            factor = wheel_zoom_factor(event.angleDelta().y())
             self.zoom(factor)
             event.accept()
             return
@@ -950,7 +945,7 @@ class _RulerWidget(QWidget):
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 0.8 if event.angleDelta().y() > 0 else 1.25
+            factor = wheel_zoom_factor(event.angleDelta().y())
             self._canvas.zoom(factor)
             event.accept()
             return
@@ -1071,8 +1066,8 @@ class KeypointTimelineWidget(QWidget):
         zoom_out_btn.setToolTip("Zoom out around the playhead (Ctrl+scroll)")
         zoom_in_btn.setToolTip("Zoom in around the playhead (Ctrl+scroll)")
         self._fit_btn.setToolTip("Reset zoom to the full trial")
-        zoom_out_btn.clicked.connect(lambda: self._canvas.zoom(1.25))
-        zoom_in_btn.clicked.connect(lambda: self._canvas.zoom(0.8))
+        zoom_out_btn.clicked.connect(lambda: self._canvas.zoom(ZOOM_OUT))
+        zoom_in_btn.clicked.connect(lambda: self._canvas.zoom(ZOOM_IN))
         self._fit_btn.clicked.connect(self._on_fit_clicked)
         tab_row.addWidget(zoom_out_btn)
         tab_row.addWidget(zoom_in_btn)

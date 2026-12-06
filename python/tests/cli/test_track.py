@@ -1248,3 +1248,75 @@ def test_run_persons_refuses_inputs_it_cannot_give_a_subject(
         result = _invoke(base + extra, seeded_session_db_path)
         assert result.exit_code != 0 and message in result.output, (extra, result.output)
     mock_run.assert_not_called()
+
+
+class TestCrossSubjectAnchors:
+    """The cross-subject anchors are the config's cross-person distance; a run derives a config for its switch."""
+
+    @staticmethod
+    def _run(db: Path, tmp_path: Path, *extra: str, with_object: bool, config: str | None = None):
+        from posetrak.tracker.runner import MultiPersonResult
+
+        info = _seed_trial_with_person(db)
+        args = ["track", "run-persons", "--trial", info["trial_id"], "--persons", "Alice",
+                "--output-dir", str(tmp_path / "out"), *extra]
+        if with_object:
+            obj = _seed_object_in_trial(db, info["trial_id"])
+            args += ["--object", f"ball={obj['skel_id']}@0,0,1"]
+        if config:
+            args += ["--config", config]
+        with patch("posetrak.cli.track.run_multi_person_tracker") as run, \
+                patch("posetrak.cli.track.default_binary_path", return_value=tmp_path / "fake"):
+            (tmp_path / "fake").touch()
+            run.return_value = MultiPersonResult(exit_code=0, run_ids=[generate_id()] * (2 if with_object else 1))
+            result = _invoke(args, db)
+        assert result.exit_code == 0, result.output
+        config_id = run.call_args.args[1][0].config_id
+        conn = sqlite3.connect(str(db))
+        mm, parent = conn.execute("SELECT cross_person_max_world_mm, parent_id FROM tracker_configs WHERE id = ?",
+                                  (config_id,)).fetchone()
+        conn.close()
+        return config_id, mm, parent, result.output
+
+    @pytest.mark.parametrize("with_object, flags, expected_mm", [
+        (False, (), 400.0),
+        (True, (), 0.0),
+        (True, ("--cross-subject-anchors",), 400.0),
+        (False, ("--no-cross-subject-anchors",), 0.0),
+    ])
+    def test_default_and_explicit_switch(self, seeded_session_db_path, tmp_path, with_object, flags, expected_mm):
+        from posetrak.db.manage_config import BASELINE_CONFIG_ID
+
+        config_id, mm, parent, output = self._run(seeded_session_db_path, tmp_path, *flags, with_object=with_object)
+        assert (mm or 0.0) == expected_mm
+        assert ("Anchors:    on" in output) == bool(expected_mm)
+        assert (config_id == BASELINE_CONFIG_ID) == (expected_mm == 400.0)  # unchanged config kept as it is
+        if config_id != BASELINE_CONFIG_ID:
+            assert parent == BASELINE_CONFIG_ID  # derived copy, stored in the session
+
+    def test_config_with_anchors_off_is_kept_when_an_object_is_tracked(self, seeded_session_db_path, tmp_path):
+        from posetrak.db.manage_config import BASELINE_CONFIG_ID, edit_config, seed_baseline_tracker_config
+
+        conn = sqlite3.connect(str(seeded_session_db_path))
+        conn.row_factory = sqlite3.Row
+        seed_baseline_tracker_config(conn)
+        off = edit_config(conn, BASELINE_CONFIG_ID, cross_person_max_world_mm=0.0)
+        conn.close()
+        config_id, mm, _, _ = self._run(seeded_session_db_path, tmp_path, with_object=True, config=off)
+        assert config_id == off and mm == 0.0
+
+    def test_run_record_shows_the_effective_setting(self, seeded_session_db_path):
+        from posetrak.db.manage_config import BASELINE_CONFIG_ID, edit_config, seed_baseline_tracker_config
+
+        conn = sqlite3.connect(str(seeded_session_db_path))
+        conn.row_factory = sqlite3.Row
+        seed_baseline_tracker_config(conn)
+        off = edit_config(conn, BASELINE_CONFIG_ID, cross_person_max_world_mm=0.0)
+        for config, text in ((BASELINE_CONFIG_ID, "on, pairs within 400 mm"), (off, "off")):
+            run = _seed_run(seeded_session_db_path)
+            conn.execute("UPDATE tracking_runs SET tracker_config_id = ? WHERE id = ?", (config, run))
+            conn.commit()
+            shown = _invoke(["track", "show", run], seeded_session_db_path)
+            assert shown.exit_code == 0, shown.output
+            assert text in shown.output
+        conn.close()

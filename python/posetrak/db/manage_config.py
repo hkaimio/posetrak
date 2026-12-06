@@ -315,6 +315,25 @@ BASELINE_CONFIG_VALUES: dict[str, object] = {
 }
 
 
+def run_anchor_config(
+    conn: sqlite3.Connection, config_id: str, *, has_object: bool, switch: bool | None
+) -> tuple[str, float]:
+    """(config id, anchor distance in mm; 0 = off) a joint run of several subjects is given.
+
+    The cross-subject anchors are on when ``cross_person_max_world_mm`` is above 0. *switch* True or
+    False forces them on or off; None keeps the config's own setting for a run of persons only and
+    turns them off when a subject is an object. A config that already has the wanted setting is
+    returned as it is; otherwise a derived, unnamed copy is.
+    """
+    current = conn.execute("SELECT cross_person_max_world_mm FROM tracker_configs WHERE id = ?",
+                           (config_id,)).fetchone()[0] or 0.0
+    want = switch if switch is not None else (current > 0 and not has_object)
+    if want == (current > 0):
+        return config_id, current
+    mm = BASELINE_CONFIG_VALUES["cross_person_max_world_mm"] if want else 0.0
+    return edit_config(conn, config_id, cross_person_max_world_mm=mm), mm
+
+
 #: Checked-in default for skeletons that have hand (child-stage) groups, such as the bundled
 #: default skeletons: the baseline values plus the hierarchical form -- tracker_config_stages
 #: rows for the hand groups and the parent stage restricted to its own group. Tracking the

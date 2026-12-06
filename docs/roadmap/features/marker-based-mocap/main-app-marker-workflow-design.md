@@ -158,8 +158,9 @@ use other placements there.
 is the subject of the slot (NULL without a slot). New columns: `nearest_slot` and
 `nearest_subject_id` (for a row without a slot; its distance is `cost_px`; NULL when no slot faced
 the camera), `check_reason` (why a row with a slot is not `high`: `far`, `slot_taken`,
-`may_switch`, `conflict`, `small_margin`; NULL otherwise), `switch_first_frame`,
-`switch_last_frame` and `switch_slot` (the stretch and the nearer slot, with `may_switch`), and
+`may_switch`, `gap_switch`, `conflict`, `small_margin`; NULL otherwise), `switch_first_frame`,
+`switch_last_frame` and `switch_slot` (the stretch and the nearer slot, with `may_switch`; with `gap_switch` the
+missing frames of the gap and no slot), and
 `unsettled_previous_slot` (in a set saved from a review: the proposal before a change of the refit
 that nobody had decided about, empty for none; NULL without such a change).
 
@@ -182,6 +183,13 @@ The tag exists to direct review, so `high` means "probably not worth looking at 
   person, 5 and 10 px for an object). The linker sometimes follows one dot and continues on its
   neighbour, and the median distance of such a tracklet can look excellent (one that changed dots
   after a third of its length had a median of 4 px);
+- the dot does not jump across a short gap. The linker bridges up to a few missing frames, and when a
+  second dot is close it may continue on that one without any slot being nearer. The **gap re-check**
+  (`posetrak.markers.gaps`) takes each gap of at most 30 frames and compares the dot after it with the
+  motion before it carried forward, and the dot before it with the motion after it carried back; the
+  smaller of the two misses is the jump, and a jump over 20 px (4K footage) is `gap_switch` over the
+  missing frames. It only flags: no assignment changes. Dot size and the nearest other tracklet were
+  tried as further cues and did not separate changes from continuations, so they are not used;
 - it has the margin over the next slot, or corroboration, and no conflict.
 
 Assignment gives slots by tracklet-time: a short tracklet holding a slot must not push a long one

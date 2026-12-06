@@ -158,7 +158,7 @@ def propose_subjects(conn: sqlite3.Connection, shot_id: str, detection_run: str,
             s.cam_id, s.tracklet_id, s.first_frame, s.last_frame, None if s.slot is None else markers[s.slot],
             float(s.cost[s.slot]) if s.slot is not None else _best_cost(s.cost), float(s.margin), s.support,
             s.confidence, s.check_reason,
-            *((None, None, None) if s.switch is None else (*s.switch[:2], predictor.names[s.switch[2]])),
+            *s.switch_columns(predictor.names),
             placement_set_id=who.placement_set_id, pose_run_id=who.pose_run,
             subject_id=None if s.slot is None else who.subject_id))
     return out

@@ -158,6 +158,7 @@ HISTORY_SLOTS = 4                   # likely slots taken from earlier correction
 PROPOSAL_COLOURS = {"high": "#46a05a", "medium": "#c8aa32", "review": "#d25a3c", "none": "#787878"}
 EDIT_COLOUR = "#2f6fe0"
 EMPTY_COLOUR = "#f0b030"
+SELECTION_COLOUR = "#d070ff"        # border of the selected parts; no bar state or other mark uses it
 RANGE_COLOURS = {"learn": "#3c8cd2", "score": "#e07a1f"}
 #: proposal check reason -> (letter on the bar, text under the view); see posetrak.markers.autolabel
 CHECK_REASONS = {
@@ -1154,9 +1155,15 @@ class DopeSheet(QWidget):
                     x0 += 2
                 rect = QRectF(max(x0, LABEL_W), y + 2, max(x1 - max(x0, LABEL_W), 3.0), ROW_H - 4)
                 colour = EDIT_COLOUR if origin == "edit" else PROPOSAL_COLOURS[t.proposal.confidence]
-                p.setBrush(QBrush(QColor(colour)))
-                if part == chosen or (t.tracklet_id, part) in self.marked:
-                    p.setPen(QPen(QColor("#ffe040"), 2))
+                picked = part == chosen or (t.tracklet_id, part) in self.marked
+                fill = QColor(colour)
+                if picked:                                   # lighter fill, dark halo, thick border
+                    fill = QColor.fromRgbF(*(0.55 * c + 0.45 for c in fill.getRgbF()[:3]))
+                    p.setPen(QPen(QColor("#000000"), 6)); p.setBrush(Qt.NoBrush)
+                    p.drawRect(rect)
+                p.setBrush(QBrush(fill))
+                if picked:
+                    p.setPen(QPen(QColor(SELECTION_COLOUR), 3))
                 elif self.data.decisions(t, part):
                     p.setPen(QPen(QColor("#ffffff"), 2))
                 else:

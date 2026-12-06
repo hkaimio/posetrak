@@ -317,3 +317,18 @@ def test_empty_spans_ignore_short_stretches_and_slots_not_in_view():
     spans = dotview.empty_spans(table, "a", ["p"], frames, held, (1920, 1080))
     assert [(s.first_frame, s.last_frame) for s in spans] == [(100, 299)]
     assert dotview.empty_spans(table, "a", ["p"], frames, {}, (10, 10)) == []            # nothing on a tiny image
+
+
+def test_selected_bar_has_a_border_colour_no_bar_state_uses(view):
+    from PySide6.QtGui import QColor
+
+    from app.ui.dot_timeline import EDIT_COLOUR, PROPOSAL_COLOURS, SELECTION_COLOUR
+    _wait_refit(view)
+    view.camera_box.setCurrentIndex(view.camera_box.findData("b"))
+    t = view.data.tracklets["b"][1]
+    view.data.decide(t, (0, 99), "assign", "p")                 # a decided bar has a white border
+    view.sheet.select(t)
+    image = view.sheet.grab().toImage()
+    rect = next(r for r, tr, _ in view.sheet._hits if tr is t)
+    assert QColor(image.pixel(int(rect.left()) + 1, int(rect.center().y()))).name() == SELECTION_COLOUR
+    assert SELECTION_COLOUR not in {EDIT_COLOUR, "#ffffff", "#ffe040", *PROPOSAL_COLOURS.values()}

@@ -33,6 +33,7 @@ import yaml
 from scipy.optimize import least_squares
 
 from posetrak.markers.bones import BodyPose, triangulate
+from posetrak.markers.gaps import Gap, find_gap_switch
 from posetrak.markers.tracklets import Tracklets
 
 MAX_COST_PX = 60.0         # a tracklet further than this from a slot (median) is not that slot
@@ -146,7 +147,15 @@ class TrackletScore:
     confidence: str = "none"
     check_reason: str | None = None      # why an assigned tracklet is not ``high``; see check_consistency
     switch: tuple[int, int, int] | None = None   # (first frame, last frame, slot index); see find_switches
+    gap: Gap | None = None               # a short gap the dot may have changed at; see find_switches
     frames: dict = field(default_factory=dict, repr=False)
+
+    def switch_columns(self, names: list[str]) -> tuple[int | None, int | None, str | None]:
+        """(first frame, last frame, slot name) of the suspect stretch for storing: the stretch sitting on
+        another slot, else the gap of a ``gap_switch`` (no slot)."""
+        if self.switch is not None:
+            return self.switch[0], self.switch[1], names[self.switch[2]]
+        return (self.gap.first_missing, self.gap.last_missing, None) if self.gap else (None, None, None)
 
 
 def score_tracklets(
@@ -223,12 +232,15 @@ def find_switches(scores: list[TrackletScore], predictor: Predictor, svid_by_cam
 
     The tracklet linker sometimes follows one dot and goes on along its neighbour; the median
     distance over such a tracklet can be a few pixels, so it has to be looked for frame by frame.
+    ``gap`` is set to the short gap where the tracklet jumps (:func:`posetrak.markers.gaps.find_gap_switch`),
+    the change of dot the slots cannot show when the dots are not near any slot.
     """
     predicted: dict[tuple[str, int], tuple | None] = {}
     for score in scores:
-        score.switch = None
+        score.switch, score.gap = None, None
         if score.slot is None:
             continue
+        score.gap = find_gap_switch(score.frames)
         order = sorted(score.frames)
         _, px, visible = predictor.tracklet_pixels(
             score.cam_id, svid_by_cam[score.cam_id], sync_table, order, predicted)
@@ -353,6 +365,7 @@ def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by
     does is the reason:
 
     * ``may_switch``: part of it sits on another slot;
+    * ``gap_switch``: the dot jumps across a short gap by more than the motion explains;
     * ``conflict``: another camera's tracklet of the slot does not meet it;
     * ``slot_taken``: a nearer slot was held by another tracklet;
     * ``far``: it is more than *sure_px* from its slot. Corroboration does not lift this:
@@ -386,6 +399,7 @@ def check_consistency(scores: list[TrackletScore], predictor: Predictor, svid_by
         cost = score.cost[score.slot]
         tight = score.margin < 0.5 * CONFIDENT_MARGIN_PX
         reasons = (("may_switch", score.switch is not None),
+                   ("gap_switch", score.gap is not None),
                    ("conflict", score.support == "conflict"),
                    ("slot_taken", cost > _best_two(score.cost)[0]),
                    ("far", cost > _of_slot(sure_px, score.slot)),

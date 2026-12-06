@@ -529,7 +529,7 @@ class Refitter:
             proposals[key] = Proposal(
                 *key, p.first_frame, p.last_frame, None if s.slot is None else self.names[s.slot], float(cost),
                 float(s.margin), s.support, s.confidence, s.check_reason,
-                *((None, None, None) if s.switch is None else (*s.switch[:2], self.names[s.switch[2]])))
+                *s.switch_columns(self.names))
         found_flags = self._flags(decided, switched, fitted, table) if flags else []
         groups = group(self, {**(shown or {}), **proposals}, edits, {n: p.placement for n, p in placements.items()})
         return Result(placements, proposals, found_flags, inputs_of(fitted), time.perf_counter() - started, groups)

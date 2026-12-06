@@ -172,6 +172,7 @@ RANGE_COLOURS = {"learn": "#3c8cd2", "score": "#e07a1f"}
 #: proposal check reason -> (letter on the bar, text under the view); see posetrak.markers.autolabel
 CHECK_REASONS = {
     "may_switch": ("S", "may change dots"),
+    "gap_switch": ("G", "may have changed dots across a short gap"),
     "conflict": ("C", "another camera's tracklet of the slot does not meet it"),
     "slot_taken": ("T", "a nearer slot was held by another tracklet"),
     "far": ("F", "far from the slot ({cost:.0f} px)"),
@@ -872,7 +873,7 @@ class ReviewData:
         """Why the proposal is to be checked on the frames *first* to *last*: ``may_switch`` only
         where they overlap the suspect stretch."""
         p = t.proposal
-        if p.check_reason == "may_switch" and not (p.switch_first_frame <= last and first <= p.switch_last_frame):
+        if p.check_reason in ("may_switch", "gap_switch") and not (p.switch_first_frame <= last and first <= p.switch_last_frame):
             return None
         return p.check_reason
 

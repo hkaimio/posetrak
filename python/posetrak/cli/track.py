@@ -19,6 +19,7 @@ from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.db.manage_config import (
     edit_config,
     resolve_default_tracker_config,
+    run_anchor_config,
     resolve_sequence_default_tracker_config,
 )
 from posetrak.db.manage_subject import subject_id_for_sequence
@@ -934,6 +935,11 @@ def resolve_trial_objects(
     return resolved
 
 
+def _anchor_text(mm: float | None) -> str:
+    """The cross-subject anchor setting of a tracker config, as shown."""
+    return f"on, pairs within {mm:g} mm" if mm else "off"
+
+
 @track_group.command("run-persons")
 @click.option("--trial", "trial_id", required=True, help="Trial ID (prefix accepted).")
 @click.option(
@@ -972,6 +978,7 @@ def resolve_trial_objects(
 @click.option("--dot-proposals", "dot_proposals", is_flag=True, default=False, help="Also use the automatic dot-to-slot proposals, as in 'track run'.")
 @click.option("--proposal-set", "proposal_sets", multiple=True, help="Use the proposals of this set instead, as in 'track run'. Repeatable.")
 @click.option("--trace-steps", "trace_steps", nargs=2, type=int, default=None, metavar="FIRST LAST", help="Record the dot-assignment decision trace of tracker steps FIRST..LAST, each subject's slots with its own run.")
+@click.option("--cross-subject-anchors/--no-cross-subject-anchors", "anchors", default=None, help="Couple the subjects through anchors between their markers (the config's cross-person distance). Default: the config's own setting, but off when a subject is an object. The run's config records the effective setting.")
 @click.pass_context
 def cmd_run_persons(
     ctx: click.Context,
@@ -995,6 +1002,7 @@ def cmd_run_persons(
     dot_proposals: bool,
     proposal_sets: tuple[str, ...],
     trace_steps: tuple[int, int] | None,
+    anchors: bool | None,
 ) -> None:
     """Run the tracker for named persons and objects in a trial, resolved automatically.
 
@@ -1082,6 +1090,9 @@ def cmd_run_persons(
         config_id = resolve_default_tracker_config(
             conn, trial_id=trial_id, skeleton_ids=[r.skeleton_id for r in resolved]
         )
+
+    config_id, anchor_mm = run_anchor_config(conn, config_id, has_object=bool(object_specs), switch=anchors)
+    conn.commit()
 
     from posetrak.db.trial_sync import trial_effective_config
 
@@ -1197,6 +1208,7 @@ def cmd_run_persons(
     for r in resolved:
         click.echo(f"  {r.name}: sequence={r.sequence_id} skeleton={r.skeleton_id}", err=True)
     click.echo(f"Config:     {config_id}", err=True)
+    click.echo(f"Anchors:    {_anchor_text(anchor_mm)}", err=True)
     click.echo(f"Output dir: {out_path}", err=True)
     click.echo(f"Binary:     {binary_path}", err=True)
     click.echo("", err=True)
@@ -1320,12 +1332,16 @@ def cmd_show(ctx: click.Context, run_id: str) -> None:
         "FROM tracking_runs WHERE id = ?",
         (full_id,),
     ).fetchone()
+    if row is None:
+        conn.close()
+        fail(f"Tracking run '{full_id}' not found.")
+    anchor = conn.execute("SELECT cross_person_max_world_mm FROM tracker_configs WHERE id = ?",
+                          (row["tracker_config_id"],)).fetchone()
     conn.close()
 
-    if row is None:
-        fail(f"Tracking run '{full_id}' not found.")
-
-    print_record(dict(row), json_mode=ctx.obj["json_mode"])
+    record = dict(row)
+    record["cross_subject_anchors"] = _anchor_text(anchor[0] if anchor else None)
+    print_record(record, json_mode=ctx.obj["json_mode"])
 
 
 # ---------------------------------------------------------------------------

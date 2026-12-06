@@ -42,10 +42,23 @@ MAX_STEP_SKEW_S = 0.006
 SAMPLE_EVERY = 3
 
 
+def _dot_slots(conn: sqlite3.Connection, run_id: str, person_id: int) -> set[str]:
+    """Names of the dot slots of one subject of a run: the markers of the placement set it was asked
+    for, else of the sets that composed its skeleton. Empty when no set is known (a skeleton with no
+    placement set has no dot slots to tell from its other markers)."""
+    row = conn.execute("SELECT placement_set_id, skeleton_id FROM tracking_run_persons WHERE run_id=? AND person_id=?",
+                       (run_id, person_id)).fetchone()
+    if row is None:
+        row = conn.execute("SELECT NULL, skeleton_id FROM tracking_runs WHERE id=?", (run_id,)).fetchone()
+    sets = [row[0]] if row[0] else [r[0] for r in conn.execute(
+        "SELECT id FROM marker_placement_sets WHERE skeleton_id=?", (row[1],))]
+    return {r[0] for s in sets for r in conn.execute("SELECT marker_name FROM marker_placements WHERE set_id=?", (s,))}
+
+
 def samples(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth, run_prefix: str,
             person_id: int = 0):
-    """(index into *truth*, the marker that took the dot or None) of every sampled labelled frame the
-    run stepped at. *truth* are (camera, tracklet id, first frame, last frame, label) rows."""
+    """(index into *truth*, the dot slot that took the dot or None) of every sampled labelled frame the
+    run stepped at; only the slots of the subject's placement set can take one. *truth* are (camera, tracklet id, first frame, last frame, label) rows."""
     from app.setup.extrinsics_solver import _undistort_pts
 
     if not truth:
@@ -57,6 +70,8 @@ def samples(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth, r
     run = conn.execute("SELECT id, active_camera_ids, marker_names FROM tracking_runs WHERE id LIKE ?",
                        (run_prefix + "%",)).fetchone()
     cams, markers = json.loads(run["active_camera_ids"]), json.loads(run["marker_names"])
+    slots = _dot_slots(conn, run["id"], person_id)
+    is_slot = np.array([m in slots for m in markers]) if slots else np.ones(len(markers), bool)
     steps = [(r[0], r[1]) for r in conn.execute(
         "SELECT tracker_step, timestamp_s FROM tracking_results WHERE run_id=? AND person_id=? AND is_smoothed=0"
         " ORDER BY tracker_step", (run["id"], person_id))]
@@ -92,7 +107,7 @@ def samples(conn: sqlite3.Connection, shot_id: str, detection_run: str, truth, r
             distance = np.full(len(markers), 1e9)
             for u in _undistort_pts(np.array(near), states[cam]):
                 d = np.hypot(observed[ci, :, 0] - u[0], observed[ci, :, 1] - u[1])
-                distance = np.minimum(distance, np.where(np.isfinite(d) & (observed[ci, :, 5] == 1), d, 1e9))
+                distance = np.minimum(distance, np.where(np.isfinite(d) & (observed[ci, :, 5] == 1) & is_slot, d, 1e9))
             best = int(np.argmin(distance))
             yield index, markers[best] if distance[best] < MATCH_PX else None
 

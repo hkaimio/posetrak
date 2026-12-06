@@ -279,6 +279,57 @@ def marker_body_to_skeleton(obj: dict, marker_body_id: str, name: str, output: s
     click.echo(f"skeleton_id: {skeleton_id}")
 
 
+@marker_body_group.command("reframe")
+@click.argument("marker_body_id", metavar="ID_OR_PREFIX")
+@click.option("--name", required=True, help="Name of the new marker body (and of its skeletons).")
+@click.option("--planes", required=True, metavar="NAME,NAME",
+              help="Two coded markers: the new z is the line where their planes meet (n_first x n_second).")
+@click.option("--axis", required=True, metavar="DOT,DOT",
+              help="Two dots: the new y-z plane holds the direction from the first to the second.")
+@click.option("--skeleton", "skeletons", multiple=True, metavar="ID", help="Skeleton to re-express too.")
+@click.option("--placement-set", "sets", multiple=True, metavar="ID",
+              help="Placement set to re-express too (its base skeleton is re-expressed).")
+@click.option("--object", "object_id", default=None, metavar="ID",
+              help="Capture object to switch to the new body.")
+@click.option("--global", "global_registry", is_flag=True, default=False, help="Also store the body in the registry.")
+@click.pass_obj
+def marker_body_reframe(obj: dict, marker_body_id: str, name: str, planes: str, axis: str, skeletons: tuple,
+                        sets: tuple, object_id: str | None, global_registry: bool) -> None:
+    """Store a marker body in a new frame (z along the intersection of two marker planes, y along
+    an axis) as a new body, with skeletons and placement sets; nothing old is changed. Needs --session."""
+    from posetrak.markers.reframe import reframe_in_session
+
+    if not obj.get("session"):
+        raise click.UsageError("Specify --session.")
+    session = _open_session(obj["session"])
+    registry = _open_registry(obj) if global_registry else None
+    try:
+        body = _resolve_prefix(session, "marker_body_definitions", marker_body_id)
+        try:
+            res = reframe_in_session(
+                session, body, name, tuple(planes.split(",")), tuple(axis.split(",")),
+                skeleton_ids=[_resolve_prefix(session, "skeletons", s) for s in skeletons],
+                set_ids=[_resolve_prefix(session, "marker_placement_sets", s) for s in sets],
+                registry=registry,
+                object_id=_resolve_prefix(session, "capture_objects", object_id))
+        except (ValueError, KeyError) as exc:
+            raise click.ClickException(str(exc)) from exc
+    finally:
+        session.close()
+        if registry is not None:
+            registry.close()
+    f = res.report.frame
+    click.echo(f"angle between the normals: {res.report.normal_angle_deg:.3f} deg; axis off perpendicular to z: "
+               f"{res.report.axis_off_perpendicular_deg:.3f} deg")
+    click.echo(f"rotation (columns x', y', z' in old coordinates):\n{f.rotation}")
+    click.echo(f"origin (old coordinates): {f.origin}")
+    click.echo(f"marker_body_id: {res.body_id}")
+    for old, new in res.skeleton_ids.items():
+        click.echo(f"skeleton {old} -> {new}")
+    for old, new in res.set_ids.items():
+        click.echo(f"placement_set {old} -> {new}")
+
+
 _CALIBRATION_DEFAULTS = CalibrationOptions(marker_ids=[], reference_id="", marker_size=1.0)
 
 

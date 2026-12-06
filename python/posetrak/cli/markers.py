@@ -12,6 +12,11 @@ markers progress    Decisions made, per range and camera.
 markers carry       Copy the decisions of a review to a new detection run.
 markers import      Store an attachment set file as a placement set of a subject.
 markers export      Write a placement set as an attachment set file.
+markers calibrate   Find where a subject's markers sit on its skeleton, from dots and a pose run.
+markers sets        List the placement sets of a subject.
+markers show        The rows of one placement set and its unplaced clusters.
+markers edit        Accept, reject, lock, unlock, move or add slots: a new set.
+markers use         Make a set's skeleton the subject's default.
 markers freeze      Store the decisions of a range, or a truth file, as frozen truth.
 markers refit       Fit a new placement set from frozen truth.
 markers score       Score proposals or tracking runs against frozen truth.
@@ -30,7 +35,10 @@ from posetrak.cli._output import fail, print_record, print_table
 from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.markers.carry import MAX_PX, RESULTS, plan_carry, store_carry
 from posetrak.markers.evaluate import report
-from posetrak.markers.placements import export_attachment, import_attachment, load_set, newest_set
+from posetrak.markers.calibrate import calibrate_set
+from posetrak.markers.catalog import catalog_dir, load_marker_module
+from posetrak.markers.placements import (
+    edit_set, export_attachment, import_attachment, load_set, newest_set, use_set)
 from posetrak.markers.proposals import MAX_COST_PX, propose_from_sets
 from posetrak.markers.ranges import ROLES, RunClock, add_range, load_ranges, progress, resolve_proposal_set, shown_proposals
 from posetrak.markers.review import load_edits
@@ -380,3 +388,123 @@ def cmd_score(ctx, truth, subject, runs, proposals, details):
             if f["across"]:
                 top = sorted(f["across"].items(), key=lambda kv: -kv[1])[:10]
                 click.echo("  across subjects (given, truth): " + ", ".join(f"{a} for {b} {n}" for (a, b), n in top))
+
+
+@markers_group.command("calibrate")
+@click.option("--subject", required=True, help="Person or object, by id, name or id prefix.")
+@_dot_run
+@click.option("--pose-run", required=True, help="Tracking run whose poses place the bones.")
+@click.option("--seg-run", help="Segmentation whose mask the subject's dots must lie on; default: all dots count.")
+@click.option("--mask-label", type=int, help="The subject's label in the masks; default: as registered.")
+@click.option("--start", type=float, required=True, help="Seconds on the detection run's timing.")
+@click.option("--end", type=float, required=True)
+@click.option("--module", multiple=True, required=True,
+              help="Catalog module name (catalog/modules/NAME.marker-module.yaml); repeatable.")
+@click.option("--parent", help="Placement set to start from: its locked rows are kept.")
+@click.option("--include-locked", is_flag=True, help="Let the fit move locked slots too.")
+@click.option("--name", help="Name of the new set.")
+@click.pass_context
+def cmd_calibrate(ctx, subject, dot_run, pose_run, seg_run, mask_label, start, end, module, parent, include_locked, name):
+    """Calibrate a subject's marker placements and store them as a new set."""
+    conn, subject, dot_run, pose_run, seg_run, parent = _open(
+        ctx, ("capture_subjects", subject), ("detection_runs", dot_run), ("tracking_runs", pose_run),
+        ("seg_quality_runs", seg_run), ("marker_placement_sets", parent))
+    try:
+        modules = [load_marker_module((catalog_dir() / f"{m}.marker-module.yaml").read_text(encoding="utf-8"))
+                   for m in module]
+        set_id, rows = calibrate_set(conn, subject, dot_run, pose_run, start, end, modules, seg_run=seg_run,
+                                     mask_label=mask_label, parent_set=parent, include_locked=include_locked, name=name)
+    except (ValueError, KeyError, OSError, sqlite3.Error) as error:
+        fail(str(error))
+    if ctx.obj["json_mode"]:
+        click.echo(json.dumps({"placement_set": set_id, "slots": rows}))
+        return
+    print_table([{k: "-" if v is None else v for k, v in r.items()} for r in rows],
+                ["slot", "bone", "samples", "windows", "spread_mm", "confidence", "note"], json_mode=False)
+    click.echo(f"placement set {set_id}")
+
+
+@markers_group.command("sets")
+@click.option("--subject", required=True, help="Person or object, by id, name or id prefix.")
+@click.pass_context
+def cmd_sets(ctx, subject):
+    """The placement sets of a subject, newest first."""
+    conn, subject = _open(ctx, ("capture_subjects", subject))
+    rows = [dict(r) for r in conn.execute(
+        "SELECT s.id, s.name, s.origin, s.parent_id, s.created_at, s.skeleton_id,"
+        " (SELECT COUNT(*) FROM marker_placements p WHERE p.set_id=s.id) AS slots"
+        " FROM marker_placement_sets s WHERE s.subject_id=? ORDER BY s.created_at DESC, s.rowid DESC", (subject,))]
+    print_table(rows, ["id", "name", "origin", "parent_id", "slots", "created_at"], json_mode=ctx.obj["json_mode"])
+
+
+@markers_group.command("show")
+@click.argument("placement_set")
+@click.pass_context
+def cmd_show(ctx, placement_set):
+    """The rows of a placement set, and the clusters its calibration left unplaced."""
+    conn, set_id = _open(ctx, ("marker_placement_sets", placement_set))
+    head, rows = load_set(conn, set_id)
+    table = [{"slot": r.marker_name, "bone": r.parent_joint, "offset_mm": ", ".join(f"{1000 * v:.1f}" for v in r.offset),
+              "source": r.source, "review": r.review or "-", "locked": "yes" if r.locked else "",
+              "samples": r.n_samples if r.n_samples is not None else "-", "confidence": r.confidence or "-"}
+             for r in rows]
+    clusters = [dict(r) for r in conn.execute(
+        "SELECT cluster_idx, parent_joint, offset_x, offset_y, offset_z, n_samples, n_windows"
+        " FROM marker_unplaced_clusters WHERE set_id=? ORDER BY cluster_idx", (set_id,))]
+    if ctx.obj["json_mode"]:
+        click.echo(json.dumps({"set": head.__dict__, "slots": table, "unplaced_clusters": clusters}))
+        return
+    click.echo(f"{head.name} ({head.origin}, {head.created_at})")
+    print_table(table, ["slot", "bone", "offset_mm", "source", "review", "locked", "samples", "confidence"], json_mode=False)
+    if clusters:
+        click.echo("unplaced clusters:")
+        print_table(clusters, ["cluster_idx", "parent_joint", "offset_x", "offset_y", "offset_z", "n_samples", "n_windows"],
+                    json_mode=False)
+
+
+def _offset(text: str) -> tuple[str, tuple[float, float, float]]:
+    slot, _, value = text.partition("=")
+    parts = value.split(",")
+    if not slot or len(parts) != 3:
+        raise click.BadParameter("use SLOT=x,y,z (metres in the bone frame)")
+    return slot, tuple(float(v) for v in parts)
+
+
+@markers_group.command("edit")
+@click.argument("placement_set")
+@click.option("--accept", multiple=True, help="Slot to mark accepted; repeatable.")
+@click.option("--reject", multiple=True, help="Slot to mark rejected, out of the skeleton.")
+@click.option("--lock", multiple=True, help="Slot to lock.")
+@click.option("--unlock", multiple=True, help="Slot to unlock.")
+@click.option("--offset", multiple=True, help="SLOT=x,y,z: set the offset by hand (metres, bone frame); locks the slot.")
+@click.option("--add", multiple=True, help="SLOT=cluster:N: add a slot at an unplaced cluster of the set; locks it.")
+@click.option("--name", help="Name of the new set; default: the set's.")
+@click.pass_context
+def cmd_edit(ctx, placement_set, accept, reject, lock, unlock, offset, add, name):
+    """Write a new placement set with the changes made to the rows of SET."""
+    conn, set_id = _open(ctx, ("marker_placement_sets", placement_set))
+    try:
+        added = {}
+        for text in add:
+            slot, _, ref = text.partition("=cluster:")
+            if not slot or not ref.isdigit():
+                raise ValueError("use --add SLOT=cluster:N")
+            added[slot] = int(ref)
+        new_id = edit_set(conn, set_id, accept=accept, reject=reject, lock=lock, unlock=unlock,
+                          offsets=dict(_offset(o) for o in offset), add=added, name=name)
+    except (ValueError, KeyError, sqlite3.Error) as error:
+        fail(str(error))
+    print_record({"placement_set": new_id}, json_mode=ctx.obj["json_mode"])
+
+
+@markers_group.command("use")
+@click.argument("placement_set")
+@click.pass_context
+def cmd_use(ctx, placement_set):
+    """Make the skeleton of SET the default one of its subject."""
+    conn, set_id = _open(ctx, ("marker_placement_sets", placement_set))
+    try:
+        previous = use_set(conn, set_id)
+    except (ValueError, sqlite3.Error) as error:
+        fail(str(error))
+    print_record({"placement_set": set_id, "previous_default_skeleton": previous}, json_mode=ctx.obj["json_mode"])

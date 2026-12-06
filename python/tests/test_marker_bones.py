@@ -532,3 +532,10 @@ def test_likely_slots_lists_earlier_corrections_then_nearest():
     assert likely_slots("asis_R", "asis_R", edits, positions, n=3) == ["heel_R", "chest_R", "hip_R"]
     # a tracklet without a proposal or slot: what such tracklets were given before
     assert likely_slots(None, None, [(None, "sacrum"), ("asis_R", "hip_R")], positions) == ["sacrum"]
+
+
+def test_calibration_windows_overlap_and_a_short_range_is_one_window():
+    from posetrak.markers.calibrate import windows
+
+    assert windows(0, 12) == [(0, 6), (3, 9), (6, 12)]
+    assert windows(10, 14) == [(10, 14)]

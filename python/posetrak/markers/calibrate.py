@@ -20,7 +20,7 @@ are not told apart here: they come out as an unordered set for review.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -91,7 +91,7 @@ class CalibrationContext:
     states: dict[str, CamCalibState]
     sync_table: object
     svid_by_cam: dict[str, str]
-    masks: SubjectMasks
+    masks: SubjectMasks | _AnyMask
     pose: BodyPose
     slots: list[Slot]
     rest_bones: dict | None = None      # the skeleton's bones in its rest pose, upright (reference.rest_bones)
@@ -99,7 +99,7 @@ class CalibrationContext:
 
 
 def open_context(
-    conn: sqlite3.Connection, shot_id: str, detection_run_id: str, tracking_run_id: str, seg_run_id: str,
+    conn: sqlite3.Connection, shot_id: str, detection_run_id: str, tracking_run_id: str, seg_run_id: str | None,
     mask_label: int, modules: list[MarkerModule], mask_margin_px: float = 40.0,
 ) -> CalibrationContext:
     """Everything the per-window steps need, for one capture."""
@@ -113,7 +113,7 @@ def open_context(
             (shot_id,),
         )
     }
-    masks = SubjectMasks(conn, seg_run_id, mask_label, mask_margin_px, native)
+    masks = SubjectMasks(conn, seg_run_id, mask_label, mask_margin_px, native) if seg_run_id else _AnyMask()
     pose = BodyPose(conn, tracking_run_id)
     bones, frames = rest_bones(pose.layout, pose.layout.decode_state_blob(pose._blobs[0]))
     return CalibrationContext(
@@ -356,3 +356,127 @@ def assign_slots(ctx: CalibrationContext, fits: list[ChainFit], offset_tol_m: fl
             (others[0].cost - tests[name].cost) if others else 99.0,
         ))
     return sorted(placements, key=lambda p: p.slot), sorted(leftover, key=lambda c: -c.samples)
+
+
+class _AnyMask:
+    """Stands in for a subject mask when the calibration has no segmentation: every dot counts."""
+
+    revision = None
+
+    def contains(self, shot_video_id: str, frame: int, x: float, y: float) -> bool:
+        return True
+
+
+def windows(t0: float, t1: float, length_s: float = 6.0, stride_s: float = 3.0) -> list[tuple[float, float]]:
+    """Overlapping windows of the range; one window if the range is shorter than *length_s*."""
+    out, t = [], t0
+    while t + length_s <= t1 + 1e-9:
+        out.append((t, t + length_s))
+        t += stride_s
+    return out or [(t0, t1)]
+
+
+def _normal(ctx: CalibrationContext, slot: Slot, joint: str, offset: np.ndarray) -> tuple[float, float, float] | None:
+    """The slot's outward normal in its bone's frame: the catalog's, else the direction from the bone's
+    axis, if the marker is far enough from it for that to mean anything."""
+    nominal = nominal_placement(ctx, slot)[1] if slot.parent_joint == joint else None
+    if nominal is None:
+        across = np.array([offset[0], 0.0, offset[2]])      # a bone runs along its local y
+        if np.linalg.norm(across) < 0.015:
+            return None
+        nominal = across
+    return tuple(round(float(v), 3) for v in nominal / np.linalg.norm(nominal))
+
+
+def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str, pose_run: str, t0: float,
+                  t1: float, modules: list[MarkerModule], *, seg_run: str | None = None,
+                  mask_label: int | None = None, parent_set: str | None = None, include_locked: bool = False,
+                  name: str | None = None, window_s: float = 6.0, stride_s: float = 3.0) -> tuple[str, list[dict]]:
+    """Find where the subject's markers sit on its skeleton and store the result as a placement set.
+
+    The dot tracklets of each window are grouped into markers, tested against the slots of
+    *modules* and matched to them one to one (see :func:`assign_slots`). Rows of *parent_set* that
+    are locked are copied; what the dots say about them goes to ``locked_disagreement_m``, and
+    moves them only with *include_locked*. Clusters no slot took are stored beside the set.
+
+    Returns the set's id and a report row per slot (``slot``, ``bone``, ``samples``, ``windows``,
+    ``spread_mm``, ``confidence``, ``note``) followed by one per unplaced cluster.
+
+    Raises
+    ------
+    ValueError
+        For a pose run on other bones than the base skeleton, a missing mask label, or no marker found.
+    """
+    from posetrak.markers import placements
+    from posetrak.markers.attachment import confidence
+    from posetrak.markers.naming import direction_penalty
+    from posetrak.markers.truth import capture_of
+
+    if not t1 > t0:
+        raise ValueError(f"the range must end after it starts ({t0:g} - {t1:g} s)")
+    capture = capture_of(conn, detection_run)
+    if not conn.execute("SELECT 1 FROM capture_subjects WHERE id=? AND capture_id=?", (subject_id, capture)).fetchone():
+        raise ValueError("the detection run is of another capture than the subject")
+    pose_skeleton = conn.execute(
+        "SELECT COALESCE(p.skeleton_id, r.skeleton_id) FROM tracking_runs r LEFT JOIN tracking_run_persons p"
+        " ON p.run_id=r.id AND p.subject_id=? WHERE r.id=?", (subject_id, pose_run)).fetchone()
+    if pose_skeleton is None:
+        raise ValueError(f"the session has no tracking run {pose_run}")
+    parent_rows: list[placements.Row] = []
+    if parent_set is None:
+        base = placements.base_of(conn, pose_skeleton[0], subject_id)
+    else:
+        head, parent_rows = placements.load_set(conn, parent_set)
+        if head.subject_id != subject_id:
+            raise ValueError("the parent set is of another subject")
+        base = head.base_skeleton_id
+    if not placements.same_bones(conn, pose_skeleton[0], base):
+        raise ValueError("the pose run is on other bones than the base skeleton")
+    if seg_run is not None and mask_label is None:
+        from posetrak.db.manage_subject import label_for_subject_in_run
+        mask_label = label_for_subject_in_run(conn, seg_run, subject_id)
+        if mask_label is None:
+            raise ValueError("the subject has no mask label in the segmentation: give one")
+
+    ctx = open_context(conn, capture, detection_run, pose_run, seg_run, mask_label or 0, modules)
+    tracks = [t for t0_, t1_ in windows(t0, t1, window_s, stride_s) for t in window_tracks(ctx, t0_, t1_)]
+    found, leftover = assign_slots(
+        ctx, fit_tracks(ctx, tracks), extra_cost=lambda slot, joint, offset: direction_penalty(ctx.pose, slot, joint, offset))
+
+    slots = {s.name: s for s in ctx.slots}
+    locked = {r.marker_name: r for r in parent_rows if r.locked}
+    rows, report = [], []
+    for p in found:
+        old = locked.get(p.slot)
+        offset = tuple(float(v) for v in p.offset)
+        if old is not None and not include_locked:
+            gap = float(np.linalg.norm(np.asarray(offset) - np.asarray(old.offset)))
+            rows.append(replace(old, locked_disagreement_m=gap if old.parent_joint == p.joint else None))
+            report.append({"slot": p.slot, "bone": old.parent_joint, "samples": p.samples, "windows": p.chains,
+                           "spread_mm": round(1000 * p.spread_m, 1), "confidence": confidence(p),
+                           "note": f"locked; fit is {1000 * gap:.0f} mm away"})
+            continue
+        rows.append(placements.Row(
+            marker_name=p.slot, parent_joint=p.joint, offset=offset, normal=_normal(ctx, slots[p.slot], p.joint, p.offset),
+            source="fitted", fit_method="window", locked=old is not None, n_samples=p.samples, n_windows=p.chains,
+            spread_m=p.spread_m, runner_up=p.runner_up, runner_up_margin=p.runner_up_margin, confidence=confidence(p)))
+        report.append({"slot": p.slot, "bone": p.joint, "samples": p.samples, "windows": p.chains,
+                       "spread_mm": round(1000 * p.spread_m, 1), "confidence": confidence(p), "note": ""})
+    placed = {r.marker_name for r in rows}
+    rows += [r for n, r in locked.items() if n not in placed]
+    if not rows:
+        raise ValueError("no marker found in the range")
+    set_id = placements.write_set(conn, subject_id, "calibrate", base, rows, name=name or "calibration",
+                                  parent_id=parent_set, pose_run_id=pose_run, detection_run_id=detection_run,
+                                  time_range=(t0, t1))
+    with conn:
+        if seg_run is not None:
+            conn.execute("UPDATE marker_placement_sets SET seg_quality_run_id=?, seg_revision=? WHERE id=?",
+                         (seg_run, ctx.masks.revision, set_id))
+        conn.executemany(
+            "INSERT INTO marker_unplaced_clusters (set_id, cluster_idx, parent_joint, offset_x, offset_y, offset_z,"
+            " n_samples, n_windows) VALUES (?,?,?,?,?,?,?,?)",
+            [(set_id, i, c.joint, *map(float, c.offset), c.samples, len(c.windows)) for i, c in enumerate(leftover)])
+    report += [{"slot": f"cluster:{i}", "bone": c.joint, "samples": c.samples, "windows": len(c.windows),
+                "spread_mm": None, "confidence": None, "note": "unplaced"} for i, c in enumerate(leftover)]
+    return set_id, report

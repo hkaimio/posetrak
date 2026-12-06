@@ -771,7 +771,7 @@ or id, repeatable where a command works on several.
 | `markers use SET` | | the subject's default skeleton |
 | `detect check` | `--capture`, `--sync`, `--camera...`, `--time...`, `[--start/--end \| --trial]`, dot settings as for `detect run`, `[--point x,y]`, `[--compare-run RUN]` (supplies settings, range, capture and sync), `[--dot-veto-unchanged/--dot-veto-any-bright]` | candidates and rejections with reasons; with `--point` why the dot is missed and which setting lets it pass; labelled dots kept and lost |
 | `markers carry` | `--from-run`, `--to-run`, `--trial`, `[--max-px]`, `[--dry-run]` | carried, joined, divided, lost per camera; the joined and lost ones with time |
-| `seg from-pose` | `--pose-run`, `--subject`, `--start`, `--end` | segmentation run seeded at the tracked limbs |
+| `seg from-pose` | `--subject`..., `--pose-run`... (one per subject), `--start`, `--end`, `[--trial] [--name] [--seed-every S] [--skip-camera]...` | segmentation run seeded at the tracked poses: one label per subject (its registry label), each camera seeded by SAM2 clicks at the projected bones of a person and along the marker axis of an object, propagated by Cutie, reseeded every `--seed-every` s (default 5); run id |
 
 Scoring a held-out range: make range B a score range before reviewing it; refit on learn ranges;
 `propose` over A and B with the new set; review B; freeze B; track with `--proposal-set` and no

@@ -603,3 +603,52 @@ def test_a_decision_does_not_wait_for_the_outlines_which_follow_in_a_worker(view
     release.set()
     view.wait_empties()
     assert not view.aids.stale() and any(s.slot == "p" and s.first_frame <= 50 <= s.last_frame for s in view.aids.empties("b"))
+
+
+def test_the_width_decoded_while_playing_follows_the_panes_within_the_floor_and_the_cap():
+    assert dot_view.play_width([]) == dot_view.PLAY_WIDTH                     # nothing shown yet: the person view's width
+    assert dot_view.play_width([300, 700]) == dot_view.PLAY_WIDTH             # small panes: the floor
+    assert dot_view.play_width([300, 1446]) == 1446                           # the widest pane, one picture pixel per widget pixel
+    assert dot_view.play_width([9000]) == dot_view.PLAY_WIDTH_MAX             # a deep zoom asks for no more than playback can decode
+
+
+def test_a_pane_wants_the_width_that_shows_what_it_draws_pixel_for_pixel(view):
+    pane = view.frame.panes[view.camera]
+    pane.resize(600, 400)
+    assert pane.wanted_width() == 600                                         # the whole 1920 px frame across 600 px
+    pane.set_view(960.0, 540.0, 480.0)                                        # a quarter of the frame across the pane
+    assert pane.wanted_width() == 2400
+
+
+def test_playing_decodes_narrower_images_and_pausing_asks_again_for_the_whole_resolution(app, monkeypatch):  # noqa: F811
+    class Narrowing(Frames):
+        def __init__(self, cameras):
+            super().__init__(cameras)
+            self.widths, self.requested = [], []
+
+        def set_max_width(self, width):
+            self.widths.append(width)
+
+        def request(self, svid, frame):
+            self.requested.append((self.widths[-1] if self.widths else None, frame))
+            return True
+
+    monkeypatch.setattr(dot_view, "FrameService", Narrowing)
+    w = dot_view.DotView(Data())
+    w.resize(1500, 900)
+    w.show()
+    _wait_refit(w)
+    service = w.service
+    w._time(1.0)
+    service.widths.clear()
+    service.requested.clear()
+    w.toggle_play_on()
+    QTest.qWait(150)
+    assert service.widths and all(dot_view.PLAY_WIDTH <= x <= dot_view.PLAY_WIDTH_MAX for x in service.widths)
+    w.toggle_play_on()
+    assert service.widths[-1] is None                                          # whole frames again
+    shown = w.data.frame_at(w.camera, w.sheet.playhead)
+    assert service.requested[-1] == (None, shown)                              # the time shown is asked for after the limit is lifted
+    assert not w.frame.playing
+    w.confirm_close = lambda: True
+    w.close()

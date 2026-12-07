@@ -238,6 +238,20 @@ TEST_CASE("predict_step()+update_step() matches track_frame() frame-for-frame",
     REQUIRE(via_track_frame.covariance().isApprox(via_split.covariance(), tol));
 }
 
+TEST_CASE("enable_smoothing() rejects an unknown smoother_limits before tracking",
+          "[tracker][predict_update_split]") {
+    auto fx = make_articulated_fixture(2);
+    auto config = make_fixture_config();
+    config.smoother_limits = "soft";
+    Tracker tracker(std::make_shared<const Skeleton>(fx.skeleton), fx.camera_map, config);
+    REQUIRE_THROWS_AS(tracker.enable_smoothing(true), std::runtime_error);
+    for (char const* ok : {"off", "clamp", "project"}) {
+        config.smoother_limits = ok;
+        Tracker valid(std::make_shared<const Skeleton>(fx.skeleton), fx.camera_map, config);
+        REQUIRE_NOTHROW(valid.enable_smoothing(true));
+    }
+}
+
 TEST_CASE("update_step() throws when called without a preceding predict_step()",
           "[tracker][predict_update_split]") {
     auto fx = make_articulated_fixture(2);

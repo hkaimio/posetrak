@@ -241,7 +241,7 @@ static void create_fixture_db() {
             person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
             object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
             object_corner_noise_std REAL, object_corner_outlier_threshold REAL,
-            hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL
+            hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT
         );
     )");
 
@@ -459,11 +459,12 @@ static void create_fixture_db() {
              "VALUES ('tc_win','window','2024-01-01',120.0,1,'window',1.5,0.5,0.4,0.1,2,'[3,4]',"
              "1,8,0.6,0.3,2.5,'body,feet','body,hands',0.7,0.06);");
 
-    exec_sql(db,
-             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,person_dot_noise_std,"
-             "object_dot_gate_mahalanobis,object_dot_outlier_threshold,object_corner_noise_std,"
-             "object_corner_outlier_threshold,hand_wrist_min_confidence) "
-             "VALUES ('tc_dots','per kind','2024-01-01',120.0,3.0,1.0,20.0,4.0,15.0,3.5);");
+    exec_sql(
+        db,
+        "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,person_dot_noise_std,"
+        "object_dot_gate_mahalanobis,object_dot_outlier_threshold,object_corner_noise_std,"
+        "object_corner_outlier_threshold,hand_wrist_min_confidence,smoother_limits) "
+        "VALUES ('tc_dots','per kind','2024-01-01',120.0,3.0,1.0,20.0,4.0,15.0,3.5,'project');");
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,object_dot_noise_std) "
              "VALUES ('tc_bad_dots','zero noise','2024-01-01',120.0,0.0);");
@@ -1040,6 +1041,8 @@ TEST_CASE("SessionReader load_tracker_config reads the dot settings of each subj
     REQUIRE(config.object_corner_outlier_threshold == 15.0);
     REQUIRE(config.hand_wrist_min_confidence == 3.5);
     REQUIRE(plain.hand_wrist_min_confidence == 0.0);
+    REQUIRE(config.smoother_limits == "project");
+    REQUIRE(plain.smoother_limits == "off");
     REQUIRE_FALSE(plain.object_corner_noise_std.has_value());
     REQUIRE_FALSE(plain.object_corner_outlier_threshold.has_value());
 

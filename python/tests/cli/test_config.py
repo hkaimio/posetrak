@@ -161,6 +161,27 @@ class TestConfigRefreshBaselineSkeletons:
         conn.close()
 
 
+def test_edit_sets_and_show_prints_smoother_limits(cli_runner: CliRunner, session_db_path: Path) -> None:
+    conn = sqlite3.connect(session_db_path)
+    seed_baseline_tracker_config(conn)
+    conn.close()
+    session = ["--session", str(session_db_path)]
+
+    def show(config_id: str) -> str:
+        result = cli_runner.invoke(main, [*session, "config", "show", config_id])
+        assert result.exit_code == 0, result.output
+        return next(line for line in result.output.splitlines() if "smoother_limits" in line).split()[-1]
+
+    assert show(BASELINE_CONFIG_ID) == "project"
+    result = cli_runner.invoke(main, [*session, "config", "edit", "--id", BASELINE_CONFIG_ID,
+                                      "--smoother-limits", "off", "--name", "no-limits"])
+    assert result.exit_code == 0, result.output
+    assert show("no-limits") == "off"
+    bad = cli_runner.invoke(main, [*session, "config", "edit", "--id", BASELINE_CONFIG_ID,
+                                   "--smoother-limits", "soft"])
+    assert bad.exit_code != 0
+
+
 def test_edit_sets_and_show_prints_the_hand_wrist_minimum(cli_runner: CliRunner, session_db_path: Path) -> None:
     conn = sqlite3.connect(session_db_path)
     seed_baseline_tracker_config(conn)

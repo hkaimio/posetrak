@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -1255,6 +1256,18 @@ void Tracker::release_smoother_cache() {
 }
 
 void Tracker::enable_smoothing(bool enable) {
+    // Checked before tracking so that a misspelt value fails before the forward pass runs.
+    std::string const& limits = config_.smoother_limits;
+    if (limits == "off") {
+        smoother_limits_ = SmootherLimits::Off;
+    } else if (limits == "clamp") {
+        smoother_limits_ = SmootherLimits::Clamp;
+    } else if (limits == "project") {
+        smoother_limits_ = SmootherLimits::Project;
+    } else {
+        throw std::runtime_error("smoother_limits must be off, clamp or project, not '" + limits +
+                                 "'");
+    }
     smoothing_enabled_ = enable;
     if (!enable) {
         smoother_cache_.clear();
@@ -1271,7 +1284,7 @@ std::vector<SmoothedFrame> Tracker::smooth() const {
         throw std::runtime_error("Tracker::smooth(): no frames tracked yet.");
     }
     RTSSmoother smoother(ukf_->layout());
-    return smoother.smooth(smoother_cache_);
+    return smoother.smooth(smoother_cache_, smoother_limits_);
 }
 
 // ─── Per-marker anchor uncertainty (error-improvements Phase 5, Stage 3) ──────

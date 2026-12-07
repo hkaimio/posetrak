@@ -69,7 +69,7 @@ def test_migration_marks_existing_segmentations_as_video_index(tmp_path, has_col
     conn.commit()
     conn.close()
     conn = open_session(tmp_path / "s.db")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 97
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 98
     assert sr.identity_refusal(conn, "old", VIDEO) is None
     assert "video frame index" in sr.identity_refusal(conn, "old", NATIVE)
     with pytest.raises(sqlite3.IntegrityError):

@@ -737,6 +737,39 @@ def test_an_older_database_gains_smoother_limits_off(tmp_path: Path, kind: str, 
     conn.close()
 
 
+@pytest.mark.parametrize("kind, old", [("session", 97), ("registry", 27)])
+def test_an_older_database_gains_explain_none(tmp_path: Path, kind: str, old: int) -> None:
+    from posetrak.db.db import create_registry, create_session, open_registry, open_session
+
+    create, reopen = ((create_session, open_session) if kind == "session"
+                      else (create_registry, open_registry))
+    path = tmp_path / "old.db"
+    conn = create(path)
+    seed_baseline_tracker_config(conn)
+    kept = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)") if r[1] != "explain")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"CREATE TABLE older AS SELECT {kept} FROM tracker_configs")
+    conn.execute("DROP TABLE tracker_configs")
+    conn.execute("ALTER TABLE older RENAME TO tracker_configs")
+    conn.execute(f"PRAGMA user_version = {old}")
+    conn.commit()
+    conn.close()
+
+    conn = reopen(path)
+    query = "SELECT explain FROM tracker_configs WHERE id = ?"
+    assert conn.execute(query, (BASELINE_CONFIG_ID,)).fetchone()[0] is None   # NULL = none: runs reproduce
+    child = edit_config(conn, BASELINE_CONFIG_ID, explain="dots")
+    assert conn.execute(query, (edit_config(conn, child, outlier_threshold=5.0),)).fetchone()[0] == "dots"
+    conn.close()
+
+
+def test_a_new_baseline_config_explains_nothing(session_db: sqlite3.Connection) -> None:
+    seed_baseline_tracker_config(session_db)
+    assert session_db.execute("SELECT explain FROM tracker_configs WHERE id = ?",
+                              (BASELINE_CONFIG_ID,)).fetchone()[0] is None
+
+
 def test_a_new_baseline_config_smooths_with_projected_limits(session_db: sqlite3.Connection) -> None:
     seed_baseline_tracker_config(session_db)
     value = session_db.execute("SELECT smoother_limits FROM tracker_configs WHERE id = ?",

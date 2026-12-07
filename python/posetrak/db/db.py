@@ -33,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 27
+REGISTRY_SCHEMA_VERSION: Final[int] = 28
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 97
+SESSION_SCHEMA_VERSION: Final[int] = 98
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -489,6 +489,9 @@ def open_registry(
         actual = 26
     if actual == 26:
         _migrate_registry_v26_to_v27(conn)
+        actual = 27
+    if actual == 27:
+        _migrate_registry_v27_to_v28(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1201,6 +1204,26 @@ def _migrate_registry_v26_to_v27(conn: sqlite3.Connection) -> None:
     """
     _add_missing_columns(conn, "tracker_configs", [("smoother_limits", "TEXT")])
     _set_schema_version(conn, 27)
+    conn.commit()
+
+
+def _migrate_registry_v27_to_v28(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 27 to 28.
+
+    v28 adds tracker_configs.explain (mirroring session v97->v98).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("explain", "TEXT")])
+    _set_schema_version(conn, 28)
+    conn.commit()
+
+
+def _migrate_session_v97_to_v98(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 97 to 98.
+
+    v98 adds tracker_configs.explain. A configuration from before keeps NULL (no explanations).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("explain", "TEXT")])
+    _set_schema_version(conn, 98)
     conn.commit()
 
 
@@ -3465,6 +3488,9 @@ def open_session(
         actual = 96
     if actual == 96:
         _migrate_session_v96_to_v97(conn)
+        actual = 97
+    if actual == 97:
+        _migrate_session_v97_to_v98(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

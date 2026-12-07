@@ -17,6 +17,10 @@ from __future__ import annotations
 import json
 import sys
 
+import click
+
+from posetrak.tracker.explain import parse_explain
+
 
 def abbrev_id(uuid_str: str | None) -> str:
     """Return the first 8 characters of a UUID followed by an ellipsis."""
@@ -138,3 +142,11 @@ def _get(row, key: str):
         return row[key]
     except (KeyError, IndexError):
         return None
+
+
+def explain_option(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
+    """Click callback: the canonical topic list of ``--explain``, refused before anything starts if a topic is unknown."""
+    try:
+        return parse_explain(value)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc)) from exc

@@ -331,6 +331,35 @@ class TestTrackRun:
 
     @patch("posetrak.cli.track.run_tracker")
     @patch("posetrak.cli.track.default_binary_path")
+    def test_run_records_the_explain_topics_and_refuses_an_unknown_one(
+        self, mock_bin, mock_run, seeded_session_db_path: Path, tmp_path: Path
+    ) -> None:
+        from posetrak.tracker.runner import TrackerResult
+        mock_bin.return_value = tmp_path / "fake"
+        (tmp_path / "fake").touch()
+        mock_run.return_value = TrackerResult(exit_code=0, run_id=generate_id())
+        seq_id, skel_id = _seed_run_prerequisites(seeded_session_db_path)
+        base = ["track", "run", "--sequence", seq_id, "--skeleton", skel_id, "--output-dir", str(tmp_path / "out")]
+
+        def stored() -> object:
+            conn = sqlite3.connect(str(seeded_session_db_path))
+            try:
+                return conn.execute("SELECT explain FROM tracker_configs WHERE name = 'cli-run' "
+                                    "ORDER BY created_at DESC LIMIT 1").fetchone()[0]
+            finally:
+                conn.close()
+
+        assert _invoke(base, seeded_session_db_path).exit_code == 0
+        assert stored() is None   # default: no explanations
+        assert _invoke([*base, "--explain", "all"], seeded_session_db_path).exit_code == 0
+        assert stored() == "dots"
+        mock_run.reset_mock()
+        bad = _invoke([*base, "--explain", "dots,hands"], seeded_session_db_path)
+        assert bad.exit_code != 0 and "known topics: all, dots" in bad.output
+        mock_run.assert_not_called()
+
+    @patch("posetrak.cli.track.run_tracker")
+    @patch("posetrak.cli.track.default_binary_path")
     def test_run_with_the_windowed_choice_records_it_and_hands_the_model_to_the_binary(
         self, mock_bin, mock_run, seeded_session_db_path: Path, tmp_path: Path
     ) -> None:

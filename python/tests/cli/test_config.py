@@ -182,6 +182,27 @@ def test_edit_sets_and_show_prints_smoother_limits(cli_runner: CliRunner, sessio
     assert bad.exit_code != 0
 
 
+def test_edit_sets_and_show_prints_explain(cli_runner: CliRunner, session_db_path: Path) -> None:
+    conn = sqlite3.connect(session_db_path)
+    seed_baseline_tracker_config(conn)
+    conn.close()
+    session = ["--session", str(session_db_path)]
+
+    def show(config_id: str) -> str:
+        result = cli_runner.invoke(main, [*session, "config", "show", config_id])
+        assert result.exit_code == 0, result.output
+        return next(line for line in result.output.splitlines() if line.startswith("explain")).split()[-1]
+
+    assert show(BASELINE_CONFIG_ID) == "none"
+    result = cli_runner.invoke(main, [*session, "config", "edit", "--id", BASELINE_CONFIG_ID,
+                                      "--explain", "all", "--name", "explained"])
+    assert result.exit_code == 0, result.output
+    assert show("explained") == "dots"   # all is stored as the topics it stands for
+    bad = cli_runner.invoke(main, [*session, "config", "edit", "--id", BASELINE_CONFIG_ID, "--explain", "hands"])
+    assert bad.exit_code != 0
+    assert "known topics: all, dots" in bad.output
+
+
 def test_edit_sets_and_show_prints_the_hand_wrist_minimum(cli_runner: CliRunner, session_db_path: Path) -> None:
     conn = sqlite3.connect(session_db_path)
     seed_baseline_tracker_config(conn)

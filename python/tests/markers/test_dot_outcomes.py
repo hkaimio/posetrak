@@ -33,4 +33,4 @@ def test_describe_summarises_a_tracklet(tmp_path):
         "assigned 11 %")
     assert dot_outcomes.describe(conn, "r", "b", 8) == "no slot 100 %"
     assert dot_outcomes.describe(conn, "r", "b", 99) == "the run never offered this tracklet to its dot assignment"
-    assert dot_outcomes.describe(conn, "old", "b", 7) == "this run did not record dot outcomes"
+    assert dot_outcomes.describe(conn, "old", "b", 7) == "not recorded; run with --explain dots"

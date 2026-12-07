@@ -672,9 +672,10 @@ CREATE INDEX IF NOT EXISTS idx_tracking_assignment_trace_lookup
     ON tracking_assignment_trace (run_id, person_id, tracker_step);
 
 -- What the dot assignment did with each dot candidate of a tracking run: one row per candidate, camera and
--- tracker step, written by posetrak-tracker for every run with dot slots (switched off by --no-dot-outcomes).
--- It is the per-candidate summary of what tracking_assignment_trace holds per (candidate, slot) pair, so it is
--- small enough to keep always. Keypoint candidates are not recorded. Written once per run and subject:
+-- tracker step, written by posetrak-tracker for a run whose explain topics (tracker_configs.explain) include
+-- 'dots' and that has dot slots. It is the per-candidate summary of what tracking_assignment_trace holds per
+-- (candidate, slot) pair; it is large (about 100 MB per minute of tracking), hence opt-in. Keypoint candidates
+-- are not recorded. Written once per run and subject:
 -- a candidate that two subjects of a joint run may claim is recorded with the subject it was assigned to, else
 -- with the subject of its cheapest slot.
 CREATE TABLE IF NOT EXISTS tracking_dot_outcomes (

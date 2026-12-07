@@ -273,8 +273,17 @@ repeated, each tracklet takes the newest of the named sets that lists it, and pi
 newer pass therefore replaces older proposals over its own range only, also when it used older
 placements.
 
-`tracking_dot_outcomes`, written by the tracker for runs with dot slots (`--no-dot-outcomes` leaves it
-out), one row per dot candidate, camera and step: `run_id`, `tracker_step`, `camera_idx`,
+**Explanation topics.** Tables that explain a run's decisions are large (the dot outcomes below are about
+100 MB per minute of tracking and add 2.5 % to the run time), so a run writes them only for the topics
+named in its tracker config: `tracker_configs.explain`, a comma list (`all` = every topic, NULL = none),
+the TOML key `tracking.explain`, `posetrak track run|run-persons --explain TOPICS`, `posetrak config edit
+--explain TOPICS` and the tracker's own `--explain`. An unknown topic is refused before tracking, with
+the known topics listed. A topic is one registration: its name in `kExplainTopics`
+(`cpp/include/posetrak/core/explain.hpp`) and in `TOPICS` (`posetrak.tracker.explain`), its table writer
+in the tracker under `explain.has("<name>")`, and its reader, which says `not recorded; run with
+--explain <name>` for a run with no rows rather than an empty result. The only topic now is `dots`.
+
+`tracking_dot_outcomes`, written by the tracker for runs with dot slots and the `dots` topic, one row per dot candidate, camera and step: `run_id`, `tracker_step`, `camera_idx`,
 `candidate_row`, `tracklet_id`, `video_frame`, `x`, `y` (undistorted px), `outcome`, `person_id`,
 `marker_idx`, `mahal_cost`, `excluded_by`. The outcomes: `assigned` (won a slot); `slot_taken` (within
 the gate of a slot that the solve gave to another candidate, or the candidate to another slot);

@@ -8,6 +8,7 @@
 
 #include <toml++/toml.h>
 
+#include "posetrak/core/explain.hpp"
 #include <fstream>
 #include <stdexcept>
 
@@ -195,6 +196,7 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
         result.edited_kp_noise_std = tracking["edited_kp_noise_std"].value_or(0.0);
         result.hand_wrist_min_confidence = tracking["hand_wrist_min_confidence"].value_or(0.0);
         result.smoother_limits = tracking["smoother_limits"].value_or(std::string("off"));
+        result.explain = tracking["explain"].value_or(std::string());
 
         if (auto names = tracking["confidence_threshold_marker_names"].as_array()) {
             for (auto&& elem : *names) {
@@ -254,6 +256,7 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
 }
 
 void TrackerAppConfig::validate() const {
+    (void)ExplainTopics::parse(explain);  // refuse an unknown topic before tracking
     // Check required files exist
     if (!std::filesystem::exists(skeleton_path)) {
         throw std::runtime_error(

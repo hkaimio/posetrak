@@ -499,6 +499,34 @@ def test_selecting_a_bar_centres_a_zoomed_crop_on_the_dot_only_when_it_is_not_in
     assert pane.view == [xy[0] + 20, xy[1] + 10, 300.0]
 
 
+def test_reveal_right_after_a_focus_change_does_not_centre_the_view_on_the_frame(view):
+    _wait_refit(view)
+    cams = list(view.frame.panes)
+    other = next(c for c in cams if c != view.camera)
+    tr = view.data.tracklets[view.camera][2]
+    view._time(1.0)
+    xy = dot_view.nearest_position(tr, view.data.frame_at(view.camera, 1.0))
+    pane = view.frame.panes[view.camera]
+    pane.set_view(xy[0] + 800, xy[1], 300.0)
+    view.frame.set_focus(other)                           # the panes change layout; sizes are stale
+    view.frame.set_focus(view.camera)
+    view.frame.reveal(view.camera, 1.0, tr)
+    assert pane.view[2] == 300.0 and abs(pane.view[0] - xy[0]) < 1 and abs(pane.view[1] - xy[1]) < 1
+
+
+def test_a_pane_without_a_size_or_a_view_larger_than_the_frame_is_never_moved(view):
+    _wait_refit(view)
+    pane = view.frame.panes[view.camera]
+    pane.set_view(500.0, 400.0, 300.0)
+    pane.setMinimumSize(0, 0)
+    pane.resize(0, 0)
+    assert pane.ensure_visible((1500.0, 900.0)) is False and pane.view == [500.0, 400.0, 300.0]
+    pane.resize(200, 20000)                               # taller than the frame: kept, not centred
+    pane.view = [500.0, 400.0, 300.0]
+    pane.ensure_visible((1500.0, 900.0))
+    assert pane.view == [500.0, 400.0, 300.0]
+
+
 def test_panning_stops_at_the_frame_edge_with_the_zoom_unchanged(view):
     pane = view.frame.panes[view.camera]
     pane.resize(400, 225)

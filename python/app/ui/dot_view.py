@@ -94,7 +94,7 @@ from PySide6.QtWidgets import (
 
 from app.pose.frame_service import FrameService
 from app.setup.policy_scrub import PLAY_WIDTH
-from app.ui.timeline_nav import STEP_FRAMES, slid_into_extent, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
+from app.ui.timeline_nav import PAN_MARGIN, STEP_FRAMES, slid_into_extent, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
 from app.ui.dot_timeline import (
     CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
     DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, TimeStrip, Tracklet,
@@ -492,7 +492,11 @@ class CameraPane(QWidget):
         """The view [cx, cy, across] moved, never resized, so that it leaves the frame by at most the pan
         margin: panning stops at the edge with a black margin."""
         _, _, _, sx, sy, sw, sh = got
-        h = across * self.height() / max(self.width(), 1)
+        if self.width() < 2 or self.height() < 2:
+            return list(self.view or (cx, cy, across))      # not laid out: its aspect ratio is unknown
+        h = across * self.height() / self.width()
+        if across > sw * (1 + 2 * PAN_MARGIN) or h > sh * (1 + 2 * PAN_MARGIN):
+            return list(self.view or (cx, cy, across))      # does not fit the frame: centring would only jump
         x0, y0, x1, y1 = slid_into_extent((cx - across / 2, cy - h / 2, cx + across / 2, cy + h / 2),
                                           (sx, sy, sx + sw, sy + sh))
         return [(x0 + x1) / 2, (y0 + y1) / 2, across]
@@ -527,7 +531,7 @@ class CameraPane(QWidget):
         """Centre a zoomed view on *xy* (source pixels), with the zoom as it is, unless *xy* is inside the
         view already; True if the view moved. A view of the whole frame shows every point."""
         got = self._frame()
-        if self.view is None or got is None:
+        if self.view is None or got is None or self.width() < 2 or self.height() < 2:
             return False
         cx, cy, across = self.view
         half_w, half_h = across / 2 * (1 - 2 * inset), across / 2 * self.height() / max(self.width(), 1) * (1 - 2 * inset)
@@ -731,6 +735,8 @@ class CameraGrid(QWidget):
         meets it, where that camera is zoomed and shows neither."""
         if selection is None:
             return
+        if self.layout() is not None:
+            self.layout().activate()        # panes moved by set_focus get their new size before it is read
         frame = self.data.frame_at(camera, t)
         meeting = self.aids.meets(selection, frame, camera)
         for cam, pane in self.panes.items():

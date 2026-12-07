@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""dot_run.py — reflective-dot detection settings, and the runs and frame checks made from them.
+
+``detect run --type dots`` and the detection dialog build a run from the same option values
+through :func:`build_dot_pipeline`, so that equal settings give equal rows. An option is named as
+the command's parameter is (``dot_threshold``, ``dot_min_area_by_camera``, ...); a setting that
+may differ per camera is given for all cameras and, in ``*_by_camera``, as ``LABEL=VALUE`` entries.
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+from collections.abc import Collection, Mapping
+from pathlib import Path
+
+from posetrak.db.db import resolve_id_prefix
+
+# The value of every dot option when it is not given; the command's defaults.
+DOT_DEFAULTS: dict[str, object] = {
+    "dot_threshold": 235,
+    "dot_min_area": 4.0,
+    "dot_min_area_by_camera": (),
+    "dot_threshold_by_camera": (),
+    "dot_background_mode": "subtract",
+    "dot_bg_subtract": False,
+    "dot_blacklist_frac": 0.7,
+    "dot_blacklist_frac_by_camera": (),
+    "dot_blacklist_radius_px": 6,
+    "dot_max_saturation": 255.0,
+    "dot_max_saturation_by_camera": (),
+    "dot_bg_sample_count": 40,
+    "dot_mask_segmentation": None,
+    "dot_mask_margin_px": 40.0,
+}
+
+# option name -> MarkerDetectionPipeline argument, where they differ
+_ARGUMENTS = {"dot_mask_segmentation": "dot_mask_seg_run"}
+
+# Measured on 4K footage at 120 fps with six cameras detected at once: seconds of wall time per
+# frame summed over the cameras, without and with a background (its sampling pass included).
+SECONDS_PER_FRAME = 0.0125
+SECONDS_PER_FRAME_BACKGROUND = 0.016
+
+
+def resolve_camera(session: sqlite3.Connection, label: str, flag: str) -> str:
+    """Resolve a camera_instances label to its ID."""
+    rows = session.execute("SELECT id FROM camera_instances WHERE label = ?", (label,)).fetchall()
+    if len(rows) != 1:
+        raise ValueError(f"{flag}: {'no' if not rows else 'several'} camera_instances with label {label!r}.")
+    return rows[0]["id"]
+
+
+def per_camera(session: sqlite3.Connection, entries: Collection[str], flag: str, cast) -> dict[str, object]:
+    """Parse ``LABEL=VALUE`` entries into ``{camera_instance_id: cast(VALUE)}``."""
+    out: dict[str, object] = {}
+    for entry in entries:
+        label, sep, value = entry.partition("=")
+        if not sep:
+            raise ValueError(f"{flag}: expected LABEL=VALUE, got {entry!r}.")
+        cid = resolve_camera(session, label, flag)
+        try:
+            out[cid] = cast(value)
+        except ValueError:
+            raise ValueError(f"{flag}: bad value in {entry!r}.") from None
+    return out
+
+
+def dot_arguments(session: sqlite3.Connection, options: Mapping[str, object]) -> dict:
+    """``MarkerDetectionPipeline`` arguments for the values of the dot setting options."""
+    out = {_ARGUMENTS.get(name, name): value for name, value in options.items()}
+    for name, kind in (("dot_threshold_by_camera", int), ("dot_blacklist_frac_by_camera", float),
+                       ("dot_max_saturation_by_camera", float), ("dot_min_area_by_camera", float)):
+        if name in out:
+            out[name] = per_camera(session, out[name], "--" + name.replace("_", "-"), kind)
+    if out.get("dot_mask_seg_run"):
+        out["dot_mask_seg_run"] = resolve_id_prefix(session, "seg_quality_runs", out["dot_mask_seg_run"])
+    return out
+
+
+def build_dot_pipeline(
+    session: sqlite3.Connection, capture_id: str, sync_id: str, start: float, end: float,
+    cameras: Collection[str], options: Mapping[str, object] | None = None, *,
+    trial_id: str | None = None, stop_event: threading.Event | None = None,
+):
+    """The pipeline of a run that detects dots only, on the cameras with these labels.
+
+    *options* are the dot options that differ from :data:`DOT_DEFAULTS`. This is the pipeline
+    ``detect run --type dots`` runs, without a coded-marker pass.
+    """
+    from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
+
+    if not cameras:
+        raise ValueError("Choose at least one camera.")
+    ids = {resolve_camera(session, label, "camera") for label in cameras}
+    arguments = dot_arguments(session, {**DOT_DEFAULTS, **(options or {})})
+    pipeline = MarkerDetectionPipeline(
+        session, shot_id=capture_id, sync_config_id=sync_id, time_start_s=start, time_end_s=end,
+        marker_ids=[], dictionary="DICT_4X4_50", min_marker_perimeter_rate=None, frame_step=1,
+        trial_id=trial_id, detect_dots_for_cameras=ids, detect_coded=False, stop_event=stop_event,
+        **arguments,
+    )
+    missing = ids - {c.camera_instance_id for c in pipeline.cameras}
+    if missing:
+        raise ValueError(f"No video in this capture and time range for {sorted(m[:8] for m in missing)}.")
+    return pipeline
+
+
+def estimated_seconds(session: sqlite3.Connection, capture_id: str, labels: Collection[str], start: float,
+                      end: float, uses_background: bool) -> float:
+    """Wall time of a run over these cameras and this range, from the speeds measured on 4K footage."""
+    fps = sum(r[0] for r in session.execute(
+        "SELECT cv.actual_fps FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
+        f"WHERE cv.shot_id = ? AND ci.label IN ({','.join('?' * len(labels))})", (capture_id, *labels)))
+    return max(end - start, 0.0) * fps * (SECONDS_PER_FRAME_BACKGROUND if uses_background else SECONDS_PER_FRAME)
+
+
+class DotChecker:
+    """Frames and detector verdicts of one capture, range and set of settings, without storing anything.
+
+    The settings and their reading of frames and background are those of a run over the same range,
+    as ``detect check`` reads them. A camera's video and background are made on first use; the
+    background is kept beside the session as well. Not thread-safe: use it on one thread, with a
+    connection of that thread.
+    """
+
+    def __init__(self, session: sqlite3.Connection, session_path: str | Path, capture_id: str, sync_id: str,
+                 start: float, end: float, cameras: Collection[str], options: Mapping[str, object] | None = None,
+                 *, run_id: str | None = None) -> None:
+        from posetrak.detection import dot_check
+
+        self.session, self.session_path = session, str(session_path)
+        if run_id is None:
+            self.pipeline = build_dot_pipeline(session, capture_id, sync_id, start, end, cameras, options)
+            self.config = self.pipeline._dot_config()
+            self.labels = None
+        else:
+            # A finished run's own record: its settings, mask and veto rule.
+            from posetrak.detection.marker_pipeline import MarkerDetectionPipeline
+
+            self.labels = dot_check.RunLabels(session, run_id)
+            wanted = self.labels.config
+            ids = {resolve_camera(session, label, "camera") for label in cameras}
+            self.pipeline = MarkerDetectionPipeline(
+                session, shot_id=capture_id, sync_config_id=sync_id, time_start_s=start, time_end_s=end,
+                detect_coded=False, detect_dots_for_cameras=ids, dot_mask_seg_run=wanted.mask_seg_run,
+                dot_background_mode=wanted.background_mode, dot_bg_subtract=wanted.bg_subtract)
+            self.config = wanted
+            self.mask_run = wanted.mask_seg_run or session.execute(
+                "SELECT seg_quality_run_id FROM detection_runs WHERE id = ?", (run_id,)).fetchone()[0]
+        # a camera of a run on a time map carries its id where the other timing has its label
+        names = {r[0]: r[1] for r in session.execute("SELECT id, label FROM camera_instances")}
+        self._cams = {names.get(c.camera_instance_id, c.label): c for c in self.pipeline.cameras}
+        self._videos: dict[str, tuple] = {}
+
+    def labels_available(self) -> list[str]:
+        return sorted(self._cams)
+
+    def _video(self, label: str):
+        from posetrak.detection import dot_check
+
+        if label not in self._videos:
+            cam = self._cams.get(label)
+            if cam is None:
+                raise ValueError(f"{label}: no video in this capture and time range.")
+            video = dot_check.CheckVideo(self.session, self.pipeline, cam, self.config,
+                                         dot_check.cache_dir(self.session_path))
+            self._videos[label] = (video, video.background(), self.config.detect_args(cam.camera_instance_id))
+        return self._videos[label]
+
+    def frame_number(self, label: str, time_s: float) -> int:
+        return self._video(label)[0].frame_at(time_s)
+
+    def read(self, label: str, frame: int):
+        return self._video(label)[0].read(frame)
+
+    def detect(self, label: str, frame: int, img=None):
+        """``(image, accepted candidates, rejected blobs)`` of a frame."""
+        from posetrak.detection import dot_check
+
+        video, background, args = self._video(label)
+        img = video.read(frame) if img is None else img
+        accepted, rejected = dot_check.detect(img, background, args)
+        return img, accepted, rejected
+
+    def explain(self, label: str, frame: int, point: tuple[float, float], img=None) -> dict:
+        """The detector's verdict at *point* of a frame (``dot_check.explain``) and the setting it was made with,
+        under ``args``."""
+        from posetrak.detection import dot_check
+
+        video, background, args = self._video(label)
+        img = video.read(frame) if img is None else img
+        result = {**dot_check.explain(img, background, args, point), "args": args, "camera": label, "frame": frame}
+        if self.labels is not None:
+            result["run"] = self.labels.at_point(video, frame, img.shape[:2], point, self.mask_run)
+        return result

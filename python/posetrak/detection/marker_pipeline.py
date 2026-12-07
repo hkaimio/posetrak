@@ -575,8 +575,12 @@ class MarkerDetectionPipeline:
         on_progress: ProgressCallback | None = None,
         on_camera_done: Callable[[int, int], None] | None = None,
         on_prepare: Callable[[str, str], None] | None = None,
+        on_camera_progress: Callable[[str, int, int], None] | None = None,
     ) -> MarkerPipelineResult:
-        """*on_prepare* is called with (camera, text) while a policy run establishes its frame lists."""
+        """*on_prepare* is called with (camera, text) while a policy run establishes its frame lists.
+        *on_camera_progress* is called with (camera, frames done, frames of the camera) by a policy run, whose
+        *on_progress* counts the frames of the videos taken at a time together; a run on legacy timing reports
+        each camera through *on_progress*. A policy run names a camera by its id, the other by its label."""
         if self._policy_job is not None:
             from .policy_markers import MarkerRunSettings, run_native_markers
             settings=MarkerRunSettings(tuple(self._marker_ids),self._dictionary,self._time_start_s,self._time_end_s,
@@ -585,7 +589,7 @@ class MarkerDetectionPipeline:
             result=run_native_markers(self._session,self._policy_job,self._detector,settings,
                 decoder_config=self._decoder_config,
                 cancelled=self._stop_event.is_set,progress=on_progress,camera_done=on_camera_done,
-                prepare=on_prepare)
+                prepare=on_prepare,camera_progress=on_camera_progress)
             return MarkerPipelineResult(result.run_id,list(result.cameras),result.frames,result.status)
         run_id = create_marker_detection_run(
             self._session,

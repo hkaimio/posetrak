@@ -26,7 +26,7 @@ tracklet.
 from __future__ import annotations
 
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from app.pose.db_cache import decode_dot_candidates
@@ -288,3 +288,23 @@ def store_carry(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run: 
     for r in ranges:
         add_range(conn, trial_id, to_run, r.name, r.time_start_s, r.time_end_s, r.role)
     return [r.name for r in ranges]
+
+
+def summarise(plan: Plan, clock: RunClock) -> tuple[list[dict], list[dict], list[dict]]:
+    """What a plan does, for a person to read: the decisions per camera and result with a row for all
+    cameras, the decisions that are lost, and the new tracklets that received several labels."""
+    label = lambda cam: clock.labels.get(cam, cam)
+    counts = Counter((label(d.edit.camera_id), d.result) for d in plan.decisions)
+    rows = [{"camera": c, **{r: counts[c, r] for r in RESULTS}} for c in sorted({c for c, _ in counts})]
+    rows.append({"camera": "all", **{r: sum(row[r] for row in rows) for r in RESULTS}})
+    lost = [{"camera": label(d.edit.camera_id), "tracklet": d.edit.tracklet_id,
+             "start": round(clock.time_of(d.edit.camera_id, d.first_frame), 2),
+             "end": round(clock.time_of(d.edit.camera_id, d.last_frame + 1), 2),
+             "decision": d.edit.slot if d.edit.kind == "assign" else " ".join(filter(None, (d.edit.kind, d.edit.slot))),
+             "frames": d.frames, "matched": d.matched_frames, "untracked": d.untracked}
+            for d in plan.decisions if d.result == "lost"]
+    joined = [{"camera": label(j.camera_id), "new tracklet": j.tracklet_id,
+               "start": round(clock.time_of(j.camera_id, j.runs[0][0]), 2),
+               "labels": ", ".join(f"{slot or kind} {a}-{b} (#{old})" for a, b, kind, slot, old in j.runs)}
+              for j in plan.joined]
+    return rows, lost, joined

@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import click
 
-from posetrak.cli.detect import _camera_id, _resolve_capture_object
+from posetrak.cli.detect import _resolve_capture_object
+from posetrak.detection.dot_run import resolve_camera
 from posetrak.cli.session import _open_session_required, _resolve
 from posetrak.db.object_marker_run import derive_object_marker_run
 from posetrak.db.sequence_dots import add_dots_to_sequence
@@ -129,7 +130,7 @@ def sequence_add_dots(obj: dict, run: str, sequence: str, cameras: tuple[str, ..
         run_id = _resolve(conn, "detection_runs", run)
         sequence_id = _resolve(conn, "pose_observation_sequences", sequence)
         try:
-            camera_ids = {_camera_id(conn, label, "--camera") for label in cameras} or None
+            camera_ids = {resolve_camera(conn, label, "--camera") for label in cameras} or None
             result = add_dots_to_sequence(conn, run_id, sequence_id, cameras=camera_ids, replace=replace)
         except (ValueError, RuntimeError) as exc:
             raise click.ClickException(str(exc)) from exc

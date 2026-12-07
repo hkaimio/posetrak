@@ -275,6 +275,7 @@ def _apply_assignment_options(
     multi_view_agreement: bool,
     agreement_px: float | None,
     agreement_factor: float | None,
+    mask_tracklet_share: float | None = None,
     kp_peak_weight: float | None = None,
     kp_tracklet_multiplier: float | None = None,
     choice: dict[str, float | int | str] | None = None,
@@ -300,6 +301,8 @@ def _apply_assignment_options(
             mask_min_fraction if mask_min_fraction is not None else row["dot_seg_mask_min_tracklet_fraction"] or 0.5)
         if mask_window is not None:
             changes["dot_seg_mask_tracklet_window"] = mask_window
+        if mask_tracklet_share is not None:
+            changes["dot_seg_mask_tracklet_share"] = mask_tracklet_share
     if multi_view_agreement:
         changes["dot_cross_view_corroboration_px"] = (
             agreement_px if agreement_px is not None else row["dot_cross_view_corroboration_px"] or 12.0)
@@ -461,6 +464,7 @@ def _by_subject(items: tuple[str, ...], option: str, names: list[str]) -> dict[s
 @click.option("--strict-mask", "strict_mask", is_flag=True, default=False, help="Use a candidate or dot only if its tracklet lies on the tracked subject's own mask for enough of the recent steps (needs --seg-run).")
 @click.option("--mask-min-fraction", "mask_min_fraction", default=None, type=float, help="With --strict-mask: smallest share of recent steps a tracklet must lie on the subject's mask. Default: the base config's, else 0.5.")
 @click.option("--mask-window", "mask_window", default=None, type=int, help="With --strict-mask: number of recent steps the share is taken over. Default: the base config's, else 60.")
+@click.option("--mask-tracklet-share", "mask_tracklet_share", default=None, type=click.FloatRange(0, 1), help="With --strict-mask: judge each tracklet once, over the whole run, instead of frame by frame: it is on the mask when at least this share of its frames that have a mask lie on it (within the mask margin), and the whole tracklet is then used or not. For a thin prop whose mask is right in only some frames; about 0.33. Default: the base config's, else 0 (frame by frame).")
 @click.option("--multi-view-agreement", "multi_view_agreement", is_flag=True, default=False, help="Prefer a candidate when another camera's candidate for the same marker lies on its epipolar line.")
 @click.option("--agreement-px", "agreement_px", default=None, type=float, help="With --multi-view-agreement: epipolar tolerance (px). Default: the base config's, else 12.")
 @click.option("--agreement-factor", "agreement_factor", default=None, type=float, help="With --multi-view-agreement: factor the cost of an agreeing candidate is divided by. Default: the base config's, else 4.")
@@ -523,6 +527,7 @@ def cmd_run(
     strict_mask: bool,
     mask_min_fraction: float | None,
     mask_window: int | None,
+    mask_tracklet_share: float | None,
     multi_view_agreement: bool,
     agreement_px: float | None,
     agreement_factor: float | None,
@@ -643,8 +648,8 @@ def cmd_run(
 
     if strict_mask and seg_run is None:
         fail("--strict-mask needs --seg-run: the masks of the segmentation to hold the tracklets against.")
-    if (mask_min_fraction is not None or mask_window is not None) and not strict_mask:
-        fail("--mask-min-fraction and --mask-window need --strict-mask.")
+    if (mask_min_fraction is not None or mask_window is not None or mask_tracklet_share is not None) and not strict_mask:
+        fail("--mask-min-fraction, --mask-window and --mask-tracklet-share need --strict-mask.")
     if (agreement_px is not None or agreement_factor is not None) and not multi_view_agreement:
         fail("--agreement-px and --agreement-factor need --multi-view-agreement.")
     choice_changes = _window_choice_changes(
@@ -655,7 +660,7 @@ def cmd_run(
         switch_penalty=kp_switch_penalty, jump_box=kp_jump_box)
     _apply_assignment_options(
         conn, config_id, candidates=candidates, strict_mask=strict_mask, mask_min_fraction=mask_min_fraction,
-        mask_window=mask_window, multi_view_agreement=multi_view_agreement, agreement_px=agreement_px,
+        mask_window=mask_window, mask_tracklet_share=mask_tracklet_share, multi_view_agreement=multi_view_agreement, agreement_px=agreement_px,
         agreement_factor=agreement_factor, kp_peak_weight=kp_peak_weight, kp_tracklet_multiplier=kp_tracklet_multiplier,
         choice=choice_changes)
     window_choice = _uses_window_choice(conn, config_id)

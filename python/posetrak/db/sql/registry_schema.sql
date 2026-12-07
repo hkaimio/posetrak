@@ -344,7 +344,15 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     -- rejected one as none. Body keypoints are not affected. The unit is the confidence stored in the sequence,
     -- whose scale depends on the pose model (SOMA-77 body keypoints run to about 5, where 3.0 to 3.5 separates
     -- hidden wrists): a value does not carry over to another model. NULL/0 = every hand row is used.
-    hand_wrist_min_confidence         REAL
+    hand_wrist_min_confidence         REAL,
+    -- Added in schema migration v96 (session)/v26 (registry): smallest share of a dot tracklet's frames,
+    -- within the tracked window and among those that have a mask, whose dot lies within
+    -- dot_seg_mask_dilate_px of the subject's mask label for the tracklet to count as on the mask. The
+    -- whole tracklet is then judged once: on the mask, it is not held to the mask in any frame; off it,
+    -- none of its dots can be assigned to the subject. Tracklets with no frame that has a mask fall back
+    -- to the per-frame rule of dot_seg_mask_min_tracklet_fraction. Needs dot_seg_mask_enabled. Unit: share
+    -- in [0, 1]. NULL/0 = off: the mask is judged frame by frame, as before.
+    dot_seg_mask_tracklet_share       REAL
 );
 
 -- Added in schema migration v37: hierarchical body/hand solver -- per-stage

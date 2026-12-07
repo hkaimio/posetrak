@@ -241,7 +241,7 @@ static void create_fixture_db() {
             person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
             object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
             object_corner_noise_std REAL, object_corner_outlier_threshold REAL,
-            hand_wrist_min_confidence REAL
+            hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL
         );
     )");
 

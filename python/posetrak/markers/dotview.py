@@ -159,11 +159,12 @@ def mask_flags(masks, svid: str, frames: dict[int, tuple[float, float]]) -> bool
         inside = masks.contains(svid, frame, x, y)
         if inside is not None:
             hit, total = hit + int(inside), total + 1
-    return None if not total else hit / total >= MASK_SHARE
+    return on_mask((hit, total) if total else None)
 
 
-def mask_flags_all(masks, wanted: dict, progress=None, cancelled=None) -> dict:
-    """:func:`mask_flags` of many tracklets at once, reading each mask a single time.
+def mask_hits_all(masks, wanted: dict, progress=None, cancelled=None) -> dict | None:
+    """For many tracklets at once, reading each mask a single time: {key: (frames on the mask, frames that
+    have a mask)} over the sampled frames; a tracklet with no mask in any sampled frame is absent.
 
     *wanted* maps a key to (video id, {frame: (x, y)}). The lookups are made in (video, frame) order, so
     a frame's mask is decoded once however many tracklets sample it, however small the mask cache is.
@@ -190,7 +191,19 @@ def mask_flags_all(masks, wanted: dict, progress=None, cancelled=None) -> dict:
                 h[1] += 1
     if progress is not None:
         progress(total, total)
-    return {key: (hits[key][0] / hits[key][1] >= MASK_SHARE if key in hits else None) for key in wanted}
+    return {key: (h[0], h[1]) for key, h in hits.items()}
+
+
+def on_mask(hits: tuple[int, int] | None, share: float = MASK_SHARE) -> bool | None:
+    """The one rule for a whole tracklet: on the mask when at least *share* of its frames that have a mask
+    lie on it (the tracker's ``dot_seg_mask_tracklet_share``); None without such a frame."""
+    return None if hits is None else hits[0] >= share * hits[1]
+
+
+def mask_flags_all(masks, wanted: dict, progress=None, cancelled=None, share: float = MASK_SHARE) -> dict | None:
+    """:func:`mask_flags` of many tracklets at once (see :func:`mask_hits_all`); None if cancelled."""
+    hits = mask_hits_all(masks, wanted, progress, cancelled)
+    return None if hits is None else {key: on_mask(hits.get(key), share) for key in wanted}
 
 
 def _in_front(X: np.ndarray, P: np.ndarray) -> bool:

@@ -223,6 +223,13 @@ struct TrackerConfig {
     /// tracklet's history (a young tracklet has none). 0 = off. Skipped for a camera
     /// whose mask does not contain the label at all.
     double dot_seg_mask_hard_distance_px = 0.0;
+    /// Judge each tracklet once instead of frame by frame: it is on the mask when at least this
+    /// share of its frames (within the tracked window) that have a mask hold a dot within
+    /// dot_seg_mask_dilate_px of the subject's label. An on-mask tracklet is not held to the mask
+    /// in any frame, an off-mask one is excluded from the subject's slots in all. For a thin prop
+    /// whose mask is right in only part of the frames. A tracklet with no frame that has a mask
+    /// keeps the frame-by-frame rule. In [0, 1]; 0 = off.
+    double dot_seg_mask_tracklet_share = 0.0;
 
     /// Use the sequence's keypoint candidates (pose_observations source 'kp_candidates') through
     /// the shared assignment instead of the fixed body observations, for the markers bound to the
@@ -505,6 +512,7 @@ struct TrackerAppConfig {
     /// tracklet's history (a young tracklet has none). 0 = off. Skipped for a camera
     /// whose mask does not contain the label at all.
     double dot_seg_mask_hard_distance_px = 0.0;
+    double dot_seg_mask_tracklet_share = 0.0;       ///< See TrackerConfig's own field doc comment.
     bool kp_candidates_enabled = false;             ///< See TrackerConfig's own field doc comment.
     double kp_candidate_peak_weight = 0.0;          ///< See TrackerConfig's own field doc comment.
     double kp_candidate_tracklet_multiplier = 1.0;  ///< See TrackerConfig's own field doc comment.
@@ -670,6 +678,7 @@ inline TrackerConfig TrackerAppConfig::to_tracker_config() const {
     tc.dot_seg_mask_min_tracklet_fraction = dot_seg_mask_min_tracklet_fraction;
     tc.dot_seg_mask_cost_scale_at_zero_fraction = dot_seg_mask_cost_scale_at_zero_fraction;
     tc.dot_seg_mask_hard_distance_px = dot_seg_mask_hard_distance_px;
+    tc.dot_seg_mask_tracklet_share = dot_seg_mask_tracklet_share;
     tc.kp_candidates_enabled = kp_candidates_enabled;
     tc.kp_candidate_peak_weight = kp_candidate_peak_weight;
     tc.kp_candidate_tracklet_multiplier = kp_candidate_tracklet_multiplier;

@@ -12,6 +12,7 @@ using posetrak::DecodedSegMask;
 using posetrak::mask_label_at;
 using posetrak::mask_label_present_near;
 using posetrak::TrackletMaskAccumulator;
+using posetrak::TrackletMaskShare;
 
 namespace {
 // A tiny 6x5, 8-bit greyscale PNG -- the same shape seg_masks.mask_blob
@@ -164,4 +165,15 @@ TEST_CASE("mask_label_at reads the label of the mask pixel a native position fal
     CHECK(mask_label_at(mask, Eigen::Vector2d(-0.5, 2.5)) == -1);
     CHECK(mask_label_at(mask, Eigen::Vector2d(2.5, 10.0)) == -1);
     CHECK(mask_label_at(DecodedSegMask{}, Eigen::Vector2d(1, 1)) == -1);
+}
+
+TEST_CASE("TrackletMaskShare: on the mask when at least the share of its masked frames are inside",
+          "[seg_mask]") {
+    TrackletMaskShare share;
+    REQUIRE_FALSE(share.verdict(0.33).has_value());           // no frame had a mask
+    for (bool in : {true, false, false, true, false, false})  // 2 of 6
+        share.add(in);
+    REQUIRE(share.verdict(0.33).value());  // 0.333 reaches 0.33
+    REQUIRE_FALSE(share.verdict(0.5).value());
+    REQUIRE(share.verdict(0.2).value());
 }

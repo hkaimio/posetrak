@@ -497,6 +497,10 @@ class MultiPersonTracker {
     /// Throws when the dot-bearing subjects cannot share one dot assignment.
     void check_shared_assignment() const;
 
+    /// Judges each tracklet of a subject with dot_seg_mask_tracklet_share > 0 once, over the
+    /// tracked window, and records the verdict in tracklet_mask_state_.
+    void judge_tracklets_by_mask();
+
     /// Reads the masks of this step's candidates at the run's revision into *masks*.
     void load_step_masks(std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates,
                          SegMasksByFrame& masks);

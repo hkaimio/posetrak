@@ -33,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 25
+REGISTRY_SCHEMA_VERSION: Final[int] = 26
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 95
+SESSION_SCHEMA_VERSION: Final[int] = 96
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -483,6 +483,9 @@ def open_registry(
         actual = 24
     if actual == 24:
         _migrate_registry_v24_to_v25(conn)
+        actual = 25
+    if actual == 25:
+        _migrate_registry_v25_to_v26(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1205,6 +1208,27 @@ def _migrate_session_v94_to_v95(conn: sqlite3.Connection) -> None:
     v95 adds tracking_dot_outcomes. See 054_tracking_dot_outcomes.sql.
     """
     conn.executescript((_DB_DIR / "migrations" / "054_tracking_dot_outcomes.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_registry_v25_to_v26(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 25 to 26.
+
+    v26 adds tracker_configs.dot_seg_mask_tracklet_share (mirroring session v95->v96).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("dot_seg_mask_tracklet_share", "REAL")])
+    _set_schema_version(conn, 26)
+    conn.commit()
+
+
+def _migrate_session_v95_to_v96(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 95 to 96.
+
+    v96 adds tracker_configs.dot_seg_mask_tracklet_share. A configuration from before keeps NULL: the
+    mask is judged frame by frame, as before.
+    """
+    _add_missing_columns(conn, "tracker_configs", [("dot_seg_mask_tracklet_share", "REAL")])
+    _set_schema_version(conn, 96)
+    conn.commit()
 
 
 def _migrate_registry_v22_to_v23(conn: sqlite3.Connection) -> None:
@@ -3411,6 +3435,9 @@ def open_session(
         actual = 94
     if actual == 94:
         _migrate_session_v94_to_v95(conn)
+        actual = 95
+    if actual == 95:
+        _migrate_session_v95_to_v96(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

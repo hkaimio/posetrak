@@ -307,6 +307,17 @@ def test_each_mask_is_read_once_for_all_the_tracklets_that_sample_it():
     assert dotview.mask_flags_all(Masks(), wanted, cancelled=lambda: True) is None
 
 
+def test_a_tracklet_is_on_the_mask_from_the_share_of_its_frames_and_the_share_is_changeable(view):
+    _wait_refit(view)
+    t = next(iter(view.data.tracklets["b"].values()))
+    view.aids._flags = {(t.camera_id, t.tracklet_id): (1, 3)}      # on the mask in a third of its frames
+    view.aids.mask_share = 0.7
+    assert view.aids.on_mask(t) is False
+    view.share_box.setValue(33)                                   # the bokken's setting
+    assert view.aids.on_mask(t) is True
+    assert dotview.on_mask((1, 3), 0.5) is False and dotview.on_mask(None) is None
+
+
 def test_flags_unknown_without_mask_and_unknown_dots_are_shown():
     class Masks:
         def contains(self, svid, frame, x, y):

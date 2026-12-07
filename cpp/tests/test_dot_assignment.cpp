@@ -1597,6 +1597,34 @@ TEST_CASE("SegmentationMaskModifier: excludes only when off-mask now AND trackle
     REQUIRE_FALSE(in_support.exclude);
 }
 
+TEST_CASE("SegmentationMaskModifier: a whole-tracklet verdict replaces the frame-by-frame rule",
+          "[dot_assignment][seg_mask]") {
+    DotAssignmentContext context = make_context();
+    context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
+    context.dot_seg_mask_dilate_px = 0.0;
+    context.seg_masks_by_frame[{0, 0}] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
+
+    TrackletMaskState state;
+    state[0][0][7].set_verdict(true);   // on the mask as a whole
+    state[0][0][8].set_verdict(false);  // off it as a whole
+    context.tracklet_mask_state = &state;
+
+    auto pred = make_prediction(0.0, 0.0);
+    SegmentationMaskModifier modifier;
+
+    // Tracklet 7 is outside the mask in this frame, and still not held to it.
+    UnlabeledCandidate far_on = make_candidate(0, 90.0, 90.0);
+    far_on.tracklet_id = 7;
+    CostSupport on = modifier.apply(make_slot(0, 0, 7, pred), far_on, context);
+    REQUIRE_FALSE(on.exclude);
+    REQUIRE(on.factor == Catch::Approx(1.0));
+
+    // Tracklet 8 is inside the mask in this frame, and excluded all the same.
+    UnlabeledCandidate inside_off = make_candidate(0, 15.0, 15.0);
+    inside_off.tracklet_id = 8;
+    REQUIRE(modifier.apply(make_slot(0, 0, 7, pred), inside_off, context).exclude);
+}
+
 TEST_CASE("SegmentationMaskModifier: hard distance excludes a far candidate with no history",
           "[dot_assignment][seg_mask]") {
     DotAssignmentContext context = make_context();

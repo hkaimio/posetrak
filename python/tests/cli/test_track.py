@@ -1069,6 +1069,13 @@ def test_candidates_option_sets_only_the_candidate_column(tmp_path):
     assert _config_with_options(tmp_path / "off", candidates=False)["kp_candidates_enabled"] == 0
 
 
+def test_mask_tracklet_share_is_stored_with_the_strict_mask_options(tmp_path):
+    row = _config_with_options(tmp_path, strict_mask=True, mask_tracklet_share=0.33)
+    assert (row["dot_seg_mask_enabled"], row["dot_seg_mask_tracklet_share"]) == (1, 0.33)
+    (tmp_path / "off").mkdir()
+    assert _config_with_options(tmp_path / "off", strict_mask=True)["dot_seg_mask_tracklet_share"] is None
+
+
 def test_kp_cost_options_set_their_own_columns(tmp_path):
     row = _config_with_options(tmp_path, kp_peak_weight=1.5, kp_tracklet_multiplier=3.0)
     assert (row["kp_candidate_peak_weight"], row["kp_candidate_tracklet_multiplier"]) == (1.5, 3.0)

@@ -78,6 +78,8 @@ reveal it. A capture used for anything important should have one.
   no tracklet there is expected to be. Clicking one in the dope sheet moves the playhead into the gap and
   centres the camera view on the expected place. They are informational and cannot assign anything.
 
+**On mask share.** Next to the mask filter, the percentage sets how much of a tracklet must lie on the mask for it to count as on it: the share of its frames that have a mask. The whole tracklet is then on or off. A thin prop such as a bokken has a mask that is right in only part of the frames; about 33 % keeps its dots. The tracker applies the same rule when its configuration has a mask share (`track run --strict-mask --mask-tracklet-share 0.33`).
+
 ## What to do in which order
 
 1. Pick a learn range of some tens of seconds where the movement is varied and the dots

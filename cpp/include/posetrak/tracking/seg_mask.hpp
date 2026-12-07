@@ -122,9 +122,34 @@ class TrackletMaskAccumulator {
     /// @brief Samples currently in the window (for diagnostics/tests).
     int sample_count() const { return static_cast<int>(samples_.size()); }
 
+    /// @brief Records the verdict on the whole tracklet (TrackletMaskShare::verdict()), which
+    /// SegmentationMaskModifier then applies in every frame instead of the windowed fraction.
+    void set_verdict(bool on_mask) { verdict_ = on_mask; }
+    std::optional<bool> verdict() const { return verdict_; }
+
    private:
+    std::optional<bool> verdict_;
     std::deque<bool> samples_;  ///< oldest first
     int in_mask_count_ = 0;
+};
+
+/// @brief How many of a tracklet's frames that have a mask hold a dot on the subject's (dilated)
+/// label: the whole tracklet is on the mask when that share reaches a threshold.
+struct TrackletMaskShare {
+    int in_mask = 0;
+    int with_mask = 0;
+
+    void add(bool in) {
+        ++with_mask;
+        in_mask += in;
+    }
+    /// @brief Whether the tracklet is on the mask: at least *share* of its frames with a mask are
+    /// inside it. std::nullopt when no frame had a mask.
+    std::optional<bool> verdict(double share) const {
+        if (with_mask == 0)
+            return std::nullopt;
+        return static_cast<double>(in_mask) >= share * with_mask;
+    }
 };
 
 }  // namespace posetrak

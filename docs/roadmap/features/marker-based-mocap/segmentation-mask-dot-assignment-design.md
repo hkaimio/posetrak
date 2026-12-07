@@ -401,3 +401,36 @@ label of the sword (1 pixel in the mask = 2 video pixels):
 The distance should exceed the largest distance at which a correct dot is seen from the
 mask (mask boundary accuracy, a thin part the segmentation misses), and be small
 compared with how far a stray light can be from the subject.
+
+## 11. Whole-tracklet rule
+
+Sections 3 and 10 judge a candidate in the frame it is seen in, with the tracklet's recent history as a
+soft signal. That fits a subject whose mask is right in nearly every frame. A thin prop that is swung fast
+(a bokken) has a mask that is right in only part of the frames: the dots of its tracklets lie on the mask in
+some frames and far from it in others, so the frame-by-frame rule discards good dots.
+
+`dot_seg_mask_tracklet_share` F (tracker config, `track run --strict-mask --mask-tracklet-share`; 0 = off, the
+rule of sections 3 and 10) judges each tracklet once. Before tracking, the tracker takes every dot candidate of
+the tracked window, looks up the mask of its frame, and counts per (subject, camera, tracklet) the frames
+that have a mask and the share of them in which the dot is within `dot_seg_mask_dilate_px` of the subject's
+label. At least F of them: the tracklet is on the mask, and no frame of it is held to the mask. Fewer: it is
+off the mask, and none of its dots can be assigned to the subject. A tracklet with no frame that has a mask has
+no verdict and keeps the frame-by-frame rule. The hard distance of section 10 does not apply to a tracklet that
+has a verdict. The dot view's "on mask" filter uses the same share (`dotview.on_mask`), set in its View row
+(default 70 %); it samples every sixth frame and grows the mask by 8 px, so its verdicts match the tracker's
+only up to those two differences.
+
+Measured on a 10 s window, a bokken with a mask that is right in about half of the frames, six 4K cameras;
+reference = dots of the tracklets the review decisions assign to the bokken (149 tracklets, 13.3 k
+candidates in the window). Self-consistency only: the mask is not ground truth.
+
+| F | reference dots used | reference dots lost to the mask | used dots outside the reference |
+|---|---|---|---|
+| off (frame by frame) | 9952 | 2987 | 759 |
+| 0.5 | 9653 | 3298 | 663 |
+| 0.33 | 10069 | 2882 | 712 |
+| 0.2 | 10635 | 2316 | 783 |
+
+Lowering F recovers reference dots at the cost of a few more used dots outside it; 0.33 changes little on
+this mask, 0.2 recovers 7 % of the reference dots. A reference tracklet below F in its share, because the mask
+is missing or on another object for most of its frames, is lost at any F.

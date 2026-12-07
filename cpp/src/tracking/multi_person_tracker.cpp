@@ -17,9 +17,11 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 namespace posetrak {
@@ -1537,6 +1539,70 @@ void MultiPersonTracker::load_step_masks(
         ++mask_steps_with_several_frames_;
 }
 
+void MultiPersonTracker::judge_tracklets_by_mask() {
+    if (!seg_mask_reader_)
+        return;
+    struct Probe {
+        int subject;
+        int tracklet;
+        Eigen::Vector2d position;
+    };
+    std::map<std::pair<int, int>, std::vector<Probe>> probes_by_frame;  // (camera, video frame)
+    for (size_t i = 0; i < persons_.size(); ++i) {
+        auto const& ctx = *persons_[i];
+        auto const& cfg = ctx.tracker_config;
+        if (ctx.seg_mask.mask_label <= 0 || !cfg.dot_seg_mask_enabled ||
+            !(cfg.dot_seg_mask_tracklet_share > 0.0))
+            continue;
+        double const t_first = ctx.start_time - ctx.dt / 2.0;
+        double const t_last = ctx.start_time + (ctx.num_steps - 0.5) * ctx.dt;
+        for (auto const& [camera_id, candidates] : ctx.unlabeled_candidates_by_camera) {
+            for (auto const& c : candidates) {
+                if (c.tracklet_id >= 0 && c.timestamp >= t_first && c.timestamp < t_last &&
+                    ((c.subject_mask >> i) & 1))
+                    probes_by_frame[{camera_id, c.frame_idx}].push_back(
+                        {static_cast<int>(i), c.tracklet_id, c.position_distorted});
+            }
+        }
+    }
+    std::map<std::tuple<int, int, int>, TrackletMaskShare> shares;
+    auto const& cameras = persons_.front()->cameras_by_id;
+    for (auto const& [key, probes] : probes_by_frame) {
+        auto const [camera_id, frame] = key;
+        auto const svid_it = camera_shot_video_ids_.find(camera_id);
+        auto const cam_it = cameras.find(camera_id);
+        if (svid_it == camera_shot_video_ids_.end() || svid_it->second.empty() ||
+            cam_it == cameras.end())
+            continue;
+        auto blob = seg_mask_reader_->load_seg_mask_blob(opts_.seg_run_id, svid_it->second, frame,
+                                                         opts_.seg_revision);
+        DecodedSegMask mask;
+        mask.native_w = cam_it->second.intrinsics().width;
+        mask.native_h = cam_it->second.intrinsics().height;
+        if (!blob.has_value() || !decode_seg_mask(*blob, mask))
+            continue;
+        for (auto const& p : probes) {
+            auto const& ctx = *persons_[static_cast<size_t>(p.subject)];
+            shares[{p.subject, camera_id, p.tracklet}].add(
+                mask_label_present_near(mask, p.position, ctx.seg_mask.mask_label,
+                                        ctx.tracker_config.dot_seg_mask_dilate_px));
+        }
+    }
+    std::map<int, std::pair<int, int>> on_off;  // subject -> tracklets on, off
+    for (auto const& [key, share] : shares) {
+        auto const [subject, camera_id, tracklet] = key;
+        auto const verdict = share.verdict(
+            persons_[static_cast<size_t>(subject)]->tracker_config.dot_seg_mask_tracklet_share);
+        if (!verdict)
+            continue;
+        tracklet_mask_state_[subject][camera_id][tracklet].set_verdict(*verdict);
+        ++(*verdict ? on_off[subject].first : on_off[subject].second);
+    }
+    for (auto const& [subject, counts] : on_off)
+        fmt::print("Mask share rule, subject {}: {} tracklets on the mask, {} off it\n", subject,
+                   counts.first, counts.second);
+}
+
 void MultiPersonTracker::update_contact_gate() {
     if (persons_.size() < 2)
         return;
@@ -1647,6 +1713,7 @@ void MultiPersonTracker::run() {
     for (auto& ctx : persons_) {
         step_person_context_frame0(*ctx);
     }
+    judge_tracklets_by_mask();
     update_contact_gate();
 
     int max_steps = 0;

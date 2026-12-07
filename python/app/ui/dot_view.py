@@ -88,7 +88,7 @@ from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Sign
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QScrollBar, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QMenu, QMessageBox, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -218,7 +218,9 @@ class DotAids:
         self._fresh: set[str] = set()                 # the cameras whose stretches follow the latest decisions
         self._generation = 0                          # counts the changes of decisions
         self.background = False                       # True: a worker computes the stretches, never the caller
-        self._flags: dict[tuple[str, int], bool | None] | None = None   # None until computed
+        # (frames on the mask, frames with a mask) per tracklet; None until computed
+        self._flags: dict[tuple[str, int], tuple[int, int]] | None = None
+        self.mask_share = dotview.MASK_SHARE            # on the mask from this share of its frames
         self._masks = None
         self._mask_key = None
         self._mask_args = (("",) + (None,) * 4)
@@ -276,11 +278,11 @@ class DotAids:
             conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             try:
                 masks = SubjectMasks(conn, run, labels, 8.0, native, revision=revision)
-                flags = dotview.mask_flags_all(masks, wanted, progress, cancelled)
+                flags = dotview.mask_hits_all(masks, wanted, progress, cancelled)
             finally:
                 conn.close()
         else:
-            flags = dotview.mask_flags_all(masks, wanted, progress, cancelled)
+            flags = dotview.mask_hits_all(masks, wanted, progress, cancelled)
         if flags is None:
             return False
         self._flags = flags
@@ -293,7 +295,7 @@ class DotAids:
         the flags are still being computed."""
         if self._flags is None:
             return None
-        return self._flags.get((t.camera_id, t.tracklet_id))
+        return dotview.on_mask(self._flags.get((t.camera_id, t.tracklet_id)), self.mask_share)
 
     def keep(self, mode: int):
         """Filter for the shown tracklets: 0 all, 1 those on the mask, 2 those off it; a tracklet with no
@@ -874,6 +876,15 @@ class DotView(QWidget):
         self.mask_box.setEnabled(self.aids.has_mask)
         self.mask_box.setToolTip("Show the dots of the subject's mask, or those off it" if self.aids.has_mask else
                                  "The proposals were made without a mask")
+        self.share_box = QSpinBox()
+        self.share_box.setRange(1, 100)
+        self.share_box.setSuffix(" %")
+        self.share_box.setValue(round(100 * self.aids.mask_share))
+        self.share_box.setEnabled(self.aids.has_mask)
+        self.share_box.setToolTip(
+            "A tracklet is on the mask when at least this share of its frames that have a mask lie on it; the "
+            "whole tracklet is then on or off. The tracker's dot_seg_mask_tracklet_share is the same rule. "
+            "A thin prop such as a bokken is on its mask in only part of the frames: about 33 %.")
         next_btn = QPushButton("Next undecided (N)")
         row_btn = QPushButton("Next slot (M)")
         check_btn = QPushButton("Next to check (C)")
@@ -888,7 +899,8 @@ class DotView(QWidget):
         self.mask_status = QLabel()
         view_bar.addWidget(QLabel("<b>View</b>"))
         view_bar.addWidget(QLabel("Camera:"))
-        for w in (self.camera_box, none_box, self.empties_box, self.follow_box, reset_btn, self.mask_box):
+        for w in (self.camera_box, none_box, self.empties_box, self.follow_box, reset_btn, self.mask_box,
+                  self.share_box):
             w.setFocusPolicy(Qt.NoFocus)
             view_bar.addWidget(w)
         view_bar.addWidget(self.mask_status)
@@ -997,6 +1009,7 @@ class DotView(QWidget):
         self.follow_box.toggled.connect(self._follow_toggled)
         reset_btn.clicked.connect(self.toggle_zoom)
         self.mask_box.currentIndexChanged.connect(self._mask_changed)
+        self.share_box.valueChanged.connect(self._share_changed)
         self.sheet.outline_picked.connect(self._outline_picked)
         self.frame.context_requested.connect(self.context_menu)
         keys = [("N", self.go_next), ("M", lambda: self.go_next(next_row=True)),
@@ -1203,6 +1216,10 @@ class DotView(QWidget):
     def _mask_changed(self) -> None:
         if self.mask_box.currentIndex() and not self.aids.flags_ready:
             self._start_mask_flags()
+        self._apply_mask_filter()
+
+    def _share_changed(self, percent: int) -> None:
+        self.aids.mask_share = percent / 100
         self._apply_mask_filter()
 
     def _start_mask_flags(self) -> None:

@@ -193,6 +193,29 @@ namespace {
 // subject, or 1.0 (fully trusted) if there's no history yet -- see
 // SegmentationMaskModifier's own doc comment for why "no history" must not
 // read as "untrusted".
+TrackletMaskAccumulator const* find_tracklet_mask(DotSlotRef const& slot,
+                                                  UnlabeledCandidate const& candidate,
+                                                  DotAssignmentContext const& context) {
+    if (candidate.tracklet_id < 0 || context.tracklet_mask_state == nullptr)
+        return nullptr;
+    auto const subject_it = context.tracklet_mask_state->find(slot.subject_id);
+    if (subject_it == context.tracklet_mask_state->end())
+        return nullptr;
+    auto const camera_it = subject_it->second.find(slot.camera_id);
+    if (camera_it == subject_it->second.end())
+        return nullptr;
+    auto const tracklet_it = camera_it->second.find(candidate.tracklet_id);
+    return tracklet_it == camera_it->second.end() ? nullptr : &tracklet_it->second;
+}
+
+// The whole-tracklet verdict on *candidate*'s tracklet for *slot*'s subject, if one was made.
+std::optional<bool> tracklet_mask_verdict(DotSlotRef const& slot,
+                                          UnlabeledCandidate const& candidate,
+                                          DotAssignmentContext const& context) {
+    auto const* tracklet = find_tracklet_mask(slot, candidate, context);
+    return tracklet != nullptr ? tracklet->verdict() : std::nullopt;
+}
+
 double tracklet_mask_fraction(DotSlotRef const& slot, UnlabeledCandidate const& candidate,
                               DotAssignmentContext const& context) {
     if (candidate.tracklet_id < 0 || context.tracklet_mask_state == nullptr)
@@ -221,6 +244,11 @@ CostSupport SegmentationMaskModifier::apply(DotSlotRef const& slot,
     auto const subject_it = context.seg_mask_subject.find(slot.subject_id);
     if (subject_it == context.seg_mask_subject.end() || subject_it->second.mask_label <= 0)
         return {};
+
+    // A tracklet judged as a whole (dot_seg_mask_tracklet_share): on the mask it is not held to the
+    // mask in any frame, off it none of its dots can be the subject's.
+    if (auto const verdict = tracklet_mask_verdict(slot, candidate, context))
+        return *verdict ? CostSupport{} : CostSupport{1.0, true};
 
     double const fraction = tracklet_mask_fraction(slot, candidate, context);
 
@@ -876,6 +904,7 @@ std::string find_dot_config_disagreement(std::vector<TrackerConfig const*> const
         POSETRAK_CHECK_DOT_FIELD(dot_seg_mask_min_tracklet_fraction)
         POSETRAK_CHECK_DOT_FIELD(dot_seg_mask_cost_scale_at_zero_fraction)
         POSETRAK_CHECK_DOT_FIELD(dot_seg_mask_hard_distance_px)
+        POSETRAK_CHECK_DOT_FIELD(dot_seg_mask_tracklet_share)
         POSETRAK_CHECK_DOT_FIELD(pose_noise_std)
         POSETRAK_CHECK_DOT_FIELD(kp_candidate_peak_weight)
         POSETRAK_CHECK_DOT_FIELD(kp_candidate_tracklet_multiplier)

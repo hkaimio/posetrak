@@ -127,6 +127,7 @@ def view(app, monkeypatch):  # noqa: F811
 def _wait_refit(w):
     while w.refit_thread is not None:
         QTest.qWait(10)
+    w.wait_empties()
 
 
 def test_all_cameras_are_shown_one_large_and_a_click_switches_without_moving_time(view):
@@ -216,11 +217,11 @@ def test_no_outline_where_a_tracklet_is_on_the_slot(view):
     _wait_refit(view)
     spans = view.aids.empties("b")
     assert not [s for s in spans if s.first_frame < 99 and s.slot in "pq" and s.last_frame < 99]
-    view.aids.invalidate()
     # deciding a tracklet onto another slot leaves its old slot empty over the tracklet's frames
     t = view.data.tracklets["b"][1]
     view.data.decide(t, (0, 99), "reject", None)
     view.aids.invalidate()
+    view.wait_empties()
     assert any(s.slot == "p" and s.first_frame <= 50 <= s.last_frame for s in view.aids.empties("b"))
 
 
@@ -578,3 +579,27 @@ def test_the_layout_is_chosen_remembered_and_the_sheet_can_be_in_a_window_of_its
     win.close()                                                           # closing the window docks the sheet again
     assert view.layout_box.currentData() == dot_view.LAYOUT_STACKED and view.sheet.window() is view.window()
     assert view.sheet_window is None
+
+
+def test_a_decision_does_not_wait_for_the_outlines_which_follow_in_a_worker(view):
+    import threading
+    _wait_refit(view)
+    before = list(view.aids.empties("b"))
+    release, entered = threading.Event(), threading.Event()
+    real = view.aids.run_job
+
+    def slow(cam, job):
+        entered.set()
+        release.wait(10)
+        return real(cam, job)
+
+    view.aids.run_job = slow
+    view.data.decide(view.data.tracklets["b"][1], (0, 99), "reject", None)
+    view._changed()                                    # returns at once: the stretches shown are the old ones
+    assert view.empties_thread is not None and view.aids.stale()
+    assert view.aids.empties("b") == before
+    view.frame.panes[view.camera].repaint()            # painting does not compute them either
+    assert view.empties_thread is not None
+    release.set()
+    view.wait_empties()
+    assert not view.aids.stale() and any(s.slot == "p" and s.first_frame <= 50 <= s.last_frame for s in view.aids.empties("b"))

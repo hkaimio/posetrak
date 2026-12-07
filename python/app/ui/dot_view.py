@@ -16,15 +16,27 @@ The view is in the person and object views, behind the switch "Person tracks | D
   cameras mark the dots that meet it in 3D (a help to look; nothing is assigned): a solid cyan ring where
   at least one more camera has a dot on the same point, a thin dotted one where only the dot's own
   camera does, which two cameras alone cannot tell from a chance;
-* the transport row over the dope sheet: step buttons, Play, the time as seconds and the frame of the
-  focused camera, and zoom buttons; the sheet zooms with Ctrl+wheel around the playhead, scrolls its rows
-  with the plain wheel and its time with the scrollbar, and a drag in its ruler scrubs
-  (:mod:`app.ui.timeline_nav` holds the rules shared with the keypoint timeline);
+* the play row under the camera views: step buttons, Play, the time as seconds and the frame of the
+  focused camera, the speed while playing, and zoom buttons. Playing shows a time only when every camera's
+  frame for it has been decoded (:class:`app.setup.policy_scrub.PolicyPlayback`, as in the person view), so
+  no camera shows "decoding…" and a computer that cannot keep up plays slower. The sheet zooms with
+  Ctrl+wheel around the playhead, scrolls its rows with the plain wheel and its time with the scrollbar, and
+  a drag in its ruler scrubs (:mod:`app.ui.timeline_nav` holds the rules shared with the keypoint timeline,
+  among them the ruler's ticks: 0.5 s, 0.1 s and frames as the view zooms in);
+* the controls in three rows: *View* (what is shown: camera, unassigned, follow selection, mask filter,
+  subjects, the layout), *Tools* (walking and deciding) and the refit row;
+* the layout, chosen in the View row and remembered: the dope sheet below the cameras (the default, as in
+  the person view), beside them, or in a window of its own for a second monitor. Beside the cameras and in
+  its own window the sheet does not span the view, so a timeline strip (:class:`app.ui.dot_timeline.TimeStrip`,
+  the sheet's time window and the playhead) spans the whole width under the cameras and the play row;
 * the dope sheet of the focused camera (:mod:`app.ui.dot_timeline`) with the slot rows of the
   subjects chosen, ranges and the progress table. A dashed amber outline on a slot's row is a stretch
   in which the slot should be seen by the camera and no tracklet is on it; clicking it puts the
   playhead there and shows in the frame where the dot is expected, so that a dot the detection missed
-  can be found. The mask filter shows only the dots on, or off, the subject's mask;
+  can be found; they are recomputed in a worker thread after a decision, the cameras one after another with
+  the focused one first, and the previous ones stay until the new are ready. The mask filter shows only the dots on, or off, the subject's mask. Selecting a bar centres
+  the zoomed camera crops on the dot (on the dots that meet it in the other cameras) unless it is in them
+  already; panning a crop stops at the image edge with a black margin;
 * the line under the view says what is known of the selected tracklet: proposal, distance, margin,
   check reason, mask, flags, the changes the refit made.
 
@@ -194,7 +206,10 @@ class DotAids:
         self.data, self.refitter = data, refitter
         self.why_no_outlines = "" if refitter is not None else "no placements or pose run to predict the slots from"
         self._tables: dict[str, tuple] = {}
-        self._empties: dict[str, list] = {}
+        self._empties: dict[str, list] = {}          # the last stretches found per camera, possibly stale
+        self._fresh: set[str] = set()                 # the cameras whose stretches follow the latest decisions
+        self._generation = 0                          # counts the changes of decisions
+        self.background = False                       # True: a worker computes the stretches, never the caller
         self._flags: dict[tuple[str, int], bool | None] | None = None   # None until computed
         self._masks = None
         self._mask_key = None
@@ -227,8 +242,12 @@ class DotAids:
         return self._masks is not None
 
     def invalidate(self) -> None:
-        """Decisions changed which tracklet holds which slot."""
-        self._empties = {}
+        """Decisions changed which tracklet holds which slot. The stretches found before stay for display until
+        recomputed."""
+        self._generation += 1
+        self._fresh = set()
+        if not self.background:
+            self._empties = {}
 
     @property
     def flags_ready(self) -> bool:
@@ -288,26 +307,53 @@ class DotAids:
             self._tables[cam] = (table, frames)
         return self._tables[cam]
 
+    def job(self, cam: str) -> tuple:
+        """What :meth:`run_job` needs to find the empty stretches of *cam*, taken on the calling (GUI) thread
+        from the state the decisions are in now."""
+        occupied: dict[str, set[int]] = {}
+        dots: dict[str, dict[int, tuple[float, float]]] = {}     # the dots to trust as the slot's own
+        for t in self.data.tracklets[cam].values():
+            for f0, f1, slot, origin in self.data.segments_of(t):
+                if slot is not None and slot not in SECTION_OF:
+                    occupied.setdefault(slot, set()).update(range(f0, f1 + 1))
+                    if origin == "edit" or t.proposal.confidence == "high":
+                        dots.setdefault(slot, {}).update((f, xy) for f, xy in t.frames.items() if f0 <= f <= f1)
+        seen = {slot: (sorted(d), [d[f] for f in sorted(d)]) for slot, d in dots.items()}
+        s = self.refitter.states[cam]
+        size = (2 * float(s.K_orig[0, 2]), 2 * float(s.K_orig[1, 2]))
+        names = self.refitter.names
+        slots = [n for n in names if self.data.visible(n) and self.data.group_of.get(n) is not None]
+        return occupied, seen, size, slots
+
+    def run_job(self, cam: str, job: tuple) -> list:
+        """The stretches of *cam* in which a shown slot should be seen and no tracklet is on it. Reads nothing
+        the decisions change, so it may run on a worker thread."""
+        occupied, seen, size, slots = job
+        table, frames = self._table(cam)
+        return dotview.empty_spans(table, cam, slots, frames, occupied, size, seen=seen)
+
     def empties(self, cam: str) -> list:
-        """Stretches of the camera in which a shown slot should be seen and no tracklet is on it."""
+        """Stretches of the camera in which a shown slot should be seen and no tracklet is on it. With
+        :attr:`background` set they are only looked up (the last ones found, none before the first pass has
+        reached the camera); otherwise they are computed here when decisions have changed them."""
         if self.states is None or not self.data.tracklets.get(cam):
             return []
-        if cam not in self._empties:
-            table, frames = self._table(cam)
-            occupied: dict[str, set[int]] = {}
-            dots: dict[str, dict[int, tuple[float, float]]] = {}     # the dots to trust as the slot's own
-            for t in self.data.tracklets[cam].values():
-                for f0, f1, slot, origin in self.data.segments_of(t):
-                    if slot is not None and slot not in SECTION_OF:
-                        occupied.setdefault(slot, set()).update(range(f0, f1 + 1))
-                        if origin == "edit" or t.proposal.confidence == "high":
-                            dots.setdefault(slot, {}).update((f, xy) for f, xy in t.frames.items() if f0 <= f <= f1)
-            seen = {slot: (sorted(d), [d[f] for f in sorted(d)]) for slot, d in dots.items()}
-            s = self.refitter.states[cam]
-            size = (2 * float(s.K_orig[0, 2]), 2 * float(s.K_orig[1, 2]))
-            slots = [n for n in table.names if self.data.visible(n) and self.data.group_of.get(n) is not None]
-            self._empties[cam] = dotview.empty_spans(table, cam, slots, frames, occupied, size, seen=seen)
-        return self._empties[cam]
+        if not self.background and cam not in self._fresh:
+            self._empties[cam] = self.run_job(cam, self.job(cam))
+            self._fresh.add(cam)
+        return self._empties.get(cam, [])
+
+    def stale(self) -> list[str]:
+        """The cameras whose empty stretches predate the last decision."""
+        return [c for c in self.data.tracklets if c not in self._fresh and self.data.tracklets[c]]
+
+    def store(self, cam: str, spans: list, generation: int) -> bool:
+        """Take the stretches a worker found, if no decision was made since it took its job."""
+        if generation != self._generation:
+            return False
+        self._empties[cam] = spans
+        self._fresh.add(cam)
+        return True
 
     def empty_at(self, cam: str, frame: int) -> list[tuple[str, tuple[float, float]]]:
         """(slot, expected distorted pixel) of the empty outlines holding *frame*."""
@@ -337,6 +383,30 @@ class DotAids:
             found = [(tid, p) for tid, tr in mine.items() if (p := nearest_position(tr, f)) is not None]
             others[other] = found
         return dotview.meeting((cam, xy), others, self.states)
+
+
+class EmptiesThread(QThread):
+    """Finds the empty stretches of the cameras (see :meth:`DotAids.run_job`) off the GUI thread, the
+    focused camera first, so that a decision does not hold the window while every camera's are redone."""
+
+    found = Signal(str, object, int)         # camera, stretches, generation of the decisions they follow
+
+    def __init__(self, aids: DotAids, cameras: list[str], parent=None) -> None:
+        super().__init__(parent)
+        self.aids, self._stop = aids, False
+        self.jobs = [(cam, aids.job(cam), aids._generation) for cam in cameras]
+
+    def cancel(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:
+        for cam, job, generation in self.jobs:
+            if self._stop:
+                return
+            try:
+                self.found.emit(cam, self.aids.run_job(cam, job), generation)
+            except Exception:  # noqa: BLE001  - a camera without outlines is shown without them
+                traceback.print_exc()
 
 
 class MaskFlagThread(QThread):
@@ -681,6 +751,9 @@ class DotView(QWidget):
             except (ValueError, OSError, KeyError) as error:
                 why_not = str(error)
         self.aids = DotAids(data, self.refitter)
+        self.aids.background = True
+        self.empties_thread: EmptiesThread | None = None
+        self.empties_again = False                   # a decision was made while the outlines were being found
         self.mask_thread = None
         self.frame = CameraGrid(data, self.service, self.aids)
         self.transport = QWidget()
@@ -877,6 +950,7 @@ class DotView(QWidget):
         self.sheet.empties = self.aids.empties(self.camera)
         self.frame.set_focus(self.camera)
         self.frame.show_at(self.camera, self.sheet.playhead, None)
+        self._start_empties()
         self._show(self.sheet.playhead)
         self._sync_hscroll()
         self._refresh_status()
@@ -887,6 +961,42 @@ class DotView(QWidget):
     @property
     def camera(self) -> str:
         return self.camera_box.currentData()
+
+    def _start_empties(self) -> None:
+        """Find the empty outlines of the cameras whose are out of date in a worker, the focused camera
+        first; the ones shown stay until it has them."""
+        if self.aids.states is None:
+            return
+        if self.empties_thread is not None:
+            self.empties_again = True
+            return
+        cameras = sorted(self.aids.stale(), key=lambda c: c != self.camera)
+        if not cameras:
+            return
+        thread = self.empties_thread = EmptiesThread(self.aids, cameras, self)
+        thread.found.connect(self._empties_found)
+        thread.finished.connect(self._empties_done)
+        thread.start()
+
+    def _empties_found(self, cam: str, spans: list, generation: int) -> None:
+        if self.aids.store(cam, spans, generation):
+            if cam == self.camera:
+                self.sheet.empties = spans
+                self.sheet.update()
+            self.frame.refresh()
+
+    def _empties_done(self) -> None:
+        self.empties_thread = None
+        if self.empties_again:
+            self.empties_again = False
+            self._start_empties()
+
+    def wait_empties(self) -> None:
+        """Return when the outlines follow the decisions (for callers that need them, such as tests)."""
+        while self.empties_thread is not None or self.aids.stale():
+            self.empties_thread is None and self._start_empties()
+            QApplication.processEvents()
+            QThread.msleep(5)
 
     def _layout_chosen(self) -> None:
         _settings().setValue(LAYOUT_KEY, self.layout_box.currentData())
@@ -977,7 +1087,13 @@ class DotView(QWidget):
 
     def shutdown(self) -> None:
         """Stop the refit pass and the decoders."""
-        self.refit_again = False
+        self.refit_again = self.empties_again = False
+        if self.empties_thread is not None:
+            self.empties_thread.finished.disconnect()
+            self.empties_thread.found.disconnect()
+            self.empties_thread.cancel()
+            self.empties_thread.wait()
+            self.empties_thread = None
         self._stop_play()
         if self.sheet_window is not None:
             self.sheet_window.hide()
@@ -1199,7 +1315,7 @@ class DotView(QWidget):
     def _changed(self) -> None:
         self.unsaved = True
         self.aids.invalidate()
-        self.sheet.empties = self.aids.empties(self.camera)
+        self._start_empties()
         self.request_refit()
         self.sheet.refresh()
         self.frame.refresh()

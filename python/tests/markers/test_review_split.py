@@ -179,10 +179,16 @@ class _NoFrames:
 
     def __init__(self, cameras):
         from types import SimpleNamespace
-        self.frame_ready = SimpleNamespace(connect=lambda *_: None)
+        self.frame_ready = self.frame_missing = SimpleNamespace(connect=lambda *_: None)
 
     def request(self, *_):
-        pass
+        return False
+
+    def is_missing(self, *_):
+        return False
+
+    def is_unavailable(self, *_):
+        return False
 
     def get(self, *_):
         return None
@@ -242,10 +248,9 @@ def test_the_keys_split_assign_and_step(app, monkeypatch):
     press(Qt.Key_N)
     assert at() == ("a", 1, (0, 39))
     press(Qt.Key_P)
-    assert window.play_timer.isActive()
-    window._play_tick()
+    assert window.playback.is_playing
     press(Qt.Key_P)
-    assert not window.play_timer.isActive()
+    assert not window.playback.is_playing
     press(Qt.Key_Delete)
     assert data.rows()[-1].kind == "reject" and data.rows()[-1].last_frame == 39
     press(Qt.Key_Z, Qt.ControlModifier)

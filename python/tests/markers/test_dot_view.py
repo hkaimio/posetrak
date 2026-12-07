@@ -51,7 +51,7 @@ class Frames:
 
     def __init__(self, cameras):
         from types import SimpleNamespace
-        self.frame_ready = SimpleNamespace(connect=lambda *_: None)
+        self.frame_ready = self.frame_missing = SimpleNamespace(connect=lambda *_: None)
         image = QImage(480, 270, QImage.Format_RGB888)
         image.fill(0x303030)
         from PySide6.QtCore import QBuffer, QByteArray
@@ -63,7 +63,13 @@ class Frames:
         self.regions = []
 
     def request(self, *_):
-        pass
+        return True
+
+    def is_missing(self, *_):
+        return False
+
+    def is_unavailable(self, *_):
+        return False
 
     def get(self, *_):
         return self.picture
@@ -121,6 +127,7 @@ def view(app, monkeypatch):  # noqa: F811
 def _wait_refit(w):
     while w.refit_thread is not None:
         QTest.qWait(10)
+    w.wait_empties()
 
 
 def test_all_cameras_are_shown_one_large_and_a_click_switches_without_moving_time(view):
@@ -210,11 +217,11 @@ def test_no_outline_where_a_tracklet_is_on_the_slot(view):
     _wait_refit(view)
     spans = view.aids.empties("b")
     assert not [s for s in spans if s.first_frame < 99 and s.slot in "pq" and s.last_frame < 99]
-    view.aids.invalidate()
     # deciding a tracklet onto another slot leaves its old slot empty over the tracklet's frames
     t = view.data.tracklets["b"][1]
     view.data.decide(t, (0, 99), "reject", None)
     view.aids.invalidate()
+    view.wait_empties()
     assert any(s.slot == "p" and s.first_frame <= 50 <= s.last_frame for s in view.aids.empties("b"))
 
 
@@ -420,11 +427,11 @@ def test_play_steps_and_the_time_label_follow_the_playhead(view):
     assert heard[-1] == view.sheet.playhead and view.sheet.playhead > 1.0
     before = view.sheet.playhead
     view.play_btn.click()
-    assert view.play_btn.text() == dot_view.PAUSE_TEXT and view.play_timer.isActive()
+    assert view.play_btn.text() == dot_view.PAUSE_TEXT and view.playback.is_playing
     QTest.qWait(200)
     assert view.sheet.playhead > before
     view.play_btn.click()
-    assert not view.play_timer.isActive() and view.play_btn.text() == dot_view.PLAY_TEXT
+    assert not view.playback.is_playing and view.play_btn.text() == dot_view.PLAY_TEXT
     stopped = view.sheet.playhead
     QTest.qWait(100)
     assert view.sheet.playhead == stopped
@@ -475,3 +482,124 @@ def test_the_time_maps_are_prepared_when_the_view_opens_with_progress(app, monke
     dot_view.warm_clock(data, lambda done, total: seen.append((done, total)))
     assert sorted(asked) == sorted(data.tracklets)               # every camera's clock was used once
     assert seen[0] == (0, len(data.tracklets)) and seen[-1] == (len(data.tracklets), len(data.tracklets))
+
+
+def test_selecting_a_bar_centres_a_zoomed_crop_on_the_dot_only_when_it_is_not_in_view(view):
+    _wait_refit(view)
+    pane = view.frame.panes[view.camera]
+    tr = view.data.tracklets[view.camera][2]
+    view._time(1.0)
+    xy = dot_view.nearest_position(tr, view.data.frame_at(view.camera, 1.0))
+    pane.set_view(xy[0] + 800, xy[1], 300.0)              # zoomed, the dot far outside the crop
+    view.sheet.select(tr)
+    assert pane.view[2] == 300.0 and abs(pane.view[0] - xy[0]) < 1 and abs(pane.view[1] - xy[1]) < 1
+    pane.set_view(xy[0] + 20, xy[1] + 10, 300.0)          # the dot inside the crop: the crop stays
+    view.sheet.select(None)
+    view.sheet.select(tr)
+    assert pane.view == [xy[0] + 20, xy[1] + 10, 300.0]
+
+
+def test_panning_stops_at_the_frame_edge_with_the_zoom_unchanged(view):
+    pane = view.frame.panes[view.camera]
+    pane.resize(400, 225)
+    pane.set_view(200.0, 150.0, 400.0)
+    QTest.mousePress(pane, Qt.LeftButton, Qt.NoModifier, QPoint(200, 100))
+    for x in range(200, 2000, 100):                        # drag far to the right: the view moves left
+        QTest.mouseMove(pane, QPoint(x, 100))
+        pane.mouseMoveEvent(type("E", (), {"buttons": lambda s: Qt.LeftButton, "position": lambda s, x=x: QPointF(x, 100)})())
+    QTest.mouseRelease(pane, Qt.LeftButton, Qt.NoModifier, QPoint(2000, 100))
+    cx, cy, across = pane.view
+    assert across == 400.0
+    assert cx - across / 2 >= -0.15 * across - 1e-6        # at most the pan margin beyond the left edge
+
+
+def test_play_shows_a_time_only_when_every_cameras_frame_for_it_has_arrived(app, monkeypatch):  # noqa: F811
+    """Frames decoded late make playback wait for them instead of showing cameras that are still decoding."""
+    from PySide6.QtCore import QObject, QTimer, Signal
+
+    class Late(Frames, QObject):
+        frame_ready, frame_missing = Signal(str, int), Signal(str, int)
+
+        def __init__(self, cameras):
+            QObject.__init__(self)
+            Frames.__init__(self, cameras)
+            del self.frame_ready, self.frame_missing          # the Frames stand-ins, for the class's signals
+            self.held = set()
+
+        def request(self, svid, frame):
+            if (svid, frame) in self.held:
+                return True
+            QTimer.singleShot(25, lambda: (self.held.add((svid, frame)), self.frame_ready.emit(svid, frame)))
+            return False
+
+        def get(self, svid, frame):
+            return self.picture if (svid, frame) in self.held else None
+
+    monkeypatch.setattr(dot_view, "FrameService", Late)
+    w = dot_view.DotView(Data())
+    w.resize(1500, 900)
+    w.show()
+    _wait_refit(w)
+    shown = []
+
+    def check(t):
+        shown.append(t)
+        assert all(w.service.get(w.data.svid_by_cam[c], w.data.frame_at(c, t)) is not None for c in w.frame.panes)
+
+    w.time_changed.connect(check)
+    w.toggle_play_on()
+    QTest.qWait(600)
+    w.toggle_play_on()
+    assert len(shown) >= 5 and shown == sorted(shown)
+    assert not w.playback.is_playing and w.play_btn.text() == dot_view.PLAY_TEXT
+    w.confirm_close = lambda: True
+    w.close()
+
+
+def test_the_layout_is_chosen_remembered_and_the_sheet_can_be_in_a_window_of_its_own(view, tmp_path):
+    from PySide6.QtWidgets import QSplitter
+    _wait_refit(view)
+
+    def split():
+        return next(s for s in view.findChildren(QSplitter) if s.isAncestorOf(view.frame))
+
+    assert view.layout_box.currentData() == dot_view.LAYOUT_STACKED
+    assert split().orientation() == Qt.Vertical and not view.strip.isVisible()
+    assert view.transport.isVisible() and view.sheet.isVisible()
+    assert view.frame.y() + view.frame.height() <= view.transport.mapTo(view, QPoint(0, 0)).y()   # play controls below the cameras
+    view.layout_box.setCurrentIndex(view.layout_box.findData(dot_view.LAYOUT_SIDE))
+    assert split().orientation() == Qt.Horizontal and view.strip.isVisible()
+    assert view.strip.width() >= view.width() - 2                     # the timeline spans both
+    view.strip.mousePressEvent(type("E", (), {"button": lambda s: Qt.LeftButton, "position": lambda s: QPointF(300, 5)})())
+    assert abs(view.sheet.playhead - view.strip.t_of(300)) < 1e-6   # a click in the strip moves the playhead
+    view.layout_box.setCurrentIndex(view.layout_box.findData(dot_view.LAYOUT_WINDOW))
+    win = view.sheet_window
+    assert win is not None and win.isVisible() and view.sheet.window() is win and view.strip.isVisible()
+    assert dot_view._settings().value(dot_view.LAYOUT_KEY) == dot_view.LAYOUT_WINDOW
+    win.close()                                                           # closing the window docks the sheet again
+    assert view.layout_box.currentData() == dot_view.LAYOUT_STACKED and view.sheet.window() is view.window()
+    assert view.sheet_window is None
+
+
+def test_a_decision_does_not_wait_for_the_outlines_which_follow_in_a_worker(view):
+    import threading
+    _wait_refit(view)
+    before = list(view.aids.empties("b"))
+    release, entered = threading.Event(), threading.Event()
+    real = view.aids.run_job
+
+    def slow(cam, job):
+        entered.set()
+        release.wait(10)
+        return real(cam, job)
+
+    view.aids.run_job = slow
+    view.data.decide(view.data.tracklets["b"][1], (0, 99), "reject", None)
+    view._changed()                                    # returns at once: the stretches shown are the old ones
+    assert view.empties_thread is not None and view.aids.stale()
+    assert view.aids.empties("b") == before
+    view.frame.panes[view.camera].repaint()            # painting does not compute them either
+    assert view.empties_thread is not None
+    release.set()
+    view.wait_empties()
+    assert not view.aids.stale() and any(s.slot == "p" and s.first_frame <= 50 <= s.last_frame for s in view.aids.empties("b"))

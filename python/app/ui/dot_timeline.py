@@ -124,7 +124,7 @@ from PySide6.QtWidgets import (
     QApplication, QDialog, QLineEdit, QListWidget, QListWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 
-from app.ui.timeline_nav import wheel_zoom_factor, zoomed_window
+from app.ui.timeline_nav import TICK_HEIGHTS, fmt_tick, frames_between, ruler_ticks, wheel_zoom_factor, zoomed_window
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.markers import fit
 from posetrak.markers.bones import BodyPose
@@ -1228,12 +1228,15 @@ class DopeSheet(QWidget):
             for x in (x0, x1):
                 p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
         p.setPen(QColor("#c0c0c0"))
-        step = 1 if self.px_per_s >= 30 else 5 if self.px_per_s >= 6 else 20
-        for sec in range(int(self.t_left // step) * step, int(self.t_of(self.width())) + 1, step):
-            x = self.x_of(sec)
+        cam = self.camera
+        frames = None if cam is None else (lambda a, b: frames_between(
+            lambda t: self.data.frame_at(cam, t), lambda f: self.data.time_of(cam, f), a, b))
+        for t, level in ruler_ticks(self.t_left, self.t_of(self.width()), self.px_per_s, frames):
+            x = self.x_of(t)
             if x >= LABEL_W:
-                p.drawLine(int(x), RULER_H - 6, int(x), RULER_H)
-                p.drawText(int(x) + 3, 14, f"{sec}")
+                p.drawLine(int(x), RULER_H - TICK_HEIGHTS[level], int(x), RULER_H)
+                if level == 0:
+                    p.drawText(int(x) + 3, 14, fmt_tick(t, self.px_per_s))
         x = self.x_of(self.playhead)
         if x >= LABEL_W:
             p.setPen(QPen(QColor("#ff5050"), 1)); p.drawLine(int(x), 0, int(x), self.height())
@@ -1423,6 +1426,56 @@ class DopeSheet(QWidget):
         if not (self.t_of(LABEL_W) <= start <= self.t_of(self.width() - 100)):
             self.t_left = start - 2.0
             self.view_changed.emit()
+
+
+class TimeStrip(QWidget):
+    """The time window of a :class:`DopeSheet` drawn as a ruler across any width, with the playhead: where
+    the sheet does not span the view (side by side with the cameras) the timeline still does. A drag
+    scrubs; Ctrl+wheel zooms the sheet around the playhead."""
+
+    time_picked = Signal(float)
+    MARGIN = 8
+
+    def __init__(self, sheet: DopeSheet) -> None:
+        super().__init__()
+        self.sheet = sheet
+        self.setFixedHeight(RULER_H)
+
+    def _px_per_s(self) -> float:
+        return max(self.width() - 2 * self.MARGIN, 1) / self.sheet.visible_span()
+
+    def t_of(self, x: float) -> float:
+        return self.sheet.t_left + (x - self.MARGIN) / self._px_per_s()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#2b2d31"))
+        sheet, px = self.sheet, self._px_per_s()
+        cam, data = sheet.camera, sheet.data
+        frames = None if cam is None else (lambda a, b: frames_between(
+            lambda t: data.frame_at(cam, t), lambda f: data.time_of(cam, f), a, b))
+        p.setPen(QColor("#c0c0c0"))
+        for t, level in ruler_ticks(sheet.t_left, self.t_of(self.width()), px, frames):
+            x = self.MARGIN + (t - sheet.t_left) * px
+            p.drawLine(int(x), RULER_H - TICK_HEIGHTS[level], int(x), RULER_H)
+            if level == 0:
+                p.drawText(int(x) + 3, 14, fmt_tick(t, px))
+        x = self.MARGIN + (sheet.playhead - sheet.t_left) * px
+        if self.MARGIN <= x <= self.width():
+            p.setPen(QPen(QColor("#ff5050"), 1))
+            p.drawLine(int(x), 0, int(x), self.height())
+
+    def mousePressEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton:
+            self.time_picked.emit(max(self.t_of(e.position().x()), 0.0))
+
+    def mouseMoveEvent(self, e) -> None:
+        if e.buttons() & Qt.LeftButton:
+            self.time_picked.emit(max(self.t_of(e.position().x()), 0.0))
+
+    def wheelEvent(self, e) -> None:
+        if e.modifiers() & Qt.ControlModifier:
+            self.sheet.zoom(wheel_zoom_factor(e.angleDelta().y()))
 
 
 class SlotPicker(QDialog):

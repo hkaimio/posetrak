@@ -86,14 +86,15 @@ def test_view_transform_uses_zoom_rect_when_it_fully_overlaps():
     assert scale == 1.0  # 100x100 view into a 100x100 cell
 
 
-def test_view_transform_clamps_zoom_rect_to_pixmap_extent():
-    # zoom_rect extends past the pixmap's own extent on the right/bottom.
+def test_view_transform_slides_zoom_rect_back_without_resizing():
+    # zoom_rect extends past the pixmap's own extent on the right/bottom: it keeps its size (no zoom change)
+    # and may leave the extent by the pan margin only.
     scale, ox, oy, view = _compute_view_transform(
         cell_w=100, cell_h=100,
         pixmap_extent=(0, 0, 300, 300),
         zoom_rect=(200, 200, 400, 400),
     )
-    assert view == (200, 200, 300, 300)  # clamped to the pixmap's own extent
+    assert view == (130, 130, 330, 330)
 
 
 def test_view_transform_falls_back_to_fit_when_zoom_rect_has_no_overlap():
@@ -227,3 +228,13 @@ def test_left_drag_does_not_pan_in_edit_mode_or_unzoomed(qapp):
     whole._zoom_rect = None
     _drag(whole, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, (100, 100), (150, 120))
     assert whole._zoom_rect is None
+
+
+def test_view_transform_pan_to_the_edge_keeps_the_scale():
+    scales = set()
+    for x0 in (0, 300, 700, 900, 990):
+        scale, _ox, _oy, view = _compute_view_transform(
+            cell_w=100, cell_h=100, pixmap_extent=(0, 0, 1000, 1000), zoom_rect=(x0, 400, x0 + 100, 500))
+        scales.add(scale)
+        assert view[2] - view[0] == 100 and view[0] <= 1000 - 100 + 15
+    assert scales == {1.0}

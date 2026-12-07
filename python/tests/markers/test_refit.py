@@ -303,11 +303,19 @@ class _NoFrames:
 
         class Ready(QObject):
             ready = Signal()
+            missing = Signal()
         self._ready = Ready()
         self.frame_ready = self._ready.ready
+        self.frame_missing = self._ready.missing
 
     def request(self, *_):
-        pass
+        return False
+
+    def is_missing(self, *_):
+        return False
+
+    def is_unavailable(self, *_):
+        return False
 
     get = get_region = request_region = lambda self, *_: None
 

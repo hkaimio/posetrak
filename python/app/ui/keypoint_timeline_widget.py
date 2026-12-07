@@ -78,7 +78,8 @@ from PySide6.QtWidgets import (
 )
 
 from app.ui.timeline_nav import (
-    TICK_HEIGHTS, ZOOM_IN, ZOOM_OUT, frames_between, ruler_ticks, wheel_zoom_factor, zoomed_window,
+    LABEL_STEPS, TICK_HEIGHTS, ZOOM_IN, ZOOM_OUT, frames_between, label_step, ruler_ticks, wheel_zoom_factor,
+    zoomed_window,
 )
 from app.pose.kp_models import PoseModel
 from app.pose.timeline_status import (
@@ -124,15 +125,6 @@ _DRAG_RECT_COLOR = QColor(120, 170, 255, 60)
 _HIDDEN_ROW_OVERLAY = QColor(0, 0, 0, 140)
 _EYE_ICON_COLOR = QColor(200, 200, 200)
 _EYE_ICON_HIDDEN_COLOR = QColor(110, 110, 110)
-
-# "Nice" tick intervals for the ruler, in ms — smallest that keeps labels
-# legibly spaced (see _pick_tick_interval_ms) is picked for the current zoom.
-_NICE_INTERVALS_MS = (
-    10, 20, 50, 100, 200, 500,
-    1000, 2000, 5000, 10000, 15000, 30000,
-    60000, 120000, 300000, 600000,
-)
-
 
 def _fmt_tick(t_abs: float) -> str:
     """Format a ruler tick label — same '<seconds>.<ms>' style as the overlay
@@ -892,13 +884,11 @@ class _RulerWidget(QWidget):
         view_start, view_end = self._canvas.view_range()
         return _time_v_at_x(x, view_start, view_end, self.width() - self._right_margin)
 
-    def _pick_tick_interval_ms(self, span_ms: int, px_width: int, min_px_gap: int = 60) -> int:
+    def _pick_tick_interval_ms(self, span_ms: int, px_width: int) -> int:
+        """The spacing in ms of the labelled ticks (see :func:`app.ui.timeline_nav.label_step`)."""
         if px_width <= 0 or span_ms <= 0:
-            return _NICE_INTERVALS_MS[-1]
-        for interval in _NICE_INTERVALS_MS:
-            if px_width * interval / span_ms >= min_px_gap:
-                return interval
-        return _NICE_INTERVALS_MS[-1]
+            return round(1000 * LABEL_STEPS[-1])
+        return round(1000 * label_step(px_width * 1000.0 / span_ms))
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

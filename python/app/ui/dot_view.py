@@ -19,7 +19,12 @@ The view is in the person and object views, behind the switch "Person tracks | D
 * the play row under the camera views: step buttons, Play, the time as seconds and the frame of the
   focused camera, the speed while playing, and zoom buttons. Playing shows a time only when every camera's
   frame for it has been decoded (:class:`app.setup.policy_scrub.PolicyPlayback`, as in the person view), so
-  no camera shows "decoding…" and a computer that cannot keep up plays slower. The sheet zooms with
+  no camera shows "decoding…" and a computer that cannot keep up plays slower. A run timed by a time map
+  is served by the person view's ``PolicyFrameService`` (whole frames by native ordinal): while playing the
+  frames are decoded at the width the panes draw (:func:`play_width`: at least ``PLAY_WIDTH``, at most
+  ``PLAY_WIDTH_MAX``), on pause the limit is lifted and the time shown is requested again in full, so a
+  zoomed pane is sharp within a fraction of a second. Rings are placed in native pixels, so they do not
+  depend on the decoded width. The sheet zooms with
   Ctrl+wheel around the playhead, scrolls its rows with the plain wheel and its time with the scrollbar, and
   a drag in its ruler scrubs (:mod:`app.ui.timeline_nav` holds the rules shared with the keypoint timeline,
   among them the ruler's ticks: 0.5 s, 0.1 s and frames as the view zooms in);
@@ -74,6 +79,7 @@ and Ctrl+click; Delete then marks the undecided ones as not a marker, in bulk an
 from __future__ import annotations
 
 import bisect
+import math
 import sqlite3
 import traceback
 from itertools import combinations
@@ -87,6 +93,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.pose.frame_service import FrameService
+from app.setup.policy_scrub import PLAY_WIDTH
 from app.ui.timeline_nav import STEP_FRAMES, slid_into_extent, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
 from app.ui.dot_timeline import (
     CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
@@ -472,6 +479,13 @@ class CameraPane(QWidget):
                     across = min(self.FOLLOW_VIEW, sw)
         return cx, cy, across, self.width() / across
 
+    def wanted_width(self) -> int:
+        """Image width that shows what the pane draws at one picture pixel per widget pixel (0: no frame yet)."""
+        got = self._frame()
+        if got is None:
+            return 0
+        return math.ceil(got[5] * self._geometry(got)[3])
+
     def _slid(self, got, cx: float, cy: float, across: float) -> list[float]:
         """The view [cx, cy, across] moved, never resized, so that it leaves the frame by at most the pan
         margin: panning stops at the edge with a black margin."""
@@ -581,7 +595,8 @@ class CameraPane(QWidget):
         got = self.service.get(svid, frame)
         label = self.data.labels.get(self.camera, self.camera)
         if got is None:
-            p.setPen(QColor("#a0a0a0")); p.drawText(self.rect(), Qt.AlignCenter, f"{label}: decoding…")
+            why = self.service.failure(svid, frame) if hasattr(self.service, "failure") else None
+            p.setPen(QColor("#a0a0a0")); p.drawText(self.rect(), Qt.AlignCenter, f"{label}: {why or 'decoding…'}")
             return
         cx, cy, across, scale = self._geometry(got)
         sw = got[5]
@@ -725,6 +740,29 @@ class CameraGrid(QWidget):
             self.view_changed.emit()
 
 
+def make_frame_service(data: ReviewData, cameras: list[dict]):
+    """The person view's ``PolicyFrameService`` when the run is timed by a time map (whole frames by native
+    ordinal, narrower while playing), else the older ``FrameService``."""
+    from posetrak.sync.policy_frames import PolicyFrames
+    sync = getattr(getattr(data, "clock", None), "sync", None)
+    if isinstance(sync, PolicyFrames):
+        from app.setup.policy_scrub import PolicyFrameService
+        ledgers = {v.video_id: v.ledger for v in sync.policy.configuration.videos}
+        return PolicyFrameService(cameras, ledgers)
+    return FrameService(cameras)
+
+
+# Widest image decoded while playing, however far a pane is zoomed: beyond this the decode and conversion
+# no longer keep up with real time. Below PLAY_WIDTH the person view's width is kept.
+PLAY_WIDTH_MAX = 1920
+
+
+def play_width(wanted: list[int]) -> int:
+    """Width to decode at while playing, from the widths the panes would draw at one picture pixel per
+    widget pixel: the widest, within [PLAY_WIDTH, PLAY_WIDTH_MAX]."""
+    return min(max([PLAY_WIDTH, *wanted]), PLAY_WIDTH_MAX)
+
+
 class DotView(QWidget):
     """The dot review of one detection run: the dope sheet of the focused camera, every camera's frame
     with the dots as rings, the decisions' progress and the refit. Embedded in the person and object
@@ -738,7 +776,7 @@ class DotView(QWidget):
         self.data = data
         self.setFocusPolicy(Qt.StrongFocus)
         cameras = [{"shot_video_id": data.svid_by_cam[c], "file_path": data.videos[c]} for c in data.tracklets]
-        self.service = FrameService(cameras)
+        self.service = make_frame_service(data, cameras)
         self.frame = None
         self.service.frame_ready.connect(lambda *_: self.frame is not None and self.frame.refresh())
         for cam in data.tracklets:               # a decoder needs a first request before it can run
@@ -1269,10 +1307,17 @@ class DotView(QWidget):
         self.play_loop, self.play_span = loop, (start, end)
         self.play_btn.setText(PAUSE_TEXT)
         self.frame.playing = True
+        self._limit_width()
         self.playback.start(start, max(end, start + 1e-3))
+
+    def _limit_width(self) -> None:
+        """Decode at the width the panes show (a service of whole frames only)."""
+        if hasattr(self.service, "set_max_width"):
+            self.service.set_max_width(play_width([p.wanted_width() for p in self.frame.panes.values()]))
 
     def _request_play(self, t: float) -> set:
         """Ask every camera for its frame at *t*; the keys of those not held yet."""
+        self._limit_width()                          # the panes may have been zoomed or resized
         waiting = set()
         for cam, svid in self.data.svid_by_cam.items():
             if cam not in self.data.tracklets or self.service.is_unavailable(svid):
@@ -1296,7 +1341,11 @@ class DotView(QWidget):
         if self.play_loop and not reason:
             self._start_play(*self.play_span, loop=True)
         else:
-            self.frame.refresh()
+            # Back to whole-resolution frames: a held reduced frame no longer counts as held, so asking
+            # again decodes the shown time in full; until it arrives the reduced one is drawn.
+            if hasattr(self.service, "set_max_width"):
+                self.service.set_max_width(None)
+            self.frame.show_at(self.camera, self.sheet.playhead, self.sheet.selection)
 
     def toggle_play_on(self) -> None:
         """Play on from the playhead at real-time speed to the end of the camera's tracklets, or stop."""

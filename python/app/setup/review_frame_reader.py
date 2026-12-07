@@ -65,6 +65,7 @@ class ReviewDecoder:
         self.path, self.ledger = Path(path), ledger
         self._pts = [row.pts for row in ledger.frames]
         self._container = self._stream = self._frames = self._position = self._stat = None
+        self._rotation = None  # clockwise rotation the file states, read at its first frame
         self._shown, self._passed = OrderedDict(), OrderedDict()  # ordinal -> av.VideoFrame
         self._after_keyframe = False
         self._refusal = None
@@ -116,7 +117,7 @@ class ReviewDecoder:
         silence_ffmpeg_log()  # also covers the later collection of the codec context
         if self._container is not None:
             self._container.close()
-        self._container = self._stream = self._frames = self._position = None
+        self._container = self._stream = self._frames = self._position = self._rotation = None
         self._shown.clear()
         self._passed.clear()
 
@@ -128,7 +129,11 @@ class ReviewDecoder:
         """
         frame = self._frame(ordinal, cancelled)
         self._keep(self._shown, ordinal, frame)
-        rotation = frame_rotation(self._container, self._stream, frame, self.path)
+        if self._rotation is None:
+            # Read once per open file: a frame's side data forms a reference cycle with the frame, which
+            # then keeps its whole picture alive until the cyclic collector runs (gigabytes at 4K).
+            self._rotation = frame_rotation(self._container, self._stream, frame, self.path)
+        rotation = self._rotation
         width, height = self.frame_size = upright_size(rotation, frame.width, frame.height)
         limit = self.max_width
         if limit and width > limit:

@@ -156,6 +156,27 @@ same body and name give the same skeleton back.
 `--marker-body` on `capture object add` also finds a body that is in the registry but not
 yet in the session, and copies it in.
 
+### Choosing the prop's axes: `marker-body reframe`
+
+The body's frame decides what the exported animation's bone axes mean. To re-express a body
+(and its skeleton and placement sets) without changing anything physical:
+
+```bash
+posetrak -s session.db marker-body reframe <body> --name bokken-frame     --planes aruco_12,aruco_13 --axis dot5,dot4 --origin-behind dot6:0.010     --skeleton <skeleton> --placement-set <set> --object <object>
+```
+
+With `--origin-behind` the frame is blade-first:
+
+- **Y** is exactly the straight line through the two `--axis` dots, pointing from the first to
+  the second (toward the tip). A blade fitted this way lies on the Y axis.
+- **Origin** is on that line, the given distance behind the named dot along Y (here 1 cm behind
+  `dot6`, the blade-hilt junction).
+- **Z** is the direction where the two `--planes` markers' planes meet, made perpendicular to Y.
+- **X** = Y x Z.
+
+Without `--origin-behind` the origin is on the planes' intersection line (Z) and Y is only
+in the Y-Z plane of `--axis`, so the blade can be a few centimetres off the Y axis.
+
 ### A3. Create the trial
 
 Tracking works on a **trial**: a named time range of a capture. Create it before you detect,

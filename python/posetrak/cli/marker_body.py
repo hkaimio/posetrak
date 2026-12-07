@@ -285,7 +285,14 @@ def marker_body_to_skeleton(obj: dict, marker_body_id: str, name: str, output: s
 @click.option("--planes", required=True, metavar="NAME,NAME",
               help="Two coded markers: the new z is the line where their planes meet (n_first x n_second).")
 @click.option("--axis", required=True, metavar="DOT,DOT",
-              help="Two dots: the new y-z plane holds the direction from the first to the second.")
+              help="Two dots: the new y-z plane holds the direction from the first to the second. With "
+                   "--origin-behind they are the two blade dots (first to second = toward the tip) and "
+                   "the new y axis is exactly the line through them.")
+@click.option("--origin-behind", default=None, metavar="DOT:METRES",
+              help="Blade-first frame: the origin is on the blade line (the new Y axis), METRES behind DOT "
+                   "along y (toward the first --axis dot). x' = y' x z'; z' is the planes' intersection "
+                   "direction with its y' component removed. Without it the origin is on the planes' "
+                   "intersection line and y' is only in the y'-z' plane of --axis.")
 @click.option("--skeleton", "skeletons", multiple=True, metavar="ID", help="Skeleton to re-express too.")
 @click.option("--placement-set", "sets", multiple=True, metavar="ID",
               help="Placement set to re-express too (its base skeleton is re-expressed).")
@@ -293,22 +300,33 @@ def marker_body_to_skeleton(obj: dict, marker_body_id: str, name: str, output: s
               help="Capture object to switch to the new body.")
 @click.option("--global", "global_registry", is_flag=True, default=False, help="Also store the body in the registry.")
 @click.pass_obj
-def marker_body_reframe(obj: dict, marker_body_id: str, name: str, planes: str, axis: str, skeletons: tuple,
-                        sets: tuple, object_id: str | None, global_registry: bool) -> None:
+def marker_body_reframe(obj: dict, marker_body_id: str, name: str, planes: str, axis: str,
+                        origin_behind: str | None, skeletons: tuple, sets: tuple, object_id: str | None, global_registry: bool) -> None:
     """Store a marker body in a new frame (z along the intersection of two marker planes, y along
-    an axis) as a new body, with skeletons and placement sets; nothing old is changed. Needs --session."""
+    an axis) as a new body, with skeletons and placement sets; nothing old is changed. Needs --session.
+
+    With --origin-behind the frame is blade-first: y' is the blade line through the two --axis dots,
+    z' the planes' intersection direction made perpendicular to y', x' = y' x z', origin on the blade
+    line the given distance behind a dot (the blade-hilt junction)."""
     from posetrak.markers.reframe import reframe_in_session
 
     if not obj.get("session"):
         raise click.UsageError("Specify --session.")
     session = _open_session(obj["session"])
+    behind = None
+    if origin_behind is not None:
+        dot, _, dist = origin_behind.partition(":")
+        try:
+            behind = (dot, float(dist))
+        except ValueError:
+            raise click.UsageError("--origin-behind takes DOT:METRES, e.g. dot6:0.010") from None
     registry = _open_registry(obj) if global_registry else None
     try:
         body = _resolve_prefix(session, "marker_body_definitions", marker_body_id)
         try:
             res = reframe_in_session(
                 session, body, name, tuple(planes.split(",")), tuple(axis.split(",")),
-                skeleton_ids=[_resolve_prefix(session, "skeletons", s) for s in skeletons],
+                origin_behind=behind, skeleton_ids=[_resolve_prefix(session, "skeletons", s) for s in skeletons],
                 set_ids=[_resolve_prefix(session, "marker_placement_sets", s) for s in sets],
                 registry=registry,
                 object_id=_resolve_prefix(session, "capture_objects", object_id))

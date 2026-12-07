@@ -78,7 +78,7 @@ import sqlite3
 import traceback
 from itertools import combinations
 
-from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QScrollBar, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
@@ -897,6 +897,12 @@ class DotView(QWidget):
         self.playback.status.connect(self.play_status.setText)
         self.playback.stopped.connect(self._on_play_stopped)
         self.service.frame_ready.connect(lambda svid, frame: self.playback.arrived((svid, frame)))
+        # A frame stored by a decoder's read-ahead is not announced again, so a step can wait for a
+        # frame that is already held; the poll hands such frames to the playback.
+        self.held_poll = QTimer(self)
+        self.held_poll.setInterval(50)
+        self.held_poll.timeout.connect(self._poll_held)
+        self.held_poll.start()
         self.service.frame_missing.connect(lambda svid, frame: self.playback.arrived((svid, frame)))
         self.play_loop = False                       # the selected part plays again and again
         self.play_span = (0.0, 0.0)
@@ -1087,6 +1093,7 @@ class DotView(QWidget):
 
     def shutdown(self) -> None:
         """Stop the refit pass and the decoders."""
+        self.held_poll.stop()
         self.refit_again = self.empties_again = False
         if self.empties_thread is not None:
             self.empties_thread.finished.disconnect()
@@ -1274,6 +1281,10 @@ class DotView(QWidget):
             if not self.service.is_missing(svid, frame) and not self.service.request(svid, frame):
                 waiting.add((svid, frame))
         return waiting
+
+    def _poll_held(self) -> None:
+        for key in [k for k in self.playback._waiting if self.service.get(*k) is not None]:
+            self.playback.arrived(key)
 
     def _present_play(self, t: float) -> None:
         self._show(t)

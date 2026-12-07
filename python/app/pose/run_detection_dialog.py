@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
     QGridLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox, QVBoxLayout,
     QWidget,
 )
@@ -74,6 +74,10 @@ class RunDetectionDialog(QDialog):
         self._trial_id = trial_id
         self._job = None
         self._is_marker_run = False
+        self._is_dot_run = False
+        self._dot_started: float | None = None
+        self._dot_done: dict[str, tuple[int, int]] = {}
+        self._dot_stopping = False
 
         if trial_id is not None:
             trial = conn.execute(
@@ -116,6 +120,15 @@ class RunDetectionDialog(QDialog):
             form.addRow("Trial name:", self._trial_name)
         else:
             self._trial_name = None
+
+        # What to detect: people (pose) or reflective dots. The person fields below are hidden for dots.
+        self._type_combo = QComboBox()
+        self._type_combo.addItem("People (pose)", "pose")
+        self._type_combo.addItem("Reflective dots", "dots")
+        self._type_combo.setToolTip(
+            "People: pose detection of the persons in the pictures. Reflective dots: bright spots of the markers "
+            "worn or fixed on a person or prop, as 'detect run --type dots' finds them.")
+        form.addRow("Detect:", self._type_combo)
 
         # Sync config
         syncs = self._conn.execute(
@@ -174,6 +187,7 @@ class RunDetectionDialog(QDialog):
         self._object_combo: QComboBox | None = None
         self._marker_perimeter_spin: QDoubleSpinBox | None = None
         self._marker_frame_step_spin: QSpinBox | None = None
+        self._marker_row_widget: QWidget | None = None
         if objects:
             self._object_combo = QComboBox()
             self._object_combo.addItem("Person (pose)", None)
@@ -212,7 +226,8 @@ class RunDetectionDialog(QDialog):
             marker_row.addWidget(self._marker_perimeter_spin)
             marker_row.addWidget(QLabel("Frame step:"))
             marker_row.addWidget(self._marker_frame_step_spin)
-            form.addRow("Marker detector:", self._make_row_widget(marker_row))
+            self._marker_row_widget = self._make_row_widget(marker_row)
+            form.addRow("Marker detector:", self._marker_row_widget)
             self._marker_perimeter_spin.setEnabled(False)
             self._marker_frame_step_spin.setEnabled(False)
 
@@ -226,6 +241,7 @@ class RunDetectionDialog(QDialog):
         identity = FrameIdentity.VIDEO_INDEX if self._policy_config is None else FrameIdentity.NATIVE_ORDINAL
         all_seg_runs = capture_segmentations(self._conn, self._capture_id)
         seg_runs, no_person = [], []
+        self._no_person_note: QLabel | None = None
         for r in all_seg_runs:
             if r.identity != identity:
                 continue
@@ -283,6 +299,7 @@ class RunDetectionDialog(QDialog):
             note = QLabel("\n".join(["Not offered for person detection:", *no_person]))
             note.setWordWrap(True)
             form.addRow("", note)
+            self._no_person_note = note
 
         # Model selection
         self._detector_combo = QComboBox()
@@ -322,10 +339,16 @@ class RunDetectionDialog(QDialog):
             self._on_bbox_source_changed(self._bbox_source_combo.currentIndex())
 
         layout.addLayout(form)
+        self._form = form
+        self._build_dot_section(layout, identity)
 
         self._camera_rows: dict[str, tuple[QProgressBar, QLabel]] = {}
+        self._policy_box = QWidget()
+        policy_layout = QVBoxLayout(self._policy_box)
+        policy_layout.setContentsMargins(0, 0, 0, 0)
         if self._policy_config is not None:
-            self._build_policy_section(layout)
+            self._build_policy_section(policy_layout)
+        layout.addWidget(self._policy_box)
 
         # Set once by DetectionJob.device_notice if the run falls back to
         # CPU (no GPU / no torch); stays visible for the whole run, unlike
@@ -379,6 +402,8 @@ class RunDetectionDialog(QDialog):
             self._run_btn.setToolTip("No sync config — set one up first")
         if self._policy_config is not None:
             self._lock_policy_controls()
+        self._type_combo.currentIndexChanged.connect(self._on_type_changed)
+        self._on_type_changed()
 
     def _build_policy_section(self, layout: QVBoxLayout) -> None:
         """Add the camera list of a policy run, and the reason if the run is refused."""
@@ -432,6 +457,9 @@ class RunDetectionDialog(QDialog):
             self._run_btn.setEnabled(False)
 
     def reject(self) -> None:
+        if self._is_dot_run and self._job is not None and self._job.isRunning():
+            self._stop_dot_run()
+            return
         # Leaving the dialog can destroy the job's thread, and a policy run is long enough for Esc to hit one.
         if self._policy_config is not None and self._job is not None and self._job.isRunning():
             return
@@ -481,8 +509,11 @@ class RunDetectionDialog(QDialog):
             self._sync_combo,
             self._start_spin, self._end_spin,
             self._detector_combo, self._pose_combo, self._conf_spin,
-            self._refine_hands_check, self._run_btn, self._close_btn,
+            self._refine_hands_check, self._run_btn, self._close_btn, self._type_combo,
         ]:
+            w.setEnabled(enabled)
+        self._dot_panel.lock(not enabled)
+        for w in (self._check_btn, self._replace_box, *self._attach_boxes):
             w.setEnabled(enabled)
         if self._trial_name is not None:
             self._trial_name.setEnabled(enabled)
@@ -512,6 +543,9 @@ class RunDetectionDialog(QDialog):
 
         object_id = self._object_combo.currentData() if self._object_combo else None
         self._is_marker_run = False
+        if self._type_combo.currentData() == "dots":
+            self._run_dots(sync_id, start_s, end_s)
+            return
 
         self._controls_enabled(False)
         self._frame_bar.setValue(0)
@@ -613,7 +647,35 @@ class RunDetectionDialog(QDialog):
         self._frame_bar.setValue(100)
         self._cam_bar.setValue(100)
         self._cam_label.setText("Done")
+        trial_id = self._link_to_trial(run_id)
 
+        if self._is_marker_run:
+            # An object has no track-to-person stitching decision to make
+            # first -- finalisation is the only step, so it happens automatically right here
+            # rather than waiting on a manual "Finalise" action that,
+            # unlike the person workflow, has nothing left to decide.
+            from app.pose.finalise import finalise_object_to_db
+            try:
+                finalise_object_to_db(self._conn, run_id)
+            except (ValueError, RuntimeError) as exc:
+                QMessageBox.critical(
+                    self, "Finalise failed",
+                    f"Marker detection finished, but finalising it into an object "
+                    f"sequence failed:\n\n{exc}\n\nThe raw detection run is still "
+                    "available; open it again to retry.",
+                )
+
+        self.detection_finished.emit(trial_id, run_id)
+        self._finish_buttons()
+
+    def _finish_buttons(self) -> None:
+        self._close_btn.setEnabled(True)
+        self._close_btn.setText("Close")
+        self._close_btn.clicked.disconnect()
+        self._close_btn.clicked.connect(self.accept)
+
+    def _link_to_trial(self, run_id: str) -> str:
+        """Record the run on the dialog's trial, making the trial first when the dialog was opened without one."""
         if self._trial_id is None:
             # Create a new trial and link the detection run to it
             trial_id = generate_id()
@@ -633,31 +695,221 @@ class RunDetectionDialog(QDialog):
             (trial_id, run_id),
         )
         self._conn.commit()
-
-        if self._is_marker_run:
-            # An object has no track-to-person stitching decision to make
-            # first -- finalisation is the only step, so it happens automatically right here
-            # rather than waiting on a manual "Finalise" action that,
-            # unlike the person workflow, has nothing left to decide.
-            from app.pose.finalise import finalise_object_to_db
-            try:
-                finalise_object_to_db(self._conn, run_id)
-            except (ValueError, RuntimeError) as exc:
-                QMessageBox.critical(
-                    self, "Finalise failed",
-                    f"Marker detection finished, but finalising it into an object "
-                    f"sequence failed:\n\n{exc}\n\nThe raw detection run is still "
-                    "available; open it again to retry.",
-                )
-
-        self.detection_finished.emit(trial_id, run_id)
-
-        self._close_btn.setEnabled(True)
-        self._close_btn.setText("Close")
-        self._close_btn.clicked.disconnect()
-        self._close_btn.clicked.connect(self.accept)
+        return trial_id
 
     def _on_error(self, msg: str) -> None:
         self._controls_enabled(True)
         self._cam_label.setText("Error")
         QMessageBox.critical(self, "Detection Error", msg)
+
+    # ------------------------------------------------------------------
+    # Reflective dots
+    # ------------------------------------------------------------------
+
+    def _build_dot_section(self, layout: QVBoxLayout, identity: FrameIdentity) -> None:
+        """The dot settings, the sequences the run is attached to, and the frame check; shown for the type "Reflective dots"."""
+        from app.pose.dot_settings_panel import DotSettingsPanel
+
+        self._dot_box = QWidget()
+        box = QVBoxLayout(self._dot_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        self._dot_panel = DotSettingsPanel(self._conn, self._capture_id, identity)
+        box.addWidget(self._dot_panel)
+        self._attach_group = QGroupBox("When the run ends, attach its dots to these sequences")
+        self._attach_layout = QVBoxLayout(self._attach_group)
+        self._attach_boxes: list[QCheckBox] = []
+        self._replace_box = QCheckBox("Replace dots the sequence already has for these cameras")
+        self._replace_box.setToolTip("Without it a sequence that has dots for a camera is left as it is. Refused for a "
+                                     "sequence that has tracking results or manual edits.")
+        box.addWidget(self._attach_group)
+        self._check_btn = QPushButton("Check frame…")
+        self._check_btn.setToolTip(
+            "Run the detector with these settings on one frame of each camera, store nothing, and show what it "
+            "accepts and rejects. A click on a picture says why there is or is not a dot there.")
+        self._check_btn.clicked.connect(self._on_check_frame)
+        check_row = QHBoxLayout()
+        check_row.addWidget(self._check_btn)
+        check_row.addStretch()
+        box.addLayout(check_row)
+        self._check_dialog = None
+        self._carry_panel: QWidget | None = None
+        layout.addWidget(self._dot_box)
+
+        for signal in (self._sync_combo.currentIndexChanged, self._start_spin.valueChanged, self._end_spin.valueChanged):
+            signal.connect(lambda *_: self._refresh_dot_info())
+        self._dot_panel.changed.connect(self._refresh_dot_info)
+
+    def _refresh_dot_info(self) -> None:
+        """The estimate of the run's time and the sequences it can be attached to, for the range and timing chosen."""
+        from app.pose.dot_detection import person_sequences
+
+        start, end = self._range()
+        self._dot_panel.show_estimate(self._conn, self._capture_id, start, end)
+        keep = {b.property("sequence"): b.isChecked() for b in self._attach_boxes}
+        while self._attach_layout.count():
+            item = self._attach_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None and widget is not self._replace_box:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+            elif widget is not None:
+                widget.hide()
+        self._attach_boxes = []
+        sync_id = self._sync_combo.currentData()
+        found = person_sequences(self._conn, self._capture_id, sync_id, start, end) if sync_id else []
+        for seq in found:
+            box = QCheckBox(f"{seq['person']} — {seq['model'] or 'pose'}, {seq['start']:g}–{seq['end']:g} s")
+            box.setProperty("sequence", seq["id"])
+            box.setChecked(keep.get(seq["id"], True))
+            self._attach_layout.addWidget(box)
+            self._attach_boxes.append(box)
+        if not found:
+            self._attach_layout.addWidget(QLabel("No person sequence of this capture and timing meets the range; "
+                                                 "the run is left unattached."))
+        else:
+            self._replace_box.show()
+            self._attach_layout.addWidget(self._replace_box)
+
+    def _range(self) -> tuple[float, float]:
+        return self._policy_range or (self._start_spin.value(), self._end_spin.value())
+
+    def _on_type_changed(self) -> None:
+        dots = self._type_combo.currentData() == "dots"
+        for widget in (self._object_combo, self._marker_row_widget, self._bbox_source_combo, self._detector_combo,
+                       self._pose_combo, self._conf_spin, self._refine_hands_check, self._no_person_note):
+            if widget is not None:
+                self._form.setRowVisible(widget, not dots)
+        self._dot_box.setVisible(dots)
+        self._policy_box.setVisible(not dots)
+        self._frame_row.setVisible(dots or self._policy_config is None)
+        if dots:
+            self._refresh_dot_info()
+
+    def _dot_inputs(self) -> tuple[dict, list[str]] | None:
+        """The panel's options and cameras, or None after telling the person what is wrong."""
+        try:
+            options = self._dot_panel.options()
+        except ValueError as error:
+            QMessageBox.warning(self, "Dot settings", str(error))
+            return None
+        cameras = self._dot_panel.labels()
+        if not cameras:
+            QMessageBox.warning(self, "Dot settings", "Tick at least one camera.")
+            return None
+        return options, cameras
+
+    def _on_check_frame(self) -> None:
+        from app.pose.dot_detection import CheckFrameDialog
+
+        inputs = self._dot_inputs()
+        sync_id = self._sync_combo.currentData()
+        if inputs is None or not sync_id:
+            return
+        start, end = self._range()
+        if end <= start:
+            QMessageBox.warning(self, "Invalid range", "End time must be after start time.")
+            return
+        self._check_dialog = CheckFrameDialog(
+            str(self._session_path), self._capture_id, sync_id, start, end, inputs[1], inputs[0], start, parent=self)
+        self._check_dialog.show()
+
+    def _set_close(self, text: str, slot) -> None:
+        self._close_btn.setText(text)
+        try:
+            self._close_btn.clicked.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        self._close_btn.clicked.connect(slot)
+
+    def _run_dots(self, sync_id: str, start_s: float, end_s: float) -> None:
+        import time
+
+        from app.pose.dot_detection import DotRunJob
+
+        inputs = self._dot_inputs()
+        if inputs is None:
+            return
+        options, cameras = inputs
+        self._is_dot_run, self._dot_stopping = True, False
+        self._dot_done = {}
+        self._dot_started = time.monotonic()
+        self._controls_enabled(False)
+        self._dot_panel.reset_progress()
+        self._frame_bar.setValue(0)
+        self._cam_bar.setValue(0)
+        self._cam_label.setText("Starting…")
+        self._summary_label.hide()
+        self._frame_label.setText("")
+        sequences = [b.property("sequence") for b in self._attach_boxes if b.isChecked()]
+        self._job = DotRunJob(
+            str(self._session_path), self._capture_id, sync_id, start_s, end_s, cameras, options,
+            trial_id=self._trial_id, sequences=sequences, replace=self._replace_box.isChecked())
+        self._job.camera_frames.connect(self._on_dot_frames)
+        self._job.preparing.connect(self._dot_panel.set_state)
+        self._job.progress.connect(self._on_camera_progress_text)
+        self._job.attached.connect(self._on_summary)
+        self._job.stopped.connect(self._on_dot_stopped)
+        self._job.finished.connect(self._on_dot_finished)
+        self._job.error.connect(self._on_dot_error)
+        self._close_btn.setEnabled(True)
+        self._set_close("Stop", self._stop_dot_run)
+        self._job.start()
+
+    def _on_camera_progress_text(self, _pct: int, text: str) -> None:
+        self._cam_label.setText(text)
+
+    def _on_dot_frames(self, label: str, done: int, total: int) -> None:
+        import time
+
+        self._dot_panel.set_frames(label, done, total)
+        self._dot_done[label] = (done, total)
+        cameras = max(len(self._dot_panel.labels()), 1)
+        share = sum(d / max(t, 1) for d, t in self._dot_done.values()) / cameras
+        self._frame_bar.setValue(int(100 * share))
+        elapsed = time.monotonic() - self._dot_started
+        if share > 0.02:
+            self._frame_label.setText(f"{elapsed:.0f} s, about {elapsed * (1 - share) / share:.0f} s left")
+
+    def _stop_dot_run(self) -> None:
+        if self._job is not None and self._job.isRunning() and not self._dot_stopping:
+            self._dot_stopping = True
+            self._job.cancel()
+            self._close_btn.setEnabled(False)
+            self._cam_label.setText("Stopping…")
+
+    def _reset_after_dot_run(self) -> None:
+        self._is_dot_run = False
+        self._controls_enabled(True)
+        self._set_close("Cancel", self.reject)
+
+    def _on_dot_stopped(self, run_id: str) -> None:
+        self._reset_after_dot_run()
+        self._cam_label.setText("Stopped")
+        self._summary_label.setText(f"Stopped. The unfinished run {run_id[:8]} stays in the session marked as failed; "
+                                    "nothing was attached.")
+        self._summary_label.show()
+
+    def _on_dot_error(self, message: str) -> None:
+        self._reset_after_dot_run()
+        self._cam_label.setText("Error")
+        QMessageBox.critical(self, "Detection Error", message)
+
+    def _on_dot_finished(self, run_id: str) -> None:
+        from app.pose.dot_detection import CarryPanel, runs_with_decisions
+
+        self._frame_bar.setValue(100)
+        self._cam_bar.setValue(100)
+        self._cam_label.setText("Done")
+        trial_id = self._link_to_trial(run_id)
+        self.detection_finished.emit(trial_id, run_id)
+        self._is_dot_run = False
+        self._finish_buttons()
+        earlier = runs_with_decisions(self._conn, trial_id, run_id)
+        if self._carry_panel is not None:
+            self._carry_panel.deleteLater()
+        if earlier:
+            self._carry_panel = CarryPanel(str(self._session_path), trial_id, run_id, earlier)
+        else:
+            self._carry_panel = QLabel("No earlier dot run of this trial has decisions to carry over.")
+        self.layout().insertWidget(self.layout().count() - 1, self._carry_panel)

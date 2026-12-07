@@ -82,12 +82,13 @@ def native_frames(source, index, ordinals, origin: int, *, own_opencv_pool=True)
 _THREADS_PER_VIDEO = 4
 
 
-def _detect_side_by_side(path, jobs, workers, decoder_config, cancelled, progress, done):
+def _detect_side_by_side(path, jobs, workers, decoder_config, cancelled, progress, done, camera_progress=None):
     """Run several videos' detection at a time, each on a connection of its own to the session
     file *path*. *jobs* are ``(camera id, frame total, detect(conn, cancelled, on_progress))``.
     *progress* and *done* are called on the calling thread; *progress* counts the frames of all
-    videos together. A failure or cancellation stops the other videos. Returns the number of
-    frames processed."""
+    videos together; *camera_progress* is called with (camera id, frames done, frames of the
+    camera) as each video advances. A failure or cancellation stops the other videos. Returns the
+    number of frames processed."""
     stop = threading.Event()
     updates = queue.SimpleQueue()
     counts = [0] * len(jobs)
@@ -115,6 +116,8 @@ def _detect_side_by_side(path, jobs, workers, decoder_config, cancelled, progres
             counts[i] = n
             if progress:
                 progress(sum(counts), total, f"{len(jobs)} videos")
+            if camera_progress:
+                camera_progress(jobs[i][0], n, jobs[i][1])
 
     frames = 0
     # OpenCV's pool is set once for all readers; they leave it alone.
@@ -146,6 +149,7 @@ def run_native_markers(
     progress=None,
     camera_done=None,
     prepare=None,
+    camera_progress=None,
 ):
     decoder_config = require_decoder_configuration(decoder_config)
     from posetrak.db.recording_policy import RecordingPolicyConfig, RecordingBindingRepository
@@ -259,14 +263,19 @@ def run_native_markers(
                 if detect is None:
                     done(camera_id)
             count = _detect_side_by_side(session_path, decoding, workers, decoder_config,
-                                         cancelled, progress, done)
+                                         cancelled, progress, done, camera_progress)
             if cancelled():
                 raise InterruptedError("Marker detection cancelled")
         else:
             for video, source, index in sources:
                 camera_id, _, detect = job(video, source, index, True)
                 if detect is not None:
-                    count += detect(connection, cancelled, progress)
+                    def advance(n, total, name, camera_id=camera_id):
+                        if progress:
+                            progress(n, total, name)
+                        if camera_progress:
+                            camera_progress(camera_id, n, total)
+                    count += detect(connection, cancelled, advance)
                 if cancelled():
                     raise InterruptedError("Marker detection cancelled")
                 done(camera_id)

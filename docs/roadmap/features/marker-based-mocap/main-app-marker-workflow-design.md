@@ -655,6 +655,15 @@ background, and the candidates grew up to six times, mostly at fixed places off 
 settings record which veto it used; "why not detected" on a run without the record applies the veto on
 any bright pixel, as that run did.
 
+The dialog and the command build the run through one function (`posetrak.detection.dot_run.build_dot_pipeline`)
+from the same option values, so equal settings give equal rows. The check of a frame and the reason of a missing dot
+are one worker's answers (`app.pose.dot_detection.DotCheckWorker`), which holds the connection and the backgrounds of
+the cameras it has looked at; reading video, building a background and detecting never run on the interface thread. The
+run's settings, not the dialog's, apply to a reason asked in the dot view, so that it says why the run, not a new run,
+lacks the dot. The run is stopped through the pipeline's stop event: the cameras end after the frame they are on and the
+run is marked failed. Estimated time is frames times the measured seconds per frame (12.5 ms summed over the cameras,
+16 ms with a background; 4K footage, cameras detected at once).
+
 ### 3.8 Redetection and decisions [3.4]
 
 Detection runs are append-only, so new settings make a new run with new tracklet ids. "Carry over

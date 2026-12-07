@@ -33,7 +33,7 @@ import click
 
 from posetrak.cli._output import fail, print_record, print_table
 from posetrak.db.db import open_session, resolve_id_prefix
-from posetrak.markers.carry import MAX_PX, RESULTS, plan_carry, store_carry
+from posetrak.markers.carry import MAX_PX, RESULTS, plan_carry, store_carry, summarise
 from posetrak.markers.evaluate import report
 from posetrak.markers.calibrate import calibrate_set
 from posetrak.markers.catalog import catalog_dir, load_marker_module
@@ -198,21 +198,7 @@ def cmd_carry(ctx, trial, from_run, to_run, max_px, dry_run):
         plan, clock = plan_carry(conn, trial, from_run, to_run, max_px)
     except ValueError as error:
         fail(str(error))
-    label = lambda cam: clock.labels.get(cam, cam)
-    counts = Counter((label(d.edit.camera_id), d.result) for d in plan.decisions)
-    cameras = sorted({c for c, _ in counts})
-    rows = [{"camera": c, **{r: counts[c, r] for r in RESULTS}} for c in cameras]
-    rows.append({"camera": "all", **{r: sum(row[r] for row in rows) for r in RESULTS}})
-    lost = [{"camera": label(d.edit.camera_id), "tracklet": d.edit.tracklet_id,
-             "start": round(clock.time_of(d.edit.camera_id, d.first_frame), 2),
-             "end": round(clock.time_of(d.edit.camera_id, d.last_frame + 1), 2),
-             "decision": d.edit.slot if d.edit.kind == "assign" else " ".join(filter(None, (d.edit.kind, d.edit.slot))),
-             "frames": d.frames, "matched": d.matched_frames, "untracked": d.untracked}
-            for d in plan.decisions if d.result == "lost"]
-    joined = [{"camera": label(j.camera_id), "new tracklet": j.tracklet_id,
-               "start": round(clock.time_of(j.camera_id, j.runs[0][0]), 2),
-               "labels": ", ".join(f"{slot or kind} {a}-{b} (#{old})" for a, b, kind, slot, old in j.runs)}
-              for j in plan.joined]
+    rows, lost, joined = summarise(plan, clock)
     ranges = [] if dry_run else store_carry(conn, trial, from_run, to_run, plan)
     if ctx.obj["json_mode"]:
         click.echo(json.dumps({"stored": not dry_run, "cameras": rows, "lost": lost, "joined": joined,

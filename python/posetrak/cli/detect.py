@@ -24,6 +24,7 @@ from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.db.manage_capture_object import list_capture_objects
 from posetrak.detection.backends_rtmdet import YOLOXDetector
 from posetrak.detection.pipeline import DetectionPipeline
+from posetrak.detection.dot_run import dot_arguments, resolve_camera
 from posetrak.detection.kp_candidates import CandidateOptions
 from posetrak.detection.pose_model_choice import POSE_MODELS, create_estimator, resolve_pose_model
 
@@ -104,26 +105,11 @@ _DOT_SETTING_OPTIONS = (
                   show_default=True, help="With --dot-mask-segmentation: grow the masks by this many pixels."),
 )
 
-# option name -> MarkerDetectionPipeline argument, where they differ
-_DOT_ARGUMENTS = {"dot_mask_segmentation": "dot_mask_seg_run"}
-
 
 def _dot_settings(command):
     for option in reversed(_DOT_SETTING_OPTIONS):
         command = option(command)
     return command
-
-
-def _dot_arguments(session, options: dict) -> dict:
-    """``MarkerDetectionPipeline`` arguments for the values of the dot setting options."""
-    out = {_DOT_ARGUMENTS.get(name, name): value for name, value in options.items()}
-    for name, kind in (("dot_threshold_by_camera", int), ("dot_blacklist_frac_by_camera", float),
-                       ("dot_max_saturation_by_camera", float), ("dot_min_area_by_camera", float)):
-        if name in out:
-            out[name] = _per_camera(session, out[name], "--" + name.replace("_", "-"), kind)
-    if out.get("dot_mask_seg_run"):
-        out["dot_mask_seg_run"] = resolve_id_prefix(session, "seg_quality_runs", out["dot_mask_seg_run"])
-    return out
 
 
 @detect_group.command("run")
@@ -320,14 +306,14 @@ def cmd_run(
         ids = [m.strip() for m in marker_ids.split(",") if m.strip()] if marker_ids else []
         if run_type == "aruco" and object_id is None and not ids:
             raise ValueError("--type aruco needs --object, or --marker-ids for a run bound to no object.")
-        dot_cameras = {_camera_id(session, label, "--dots-camera") for label in dots_camera}
+        dot_cameras = {resolve_camera(session, label, "--dots-camera") for label in dots_camera}
         settings = dict(
             min_marker_perimeter_rate=min_marker_perimeter_rate,
             frame_step=frame_step,
             trial_id=trial_id,
             detect_dots_for_cameras=dot_cameras,
             detect_coded=run_type == "aruco",
-            **_dot_arguments(session, dot_options),
+            **dot_arguments(session, dot_options),
         )
         from posetrak.detection.marker_pipeline import MarkerDetectionPipeline, load_pipeline_for_capture_object
 
@@ -453,14 +439,14 @@ def cmd_check(
         if start is None or end is None:
             fail("--start/--end are required unless --trial or --compare-run supplies them.")
 
-        camera_ids = [_camera_id(session, label, "--camera") for label in cameras]
+        camera_ids = [resolve_camera(session, label, "--camera") for label in cameras]
         config_changes = {}
         if labels is None:
-            pipeline_arguments = _dot_arguments(session, dot_options)
+            pipeline_arguments = dot_arguments(session, dot_options)
         else:
             # The run's record, with what was given here on top. A setting given for all cameras
             # replaces the run's per-camera values of it too.
-            given = _dot_arguments(session, {
+            given = dot_arguments(session, {
                 name: value for name, value in dot_options.items()
                 if ctx.get_parameter_source(name) in (ParameterSource.COMMANDLINE, ParameterSource.ENVIRONMENT)})
             names = {f.name for f in fields(DotDetectionConfig)}
@@ -552,40 +538,10 @@ def _print_point(result: dict, args: dict, json_mode: bool) -> None:
     if json_mode:
         print_jsonl([{"kind": "point", **result}])
         return
-    from posetrak.detection.dot_check import SCREEN_MIN_FRAMES
+    from posetrak.detection.dot_check import verdict_lines
 
-    blob = result["blob"]
-    text = {
-        "detected": "detected",
-        "below_threshold": f"no pixel above the threshold {args['threshold']}",
-        "too_small": "blob under the minimum area {min_area}",
-        "too_large": "blob over the maximum area",
-        "shape": "blob is neither a round dot nor a blur streak",
-        "saturation": "blob is too saturated for --dot-max-saturation {max_saturation}",
-        "background": "vetoed: the background is bright there (--dot-blacklist-frac {blacklist_frac})",
-        "nothing": "bright pixels, but no blob near the point",
-    }[result["reason"]].format(**args)
-    click.echo(f"{result['camera']} frame {result['frame']}: {text}")
-    click.echo(f"  peak {result['peak']}, surroundings {result['around']}")
-    if blob:
-        click.echo("  blob: " + ", ".join(f"{k} {v:.2f}" for k, v in blob.items()))
-    if result["reason"] != "detected":
-        for change in result["passes"]:
-            click.echo("  would be detected with " + " and ".join(
-                "the veto only on unchanged background (--dot-veto-unchanged)" if k == "blacklist_unchanged"
-                else f"--dot-{k.replace('_', '-')} {v:g}" for k, v in change.items()))
-        if not result["passes"]:
-            click.echo("  no setting tried lets it pass")
-    if "run" in result:
-        found = result["run"]
-        if found is None:
-            click.echo("  the run has no candidate here")
-        else:
-            screened = [f"under {SCREEN_MIN_FRAMES} frames" if found["too_short"] else "",
-                        "off the mask" if found["on_mask"] is False else ""]
-            click.echo(f"  the run has it: tracklet {found['tracklet']}, {found['tracklet_frames']} frames, "
-                       f"decision {found['slot'] or 'none'}"
-                       + "".join(f"; {s}: proposals leave it out" for s in screened if s))
+    for line in verdict_lines({**result, "args": args}):
+        click.echo(line)
 
 
 def _licence_prompt(assume_yes: bool):
@@ -1069,26 +1025,3 @@ def _resolve_capture_object(session, capture_id: str, ref: str) -> str:
     if not matches:
         raise ValueError(f"--object: no capture object {ref!r} in this capture (objects: {names}).")
     raise ValueError(f"--object: {ref!r} matches several capture objects (objects: {names}).")
-
-
-def _camera_id(session, label: str, flag: str) -> str:
-    """Resolve a camera_instances label to its ID."""
-    rows = session.execute("SELECT id FROM camera_instances WHERE label = ?", (label,)).fetchall()
-    if len(rows) != 1:
-        raise ValueError(f"{flag}: {'no' if not rows else 'several'} camera_instances with label {label!r}.")
-    return rows[0]["id"]
-
-
-def _per_camera(session, entries: tuple[str, ...], flag: str, cast) -> dict[str, object]:
-    """Parse ``LABEL=VALUE`` entries into ``{camera_instance_id: cast(VALUE)}``."""
-    out: dict[str, object] = {}
-    for entry in entries:
-        label, sep, value = entry.partition("=")
-        if not sep:
-            raise ValueError(f"{flag}: expected LABEL=VALUE, got {entry!r}.")
-        camera_id = _camera_id(session, label, flag)
-        try:
-            out[camera_id] = cast(value)
-        except ValueError:
-            raise ValueError(f"{flag}: bad value in {entry!r}.") from None
-    return out

@@ -316,3 +316,53 @@ class RunLabels:
         on = [self.on_mask(mask_run, video.cam.shot_video_id, frame, img.shape[:2], xy) for xy in added]
         return {"kept": kept, "lost": lost, "added": len(added),
                 "added_on_mask": None if mask_run is None else sum(bool(o) for o in on)}
+
+
+_REASON_TEXT = {
+    "detected": "detected",
+    "below_threshold": "no pixel above the threshold {threshold}",
+    "too_small": "blob under the minimum area {min_area}",
+    "too_large": "blob over the maximum area",
+    "shape": "blob is neither a round dot nor a blur streak",
+    "saturation": "blob is too saturated for --dot-max-saturation {max_saturation}",
+    "background": "vetoed: the background is bright there (--dot-blacklist-frac {blacklist_frac})",
+    "nothing": "bright pixels, but no blob near the point",
+}
+
+
+def reason_text(reason: str, args: dict) -> str:
+    """The sentence for a reason of :func:`explain`, with the settings it names filled in."""
+    return _REASON_TEXT[reason].format(**args)
+
+
+def change_text(change: dict) -> str:
+    """The sentence for one entry of the ``passes`` of :func:`explain`: the single setting that lets the dot pass."""
+    return " and ".join(
+        "the veto only on unchanged background (--dot-veto-unchanged)" if k == "blacklist_unchanged"
+        else f"--dot-{k.replace('_', '-')} {v:g}" for k, v in change.items())
+
+
+def verdict_lines(result: dict) -> list[str]:
+    """The answer of :func:`explain` for a person: the reason in words, what the detector saw there, the one setting that
+    would let the dot pass if there is one and, if the result carries the stored run's view of the place
+    (``run``), what the run has there."""
+    args, blob = result["args"], result["blob"]
+    lines = [f"{result['camera']} frame {result['frame']}: {reason_text(result['reason'], args)}",
+             f"  peak {result['peak']}, surroundings {result['around']}"]
+    if blob:
+        lines.append("  blob: " + ", ".join(f"{k} {v:.2f}" for k, v in blob.items()))
+    if result["reason"] != "detected":
+        lines += ["  would be detected with " + change_text(change) for change in result["passes"]]
+        if not result["passes"]:
+            lines.append("  no setting tried lets it pass")
+    if "run" in result:
+        found = result["run"]
+        if found is None:
+            lines.append("  the run has no candidate here")
+        else:
+            screened = [f"under {SCREEN_MIN_FRAMES} frames" if found["too_short"] else "",
+                        "off the mask" if found["on_mask"] is False else ""]
+            lines.append(f"  the run has it: tracklet {found['tracklet']}, {found['tracklet_frames']} frames, "
+                         f"decision {found['slot'] or 'none'}"
+                         + "".join(f"; {s}: proposals leave it out" for s in screened if s))
+    return lines

@@ -122,3 +122,12 @@ def test_compose_rejects_limits_and_dimensions_that_do_not_match_the_hierarchy()
     short = {"joints": {k: v for k, v in dims["joints"].items() if k != "head"}}
     with pytest.raises(c.SkeletonLayerError, match="head"):
         c.compose_skeleton(hierarchy, {}, [], short)
+
+
+def test_soma77_hand_offsets_are_mirror_images():
+    """The two hands carry the same anatomy: right = left with x negated (the default skeletons are mirror images)."""
+    path = c.catalog_pose_models_dir() / "soma77.marker-offsets.yaml"
+    offsets = {m["name"]: m["offset"] for m in yaml.safe_load(path.read_text())["markers"]}
+    for part in ("Hand", "HandIndex1", "HandPinky1"):
+        left, right = offsets["Left" + part], offsets["Right" + part]
+        assert right == pytest.approx([-left[0], left[1], left[2]], abs=1e-4), part

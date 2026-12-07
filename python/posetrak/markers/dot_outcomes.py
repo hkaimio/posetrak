@@ -4,7 +4,7 @@
 
 """dot_outcomes.py — what a tracking run did with a dot tracklet.
 
-The tracker records, for every dot candidate of a step, whether it won a slot or why not
+A run made with the ``dots`` explanation topic records, for every dot candidate of a step, whether it won a slot or why not
 (``tracking_dot_outcomes``). A tracklet is a run of candidates of one camera, so its outcome
 rows say how the run treated it: which share of its steps it was assigned, outside every gate,
 excluded by a modifier, and so on, and which slot it was nearest to.
@@ -16,6 +16,10 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 from statistics import median
+
+from posetrak.tracker.explain import not_recorded
+
+NOT_RECORDED = not_recorded("dots")
 
 OUTCOME_TEXT = {
     "assigned": "assigned",
@@ -37,8 +41,8 @@ class OutcomeShare:
 
 
 def recorded(conn: sqlite3.Connection, run_id: str) -> bool:
-    """Whether the run has outcome rows (runs from before the table, or made with
-    ``--no-dot-outcomes``, have none)."""
+    """Whether the run has outcome rows (runs from before the table, or made without the ``dots``
+    explanation topic, have none)."""
     return conn.execute("SELECT 1 FROM tracking_dot_outcomes WHERE run_id=? LIMIT 1", (run_id,)).fetchone() is not None
 
 
@@ -76,7 +80,7 @@ def describe(conn: sqlite3.Connection, run_id: str, camera_label: str, tracklet_
              person_id: int | None = None) -> str:
     """One line for the "why" box: the share of steps per outcome, with the nearest slot and cost."""
     if not recorded(conn, run_id):
-        return "this run did not record dot outcomes"
+        return NOT_RECORDED
     shares = tracklet_outcomes(conn, run_id, camera_label, tracklet_id, person_id)
     if not shares:
         return "the run never offered this tracklet to its dot assignment"

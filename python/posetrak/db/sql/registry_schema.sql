@@ -358,7 +358,12 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     -- 'clamp' = each smoothed state is clamped to the limits inside the sweep; 'project' = as clamp, but the
     -- correction is also shared with the correlated joints through the state covariance. Forward-filter
     -- states are not affected. NULL = 'off', so a configuration from before the column reproduces its run.
-    smoother_limits                   TEXT
+    smoother_limits                   TEXT,
+    -- Added in schema migration v98 (session)/v28 (registry): the explanation topics the run records, a comma
+    -- list of the topics known to posetrak.tracker.explain ('dots' = what the dot assignment did with each
+    -- dot candidate, one row per candidate and step); 'all' = every topic. NULL or empty = none: the run records
+    -- no explanation tables, so a configuration from before the column writes none that it did not write.
+    explain                           TEXT
 );
 
 -- Added in schema migration v37: hierarchical body/hand solver -- per-stage

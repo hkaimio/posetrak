@@ -18,7 +18,7 @@ from posetrak.db.manage_config import (
     refresh_baseline_tracker_config,
 )
 
-from posetrak.cli._output import print_table, print_record
+from posetrak.cli._output import explain_option, print_table, print_record
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +145,7 @@ def config_show(obj: dict, config_id: str) -> None:
     try:
         resolved = resolve_id_prefix(conn, "tracker_configs", config_id)
         row = conn.execute(
-            "SELECT id, name, created_at, parent_id, notes, hand_wrist_min_confidence, smoother_limits "
+            "SELECT id, name, created_at, parent_id, notes, hand_wrist_min_confidence, smoother_limits, explain "
             "FROM tracker_configs WHERE id = ?",
             (resolved,),
         ).fetchone()
@@ -167,6 +167,7 @@ def config_show(obj: dict, config_id: str) -> None:
             "notes": row[4] or "",
             "hand_wrist_min_confidence": row[5] or "off",
             "smoother_limits": row[6] or "off",
+            "explain": row[7] or "none",
         },
         json_mode=obj["json_mode"],
     )
@@ -207,6 +208,9 @@ _HAND_WRIST_HELP = (
               help="How the RTS smoother keeps joint angles inside their limits: off (ignore them), clamp "
                    "(clamp inside the backward sweep), project (clamp and share the correction with "
                    "correlated joints). Unset keeps the source config's value")
+@click.option("--explain", "explain", default=None, metavar="TOPICS", callback=explain_option,
+              help="Explanation topics the run records, a comma list (all = every topic): dots = what the dot "
+                   "assignment did with each dot candidate. Unset keeps the source config's value")
 @click.option("--global", "global_registry", is_flag=True, default=False)
 @click.option("--id", "config_id", required=True, metavar="UUID",
               help="ID of the existing tracker_configs row to derive from")
@@ -240,6 +244,7 @@ def config_edit(
     name: str | None,
     hand_wrist_min_confidence: float | None,
     smoother_limits: str | None,
+    explain: str | None,
     **subject_settings: float | None,
 ) -> None:
     """Derive a new tracker config by overriding selected fields."""
@@ -265,6 +270,7 @@ def config_edit(
         is_named=bool(name),
         hand_wrist_min_confidence=hand_wrist_min_confidence,
         smoother_limits=smoother_limits,
+        explain=explain,
         **subject_settings,
     )
 

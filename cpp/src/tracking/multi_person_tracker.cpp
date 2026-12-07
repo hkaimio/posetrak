@@ -7,6 +7,7 @@
 #include <fmt/core.h>
 #include <nlohmann/json.hpp>
 
+#include "posetrak/core/explain.hpp"
 #include "posetrak/db/session_reader.hpp"
 #include "posetrak/filters/process_model.hpp"
 #include "posetrak/io/skeleton_loader.hpp"
@@ -288,6 +289,10 @@ build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& op
     }
     auto db_cfg = reader.load_tracker_config(full_config_id);
     ctx->tracker_config = db_cfg.tracker;
+    if (opts.explain) {
+        (void)ExplainTopics::parse(*opts.explain);
+        ctx->tracker_config.explain = *opts.explain;
+    }
     ctx->tracker_config.subject_is_object = reader.sequence_tracks_object(full_sequence_id);
     ctx->tracker_fps = db_cfg.tracker_fps;
 
@@ -1809,7 +1814,8 @@ void MultiPersonTracker::run() {
             AssignmentTrace trace;
             trace.start_frame = opts_.trace_assignment_start;
             trace.end_frame = opts_.trace_assignment_end;
-            trace.record_outcomes = opts_.record_dot_outcomes;
+            trace.record_outcomes =
+                ExplainTopics::parse(config_ctx.tracker_config.explain).has("dots");
             SegMasksByFrame seg_masks_by_frame;
             if (seg_mask_reader_)
                 load_step_masks(combined_candidates, seg_masks_by_frame);

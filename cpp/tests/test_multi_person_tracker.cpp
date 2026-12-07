@@ -251,7 +251,7 @@ void create_fixture_db(fs::path const& path, int num_frames, double dt) {
             person_dot_noise_std REAL, person_dot_gate_mahalanobis REAL,
             person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
             object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
-            object_corner_noise_std REAL, object_corner_outlier_threshold REAL, hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT
+            object_corner_noise_std REAL, object_corner_outlier_threshold REAL, hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT, explain TEXT
         );
     )");
     exec_sql(db, R"(

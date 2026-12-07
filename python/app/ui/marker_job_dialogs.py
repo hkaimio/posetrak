@@ -17,7 +17,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from posetrak.markers.calibrate import Cancelled
@@ -118,7 +118,9 @@ class _JobDialog(QDialog):
         self.conn, self.session_path, self.capture_id = conn, session_path, capture_id
         self.thread_: JobThread | None = None
         self.setWindowTitle(title)
-        self.form = QFormLayout()
+        self.form_box = QWidget()
+        self.form = QFormLayout(self.form_box)
+        self.form.setContentsMargins(0, 0, 0, 0)
         self.bar, self.status = QProgressBar(), QLabel()
         self.bar.hide()
         self.status.setWordWrap(True)
@@ -128,7 +130,7 @@ class _JobDialog(QDialog):
         self.run_btn.clicked.connect(self._start)
         self.cancel_btn.clicked.connect(self._cancel)
         self.layout_ = QVBoxLayout(self)
-        self.layout_.addLayout(self.form)
+        self.layout_.addWidget(self.form_box)
         self.layout_.addWidget(self.bar)
         self.layout_.addWidget(self.status)
         self.layout_.addWidget(self.buttons)
@@ -307,8 +309,11 @@ class CalibrateDialog(_JobDialog):
             for j, key in enumerate(RESULT_COLUMNS):
                 v = row[key]
                 self.table.setItem(i, j, QTableWidgetItem("-" if v is None else str(v)))
+        self.table.resizeColumnsToContents()
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.form_box.hide()                    # the table takes the room
         self.table.show()
-        self.resize(max(self.width(), 900), max(self.height(), 600))
+        self.resize(max(self.width(), 900), 600)
         self.run_btn.hide()
         self.cancel_btn.setText("Close")
 

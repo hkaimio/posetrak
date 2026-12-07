@@ -124,7 +124,7 @@ from PySide6.QtWidgets import (
     QApplication, QDialog, QLineEdit, QListWidget, QListWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 
-from app.ui.timeline_nav import wheel_zoom_factor, zoomed_window
+from app.ui.timeline_nav import TICK_HEIGHTS, fmt_tick, frames_between, ruler_ticks, wheel_zoom_factor, zoomed_window
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.markers import fit
 from posetrak.markers.bones import BodyPose
@@ -1228,12 +1228,15 @@ class DopeSheet(QWidget):
             for x in (x0, x1):
                 p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
         p.setPen(QColor("#c0c0c0"))
-        step = 1 if self.px_per_s >= 30 else 5 if self.px_per_s >= 6 else 20
-        for sec in range(int(self.t_left // step) * step, int(self.t_of(self.width())) + 1, step):
-            x = self.x_of(sec)
+        cam = self.camera
+        frames = None if cam is None else (lambda a, b: frames_between(
+            lambda t: self.data.frame_at(cam, t), lambda f: self.data.time_of(cam, f), a, b))
+        for t, level in ruler_ticks(self.t_left, self.t_of(self.width()), self.px_per_s, frames):
+            x = self.x_of(t)
             if x >= LABEL_W:
-                p.drawLine(int(x), RULER_H - 6, int(x), RULER_H)
-                p.drawText(int(x) + 3, 14, f"{sec}")
+                p.drawLine(int(x), RULER_H - TICK_HEIGHTS[level], int(x), RULER_H)
+                if level == 0:
+                    p.drawText(int(x) + 3, 14, fmt_tick(t, self.px_per_s))
         x = self.x_of(self.playhead)
         if x >= LABEL_W:
             p.setPen(QPen(QColor("#ff5050"), 1)); p.drawLine(int(x), 0, int(x), self.height())

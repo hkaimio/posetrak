@@ -57,3 +57,55 @@ def slid_into_extent(view: tuple, extent: tuple, margin: float = PAN_MARGIN) -> 
         a0 = (e0 + e1 - w) / 2 if lo > hi else min(max(a0, lo), hi)
         out.append((a0, a0 + w))
     return out[0][0], out[1][0], out[0][1], out[1][1]
+
+
+# Labelled tick spacings of a ruler, in seconds.
+LABEL_STEPS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0)
+MINOR_STEPS = (0.5, 0.1)            # finer ticks drawn when zoomed in, as long as they are this far apart (px)
+MIN_LABEL_PX, MIN_MINOR_PX = 60.0, 6.0
+TICK_HEIGHTS = (6, 4, 3, 2)         # labelled, half second, tenth of a second, frame
+
+
+def label_step(px_per_s: float) -> float:
+    """The spacing in seconds of the labelled ticks at *px_per_s*."""
+    return next((s for s in LABEL_STEPS if s * px_per_s >= MIN_LABEL_PX), LABEL_STEPS[-1])
+
+
+def fmt_tick(t: float, px_per_s: float) -> str:
+    """The label of a tick, with as many decimals as the labelled spacing needs."""
+    step = label_step(px_per_s)
+    return f"{t:.{0 if step >= 1 else 1 if step >= 0.1 else 2}f}"
+
+
+def frames_between(lookup, time_of, start: float, end: float, limit: int = 600) -> list[float]:
+    """The times in [start, end] of the frames of one video. *lookup(t)* is the frame at a time (None where
+    there is none), *time_of(frame)* the time of a frame; more than *limit* frames give none."""
+    first, last = lookup(start), lookup(end)
+    if first is None or last is None or last - first > limit:
+        return []
+    return [t for f in range(int(first), int(last) + 2) if start <= (t := time_of(f)) <= end]
+
+
+def ruler_ticks(start: float, end: float, px_per_s: float, frame_times=None) -> list[tuple[float, int]]:
+    """The ticks of a ruler over [start, end] seconds as (time, level): level 0 is labelled at a spacing that
+    keeps the labels :data:`MIN_LABEL_PX` apart; zoomed in, ticks of 0.5 s (1) and 0.1 s (2) follow, and
+    the frames (3, from *frame_times(start, end)*) once they are at least :data:`MIN_MINOR_PX` apart,
+    each finer one only where a coarser one is not. :data:`TICK_HEIGHTS` are their heights."""
+    if px_per_s <= 0 or end <= start:
+        return []
+    major = label_step(px_per_s)
+    out: dict[int, tuple[float, int]] = {}
+    for level, step in [(0, major)] + [(i + 1, s) for i, s in enumerate(MINOR_STEPS) if s < major]:
+        if level and step * px_per_s < MIN_MINOR_PX:
+            continue
+        k = int(start // step)
+        while (t := k * step) <= end:
+            if t >= start:
+                out.setdefault(round(t * 1000), (t, level))
+            k += 1
+    if frame_times is not None:
+        times = frame_times(start, end)
+        if len(times) > 1 and (times[-1] - times[0]) / (len(times) - 1) * px_per_s >= MIN_MINOR_PX:
+            for t in times:
+                out.setdefault(round(t * 1000), (t, 3))
+    return sorted(out.values())

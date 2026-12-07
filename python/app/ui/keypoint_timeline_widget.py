@@ -77,7 +77,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui.timeline_nav import ZOOM_IN, ZOOM_OUT, wheel_zoom_factor, zoomed_window
+from app.ui.timeline_nav import (
+    TICK_HEIGHTS, ZOOM_IN, ZOOM_OUT, frames_between, ruler_ticks, wheel_zoom_factor, zoomed_window,
+)
 from app.pose.kp_models import PoseModel
 from app.pose.timeline_status import (
     STATUS_BLUE,
@@ -962,16 +964,19 @@ class _RulerWidget(QWidget):
             view_start, view_end = self._canvas.view_range()
             span = max(1, view_end - view_start)
             w = max(0, self.width() - self._right_margin - LABEL_W)
-            interval = self._pick_tick_interval_ms(span, w)
             t_start = self._canvas._t_start
-
-            v = (view_start // interval) * interval
-            while v <= view_end:
-                if v >= view_start:
-                    x = self._x_at_time_v(v)
-                    painter.drawLine(int(x), self.height() - 6, int(x), self.height())
-                    painter.drawText(int(x) + 2, self.height() - 8, _fmt_tick(t_start + v / 1000.0))
-                v += interval
+            canvas = self._canvas
+            frames = None
+            if canvas._sync_table is not None and canvas._svid is not None:
+                frames = lambda a, b: frames_between(  # noqa: E731
+                    lambda t: canvas._sync_table.lookup(t, canvas._svid),
+                    lambda f: canvas._sync_table.frame_to_global_time(f, canvas._svid) or float("inf"), a, b)
+            px_per_s = w * 1000.0 / span
+            for t, level in ruler_ticks(t_start + view_start / 1000.0, t_start + view_end / 1000.0, px_per_s, frames):
+                x = self._x_at_time_v((t - t_start) * 1000.0)
+                painter.drawLine(int(x), self.height() - TICK_HEIGHTS[level], int(x), self.height())
+                if level == 0:
+                    painter.drawText(int(x) + 2, self.height() - 8, _fmt_tick(t))
 
             if self._tracked_spans is not None:
                 paint_tracked_spans(painter, self._tracked_spans, self._x_at_time_v,

@@ -65,6 +65,41 @@ is no figure for how well the result will hold on footage you did not check. Mis
 accepted can also reinforce each other through the fit, and nothing in the data would
 reveal it. A capture used for anything important should have one.
 
+## Detecting the dots in the detection dialog
+
+The detection dialog (**Run detection** on a trial) has the type **Reflective dots**. It runs the same detection as
+`posetrak detect run --type dots`, and for equal settings the two store the same rows.
+
+* **Settings for all cameras:** threshold, smallest blob, background (*none*: raw brightness against the threshold;
+  *blacklist*: raw brightness, and a dot on a background that is bright without the subject is vetoed; *subtract*:
+  the difference from the background against the threshold), the veto fraction and radius, the highest colour
+  saturation, the number of background samples, and optionally a segmentation whose subjects are kept out of the
+  background so that a subject who stands still keeps their dots.
+* **Per camera:** tick the cameras to use and type a camera's own threshold, smallest blob, veto fraction or highest
+  saturation in its row; an empty cell uses the value for all cameras. Cameras differ: an under-exposed one needs a
+  lower threshold, one that shows a small dot as a pixel or two needs a smaller smallest blob.
+* **Progress and cancelling:** each camera has its own progress bar and the dialog gives the estimated time. The time is
+  from the speeds measured on 4K footage with the cameras detected at once and is a guide only. **Stop** ends the
+  run after the frame each camera is on; the unfinished run stays in the session marked as failed, and nothing is
+  attached.
+* **Attach:** when the run ends it is attached to the ticked person sequences of the capture, as
+  `posetrak sequence add-dots` does. A sequence that already has dots for a camera is left as it is unless
+  *Replace* is ticked; a sequence with tracking results or manual edits is never replaced.
+* **Check frame…** runs the detector on one frame of each camera at a time you choose, with the settings in the dialog, and
+  stores nothing. Accepted candidates are solid green rings; blobs the detector rejected are dashed rings in the
+  colour of the test they failed (too small, too large, not round, too saturated, vetoed by the background). The wheel zooms
+  and a drag pans, as in the dot view. The first check builds the background of each camera, which takes
+  a while; the backgrounds are kept beside the session.
+* **Why not detected?** Click a point in a checked picture, or right-click a point in a camera view of the dot view
+  (on a dashed amber outline, the question is about that slot). The answer names the test that rejected the blob,
+  or says that no pixel there is above the threshold, and names the one setting that would let the dot pass, if any.
+  In the dot view the settings are those the run recorded, and the answer also says what the run has at the place:
+  its tracklet, how long it is, and whether it is on the mask.
+* **Carry decisions:** after a run for a trial that has an earlier dot run with decisions, the dialog offers to carry
+  the decisions over to the new run. **Show what would be carried** lists, per camera, how many decisions are
+  carried, joined, divided or lost, and the decisions that are lost or joined; **Carry decisions** stores them. Nothing is
+  stored before that. The new run's candidates are matched to the decided ones by position (within 3 px, same camera and frame).
+
 ## The View row of the dot view
 
 * **Layout** puts the dope sheet to the left of the cameras (the default), below them, or in a window of its

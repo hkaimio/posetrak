@@ -251,6 +251,7 @@ def seg_from_pose(
     trial_id: str | None = None, name: str | None = None, skip_cameras: tuple[str, ...] = (),
     seed_every: float = SEED_EVERY_S, clicker=None, seed: Callable = seed_mask, run: Callable = propagate,
     report: Callable[[str], None] = lambda _line: None,
+    progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
 ) -> str:
     """Make a segmentation run over [*start*, *end*] s of the poses of *subjects*; returns its id.
 
@@ -259,7 +260,13 @@ def seg_from_pose(
 
     Raises ValueError for a capture that is not timed by a policy time map or whose poses differ in
     timing, and for a camera set in which no subject can be seeded.
+
+    *progress* is called with (windows done, windows in all, over all cameras) before each window;
+    *cancelled* is asked before each and a true answer raises :class:`posetrak.markers.calibrate.Cancelled`
+    after the run's rows are removed.
     """
+    from posetrak.markers.calibrate import Cancelled
+
     from app.setup.review_frame_reader import ReviewDecoder
 
     poses = {s.id: BodyPose(conn, s.pose_run) for s in subjects}
@@ -301,7 +308,7 @@ def seg_from_pose(
     conn.commit()
     revision = open_revision(conn, run_id, note="seg from-pose")
     ordered = sorted(subjects, key=lambda s: (s.kind == "object", s.label))     # objects over the person
-    seeded = 0
+    seeded = steps = 0
     model_box: list = [None]
     count = max(1, round((end - start) / seed_every)) if seed_every > 0 else 1
     windows = [(start + (end - start) * k / count, start + (end - start) * (k + 1) / count) for k in range(count)]
@@ -310,6 +317,11 @@ def seg_from_pose(
             decoder = ReviewDecoder(path_of[video], native.ledgers[video])
             try:
                 for w0, w1 in windows:
+                    if cancelled and cancelled():
+                        raise Cancelled()
+                    if progress:
+                        progress(steps, len(cameras) * len(windows))
+                    steps += 1
                     seeded += _window(conn, run_id, revision, native, video, cam, label_of[cam], path_of[video],
                                       states[cam], size_of[video], ordered, poses, w0, w1, decoder, clicker, seed,
                                       run, report, model_box)

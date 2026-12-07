@@ -2018,6 +2018,11 @@ class TrialPanel(QWidget):
         run_det_btn.setEnabled(self._session_path is not None)
         run_det_btn.clicked.connect(self._on_run_detection)
         det_box.inner_layout().addWidget(run_det_btn)
+        for text, which in (("Calibrate markers…", "calibrate"), ("Make a mask from the tracked pose…", "mask")):
+            btn = QPushButton(text)
+            btn.setEnabled(self._session_path is not None)
+            btn.clicked.connect(lambda _=False, which=which: self._on_marker_job(which))
+            det_box.inner_layout().addWidget(btn)
         vbox.addWidget(det_box)
 
         # Tracking runs section
@@ -2088,6 +2093,13 @@ class TrialPanel(QWidget):
         win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         win.destroyed.connect(panel.shutdown)
         win.show()
+
+    def _on_marker_job(self, which: str) -> None:
+        from app.ui import marker_job_dialogs as jobs
+        opener = jobs.open_calibrate if which == "calibrate" else jobs.open_mask_from_pose
+        dlg = opener(self._conn, self._capture_id, self)
+        if dlg is not None:
+            dlg.job_finished.connect(lambda _result: self.data_changed.emit())
 
     def _on_run_detection(self) -> None:
         if self._session_path is None:

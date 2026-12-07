@@ -115,6 +115,26 @@ The detection dialog (**Run detection** on a trial) has the type **Reflective do
 
 **On mask share.** Next to the mask filter, the percentage sets how much of a tracklet must lie on the mask for it to count as on it: the share of its frames that have a mask. The whole tracklet is then on or off. A thin prop such as a bokken has a mask that is right in only part of the frames; about 33 % keeps its dots. The tracker applies the same rule when its configuration has a mask share (`track run --strict-mask --mask-tracklet-share 0.33`).
 
+## Calibrate markers and masks from the tracked pose
+
+Both are long jobs. They run in the background with a progress bar and **Cancel** (a cancelled job
+stores nothing), and are opened from the **Tools** row of the dot view, from the right-click menu of a
+person or object in the session tree, and from the buttons below the detection runs of a trial. Dragging
+a range in the dope sheet adds both to the menu that offers new ranges; the dialog then starts with that
+range. Times are in seconds on the detection run's timing and are shown to the microsecond.
+
+* **Calibrate markers** finds where the subject's markers sit on its skeleton, the same as
+  `posetrak markers calibrate`; the same inputs give the same set. Choose the subject, a parent set (or
+  "catalog only"; locked rows of the parent are kept), the catalog modules, the dot run, the mask run
+  (runs made from the tracked pose are listed as "mask from tracked pose"; none: every dot counts), the
+  pose run and the range. "refit locked slots too" lets the fit move locked rows. When it ends the new set
+  becomes the subject's default and the dialog lists it: slot, bone, source, state, samples, windows,
+  cameras, rms, and how far the slot moved against the parent set (mm). A calibration records no camera
+  count or rms, so those columns show "-".
+* **Make a mask from the tracked pose** is `posetrak seg from-pose`: one or more subjects, each with the
+  tracking run that poses it, the range, the seed interval (each camera is seeded afresh in every window of
+  that length; 0 seeds once) and cameras to leave out. The capture must be timed by a policy time map.
+
 ## What to do in which order
 
 1. Pick a learn range of some tens of seconds where the movement is varied and the dots

@@ -918,8 +918,16 @@ class DotView(QWidget):
         accept_btn = QPushButton("Accept (A)")
         reject_btn = QPushButton("Not a marker (Del)")
         accept_all = QPushButton("Accept all high confidence")
+        calibrate_btn = QPushButton("Calibrate markers…")
+        calibrate_btn.setToolTip("Find where the subject's markers sit, from the dragged range if there is one")
+        mask_btn = QPushButton("Mask from pose…")
+        mask_btn.setToolTip("Make a mask run from the tracked poses, over the dragged range if there is one")
+        self.last_range: tuple[float, float] | None = None      # the range last dragged in the dope sheet
+        calibrate_btn.clicked.connect(lambda: self.marker_job("calibrate"))
+        mask_btn.clicked.connect(lambda: self.marker_job("mask"))
         bar.addWidget(QLabel("<b>Tools</b>"))
-        for w in (next_btn, row_btn, check_btn, unassigned_btn, self.by_time_box, accept_btn, reject_btn, accept_all):
+        for w in (next_btn, row_btn, check_btn, unassigned_btn, self.by_time_box, accept_btn, reject_btn, accept_all,
+                  calibrate_btn, mask_btn):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
         self.mask_status = QLabel()
@@ -1803,10 +1811,30 @@ class DotView(QWidget):
         b = min(last, self.data.frame_at(cell.camera_id, cell.range.time_end_s))
         self.go_to(t, (first, last), at_frame=(a + max(a, b)) // 2)
 
+    def marker_job(self, which: str, time_range: tuple[float, float] | None = None) -> None:
+        """Open the calibrate or the mask-from-pose dialog for this run; the range is the one given or
+        the one last dragged."""
+        from app.ui import marker_job_dialogs as jobs
+        conn = self.data.conn
+        capture = conn.execute("SELECT capture_id FROM trials WHERE id=?", (self.data.trial_id,)).fetchone()[0]
+        preset = {"subject_id": self.data.subject_id, "time_range": time_range or self.last_range}
+        if which == "calibrate":
+            jobs.open_calibrate(conn, capture, self, dot_run=self.data.detection_run_id, **preset)
+        else:
+            jobs.open_mask_from_pose(conn, capture, self, **preset)
+
     def range_dragged(self, t0: float, t1: float, pos) -> None:
+        self.last_range = (t0, t1)
         menu = QMenu(self)
         roles = {menu.addAction(f"New {role} range, {t0:g}-{t1:g} s"): role for role in RANGE_COLOURS}
-        role = roles.get(menu.exec(pos))
+        menu.addSeparator()
+        calibrate = menu.addAction(f"Calibrate markers in {t0:g}-{t1:g} s…")
+        mask = menu.addAction(f"Mask from the tracked pose in {t0:g}-{t1:g} s…")
+        chosen = menu.exec(pos)
+        if chosen is calibrate or chosen is mask:
+            self.marker_job("calibrate" if chosen is calibrate else "mask", (t0, t1))
+            return
+        role = roles.get(chosen)
         if role is None:
             return
         used = {r.name for r in self.data.ranges}

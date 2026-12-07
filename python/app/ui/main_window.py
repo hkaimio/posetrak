@@ -184,6 +184,8 @@ class MainWindow(QMainWindow):
         self._tree.person_track_selected.connect(self._show_person_track)
         self._tree.object_track_selected.connect(self._show_object_track)
         self._tree.tracking_run_selected.connect(self._show_tracking_run)
+        self._tree.calibrate_requested.connect(lambda seq: self._marker_job(seq, "calibrate"))
+        self._tree.mask_from_pose_requested.connect(lambda seq: self._marker_job(seq, "mask"))
         self._tree.selection_changed.connect(self._save_tree_selection)
         self._tree.selection_lost.connect(self._close_content)
         self._tree_search = QLineEdit()
@@ -567,6 +569,18 @@ class MainWindow(QMainWindow):
         panel.navigate_tracking.connect(self._show_tracking_run)
         panel.navigate_segmentation.connect(self._show_segmentation_run)
         self._swap_content(panel)
+
+    def _marker_job(self, sequence_id: str, which: str) -> None:
+        """Open the calibrate or the mask-from-pose dialog for the subject of a person or object sequence."""
+        from app.ui import marker_job_dialogs as jobs
+        found = jobs.sequence_context(self._session_conn, sequence_id)
+        if found is None:
+            return
+        capture_id, subject_id = found
+        opener = jobs.open_calibrate if which == "calibrate" else jobs.open_mask_from_pose
+        dlg = opener(self._session_conn, capture_id, self, subject_id=subject_id)
+        if dlg is not None:
+            dlg.job_finished.connect(lambda _result: self.reload_tree())
 
     def _show_detection_run(self, run_id: str) -> None:
         from app.ui.content_panels import StandaloneRunPanel

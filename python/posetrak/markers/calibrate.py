@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field, replace
+from typing import Callable
 
 import numpy as np
 
@@ -45,6 +46,10 @@ MAX_ANCHOR_DIST_M = 0.12  # nor a slot this far from where it is expected, unles
 MAX_NOMINAL_DIST_M = 0.08  # the same when the slot has a full placement on the reference body
 MIN_VISIBLE_COSINE = -0.2  # a camera this far behind the way a marker faces cannot have seen it
 MAX_VIOLATIONS = 0.5       # a track seen mostly from behind its normal is not that slot
+
+
+class Cancelled(Exception):
+    """A job was stopped on request; nothing it was making is kept."""
 
 
 def slots_of(modules: list[MarkerModule]) -> list[Slot]:
@@ -391,7 +396,9 @@ def _normal(ctx: CalibrationContext, slot: Slot, joint: str, offset: np.ndarray)
 def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str, pose_run: str, t0: float,
                   t1: float, modules: list[MarkerModule], *, seg_run: str | None = None,
                   mask_label: int | None = None, parent_set: str | None = None, include_locked: bool = False,
-                  name: str | None = None, window_s: float = 6.0, stride_s: float = 3.0) -> tuple[str, list[dict]]:
+                  name: str | None = None, window_s: float = 6.0, stride_s: float = 3.0,
+                  progress: Callable[[int, int], None] | None = None,
+                  cancelled: Callable[[], bool] | None = None) -> tuple[str, list[dict]]:
     """Find where the subject's markers sit on its skeleton and store the result as a placement set.
 
     The dot tracklets of each window are grouped into markers, tested against the slots of
@@ -402,10 +409,16 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     Returns the set's id and a report row per slot (``slot``, ``bone``, ``samples``, ``windows``,
     ``spread_mm``, ``confidence``, ``note``) followed by one per unplaced cluster.
 
+    *progress* is called with (windows done, windows in all) before the first window and after each;
+    *cancelled* is asked before each window and before the slots are matched, and a true answer raises
+    :class:`Cancelled` before anything is stored.
+
     Raises
     ------
     ValueError
         For a pose run on other bones than the base skeleton, a missing mask label, or no marker found.
+    Cancelled
+        When *cancelled* said so.
     """
     from posetrak.markers import placements
     from posetrak.markers.attachment import confidence
@@ -439,7 +452,18 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
             raise ValueError("the subject has no mask label in the segmentation: give one")
 
     ctx = open_context(conn, capture, detection_run, pose_run, seg_run, mask_label or 0, modules)
-    tracks = [t for t0_, t1_ in windows(t0, t1, window_s, stride_s) for t in window_tracks(ctx, t0_, t1_)]
+    spans = windows(t0, t1, window_s, stride_s)
+    tracks = []
+    for done, (t0_, t1_) in enumerate(spans):
+        if progress:
+            progress(done, len(spans))
+        if cancelled and cancelled():
+            raise Cancelled()
+        tracks += window_tracks(ctx, t0_, t1_)
+    if progress:
+        progress(len(spans), len(spans))
+    if cancelled and cancelled():
+        raise Cancelled()
     found, leftover = assign_slots(
         ctx, fit_tracks(ctx, tracks), extra_cost=lambda slot, joint, offset: direction_penalty(ctx.pose, slot, joint, offset))
 
@@ -480,3 +504,30 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     report += [{"slot": f"cluster:{i}", "bone": c.joint, "samples": c.samples, "windows": len(c.windows),
                 "spread_mm": None, "confidence": None, "note": "unplaced"} for i, c in enumerate(leftover)]
     return set_id, report
+
+
+def result_rows(conn: sqlite3.Connection, set_id: str) -> list[dict]:
+    """A plain table of a placement set: one row per slot, with how it was found and, where the set has
+    a parent, how far the slot moved against it.
+
+    Keys: ``slot``, ``bone``, ``source``, ``state`` (``locked``, ``rejected``, ``accepted``, ``new`` for a
+    fitted row not in the parent, else ``""``), ``samples``, ``windows``, ``cameras``, ``rms_px``
+    (None where the row does not record them), ``move_mm`` (None without a parent row of that slot on the
+    same bone; ``"bone"`` when the slot changed bone) and ``confidence``.
+    """
+    from posetrak.markers import placements
+
+    head, rows = placements.load_set(conn, set_id)
+    parent = {r.marker_name: r for r in placements.load_set(conn, head.parent_id)[1]} if head.parent_id else {}
+    out = []
+    for r in rows:
+        old = parent.get(r.marker_name)
+        move = None
+        if old is not None:
+            move = "bone" if old.parent_joint != r.parent_joint else round(
+                1000 * float(np.linalg.norm(np.asarray(r.offset) - np.asarray(old.offset))), 1)
+        state = "locked" if r.locked else r.review or ("new" if head.parent_id and old is None else "")
+        out.append({"slot": r.marker_name, "bone": r.parent_joint, "source": r.source, "state": state,
+                    "samples": r.n_samples, "windows": r.n_windows, "cameras": r.n_cameras, "rms_px": r.rms_px,
+                    "move_mm": move, "confidence": r.confidence})
+    return out

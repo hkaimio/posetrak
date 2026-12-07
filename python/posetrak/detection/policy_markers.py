@@ -276,4 +276,6 @@ def run_native_markers(
         mark_run_complete(connection, run, "failed")
         raise
     mark_run_complete(connection, run, status)
-    return NativeMarkerResult(run, tuple(processed), count, status)
+    # Videos finish in any order; the result lists cameras in the order of the job.
+    order = list(dict.fromkeys(video.camera_id for video, _, _ in sources))
+    return NativeMarkerResult(run, tuple(c for c in order if c in processed), count, status)

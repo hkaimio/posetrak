@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from posetrak.calibration.fiducial_markers import MarkerRigDetector
 from posetrak.analysis.native_source import NativeSource, scan_all
 from posetrak.analysis.video_index import SessionIndexProvider
 from posetrak.analysis.decoder_configuration import (
@@ -26,6 +27,8 @@ from posetrak.detection.marker_pipeline import (
     MarkerCameraInfo,
     dot_run_record,
     process_camera,
+    _DetectorSpec,
+    _build_detector,
 )
 from posetrak.sync.policy_frames import camera_timing
 from posetrak.sync.time_map import TimeMap
@@ -212,6 +215,15 @@ def run_native_markers(
                 if camera_done:
                     camera_done(len(processed), len(remaining))
 
+        def own_detector(shared):
+            # Videos run side by side each get a detector of their own, as one object is not
+            # known to be safe to share between threads.
+            if shared or detector is None:
+                return detector
+            return _build_detector(_DetectorSpec(
+                settings.dictionary, settings.min_marker_perimeter_rate,
+                detector.config if isinstance(detector, MarkerRigDetector) else None))
+
         def job(video, source, index, own_opencv_pool):
             """(camera id, frames to process, detect) of one video; detect is None if the
             video need not be decoded."""
@@ -226,7 +238,7 @@ def run_native_markers(
 
             def detect(conn, stopped, on_progress):
                 return process_camera(
-                    conn, detector, run,
+                    conn, own_detector(own_opencv_pool), run,
                     MarkerCameraInfo(video.video_id, video.camera_id, video.path, 0.0, 0, 0.0,
                                      video.camera_id),
                     list(settings.marker_ids), settings.frame_step, stopped,
@@ -236,14 +248,13 @@ def run_native_markers(
                 )
             return video.camera_id, total, detect
 
-        # Dot-only runs take several videos at a time. A coded-marker detector is one object
-        # that is not known to be safe to share between threads, and other connections
-        # need a session that is a file.
+        # Several videos are taken at a time, each on a connection of its own, which needs a
+        # session that is a file.
         session_path = connection.execute("PRAGMA database_list").fetchone()[2]
         jobs = [job(*s, False) for s in sources]
         decoding = [j for j in jobs if j[2]]
         workers = min(len(decoding), decoder_config.resource_cap // _THREADS_PER_VIDEO)
-        if detector is None and session_path and workers > 1:
+        if session_path and workers > 1:
             for camera_id, _, detect in jobs:
                 if detect is None:
                     done(camera_id)

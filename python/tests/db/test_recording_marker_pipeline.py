@@ -16,12 +16,12 @@ from app.pose.finalise import finalise_object_to_db
 from .recording_marker_fixture import seed_recording_session
 
 
-def run(conn,f,*,end=2.39,step=5):
+def run(conn,f,*,end=2.39,step=5,cap=None):
     job=prepare_recording_marker_job(conn,'capture',f.config_id)
     settings=MarkerRunSettings(('10','11','12'),'DICT_4X4_1000',0,end,step,None,None,f.object_id,'body')
     done=[]
     result=run_native_markers(conn,job,ArucoDetector(dictionary='DICT_4X4_1000'),settings,
-        decoder_config=DecoderConfiguration.for_machine(),camera_done=lambda n,total:done.append((n,total)))
+        decoder_config=DecoderConfiguration.for_machine(resource_cap=cap),camera_done=lambda n,total:done.append((n,total)))
     assert done==[(1,3),(2,3),(3,3)]
     return result,job
 
@@ -49,6 +49,17 @@ def test_encoded_producer_and_finaliser_keep_distinct_index_spaces(tmp_path,mixe
             assert [r[0] for r in rows]==list(range(0,60,5))
             assert [r[1] for r in rows]==pytest.approx([n*.04 for n in range(0,60,5)])
         conn.commit()
+
+
+def test_videos_side_by_side_detect_the_same_rows_as_one_at_a_time(tmp_path):
+    f=seed_recording_session(tmp_path)
+    rows=[]
+    for cap in (1,8):  # a cap under four threads a video runs one video at a time
+        with sqlite3.connect(f.path) as conn:
+            result,_=run(conn,f,cap=cap)
+            rows.append(conn.execute('SELECT shot_video_id,video_frame,track_id,region_type,keypoints FROM detection_keypoints '
+                'WHERE detection_run_id=? ORDER BY shot_video_id,video_frame,track_id',(result.run_id,)).fetchall())
+    assert rows[0] and rows[0]==rows[1]
 
 
 def test_unsupported_bridge_refuses_before_any_run_but_component_window_works(tmp_path):

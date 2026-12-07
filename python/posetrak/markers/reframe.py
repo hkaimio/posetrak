@@ -96,6 +96,37 @@ def frame_from_planes(corners_a, corners_b, axis_from, axis_to) -> FrameReport:
                        float(np.degrees(np.arcsin(np.clip(abs(axis @ z), 0.0, 1.0)))))
 
 
+def frame_from_blade(corners_a, corners_b, blade_from, blade_to, ref_point, behind: float) -> FrameReport:
+    """The blade-first frame: y is exactly the direction *blade_from* to *blade_to* (two points on
+    a straight blade, pointing to its tip) and the origin lies on the line through them, *behind*
+    metres toward *blade_from* of *ref_point* measured along y (so the junction of blade and hilt is
+    the origin when *ref_point* is *behind* in front of it).
+
+    z is the direction where the two marker planes meet (n_a x n_b) without its y component; x = y x z.
+    The blade line is therefore the new Y axis.
+
+    Raises
+    ------
+    ValueError
+        If the planes are parallel, or the blade is along their intersection line.
+    """
+    na, nb = plane_of(corners_a)[1], plane_of(corners_b)[1]
+    z = np.cross(na, nb)
+    if np.linalg.norm(z) < 1e-6:
+        raise ValueError("the two marker planes are parallel: they have no intersection line")
+    z /= np.linalg.norm(z)
+    p0, p1 = np.asarray(blade_from, dtype=float), np.asarray(blade_to, dtype=float)
+    y = (p1 - p0) / np.linalg.norm(p1 - p0)
+    zc = z - (z @ y) * y
+    if np.linalg.norm(zc) < 1e-6:
+        raise ValueError("the blade is along the planes' intersection line")
+    zc /= np.linalg.norm(zc)
+    origin = p1 + y * ((np.asarray(ref_point, dtype=float) @ y - behind) - p1 @ y)
+    return FrameReport(Frame(np.column_stack([np.cross(y, zc), y, zc]), origin),
+                       float(np.degrees(np.arccos(np.clip(abs(na @ nb), 0.0, 1.0)))),
+                       float(np.degrees(np.arcsin(np.clip(abs(y @ z), 0.0, 1.0)))))
+
+
 def _vec(frame: Frame, v) -> list[float]:
     return [float(f"{a:.9g}") for a in frame.vector(v)]
 
@@ -167,7 +198,8 @@ class ReframeResult:
 
 
 def reframe_in_session(session: sqlite3.Connection, body_id: str, name: str, markers: tuple[str, str],
-                       axis: tuple[str, str], *, skeleton_ids: list[str] = (), set_ids: list[str] = (),
+                       axis: tuple[str, str], *, origin_behind: tuple[str, float] | None = None,
+                       skeleton_ids: list[str] = (), set_ids: list[str] = (),
                        registry: sqlite3.Connection | None = None,
                        object_id: str | None = None) -> ReframeResult:
     """Store *body_id* in the frame of :func:`frame_from_planes` as a new body called *name*, and
@@ -177,15 +209,22 @@ def reframe_in_session(session: sqlite3.Connection, body_id: str, name: str, mar
     the new body.
 
     *markers* are the names of the two coded markers whose planes give z; *axis* the names of two
-    dots, the axis pointing from the first to the second.
+    dots, the axis pointing from the first to the second. Without *origin_behind* the frame is that
+    of :func:`frame_from_planes`; with ``(dot, distance)`` it is the blade-first frame of
+    :func:`frame_from_blade`, *axis* being the two dots on the blade (first to second = toward the
+    tip) and the origin *distance* metres behind *dot* along y.
     """
     old_yaml = session.execute("SELECT yaml_content FROM marker_body_definitions WHERE id=?", (body_id,)).fetchone()
     if old_yaml is None:
         raise ValueError(f"the session has no marker body {body_id}")
     entries = {m["name"]: m for m in yaml.safe_load(old_yaml[0])["markers"]}
     try:
-        report = frame_from_planes(entries[markers[0]]["corners"], entries[markers[1]]["corners"],
-                                   entries[axis[0]]["center"], entries[axis[1]]["center"])
+        corners = entries[markers[0]]["corners"], entries[markers[1]]["corners"]
+        centres = entries[axis[0]]["center"], entries[axis[1]]["center"]
+        if origin_behind is None:
+            report = frame_from_planes(*corners, *centres)
+        else:
+            report = frame_from_blade(*corners, *centres, entries[origin_behind[0]]["center"], origin_behind[1])
     except KeyError as exc:
         raise ValueError(f"the body has no marker {exc.args[0]} with corners or a centre") from exc
     frame = report.frame

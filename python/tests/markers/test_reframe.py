@@ -11,7 +11,7 @@ from posetrak.db.manage_marker_body import insert_marker_body
 from posetrak.db.manage_skeleton import import_skeleton_str
 from posetrak.markers import placements
 from posetrak.markers.reframe import (
-    Frame, frame_from_planes, reframe_in_session, reframe_marker_body_yaml, reframe_rows, reframe_skeleton_yaml)
+    Frame, frame_from_blade, frame_from_planes, reframe_in_session, reframe_marker_body_yaml, reframe_rows, reframe_skeleton_yaml)
 from tests.db.deletion_session import row
 
 
@@ -111,4 +111,32 @@ def test_reframe_in_session_stores_new_rows_and_keeps_old(tmp_path):
     assert head.parent_id == old_set and head.base_skeleton_id == res.skeleton_ids[base]
     assert np.allclose(rows[0].offset, res.report.frame.point((0.1, 0.2, 0.3)))
     assert placements.load_set(conn, old_set)[1][0].offset == (0.1, 0.2, 0.3)
+    conn.close()
+
+
+def test_blade_frame_puts_blade_on_y_and_origin_at_the_junction():
+    # blade dots on a tilted line, a reference dot 0.01 ahead of the junction along the blade
+    junction = np.array([0.3, 0.1, 0.2])
+    d = np.array([0.1, 1.0, 0.3]) / np.linalg.norm([0.1, 1.0, 0.3])
+    tip, mid = junction + 0.6 * d, junction + 0.4 * d
+    ref = junction + 0.01 * d + 0.03 * np.cross(d, [1, 0, 0])   # off the blade, 0.01 along it
+    f = frame_from_blade(A, B, mid, tip, ref, 0.010).frame
+    assert np.allclose(f.rotation[:, 1], d) and np.allclose(f.origin, junction)
+    assert np.allclose(f.point(tip)[[0, 2]], 0) and np.allclose(f.point(mid)[[0, 2]], 0)
+    assert np.isclose(f.point(ref)[1], 0.010)
+    assert np.allclose(f.rotation.T @ f.rotation, np.eye(3)) and np.isclose(np.linalg.det(f.rotation), 1)
+    z = np.cross([0, 0, 1], [1, 0, 0])                          # n_a x n_b: sign kept
+    assert f.rotation[:, 2] @ z > 0
+    with pytest.raises(ValueError, match="along"):
+        frame_from_blade(A, B, [0, 0, 0], [0, 1, 0], ref, 0.01)
+
+
+def test_reframe_in_session_blade_frame(tmp_path):
+    conn = create_session(tmp_path / "session.db")
+    body = insert_marker_body(conn, BODY, name="stick")
+    res = reframe_in_session(conn, body, "blade", ("a", "b"), ("d0", "d1"), origin_behind=("d0", 0.01))
+    new = {m["name"]: m for m in yaml.safe_load(
+        conn.execute("SELECT yaml_content FROM marker_body_definitions WHERE id=?", (res.body_id,)).fetchone()[0])["markers"]}
+    assert np.isclose(new["d0"]["center"][1], 0.01)
+    assert np.allclose(np.array(new["d1"]["center"])[[0, 2]], 0) and np.allclose(np.array(new["d0"]["center"])[[0, 2]], 0)
     conn.close()

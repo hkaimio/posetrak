@@ -362,6 +362,10 @@ struct TrackerConfig {
     /// 0 = every hand row is used.
     double hand_wrist_min_confidence = 0.0;
 
+    /// How the RTS smoother keeps joint angles inside their limits: "off" (the backward sweep
+    /// ignores them), "clamp" or "project" (see SmootherLimits). Checked when smoothing is enabled.
+    std::string smoother_limits = "off";
+
     // UKF sigma point parameters
     double ukf_alpha = 0.5;  ///< Sigma point spread (0.001 for Python compatibility)
     double ukf_beta = 2.0;   ///< Gaussian distribution parameter
@@ -560,6 +564,7 @@ struct TrackerAppConfig {
     // === Trusted keypoint edits (Phase 0) ===
     double edited_kp_noise_std = 0.0;
     double hand_wrist_min_confidence = 0.0;  ///< See TrackerConfig's own field doc comment.
+    std::string smoother_limits = "off";     ///< See TrackerConfig's own field doc comment.
 
     // === Per-marker confidence-threshold override (experimental) ===
     // See TrackerConfig's own field doc comment.
@@ -711,6 +716,7 @@ inline TrackerConfig TrackerAppConfig::to_tracker_config() const {
     tc.nis_feedback_max_multiplier = nis_feedback_max_multiplier;
     tc.edited_kp_noise_std = edited_kp_noise_std;
     tc.hand_wrist_min_confidence = hand_wrist_min_confidence;
+    tc.smoother_limits = smoother_limits;
     tc.confidence_threshold_marker_names = confidence_threshold_marker_names;
     tc.confidence_threshold_override = confidence_threshold_override;
     tc.ukf_alpha = ukf_alpha;

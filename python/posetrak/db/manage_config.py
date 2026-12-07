@@ -312,6 +312,7 @@ BASELINE_CONFIG_VALUES: dict[str, object] = {
     "cross_person_max_world_mm": 400.0,
     "cross_person_min_confidence": 0.5,
     "cross_person_max_n": 30,
+    "smoother_limits": "project",
 }
 
 

@@ -33,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 26
+REGISTRY_SCHEMA_VERSION: Final[int] = 27
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 96
+SESSION_SCHEMA_VERSION: Final[int] = 97
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -486,6 +486,9 @@ def open_registry(
         actual = 25
     if actual == 25:
         _migrate_registry_v25_to_v26(conn)
+        actual = 26
+    if actual == 26:
+        _migrate_registry_v26_to_v27(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1188,6 +1191,27 @@ def _migrate_registry_v24_to_v25(conn: sqlite3.Connection) -> None:
     """
     _add_missing_columns(conn, "tracker_configs", [("hand_wrist_min_confidence", "REAL")])
     _set_schema_version(conn, 25)
+    conn.commit()
+
+
+def _migrate_registry_v26_to_v27(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 26 to 27.
+
+    v27 adds tracker_configs.smoother_limits (mirroring session v96->v97).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("smoother_limits", "TEXT")])
+    _set_schema_version(conn, 27)
+    conn.commit()
+
+
+def _migrate_session_v96_to_v97(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 96 to 97.
+
+    v97 adds tracker_configs.smoother_limits. A configuration from before keeps NULL: the smoother
+    ignores the joint limits, as it did before the column existed.
+    """
+    _add_missing_columns(conn, "tracker_configs", [("smoother_limits", "TEXT")])
+    _set_schema_version(conn, 97)
     conn.commit()
 
 
@@ -3438,6 +3462,9 @@ def open_session(
         actual = 95
     if actual == 95:
         _migrate_session_v95_to_v96(conn)
+        actual = 96
+    if actual == 96:
+        _migrate_session_v96_to_v97(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

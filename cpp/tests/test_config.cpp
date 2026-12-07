@@ -73,6 +73,7 @@ TEST_CASE("TrackerAppConfig load minimal config applies defaults", "[config]") {
     // -- TOML-only, same as rigid_init_max_residual_m's own real shape, no
     // tracker_configs DB column.
     REQUIRE(cfg.dot_assignment_gate_mahalanobis == Approx(9.21));
+    REQUIRE(cfg.smoother_limits == "off");
 
     // UKF defaults
     REQUIRE(cfg.ukf_alpha == Approx(0.5));
@@ -91,6 +92,12 @@ TEST_CASE("TrackerAppConfig to_tracker_config threads dot_assignment_gate_mahala
     cfg.dot_assignment_gate_mahalanobis = 12.5;
     TrackerConfig tc = cfg.to_tracker_config();
     REQUIRE(tc.dot_assignment_gate_mahalanobis == Approx(12.5));
+}
+
+TEST_CASE("TrackerAppConfig to_tracker_config threads smoother_limits through", "[config]") {
+    auto cfg = make_valid_base_config();
+    cfg.smoother_limits = "project";
+    REQUIRE(cfg.to_tracker_config().smoother_limits == "project");
 }
 
 TEST_CASE("TrackerAppConfig validate rejects non-positive dot_assignment_gate_mahalanobis",

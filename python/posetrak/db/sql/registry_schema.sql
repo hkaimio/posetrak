@@ -352,7 +352,13 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     -- none of its dots can be assigned to the subject. Tracklets with no frame that has a mask fall back
     -- to the per-frame rule of dot_seg_mask_min_tracklet_fraction. Needs dot_seg_mask_enabled. Unit: share
     -- in [0, 1]. NULL/0 = off: the mask is judged frame by frame, as before.
-    dot_seg_mask_tracklet_share       REAL
+    dot_seg_mask_tracklet_share       REAL,
+    -- Added in schema migration v97 (session)/v27 (registry): how the RTS smoother keeps joint angles inside
+    -- their limits. 'off' = the backward sweep ignores the limits (smoothed angles may lie beyond them);
+    -- 'clamp' = each smoothed state is clamped to the limits inside the sweep; 'project' = as clamp, but the
+    -- correction is also shared with the correlated joints through the state covariance. Forward-filter
+    -- states are not affected. NULL = 'off', so a configuration from before the column reproduces its run.
+    smoother_limits                   TEXT
 );
 
 -- Added in schema migration v37: hierarchical body/hand solver -- per-stage

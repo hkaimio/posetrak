@@ -1256,9 +1256,8 @@ void Tracker::release_smoother_cache() {
 }
 
 void Tracker::enable_smoothing(bool enable) {
-    // Read before tracking so that a misspelt value fails before the forward pass runs.
-    char const* const value = std::getenv("POSETRAK_SMOOTHER_LIMITS");
-    std::string const limits = value ? value : "off";
+    // Checked before tracking so that a misspelt value fails before the forward pass runs.
+    std::string const& limits = config_.smoother_limits;
     if (limits == "off") {
         smoother_limits_ = SmootherLimits::Off;
     } else if (limits == "clamp") {
@@ -1266,8 +1265,8 @@ void Tracker::enable_smoothing(bool enable) {
     } else if (limits == "project") {
         smoother_limits_ = SmootherLimits::Project;
     } else {
-        throw std::runtime_error("POSETRAK_SMOOTHER_LIMITS must be off, clamp or project, not '" +
-                                 limits + "'");
+        throw std::runtime_error("smoother_limits must be off, clamp or project, not '" + limits +
+                                 "'");
     }
     smoothing_enabled_ = enable;
     if (!enable) {

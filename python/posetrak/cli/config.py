@@ -145,7 +145,7 @@ def config_show(obj: dict, config_id: str) -> None:
     try:
         resolved = resolve_id_prefix(conn, "tracker_configs", config_id)
         row = conn.execute(
-            "SELECT id, name, created_at, parent_id, notes, hand_wrist_min_confidence "
+            "SELECT id, name, created_at, parent_id, notes, hand_wrist_min_confidence, smoother_limits "
             "FROM tracker_configs WHERE id = ?",
             (resolved,),
         ).fetchone()
@@ -166,6 +166,7 @@ def config_show(obj: dict, config_id: str) -> None:
             "parent_id": row[3] or "",
             "notes": row[4] or "",
             "hand_wrist_min_confidence": row[5] or "off",
+            "smoother_limits": row[6] or "off",
         },
         json_mode=obj["json_mode"],
     )
@@ -202,6 +203,10 @@ _HAND_WRIST_HELP = (
 @config_group.command("edit")
 @_subject_options
 @click.option("--hand-wrist-min-confidence", type=click.FloatRange(min=0), default=None, help=_HAND_WRIST_HELP)
+@click.option("--smoother-limits", type=click.Choice(["off", "clamp", "project"]), default=None,
+              help="How the RTS smoother keeps joint angles inside their limits: off (ignore them), clamp "
+                   "(clamp inside the backward sweep), project (clamp and share the correction with "
+                   "correlated joints). Unset keeps the source config's value")
 @click.option("--global", "global_registry", is_flag=True, default=False)
 @click.option("--id", "config_id", required=True, metavar="UUID",
               help="ID of the existing tracker_configs row to derive from")
@@ -234,6 +239,7 @@ def config_edit(
     notes: str,
     name: str | None,
     hand_wrist_min_confidence: float | None,
+    smoother_limits: str | None,
     **subject_settings: float | None,
 ) -> None:
     """Derive a new tracker config by overriding selected fields."""
@@ -258,6 +264,7 @@ def config_edit(
         name=name,
         is_named=bool(name),
         hand_wrist_min_confidence=hand_wrist_min_confidence,
+        smoother_limits=smoother_limits,
         **subject_settings,
     )
 

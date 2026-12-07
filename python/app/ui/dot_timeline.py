@@ -994,6 +994,7 @@ class DopeSheet(QWidget):
         self.show_none = True
         #: stretches in which a slot should be seen and no tracklet is on it, drawn as empty outlines
         self.empties: list = []
+        self.show_empties = True                          # the outlines are drawn (View: predicted places)
         self._empty_hits: list[tuple[QRectF, object]] = []
         #: which tracklets are drawn (the mask filter); None: all
         self.keep = None
@@ -1133,7 +1134,7 @@ class DopeSheet(QWidget):
             else:
                 p.setPen(QColor("#2f3136")); p.drawLine(LABEL_W, y + ROW_H, self.width(), y + ROW_H)
                 p.setPen(QColor("#a0a0a0")); p.drawText(18, y, LABEL_W - 18, ROW_H, Qt.AlignVCenter, name)
-        for span in self.empties:
+        for span in (self.empties if self.show_empties else ()):
             row = self._row_of(span.slot)
             if row is None:
                 continue

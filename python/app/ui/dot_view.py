@@ -28,10 +28,10 @@ The view is in the person and object views, behind the switch "Person tracks | D
   Ctrl+wheel around the playhead, scrolls its rows with the plain wheel and its time with the scrollbar, and
   a drag in its ruler scrubs (:mod:`app.ui.timeline_nav` holds the rules shared with the keypoint timeline,
   among them the ruler's ticks: 0.5 s, 0.1 s and frames as the view zooms in);
-* the controls in three rows: *View* (what is shown: camera, unassigned, follow selection, mask filter,
-  subjects, the layout), *Tools* (walking and deciding) and the refit row;
-* the layout, chosen in the View row and remembered: the dope sheet below the cameras (the default, as in
-  the person view), beside them, or in a window of its own for a second monitor. Beside the cameras and in
+* the controls in three rows: *View* (what is shown: camera, unassigned, predicted places, follow selection,
+  mask filter, subjects, the layout), *Tools* (walking and deciding) and the refit row;
+* the layout, chosen in the View row and remembered: the dope sheet beside the cameras, on their left (the
+  default), below them as in the person view, or in a window of its own for a second monitor. Beside the cameras and in
   its own window the sheet does not span the view, so a timeline strip (:class:`app.ui.dot_timeline.TimeStrip`,
   the sheet's time window and the playhead) spans the whole width under the cameras and the play row;
 * the dope sheet of the focused camera (:mod:`app.ui.dot_timeline`) with the slot rows of the
@@ -179,6 +179,7 @@ PLAY_TEXT, PAUSE_TEXT = "\u25b6 Play", "\u23f8 Pause"
 # Where the dope sheet is relative to the camera views (remembered between sessions).
 LAYOUT_STACKED, LAYOUT_SIDE, LAYOUT_WINDOW = "stacked", "side", "window"
 LAYOUT_KEY = "dot_view/layout"
+EMPTIES_KEY = "dot_view/predicted_places"
 
 
 def _settings() -> QSettings:
@@ -451,6 +452,7 @@ class CameraPane(QWidget):
         self.data, self.service, self.aids, self.camera = data, service, aids, camera
         self.t, self.selection, self.meeting = 0.0, None, {}
         self.focused, self.follow, self.keep, self.playing = False, False, None, False
+        self.show_none, self.show_empties = True, True      # see DotView.none_box, DotView.empties_box
         self.view: list[float] | None = None        # [centre x, centre y, source pixels across]; None: whole frame
         self.looking: tuple[str, float, float] | None = None     # slot, x, y of a place to look at
         self._rings: list[tuple[QPointF, Tracklet]] = []
@@ -574,6 +576,11 @@ class CameraPane(QWidget):
         elif not self.focused:
             self.focus_requested.emit(self.camera)
 
+    def _slot_shown(self, slot: str | None) -> bool:
+        """Whether a dot with this slot is drawn: one without a slot of a subject (unassigned, not a marker,
+        another subject) follows "show unassigned"; the others follow the subjects chosen."""
+        return self.show_none if slot in SECTION_OF else self.data.visible(slot)
+
     def _ring_at(self, pos) -> Tracklet | None:
         best = min(((abs(pt.x() - pos.x()) + abs(pt.y() - pos.y()), tr) for pt, tr in self._rings), default=None,
                    key=lambda r: r[0])
@@ -626,6 +633,8 @@ class CameraPane(QWidget):
             if not (-radius <= pt.x() <= self.width() + radius and -radius <= pt.y() <= self.height() + radius):
                 continue
             slot, origin = self.data.slot_at(tr, frame)
+            if not self._slot_shown(slot):
+                continue
             colour = QColor(EDIT_COLOUR if origin == "edit" else PROPOSAL_COLOURS[tr.proposal.confidence])
             chosen = tr is self.selection
             agree = self.meeting.get((tr.camera_id, tr.tracklet_id), 0)
@@ -641,7 +650,9 @@ class CameraPane(QWidget):
                 p.setPen(QColor("#ffffff"))
                 p.drawText(int(pt.x()) + radius + 3, int(pt.y()) - 6, SECTION_OF[slot] if slot in SECTION_OF else slot)
             self._rings.append((pt, tr))
-        for slot, xy in self.aids.empty_at(self.camera, frame):
+        for slot, xy in (self.aids.empty_at(self.camera, frame) if self.show_empties else ()):
+            if not self.data.visible(slot):
+                continue
             pt = at(xy)
             self._outlines.append((pt, slot))
             looked = self.looking is not None and self.looking[0] == slot
@@ -669,6 +680,7 @@ class CameraGrid(QWidget):
         self.data, self.aids = data, aids
         self.camera, self.t, self.selection = None, 0.0, None
         self.follow, self.keep = False, None
+        self.show_none, self.show_empties = True, True
         self.playing = False                         # while playing the panes show the whole decoded frame only
         self.panes = {cam: CameraPane(data, service, aids, cam) for cam in data.tracklets}
         for pane in self.panes.values():
@@ -699,12 +711,16 @@ class CameraGrid(QWidget):
         frame = self.data.frame_at(camera, t)
         meeting = self.aids.meets(selection, frame, camera)
         for cam, pane in self.panes.items():
-            pane.follow, pane.keep, pane.playing = self.follow, self.keep, self.playing
+            self._give(pane)
             pane.show_at(t, selection, meeting)
+
+    def _give(self, pane: CameraPane) -> None:
+        pane.follow, pane.keep, pane.playing = self.follow, self.keep, self.playing
+        pane.show_none, pane.show_empties = self.show_none, self.show_empties
 
     def refresh(self) -> None:
         for pane in self.panes.values():
-            pane.keep, pane.playing = self.keep, self.playing
+            self._give(pane)
             pane.update()
 
     def reset_view(self, camera: str) -> None:
@@ -841,6 +857,14 @@ class DotView(QWidget):
             self.camera_box.addItem(data.labels.get(cam, cam), cam)
         none_box = QCheckBox("show unassigned")
         none_box.setChecked(True)
+        none_box.setToolTip("Off: dots with no slot (unassigned, not a marker, another subject) are hidden, both "
+                            "as rows in the dope sheet and as rings in the camera views")
+        self.empties_box = QCheckBox("predicted places")
+        self.empties_box.setChecked(str(_settings().value(EMPTIES_KEY, True)).lower() not in ("false", "0"))
+        self.empties_box.setToolTip(
+            "Dashed amber outlines: where a slot that has no tracklet there is expected to be. Clicking one in the "
+            "dope sheet moves the playhead into the gap and centres the view on the expected place. They are "
+            "informational: they cannot assign anything.")
         self.by_time_box = QCheckBox("all cameras by time")
         self.follow_box = QCheckBox("follow selection")
         self.follow_box.setToolTip("Keep the focused camera's view on the selected dot (Z: back to the whole frame)")
@@ -864,7 +888,7 @@ class DotView(QWidget):
         self.mask_status = QLabel()
         view_bar.addWidget(QLabel("<b>View</b>"))
         view_bar.addWidget(QLabel("Camera:"))
-        for w in (self.camera_box, none_box, self.follow_box, reset_btn, self.mask_box):
+        for w in (self.camera_box, none_box, self.empties_box, self.follow_box, reset_btn, self.mask_box):
             w.setFocusPolicy(Qt.NoFocus)
             view_bar.addWidget(w)
         view_bar.addWidget(self.mask_status)
@@ -946,6 +970,7 @@ class DotView(QWidget):
         self.play_span = (0.0, 0.0)
         self.camera_box.currentIndexChanged.connect(self._camera_changed)
         none_box.toggled.connect(self._toggle_none)
+        self.empties_box.toggled.connect(self._toggle_empties)
         next_btn.clicked.connect(lambda: self.go_next())
         row_btn.clicked.connect(lambda: self.go_next(next_row=True))
         check_btn.clicked.connect(lambda: self.go_next(check_only=True))
@@ -987,7 +1012,8 @@ class DotView(QWidget):
             QShortcut(QKeySequence(key), self, activated=fn, context=Qt.WidgetWithChildrenShortcut)
         self.sheet_window: SheetWindow | None = None
         self._holders: list[QWidget] = []
-        self.layout_box.setCurrentIndex(max(0, self.layout_box.findData(_settings().value(LAYOUT_KEY, LAYOUT_STACKED))))
+        self.sheet.show_empties = self.frame.show_empties = self.empties_box.isChecked()
+        self.layout_box.setCurrentIndex(max(0, self.layout_box.findData(_settings().value(LAYOUT_KEY, LAYOUT_SIDE))))
         self.apply_layout()
         self.layout_box.currentIndexChanged.connect(self._layout_chosen)
         self.sheet.playhead = self.sheet.t_left + 0.5
@@ -1082,9 +1108,9 @@ class DotView(QWidget):
             self.body.addWidget(split, 1)
         elif mode == LAYOUT_SIDE:
             split = QSplitter(Qt.Horizontal)
-            split.addWidget(self.frame)
             split.addWidget(column(self.sheet, self.hscroll))
-            split.setSizes([800, 700])
+            split.addWidget(self.frame)
+            split.setSizes([700, 800])
             self.body.addWidget(split, 1)
             self.body.addWidget(self.transport)
             self.body.addWidget(self.strip)
@@ -1102,7 +1128,7 @@ class DotView(QWidget):
             self.body.addWidget(self.strip)
             self.sheet_window.setVisible(self.isVisible())
         self._holders.append(split)
-        for w in parts:
+        for w in (*self._holders, *parts):
             w.show()
         self.strip.setVisible(mode != LAYOUT_STACKED)
         if self.sheet_window is not None:
@@ -1230,13 +1256,21 @@ class DotView(QWidget):
         self.data.show_subject(subject, on)
         self.walk = None
         self.sheet.refresh()
+        self.frame.refresh()
         self._refresh_status()
         self._refresh_progress()
         self._refresh_hint()
 
     def _toggle_none(self, on: bool) -> None:
-        self.sheet.show_none = on
+        self.sheet.show_none = self.frame.show_none = on
         self.sheet.refresh()
+        self.frame.refresh()
+
+    def _toggle_empties(self, on: bool) -> None:
+        _settings().setValue(EMPTIES_KEY, on)
+        self.sheet.show_empties = self.frame.show_empties = on
+        self.sheet.update()
+        self.frame.refresh()
 
     def _hold(self, t: Tracklet | None) -> None:
         """Keep the proposal of the selected tracklet as it is, and let the one left take the refit's."""

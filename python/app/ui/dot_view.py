@@ -66,7 +66,7 @@ import sqlite3
 import traceback
 from itertools import combinations
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QScrollBar, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
@@ -78,7 +78,7 @@ from app.pose.frame_service import FrameService
 from app.ui.timeline_nav import STEP_FRAMES, slid_into_extent, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
 from app.ui.dot_timeline import (
     CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
-    DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, Tracklet,
+    DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, TimeStrip, Tracklet,
 )
 from posetrak.markers import dotview, fit
 from posetrak.markers.ranges import Range
@@ -156,6 +156,27 @@ def nearest_position(tr: Tracklet, frame: int, extend: bool = False):
 
 
 PLAY_TEXT, PAUSE_TEXT = "\u25b6 Play", "\u23f8 Pause"
+
+# Where the dope sheet is relative to the camera views (remembered between sessions).
+LAYOUT_STACKED, LAYOUT_SIDE, LAYOUT_WINDOW = "stacked", "side", "window"
+LAYOUT_KEY = "dot_view/layout"
+
+
+def _settings() -> QSettings:
+    """The application's settings; tests replace this."""
+    from app.ui.main_window import _SETTINGS_APP, _SETTINGS_ORG
+    return QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+
+
+class SheetWindow(QWidget):
+    """The dope sheet in a window of its own, for a second monitor; closing it puts the sheet back."""
+
+    closed = Signal()
+
+    def closeEvent(self, e) -> None:
+        self.closed.emit()
+        e.ignore()
+
 
 
 # Mask flags per (session file, detection run, segmentation run, labels, revision): switching mode,
@@ -352,7 +373,7 @@ class CameraPane(QWidget):
         super().__init__()
         self.data, self.service, self.aids, self.camera = data, service, aids, camera
         self.t, self.selection, self.meeting = 0.0, None, {}
-        self.focused, self.follow, self.keep = False, False, None
+        self.focused, self.follow, self.keep, self.playing = False, False, None, False
         self.view: list[float] | None = None        # [centre x, centre y, source pixels across]; None: whole frame
         self.looking: tuple[str, float, float] | None = None     # slot, x, y of a place to look at
         self._rings: list[tuple[QPointF, Tracklet]] = []
@@ -494,7 +515,7 @@ class CameraPane(QWidget):
             return
         cx, cy, across, scale = self._geometry(got)
         sw = got[5]
-        if across < sw * 0.95:                                   # zoomed in: a sharper crop of what is shown
+        if across < sw * 0.95 and not self.playing:               # zoomed in: a sharper crop of what is shown
             h = self.height() / scale
             sx0, sy0 = got[3], got[4]
             self.service.request_region(svid, frame, (max(cx - across / 2, sx0), max(cy - h / 2, sy0),
@@ -563,6 +584,7 @@ class CameraGrid(QWidget):
         self.data, self.aids = data, aids
         self.camera, self.t, self.selection = None, 0.0, None
         self.follow, self.keep = False, None
+        self.playing = False                         # while playing the panes show the whole decoded frame only
         self.panes = {cam: CameraPane(data, service, aids, cam) for cam in data.tracklets}
         for pane in self.panes.values():
             pane.tracklet_picked.connect(self.tracklet_picked)
@@ -592,12 +614,12 @@ class CameraGrid(QWidget):
         frame = self.data.frame_at(camera, t)
         meeting = self.aids.meets(selection, frame, camera)
         for cam, pane in self.panes.items():
-            pane.follow, pane.keep = self.follow, self.keep
+            pane.follow, pane.keep, pane.playing = self.follow, self.keep, self.playing
             pane.show_at(t, selection, meeting)
 
     def refresh(self) -> None:
         for pane in self.panes.values():
-            pane.keep = self.keep
+            pane.keep, pane.playing = self.keep, self.playing
             pane.update()
 
     def reset_view(self, camera: str) -> None:
@@ -661,11 +683,9 @@ class DotView(QWidget):
         self.aids = DotAids(data, self.refitter)
         self.mask_thread = None
         self.frame = CameraGrid(data, self.service, self.aids)
-        left = QWidget()
-        left_box = QVBoxLayout(left)
-        left_box.setContentsMargins(0, 0, 0, 0)
-        left_box.setSpacing(2)
-        transport = QHBoxLayout()
+        self.transport = QWidget()
+        transport = QHBoxLayout(self.transport)
+        transport.setContentsMargins(0, 0, 0, 0)
         for text, frames, tip in (
             ("\u22ee\u25c0", -STEP_FRAMES_SHIFT, "Back 10 frames (Shift+Left)"),
             ("\u25c0", -STEP_FRAMES, "Previous frame (Left arrow)"),
@@ -684,8 +704,10 @@ class DotView(QWidget):
         self.play_btn.clicked.connect(self.toggle_play_on)
         self.time_label = QLabel()
         self.time_label.setMinimumWidth(190)
+        self.play_status = QLabel()
         transport.addWidget(self.play_btn)
         transport.addWidget(self.time_label)
+        transport.addWidget(self.play_status)
         transport.addStretch()
         for text, tip, fn in (("\u2212", "Zoom out around the playhead (Ctrl+scroll)", lambda: self.sheet.zoom(ZOOM_OUT)),
                               ("+", "Zoom in around the playhead (Ctrl+scroll)", lambda: self.sheet.zoom(ZOOM_IN)),
@@ -699,12 +721,9 @@ class DotView(QWidget):
         self.hscroll = QScrollBar(Qt.Horizontal)
         self.hscroll.valueChanged.connect(self._on_hscroll)
         self.sheet.view_changed.connect(self._sync_hscroll)
-        left_box.addLayout(transport)
-        left_box.addWidget(self.sheet, 1)
-        left_box.addWidget(self.hscroll)
-        split = QSplitter(); split.addWidget(left); split.addWidget(self.frame)
-        split.setStretchFactor(0, 1); split.setStretchFactor(1, 1)
-        split.setSizes([700, 800])
+        self.strip = TimeStrip(self.sheet)
+        self.strip.time_picked.connect(self._time)
+        self.sheet.view_changed.connect(self.strip.update)
         bar, view_bar = QHBoxLayout(), QHBoxLayout()
         self.camera_box = QComboBox()
         for cam in data.tracklets:
@@ -727,17 +746,26 @@ class DotView(QWidget):
         accept_btn = QPushButton("Accept (A)")
         reject_btn = QPushButton("Not a marker (Del)")
         accept_all = QPushButton("Accept all high confidence")
-        bar.addWidget(QLabel("Camera:"))
-        for w in (self.camera_box, next_btn, row_btn, check_btn, unassigned_btn,
-                  accept_btn, reject_btn, accept_all):
+        bar.addWidget(QLabel("<b>Tools</b>"))
+        for w in (next_btn, row_btn, check_btn, unassigned_btn, self.by_time_box, accept_btn, reject_btn, accept_all):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
         self.mask_status = QLabel()
-        for w in (none_box, self.by_time_box, self.follow_box, reset_btn, self.mask_box):
+        view_bar.addWidget(QLabel("<b>View</b>"))
+        view_bar.addWidget(QLabel("Camera:"))
+        for w in (self.camera_box, none_box, self.follow_box, reset_btn, self.mask_box):
             w.setFocusPolicy(Qt.NoFocus)
             view_bar.addWidget(w)
         view_bar.addWidget(self.mask_status)
         view_bar.addStretch()
+        self.layout_box = QComboBox()
+        self.layout_box.addItem("Sheet below the cameras", LAYOUT_STACKED)
+        self.layout_box.addItem("Sheet beside the cameras", LAYOUT_SIDE)
+        self.layout_box.addItem("Sheet in its own window", LAYOUT_WINDOW)
+        self.layout_box.setToolTip("Where the dope sheet is; the choice is remembered")
+        self.layout_box.setFocusPolicy(Qt.NoFocus)
+        view_bar.addWidget(QLabel("Layout:"))
+        view_bar.addWidget(self.layout_box)
         bar.addStretch()
         refit_bar = QHBoxLayout()
         self.refit_box = QCheckBox("refit while reviewing")
@@ -762,13 +790,13 @@ class DotView(QWidget):
         self.refit_box.setEnabled(self.refitter is not None)
         self.refit_label.setText(why_not)
         if len(data.subject_names) > 1:
-            bar.insertWidget(bar.count() - 1, QLabel("Subjects:"))
+            view_bar.insertWidget(view_bar.count() - 3, QLabel("Subjects:"))
             for subject, name in data.subject_names.items():
                 box = QCheckBox(name)
                 box.setChecked(True)
                 box.setFocusPolicy(Qt.NoFocus)
                 box.toggled.connect(lambda on, subject=subject: self._show_subject(subject, on))
-                bar.insertWidget(bar.count() - 1, box)
+                view_bar.insertWidget(view_bar.count() - 3, box)
         self.hint, self.status = QLabel(), QLabel()
         self.notice = ""                              # what the last action on several parts did
         self.hint.setWordWrap(True)
@@ -779,19 +807,26 @@ class DotView(QWidget):
         self._cells: dict = {}                        # (row, column) -> progress cell
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addLayout(bar)
         lay.addLayout(view_bar)
+        lay.addLayout(bar)
         lay.addLayout(refit_bar)
-        lay.addWidget(split, 1)
+        self.body = QVBoxLayout()
+        self.body.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(self.body, 1)
         lay.addWidget(self.found)
         lay.addWidget(self.table)
         lay.addWidget(self.hint)
         lay.addWidget(self.status)
         self.walk: tuple | None = None              # (tracklet, part, slot row) N, M and C go on from
-        self.play_timer, self.play_clock, self.play_span = QTimer(self), QElapsedTimer(), (0.0, 0.0)
-        self.play_timer.setInterval(40)
-        self.play_loop = True                        # False: playing on from the playhead
-        self.play_timer.timeout.connect(self._play_tick)
+        # Playback as in the person view: a time is shown when every camera's frame for it has arrived.
+        from app.setup.policy_scrub import PolicyPlayback
+        self.playback = PolicyPlayback(self._request_play, self._present_play, self)
+        self.playback.status.connect(self.play_status.setText)
+        self.playback.stopped.connect(self._on_play_stopped)
+        self.service.frame_ready.connect(lambda svid, frame: self.playback.arrived((svid, frame)))
+        self.service.frame_missing.connect(lambda svid, frame: self.playback.arrived((svid, frame)))
+        self.play_loop = False                       # the selected part plays again and again
+        self.play_span = (0.0, 0.0)
         self.camera_box.currentIndexChanged.connect(self._camera_changed)
         none_box.toggled.connect(self._toggle_none)
         next_btn.clicked.connect(lambda: self.go_next())
@@ -833,6 +868,11 @@ class DotView(QWidget):
         keys += [(str(n), lambda n=n: self.assign_likely(n)) for n in range(1, 9)]
         for key, fn in keys:
             QShortcut(QKeySequence(key), self, activated=fn, context=Qt.WidgetWithChildrenShortcut)
+        self.sheet_window: SheetWindow | None = None
+        self._holders: list[QWidget] = []
+        self.layout_box.setCurrentIndex(max(0, self.layout_box.findData(_settings().value(LAYOUT_KEY, LAYOUT_STACKED))))
+        self.apply_layout()
+        self.layout_box.currentIndexChanged.connect(self._layout_chosen)
         self.sheet.playhead = self.sheet.t_left + 0.5
         self.sheet.empties = self.aids.empties(self.camera)
         self.frame.set_focus(self.camera)
@@ -847,6 +887,82 @@ class DotView(QWidget):
     @property
     def camera(self) -> str:
         return self.camera_box.currentData()
+
+    def _layout_chosen(self) -> None:
+        _settings().setValue(LAYOUT_KEY, self.layout_box.currentData())
+        self.apply_layout()
+
+    def apply_layout(self) -> None:
+        """Arrange the camera views, the dope sheet and the timeline as the layout box says. Play controls and
+        the timeline strip are always below the cameras; the strip is shown where the sheet's own ruler does
+        not span the view, which is beside the cameras or in a window of its own."""
+        mode = self.layout_box.currentData()
+        parts = (self.frame, self.sheet, self.hscroll, self.transport, self.strip)
+        for w in parts:
+            w.setParent(None)
+        while self.body.count():
+            self.body.takeAt(0)
+        for old in self._holders:
+            old.deleteLater()
+        self._holders = []
+        if self.sheet_window is not None:
+            self.sheet_window.hide()
+            self.sheet_window.deleteLater()
+            self.sheet_window = None
+
+        def column(*widgets, stretch=1) -> QWidget:
+            box = QWidget()
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(2)
+            for i, w in enumerate(widgets):
+                lay.addWidget(w, stretch if w is self.sheet or w is self.frame else 0)
+            self._holders.append(box)
+            return box
+
+        if mode == LAYOUT_STACKED:
+            split = QSplitter(Qt.Vertical)
+            split.addWidget(self.frame)
+            split.addWidget(column(self.transport, self.sheet, self.hscroll))
+            split.setSizes([620, 380])
+            self.body.addWidget(split, 1)
+        elif mode == LAYOUT_SIDE:
+            split = QSplitter(Qt.Horizontal)
+            split.addWidget(self.frame)
+            split.addWidget(column(self.sheet, self.hscroll))
+            split.setSizes([800, 700])
+            self.body.addWidget(split, 1)
+            self.body.addWidget(self.transport)
+            self.body.addWidget(self.strip)
+        else:
+            self.sheet_window = SheetWindow(self, Qt.Window)
+            self.sheet_window.setWindowTitle("Dope sheet")
+            lay = QVBoxLayout(self.sheet_window)
+            lay.addWidget(self.sheet, 1)
+            lay.addWidget(self.hscroll)
+            self.sheet_window.resize(1200, 600)
+            self.sheet_window.closed.connect(lambda: self.layout_box.setCurrentIndex(0))
+            split = column(self.frame)
+            self.body.addWidget(split, 1)
+            self.body.addWidget(self.transport)
+            self.body.addWidget(self.strip)
+            self.sheet_window.setVisible(self.isVisible())
+        self._holders.append(split)
+        for w in parts:
+            w.show()
+        self.strip.setVisible(mode != LAYOUT_STACKED)
+        if self.sheet_window is not None:
+            self.sheet_window.setVisible(self.isVisible())
+
+    def hideEvent(self, e) -> None:
+        if self.sheet_window is not None:
+            self.sheet_window.hide()
+        super().hideEvent(e)
+
+    def showEvent(self, e) -> None:
+        if self.sheet_window is not None:
+            self.sheet_window.show()
+        super().showEvent(e)
 
     def confirm_close(self) -> bool:
         """Ask whether to save refitted placements that are not saved; False if the user cancelled."""
@@ -863,6 +979,8 @@ class DotView(QWidget):
         """Stop the refit pass and the decoders."""
         self.refit_again = False
         self._stop_play()
+        if self.sheet_window is not None:
+            self.sheet_window.hide()
         if self.mask_thread is not None:
             self.mask_thread.done.disconnect()
             self.mask_thread.progress.disconnect()
@@ -997,6 +1115,7 @@ class DotView(QWidget):
         self.sheet.playhead = t
         self.frame.show_at(self.camera, t, self.sheet.selection)
         self.sheet.update()
+        self.strip.update()
         self._show_time()
         self.time_changed.emit(t)
 
@@ -1020,20 +1139,45 @@ class DotView(QWidget):
         self.sheet.set_view_start(self.sheet.extent[0] + value / 1000.0)
 
     def _stop_play(self) -> None:
-        self.play_timer.stop()
+        self.play_loop = False
+        self.playback.stop()
+
+    def _start_play(self, start: float, end: float, loop: bool) -> None:
+        self.play_loop, self.play_span = loop, (start, end)
+        self.play_btn.setText(PAUSE_TEXT)
+        self.frame.playing = True
+        self.playback.start(start, max(end, start + 1e-3))
+
+    def _request_play(self, t: float) -> set:
+        """Ask every camera for its frame at *t*; the keys of those not held yet."""
+        waiting = set()
+        for cam, svid in self.data.svid_by_cam.items():
+            if cam not in self.data.tracklets or self.service.is_unavailable(svid):
+                continue
+            frame = self.data.frame_at(cam, t)
+            if not self.service.is_missing(svid, frame) and not self.service.request(svid, frame):
+                waiting.add((svid, frame))
+        return waiting
+
+    def _present_play(self, t: float) -> None:
+        self._show(t)
+
+    def _on_play_stopped(self, reason: str) -> None:
         self.play_btn.setText(PLAY_TEXT)
+        self.play_status.setText(f"Playback stopped: {reason}" if reason else "")
+        self.frame.playing = False
+        if self.play_loop and not reason:
+            self._start_play(*self.play_span, loop=True)
+        else:
+            self.frame.refresh()
 
     def toggle_play_on(self) -> None:
         """Play on from the playhead at real-time speed to the end of the camera's tracklets, or stop."""
-        if self.play_timer.isActive() and not self.play_loop:
+        if self.playback.is_playing and not self.play_loop:
             self._stop_play()
             return
         self._stop_play()
-        self.play_loop = False
-        self.play_span = (self.sheet.playhead, max(self.sheet.extent[1], self.sheet.playhead + 1e-3))
-        self.play_clock.start()
-        self.play_timer.start()
-        self.play_btn.setText(PAUSE_TEXT)
+        self._start_play(self.sheet.playhead, self.sheet.extent[1], loop=False)
 
     def step(self, n: int) -> None:
         frame = self.data.frame_at(self.camera, self.sheet.playhead) + n
@@ -1531,23 +1675,11 @@ class DotView(QWidget):
             self._changed()
 
     def toggle_play(self) -> None:
-        if self.play_timer.isActive():
+        if self.playback.is_playing:
             self._stop_play()
         elif self.sheet.selection is not None:
             part = self.sheet.chosen_part()
-            self.play_span = (self.data.time_of(self.camera, part[0]), self.data.time_of(self.camera, part[1] + 1))
-            self.play_loop = True
-            self.play_clock.start()
-            self.play_timer.start()
-            self.play_btn.setText(PAUSE_TEXT)
-
-    def _play_tick(self) -> None:
-        start, end = self.play_span
-        elapsed = self.play_clock.elapsed() / 1000.0
-        if not self.play_loop and start + elapsed >= end:
-            self._stop_play()
-            return
-        self._show(start + elapsed % max(end - start, 1e-3) if self.play_loop else start + elapsed)
+            self._start_play(self.data.time_of(self.camera, part[0]), self.data.time_of(self.camera, part[1] + 1), loop=True)
 
     def reject_selected(self) -> None:
         if self.sheet.marked:

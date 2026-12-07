@@ -51,7 +51,7 @@ class Frames:
 
     def __init__(self, cameras):
         from types import SimpleNamespace
-        self.frame_ready = SimpleNamespace(connect=lambda *_: None)
+        self.frame_ready = self.frame_missing = SimpleNamespace(connect=lambda *_: None)
         image = QImage(480, 270, QImage.Format_RGB888)
         image.fill(0x303030)
         from PySide6.QtCore import QBuffer, QByteArray
@@ -63,7 +63,13 @@ class Frames:
         self.regions = []
 
     def request(self, *_):
-        pass
+        return True
+
+    def is_missing(self, *_):
+        return False
+
+    def is_unavailable(self, *_):
+        return False
 
     def get(self, *_):
         return self.picture
@@ -420,11 +426,11 @@ def test_play_steps_and_the_time_label_follow_the_playhead(view):
     assert heard[-1] == view.sheet.playhead and view.sheet.playhead > 1.0
     before = view.sheet.playhead
     view.play_btn.click()
-    assert view.play_btn.text() == dot_view.PAUSE_TEXT and view.play_timer.isActive()
+    assert view.play_btn.text() == dot_view.PAUSE_TEXT and view.playback.is_playing
     QTest.qWait(200)
     assert view.sheet.playhead > before
     view.play_btn.click()
-    assert not view.play_timer.isActive() and view.play_btn.text() == dot_view.PLAY_TEXT
+    assert not view.playback.is_playing and view.play_btn.text() == dot_view.PLAY_TEXT
     stopped = view.sheet.playhead
     QTest.qWait(100)
     assert view.sheet.playhead == stopped
@@ -504,3 +510,71 @@ def test_panning_stops_at_the_frame_edge_with_the_zoom_unchanged(view):
     cx, cy, across = pane.view
     assert across == 400.0
     assert cx - across / 2 >= -0.15 * across - 1e-6        # at most the pan margin beyond the left edge
+
+
+def test_play_shows_a_time_only_when_every_cameras_frame_for_it_has_arrived(app, monkeypatch):  # noqa: F811
+    """Frames decoded late make playback wait for them instead of showing cameras that are still decoding."""
+    from PySide6.QtCore import QObject, QTimer, Signal
+
+    class Late(Frames, QObject):
+        frame_ready, frame_missing = Signal(str, int), Signal(str, int)
+
+        def __init__(self, cameras):
+            QObject.__init__(self)
+            Frames.__init__(self, cameras)
+            del self.frame_ready, self.frame_missing          # the Frames stand-ins, for the class's signals
+            self.held = set()
+
+        def request(self, svid, frame):
+            if (svid, frame) in self.held:
+                return True
+            QTimer.singleShot(25, lambda: (self.held.add((svid, frame)), self.frame_ready.emit(svid, frame)))
+            return False
+
+        def get(self, svid, frame):
+            return self.picture if (svid, frame) in self.held else None
+
+    monkeypatch.setattr(dot_view, "FrameService", Late)
+    w = dot_view.DotView(Data())
+    w.resize(1500, 900)
+    w.show()
+    _wait_refit(w)
+    shown = []
+
+    def check(t):
+        shown.append(t)
+        assert all(w.service.get(w.data.svid_by_cam[c], w.data.frame_at(c, t)) is not None for c in w.frame.panes)
+
+    w.time_changed.connect(check)
+    w.toggle_play_on()
+    QTest.qWait(600)
+    w.toggle_play_on()
+    assert len(shown) >= 5 and shown == sorted(shown)
+    assert not w.playback.is_playing and w.play_btn.text() == dot_view.PLAY_TEXT
+    w.confirm_close = lambda: True
+    w.close()
+
+
+def test_the_layout_is_chosen_remembered_and_the_sheet_can_be_in_a_window_of_its_own(view, tmp_path):
+    from PySide6.QtWidgets import QSplitter
+    _wait_refit(view)
+
+    def split():
+        return next(s for s in view.findChildren(QSplitter) if s.isAncestorOf(view.frame))
+
+    assert view.layout_box.currentData() == dot_view.LAYOUT_STACKED
+    assert split().orientation() == Qt.Vertical and not view.strip.isVisible()
+    assert view.transport.isVisible() and view.sheet.isVisible()
+    assert view.frame.y() + view.frame.height() <= view.transport.mapTo(view, QPoint(0, 0)).y()   # play controls below the cameras
+    view.layout_box.setCurrentIndex(view.layout_box.findData(dot_view.LAYOUT_SIDE))
+    assert split().orientation() == Qt.Horizontal and view.strip.isVisible()
+    assert view.strip.width() >= view.width() - 2                     # the timeline spans both
+    view.strip.mousePressEvent(type("E", (), {"button": lambda s: Qt.LeftButton, "position": lambda s: QPointF(300, 5)})())
+    assert abs(view.sheet.playhead - view.strip.t_of(300)) < 1e-6   # a click in the strip moves the playhead
+    view.layout_box.setCurrentIndex(view.layout_box.findData(dot_view.LAYOUT_WINDOW))
+    win = view.sheet_window
+    assert win is not None and win.isVisible() and view.sheet.window() is win and view.strip.isVisible()
+    assert dot_view._settings().value(dot_view.LAYOUT_KEY) == dot_view.LAYOUT_WINDOW
+    win.close()                                                           # closing the window docks the sheet again
+    assert view.layout_box.currentData() == dot_view.LAYOUT_STACKED and view.sheet.window() is view.window()
+    assert view.sheet_window is None

@@ -563,15 +563,16 @@ def test_the_layout_is_chosen_remembered_and_the_sheet_can_be_in_a_window_of_its
     def split():
         return next(s for s in view.findChildren(QSplitter) if s.isAncestorOf(view.frame))
 
-    assert view.layout_box.currentData() == dot_view.LAYOUT_STACKED
-    assert split().orientation() == Qt.Vertical and not view.strip.isVisible()
-    assert view.transport.isVisible() and view.sheet.isVisible()
-    assert view.frame.y() + view.frame.height() <= view.transport.mapTo(view, QPoint(0, 0)).y()   # play controls below the cameras
-    view.layout_box.setCurrentIndex(view.layout_box.findData(dot_view.LAYOUT_SIDE))
+    assert view.layout_box.currentData() == dot_view.LAYOUT_SIDE            # the default: the sheet left of the cameras
     assert split().orientation() == Qt.Horizontal and view.strip.isVisible()
+    assert view.sheet.mapTo(view, QPoint(0, 0)).x() < view.frame.mapTo(view, QPoint(0, 0)).x()
     assert view.strip.width() >= view.width() - 2                     # the timeline spans both
     view.strip.mousePressEvent(type("E", (), {"button": lambda s: Qt.LeftButton, "position": lambda s: QPointF(300, 5)})())
     assert abs(view.sheet.playhead - view.strip.t_of(300)) < 1e-6   # a click in the strip moves the playhead
+    view.layout_box.setCurrentIndex(view.layout_box.findData(dot_view.LAYOUT_STACKED))
+    assert split().orientation() == Qt.Vertical and not view.strip.isVisible()
+    assert view.transport.isVisible() and view.sheet.isVisible()
+    assert view.frame.y() + view.frame.height() <= view.transport.mapTo(view, QPoint(0, 0)).y()   # play controls below the cameras
     view.layout_box.setCurrentIndex(view.layout_box.findData(dot_view.LAYOUT_WINDOW))
     win = view.sheet_window
     assert win is not None and win.isVisible() and view.sheet.window() is win and view.strip.isVisible()
@@ -652,3 +653,42 @@ def test_playing_decodes_narrower_images_and_pausing_asks_again_for_the_whole_re
     assert not w.frame.playing
     w.confirm_close = lambda: True
     w.close()
+
+
+def _drawn(view, cam, frame):
+    pane = view.frame.panes[cam]
+    view.sheet.playhead = view.data.time_of(cam, frame)
+    view.frame.show_at(cam, view.sheet.playhead, None)
+    pane.repaint()
+    return {t.tracklet_id for _, t in pane._rings}, {s for _, s in pane._outlines}
+
+
+def test_the_camera_views_follow_the_shown_subjects(view, monkeypatch):
+    _wait_refit(view)
+    assert _drawn(view, "b", 50)[0] == {1, 2}
+    monkeypatch.setattr(view.data, "visible", lambda slot: slot != "q")     # the subject owning q is deselected
+    view.frame.refresh()
+    assert _drawn(view, "b", 50)[0] == {1}
+    # empty outlines of the hidden subject's slots go too
+    assert all(s != "q" for s in _drawn(view, "a", 250)[1])
+
+
+def test_show_unassigned_hides_the_rings_of_dots_without_a_slot_as_well_as_the_sheet_rows(view):
+    _wait_refit(view)
+    view.data.decide(view.data.tracklets["b"][1], (0, 99), "reject", None)   # tracklet 1 of b is now not a marker
+    assert _drawn(view, "b", 50)[0] == {1, 2}
+    next(b for b in view.findChildren(dot_view.QCheckBox) if b.text() == "show unassigned").setChecked(False)
+    assert _drawn(view, "b", 50)[0] == {2}
+    assert not view.sheet.show_none and not view.frame.panes["b"].show_none
+
+
+def test_predicted_places_can_be_hidden_and_the_choice_is_remembered(view):
+    _wait_refit(view)
+    assert _drawn(view, "a", 250)[1] == {"p"} and view.empties_box.isChecked()
+    view.empties_box.setChecked(False)
+    assert _drawn(view, "a", 250)[1] == set()
+    view.sheet.repaint()
+    assert not view.sheet._empty_hits
+    assert str(dot_view._settings().value(dot_view.EMPTIES_KEY)).lower() == "false"
+    view.empties_box.setChecked(True)
+    assert _drawn(view, "a", 250)[1] == {"p"}

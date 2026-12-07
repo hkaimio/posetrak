@@ -65,6 +65,19 @@ is no figure for how well the result will hold on footage you did not check. Mis
 accepted can also reinforce each other through the fit, and nothing in the data would
 reveal it. A capture used for anything important should have one.
 
+## The View row of the dot view
+
+* **Layout** puts the dope sheet to the left of the cameras (the default), below them, or in a window of its
+  own; the choice is remembered.
+* **show unassigned** shows or hides the dots that have no slot: unassigned ones, those decided "not a
+  marker" and those given to another subject. Off, they disappear both from the dope sheet's rows and as rings
+  in the camera views; the dots that have a slot stay.
+* **Subjects** (when several are reviewed) show or hide a subject's slots: its rows in the dope sheet, its
+  rings and labels in the camera views and its predicted places. A dot belongs to the subject of its slot.
+* **predicted places** shows or hides the dashed amber outlines. An outline is the place where a slot that has
+  no tracklet there is expected to be. Clicking one in the dope sheet moves the playhead into the gap and
+  centres the camera view on the expected place. They are informational and cannot assign anything.
+
 ## What to do in which order
 
 1. Pick a learn range of some tens of seconds where the movement is varied and the dots

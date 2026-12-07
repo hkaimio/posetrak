@@ -475,3 +475,32 @@ def test_the_time_maps_are_prepared_when_the_view_opens_with_progress(app, monke
     dot_view.warm_clock(data, lambda done, total: seen.append((done, total)))
     assert sorted(asked) == sorted(data.tracklets)               # every camera's clock was used once
     assert seen[0] == (0, len(data.tracklets)) and seen[-1] == (len(data.tracklets), len(data.tracklets))
+
+
+def test_selecting_a_bar_centres_a_zoomed_crop_on_the_dot_only_when_it_is_not_in_view(view):
+    _wait_refit(view)
+    pane = view.frame.panes[view.camera]
+    tr = view.data.tracklets[view.camera][2]
+    view._time(1.0)
+    xy = dot_view.nearest_position(tr, view.data.frame_at(view.camera, 1.0))
+    pane.set_view(xy[0] + 800, xy[1], 300.0)              # zoomed, the dot far outside the crop
+    view.sheet.select(tr)
+    assert pane.view[2] == 300.0 and abs(pane.view[0] - xy[0]) < 1 and abs(pane.view[1] - xy[1]) < 1
+    pane.set_view(xy[0] + 20, xy[1] + 10, 300.0)          # the dot inside the crop: the crop stays
+    view.sheet.select(None)
+    view.sheet.select(tr)
+    assert pane.view == [xy[0] + 20, xy[1] + 10, 300.0]
+
+
+def test_panning_stops_at_the_frame_edge_with_the_zoom_unchanged(view):
+    pane = view.frame.panes[view.camera]
+    pane.resize(400, 225)
+    pane.set_view(200.0, 150.0, 400.0)
+    QTest.mousePress(pane, Qt.LeftButton, Qt.NoModifier, QPoint(200, 100))
+    for x in range(200, 2000, 100):                        # drag far to the right: the view moves left
+        QTest.mouseMove(pane, QPoint(x, 100))
+        pane.mouseMoveEvent(type("E", (), {"buttons": lambda s: Qt.LeftButton, "position": lambda s, x=x: QPointF(x, 100)})())
+    QTest.mouseRelease(pane, Qt.LeftButton, Qt.NoModifier, QPoint(2000, 100))
+    cx, cy, across = pane.view
+    assert across == 400.0
+    assert cx - across / 2 >= -0.15 * across - 1e-6        # at most the pan margin beyond the left edge

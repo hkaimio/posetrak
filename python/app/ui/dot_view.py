@@ -75,7 +75,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.pose.frame_service import FrameService
-from app.ui.timeline_nav import STEP_FRAMES, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
+from app.ui.timeline_nav import STEP_FRAMES, slid_into_extent, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
 from app.ui.dot_timeline import (
     CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
     DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, Tracklet,
@@ -381,6 +381,15 @@ class CameraPane(QWidget):
                     across = min(self.FOLLOW_VIEW, sw)
         return cx, cy, across, self.width() / across
 
+    def _slid(self, got, cx: float, cy: float, across: float) -> list[float]:
+        """The view [cx, cy, across] moved, never resized, so that it leaves the frame by at most the pan
+        margin: panning stops at the edge with a black margin."""
+        _, _, _, sx, sy, sw, sh = got
+        h = across * self.height() / max(self.width(), 1)
+        x0, y0, x1, y1 = slid_into_extent((cx - across / 2, cy - h / 2, cx + across / 2, cy + h / 2),
+                                          (sx, sy, sx + sw, sy + sh))
+        return [(x0 + x1) / 2, (y0 + y1) / 2, across]
+
     def reset(self) -> None:
         self.view, self.looking = None, None
         self.update()
@@ -401,11 +410,26 @@ class CameraPane(QWidget):
         # keep the source point under the cursor where it is
         ux, uy = cx + (pos.x() - self.width() / 2) / scale, cy + (pos.y() - self.height() / 2) / scale
         k = new / across
-        self.view = [ux - (ux - cx) * k, uy - (uy - cy) * k, new]
+        self.view = self._slid(got, ux - (ux - cx) * k, uy - (uy - cy) * k, new)
         if new >= sw:
             self.view = None
         self.update()
         self.view_changed.emit()
+
+    def ensure_visible(self, xy: tuple[float, float], inset: float = 0.1) -> bool:
+        """Centre a zoomed view on *xy* (source pixels), with the zoom as it is, unless *xy* is inside the
+        view already; True if the view moved. A view of the whole frame shows every point."""
+        got = self._frame()
+        if self.view is None or got is None:
+            return False
+        cx, cy, across = self.view
+        half_w, half_h = across / 2 * (1 - 2 * inset), across / 2 * self.height() / max(self.width(), 1) * (1 - 2 * inset)
+        if abs(xy[0] - cx) <= half_w and abs(xy[1] - cy) <= half_h:
+            return False
+        self.view = self._slid(got, xy[0], xy[1], across)
+        self.update()
+        self.view_changed.emit()
+        return True
 
     def mousePressEvent(self, e) -> None:
         self._press, self._moved = e.position(), False
@@ -428,7 +452,7 @@ class CameraPane(QWidget):
         cx, cy, across, scale = self._geometry(got)
         if across >= got[5]:
             return
-        self.view = [cx - d.x() / scale, cy - d.y() / scale, across]
+        self.view = self._slid(got, cx - d.x() / scale, cy - d.y() / scale, across)
         self.follow = False
         self._press = e.position()
         self.update()
@@ -472,7 +496,9 @@ class CameraPane(QWidget):
         sw = got[5]
         if across < sw * 0.95:                                   # zoomed in: a sharper crop of what is shown
             h = self.height() / scale
-            self.service.request_region(svid, frame, (cx - across / 2, cy - h / 2, cx + across / 2, cy + h / 2), 1.0)
+            sx0, sy0 = got[3], got[4]
+            self.service.request_region(svid, frame, (max(cx - across / 2, sx0), max(cy - h / 2, sy0),
+                                                      min(cx + across / 2, sx0 + sw), min(cy + h / 2, sy0 + got[6])), 1.0)
             got = self.service.get_region(svid, frame) or got
         jpeg, w, h_img, sx, sy, sw_, sh_ = got
         image = QImage.fromData(jpeg)
@@ -576,6 +602,24 @@ class CameraGrid(QWidget):
 
     def reset_view(self, camera: str) -> None:
         self.panes[camera].reset()
+
+    def reveal(self, camera: str, t: float, selection: Tracklet | None) -> None:
+        """Bring the selected dot into view: in its own camera, and in each other camera on the dot that
+        meets it, where that camera is zoomed and shows neither."""
+        if selection is None:
+            return
+        frame = self.data.frame_at(camera, t)
+        meeting = self.aids.meets(selection, frame, camera)
+        for cam, pane in self.panes.items():
+            if cam == camera:
+                xy = nearest_position(selection, frame, extend=True)
+            else:
+                f = self.data.frame_at(cam, t)
+                found = [p for (c, tid), n in meeting.items() if c == cam and n >= 2
+                         and (p := nearest_position(self.data.tracklets[cam][tid], f)) is not None]
+                xy = found[0] if found else None
+            if xy is not None and not pane.follow:
+                pane.ensure_visible(xy)
 
     def look_for(self, camera: str, slot: str, frame: int) -> None:
         """Centre the camera's view on the place where *slot* is expected at *frame*, in a zoom that shows
@@ -937,6 +981,7 @@ class DotView(QWidget):
             if slot is not None and slot not in SECTION_OF and (self.walk is None or self.walk[:2] != (t, part)):
                 self.walk = (t, part, slot)
         self.frame.show_at(self.camera, self.sheet.playhead, t)
+        self.frame.reveal(self.camera, self.sheet.playhead, t)
         self._refresh_hint()
 
     def _pick_from_frame(self, t: Tracklet) -> None:

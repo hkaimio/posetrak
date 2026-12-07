@@ -11,6 +11,7 @@ import json
 import logging
 import sqlite3
 from app.ui.calibration_panel import CalibrationPanel, Method
+from app.ui.timeline_nav import slid_into_extent
 from app.ui.capture_steps import Action, CaptureSteps, page_state, set_primary
 from app.ui.delete_dialog import confirm_and_delete
 from app.ui.timeline_nav import fmt_time
@@ -3081,19 +3082,23 @@ def _compute_view_transform(
     """
     pm_x0, pm_y0, pm_x1, pm_y1 = pixmap_extent
     view = (pm_x0, pm_y0, pm_x1, pm_y1)
+    zoomed = False
     if zoom_rect is not None:
         zx0, zy0, zx1, zy1 = zoom_rect
-        cx0, cy0 = max(zx0, pm_x0), max(zy0, pm_y0)
-        cx1, cy1 = min(zx1, pm_x1), min(zy1, pm_y1)
-        if cx1 > cx0 and cy1 > cy0:
-            view = (cx0, cy0, cx1, cy1)
+        if min(zx1, pm_x1) > max(zx0, pm_x0) and min(zy1, pm_y1) > max(zy0, pm_y0):
+            view, zoomed = zoom_rect, True
     if cell_w > 0 and cell_h > 0:
         expanded = _expand_rect_to_aspect(view, cell_w / cell_h)
-        ex0, ey0, ex1, ey1 = expanded
-        cx0, cy0 = max(ex0, pm_x0), max(ey0, pm_y0)
-        cx1, cy1 = min(ex1, pm_x1), min(ey1, pm_y1)
-        if cx1 > cx0 and cy1 > cy0:
-            view = (cx0, cy0, cx1, cy1)
+        if zoomed:
+            view = expanded
+        else:
+            ex0, ey0, ex1, ey1 = expanded
+            cx0, cy0 = max(ex0, pm_x0), max(ey0, pm_y0)
+            cx1, cy1 = min(ex1, pm_x1), min(ey1, pm_y1)
+            if cx1 > cx0 and cy1 > cy0:
+                view = (cx0, cy0, cx1, cy1)
+    if zoomed:
+        view = slid_into_extent(view, pixmap_extent)
     vx0, vy0, vx1, vy1 = view
     view_w, view_h = vx1 - vx0, vy1 - vy0
     if view_w <= 0 or view_h <= 0 or cell_w <= 0 or cell_h <= 0:
@@ -3761,7 +3766,8 @@ class _ImageCanvas(QWidget):
                     fdy = (pos.y() - self._pan_start_disp[1]) / scale
                     # Grab-and-drag: content follows the cursor, so the view
                     # rect moves opposite to the drag direction.
-                    self._zoom_rect = _panned_rect(self._pan_start_rect, -fdx, -fdy)
+                    self._zoom_rect = slid_into_extent(
+                        _panned_rect(self._pan_start_rect, -fdx, -fdy), self._pixmap_extent())
                     self.update()
                     self._view_changed()
             return
@@ -3894,7 +3900,8 @@ class _ImageCanvas(QWidget):
         scale, _ox, _oy, _view = self._view_transform()
         if scale <= 0:
             return
-        self._zoom_rect = _panned_rect(self._zoom_rect, -disp_dx / scale, -disp_dy / scale)
+        self._zoom_rect = slid_into_extent(
+            _panned_rect(self._zoom_rect, -disp_dx / scale, -disp_dy / scale), extent)
         self.update()
         self._view_changed()
 
@@ -4024,10 +4031,11 @@ class _ImageCanvas(QWidget):
         pix_y1 = min(self._pixmap.height(), int(round((vy1 - self._y1) * self._src_scale)))
         if pix_x1 > pix_x0 and pix_y1 > pix_y0:
             cropped = self._pixmap.copy(QRect(pix_x0, pix_y0, pix_x1 - pix_x0, pix_y1 - pix_y0))
-            disp_x = vx0 * scale + origin_x
-            disp_y = vy0 * scale + origin_y
-            disp_w = max(1, int(round((vx1 - vx0) * scale)))
-            disp_h = max(1, int(round((vy1 - vy0) * scale)))
+            # the part of the view the pixmap covers; the rest of a view panned past the edge stays black
+            disp_x = (self._x1 + pix_x0 / self._src_scale) * scale + origin_x
+            disp_y = (self._y1 + pix_y0 / self._src_scale) * scale + origin_y
+            disp_w = max(1, int(round((pix_x1 - pix_x0) / self._src_scale * scale)))
+            disp_h = max(1, int(round((pix_y1 - pix_y0) / self._src_scale * scale)))
             scaled_pix = cropped.scaled(
                 disp_w, disp_h,
                 Qt.AspectRatioMode.IgnoreAspectRatio,

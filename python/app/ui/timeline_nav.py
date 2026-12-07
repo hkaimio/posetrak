@@ -11,7 +11,8 @@ and show time the same way; the rules live here so that they stay the same:
 * the plain wheel scrolls the rows;
 * a drag in the ruler scrubs;
 * Left and Right step a frame, with Shift ten frames;
-* times are shown as ``12.345 s``.
+* times are shown as ``12.345 s``;
+* panning an image view stops at the image edge, with a black margin (:func:`slid_into_extent`).
 """
 from __future__ import annotations
 
@@ -40,3 +41,19 @@ def zoomed_window(start: float, end: float, limit_start: float, limit_end: float
     new_start = anchor - (anchor - start) / span * new_span
     new_start = max(limit_start, min(new_start, limit_end - new_span))
     return new_start, new_start + new_span
+
+
+PAN_MARGIN = 0.15   # fraction of the view that may lie beyond the image edge when panning
+
+
+def slid_into_extent(view: tuple, extent: tuple, margin: float = PAN_MARGIN) -> tuple:
+    """*view* (x0, y0, x1, y1) moved, never resized, so that it leaves the *extent* by at most *margin* of
+    its own size on each axis. Panning to an edge then shows a black margin and stops there; a view
+    larger than the extent plus margins is centred on it."""
+    out = []
+    for a0, a1, e0, e1 in ((view[0], view[2], extent[0], extent[2]), (view[1], view[3], extent[1], extent[3])):
+        w = a1 - a0
+        lo, hi = e0 - margin * w, e1 - w + margin * w
+        a0 = (e0 + e1 - w) / 2 if lo > hi else min(max(a0, lo), hi)
+        out.append((a0, a0 + w))
+    return out[0][0], out[1][0], out[0][1], out[1][1]

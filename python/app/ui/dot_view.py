@@ -445,6 +445,7 @@ class CameraPane(QWidget):
 
     tracklet_picked = Signal(object)
     context_requested = Signal(object, object)
+    why_requested = Signal(str, float, float, object, object)   # camera, x, y (picture pixels), slot of an outline or None, screen position
     focus_requested = Signal(str)
     view_changed = Signal()
     FOLLOW_VIEW = 360.0          # source pixels across when following the selection with no zoom set
@@ -551,6 +552,23 @@ class CameraPane(QWidget):
             if tr is not None:
                 self.tracklet_picked.emit(tr)
                 self.context_requested.emit(tr, e.globalPosition().toPoint())
+            else:
+                self._ask_why(e)
+
+    def _ask_why(self, e) -> None:
+        """A right click on no ring asks the detector about the place: the centre of the predicted-place outline
+        near it, else the place itself."""
+        got = self._frame()
+        if got is None:
+            return
+        cx, cy, _across, scale = self._geometry(got)
+        outline = min(((abs(pt.x() - e.position().x()) + abs(pt.y() - e.position().y()), pt, slot)
+                       for pt, slot in self._outlines), default=None, key=lambda o: o[0])
+        slot, where = None, e.position()
+        if outline is not None and outline[0] < 26:
+            where, slot = outline[1], outline[2]
+        self.why_requested.emit(self.camera, cx + (where.x() - self.width() / 2) / scale,
+                                cy + (where.y() - self.height() / 2) / scale, slot, e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e) -> None:
         if self._press is None or not (e.buttons() & Qt.LeftButton):
@@ -678,6 +696,7 @@ class CameraGrid(QWidget):
 
     tracklet_picked = Signal(object)
     context_requested = Signal(object, object)
+    why_requested = Signal(str, float, float, object, object)
     camera_picked = Signal(str)
     view_changed = Signal()
 
@@ -692,6 +711,7 @@ class CameraGrid(QWidget):
         for pane in self.panes.values():
             pane.tracklet_picked.connect(self.tracklet_picked)
             pane.context_requested.connect(self.context_requested)
+            pane.why_requested.connect(self.why_requested)
             pane.focus_requested.connect(self.camera_picked)
             pane.view_changed.connect(self.view_changed)
         self.big = QVBoxLayout()
@@ -1018,6 +1038,8 @@ class DotView(QWidget):
         self.share_box.valueChanged.connect(self._share_changed)
         self.sheet.outline_picked.connect(self._outline_picked)
         self.frame.context_requested.connect(self.context_menu)
+        self.frame.why_requested.connect(self.why_menu)
+        self.why_worker = None
         keys = [("N", self.go_next), ("M", lambda: self.go_next(next_row=True)),
                 ("C", lambda: self.go_next(check_only=True)), ("U", self.go_unassigned), ("A", self.accept_selected),
                 ("Space", self.pick_slot), ("S", self.split_selected), ("P", self.toggle_play),
@@ -1176,6 +1198,9 @@ class DotView(QWidget):
 
     def shutdown(self) -> None:
         """Stop the refit pass and the decoders."""
+        if self.why_worker is not None:
+            self.why_worker.stop()
+            self.why_worker = None
         self.held_poll.stop()
         self.refit_again = self.empties_again = False
         if self.empties_thread is not None:
@@ -1953,6 +1978,42 @@ class DotView(QWidget):
         flags_only = bool(self.data.undo) and all(a in ("dismiss", "restore") for a, _ in self.data.undo[-1])
         if self.data.undo_last():
             self._flags_changed() if flags_only else self._changed()
+
+    def why_menu(self, camera: str, x: float, y: float, slot: str | None, pos) -> None:
+        """Right click on a place in a camera picture: ask why the detector has, or has not, a dot there."""
+        menu = QMenu(self)
+        text = f"Why is {slot} not detected here?" if slot else "Why not detected here?"
+        menu.addAction(text, lambda: self.ask_why(camera, x, y))
+        menu.exec(pos)
+
+    def ask_why(self, camera: str, x: float, y: float) -> None:
+        """The detector's reason for a missing dot at (x, y) of the camera's picture at the playhead, from the settings the
+        run recorded, in words (:class:`app.pose.dot_detection.DotCheckWorker`)."""
+        from app.pose.dot_detection import DotCheckWorker
+
+        if self.why_worker is None:
+            run = self.data.conn.execute(
+                "SELECT shot_id, sync_config_id, time_start_s, time_end_s FROM detection_runs WHERE id = ?",
+                (self.data.detection_run_id,)).fetchone()
+            path = self.data.conn.execute("PRAGMA database_list").fetchone()[2]
+            labels = [self.data.labels.get(c, c) for c in self.data.tracklets]
+            self.why_worker = DotCheckWorker(path, run[0], run[1], run[2], run[3], labels,
+                                             run_id=self.data.detection_run_id)
+            self.why_worker.verdict.connect(self._show_why)
+            self.why_worker.failed.connect(lambda message: self._show_why_text(f"Cannot say: {message}"))
+            self.why_worker.busy.connect(lambda text: text and self.status.setText(text))
+            self.why_worker.start()
+        label = self.data.labels.get(camera, camera)
+        self.why_worker.why(label, self.data.frame_at(camera, self.frame.t), (x, y))
+
+    def _show_why(self, result: dict) -> None:
+        self._show_why_text("\n".join(result["lines"]))
+
+    def _show_why_text(self, text: str) -> None:
+        box = QMessageBox(QMessageBox.Information, "Why not detected?", text, QMessageBox.Close, self)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.setWindowModality(Qt.NonModal)
+        box.show()
 
     def context_menu(self, t: Tracklet, pos) -> None:
         if t is not self.sheet.selection:

@@ -21,7 +21,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QToolButton, QToolTip, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from app.pose.dot_detection import (
@@ -29,11 +29,11 @@ from app.pose.dot_detection import (
 )
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
 from app.ui.tool_shell import ToolWindow
-from posetrak.markers.carry import earlier_runs
+from posetrak.markers.carry import earlier_runs, uncarried_review
 from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations
 from posetrak.db.sync_repository import resolve_config_id
 from posetrak.db.trial_sync import (
-    TimingChoiceRequired, default_trial_timing, timing_name, trial_effective_config,
+    TimingChoiceRequired, choose_trial_timing, timing_name, trial_timing, trial_work_timings,
 )
 from posetrak.detection.dot_run import DOT_DEFAULTS, estimate_text, estimated_seconds, measured_speeds
 
@@ -167,6 +167,7 @@ class DotDetectionWindow(ToolWindow):
         if self._blocked:
             self._status(self._blocked)
             self.run_button.setEnabled(False)
+            self._add_timing_choice()
 
     # --- opening -------------------------------------------------------------------------------
 
@@ -191,16 +192,38 @@ class DotDetectionWindow(ToolWindow):
         return bool(row and (row[0] or "").startswith("policy-"))
 
     def _timing(self) -> tuple[str | None, str]:
-        """(the timing the run uses, why there is none): the trial's pinned timing, else the capture's default."""
+        """(the timing the run uses, why there is none): the trial's timing, see ``trial_timing``."""
         try:
-            config = trial_effective_config(self._conn, self._trial_id) or default_trial_timing(
-                self._conn, self._capture_id)
-        except TimingChoiceRequired:
-            return None, "No timing chosen for this capture"
+            config = trial_timing(self._conn, self._trial_id)
+        except TimingChoiceRequired as error:
+            return None, str(error)
         if config is None:
             return None, "This capture has no timing"
         self.settings.addRow(QLabel(f"Timing: {timing_name(self._conn, config)}"))
         return resolve_config_id(self._conn, config), ""
+
+    def _add_timing_choice(self) -> None:
+        """The one way out of runs on different timings: choose which timing the trial is on."""
+        work = trial_work_timings(self._conn, self._trial_id)
+        if len(work) < 2:
+            return
+        self.timing_choice, self.timing_button = QComboBox(), QPushButton("Use this timing")
+        for config, runs in work.items():
+            self.timing_choice.addItem(f"{timing_name(self._conn, config)}: {', '.join(runs)}", config)
+        self.timing_button.clicked.connect(self._choose_timing)
+        row = QHBoxLayout()
+        row.addWidget(self.timing_choice, 1)
+        row.addWidget(self.timing_button)
+        self.settings.addRow(row)
+
+    def _choose_timing(self) -> None:
+        choose_trial_timing(self._conn, self._trial_id, self.timing_choice.currentData())
+        self._sync_id, self._blocked = self._timing()
+        self.timing_choice.hide()
+        self.timing_button.hide()
+        self._status("")
+        self.run_button.setEnabled(not self._blocked)
+        self._check_timer.start()
 
     def _status(self, text: str) -> None:
         self.status.setText(text)
@@ -643,6 +666,12 @@ class DotDetectionWindow(ToolWindow):
         except (ValueError, KeyError, sqlite3.Error):
             return
         if not earlier:
+            try:
+                note = uncarried_review(self._conn, self._trial_id, run_id)
+            except (ValueError, KeyError, TypeError, sqlite3.Error):
+                return
+            if note:
+                self._status(note)
             return
         panel = self._carry_panel = CarryPanel(self._session_path, self._trial_id, run_id, earlier)
         panel.finished.connect(self._end_carry)

@@ -87,6 +87,13 @@ def create_detection_run(
     run_id = generate_id()
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     name = next_detection_run_name(session, shot_id, trial_id, detection_run_kind(detector_type, config_json))
+    if trial_id:
+        # Before the insert: the new run must not count as the trial's earlier work.
+        from posetrak.db.trial_sync import TimingChoiceRequired, pin_trial_timing
+        try:
+            pin_trial_timing(session, trial_id, sync_config_id)
+        except TimingChoiceRequired:
+            pass    # the trial's runs disagree; the run is made on the timing it was given and nothing is pinned
     session.execute(
         "INSERT INTO detection_runs "
         "(id, shot_id, sync_config_id, trial_id, time_start_s, time_end_s, "
@@ -101,9 +108,6 @@ def create_detection_run(
          pose_input_width, pose_input_height, now,
          detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id, name),
     )
-    if trial_id:
-        from posetrak.db.trial_sync import pin_trial_timing
-        pin_trial_timing(session, trial_id, sync_config_id)
     session.commit()
     return run_id
 

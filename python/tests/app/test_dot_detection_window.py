@@ -653,14 +653,33 @@ def test_carry_panel_replaces_the_run_bar_only_where_an_earlier_review_overlaps(
 
     monkeypatch.setattr(dw, "CarryPanel", Panel)
     monkeypatch.setattr(dw, "earlier_runs", lambda *a: [])
+    monkeypatch.setattr(dw, "uncarried_review", lambda *a: "")
     window._offer_carry("new")
     assert window._carry_panel is None and not window.run_bar.isHidden()
+    monkeypatch.setattr(dw, "uncarried_review", lambda *a: "Reviewed decisions exist on Dots 4")
+    window._offer_carry("new")
+    assert window._carry_panel is None and window.status.text().startswith("Reviewed decisions exist on Dots 4")
     monkeypatch.setattr(dw, "earlier_runs", lambda *a: [EarlierRun("a", "Dots 1", 2)])
     window._offer_carry("new")
     assert window.run_bar.isHidden() and window._carry_panel is not None
     window._carry_panel.finished.emit("Kept 2 of 2 decisions from Dots 1")
     assert not window.run_bar.isHidden() and window._carry_panel is None
     assert window.status.text() == "Kept 2 of 2 decisions from Dots 1"
+
+
+def test_runs_on_different_timings_block_run_until_a_timing_is_chosen(window, monkeypatch):
+    from app.ui import dot_detection_window as dw
+
+    chosen = []
+    runs = {"cfg-a": ["Dots 1"], "cfg-b": ["Dots 2"]}
+    monkeypatch.setattr(dw, "trial_work_timings", lambda *a: runs)
+    window._add_timing_choice()
+    assert window.timing_choice.count() == 2 and "Dots 2" in window.timing_choice.itemText(1)
+    window.timing_choice.setCurrentIndex(1)
+    monkeypatch.setattr(dw, "choose_trial_timing", lambda conn, trial, config: chosen.append(config))
+    monkeypatch.setattr(window, "_timing", lambda: ("cfg-b", ""))
+    window.timing_button.click()
+    assert chosen == ["cfg-b"] and window._sync_id == "cfg-b" and window.run_button.isEnabled()
 
 
 def test_verdict_sentences(qapp):

@@ -1175,7 +1175,10 @@ CREATE TABLE IF NOT EXISTS detection_runs (
     id                  TEXT PRIMARY KEY,
     -- captures.id (historical column name)
     shot_id             TEXT NOT NULL REFERENCES captures(id),
-    -- sync_configs.id that maps video frames to capture time
+    -- sync_configs.id the run's range (time_start_s, time_end_s) and the seconds of its results are on, and that
+    -- maps its frames to capture time. Stored frame numbers (detection_keypoints.video_frame and what refers to them)
+    -- are the video file's own: on a time map the position in the file's frame list, whatever timing, so runs
+    -- reading the same files can share decisions across timings. Steps that combine cameras need the timing.
     sync_config_id      TEXT NOT NULL REFERENCES sync_configs(id),
     -- trials.id the run belongs to; NULL when the run is not tied to a trial
     trial_id            TEXT REFERENCES trials(id),

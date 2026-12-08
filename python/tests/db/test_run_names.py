@@ -130,7 +130,7 @@ def test_old_database_is_numbered_by_the_migration(tmp_path):
     conn.execute("UPDATE detection_runs SET name=NULL")
     conn.execute("UPDATE sync_configs SET name=NULL")
     conn.commit()
-    conn.execute(f"PRAGMA user_version = {SESSION_SCHEMA_VERSION - 1}")
+    conn.execute(f"PRAGMA user_version = 98")
     conn.close()
     migrated = open_session(path)
     assert [r[0] for r in migrated.execute("SELECT name FROM detection_runs ORDER BY created_at, rowid")] == expected
@@ -148,3 +148,66 @@ def test_first_run_of_a_trial_pins_its_timing(session_db):
     _run(session_db, "t1")  # a pinned trial keeps its timing
     assert session_db.execute("SELECT count(*) FROM trial_sync_config_history WHERE trial_id='t1'").fetchone()[0] == 1
     assert trial_effective_config(session_db, "t2") is None
+
+
+def _unpinned_runs(conn, trial, *timings):
+    """Runs of the trial on the given timings, made before the pin existed."""
+    for config in timings:
+        run = create_detection_run(conn, "capture", config, 0.0, 1.0, "yolox", "rtmpose")
+        conn.execute("UPDATE detection_runs SET trial_id=? WHERE id=?", (trial, run))
+    conn.commit()
+
+
+def test_an_unpinned_trial_is_on_the_timing_of_its_runs(session_db):
+    from posetrak.db.trial_sync import choose_trial_timing, trial_timing
+    _setup(session_db)
+    session_db.execute("INSERT INTO sync_configs(id,shot_id,name) VALUES ('cfg2','capture','Other')")
+    with pytest.raises(TimingChoiceRequired):
+        trial_timing(session_db, "t1")                                 # no work, no default: ask
+    _unpinned_runs(session_db, "t1", "cfg", "cfg")
+    assert trial_timing(session_db, "t1") == "cfg"
+    _unpinned_runs(session_db, "t1", "cfg2")
+    with pytest.raises(TimingChoiceRequired) as error:
+        trial_timing(session_db, "t1")
+    assert "Pose 1, Pose 2" in str(error.value) and "Other (Pose 3)" in str(error.value)
+    assert _run(session_db, "t1")                                      # a run is still possible; nothing is pinned
+    assert trial_effective_config(session_db, "t1") is None
+    choose_trial_timing(session_db, "t1", "cfg2")
+    assert trial_timing(session_db, "t1") == "cfg2"
+
+
+def test_a_first_run_pins_the_timing_of_the_trials_earlier_work(session_db):
+    _setup(session_db)
+    session_db.execute("INSERT INTO sync_configs(id,shot_id,name) VALUES ('cfg2','capture','Other')")
+    _unpinned_runs(session_db, "t1", "cfg2")
+    _run(session_db, "t1")                                             # asks for cfg, but the trial's work is on cfg2
+    assert trial_effective_config(session_db, "t1") == "cfg2"
+
+
+def test_the_migration_pins_trials_with_work_and_repairs_a_wrong_pin(tmp_path):
+    from posetrak.db.db import create_session
+    path = tmp_path / "old.db"
+    conn = create_session(path)
+    _setup(conn)
+    conn.execute("INSERT INTO sync_configs(id,shot_id,name) VALUES ('cfg2','capture','Other')")
+    conn.execute("INSERT INTO trials(id,capture_id,name,time_start_s,time_end_s) VALUES ('t3','capture','three',0,1)")
+    _unpinned_runs(conn, "t1", "cfg", "cfg")
+    _unpinned_runs(conn, "t2", "cfg")
+    conn.execute("UPDATE detection_runs SET created_at='2026-01-01T00:00:00+00:00'")
+    conn.execute("INSERT INTO detection_runs(id,shot_id,sync_config_id,trial_id,time_start_s,time_end_s,detector_model,"
+                 "pose_model,status,created_at,name) VALUES ('late','capture','cfg2','t2',0,1,'y','r','complete',"
+                 "'2026-02-01T00:00:00+00:00','Pose 9')")     # t2: the run that made the later pin, on cfg2
+    conn.execute("DELETE FROM trial_sync_config_pointers")
+    conn.execute("DELETE FROM trial_sync_config_history")
+    # t2's pin was made by a later run on another timing than its earlier work
+    conn.execute("INSERT INTO trial_sync_config_history VALUES ('bad','t2','cfg2','2026-02-01T00:00:00+00:00',"
+                 "'Pinned at the trial''s first run')")
+    conn.execute("INSERT INTO trial_sync_config_pointers VALUES ('t2','bad')")
+    conn.execute(f"PRAGMA user_version = {SESSION_SCHEMA_VERSION - 1}")
+    conn.commit()
+    conn.close()
+    migrated = open_session(path)
+    assert trial_effective_config(migrated, "t1") == "cfg"
+    assert trial_effective_config(migrated, "t2") == "cfg"            # repaired
+    assert migrated.execute("SELECT count(*) FROM trial_sync_config_history WHERE trial_id='t2'").fetchone()[0] == 2
+    assert trial_effective_config(migrated, "t3") is None            # no work: takes the capture's default later

@@ -30,6 +30,7 @@ from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.trial_sync import (
     TimingChoiceRequired, cameras_with_extrinsics, capture_camera_labels, default_trial_timing, timing_name,
     trial_effective_config,
+    trial_timing,
 )
 from posetrak.detection.pose_model_choice import POSE_MODELS
 
@@ -126,7 +127,8 @@ class RunDetectionDialog(QDialog):
             self._sync_combo.addItem(config.name, config.config_id)
             self._sync_combo.setItemData(self._sync_combo.count() - 1, config.config_id, Qt.ItemDataRole.ToolTipRole)
         try:
-            preferred = (trial_effective_config(self._conn, self._trial_id) if self._trial_id else None)                 or default_trial_timing(self._conn, self._capture_id)
+            preferred = (trial_timing(self._conn, self._trial_id) if self._trial_id
+                         else default_trial_timing(self._conn, self._capture_id))
         except TimingChoiceRequired:
             preferred = None  # several timings and none selected: the user chooses, nothing is preselected
             self._sync_combo.setCurrentIndex(-1)

@@ -191,18 +191,23 @@ def set_trial_effective_config(session, trial_id, sync_config_id, reason=None):
         else:
             raise ValueError("Synchronization config lineage contains a cycle")
 
-        entry = uuid4().hex
-        session.execute(
-            "INSERT INTO trial_sync_config_history(id,trial_id,sync_config_id,set_at,reason) "
-            "VALUES (?,?,?,?,?)",
-            (entry, trial_id, sync_config_id, datetime.now(timezone.utc).isoformat(), reason),
-        )
-        session.execute(
-            "INSERT INTO trial_sync_config_pointers(trial_id,history_id) VALUES (?,?) "
-            "ON CONFLICT(trial_id) DO UPDATE SET history_id=excluded.history_id",
-            (trial_id, entry),
-        )
-        return entry
+        return _append_history(session, trial_id, sync_config_id, reason)
+
+
+def _append_history(session, trial_id, sync_config_id, reason):
+    """Append a history row and move the trial's pointer to it; the caller has checked the timing."""
+    entry = uuid4().hex
+    session.execute(
+        "INSERT INTO trial_sync_config_history(id,trial_id,sync_config_id,set_at,reason) "
+        "VALUES (?,?,?,?,?)",
+        (entry, trial_id, sync_config_id, datetime.now(timezone.utc).isoformat(), reason),
+    )
+    session.execute(
+        "INSERT INTO trial_sync_config_pointers(trial_id,history_id) VALUES (?,?) "
+        "ON CONFLICT(trial_id) DO UPDATE SET history_id=excluded.history_id",
+        (trial_id, entry),
+    )
+    return entry
 
 
 class TimingChoiceRequired(ValueError):
@@ -232,16 +237,59 @@ def default_trial_timing(session, capture_id):
     return configs[0].config_id if configs else None
 
 
+def trial_work_timings(session, trial_id):
+    """{timing: [names of the trial's runs on it]}: the timings of the trial's detection runs, each resolved to
+    the representative of its identical timings, in the order the trial first used them."""
+    out = {}
+    for name, config in session.execute(
+            "SELECT name, sync_config_id FROM detection_runs WHERE trial_id=? AND sync_config_id IS NOT NULL "
+            "ORDER BY created_at, id", (trial_id,)):
+        out.setdefault(resolve_config_id(session, config), []).append(name or "unnamed run")
+    return out
+
+
+def trial_timing(session, trial_id):
+    """The timing of a trial, None if the capture has none: its pin; else the timing its runs are on, if they
+    agree; only a trial without runs takes the capture's default.
+
+    Runs on several different timings and no pin raise :class:`TimingChoiceRequired`, naming the runs on each.
+    """
+    pinned = trial_effective_config(session, trial_id)
+    if pinned is not None:
+        return pinned
+    work = trial_work_timings(session, trial_id)
+    if len(work) == 1:
+        return next(iter(work))
+    if work:
+        raise TimingChoiceRequired(
+            "The runs of this trial are on different timings: "
+            + "; ".join(f"{timing_name(session, c)} ({', '.join(runs)})" for c, runs in work.items())
+            + ". Choose one.")
+    row = session.execute("SELECT capture_id FROM trials WHERE id=?", (trial_id,)).fetchone()
+    return default_trial_timing(session, row[0]) if row else None
+
+
+def choose_trial_timing(session, trial_id, sync_config_id, reason="Chosen by the user"):
+    """Pin the trial to a timing its own runs are on (or the capture's), whatever the capture's selection is."""
+    _append_history(session, trial_id, resolve_config_id(session, sync_config_id), reason)
+    session.commit()
+
+
 def pin_trial_timing(session, trial_id, sync_config_id=None):
     """Pin the trial's timing at its first run; return the trial's timing (None if there is none to pin).
 
-    A trial that is already pinned keeps its timing. Otherwise the pin is *sync_config_id*, the timing the
-    run is made on, or the capture's default (:func:`default_trial_timing`). A timing that cannot be a trial's
-    (it does not descend from the capture's selection, or the capture has none) is not pinned.
+    A trial that is already pinned keeps its timing. Otherwise the pin is the timing of the trial's earlier
+    runs (:func:`trial_timing`); a trial without runs is pinned to *sync_config_id*, the timing the run is made
+    on, or the capture's default. An earlier run's timing is pinned even when it is not the capture's selection.
+    Several timings among the earlier runs pin nothing (:class:`TimingChoiceRequired`).
     """
     current = trial_effective_config(session, trial_id)
     if current is not None:
         return current
+    if trial_work_timings(session, trial_id):
+        config_id = trial_timing(session, trial_id)
+        _append_history(session, trial_id, config_id, "Pinned to the timing of the trial's earlier runs")
+        return config_id
     row = session.execute("SELECT capture_id FROM trials WHERE id=?", (trial_id,)).fetchone()
     if row is None:
         return None
@@ -253,3 +301,37 @@ def pin_trial_timing(session, trial_id, sync_config_id=None):
     except ValueError:
         return None
     return resolve_config_id(session, config_id)
+
+
+def pin_trials_to_their_work(session):
+    """Pin every trial that has runs to the timing of its earliest run; return the number of pins written.
+
+    A trial with no pin takes the timing of its runs (several different timings: the earliest run's, the
+    migration cannot ask). A pin that is on another timing than the trial's earlier runs, made by a later
+    run on the capture's selection, is replaced by a new history row on the earlier work's timing; the old
+    row stays. Identical timings count as one, resolved to their representative.
+    """
+    n = 0
+    for (trial_id,) in session.execute(
+            "SELECT DISTINCT trial_id FROM detection_runs WHERE trial_id IS NOT NULL "
+            "AND sync_config_id IS NOT NULL").fetchall():
+        pin = trial_effective_config(session, trial_id)
+        runs = session.execute(
+            "SELECT sync_config_id, created_at FROM detection_runs WHERE trial_id=? AND sync_config_id IS NOT NULL "
+            "ORDER BY created_at, id", (trial_id,)).fetchall()
+        first = resolve_config_id(session, runs[0][0])
+        if pin is None:
+            _append_history(session, trial_id, first, "Pinned to the timing of the trial's earlier runs")
+            n += 1
+            continue
+        # A pin made by a run's first-run rule is wrong if the trial had runs on another timing before the first
+        # run on the pinned timing (the run that made the pin is that one).
+        reason = session.execute(
+            "SELECT h.reason FROM trial_sync_config_pointers p JOIN trial_sync_config_history h "
+            "ON h.id=p.history_id AND h.trial_id=p.trial_id WHERE p.trial_id=?", (trial_id,)).fetchone()[0]
+        first_on_pin = next((at for c, at in runs if resolve_config_id(session, c) == pin), None)
+        earlier = {resolve_config_id(session, c) for c, at in runs if first_on_pin is not None and at < first_on_pin}
+        if reason == "Pinned at the trial's first run" and earlier and pin not in earlier and len(earlier) == 1:
+            _append_history(session, trial_id, first, "Repaired to the timing of the trial's earlier runs")
+            n += 1
+    return n

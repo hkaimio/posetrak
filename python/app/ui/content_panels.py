@@ -2019,6 +2019,10 @@ class TrialPanel(QWidget):
         run_det_btn.setEnabled(self._session_path is not None)
         run_det_btn.clicked.connect(self._on_run_detection)
         det_box.inner_layout().addWidget(run_det_btn)
+        dots_btn = QPushButton("Detect dots…")
+        dots_btn.setEnabled(self._session_path is not None)
+        dots_btn.clicked.connect(self._on_detect_dots)
+        det_box.inner_layout().addWidget(dots_btn)
         for text, which in (("Calibrate markers…", "calibrate"), ("Make a mask from the tracked pose…", "mask")):
             btn = QPushButton(text)
             btn.setEnabled(self._session_path is not None)
@@ -2101,6 +2105,13 @@ class TrialPanel(QWidget):
         dlg = opener(self._conn, self._capture_id, self)
         if dlg is not None:
             dlg.job_finished.connect(lambda _result: self.data_changed.emit())
+
+    def _on_detect_dots(self) -> None:
+        if self._session_path is None:
+            return
+        from app.ui.dot_detection_window import open_dot_detection
+        window = open_dot_detection(self._conn, self._session_path, self._trial_id, self)
+        window.run_finished.connect(lambda _rid: self.data_changed.emit())
 
     def _on_run_detection(self) -> None:
         if self._session_path is None:

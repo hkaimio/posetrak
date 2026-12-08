@@ -1,0 +1,663 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""dot_detection_window.py — detect reflective dots: settings, a live check of the frame under the playhead, the run.
+
+One tool window on the shell (:class:`app.ui.tool_shell.ToolWindow`). The settings are those of
+``detect run --type dots`` (:mod:`posetrak.detection.dot_run`); a value is set for all cameras and a camera may
+have its own. Any change checks the playhead frame again 300 ms later on a worker thread, the large camera first.
+A run is the command's run (:class:`app.pose.dot_detection.DotRunJob`) and goes to the trial's timing, which the
+window only shows.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget,
+)
+
+from app.pose.dot_detection import (
+    AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan, runs_with_decisions,
+)
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
+from app.ui.tool_shell import ToolWindow
+from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations
+from posetrak.db.sync_repository import resolve_config_id
+from posetrak.db.trial_sync import (
+    TimingChoiceRequired, default_trial_timing, timing_name, trial_effective_config,
+)
+from posetrak.detection.dot_run import DOT_DEFAULTS, estimate_text, estimated_seconds, measured_speeds
+
+CHECK_DELAY_MS = 300            # after the last change of a setting, the playhead or the range
+HOVER_DELAY_MS = 150            # after the pointer stops, the question under it is asked
+SPEEDS_KEY = "dot_detection/speeds"
+BACKGROUNDS = (
+    ("none", "none", "Nothing is vetoed; the threshold applies to raw brightness."),
+    ("blacklist", "blacklist", "A dot on a bright background is vetoed."),
+    ("subtract", "subtract", "The threshold applies to the difference from the background."),
+)
+# (label, option, kind, per camera, minimum, maximum, decimals, suffix, tooltip)
+FIELDS = (
+    ("Threshold", "dot_threshold", int, True, 1, 255, 0, "", "Pixels at least this bright can belong to a dot."),
+    ("Min. size", "dot_min_area", float, True, 0.0, 10_000.0, 1, " px²", "Smallest accepted blob area."),
+    ("Veto", "dot_blacklist_frac", float, True, 0.0, 1.0, 2, "", "How loosely a bright background vetoes a dot; higher vetoes fewer."),
+    ("Saturation", "dot_max_saturation", float, True, 0.0, 255.0, 0, "", "Highest colour saturation of a dot; 255 is off."),
+    ("Veto radius", "dot_blacklist_radius_px", int, False, 1, 100, 0, " px", "How far around a dot the background is compared."),
+    ("Samples", "dot_bg_sample_count", int, False, 2, 500, 0, "", "Frames sampled for each camera's background."),
+    ("Mask margin", "dot_mask_margin_px", float, False, 0.0, 500.0, 0, " px", "The masks are grown by this much."),
+)
+# legend classes: (name shown, reason in the detector's words or None for accepted, colour)
+CLASSES = (
+    ("dots", None, "#40ff80"), ("too small", "too_small", "#ff9a2e"), ("too large", "too_large", "#b36bff"),
+    ("not round", "shape", "#ffe040"), ("too coloured", "saturation", "#ff5fd2"), ("background", "background", "#ff4040"),
+)
+HIDDEN_AT_START = {"too small"}
+
+
+def _settings() -> QSettings:
+    """The application's settings; tests replace this."""
+    from app.ui.main_window import _SETTINGS_APP, _SETTINGS_ORG
+    return QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+
+
+def stored_speeds() -> dict[str, float]:
+    """The speeds measured on this computer's earlier runs (:func:`posetrak.detection.dot_run.measured_speeds`)."""
+    try:
+        return {k: float(v) for k, v in json.loads(_settings().value(SPEEDS_KEY, "{}")).items()}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def store_speeds(speeds: dict[str, float]) -> None:
+    _settings().setValue(SPEEDS_KEY, json.dumps(speeds))
+
+
+class _Field(QWidget):
+    """A number with a reset button; shown in bold when it differs from the value for all cameras."""
+
+    changed = Signal()
+
+    def __init__(self, spec: tuple) -> None:
+        super().__init__()
+        _label, self.option, kind, self.per_camera, low, high, decimals, suffix, tip = spec
+        self.box = IntSpinBox() if kind is int else DecimalSpinBox()
+        self.box.setRange(low, high)
+        if kind is not int:
+            self.box.setDecimals(decimals)
+            self.box.setSingleStep(0.05 if high <= 1.0 else 1.0)
+        if suffix:
+            self.box.setSuffix(suffix)
+        self.box.setToolTip(tip)
+        self.reset = QToolButton()
+        self.reset.setText("↺")
+        self.reset.setToolTip("Use the value for all cameras")
+        self.reset.hide()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.box, 1)
+        row.addWidget(self.reset)
+        self.box.valueChanged.connect(lambda _v: self.changed.emit())
+
+    def show_value(self, value: float, differs: bool) -> None:
+        self.box.blockSignals(True)
+        self.box.setValue(value)
+        self.box.blockSignals(False)
+        font = self.box.font()
+        font.setBold(differs)
+        self.box.setFont(font)
+        self.reset.setVisible(differs)
+
+
+class DotDetectionWindow(ToolWindow):
+    """Detect dots in a trial's range with a live check of the frame under the playhead."""
+
+    run_finished = Signal(str)          # run id, once it is stored and attached
+
+    def __init__(self, conn: sqlite3.Connection, session_path: str | Path, trial_id: str,
+                 parent: QWidget | None = None) -> None:
+        super().__init__("Detect dots", parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self._conn, self._session_path, self._trial_id = conn, str(session_path), trial_id
+        trial = conn.execute("SELECT capture_id, time_start_s, time_end_s FROM trials WHERE id = ?",
+                             (trial_id,)).fetchone()
+        self._capture_id = trial["capture_id"]
+        self._trial_range = (trial["time_start_s"], trial["time_end_s"])
+        self._cameras = [r[0] for r in conn.execute(
+            "SELECT COALESCE(ci.label, cv.id) FROM capture_videos cv LEFT JOIN camera_instances ci "
+            "ON ci.id = cv.camera_instance_id WHERE cv.shot_id = ? ORDER BY 1", (self._capture_id,))]
+        self._fps = {r[0]: r[1] or 30.0 for r in conn.execute(
+            "SELECT COALESCE(ci.label, cv.id), cv.actual_fps FROM capture_videos cv LEFT JOIN camera_instances ci "
+            "ON ci.id = cv.camera_instance_id WHERE cv.shot_id = ?", (self._capture_id,))}
+        self._sync_id, self._blocked = self._timing()
+        self.values: dict[str, float] = {f[1]: DOT_DEFAULTS[f[1]] for f in FIELDS}
+        self.own: dict[str, dict[str, float]] = {}          # camera label -> option -> its own value
+        self._generation = 0
+        self._pictures: dict[str, dict] = {}
+        self._pinned = False
+        self._hover: tuple | None = None
+        self._job: DotRunJob | None = None
+        self._worker: DotCheckWorker | None = None
+        self._carry_window: QWidget | None = None
+        self._reconfigure = False
+        self._ended_line = False             # the status line still says how the last run ended
+        self._check_timer = self._timer(self._check_now)
+        self._hover_timer = self._timer(self._ask_hover, HOVER_DELAY_MS)
+        self._build_settings(conn)
+        self.set_cameras(self._cameras)
+        self.legend.set_classes(self._legend_classes({}), set(HIDDEN_AT_START))
+        self.legend.changed.connect(self._redraw)
+        self.time.range_changed.connect(lambda *_: self._changed(True))
+        self.time.playhead_moved.connect(lambda _t: self._changed(False))
+        self.stage.query.connect(self._on_query)
+        self.stage.pinned.connect(self._on_pinned)
+        self.stage.focus_changed.connect(self._focus_changed_here)
+        self.run_requested.connect(self._run_or_stop)
+        self.run_button.setText("Run")
+        if self._blocked:
+            self._status(self._blocked)
+            self.run_button.setEnabled(False)
+
+    # --- opening -------------------------------------------------------------------------------
+
+    def open_with(self, t0: float | None = None, t1: float | None = None, playhead: float | None = None,
+                  camera: str | None = None, limits: tuple[float, float] | None = None) -> None:
+        """Show the window on a range, a playhead and a camera (the dot view's); the trial's range by default."""
+        t0 = self._trial_range[0] if t0 is None else t0
+        t1 = self._trial_range[1] if t1 is None else t1
+        end = max((r[0] or 0.0) / (r[1] or 30.0) for r in self._conn.execute(
+            "SELECT last_video_frame, actual_fps FROM capture_videos WHERE shot_id = ?", (self._capture_id,))) \
+            if self._cameras else t1
+        super().open_with(t0, t1, t0 if playhead is None else playhead, camera,
+                          limits or ((t0, t1) if self._policy() else (0.0, max(end, t1))))
+        self._start_worker()
+        self._changed(False)
+        self._refresh_attach()
+        self._show_estimate()
+
+    def _policy(self) -> bool:
+        """Whether the trial's timing is a time map, which holds only inside the trial's range."""
+        row = self._conn.execute("SELECT format FROM sync_configs WHERE id = ?", (self._sync_id,)).fetchone()
+        return bool(row and (row[0] or "").startswith("policy-"))
+
+    def _timing(self) -> tuple[str | None, str]:
+        """(the timing the run uses, why there is none): the trial's pinned timing, else the capture's default."""
+        try:
+            config = trial_effective_config(self._conn, self._trial_id) or default_trial_timing(
+                self._conn, self._capture_id)
+        except TimingChoiceRequired:
+            return None, "No timing chosen for this capture"
+        if config is None:
+            return None, "This capture has no timing"
+        self.settings.addRow(QLabel(f"Timing: {timing_name(self._conn, config)}"))
+        return resolve_config_id(self._conn, config), ""
+
+    def _status(self, text: str) -> None:
+        self.status.setText(text)
+        self.status.setToolTip("")
+
+    def _timer(self, slot: Callable, delay: int = CHECK_DELAY_MS) -> QTimer:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(delay)
+        timer.timeout.connect(slot)
+        return timer
+
+    # --- the settings column -------------------------------------------------------------------
+
+    def _build_settings(self, conn: sqlite3.Connection) -> None:
+        self.edit = QComboBox()
+        self.edit.addItem("All cameras", None)
+        for label in self._cameras:
+            self.edit.addItem(label, label)
+        self.edit.currentIndexChanged.connect(self._edit_chosen)
+        self.settings.addRow("Edit", self.edit)
+        self.fields: dict[str, _Field] = {}
+        for spec in FIELDS[:4]:
+            self._add_field(spec)
+        self.background = QComboBox()
+        for key, text, tip in BACKGROUNDS:
+            self.background.addItem(text, key)
+            self.background.setItemData(self.background.count() - 1, tip, Qt.ToolTipRole)
+        self.background.setCurrentIndex(1)
+        self.background.currentIndexChanged.connect(self._background_changed)
+        self.settings.addRow("Background", self.background)
+        for spec in FIELDS[4:6]:
+            self._add_field(spec)
+        self.mask = QComboBox()
+        self.mask.addItem("none", None)
+        for run in capture_segmentations(conn, self._capture_id):
+            if run.identity == FrameIdentity.VIDEO_INDEX:
+                self.mask.addItem(run.name or "Segmentation", run.run_id)
+        self.mask.setToolTip("Samples for the background are taken only where no subject is masked.")
+        self.mask.currentIndexChanged.connect(self._background_changed)
+        self.settings.addRow("Mask", self.mask)
+        self._add_field(FIELDS[6])
+        self.use = {}
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        for label in self._cameras:
+            box = QCheckBox(label)
+            box.setChecked(True)
+            box.toggled.connect(self._cameras_toggled)
+            column.addWidget(box)
+            self.use[label] = box
+        self.settings.addRow("Cameras", holder)
+        self._attach_holder = QWidget()
+        self._attach_column = QVBoxLayout(self._attach_holder)
+        self._attach_column.setContentsMargins(0, 0, 0, 0)
+        self.settings.addRow(self._attach_holder)
+        self.replace: dict[str, QCheckBox] = {}
+        self._attach_items: list[AttachItem] = []
+        self._background_changed()
+
+    def _add_field(self, spec: tuple) -> None:
+        field = _Field(spec)
+        field.box.setValue(DOT_DEFAULTS[spec[1]])
+        field.changed.connect(lambda f=field: self._field_edited(f))
+        field.reset.clicked.connect(lambda _=False, f=field: self._field_reset(f))
+        self.fields[spec[1]] = field
+        self.settings.addRow(spec[0], field)
+
+    def current_camera(self) -> str | None:
+        """The camera the settings column edits; None: all cameras."""
+        return self.edit.currentData()
+
+    def _value_for(self, camera: str | None, option: str) -> float:
+        return self.own.get(camera, {}).get(option, self.values[option]) if camera else self.values[option]
+
+    def _show_values(self) -> None:
+        """Fill the fields for the camera being edited: its own value in bold with a reset where it has one."""
+        camera = self.current_camera()
+        for option, field in self.fields.items():
+            own = camera is not None and option in self.own.get(camera, {})
+            field.setEnabled(camera is None or field.per_camera)
+            field.show_value(self._value_for(camera, option), own)
+        for label, view in self.stage.views.items():
+            view.override = bool(self.own.get(label))
+            view.update()
+
+    def _field_edited(self, field: _Field) -> None:
+        camera, value = self.current_camera(), field.box.value()
+        if camera is None:
+            self.values[field.option] = value
+        elif value == self.values[field.option]:
+            self.own.get(camera, {}).pop(field.option, None)
+        else:
+            self.own.setdefault(camera, {})[field.option] = value
+        self._show_values()
+        self._changed(True)
+
+    def _field_reset(self, field: _Field) -> None:
+        self.own.get(self.current_camera(), {}).pop(field.option, None)
+        self._show_values()
+        self._changed(True)
+
+    def _edit_chosen(self) -> None:
+        camera = self.current_camera()
+        if camera is not None:
+            self.stage.set_focus(camera)
+        self._show_values()
+
+    def _focus_changed_here(self, camera: str) -> None:
+        """The large camera was chosen on the stage: the settings column follows it when it edits a camera."""
+        if self.current_camera() is not None and camera != self.current_camera():
+            self.edit.setCurrentIndex(self.edit.findData(camera))
+        self._update_legend()
+        self._changed(False)
+
+    def _background_changed(self) -> None:
+        mode = self.background.currentData()
+        for option, on in (("dot_blacklist_frac", mode == "blacklist"), ("dot_blacklist_radius_px", mode == "blacklist"),
+                           ("dot_bg_sample_count", mode != "none"), ("dot_mask_margin_px", mode != "none")):
+            self.fields[option].setEnabled(on)
+        self.mask.setEnabled(mode != "none")
+        self._changed(True)
+        self._show_estimate()
+
+    def _cameras_toggled(self) -> None:
+        self.set_cameras(self.cameras())
+        self._show_values()
+        self._pictures = {}
+        self._changed(True)
+        self._show_estimate()
+
+    def cameras(self) -> list[str]:
+        """The cameras ticked, in label order."""
+        return [label for label in self._cameras if self.use[label].isChecked()]
+
+    def options(self) -> dict[str, object]:
+        """The dot options of the run, as ``detect run --type dots`` takes them."""
+        mode = self.background.currentData()
+        out: dict[str, object] = {
+            **{o: v for o, v in self.values.items()},
+            "dot_background_mode": "blacklist" if mode == "blacklist" else "subtract",
+            "dot_bg_subtract": mode == "subtract",
+            "dot_mask_segmentation": self.mask.currentData() if mode != "none" else None,
+        }
+        cameras = set(self.cameras())
+        for _label, option, *_rest in (f for f in FIELDS if f[3]):
+            out[option + "_by_camera"] = tuple(
+                f"{camera}={self.own[camera][option]:g}" for camera in self._cameras
+                if camera in cameras and option in self.own.get(camera, {}))
+        return out
+
+    # --- the live check ------------------------------------------------------------------------
+
+    def _start_worker(self) -> None:
+        if self._worker is not None or self._sync_id is None or not self.cameras():
+            return
+        start, end = self.time.range
+        self._worker = DotCheckWorker(self._session_path, self._capture_id, self._sync_id, start, end,
+                                      self.cameras(), self.options())
+        self._worker.picture.connect(self._on_picture)
+        self._worker.verdict.connect(self._on_verdict)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.busy.connect(self._on_busy)
+        self._worker.start()
+
+    def _changed(self, settings: bool) -> None:
+        """A setting, the range or the playhead changed: the pictures are stale until the check after a pause."""
+        self._reconfigure = self._reconfigure or settings
+        self._ended_line = False
+        for view in self.stage.views.values():
+            view.dimmed = view.image is not None
+            view.update()
+        self._check_timer.start()
+        if settings:
+            self._show_estimate()
+            self._refresh_attach()
+
+    def _order(self) -> list[str]:
+        """The cameras to check, the large one first."""
+        cameras = self.cameras()
+        return sorted(cameras, key=lambda c: c != self.stage.focus)
+
+    def _check_now(self) -> None:
+        if self._worker is None or self._running() or not self.cameras():
+            return
+        start, end = self.time.range
+        if end <= start:
+            return
+        if self._reconfigure:
+            self._reconfigure = False
+            self._worker.configure(start, end, self.cameras(), self.options())
+        self._generation += 1
+        self._worker.check(self.time.playhead, self._order(), self._generation)
+
+    def _on_picture(self, result: dict) -> None:
+        if result["generation"] < self._generation:
+            return
+        label = result["label"]
+        if label not in self.stage.views:
+            return
+        self._pictures[label] = result
+        view = self.stage.views[label]
+        view.overlay = lambda p, to_widget, label=label, view=view: self._draw_blobs(p, to_widget, label, view)
+        self.stage.set_image(label, result["image"], False)
+        if label == self.stage.focus:
+            self._update_legend()
+
+    def _scale(self, label: str) -> float:
+        """Frame pixels per pixel of the picture shown (the picture is narrower than a 4K frame)."""
+        result = self._pictures[label]
+        return result["size"][0] / result["image"].width()
+
+    def _draw_blobs(self, p: QPainter, to_widget: Callable, label: str, view) -> None:
+        result, k, hidden = self._pictures[label], self._scale(label), self.legend.hidden
+        radius = 5 if view.thumbnail else 10
+        p.setBrush(Qt.NoBrush)
+        for name, reason, colour in CLASSES:
+            if name in hidden:
+                continue
+            if reason is None:
+                points, style = [(x, y) for x, y, _a in result["accepted"]], Qt.SolidLine
+            else:
+                points, style = [(x, y) for x, y, why, _v in result["rejected"] if why == reason], Qt.DashLine
+            p.setPen(QPen(QColor(colour), 2, style))
+            for x, y in points:
+                p.drawEllipse(to_widget(x / k, y / k), radius, radius)
+
+    def _legend_classes(self, counts: dict[str, int]) -> list[tuple[str, str, int]]:
+        return [(name, colour, counts.get(name, 0)) for name, _reason, colour in CLASSES]
+
+    def _update_legend(self) -> None:
+        """Counts of the large camera's frame."""
+        result = self._pictures.get(self.stage.focus)
+        counts = {}
+        if result is not None:
+            counts["dots"] = len(result["accepted"])
+            for name, reason, _c in CLASSES[1:]:
+                counts[name] = sum(1 for _x, _y, why, _v in result["rejected"] if why == reason)
+        self.legend.set_classes(self._legend_classes(counts))
+
+    def _redraw(self) -> None:
+        for view in self.stage.views.values():
+            view.update()
+
+    def _on_busy(self, text: str) -> None:
+        if not self._running() and not self._ended_line:
+            self._status(text or self._estimate_text())
+
+    def _on_failed(self, message: str) -> None:
+        self._status(f"Cannot check: {message.splitlines()[0][:50]}")
+        self.status.setToolTip(message)
+
+    # --- why not detected ----------------------------------------------------------------------
+
+    def _on_query(self, camera: str, x: float, y: float, radius: float) -> None:
+        if not self._pinned and camera in self._pictures:
+            self._hover = (camera, x, y, radius)
+            self._hover_timer.start()
+
+    def _on_pinned(self, camera: str, x: float, y: float, radius: float) -> None:
+        self._pinned = not self._pinned
+        if self._pinned:
+            self._hover = (camera, x, y, radius)
+            self._ask_hover()
+
+    def _ask_hover(self) -> None:
+        if self._hover is None or self._worker is None:
+            return
+        camera, x, y, radius = self._hover
+        picture = self._pictures.get(camera)
+        if picture is None:
+            return
+        k = self._scale(camera)
+        self._worker.why(camera, picture["frame"], (x * k, y * k), radius=radius * k)
+
+    def _on_verdict(self, result: dict) -> None:
+        line, details = result["why"]
+        self.say(line)
+        self.why.setToolTip(details)
+
+    # --- timing of the playhead ----------------------------------------------------------------
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() in (Qt.Key_Left, Qt.Key_Right) and self.stage.focus:
+            step = (1 if e.key() == Qt.Key_Right else -1) / self._fps.get(self.stage.focus, 30.0)
+            lo, hi = self.time.limits
+            self.time.set_playhead(min(max(self.time.playhead + step, lo), hi))
+            self._changed(False)
+            return
+        super().keyPressEvent(e)
+
+    # --- estimate and where the dots go --------------------------------------------------------
+
+    def _estimate_text(self) -> str:
+        cameras = self.cameras()
+        start, end = self.time.range
+        if not cameras or end <= start:
+            return ""
+        seconds = estimated_seconds(self._conn, self._capture_id, cameras, start, end,
+                                    self.background.currentData() != "none", stored_speeds())
+        return estimate_text(seconds)
+
+    def _show_estimate(self) -> None:
+        if not self._running() and not self._blocked and not self._ended_line:
+            self._status(self._estimate_text())
+
+    def _refresh_attach(self) -> None:
+        """The line before Run that says where the dots go, for the range and the timing."""
+        if self._sync_id is None or self._running():
+            return
+        start, end = self.time.range
+        keep = {s for s, box in self.replace.items() if box.isChecked()}
+        while self._attach_column.count():
+            item = self._attach_column.takeAt(0)
+            if (widget := item.widget()) is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        self.replace = {}
+        self._attach_items = attach_plan(self._conn, self._capture_id, self._sync_id, start, end)
+        for item in self._attach_items or [None]:
+            row, holder = QHBoxLayout(), QWidget()
+            row.setContentsMargins(0, 0, 0, 0)
+            line = QLabel(attach_line(item))
+            line.setWordWrap(True)
+            row.addWidget(line, 1)
+            if item is not None and item.state == "has_dots":
+                box = QCheckBox("replace")
+                box.setChecked(item.sequence in keep)
+                self.replace[item.sequence] = box
+                row.addWidget(box)
+            holder.setLayout(row)
+            self._attach_column.addWidget(holder)
+
+    # --- the run -------------------------------------------------------------------------------
+
+    def _running(self) -> bool:
+        return self._job is not None and self._job.isRunning()
+
+    def _run_or_stop(self) -> None:
+        if self._running():
+            self._job.cancel()
+            self.run_button.setEnabled(False)
+            self._status("Stopping…")
+            return
+        cameras, (start, end) = self.cameras(), self.time.range
+        if not cameras:
+            self._status("Tick at least one camera")
+            return
+        if end <= start:
+            self._status("The range ends before it starts")
+            return
+        if self._policy() and not (self._trial_range[0] <= start and end <= self._trial_range[1]):
+            self._status("The range is outside the trial")
+            return
+        self._check_timer.stop()
+        self._t0, self._first_frame, self._frames = time.monotonic(), None, {}
+        self._uses_background = self.background.currentData() != "none"
+        self._done_text = ""
+        self.side.setEnabled(False)
+        self.run_button.setText("Stop")
+        self._status("")
+        for view in self.stage.views.values():
+            view.progress = 0.0
+        replace = frozenset(s for s, box in self.replace.items() if box.isChecked())
+        self._job = DotRunJob(self._session_path, self._capture_id, self._sync_id, start, end, cameras,
+                              self.options(), trial_id=self._trial_id, attach=self._attach_items, replace=replace)
+        self._job.camera_frames.connect(self._on_frames)
+        self._job.preparing.connect(lambda _label, _text: self._on_preparing())
+        self._job.attached.connect(self._on_attached)
+        self._job.stopped.connect(self._on_stopped)
+        self._job.finished.connect(self._on_finished)
+        self._job.error.connect(self._on_error)
+        self.progress.start()
+        self._job.start()
+
+    def _on_preparing(self) -> None:
+        self.progress.set_done(self._share(), f"preparing backgrounds {len(self._frames)}/{len(self.cameras())}")
+
+    def _share(self) -> float:
+        cameras = max(len(self.cameras()), 1)
+        return sum(d / max(t, 1) for d, t in self._frames.values()) / cameras
+
+    def _on_frames(self, label: str, done: int, total: int) -> None:
+        if self._first_frame is None:
+            self._first_frame = time.monotonic()
+        self._frames[label] = (done, total)
+        if label in self.stage.views:
+            self.stage.views[label].progress = done / max(total, 1)
+            self.stage.views[label].update()
+        self.progress.set_done(self._share(), f"preparing backgrounds {len(self._frames)}/{len(self.cameras())}")
+
+    def _on_attached(self, text: str) -> None:
+        self._done_text, _, reasons = text.partition("\n")
+        self._reasons = reasons
+
+    def _after_run(self) -> None:
+        self.progress.stop()
+        self.side.setEnabled(True)
+        self.run_button.setText("Run")
+        self.run_button.setEnabled(not self._blocked)
+        for view in self.stage.views.values():
+            view.progress = None
+            view.update()
+        self._job = None
+
+    def _on_finished(self, run_id: str) -> None:
+        self._remember_speed()
+        self._after_run()
+        self._status(self._done_text or "Done")
+        self.status.setToolTip(getattr(self, "_reasons", ""))
+        self._refresh_attach()
+        self._ended_line = True
+        self.run_finished.emit(run_id)
+        earlier = runs_with_decisions(self._conn, self._trial_id, run_id)
+        if earlier:
+            self._carry_window = QWidget(self, Qt.Window)
+            self._carry_window.setWindowTitle("Carry decisions")
+            column = QVBoxLayout(self._carry_window)
+            column.addWidget(CarryPanel(self._session_path, self._trial_id, run_id, earlier))
+            self._carry_window.show()
+        self._check_timer.start()
+
+    def _remember_speed(self) -> None:
+        if self._first_frame is None:
+            return
+        now = time.monotonic()
+        store_speeds(measured_speeds(
+            stored_speeds(), wall_s=now - self._t0, prepare_s=self._first_frame - self._t0,
+            frames=sum(t for _d, t in self._frames.values()), cameras=len(self._frames),
+            uses_background=self._uses_background))
+
+    def _on_stopped(self, _run_id: str) -> None:
+        self._after_run()
+        self._status("Stopped · nothing was added")
+        self._ended_line = True
+        self._check_timer.start()
+
+    def _on_error(self, message: str) -> None:
+        self._after_run()
+        self._status(f"Failed: {message.splitlines()[0][:50]}")
+        self.status.setToolTip(message)
+
+    def closeEvent(self, e) -> None:
+        if self._running():
+            self._job.cancel()          # the thread must finish before the window goes
+            e.ignore()
+            return
+        if self._worker is not None:
+            self._worker.stop()
+            self._worker = None
+        super().closeEvent(e)
+
+
+def open_dot_detection(conn: sqlite3.Connection, session_path: str | Path, trial_id: str, parent: QWidget | None = None,
+                       time_range: tuple[float, float] | None = None, playhead: float | None = None,
+                       camera: str | None = None) -> DotDetectionWindow:
+    """Open the window on a trial: on the trial's range, or on the range, playhead and camera of the dot view."""
+    window = DotDetectionWindow(conn, session_path, trial_id, parent)
+    t0, t1 = time_range or (None, None)
+    window.open_with(t0, t1, playhead, camera)
+    return window

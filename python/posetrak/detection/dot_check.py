@@ -366,3 +366,51 @@ def verdict_lines(result: dict) -> list[str]:
                          f"decision {found['slot'] or 'none'}"
                          + "".join(f"; {s}: proposals leave it out" for s in screened if s))
     return lines
+
+
+WHY_LINE_CHARS = 70
+_WHY_SHORT = {
+    "too_small": "too small", "too_large": "too large", "shape": "not round, not a streak",
+    "saturation": "too coloured", "background": "background bright",
+}
+_PASS_NAME = {"threshold": "", "min_area": "min size ", "blacklist_frac": "veto ", "max_saturation": "saturation ",
+              "blacklist_unchanged": "veto on changes only"}
+
+
+def _passes_text(passes: list[dict]) -> str:
+    if not passes:
+        return ""
+    change = passes[0]
+    parts = []
+    for name, value in change.items():
+        word = _PASS_NAME.get(name, name)
+        parts.append(word.strip() if value is True else f"{word}{value:g}")
+    return " · passes at " + " and ".join(parts)
+
+
+def why_line(result: dict) -> tuple[str, str]:
+    """The answer of :func:`explain` as one line of at most :data:`WHY_LINE_CHARS` characters, and the details
+    (the full sentences of :func:`verdict_lines`) for its tooltip.
+
+    ``rejected: background bright (veto 0.70) · passes at veto 1.0``, ``no dot: brightest 162, threshold 235 ·
+    passes at 160``, ``candidate · 4.4 px wide, round``.
+    """
+    args, blob, reason = result["args"], result["blob"], result["reason"]
+    if reason == "detected":
+        width = 2 * math.sqrt(max(blob["area"], 0.0) / math.pi)
+        shape = "round" if blob["compactness"] >= 0.7 else "elongated"
+        line = f"candidate · {width:.1f} px wide, {shape}"
+    elif reason in _WHY_SHORT:
+        setting = {"too_small": f" (min {args['min_area']:g})", "background": f" (veto {args['blacklist_frac']:.2f})",
+                   "saturation": f" (max {args['max_saturation']:g})"}.get(reason, "")
+        line = f"rejected: {_WHY_SHORT[reason]}{setting}{_passes_text(result['passes'])}"
+    elif reason == "below_threshold":
+        line = f"no dot: brightest {result['peak']}, threshold {args['threshold']}{_passes_text(result['passes'])}"
+    else:
+        line = "no dot: bright pixels, but no blob here" + _passes_text(result["passes"])
+    run = result.get("run")
+    if "run" in result and reason != "detected" and run is not None:
+        line += " · in the run"
+    if len(line) > WHY_LINE_CHARS:
+        line = line[:WHY_LINE_CHARS - 1] + "…"
+    return line, "\n".join(verdict_lines(result))

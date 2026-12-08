@@ -267,6 +267,8 @@ class _StripCanvas(QWidget):
     def __init__(self, strip: TimeStrip) -> None:
         super().__init__()
         self.strip = strip
+        self._drag: int | None = None            # the range line being dragged: 0 start, 1 end
+        self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(TimeStrip.RULER_H + TimeStrip.ROW_H + 4)
 
@@ -274,12 +276,36 @@ class _StripCanvas(QWidget):
         t0, t1 = self.strip.limits
         return t0 + min(max(x / max(self.width(), 1), 0.0), 1.0) * (t1 - t0)
 
+    HANDLE_PX = 6
+
+    def _handle_at(self, x: float) -> int | None:
+        """0 or 1 when *x* is within reach of the range's start or end line (the nearer one), else None."""
+        t0, t1 = self.strip.limits
+        px = self.width() / max(t1 - t0, 1e-9)
+        near = sorted((abs((t - t0) * px - x), i) for i, t in enumerate(self.strip.range))
+        return near[0][1] if near[0][0] <= self.HANDLE_PX else None
+
     def mousePressEvent(self, e) -> None:
+        self._drag = self._handle_at(e.position().x())
         self.mouseMoveEvent(e)
 
     def mouseMoveEvent(self, e) -> None:
-        self.strip.set_playhead(self._t(e.position().x()))
-        self.strip.playhead_moved.emit(self.strip.playhead)
+        if not e.buttons() & Qt.LeftButton:
+            self.setCursor(Qt.SizeHorCursor if self._handle_at(e.position().x()) is not None else Qt.ArrowCursor)
+            return
+        t = self._t(e.position().x())
+        if self._drag is None:
+            self.strip.set_playhead(t)
+            self.strip.playhead_moved.emit(self.strip.playhead)
+            return
+        a, b = self.strip.range
+        self.strip.set_range(*sorted((t, b) if self._drag == 0 else (a, t)))
+        self._drag = 0 if self.strip.range[0] == t else 1       # a handle dragged past the other becomes it
+
+    def mouseReleaseEvent(self, _e) -> None:
+        if self._drag is not None:
+            self._drag = None
+            self.strip.range_changed.emit(*self.strip.range)
 
     def paintEvent(self, _e) -> None:
         s, p = self.strip, QPainter(self)
@@ -516,7 +542,8 @@ class ToolWindow(QWidget):
         self.settings = QFormLayout()
         side = QWidget()
         side.setLayout(self.settings)
-        side.setFixedWidth(240)
+        side.setFixedWidth(300)
+        self.side = side
         self.layout_buttons = {m: QPushButton(m) for m in LAYOUTS}
         self.camera_label = QLabel()
         top = QHBoxLayout()

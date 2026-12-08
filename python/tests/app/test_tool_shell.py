@@ -165,6 +165,44 @@ def test_time_strip_range_fields_are_exact(qapp):
     assert got == [(262.123456, 272.5)]
 
 
+def _strip_with_range(qapp):
+    strip = ts.TimeStrip()
+    strip.resize(1000, 40)
+    strip.canvas.resize(1000, 30)
+    strip.set_limits(0.0, 100.0)
+    strip.set_range(20.0, 60.0)
+    return strip
+
+
+def test_range_handles_are_dragged_on_the_strip(qapp):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+
+    strip = _strip_with_range(qapp)
+    canvas, got, heads = strip.canvas, [], []
+    strip.range_changed.connect(lambda a, b: got.append((a, b)))
+    strip.playhead_moved.connect(heads.append)
+
+    def send(kind, x, buttons=Qt.LeftButton):
+        pos = QPointF(x, 10)
+        event = QMouseEvent(kind, pos, pos, Qt.LeftButton, buttons, Qt.NoModifier)
+        {QEvent.MouseButtonPress: canvas.mousePressEvent, QEvent.MouseMove: canvas.mouseMoveEvent,
+         QEvent.MouseButtonRelease: canvas.mouseReleaseEvent}[kind](event)
+
+    send(QEvent.MouseButtonPress, 203)                  # within reach of the start line at 200 px
+    send(QEvent.MouseMove, 300)
+    assert strip.range == (30.0, 60.0) and strip.start_box.value() == 30.0 and got == []      # fields follow, nothing is emitted yet
+    send(QEvent.MouseButtonRelease, 300, Qt.NoButton)
+    assert got == [(30.0, 60.0)] and not heads
+    send(QEvent.MouseButtonPress, 598)                  # the end line
+    send(QEvent.MouseMove, 150)                         # dragged past the start: the handles trade places
+    send(QEvent.MouseButtonRelease, 150, Qt.NoButton)
+    assert strip.range == (15.0, 30.0) and got[-1] == (15.0, 30.0)
+    send(QEvent.MouseButtonPress, 800)                  # away from both lines it scrubs the playhead
+    send(QEvent.MouseButtonRelease, 800, Qt.NoButton)
+    assert heads and heads[-1] == pytest.approx(80.0) and strip.range == (15.0, 30.0)
+
+
 # --- the demo tool -------------------------------------------------------------------------------------
 
 

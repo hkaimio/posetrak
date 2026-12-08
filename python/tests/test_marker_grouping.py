@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("cv2")
 
 from posetrak.markers.bones import camera_residuals, marker_observations  # noqa: E402
-from posetrak.markers.grouping import build_groups  # noqa: E402
+from posetrak.markers.grouping import build_groups, pairwise_stats, partner_frames  # noqa: E402
 
 from .test_marker_bones import _camera, _project  # noqa: E402
 
@@ -83,3 +83,9 @@ def test_camera_residuals_single_out_the_camera_that_is_off():
     residuals = camera_residuals(
         marker_observations([(cam, 1) for cam in _STATES], tracklets, _Sync(), _SVIDS), _STATES)
     assert residuals["c"] > 3.0 and max(residuals, key=residuals.get) == "c"
+
+
+def test_a_precomputed_frame_partner_map_gives_the_pair_statistics_of_the_sync_table():
+    a, b = _tracklet("a", _marker, range(0, 50)), _tracklet("b", _marker, range(10, 60))
+    args = (_Sync(), "a", "b", _STATES["a"], _STATES["b"], 5)
+    assert pairwise_stats(a, b, *args) == pairwise_stats(a, b, *args, partner_frames(a, _Sync(), "a", "b"))

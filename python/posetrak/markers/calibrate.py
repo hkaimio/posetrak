@@ -133,21 +133,37 @@ def open_context(
 _worker_ctx: CalibrationContext | None = None
 
 
-def _init_worker(path: str, args: tuple) -> None:
+_worker_steps = None
+
+
+def _init_worker(path: str, args: tuple, steps=None) -> None:
     from pathlib import Path
     from posetrak.db.db import open_session
-    global _worker_ctx
+    global _worker_ctx, _worker_steps
+    _worker_steps = steps
     conn = open_session(Path(path))
     conn.row_factory = sqlite3.Row
     _worker_ctx = open_context(conn, *args)
 
 
 def _worker_window(span: tuple[float, float]) -> list[GroupTrack]:
-    return window_tracks(_worker_ctx, *span)
+    def step() -> None:
+        with _worker_steps.get_lock():
+            _worker_steps.value += 1
+    return window_tracks(_worker_ctx, *span, step=step if _worker_steps is not None else None)
 
 
-def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples: int = 30) -> list[GroupTrack]:
-    """Group the person's tracklets of [t0, t1] and triangulate each group."""
+WINDOW_STEPS = 3        # calls of the *step* callback of :func:`window_tracks` per window
+WINDOW_SHARE = 0.65     # the part of a calibration's time the windows take; the rest is testing the tracks
+
+
+def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples: int = 30,
+                  step: Callable[[], None] | None = None) -> list[GroupTrack]:
+    """Group the person's tracklets of [t0, t1] and triangulate each group.
+
+    *step* is called :data:`WINDOW_STEPS` times: after the tracklets are read, after they are grouped, and
+    after the groups are triangulated, so a caller can show progress inside a window.
+    """
     filtered = {}
     for cam_id, svid in ctx.svid_by_cam.items():
         if cam_id not in ctx.states:
@@ -157,7 +173,11 @@ def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples:
             continue
         tracklets = collect_tracklets(ctx.conn, ctx.detection_run_id, svid, *frames)
         filtered[cam_id], _ = filter_tracklets(tracklets, svid, ctx.masks)
+    if step:
+        step()
     groups, _ = build_groups(filtered, ctx.states, ctx.sync_table, ctx.svid_by_cam, 5, 3.0, 6.0, 1.5)
+    if step:
+        step()
     out = []
     for group in groups:
         observations = marker_observations(group["members"], filtered, ctx.sync_table, ctx.svid_by_cam)
@@ -165,6 +185,8 @@ def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples:
         if len(times) >= min_samples:
             out.append(GroupTrack((t0, t1), group["members"], times, points, cameras,
                                   camera_residuals(observations, ctx.states)))
+    if step:
+        step()
     return out
 
 
@@ -315,11 +337,15 @@ class Placement:
     runner_up_margin: float = 0.0      # its extra cost; small means the two are hard to tell apart
 
 
-def fit_tracks(ctx: CalibrationContext, tracks: list[GroupTrack]) -> list[ChainFit]:
-    """Test every track against the slots."""
-    return [
-        ChainFit(Chain([t.window], set(t.members), t.times, t.points), test_track(ctx, t)) for t in tracks
-    ]
+def fit_tracks(ctx: CalibrationContext, tracks: list[GroupTrack],
+               progress: Callable[[int, int], None] | None = None) -> list[ChainFit]:
+    """Test every track against the slots; *progress* is called with (tracks done, tracks in all) after each."""
+    out = []
+    for done, t in enumerate(tracks, 1):
+        out.append(ChainFit(Chain([t.window], set(t.members), t.times, t.points), test_track(ctx, t)))
+        if progress:
+            progress(done, len(tracks))
+    return out
 
 
 def assign_slots(ctx: CalibrationContext, fits: list[ChainFit], offset_tol_m: float = 0.03,
@@ -432,9 +458,11 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     *workers* > 1 they are worked on by that many processes (each with a connection of its own);
     the result does not depend on the number.
 
-    *progress* is called with (windows done, windows in all) before the first window and after each;
-    *cancelled* is asked before each window and before the slots are matched, and a true answer raises
-    :class:`Cancelled` before anything is stored.
+    *progress* is called with (done, total) in thousandths of the work, from (0, 1000) to (1000, 1000), as
+    the windows are worked on (each in :data:`WINDOW_STEPS` steps) and then as the tracks are tested against the
+    slots; the numbers are the share of the work, not a count of windows. *cancelled* is asked about twice a
+    second while windows are waited for, before each window of a serial run and before the slots are matched,
+    and a true answer raises :class:`Cancelled` before anything is stored.
 
     Raises
     ------
@@ -479,36 +507,60 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     tracks = []
     path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
     workers = min(workers, len(spans))
+    units = {"last": -1}
+
+    def report(share: float) -> None:
+        """Tell *progress* the share done, in thousandths, when it changed."""
+        done = int(1000 * min(max(share, 0.0), 1.0))
+        if progress and done != units["last"]:
+            units["last"] = done
+            progress(done, 1000)
+
+    def windows_share(steps: int) -> float:
+        return WINDOW_SHARE * steps / (WINDOW_STEPS * len(spans))
+
+    report(0.0)
     if workers > 1 and path:
-        from concurrent.futures import ProcessPoolExecutor
+        from concurrent.futures import ProcessPoolExecutor, TimeoutError as Waiting
         import multiprocessing
+        context = multiprocessing.get_context("spawn")
+        steps = context.Value("i", 0)
         args = (capture, detection_run, pose_run, seg_run, mask_label or 0, modules)
-        with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), initializer=_init_worker,
-                                 initargs=(path, args)) as pool:
+        with ProcessPoolExecutor(workers, context, initializer=_init_worker, initargs=(path, args, steps)) as pool:
             futures = [pool.submit(_worker_window, span) for span in spans]
             try:
-                for done, future in enumerate(futures):
-                    if progress:
-                        progress(done, len(spans))
-                    if cancelled and cancelled():
-                        raise Cancelled()
-                    tracks += future.result()
+                for future in futures:
+                    while True:
+                        report(windows_share(steps.value))
+                        if cancelled and cancelled():
+                            raise Cancelled()
+                        try:
+                            tracks += future.result(timeout=0.5)
+                            break
+                        except Waiting:
+                            pass
             finally:
                 for future in futures:
                     future.cancel()
     else:
-        for done, (t0_, t1_) in enumerate(spans):
-            if progress:
-                progress(done, len(spans))
+        done_steps = 0
+
+        def step() -> None:
+            nonlocal done_steps
+            done_steps += 1
+            report(windows_share(done_steps))
+
+        for t0_, t1_ in spans:
             if cancelled and cancelled():
                 raise Cancelled()
-            tracks += window_tracks(ctx, t0_, t1_)
-    if progress:
-        progress(len(spans), len(spans))
+            tracks += window_tracks(ctx, t0_, t1_, step=step)
+    report(WINDOW_SHARE)
     if cancelled and cancelled():
         raise Cancelled()
     found, leftover = assign_slots(
-        ctx, fit_tracks(ctx, tracks), extra_cost=lambda slot, joint, offset: direction_penalty(ctx.pose, slot, joint, offset))
+        ctx, fit_tracks(ctx, tracks, lambda done, total: report(WINDOW_SHARE + (1 - WINDOW_SHARE) * done / total)),
+        extra_cost=lambda slot, joint, offset: direction_penalty(ctx.pose, slot, joint, offset))
+    report(1.0)
 
     slots = {s.name: s for s in ctx.slots}
     locked = {r.marker_name: r for r in parent_rows if r.locked}

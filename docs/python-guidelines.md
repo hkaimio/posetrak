@@ -209,6 +209,17 @@ uv run pytest -k test_open_session         # by name
 uv run pytest --tb=short -q                # compact output
 ```
 
+**Full suite of a worktree.** Some tests run the optimized tracker and the
+native readers (marker-pipeline reader, transfer reader, time-map conformance
+and consumer, wand stored query) and fail with "Built ... is required" when the
+environment variables naming them are missing. `scripts/worktree_suite.sh
+[BUILD_DIR]` finds them in a release meson build directory (default
+`$POSETRAK_BUILD`, else `optbuild/`), sets the registry and verified-file stores
+to scratch files, puts the sync-device package on `PYTHONPATH` and runs
+`scripts/run_python_tests.py`; with `HEAVY_LOG` set it waits for the shared
+heavy-job slot and writes the start and end lines. Build the directory from the
+same worktree, since stale readers fail tests for the current sources.
+
 ### Writing tests
 
 ```python

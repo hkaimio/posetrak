@@ -200,10 +200,11 @@ class DotCheckWorker(QThread):
     the point. Requests that pile up while it works are coalesced (:func:`coalesce`); ``configure`` changes the
     settings, cameras and range the next requests are answered with."""
 
-    picture = Signal(object)        # dict: label, frame, image (QImage), size (w, h), accepted, rejected, generation
+    picture = Signal(object)        # dict: label, frame, image (QImage), size (w, h), accepted, rejected, generation, background
     verdict = Signal(object)        # the checker's result for a point, plus "lines": its sentences
     failed = Signal(str)
     busy = Signal(str)              # what the worker is doing; "" when it is idle
+    working = Signal(str, str, float)   # camera, what ("frame", "check", "background"), share done or -1; what "" ends
 
     def __init__(self, session_path: str, capture_id: str, sync_id: str, start: float, end: float,
                  cameras: list[str], options: dict | None = None, run_id: str | None = None) -> None:
@@ -211,6 +212,7 @@ class DotCheckWorker(QThread):
         self._args = (session_path, capture_id, sync_id, start, end, cameras, options, run_id)
         self._requests: queue.Queue = queue.Queue()
         self._frames: dict[str, tuple[int, np.ndarray]] = {}
+        self._results: dict[str, tuple] = {}        # camera -> (key, picture) of the last check
         _keep_alive(self)
 
     def configure(self, start: float, end: float, cameras: list[str], options: dict) -> None:
@@ -235,6 +237,7 @@ class DotCheckWorker(QThread):
         session = open_session(Path(session_path))
         try:
             checker = None
+            self._version = 0
             while True:
                 batch = [self._requests.get()]
                 while not self._requests.empty():
@@ -244,17 +247,21 @@ class DotCheckWorker(QThread):
                 for request in coalesce(batch):
                     try:
                         if request[0] == "configure":
-                            _, start, end, cameras, options = request
-                            checker, self._frames = None, {}
+                            _, new_start, new_end, new_cameras, options = request
+                            self._version += 1
+                            if checker is not None and (new_start, new_end, sorted(new_cameras)) == (
+                                    start, end, sorted(cameras)) and run_id is None:
+                                checker.set_options(options)       # videos, decoded frames and backgrounds stay
+                            else:
+                                checker, self._frames, self._results = None, {}, {}
+                            start, end, cameras = new_start, new_end, new_cameras
                             continue
                         if checker is None:
                             self.busy.emit("Preparing")
                             checker = DotChecker(session, session_path, capture_id, sync_id, start, end, cameras,
                                                  options, run_id=run_id)
                         if request[0] == "check":
-                            for label in request[2]:
-                                self.busy.emit(f"Checking {label}" if checker.ready(label) else f"Background of {label}")
-                                self._check(checker, label, request[1], request[3])
+                            self._check_all(checker, request[1], request[2], request[3])
                         else:
                             _, label, frame, point, time_s, radius = request
                             self.busy.emit(f"Looking at {label}")
@@ -271,19 +278,52 @@ class DotCheckWorker(QThread):
         finally:
             session.close()
 
-    def _check(self, checker: DotChecker, label: str, time_s: float, generation: int) -> None:
+    def _superseded(self) -> bool:
+        """Whether a newer request waits: what is left of this one is stale."""
+        return not self._requests.empty()
+
+    def _check_all(self, checker: DotChecker, time_s: float, cameras: list[str], generation: int) -> None:
+        """The frames first, the large camera first and without a background that is not made yet (its picture is
+        marked); then the missing backgrounds, each followed by its camera's picture again."""
+        for label in cameras:
+            if self._superseded():
+                return
+            self._check(checker, label, time_s, generation, wait_for_background=False)
+        for label in cameras:
+            if self._superseded() or not checker.needs_background(label):
+                continue
+            self.working.emit(label, "background", 0.0)
+            self.busy.emit(f"Background of {label}")
+            checker.build_background(label, lambda share, label=label: self.working.emit(label, "background", share))
+            self._check(checker, label, time_s, generation)
+        self.working.emit("", "", -1.0)
+
+    def _check(self, checker: DotChecker, label: str, time_s: float, generation: int,
+               wait_for_background: bool = True) -> None:
+        self.working.emit(label, "frame", -1.0)
         frame = checker.frame_number(label, time_s)
-        img, accepted, rejected = checker.detect(label, frame)
+        has_background = not checker.needs_background(label)
+        key = (frame, self._version, has_background)
+        held = self._results.get(label)
+        if held is not None and held[0] == key:                  # the same frame under the same values
+            self.picture.emit({**held[1], "generation": generation, "time": time_s})
+            return
+        self.working.emit(label, "check", -1.0)
+        held_frame = self._frames.get(label)
+        img = held_frame[1] if held_frame and held_frame[0] == frame else None
+        img, accepted, rejected = checker.detect(label, frame, img, wait_for_background)
         self._frames[label] = (frame, img)
         height, width = img.shape[:2]
         shown = QImage(np.ascontiguousarray(img).data, width, height, 3 * width, QImage.Format_BGR888)
         if width > PICTURE_WIDTH:
             shown = shown.scaledToWidth(PICTURE_WIDTH, Qt.SmoothTransformation)
-        self.picture.emit({
+        picture = {
             "label": label, "frame": frame, "time": time_s, "size": (width, height), "image": shown.copy(),
-            "generation": generation,
+            "generation": generation, "background": has_background or not checker.config.uses_background(),
             "accepted": [(b.cx, b.cy, b.area) for b in accepted],
-            "rejected": [(b.cx, b.cy, b.reason, b.value) for b in rejected]})
+            "rejected": [(b.cx, b.cy, b.reason, b.value) for b in rejected]}
+        self._results[label] = ((frame, self._version, picture["background"]), picture)
+        self.picture.emit(picture)
 
 
 # ---------------------------------------------------------------------------------------------------------

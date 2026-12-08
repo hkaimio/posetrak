@@ -85,10 +85,10 @@ import traceback
 from itertools import combinations
 
 from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtGui import QColor, QCursor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QScrollBar, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QMenu, QMessageBox, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QToolTip,
     QVBoxLayout, QWidget,
 )
 
@@ -96,6 +96,8 @@ from app.pose.frame_service import FrameService
 from app.setup.policy_scrub import PLAY_WIDTH
 from app.ui.image_view import area_radius_img, slid_view, wheel_view
 from posetrak.detection.dot_check import WHY_LINE_CHARS
+
+WHY_REST_MS = 400               # the pointer rests this long over a detail before the detector is asked
 from app.ui.timeline_nav import STEP_FRAMES, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
 from app.ui.dot_timeline import (
     CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
@@ -447,7 +449,6 @@ class CameraPane(QWidget):
 
     tracklet_picked = Signal(object)
     context_requested = Signal(object, object)
-    why_requested = Signal(str, float, float, object, object)   # camera, x, y (picture pixels), slot of an outline or None, screen position
     hovered = Signal(str, float, float, object)                 # camera, x, y (picture pixels), slot of an outline or None
     clicked = Signal()                                          # a left click anywhere in the picture
     focus_requested = Signal(str)
@@ -551,8 +552,6 @@ class CameraPane(QWidget):
             if tr is not None:
                 self.tracklet_picked.emit(tr)
                 self.context_requested.emit(tr, e.globalPosition().toPoint())
-            else:
-                self._ask_why(e)
 
     def _query_place(self, pos: QPointF) -> tuple[float, float, str | None] | None:
         """The place in picture pixels a "why" question at *pos* is about, and the slot of the predicted-place outline
@@ -567,12 +566,6 @@ class CameraPane(QWidget):
         if outline is not None and outline[0] < 26:
             where, slot = outline[1], outline[2]
         return cx + (where.x() - self.width() / 2) / scale, cy + (where.y() - self.height() / 2) / scale, slot
-
-    def _ask_why(self, e) -> None:
-        """A right click on no ring pins the answer for the place under it."""
-        place = self._query_place(e.position())
-        if place is not None:
-            self.why_requested.emit(self.camera, *place, e.globalPosition().toPoint())
 
     def leaveEvent(self, _e) -> None:
         self._cursor = None
@@ -716,7 +709,6 @@ class CameraGrid(QWidget):
 
     tracklet_picked = Signal(object)
     context_requested = Signal(object, object)
-    why_requested = Signal(str, float, float, object, object)
     hovered = Signal(str, float, float, object)
     clicked = Signal()
     camera_picked = Signal(str)
@@ -733,7 +725,6 @@ class CameraGrid(QWidget):
         for pane in self.panes.values():
             pane.tracklet_picked.connect(self.tracklet_picked)
             pane.context_requested.connect(self.context_requested)
-            pane.why_requested.connect(self.why_requested)
             pane.hovered.connect(self.hovered)
             pane.clicked.connect(self.clicked)
             pane.focus_requested.connect(self.camera_picked)
@@ -1074,16 +1065,15 @@ class DotView(QWidget):
         self.share_box.valueChanged.connect(self._share_changed)
         self.sheet.outline_picked.connect(self._outline_picked)
         self.frame.context_requested.connect(self.context_menu)
-        self.frame.why_requested.connect(self.why_pin)
         self.frame.hovered.connect(self.why_hover)
-        self.frame.clicked.connect(self.why_unpin)
+        self.frame.clicked.connect(self._hide_why)
         self.why_worker = None
-        self.why_pinned = False                     # a right click holds the answer until the next left click
+        self._why_seq = 0                           # counts pointer moves; an answer shows only if none came since
         self._why_asked: tuple | None = None        # the question the worker is answering: camera, slot
         self._why_next: tuple | None = None         # the latest question that came while it was
         self.why_timer = QTimer(self)
         self.why_timer.setSingleShot(True)
-        self.why_timer.setInterval(150)
+        self.why_timer.setInterval(WHY_REST_MS)
         self.why_timer.timeout.connect(self._ask_hovered)
         keys = [("N", self.go_next), ("M", lambda: self.go_next(next_row=True)),
                 ("C", lambda: self.go_next(check_only=True)), ("U", self.go_unassigned), ("A", self.accept_selected),
@@ -2062,19 +2052,16 @@ class DotView(QWidget):
             self._flags_changed() if flags_only else self._changed()
 
     def why_hover(self, camera: str, x: float, y: float, slot: str | None) -> None:
-        """The pointer rests over a place of a picture: ask the detector about the area under it."""
-        if not self.why_pinned:
-            self._why_next = (camera, x, y, slot)
-            self.why_timer.start()
-
-    def why_pin(self, camera: str, x: float, y: float, slot: str | None, _pos=None) -> None:
-        """A right click holds the answer for its place until the next left click."""
-        self.why_pinned = True
+        """The pointer moved over a place of a picture: drop the answer shown and, once it rests, ask the
+        detector about the area under it."""
+        self._hide_why()
         self._why_next = (camera, x, y, slot)
-        self._ask_hovered()
+        self.why_timer.start()
 
-    def why_unpin(self) -> None:
-        self.why_pinned = False
+    def _hide_why(self) -> None:
+        self._why_seq += 1
+        QToolTip.hideText()
+        self.why_line.clear()
 
     def _ask_hovered(self) -> None:
         if self._why_next is not None and self._why_asked is None:
@@ -2101,20 +2088,24 @@ class DotView(QWidget):
         label = self.data.labels.get(camera, camera)
         radius = self.frame.panes[camera].query_radius()
         extra = {} if radius is None else {"radius": radius}
-        self._why_asked = (camera, slot)
+        self._why_asked = (camera, slot, self._why_seq)
         self.why_worker.why(label, self.data.frame_at(camera, self.frame.t), (x, y), **extra)
 
     def _why_answered(self) -> str | None:
         asked, self._why_asked = self._why_asked, None
         if self._why_next is not None:
             self._ask_hovered()
-        return asked[1] if asked else None
+        return asked
 
     def _show_why(self, result: dict) -> None:
         line, details = result["why"]
-        slot = self._why_answered()
-        self.why_line.setText(f"{slot}: {line}"[:WHY_LINE_CHARS] if slot else line)
+        asked = self._why_answered()
+        slot = asked[1] if asked else None
+        text = f"{slot}: {line}"[:WHY_LINE_CHARS] if slot else line
+        self.why_line.setText(text)
         self.why_line.setToolTip(details)
+        if asked and asked[2] == self._why_seq and self.frame.underMouse():
+            QToolTip.showText(QCursor.pos(), text, self.frame)
 
     def _why_failed(self, message: str) -> None:
         self._why_answered()

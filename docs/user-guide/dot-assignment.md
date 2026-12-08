@@ -87,11 +87,17 @@ on the dragged range (else the run's), the playhead and the large camera; from a
   colour of their chip. A click on a chip shows or hides that class; *too small* starts hidden.
 * **Range:** drag the two yellow lines of the strip, or type the times exactly.
 * **Why not detected?** Move the pointer over a picture: the circle under it is the area asked about (12 screen pixels,
-  so zooming in asks about a smaller part of the picture). One line under the pictures names the test that rejected the
-  nearest blob, or says that no pixel there is above the threshold, and names the one setting that lets the dot pass,
-  if any; its tooltip has the details. A click holds the answer until the next click. The dot view answers the same
-  way (a right click holds the answer there), with the settings its run recorded; the details then also say what the
-  run has at the place: its tracklet, how long it is, and whether it is on the mask.
+  so zooming in asks about a smaller part of the picture). Rest the pointer for a moment and a tooltip appears at it; it
+  names the test that rejected the nearest blob, or says that no pixel there is above the threshold, and names the one
+  setting that lets the dot pass, if any. Moving the pointer removes it. The dot view answers the same way, with the
+  settings its run recorded; the answer then also says what the run has at the place: its tracklet, how long it is,
+  and whether it is on the mask.
+* **Busy pictures.** A picture that is being redone is dimmed and says what is awaited: *Loading frame…*,
+  *Checking…* or *Background 40 %*. A picture shown before its background is ready says *No background yet*; the
+  dots it shows are those of a detection without the background veto, and it is replaced when the background is made
+  (the first time takes about twenty seconds per camera, then it is kept beside the session).
+* **Keyboard.** The arrow keys step a frame whenever no field is being edited. **Enter** or **Esc** in a
+  field, or a click on a picture or the strip, returns the keyboard to the pictures.
 * **Timing** is shown, not chosen: the trial's timing.
 * **Where the dots go.** A line above **Run** says what happens to the person's sequence that meets the range:
   `Dots go to: Person`; `Person has dots from Dots 3` with a *replace* box; `Person has dots in use; this run stays

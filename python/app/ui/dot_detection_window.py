@@ -19,9 +19,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from app.pose.dot_detection import (
@@ -37,7 +37,7 @@ from posetrak.db.trial_sync import (
 from posetrak.detection.dot_run import DOT_DEFAULTS, estimate_text, estimated_seconds, measured_speeds
 
 CHECK_DELAY_MS = 300            # after the last change of a setting, the playhead or the range
-HOVER_DELAY_MS = 150            # after the pointer stops, the question under it is asked
+HOVER_DELAY_MS = 400            # the pointer rests this long over a detail before the detector is asked
 SPEEDS_KEY = "dot_detection/speeds"
 BACKGROUNDS = (
     ("none", "none", "Nothing is vetoed; the threshold applies to raw brightness."),
@@ -60,6 +60,7 @@ CLASSES = (
     ("not round", "shape", "#ffe040"), ("too coloured", "saturation", "#ff5fd2"), ("background", "background", "#ff4040"),
 )
 HIDDEN_AT_START = {"too small"}
+NO_BACKGROUND = "No background yet"
 
 
 def _settings() -> QSettings:
@@ -141,8 +142,9 @@ class DotDetectionWindow(ToolWindow):
         self.own: dict[str, dict[str, float]] = {}          # camera label -> option -> its own value
         self._generation = 0
         self._pictures: dict[str, dict] = {}
-        self._pinned = False
         self._hover: tuple | None = None
+        self._hover_seq = 0                  # counts pointer moves; an answer shows only if none came since
+        self._hover_asked = 0
         self._job: DotRunJob | None = None
         self._worker: DotCheckWorker | None = None
         self._carry_window: QWidget | None = None
@@ -157,7 +159,6 @@ class DotDetectionWindow(ToolWindow):
         self.time.range_changed.connect(lambda *_: self._changed(True))
         self.time.playhead_moved.connect(lambda _t: self._changed(False))
         self.stage.query.connect(self._on_query)
-        self.stage.pinned.connect(self._on_pinned)
         self.stage.focus_changed.connect(self._focus_changed_here)
         self.run_requested.connect(self._run_or_stop)
         self.run_button.setText("Run")
@@ -362,6 +363,7 @@ class DotDetectionWindow(ToolWindow):
         self._worker.verdict.connect(self._on_verdict)
         self._worker.failed.connect(self._on_failed)
         self._worker.busy.connect(self._on_busy)
+        self._worker.working.connect(self._on_working)
         self._worker.start()
 
     def _changed(self, settings: bool) -> None:
@@ -370,7 +372,7 @@ class DotDetectionWindow(ToolWindow):
         self._ended_line = False
         for view in self.stage.views.values():
             view.dimmed = view.image is not None
-            view.update()
+            view.set_busy("Checking…" if view.image is not None else "Loading frame…")
         self._check_timer.start()
         if settings:
             self._show_estimate()
@@ -401,6 +403,7 @@ class DotDetectionWindow(ToolWindow):
             return
         self._pictures[label] = result
         view = self.stage.views[label]
+        view.set_busy("" if result["background"] else NO_BACKGROUND)
         view.overlay = lambda p, to_widget, label=label, view=view: self._draw_blobs(p, to_widget, label, view)
         self.stage.set_image(label, result["image"], False)
         if label == self.stage.focus:
@@ -453,16 +456,28 @@ class DotDetectionWindow(ToolWindow):
 
     # --- why not detected ----------------------------------------------------------------------
 
+    def _on_working(self, label: str, what: str, share: float) -> None:
+        """What the worker does for a camera, over its picture: the frame, the detection, the background."""
+        if not label:
+            for view in self.stage.views.values():
+                if view.busy_text != NO_BACKGROUND:
+                    view.set_busy("")
+                    view.dimmed = False
+            return
+        view = self.stage.views.get(label)
+        if view is None:
+            return
+        view.dimmed = view.dimmed or what == "background"
+        view.set_busy({"frame": "Loading frame…", "check": "Checking…",
+                       "background": "Background" + (f" {100 * share:.0f} %" if share >= 0 else "…")}[what])
+
     def _on_query(self, camera: str, x: float, y: float, radius: float) -> None:
-        if not self._pinned and camera in self._pictures:
+        """The pointer moved: the answer shown goes away, and the detector is asked once the pointer rests."""
+        QToolTip.hideText()
+        self._hover_seq += 1
+        if camera in self._pictures:
             self._hover = (camera, x, y, radius)
             self._hover_timer.start()
-
-    def _on_pinned(self, camera: str, x: float, y: float, radius: float) -> None:
-        self._pinned = not self._pinned
-        if self._pinned:
-            self._hover = (camera, x, y, radius)
-            self._ask_hover()
 
     def _ask_hover(self) -> None:
         if self._hover is None or self._worker is None:
@@ -472,12 +487,15 @@ class DotDetectionWindow(ToolWindow):
         if picture is None:
             return
         k = self._scale(camera)
+        self._hover_asked = self._hover_seq
         self._worker.why(camera, picture["frame"], (x * k, y * k), radius=radius * k)
 
     def _on_verdict(self, result: dict) -> None:
         line, details = result["why"]
         self.say(line)
         self.why.setToolTip(details)
+        if self._hover_asked == self._hover_seq and self.stage.underMouse():
+            QToolTip.showText(QCursor.pos(), line, self.stage)
 
     # --- timing of the playhead ----------------------------------------------------------------
 

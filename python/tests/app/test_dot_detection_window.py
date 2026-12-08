@@ -49,6 +49,7 @@ class FakeWorker(QObject):
     verdict = Signal(object)
     failed = Signal(str)
     busy = Signal(str)
+    working = Signal(str, str, float)
     made: list = []
 
     def __init__(self, *args, **kwargs):
@@ -112,7 +113,7 @@ def window(qapp, capture_db, tmp_path, monkeypatch):
 def picture(label="cam_A", generation=1, accepted=2, rejected=(("too_small", 3), ("background", 1))):
     image = QImage(960, 540, QImage.Format_RGB32)
     image.fill(QColor("#304050"))
-    return {"label": label, "frame": 12, "time": 1.0, "size": (1920, 1080), "image": image, "generation": generation,
+    return {"label": label, "frame": 12, "time": 1.0, "size": (1920, 1080), "image": image, "generation": generation, "background": True,
             "accepted": [(100.0 * i, 50.0, 8.0) for i in range(accepted)],
             "rejected": [(10.0 * i, 20.0, why, 1.0) for why, n in rejected for i in range(n)]}
 
@@ -265,13 +266,75 @@ def test_hover_asks_about_the_area_and_the_answer_is_one_line(window):
     assert (label, frame, point) == ("cam_A", 12, (200.0, 100.0)) and extra == {"radius": 8.0}   # shown picture is half size
     window._on_verdict({"why": ("rejected: background bright (veto 0.70) · passes at veto 1.0", "details")})
     assert window.why.text().startswith("rejected: background bright") and window.why.toolTip() == "details"
-    window.stage.pinned.emit("cam_A", 1.0, 1.0, 3.0)
-    n = len(worker.calls)
-    window.stage.query.emit("cam_A", 5.0, 5.0, 3.0)
+    assert window._hover_timer.interval() == 400
+
+
+def test_the_answer_is_a_tooltip_only_while_the_pointer_has_not_moved(window, monkeypatch):
+    shown = []
+    monkeypatch.setattr("app.ui.dot_detection_window.QToolTip.showText", lambda pos, text, widget: shown.append(text))
+    monkeypatch.setattr(type(window.stage), "underMouse", lambda self: True)
+    worker = FakeWorker.made[-1]
+    window._check_now()
+    worker.picture.emit(picture(generation=window._generation))
+    window.stage.query.emit("cam_A", 100.0, 50.0, 4.0)
     window._ask_hover()
-    assert len(worker.calls) == n + 1                                    # pinned: the pointer is not asked about
-    window.stage.pinned.emit("cam_A", 1.0, 1.0, 3.0)                     # the next click lets it go
-    assert not window._pinned
+    window.stage.query.emit("cam_A", 101.0, 50.0, 4.0)                    # the pointer moved before the answer came
+    window._on_verdict({"why": ("stale", "details")})
+    assert shown == []
+    window._ask_hover()
+    window._on_verdict({"why": ("rejected: background bright", "details")})
+    assert shown == ["rejected: background bright"]
+    assert not hasattr(window, "_pinned") and not hasattr(window.stage, "pinned")
+
+
+def test_dimmed_pictures_say_what_is_awaited(window):
+    window._check_now()
+    FakeWorker.made[-1].picture.emit(picture(generation=window._generation))
+    view = window.stage.views["cam_A"]
+    window._changed(False)
+    assert view.dimmed and view.busy_text == "Checking…" and view._spinner.isActive()
+    window._on_working("cam_A", "background", 0.4)
+    assert view.busy_text == "Background 40 %"
+    window._on_working("cam_B", "frame", -1.0)
+    assert window.stage.views["cam_B"].busy_text == "Loading frame…"
+    FakeWorker.made[-1].picture.emit(picture(generation=window._generation))
+    assert view.busy_text == "" and not view._spinner.isActive()
+
+
+def test_a_picture_without_its_background_is_shown_and_labelled(window):
+    window._check_now()
+    FakeWorker.made[-1].picture.emit({**picture(generation=window._generation), "background": False})
+    view = window.stage.views["cam_A"]
+    assert view.image is not None and view.busy_text == "No background yet"
+    window._on_working("", "", -1.0)                       # the worker ends its pass: the label stays
+    assert view.busy_text == "No background yet"
+
+
+def test_enter_escape_and_clicks_return_the_keyboard_to_the_pictures(window):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QAbstractSpinBox, QApplication
+
+    window.show()
+    spin = window.findChildren(QAbstractSpinBox)[0]
+    for key in (Qt.Key_Return, Qt.Key_Escape):
+        spin.setFocus()
+        QTest.keyClick(spin, key)
+        QApplication.processEvents()
+        assert window.focusWidget() is window.stage, key
+    window.time.start_box.setFocus()
+    QTest.mouseClick(window.time.canvas, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+    assert window.focusWidget() is window.stage
+    window.time.set_playhead(1.0)
+    spin.setFocus()
+    QTest.keyClick(spin, Qt.Key_Return)
+    QApplication.processEvents()
+    QTest.keyClick(window.focusWidget(), Qt.Key_Right)         # a real key event, delivered to the focused widget
+    assert window.time.playhead == pytest.approx(1.0 + 1 / 120)
+    view = window.stage.views["cam_A"]
+    spin.setFocus()
+    QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+    assert window.focusWidget() is view
 
 
 def test_why_line_forms():
@@ -565,3 +628,64 @@ def test_the_dialog_no_longer_offers_dots(qapp, capture_db, tmp_path):
     dialog = RunDetectionDialog(conn=capture_db, session_path=tmp_path / "dots.db", capture_id="cap1",
                                 time_start_s=0.0, time_end_s=10.0)
     assert not hasattr(dialog, "_type_combo") and not hasattr(dialog, "_dot_panel")
+
+
+# --- a dot run's page and the worker's passes -------------------------------------------------------------------
+
+
+def test_a_dot_run_page_has_no_finalise_step(capture_db, qapp):
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from app.ui.content_panels import StandaloneRunPanel
+
+    capture_db.execute("INSERT INTO detection_runs (id, shot_id, sync_config_id, time_start_s, time_end_s, detector_model,"
+                       " pose_model, created_at, name, detector_type, config_json, status)"
+                       " VALUES ('d1', 'cap1', 'sync1', 0, 10, 'x', 'y', '2026-01-01', 'Dots 9', 'aruco',"
+                       " '{\"dot_detection\": {}}', 'complete')")
+    capture_db.commit()
+    panel = StandaloneRunPanel(capture_db, "d1")
+    text = " ".join(label.text() for label in panel.findChildren(QLabel))
+    assert "Dots 9" in text and "Not finalised" not in text and "unknown object" not in text
+    assert not [b for b in panel.findChildren(QPushButton) if "inalise" in b.text()]
+
+
+class StubChecker:
+    """Counts what the worker asks of a checker whose background takes a call to make."""
+
+    def __init__(self):
+        self.has = False
+        self.config = SimpleNamespace(uses_background=lambda: True)
+        self.calls = []
+
+    def needs_background(self, label):
+        return not self.has
+
+    def build_background(self, label, progress=None):
+        self.calls.append("background")
+        progress(0.5)
+        self.has = True
+
+    def frame_number(self, label, time_s):
+        return 12
+
+    def detect(self, label, frame, img=None, wait_for_background=True):
+        import numpy as np
+
+        self.calls.append(("detect", img is not None, wait_for_background))
+        return np.zeros((8, 16, 3), np.uint8), [], []
+
+
+def test_worker_shows_the_frame_without_background_then_again_with_it_and_reuses_work(qapp):
+    from app.pose.dot_detection import DotCheckWorker
+
+    worker, checker, got = DotCheckWorker("x", "c", "s", 0.0, 1.0, ["a"]), StubChecker(), []
+    worker._version = 0
+    worker.picture.connect(lambda p: got.append(p["background"]))
+    worker._check_all(checker, 1.0, ["a"], 1)
+    assert got == [False, True]                                   # at once without it, then with it
+    assert checker.calls == [("detect", False, False), "background", ("detect", True, True)]
+    worker._check_all(checker, 1.0, ["a"], 2)                     # the same frame and values: no work
+    assert got == [False, True, True] and len(checker.calls) == 3
+    worker._version += 1                                          # a changed value re-detects on the held frame
+    worker._check_all(checker, 1.0, ["a"], 3)
+    assert checker.calls[-1] == ("detect", True, False)

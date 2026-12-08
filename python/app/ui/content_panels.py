@@ -37,6 +37,7 @@ from posetrak.db.trial_sync import (
     check_trial_range,
     create_pinned_trial,
     trial_config_choices,
+    timing_name,
     trial_effective_config,
 )
 import sys
@@ -1920,11 +1921,11 @@ class TrialPanel(QWidget):
         info_form = QFormLayout()
         info_form.addRow("Time range:", QLabel(time_str))
         config_id = trial_effective_config(self._conn, self._trial_id)
-        config_label = QLabel(config_id[:8] if config_id else "no config pinned")
+        config_label = QLabel(timing_name(self._conn, config_id) if config_id else "no config pinned")
         if config_id:
             config_label.setToolTip(config_id)
             config_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        info_form.addRow("Sync config:", config_label)
+        info_form.addRow("Timing:", config_label)
         vbox.addLayout(info_form)
         if config_id:
             vbox.addWidget(self._make_support_section(config_id, start_s, end_s))
@@ -2133,7 +2134,7 @@ class DetectionRunPanel(QWidget):
 
     def _build(self) -> None:
         run = self._conn.execute(
-            "SELECT id, shot_id, sync_config_id, detector_model, pose_model, "
+            "SELECT id, name, shot_id, sync_config_id, detector_model, pose_model, "
             "       status, time_start_s, time_end_s, created_at, completed_at "
             "FROM detection_runs WHERE id = ?", (self._run_id,)
         ).fetchone()
@@ -2144,11 +2145,15 @@ class DetectionRunPanel(QWidget):
         vbox = QVBoxLayout(inner)
         vbox.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        vbox.addWidget(QLabel(f"<h2>Detection [{run['detector_model']}]</h2>"))
+        vbox.addWidget(QLabel(f"<h2>{run['name'] or 'Detection'} [{run['detector_model']}]</h2>"))
 
         form_box = _section("Run info")
         form = QFormLayout()
         form.addRow("Status:", QLabel(run["status"]))
+        id_label = QLabel(run["id"])
+        id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow("Run id:", id_label)
+        form.addRow("Timing:", QLabel(timing_name(self._conn, run["sync_config_id"])))
         form.addRow("Detector:", QLabel(run["detector_model"]))
         form.addRow("Pose model:", QLabel(run["pose_model"] or "—"))
         form.addRow("Time range:", QLabel(

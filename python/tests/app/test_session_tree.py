@@ -292,14 +292,14 @@ def test_detection_run_is_named_by_its_range(qapp, session_db):
     session_db.execute("PRAGMA foreign_keys = OFF")
     session_db.execute(
         "INSERT INTO detection_runs(id,shot_id,sync_config_id,time_start_s,time_end_s,"
-        "detector_model,pose_model,status,created_at) VALUES "
-        "('run','cap1','s',510.94,644.91,'yolox-x','rtmpose','complete','2026-01-01T10:00:00Z')")
+        "detector_model,pose_model,status,created_at,name) VALUES "
+        "('run','cap1','s',510.94,644.91,'yolox-x','rtmpose','complete','2026-01-01T10:00:00Z','Pose 3')")
 
     tree = _tree_for(session_db)
     item = tree.topLevelItem(0)
     run = next(item.child(i) for i in range(item.childCount())
-               if item.child(i).text(0).startswith("Detection"))
+               if item.child(i).text(0).startswith("Pose 3"))
 
-    assert run.text(0) == "Detection 510.9–644.9 s"
+    assert run.text(0) == "Pose 3  510.9–644.9 s  2026-01-01"
     assert run.toolTip(0).splitlines()[0] == "Detector yolox-x"
     assert run.toolTip(0).splitlines()[1].startswith("Run 2026-01-01")

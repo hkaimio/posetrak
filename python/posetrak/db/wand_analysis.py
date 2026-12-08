@@ -16,8 +16,8 @@ from posetrak.sync.from_analysis import fingerprint
 from posetrak.sync.values import NATIVE_VIEWS
 from posetrak.sync.wand_qualification import qualify_wand_candidate
 from .db import check_video_calibration_orientation
-from .time_maps import import_time_map
-from .sync_repository import SyncConfigRepository
+from .time_maps import import_time_map, import_time_map_result
+from .sync_repository import SyncConfigRepository, resolve_config_id
 from .video_hashes import verified_sha256
 
 MANIFEST_SCHEMA = "posetrak.wand-analysis-manifest.v2"
@@ -311,7 +311,7 @@ def _transaction(session, name):
         raise
 
 
-def store_wand_candidate(session, capture_id, bundle):
+def store_wand_candidate(session, capture_id, bundle, *, reuse=True):
     """Append a validated map and qualification; never select it.
 
     Partial records require a separate exclusion acknowledgement at selection.
@@ -325,7 +325,9 @@ def store_wand_candidate(session, capture_id, bundle):
         bindings = _bindings(session, capture_id, values["sources"])
         for vid, video in candidate["time_map"]["videos"].items():
             _require_file_view(session, vid, video["ledger"]["transform_id"])
-        config_id = import_time_map(session, capture_id, candidate["time_map"])
+        config_id, reused = import_time_map_result(session, capture_id, candidate["time_map"], reuse=reuse)
+        if reused and session.execute("SELECT 1 FROM sync_wand_analyses WHERE sync_config_id=?", (config_id,)).fetchone():
+            return config_id
         manifest = dict(
             schema=MANIFEST_SCHEMA,
             capture_id=capture_id,
@@ -563,7 +565,7 @@ def requalify_wand_candidate(session, config_id, bundle):
         if fingerprint(values["candidate"]) != previous["manifest"]["candidate_sha256"]:
             raise ValueError("Requalification must retain the immutable candidate")
         new_id = store_wand_candidate(
-            session, previous["manifest"]["capture_id"], bundle
+            session, previous["manifest"]["capture_id"], bundle, reuse=False
         )
         row = session.execute(
             "SELECT manifest_json FROM sync_wand_analyses WHERE sync_config_id=?",
@@ -584,7 +586,7 @@ def selected_wand_config_id(session, capture_id):
         "SELECT sync_config_id FROM capture_sync_selections WHERE capture_id=?",
         (capture_id,),
     ).fetchone()
-    return row[0] if row else None
+    return resolve_config_id(session, row[0]) if row else None
 
 
 def delete_wand_analysis(session, config_id, *, clear_selection=False):

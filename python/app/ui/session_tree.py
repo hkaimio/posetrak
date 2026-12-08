@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from app.ui.delete_dialog import confirm_and_delete, report_failure
 from posetrak.db.capture_status import tree_label
 from posetrak.db.deletion import DeletionRefused, Kind, delete
+from posetrak.db.run_names import rename, tracking_run_names
 from posetrak.db.run_status import INTERRUPTED, display_status
 from posetrak.db.seg_revisions import rename_segmentation
 
@@ -252,13 +253,13 @@ class SessionTreeWidget(QTreeWidget):
     def _load_detection_runs(self, capture_id: str, trial_id: str | None):
         if trial_id is None:
             return self._conn.execute(
-                "SELECT id, detector_model, status, created_at, time_start_s, time_end_s "
+                "SELECT id, name, detector_model, status, created_at, time_start_s, time_end_s "
                 "FROM detection_runs "
                 "WHERE shot_id = ? AND trial_id IS NULL ORDER BY created_at",
                 (capture_id,),
             ).fetchall()
         return self._conn.execute(
-            "SELECT id, detector_model, status, created_at, time_start_s, time_end_s "
+            "SELECT id, name, detector_model, status, created_at, time_start_s, time_end_s "
             "FROM detection_runs "
             "WHERE shot_id = ? AND trial_id = ? ORDER BY created_at",
             (capture_id, trial_id),
@@ -267,11 +268,11 @@ class SessionTreeWidget(QTreeWidget):
     def _make_detection_run_item(self, dr) -> QTreeWidgetItem:
         ts = _fmt_ts(dr["created_at"])
         status = display_status(self._conn, "detection_runs", dr["id"], dr["status"])
-        label = f"Detection {dr['time_start_s']:.1f}\u2013{dr['time_end_s']:.1f} s"
+        label = f"{dr['name'] or 'Detection'}  {dr['time_start_s']:.1f}\u2013{dr['time_end_s']:.1f} s  {ts[:10]}"
         if status != "complete":
             label += f"  ({status})"
         item = _make_item(ItemKind.DETECTION_RUN, dr["id"], label)
-        item.setToolTip(0, f"Detector {dr['detector_model']}\nRun {ts}")
+        item.setToolTip(0, f"Detector {dr['detector_model']}\nRun {ts}\n{dr['id']}")
         if status in ("failed", INTERRUPTED):
             _grey(item)
         item.setExpanded(True)
@@ -331,9 +332,10 @@ class SessionTreeWidget(QTreeWidget):
             "WHERE tr.observation_sequence_id = ? ORDER BY tr.ran_at",
             (sequence_id,),
         ).fetchall()
+        names = tracking_run_names(self._conn, [run["id"] for run in runs])
         for run in runs:
             status = display_status(self._conn, "tracking_runs", run["id"], run["status"])
-            label = tracking_run_label(run["id"], run["name"], run["skel_name"], run["ran_at"], status)
+            label = tracking_run_label(run["id"], names[run["id"]], run["skel_name"], run["ran_at"], status)
             item = _make_item(ItemKind.TRACKING_RUN, run["id"], label)
             item.setToolTip(0, "\n".join(x for x in (run["name"], run["id"], run["notes"], run["failure"]) if x))
             if status != "complete":
@@ -441,6 +443,9 @@ class SessionTreeWidget(QTreeWidget):
         )
 
     def _detection_run_menu(self, menu: QMenu, run_id: str) -> None:
+        menu.addAction("Rename…").triggered.connect(lambda: self._rename_detection_run(run_id))
+        menu.addAction("Copy run id").triggered.connect(lambda: QApplication.clipboard().setText(run_id))
+        menu.addSeparator()
         menu.addAction("Delete run").triggered.connect(
             lambda: self._delete(Kind.DETECTION_RUN, run_id)
         )
@@ -468,6 +473,14 @@ class SessionTreeWidget(QTreeWidget):
         menu.addAction("Delete object sequence").triggered.connect(
             lambda: self._delete(Kind.SEQUENCE, seq_id)
         )
+
+    def _rename_detection_run(self, run_id: str) -> None:
+        current = self._conn.execute("SELECT name FROM detection_runs WHERE id = ?", (run_id,)).fetchone()
+        name, ok = QInputDialog.getText(self, "Rename detection run", "Run name (empty clears it):",
+                                        text=(current["name"] if current and current["name"] else ""))
+        if ok:
+            rename(self._conn, "detection_runs", run_id, name)
+            self.reload()
 
     def _tracking_run_menu(self, menu: QMenu, run_id: str) -> None:
         menu.addAction("Rename…").triggered.connect(lambda: self._rename_tracking_run(run_id))

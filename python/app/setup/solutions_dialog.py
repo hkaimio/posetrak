@@ -50,7 +50,7 @@ def _kind(config):
 
 def config_title(config):
     """One-line name of a configuration for a choice list."""
-    text = f"{config.config_id[:8]} · {_kind(config)}"
+    text = f"{config.name} ({config.config_id[:8]}) · {_kind(config)}"
     if config.parent_config_id:
         text += f" of {config.parent_config_id[:8]}"
     return f"{text} · selected" if config.selected else text

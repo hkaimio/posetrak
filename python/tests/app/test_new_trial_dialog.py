@@ -14,11 +14,12 @@ from app.setup.solutions_dialog import SolutionsDialog, SupportView
 from app.ui.content_panels import TrialPanel, _NewTrialDialog
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.trial_sync import (
+    timing_name,
     create_pinned_trial,
     trial_config_history,
     trial_effective_config,
 )
-from posetrak.db.wand_analysis import select_wand_candidate, store_wand_candidate
+from posetrak.db.wand_analysis import requalify_wand_candidate, select_wand_candidate, store_wand_candidate
 from posetrak.sync.policy_frames import camera_timing, shared_range
 from tests.app.conftest import wait_until
 from tests.db.test_solution_listing import refinement_child
@@ -32,7 +33,7 @@ def wand(stored_fixture):  # noqa: F811
     parent = store_wand_candidate(conn, "capture", bundle)
     select_wand_candidate(conn, "capture", parent, bundle, accept_unknown_uncertainty=True)
     child = refinement_child(conn, parent)
-    other = store_wand_candidate(conn, "capture", bundle)
+    other = requalify_wand_candidate(conn, parent, bundle)
     conn.commit()
     return conn, parent, child, other
 
@@ -66,7 +67,7 @@ def test_offers_the_selected_config_and_its_descendants(qapp, wand):
     combo = dialog._config
     assert [combo.itemData(i) for i in range(combo.count())] == [parent, child]
     assert combo.currentData() == parent
-    assert combo.itemText(1) == f"{child[:8]} · refined child of {parent[:8]}"
+    assert combo.itemText(1) == f"{timing_name(conn, child)} ({child[:8]}) · refined child of {parent[:8]}"
     assert (dialog._start.value(), dialog._end.value()) == (1.0, 2.0)  # the marks
 
 
@@ -229,7 +230,7 @@ def test_trial_panel_shows_the_pinned_config_and_shares(qapp, wand):
 
     panel = TrialPanel(conn, trial_id)
 
-    assert child[:8] in [label.text() for label in panel.findChildren(QLabel)]
+    assert timing_name(conn, child) in [label.text() for label in panel.findChildren(QLabel)]
     view = panel.findChild(SupportView)
     wait_until(qapp, lambda: view.camera_table.rowCount() == len(timing))
     counts, _ = timing["v0"].counts((start, end))

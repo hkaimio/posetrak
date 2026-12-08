@@ -13,6 +13,7 @@ from app.ui.content_panels import CapturePanel, _NewTrialDialog
 from posetrak.db.db import create_session
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.time_maps import import_time_map
+from posetrak.db.trial_sync import timing_name
 from tests.app.conftest import REVIEW_VIDEO_FRAMES as _FRAMES
 from tests.app.conftest import REVIEW_VIDEO_RATE as _RATE
 from tests.app.conftest import wait_until
@@ -399,12 +400,12 @@ def refined_panel(qapp, tmp_path, videos):
 
 
 def test_config_box_defaults_to_the_selection(refined_panel):
-    panel, _, parent, child = refined_panel
+    panel, conn, parent, child = refined_panel
 
     assert not panel._config_row.isHidden()
     assert _box_items(panel) == [parent, child]
     assert panel._config_box.currentData() == panel._scrubber.config_id == parent
-    assert panel._config_box.currentText() == f"{parent[:8]} · policy map · selected"
+    assert panel._config_box.currentText() == f"{timing_name(conn, parent)} ({parent[:8]}) · policy map · selected"
 
 
 def test_choosing_a_config_reloads_the_scrubber_and_keeps_the_marks(

@@ -14,7 +14,7 @@ import datetime
 import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
     QGridLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox, QVBoxLayout,
@@ -27,7 +27,10 @@ from posetrak.db.detection_producers import prepare_marker_job
 from posetrak.db.manage_person import person_detection_refusal
 from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations, identity_refusal
 from posetrak.db.sync_repository import SyncConfigRepository
-from posetrak.db.trial_sync import cameras_with_extrinsics, capture_camera_labels, trial_effective_config
+from posetrak.db.trial_sync import (
+    TimingChoiceRequired, cameras_with_extrinsics, capture_camera_labels, default_trial_timing, timing_name,
+    trial_effective_config,
+)
 from posetrak.detection.pose_model_choice import POSE_MODELS
 
 
@@ -131,19 +134,20 @@ class RunDetectionDialog(QDialog):
         form.addRow("Detect:", self._type_combo)
 
         # Sync config
-        syncs = self._conn.execute(
-            "SELECT id, created_by, notes FROM sync_configs WHERE shot_id = ? ORDER BY rowid",
-            (self._capture_id,),
-        ).fetchall()
         self._sync_combo = QComboBox()
-        for s in syncs:
-            label = s["created_by"] or "sync"
-            if s["notes"]:
-                label += f" — {s['notes']}"
-            self._sync_combo.addItem(label, s["id"])
+        for config in SyncConfigRepository(self._conn).list_capture_configs(self._capture_id):
+            self._sync_combo.addItem(config.name, config.config_id)
+            self._sync_combo.setItemData(self._sync_combo.count() - 1, config.config_id, Qt.ItemDataRole.ToolTipRole)
+        try:
+            preferred = (trial_effective_config(self._conn, self._trial_id) if self._trial_id else None)                 or default_trial_timing(self._conn, self._capture_id)
+        except TimingChoiceRequired:
+            preferred = None  # several timings and none selected: the user chooses, nothing is preselected
+            self._sync_combo.setCurrentIndex(-1)
+        if preferred is not None and self._sync_combo.findData(preferred) >= 0:
+            self._sync_combo.setCurrentIndex(self._sync_combo.findData(preferred))
         if self._policy_config is not None:
             self._sync_combo.clear()
-            self._sync_combo.addItem(f"{self._policy_config[:8]} · pinned to this trial", self._policy_config)
+            self._sync_combo.addItem(f"{timing_name(self._conn, self._policy_config)} · pinned to this trial", self._policy_config)
             self._sync_combo.setToolTip(self._policy_config)
         form.addRow("Sync config:", self._sync_combo)
 
@@ -397,7 +401,7 @@ class RunDetectionDialog(QDialog):
         btn_row.addWidget(self._close_btn)
         layout.addLayout(btn_row)
 
-        if not syncs:
+        if not self._sync_combo.count():
             self._run_btn.setEnabled(False)
             self._run_btn.setToolTip("No sync config — set one up first")
         if self._policy_config is not None:

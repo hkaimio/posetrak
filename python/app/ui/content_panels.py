@@ -2101,9 +2101,9 @@ class TrialPanel(QWidget):
         win.show()
 
     def _on_marker_job(self, which: str) -> None:
-        from app.ui import marker_job_dialogs as jobs
+        from app.ui import marker_windows as jobs
         opener = jobs.open_calibrate if which == "calibrate" else jobs.open_mask_from_pose
-        dlg = opener(self._conn, self._capture_id, self)
+        dlg = opener(self._conn, self._capture_id, self, trial_id=self._trial_id)
         if dlg is not None:
             dlg.job_finished.connect(lambda _result: self.data_changed.emit())
 

@@ -1842,14 +1842,15 @@ class DotView(QWidget):
     def marker_job(self, which: str, time_range: tuple[float, float] | None = None) -> None:
         """Open the calibrate or the mask-from-pose dialog for this run; the range is the one given or
         the one last dragged."""
-        from app.ui import marker_job_dialogs as jobs
+        from app.ui import marker_windows as jobs
         conn = self.data.conn
         capture = conn.execute("SELECT capture_id FROM trials WHERE id=?", (self.data.trial_id,)).fetchone()[0]
-        preset = {"subject_id": self.data.subject_id, "time_range": time_range or self.last_range}
+        preset = {"subject_id": self.data.subject_id, "time_range": time_range or self.last_range,
+                  "trial_id": self.data.trial_id}
         if which == "calibrate":
-            jobs.open_calibrate(conn, capture, self, dot_run=self.data.detection_run_id, **preset)
+            self.job_window = jobs.open_calibrate(conn, capture, self, dot_run=self.data.detection_run_id, **preset)
         else:
-            jobs.open_mask_from_pose(conn, capture, self, **preset)
+            self.job_window = jobs.open_mask_from_pose(conn, capture, self, **preset)
 
     def detect_dots(self, time_range: tuple[float, float] | None = None) -> None:
         """Open the dot detection window on this run's trial, at the dragged range (else the run's own), the playhead

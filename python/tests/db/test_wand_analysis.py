@@ -159,7 +159,7 @@ def test_store_load_and_explicit_selection_preserve_original(stored_fixture):
         )
         == config
     )
-    second = store_wand_candidate(conn, "capture", bundle)
+    second = store_wand_candidate(conn, "capture", bundle, reuse=False)
     assert second != config and selected_wand_config_id(conn, "capture") == config
 
 
@@ -280,7 +280,7 @@ def test_qualification_dependencies_cannot_be_skipped(stored_fixture, table):
 def test_cleanup_preserves_other_configs_and_external_evidence(stored_fixture):
     conn, bundle, *_ = stored_fixture
     first = store_wand_candidate(conn, "capture", bundle)
-    second = store_wand_candidate(conn, "capture", bundle)
+    second = store_wand_candidate(conn, "capture", bundle, reuse=False)
     select_wand_candidate(
         conn, "capture", second, bundle, accept_unknown_uncertainty=True
     )
@@ -426,7 +426,7 @@ def test_public_open_upgrades_manifest_storage_without_legacy_selection(
     conn.commit()
     reopened = open_session(tmp_path / "session.db")
     try:
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 98
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 99
         assert reopened.execute("SELECT count(*) FROM trial_sync_config_pointers").fetchone()[0] == 0
         assert selected_wand_config_id(reopened, "capture") is None
         assert reopened.execute(

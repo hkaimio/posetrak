@@ -9,7 +9,7 @@ from uuid import uuid4
 from posetrak.sync.policy_frames import shared_range
 
 from .db import generate_id
-from .sync_repository import POLICY, SyncConfigRepository
+from .sync_repository import POLICY, SyncConfigRepository, resolve_config_id
 from .wand_analysis import _transaction, selected_wand_config_id
 
 
@@ -145,7 +145,7 @@ def trial_effective_config(session, trial_id):
         "JOIN trial_sync_config_history h ON h.id=p.history_id AND h.trial_id=p.trial_id "
         "WHERE p.trial_id=?", (trial_id,)
     ).fetchone()
-    return row[0] if row else None
+    return resolve_config_id(session, row[0]) if row else None
 
 
 def trial_config_history(session, trial_id):
@@ -179,7 +179,7 @@ def set_trial_effective_config(session, trial_id, sync_config_id, reason=None):
             ).fetchone()
             if owner is None or owner[0] != capture:
                 raise ValueError("Synchronization config must belong to the trial capture")
-            if candidate == selection[0]:
+            if resolve_config_id(session, candidate) == resolve_config_id(session, selection[0]):
                 break
             seen.add(candidate)
             if owner[1] != "policy-time-map-v2":
@@ -203,3 +203,53 @@ def set_trial_effective_config(session, trial_id, sync_config_id, reason=None):
             (trial_id, entry),
         )
         return entry
+
+
+class TimingChoiceRequired(ValueError):
+    """The capture has several different timings and none is selected, so none is the default."""
+
+
+def timing_name(session, config_id):
+    """Readable name of a timing: its stored name, else how it was made, else the start of its id."""
+    row = session.execute("SELECT name, created_by FROM sync_configs WHERE id=?", (config_id,)).fetchone()
+    return (row[0] or row[1] or config_id[:8]) if row else config_id[:8]
+
+
+def default_trial_timing(session, capture_id):
+    """The timing a trial of the capture starts on: the capture's selected timing, else the only timing.
+
+    None when the capture has no timing. Several different timings and no selection raise
+    :class:`TimingChoiceRequired`; the caller asks, nothing is guessed.
+    """
+    selected = selected_wand_config_id(session, capture_id)
+    if selected is not None:
+        return selected
+    configs = SyncConfigRepository(session).list_capture_configs(capture_id)
+    if len(configs) > 1:
+        raise TimingChoiceRequired(
+            "Several timings exist and none is selected for this capture: "
+            + ", ".join(c.name for c in configs) + ". Choose one.")
+    return configs[0].config_id if configs else None
+
+
+def pin_trial_timing(session, trial_id, sync_config_id=None):
+    """Pin the trial's timing at its first run; return the trial's timing (None if there is none to pin).
+
+    A trial that is already pinned keeps its timing. Otherwise the pin is *sync_config_id*, the timing the
+    run is made on, or the capture's default (:func:`default_trial_timing`). A timing that cannot be a trial's
+    (it does not descend from the capture's selection, or the capture has none) is not pinned.
+    """
+    current = trial_effective_config(session, trial_id)
+    if current is not None:
+        return current
+    row = session.execute("SELECT capture_id FROM trials WHERE id=?", (trial_id,)).fetchone()
+    if row is None:
+        return None
+    config_id = sync_config_id or default_trial_timing(session, row[0])
+    if config_id is None:
+        return None
+    try:
+        set_trial_effective_config(session, trial_id, config_id, "Pinned at the trial's first run")
+    except ValueError:
+        return None
+    return resolve_config_id(session, config_id)

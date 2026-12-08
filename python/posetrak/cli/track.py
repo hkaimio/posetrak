@@ -92,7 +92,9 @@ def resolve_run_timing(
         selected = conn.execute("SELECT shot_id FROM sync_configs WHERE id=?", (config_id,)).fetchone()
         if selected is None or selected[0] != sequence["shot_id"]:
             raise ValueError("--sync-config must belong to the sequence's capture.")
-    same = config_id == sequence["sync_config_id"]
+    from posetrak.db.sync_repository import equivalent_config_ids
+
+    same = sequence["sync_config_id"] in equivalent_config_ids(conn, config_id)
     return RunTiming(
         config_id,
         start_s if start_s is not None else (sequence["time_start_s"] if same else None),

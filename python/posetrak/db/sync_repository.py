@@ -131,6 +131,53 @@ class ConfigSummary:
     parent_config_id: str | None  # map this one was derived from; None if not recorded
     refinement: bool  # stored as an overlay on its parent
     selected: bool  # the capture's explicit selection
+    name: str = ""  # readable name ("Wand sync 2"); created_by or "sync" when none is stored
+
+
+_IDENTITY_SQL = (
+    "SELECT c.id, json_extract(p.metadata_json,'$.provenance.analysis_sha256'),"
+    " json_extract(p.metadata_json,'$.provenance.candidate_id'),"
+    " (SELECT group_concat(shot_video_id) FROM (SELECT shot_video_id FROM sync_map_videos"
+    "   WHERE sync_config_id=c.id ORDER BY shot_video_id)) "
+    "FROM sync_configs c JOIN sync_map_policies p ON p.sync_config_id=c.id "
+    "LEFT JOIN sync_wand_analyses a ON a.sync_config_id=c.id "
+    "WHERE c.shot_id=? AND c.format=? "
+    "AND json_extract(p.metadata_json,'$.provenance.refinement_overlay') IS NOT 1 "
+    "AND (a.manifest_json IS NULL OR json_extract(a.manifest_json,'$.prior_qualification') IS NULL) "
+    "AND json_extract(p.metadata_json,'$.provenance.analysis_sha256') IS NOT NULL "
+    "AND json_extract(p.metadata_json,'$.provenance.candidate_id') IS NOT NULL ORDER BY c.rowid")
+
+
+def duplicate_timings(connection, capture_id):
+    """{duplicate id: representative id} of the capture's identical timings; nothing is changed or deleted.
+
+    Two time maps are the same timing when they come from the same analysis and candidate, cover the same
+    capture videos. A requalification (a map whose manifest records a prior qualification) is a deliberate new
+    version and is never a duplicate. The oldest is the representative; refinement overlays are never duplicates.
+    """
+    first, duplicates = {}, {}
+    for config_id, analysis, candidate, videos in connection.execute(_IDENTITY_SQL, (capture_id, POLICY)):
+        duplicates_of = first.setdefault((analysis, candidate, videos), config_id)
+        if duplicates_of != config_id:
+            duplicates[config_id] = duplicates_of
+    return duplicates
+
+
+def resolve_config_id(connection, config_id):
+    """The representative of a timing that has an identical older one, else *config_id* itself."""
+    if config_id is None:
+        return None
+    row = connection.execute("SELECT shot_id FROM sync_configs WHERE id=?", (config_id,)).fetchone()
+    return duplicate_timings(connection, row[0]).get(config_id, config_id) if row else config_id
+
+
+def equivalent_config_ids(connection, config_id):
+    """The representative of *config_id* and every duplicate of it, for matching rows stored on either."""
+    rep = resolve_config_id(connection, config_id)
+    if rep is None:
+        return []
+    row = connection.execute("SELECT shot_id FROM sync_configs WHERE id=?", (rep,)).fetchone()
+    return [rep] + [d for d, r in duplicate_timings(connection, row[0]).items() if r == rep] if row else [rep]
 
 
 class SyncConfigRepository:
@@ -161,12 +208,12 @@ class SyncConfigRepository:
             return True
 
     def list_capture_configs(self, capture_id):
-        """Every configuration of the capture, oldest first."""
+        """Every configuration of the capture, oldest first; identical duplicates of a timing are left out."""
         rows = self._connection.execute(
             "SELECT c.id,c.format,c.created_by,"
             "json_extract(p.metadata_json,'$.provenance.parent_sync_config_id'),"
             "json_extract(p.metadata_json,'$.provenance.refinement_overlay'),"
-            "s.capture_id IS NOT NULL "
+            "s.capture_id IS NOT NULL, c.name "
             "FROM sync_configs c "
             "LEFT JOIN sync_map_policies p ON p.sync_config_id=c.id "
             "LEFT JOIN capture_sync_selections s "
@@ -174,9 +221,11 @@ class SyncConfigRepository:
             "WHERE c.shot_id=? ORDER BY c.rowid",
             (capture_id,),
         ).fetchall()
+        hidden = duplicate_timings(self._connection, capture_id)
         return [
-            ConfigSummary(r[0], capture_id, r[1], r[2], r[3], bool(r[4]), bool(r[5]))
-            for r in rows
+            ConfigSummary(r[0], capture_id, r[1], r[2], r[3], bool(r[4]), bool(r[5]),
+                          r[6] or r[2] or "sync")
+            for r in rows if r[0] not in hidden
         ]
 
     def load(self, config_id, requirements=None):

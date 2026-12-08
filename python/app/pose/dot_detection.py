@@ -48,11 +48,15 @@ def _keep_alive(thread: QThread) -> None:
 def person_sequences(conn: sqlite3.Connection, capture_id: str, sync_id: str, start: float, end: float) -> list[dict]:
     """The person sequences dots can be attached to: those of the capture and synchronization whose range meets
     ``[start, end]``."""
+    from posetrak.db.sync_repository import equivalent_config_ids
+
+    same_timing = equivalent_config_ids(conn, sync_id)
     rows = conn.execute(
         "SELECT s.id, s.time_start_s, s.time_end_s, s.pose_model, p.person_name FROM pose_observation_sequences s "
-        "JOIN sequence_persons p ON p.sequence_id = s.id WHERE s.shot_id = ? AND s.sync_config_id = ? "
+        "JOIN sequence_persons p ON p.sequence_id = s.id WHERE s.shot_id = ? "
+        f"AND s.sync_config_id IN ({','.join('?' * len(same_timing))}) "
         "AND s.time_start_s < ? AND s.time_end_s > ? ORDER BY p.person_name, s.time_start_s",
-        (capture_id, sync_id, end, start))
+        (capture_id, *same_timing, end, start))
     return [{"id": r[0], "start": r[1], "end": r[2], "model": r[3], "person": r[4]} for r in rows]
 
 

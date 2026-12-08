@@ -159,6 +159,9 @@ def load_recording_policy(connection, base, requirements):
                                  selections=tuple(selections),file_video_ids=tuple(files))
 
 
+from .run_names import next_sync_config_name
+
+
 def import_recording_policy(connection,capture_id,document,recordings,proof_ids,*,verify_sources=True):
     """New configuration, complete edge selection, no reinterpretation of old keys."""
     from .time_maps import import_time_map
@@ -167,8 +170,9 @@ def import_recording_policy(connection,capture_id,document,recordings,proof_ids,
             'Recording policy selection requires chapter boundaries','missing_boundary')
     connection.execute('SAVEPOINT import_recording_policy')
     try:
-        config=import_time_map(connection,capture_id,document,verify_sources=verify_sources)
-        connection.execute('UPDATE sync_configs SET format=? WHERE id=?',(FORMAT,config))
+        config=import_time_map(connection,capture_id,document,verify_sources=verify_sources,reuse=False)
+        connection.execute('UPDATE sync_configs SET format=?,name=? WHERE id=?',
+                           (FORMAT,next_sync_config_name(connection,capture_id,'Recording sync'),config))
         for recording in recordings:
             RecordingRepository(connection).put(recording)
             keys=tuple(proof_ids[recording.id])

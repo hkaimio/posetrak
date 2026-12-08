@@ -20,6 +20,7 @@ from posetrak.analysis.decoder_configuration import (
     require_decoder_configuration,
 )
 from posetrak.db.db import generate_id
+from posetrak.db.run_names import detection_run_kind, next_detection_run_name
 from posetrak.detection import stage_timing as st
 from posetrak.detection.kp_candidates import PersonLinker, TrackletIds, decode_kp_candidates_blob, encode_kp_candidates_blob
 from posetrak.db.observation_merge import (
@@ -85,20 +86,24 @@ def create_detection_run(
 ) -> str:
     run_id = generate_id()
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    name = next_detection_run_name(session, shot_id, trial_id, detection_run_kind(detector_type, config_json))
     session.execute(
         "INSERT INTO detection_runs "
         "(id, shot_id, sync_config_id, trial_id, time_start_s, time_end_s, "
         " detector_model, pose_model, detector_version, pose_version, "
         " detector_conf, pose_conf_threshold, "
         " pose_input_width, pose_input_height, status, created_at, "
-        " detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'running',?,?,?,?,?,?)",
+        " detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id, name) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?)",
         (run_id, shot_id, sync_config_id, trial_id, time_start_s, time_end_s,
          detector_model, pose_model, detector_version, pose_version,
          detector_conf, pose_conf_threshold,
          pose_input_width, pose_input_height, now,
-         detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id),
+         detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id, name),
     )
+    if trial_id:
+        from posetrak.db.trial_sync import pin_trial_timing
+        pin_trial_timing(session, trial_id, sync_config_id)
     session.commit()
     return run_id
 

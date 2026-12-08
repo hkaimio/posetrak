@@ -39,6 +39,23 @@ hardware sync signal. The same video also gives camera positions (see
 - **What the numbers mean and do not mean:** offsets and residuals are internal consistency;
   physical timing uncertainty is reported as unknown unless it was measured.
 
+## Names of runs and timings
+
+Detection runs, tracking runs and timings carry a readable name, numbered per trial and kind:
+`Dots 4`, `Pose 2`, `Person tracking 3`, `Wand sync 2`. Pickers show the name; the id is in the tooltip
+and on the run page, and the command line accepts the id, the name (when it is unique) or an id prefix.
+Rename with `posetrak detect rename`, `posetrak track rename` and `posetrak sync rename`, or with
+*Rename…* in the session tree. A number is never reused after a run is deleted. Tracking runs that were
+never named show `Person tracking <n>` in order of their start; nothing is stored until you rename one.
+
+A timing imported again from the same analysis is not stored twice: the existing one is used. Older sessions
+that already hold the same timing twice show it once, under the oldest entry; nothing is deleted, and runs
+made on the hidden copy still belong to the timing.
+
+A trial pins its timing when its first run is made: the timing of that run. A dialog that starts the first
+run preselects the capture's selected timing, or the only timing the capture has; when several different
+timings exist and none is selected it asks. The trial page and the run pages show the timing's name.
+
 ## Workflow
 
 1. Capture: [capture protocol](wand-capture-protocol.md).

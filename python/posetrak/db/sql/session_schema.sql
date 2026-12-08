@@ -293,7 +293,10 @@ CREATE TABLE IF NOT EXISTS sync_configs (
     shot_id    TEXT NOT NULL REFERENCES captures(id), -- owning captures.id (historical column name)
     created_by TEXT, -- producing tool/method; NULL for unknown legacy provenance
     notes      TEXT, -- human notes; NULL when absent
-    format     TEXT NOT NULL DEFAULT 'legacy-anchors' -- legacy-anchors, policy-time-map-v2 or policy-recording-map-v1; mandatory reader policy
+    format     TEXT NOT NULL DEFAULT 'legacy-anchors', -- legacy-anchors, policy-time-map-v2 or policy-recording-map-v1; mandatory reader policy
+    -- readable name, "Wand sync 2": "<kind> <n>" numbered per capture and kind, set when a time map is imported,
+    -- renamable; NULL for configurations made by other tools (shown as created_by)
+    name       TEXT
 );
 
 -- Per-camera sync points within a sync configuration.
@@ -1218,7 +1221,10 @@ CREATE TABLE IF NOT EXISTS detection_runs (
     -- mask revision of that segmentation run that was read; NULL while masks are not versioned
     seg_revision        INTEGER,
     -- detection_runs.id whose person boxes this run copied instead of detecting them; NULL otherwise
-    source_detection_run_id TEXT REFERENCES detection_runs(id)
+    source_detection_run_id TEXT REFERENCES detection_runs(id),
+    -- readable name, "<kind> <n>" ("Dots 4", "Markers 1", "Pose 2"), numbered per trial (per capture for a run
+    -- outside a trial) and kind and never reused; set when the run is created, renamable; NULL = not named
+    name                TEXT
 );
 
 -- Raw keypoints produced by pose estimation, keyed by detection run.

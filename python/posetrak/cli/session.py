@@ -890,7 +890,7 @@ def sync_list(obj: dict, shot: str | None) -> None:
     """List sync configs in a session database."""
     conn = _open_session_required(obj)
     try:
-        q = "SELECT id, shot_id FROM sync_configs"
+        q = "SELECT id, shot_id, name FROM sync_configs"
         params: list = []
         if shot:
             q += " WHERE shot_id = ?"
@@ -908,7 +908,24 @@ def sync_list(obj: dict, shot: str | None) -> None:
         return
 
     print_table(
-        [{"id": r[0], "shot_id": r[1]} for r in rows],
-        columns=["id", "shot_id"],
+        [{"id": r[0], "shot_id": r[1], "name": r[2]} for r in rows],
+        columns=["id", "shot_id", "name"],
         json_mode=obj["json_mode"],
     )
+
+
+@sync_group.command("rename")
+@click.argument("config")
+@click.argument("name")
+@click.pass_obj
+def sync_rename(obj: dict, config: str, name: str) -> None:
+    """Give sync config CONFIG (id, name or id prefix) the name NAME; an empty NAME clears it."""
+    from posetrak.db.run_names import rename
+
+    conn = _open_session_required(obj)
+    try:
+        rename(conn, "sync_configs", resolve_id_prefix(conn, "sync_configs", config), name)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        conn.close()

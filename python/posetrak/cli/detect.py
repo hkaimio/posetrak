@@ -22,6 +22,7 @@ from click.core import ParameterSource
 from posetrak.cli._output import fail, print_jsonl, print_record, print_table
 from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.db.manage_capture_object import list_capture_objects
+from posetrak.db.run_names import rename
 from posetrak.detection.backends_rtmdet import YOLOXDetector
 from posetrak.detection.pipeline import DetectionPipeline
 from posetrak.detection.dot_run import dot_arguments, resolve_camera
@@ -932,8 +933,24 @@ def cmd_list(ctx: click.Context, capture: str | None, output_json: bool) -> None
         print_jsonl(rows)
         return
 
-    columns = ["id", "capture_id", "detector", "pose_model", "status", "created_at"]
+    columns = ["id", "name", "capture_id", "detector", "pose_model", "status", "created_at"]
     print_table(rows, columns, json_mode=output_json)
+
+
+@detect_group.command("rename")
+@click.argument("run")
+@click.argument("name")
+@click.pass_context
+def cmd_rename(ctx: click.Context, run: str, name: str) -> None:
+    """Give detection run RUN (id, name or id prefix) the name NAME; an empty NAME clears it."""
+    session_path: str | None = ctx.obj.get("session")
+    if session_path is None:
+        fail("--session / POSETRAK_SESSION_DB is required for 'detect rename'.")
+    try:
+        session = open_session(Path(session_path))
+        rename(session, "detection_runs", resolve_id_prefix(session, "detection_runs", run), name)
+    except (FileNotFoundError, ValueError) as exc:
+        fail(str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -963,7 +980,7 @@ def cmd_show(ctx: click.Context, run_id: str, output_json: bool) -> None:
 
     row = session.execute(
         "SELECT id, shot_id AS capture_id, sync_config_id, "
-        "       time_start_s, time_end_s, "
+        "       name, time_start_s, time_end_s, "
         "       detector_model AS detector, detector_version, "
         "       pose_model, pose_version, "
         "       detector_conf, pose_conf_threshold, "
@@ -1000,7 +1017,7 @@ def _list_detection_runs(
     status, created_at.
     """
     query = (
-        "SELECT id, shot_id AS capture_id, "
+        "SELECT id, name, shot_id AS capture_id, "
         "       detector_model AS detector, pose_model, "
         "       status, created_at "
         "FROM detection_runs"

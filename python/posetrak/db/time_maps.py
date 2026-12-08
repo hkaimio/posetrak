@@ -8,6 +8,8 @@ from posetrak.sync.time_map import TimeMap
 from .db import generate_id
 from .sync_storage import encode_model, encode_interval, decode_model, decode_interval
 from .video_hashes import verified_sha256
+from .run_names import next_sync_config_name
+from .sync_repository import _IDENTITY_SQL
 
 FORMAT = "policy-time-map-v2"
 
@@ -45,8 +47,20 @@ def _immutable(session, table, row_id, payload, source=None):
         session.execute(f"INSERT INTO {table}(id,source_sha256,payload_json) VALUES (?,?,?)", (row_id, source, encoded(payload)))
 
 
-def import_time_map(session, capture_id, document, *, video_assignments=None, verify_sources=True):
-    """Create a new config; never select it or mutate an existing config."""
+def import_time_map(session, capture_id, document, **kwargs):
+    """Store a time map and return its config id: a new config, or the oldest identical one (see
+    :func:`import_time_map_result`). Never selects a config or mutates an existing one."""
+    return import_time_map_result(session, capture_id, document, **kwargs)[0]
+
+
+def import_time_map_result(session, capture_id, document, *, video_assignments=None, verify_sources=True, reuse=True):
+    """Return ``(config_id, reused)``: the config holding the map.
+
+    A map from the same analysis (``provenance.analysis_sha256``), the same candidate
+    (``provenance.candidate_id``) and the same capture videos as a stored time map is not stored again:
+    ``reused`` is True and the oldest such config is returned (``reuse=False`` stores a new config anyway). Any other map becomes a new config named
+    "Wand sync <n>".
+    """
     TimeMap(document)
     payload = deepcopy(document)
     assignments = video_assignments or {key: key for key in payload["videos"]}
@@ -68,12 +82,20 @@ def import_time_map(session, capture_id, document, *, video_assignments=None, ve
         videos[video_id] = video
     payload["videos"] = videos
     TimeMap(payload)
+    provenance = payload.get("provenance") or {}
+    if (reuse and provenance.get("analysis_sha256") and provenance.get("candidate_id")
+            and not provenance.get("refinement_overlay")):
+        for old_id, analysis, candidate, old_videos in session.execute(_IDENTITY_SQL, (capture_id, FORMAT)):
+            if (analysis, candidate, old_videos) == (provenance["analysis_sha256"], provenance["candidate_id"],
+                                                    ",".join(sorted(videos))):
+                return old_id, True
     config_id = generate_id()
     # A savepoint composes with caller transactions and rolls back every row on failure.
     session.execute("SAVEPOINT import_time_map")
     try:
-        session.execute("INSERT INTO sync_configs(id,shot_id,created_by,notes,format) VALUES (?,?,?,?,?)",
-                        (config_id, capture_id, "policy-time-map", "Source-qualified timeline; policy-aware readers required", FORMAT))
+        session.execute("INSERT INTO sync_configs(id,shot_id,created_by,notes,format,name) VALUES (?,?,?,?,?,?)",
+                        (config_id, capture_id, "policy-time-map", "Source-qualified timeline; policy-aware readers required", FORMAT,
+                         next_sync_config_name(session, capture_id)))
         policy = {key: payload[key] for key in ("policy", "required_capabilities")}
         metadata = {key: value for key, value in payload.items() if key not in ("schema", "policy", "required_capabilities", "videos")}
         session.execute("INSERT INTO sync_map_policies VALUES (?,?,?,?)", (config_id, payload["schema"], encoded(policy), encoded(metadata)))
@@ -97,7 +119,7 @@ def import_time_map(session, capture_id, document, *, video_assignments=None, ve
         session.execute("ROLLBACK TO import_time_map")
         session.execute("RELEASE import_time_map")
         raise
-    return config_id
+    return config_id, False
 
 
 def load_time_map(session, config_id):

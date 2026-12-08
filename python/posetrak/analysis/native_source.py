@@ -85,10 +85,10 @@ class IndexProvider(Protocol):
     def record(self, video_id, path) -> ScanRecording: ...
 
 
-def source_hash(path, cancelled=lambda: False, expected=None, *, full=False):
+def source_hash(path, cancelled=lambda: False, expected=None, *, full=False, progress=None):
     """:func:`posetrak.db.video_hashes.verified_sha256` of a native source."""
     try:
-        return verified_sha256(path, expected, cancelled, full=full)
+        return verified_sha256(path, expected, cancelled, full=full, progress=progress)
     except FileChanged as error:
         raise NativeSourceError(
             f"Source changed while it was being read: {path}", "source_mismatch") from error

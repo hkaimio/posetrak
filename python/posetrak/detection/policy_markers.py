@@ -63,10 +63,12 @@ class NativeMarkerResult:
     status: str
 
 
-def _frames_in_range(timeline, video_id: str, start_s: float, end_s: float) -> tuple[int, ...]:
+def _frames_in_range(timeline, video_id: str, start_s: float, end_s: float, times=None) -> tuple[int, ...]:
     """Frames of a file timed within [start_s, end_s), and every frame the clock gives no
-    time: such a frame cannot be placed outside the range, so it keeps its detections."""
-    times = camera_timing(timeline, video_id).times_s
+    time: such a frame cannot be placed outside the range, so it keeps its detections.
+    *times* are the file's frame times if the caller has them already (``camera_timing(...).times_s``)."""
+    if times is None:
+        times = camera_timing(timeline, video_id).times_s
     return tuple(map(int, np.flatnonzero(np.isnan(times) | ((times >= start_s) & (times < end_s)))))
 
 

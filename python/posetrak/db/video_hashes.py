@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import platform
 import sqlite3
+import threading
 
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, _connect
 from posetrak.db.video_indexes import FileState
@@ -123,7 +124,16 @@ def _note(state: FileState, sha256, expected):
         _store_failed(error)
 
 
-def verified_sha256(path, expected=None, cancelled=lambda: False, *, full=False) -> str:
+_file_locks: dict[str, threading.Lock] = {}
+_file_locks_guard = threading.Lock()
+
+
+def _file_lock(path) -> threading.Lock:
+    with _file_locks_guard:
+        return _file_locks.setdefault(os.path.normcase(os.path.abspath(path)), threading.Lock())
+
+
+def verified_sha256(path, expected=None, cancelled=lambda: False, *, full=False, progress=None) -> str:
     """The SHA-256 of a file's content; the caller compares it with *expected*.
 
     The file is not read if this computer noted a hash for its present path,
@@ -133,13 +143,16 @@ def verified_sha256(path, expected=None, cancelled=lambda: False, *, full=False)
 
     Raises as :func:`hash_file`.
     """
-    if not full and os.environ.get(FULL_CHECK_ENV, "") in ("", "0"):
-        if cancelled():
-            raise InterruptedError("File check cancelled")
-        noted = _noted_sha256(file_state(path))
-        if noted is not None and expected in (None, noted):
-            return noted
-    return hash_file(path, cancelled, expected=expected).sha256
+    # One thread at a time per file: a second caller (another decoder of the same video) waits for the first
+    # to note the hash, then finds it, instead of reading the whole file again.
+    with _file_lock(path):
+        if not full and os.environ.get(FULL_CHECK_ENV, "") in ("", "0"):
+            if cancelled():
+                raise InterruptedError("File check cancelled")
+            noted = _noted_sha256(file_state(path))
+            if noted is not None and expected in (None, noted):
+                return noted
+        return hash_file(path, cancelled, progress or (lambda done, total: None), expected=expected).sha256
 
 
 def hash_file(path, cancelled=lambda: False, progress=lambda done, total: None, *,

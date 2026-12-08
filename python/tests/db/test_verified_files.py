@@ -159,3 +159,23 @@ def test_the_test_suite_never_uses_the_users_store(video, monkeypatch):
     assert not verified_files_path().is_relative_to(Path.home() / ".posetrak")
     verified_sha256(video)
     assert notes() == [SHA]
+
+
+def test_two_threads_checking_one_file_read_it_once(video, reads, monkeypatch):
+    import threading
+    import time
+
+    real = video_hashes.hash_file
+
+    def slow(path, *args, **kwargs):
+        time.sleep(0.2)             # the second caller arrives while the first is still reading
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(video_hashes, "hash_file", slow)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(verified_sha256(video, SHA))) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == [SHA] * 3 and len(reads) == 1

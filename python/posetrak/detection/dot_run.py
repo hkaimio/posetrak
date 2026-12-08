@@ -18,6 +18,7 @@ from contextlib import closing
 from pathlib import Path
 
 from posetrak.db.db import open_session, resolve_id_prefix
+from posetrak.detection import step_log
 
 # The value of every dot option when it is not given; the command's defaults.
 DOT_DEFAULTS: dict[str, object] = {
@@ -171,7 +172,9 @@ class DotChecker:
 
     def __init__(self, session: sqlite3.Connection, session_path: str | Path, capture_id: str, sync_id: str,
                  start: float, end: float, cameras: Collection[str], options: Mapping[str, object] | None = None,
-                 *, run_id: str | None = None) -> None:
+                 *, run_id: str | None = None, reuse: "DotChecker | None" = None) -> None:
+        """*reuse*: an earlier checker of the same capture whose cameras' decoders (open, with their files
+        checked and frames decoded) this one takes over for a new range."""
         from posetrak.detection import dot_check
 
         self.session, self.session_path = session, str(session_path)
@@ -196,7 +199,13 @@ class DotChecker:
         # a camera of a run on a time map carries its id where the other timing has its label
         names = {r[0]: r[1] for r in session.execute("SELECT id, label FROM camera_instances")}
         self._cams = {names.get(c.camera_instance_id, c.label): c for c in self.pipeline.cameras}
-        self._videos: dict[str, tuple] = {}
+        self._videos: dict[str, list] = {}
+        # the frame lists and frame times of the timing: the same for every camera and range, made once
+        self._native, self._times = None, {}
+        if reuse is not None and reuse.pipeline._sync_config_id == self.pipeline._sync_config_id:
+            self._native, self._times = reuse._native, reuse._times
+        self._reuse = {} if reuse is None else {l: e[0]._decoder for l, e in reuse._videos.items() if e[0]._decoder}
+        self.on_file_check = None   # called with (camera label, share 0..1) while a video file's hash is read
 
     def labels_available(self) -> list[str]:
         return sorted(self._cams)
@@ -209,10 +218,40 @@ class DotChecker:
             cam = self._cams.get(label)
             if cam is None:
                 raise ValueError(f"{label}: no video in this capture and time range.")
-            video = dot_check.CheckVideo(self.session, self.pipeline, cam, self.config,
-                                         dot_check.cache_dir(self.session_path))
+            if self._native is None and self.pipeline._policy_job is not None:
+                from posetrak.db.seg_revisions import NativeMaskFrames
+                from posetrak.sync.policy_frames import PolicyFrames
+
+                policy = self.pipeline._policy_job.policy
+                self._native = NativeMaskFrames(PolicyFrames(policy), {v.video_id: v.ledger for v in policy.configuration.videos})
+            with step_log.step(label, "camera setup"):
+                video = dot_check.CheckVideo(self.session, self.pipeline, cam, self.config,
+                                             dot_check.cache_dir(self.session_path), self._reuse.pop(label, None),
+                                             self._native, self._times)
+            if video._decoder is not None:
+                video._decoder.on_check = self._file_progress(label)
             self._videos[label] = [video, None, self.config.detect_args(cam.camera_instance_id), None]
         return self._videos[label]
+
+    def _file_progress(self, label: str):
+        shown = [-1]
+
+        def progress(done: int, total: int) -> None:
+            percent = int(100 * done / max(total, 1))
+            if self.on_file_check is not None and percent != shown[0]:
+                shown[0] = percent
+                self.on_file_check(label, percent / 100)
+        return progress
+
+    def check_files(self, labels, cancelled=lambda: False, workers: int = 3) -> None:
+        """Check the cameras' video files at a time (:meth:`CheckVideo.verify_file`); a file already checked is
+        not read again. An error of one camera is raised after the others are done."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        videos = {label: self._entry(label)[0] for label in labels}
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(videos)))) as pool:
+            for job in [pool.submit(video.verify_file, cancelled) for video in videos.values()]:
+                job.result()
 
     def needs_background(self, label: str) -> bool:
         """Whether the settings use a background the camera does not have yet."""
@@ -287,7 +326,8 @@ class DotChecker:
             video, background, args = self._entry(label)[:3]
             background = None if self.needs_background(label) else background
         img = video.read(frame) if img is None else img
-        accepted, rejected = dot_check.detect(img, background, args)
+        with step_log.step(label, "detection", str(frame)):
+            accepted, rejected = dot_check.detect(img, background, args)
         return img, accepted, rejected
 
     def explain(self, label: str, frame: int, point: tuple[float, float], img=None, radius: float | None = None) -> dict:

@@ -55,6 +55,7 @@ from pathlib import Path
 from posetrak.db.db import _connect
 from posetrak.db.seg_revisions import newest_closed_revision, require_frame_identity, timing_identity
 import threading
+from posetrak.detection import step_log
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
@@ -259,14 +260,16 @@ def _compute_dot_background(frames: FrameSource, span: int, bg_sample_count: int
         _log.warning("%s: no frames sampled, dot detection for this camera will run without a background", name)
         return None
     if cover is None:
-        return compute_background(samples)
+        with step_log.step(name, "median", f"{len(samples)} samples"):
+            return compute_background(samples)
     unmasked = sum(c is None for c in covered)
     hidden = np.ones(samples[0].shape, bool)
     for c in covered:
         hidden &= False if c is None else c
     _log.info("%s: background from %d samples, %d without a mask; %.2f%% of pixels covered in every sample "
               "(no background there)", name, len(samples), unmasked, 100.0 * hidden.mean())
-    return compute_background(samples, covered)
+    with step_log.step(name, "median", f"{len(samples)} samples, masked"):
+        return compute_background(samples, covered)
 
 
 def process_camera(

@@ -298,6 +298,8 @@ def test_dimmed_pictures_say_what_is_awaited(window):
     assert view.busy_text == "Background 40 %"
     window._on_working("cam_B", "frame", -1.0)
     assert window.stage.views["cam_B"].busy_text == "Loading frame…"
+    window._on_working("cam_B", "file", 0.37)               # the video file's hash is being read
+    assert window.stage.views["cam_B"].busy_text == "Checking video file 37 %"
     FakeWorker.made[-1].picture.emit(picture(generation=window._generation))
     assert view.busy_text == "" and not view._spinner.isActive()
 
@@ -732,6 +734,9 @@ class StubChecker:
         self.config = SimpleNamespace(uses_background=lambda: True)
         self.calls = []
 
+    def check_files(self, labels):
+        self.calls.append("files")
+
     def needs_background(self, label):
         return not self.has
 
@@ -761,9 +766,9 @@ def test_worker_shows_the_frame_without_background_then_again_with_it_and_reuses
     worker.picture.connect(lambda p: got.append(p["background"]))
     worker._check_all(checker, 1.0, ["a"], 1)
     assert got == [False, True]                                   # at once without it, then with it
-    assert checker.calls == [("detect", False, False), "background", ("detect", True, True)]
+    assert checker.calls == ["files", ("detect", False, False), "background", ("detect", True, True)]
     worker._check_all(checker, 1.0, ["a"], 2)                     # the same frame and values: no work
-    assert got == [False, True, True] and len(checker.calls) == 3
+    assert got == [False, True, True] and checker.calls[4:] == ["files"]
     worker._version += 1                                          # a changed value re-detects on the held frame
     worker._check_all(checker, 1.0, ["a"], 3)
     assert checker.calls[-1] == ("detect", True, False)

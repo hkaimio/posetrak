@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -28,6 +29,7 @@ import cv2
 import numpy as np
 
 from app.pose.db_cache import decode_dot_candidates
+from posetrak.detection import step_log
 from posetrak.detection.dot_blob_detector import BlobCandidate, RejectedBlob, detect_blobs
 from posetrak.detection.marker_pipeline import (
     DotDetectionConfig, FrameSource, MarkerCameraInfo, MarkerDetectionPipeline, _compute_dot_background,
@@ -52,7 +54,12 @@ class CheckVideo:
     """One camera's frames and background, as a run of *pipeline*'s settings reads them."""
 
     def __init__(self, session: sqlite3.Connection, pipeline: MarkerDetectionPipeline, cam: MarkerCameraInfo,
-                 config: DotDetectionConfig, cache: Path | None) -> None:
+                 config: DotDetectionConfig, cache: Path | None, decoder=None, native=None, times=None) -> None:
+        """*decoder*: the decoder of an earlier :class:`CheckVideo` of the same file, kept open with its
+        verified file and decoded frames when only the range changed. *native*: ``native_mask_frames`` of the
+        pipeline's timing, which every camera of a checker shares (loading it reads all cameras' frame lists).
+        *times*: a dict shared by a checker's cameras, which holds each file's frame times (the same for every
+        range of one timing) once they are worked out."""
         self.session, self.cam, self.config, self.cache = session, cam, config, cache
         self.pipeline = pipeline
         job = pipeline._policy_job
@@ -65,17 +72,32 @@ class CheckVideo:
             from app.setup.review_frame_reader import ReviewDecoder
             from posetrak.db.seg_revisions import native_mask_frames
             from posetrak.detection.policy_markers import _frames_in_range
-            from posetrak.sync.policy_frames import PolicyFrames
+            from posetrak.sync.policy_frames import camera_timing
             from posetrak.sync.time_map import TimeMap
 
-            native = native_mask_frames(session, pipeline._sync_config_id)
+            native = native or native_mask_frames(session, pipeline._sync_config_id)
             if native is None:
                 raise ValueError("Checking single frames of a chaptered recording is not supported.")
-            self._decoder = ReviewDecoder(cam.file_path, native.ledgers[cam.shot_video_id])
-            self._ordinals = _frames_in_range(TimeMap.from_snapshot(job.policy.configuration),
-                                              cam.shot_video_id, pipeline._time_start_s, pipeline._time_end_s)
-            self._timing = PolicyFrames(job.policy)
+            ledger = native.ledgers[cam.shot_video_id]
+            if decoder is not None and decoder.path == Path(cam.file_path) and decoder.ledger == ledger:
+                self._decoder = decoder
+            else:
+                self._decoder = ReviewDecoder(cam.file_path, ledger)
+            self._decoder.label = cam.label
+            timeline = TimeMap.from_snapshot(job.policy.configuration)
+            shared = {} if times is None else times
+            if cam.shot_video_id not in shared:
+                with step_log.step(cam.label, "frame times"):
+                    shared[cam.shot_video_id] = camera_timing(timeline, cam.shot_video_id).times_s
+            self._ordinals = _frames_in_range(timeline, cam.shot_video_id, pipeline._time_start_s,
+                                              pipeline._time_end_s, shared[cam.shot_video_id])
+            self._timing = native.timing
             self._keyframes = stored_keyframes(session, cam.shot_video_id, len(native.ledgers[cam.shot_video_id].frames))
+
+    def verify_file(self, cancelled=lambda: False) -> None:
+        """Check the video file against the timing's ledger now (once; reading a frame does not repeat it)."""
+        if self._decoder is not None:
+            self._decoder.verify(cancelled)
 
     def frame_at(self, time_s: float) -> int:
         timing = self.pipeline._sync_table if self._decoder is None else self._timing
@@ -160,15 +182,23 @@ class CheckVideo:
             def cover(frame, shape):
                 return _subject_cover(session, cfg, self.cam.shot_video_id, frame, shape)
         every = (lambda step: reporting(frames(step))) if wanted is None else frames
-        background = _compute_dot_background(every, span, cfg.bg_sample_count, self.cam.label, cover, sampled)
+        with step_log.step(self.cam.label, "background total"):
+            background = _compute_dot_background(every, span, cfg.bg_sample_count, self.cam.label, cover, sampled)
         if path is not None and background is not None:
             path.parent.mkdir(exist_ok=True)
             cv2.imencode(".png", background)[1].tofile(path)
         return background
 
     def _read_all(self, wanted):
-        for ordinal in wanted:
-            yield ordinal, self._decoder.read(ordinal)
+        spent = 0.0
+        try:
+            for ordinal in wanted:
+                start = time.perf_counter()
+                img = self._decoder.read(ordinal)
+                spent += time.perf_counter() - start
+                yield ordinal, img
+        finally:
+            step_log.write(self.cam.label, "background samples", spent, f"{len(wanted)} frames")
 
 
 def detect(img: np.ndarray, background: np.ndarray | None, args: dict) -> tuple[list[BlobCandidate], list[RejectedBlob]]:

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QScro
 
 from app.setup.job_runner import BackgroundJob
 from posetrak.db.db import open_session
+from posetrak.detection import step_log
 from posetrak.detection.dot_run import DotChecker, build_dot_pipeline, resolve_camera
 
 PICTURE_WIDTH = 1920                    # widest image kept for a picture; the detector reads the full frame
@@ -236,7 +237,7 @@ class DotCheckWorker(QThread):
         session_path, capture_id, sync_id, start, end, cameras, options, run_id = self._args
         session = open_session(Path(session_path))
         try:
-            checker = None
+            checker = previous = None
             self._version = 0
             while True:
                 batch = [self._requests.get()]
@@ -253,13 +254,21 @@ class DotCheckWorker(QThread):
                                     start, end, sorted(cameras)) and run_id is None:
                                 checker.set_options(options)       # videos, decoded frames and backgrounds stay
                             else:
-                                checker, self._frames, self._results = None, {}, {}
+                                # a new range or cameras: what depends on them is made again; the open
+                                # decoders with their checked files and decoded frames are the new checker's
+                                previous = checker if run_id is None else None
+                                checker, self._results = None, {}
+                                if previous is None:
+                                    self._frames = {}
                             start, end, cameras = new_start, new_end, new_cameras
                             continue
                         if checker is None:
                             self.busy.emit("Preparing")
-                            checker = DotChecker(session, session_path, capture_id, sync_id, start, end, cameras,
-                                                 options, run_id=run_id)
+                            with step_log.step("", "checker build", f"{start:g}-{end:g} s"):
+                                checker = DotChecker(session, session_path, capture_id, sync_id, start, end,
+                                                     cameras, options, run_id=run_id, reuse=previous)
+                            previous = None
+                            checker.on_file_check = lambda label, share: self.working.emit(label, "file", share)
                         if request[0] == "check":
                             self._check_all(checker, request[1], request[2], request[3])
                         else:
@@ -285,6 +294,7 @@ class DotCheckWorker(QThread):
     def _check_all(self, checker: DotChecker, time_s: float, cameras: list[str], generation: int) -> None:
         """The frames first, the large camera first and without a background that is not made yet (its picture is
         marked); then the missing backgrounds, all cameras at a time, each followed by its camera's picture again."""
+        checker.check_files(cameras)        # each video file once (the checker keeps it), the cameras at a time
         for label in cameras:
             if self._superseded():
                 return
@@ -315,9 +325,10 @@ class DotCheckWorker(QThread):
         img, accepted, rejected = checker.detect(label, frame, img, wait_for_background)
         self._frames[label] = (frame, img)
         height, width = img.shape[:2]
-        shown = QImage(np.ascontiguousarray(img).data, width, height, 3 * width, QImage.Format_BGR888)
-        if width > PICTURE_WIDTH:
-            shown = shown.scaledToWidth(PICTURE_WIDTH, Qt.SmoothTransformation)
+        with step_log.step(label, "picture"):
+            shown = QImage(np.ascontiguousarray(img).data, width, height, 3 * width, QImage.Format_BGR888)
+            if width > PICTURE_WIDTH:
+                shown = shown.scaledToWidth(PICTURE_WIDTH, Qt.SmoothTransformation)
         picture = {
             "label": label, "frame": frame, "time": time_s, "size": (width, height), "image": shown.copy(),
             "generation": generation, "background": has_background or not checker.config.uses_background(),

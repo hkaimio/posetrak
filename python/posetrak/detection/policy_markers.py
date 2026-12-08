@@ -20,11 +20,13 @@ from posetrak.analysis.decoder_configuration import (
     require_decoder_configuration,
 )
 from posetrak.db.db import _connect
+from posetrak.db.video_indexes import stored_keyframes
 from posetrak.db.detection_producers import DetectionProducerRepository, MarkerJob
 from posetrak.detection.marker_pipeline import (
     DotDetectionConfig,
     FrameSource,
     MarkerCameraInfo,
+    background_sample_frames,
     dot_run_record,
     process_camera,
     _DetectorSpec,
@@ -76,6 +78,23 @@ def native_frames(source, index, ordinals, origin: int, *, own_opencv_pool=True)
             for frame in frames:
                 yield frame.reference.ordinal, frame.image.bgr()
     return every
+
+
+def native_samples(source, index, wanted, *, own_opencv_pool=True):
+    """The frames *wanted*, each run of consecutive ordinals read from the key frame before it
+    instead of in one pass over the range: a background sample costs the decoding from there."""
+    def read():
+        groups = [[wanted[0]]] if wanted else []
+        for ordinal in wanted[1:]:
+            if ordinal == groups[-1][-1] + 1:
+                groups[-1].append(ordinal)
+            else:
+                groups.append([ordinal])
+        for group in groups:
+            with closing(source.selected(index, group, own_opencv_pool=own_opencv_pool, seek_lead=0)) as frames:
+                for frame in frames:
+                    yield frame.reference.ordinal, frame.image.bgr()
+    return read
 
 
 # Share of the machine's decoder thread budget per video that is detected at the same time.
@@ -240,6 +259,12 @@ def run_native_markers(
             origin = -global_first.get(video.video_id, 0) if recording else ordinals[0]
             total = sum((o - origin) % settings.frame_step == 0 for o in ordinals)
 
+            samples = None
+            if not recording and video.camera_id in settings.dot_cameras and settings.dot_config.uses_background():
+                keyframes = stored_keyframes(connection, video.video_id, len(index.identities))
+                samples = native_samples(source, index, background_sample_frames(
+                    ordinals, keyframes, settings.dot_config.bg_sample_count), own_opencv_pool=own_opencv_pool)
+
             def detect(conn, stopped, on_progress):
                 return process_camera(
                     conn, own_detector(own_opencv_pool), run,
@@ -248,7 +273,7 @@ def run_native_markers(
                     list(settings.marker_ids), settings.frame_step, stopped,
                     video.camera_id in settings.dot_cameras, settings.dot_config,
                     native_frames(source, index, ordinals, origin, own_opencv_pool=own_opencv_pool),
-                    ordinals[-1] + 1 - ordinals[0], total, on_progress,
+                    ordinals[-1] + 1 - ordinals[0], total, on_progress, samples,
                 )
             return video.camera_id, total, detect
 

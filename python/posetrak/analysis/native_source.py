@@ -203,9 +203,10 @@ class NativeSource:
                       if why else "frame list stored for next time")
         return index
 
-    def selected(self, index, ordinals, *, own_opencv_pool=True):
+    def selected(self, index, ordinals, *, own_opencv_pool=True, seek_lead=_SEEK_LEAD):
         """The frames of *ordinals* in ascending order. *own_opencv_pool* is that of
-        :class:`~posetrak.analysis.native_video.VideoFrames`."""
+        :class:`~posetrak.analysis.native_video.VideoFrames`. The read starts at the key frame before
+        ordinal (first wanted - *seek_lead*); a lead of 0 starts at the one that frame needs."""
         if not isinstance(index, NativeIndex) or index.video_id != self.video_id:
             raise NativeSourceError(
                 "Native index belongs to another video", "source_mismatch"
@@ -228,11 +229,11 @@ class NativeSource:
             return
         targets = set(wanted)
         rows = index.identities
-        if wanted[0] > _SEEK_LEAD and all(a.pts_segment == b.pts_segment and a.pts < b.pts
+        if wanted[0] > seek_lead and all(a.pts_segment == b.pts_segment and a.pts < b.pts
                              for a, b in zip(rows, rows[1:])):
             yielded = False
             try:
-                resume = rows, wanted[0] - _SEEK_LEAD, wanted[0]
+                resume = rows, wanted[0] - seek_lead, wanted[0]
                 for frame in self._matching(index, targets, resume, own_opencv_pool):
                     yielded = True
                     yield frame

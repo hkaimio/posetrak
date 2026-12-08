@@ -336,3 +336,15 @@ def load_index(session, video_id) -> StoredIndex | None:
     if len(frames) != row[15] or payload != row[16] or index.identity(payload) != row[0]:
         raise IndexStorageError("Stored index rows do not match their digest")
     return StoredIndex(index, FileState(row[17], row[18], row[19], row[20]))
+
+
+def stored_keyframes(session, video_id, frame_count):
+    """Ordinals of the key frames of a capture video's stored index, or None when the video has no
+    index or its index does not list *frame_count* frames (it describes another reading of the file)."""
+    row = session.execute(
+        "SELECT c.index_id, i.frame_count FROM capture_video_indexes c "
+        "JOIN video_stream_indexes i ON i.id=c.index_id WHERE c.capture_video_id=?", (video_id,)).fetchone()
+    if row is None or row[1] != frame_count:
+        return None
+    return frozenset(r[0] for r in session.execute(
+        "SELECT ordinal FROM video_index_frames WHERE index_id=? AND is_keyframe=1", (row[0],)))

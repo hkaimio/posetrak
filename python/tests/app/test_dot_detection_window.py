@@ -716,10 +716,13 @@ class StubChecker:
     def needs_background(self, label):
         return not self.has
 
-    def build_background(self, label, progress=None):
+    def build_backgrounds(self, labels, progress=None, done=None, cancelled=lambda: False):
         self.calls.append("background")
-        progress(0.5)
+        for label in labels:
+            progress(label, 0.5)
         self.has = True
+        for label in labels:
+            done(label)
 
     def frame_number(self, label, time_s):
         return 12
@@ -745,3 +748,14 @@ def test_worker_shows_the_frame_without_background_then_again_with_it_and_reuses
     worker._version += 1                                          # a changed value re-detects on the held frame
     worker._check_all(checker, 1.0, ["a"], 3)
     assert checker.calls[-1] == ("detect", True, False)
+
+
+def test_worker_reports_each_cameras_background_progress_on_its_own(qapp):
+    from app.pose.dot_detection import DotCheckWorker
+
+    worker, checker, seen = DotCheckWorker("x", "c", "s", 0.0, 1.0, ["a", "b"]), StubChecker(), []
+    worker._version = 0
+    worker.working.connect(lambda label, what, share: seen.append((label, what, share)) if what == "background" else None)
+    worker._check_all(checker, 1.0, ["a", "b"], 1)
+    assert [x for x in seen if x[2] == 0.5] == [("a", "background", 0.5), ("b", "background", 0.5)]
+    assert checker.calls.count("background") == 1                 # one build for both cameras

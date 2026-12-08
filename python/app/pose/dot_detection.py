@@ -284,18 +284,19 @@ class DotCheckWorker(QThread):
 
     def _check_all(self, checker: DotChecker, time_s: float, cameras: list[str], generation: int) -> None:
         """The frames first, the large camera first and without a background that is not made yet (its picture is
-        marked); then the missing backgrounds, each followed by its camera's picture again."""
+        marked); then the missing backgrounds, all cameras at a time, each followed by its camera's picture again."""
         for label in cameras:
             if self._superseded():
                 return
             self._check(checker, label, time_s, generation, wait_for_background=False)
-        for label in cameras:
-            if self._superseded() or not checker.needs_background(label):
-                continue
-            self.working.emit(label, "background", 0.0)
-            self.busy.emit(f"Background of {label}")
-            checker.build_background(label, lambda share, label=label: self.working.emit(label, "background", share))
-            self._check(checker, label, time_s, generation)
+        missing = [label for label in cameras if checker.needs_background(label)]
+        if missing and not self._superseded():
+            for label in missing:
+                self.working.emit(label, "background", 0.0)
+            self.busy.emit("Backgrounds of " + ", ".join(missing))
+            checker.build_backgrounds(
+                missing, lambda label, share: self.working.emit(label, "background", share),
+                lambda label: self._check(checker, label, time_s, generation), self._superseded)
         self.working.emit("", "", -1.0)
 
     def _check(self, checker: DotChecker, label: str, time_s: float, generation: int,

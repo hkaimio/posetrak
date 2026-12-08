@@ -25,10 +25,12 @@
 # That frame fixes the difference between the hands but not the absolute position: with the left points moved to its
 # result, the left hand tracked 8 degrees more ulnar and its dots fitted worse, so the left values stay.
 #
-# The shoulder, upper-arm and forearm points are not mirror images: along the bone the right ones lie 50 mm further
-# toward the hand than the left ones, laterally they differ by up to 23 mm. Moving them to the mirrored values,
-# with the along-bone position taken from the measured keypoint distances, made the right elbow and shoulder fit
-# worse, so they are left as calibrated.
+# Arm points (shoulder, upper arm, forearm): also mirror images, for the same reason. Values calibrated on the right
+# arm alone lay 35-50 mm further along the bone than the left ones, which makes the model's arm-keypoint to
+# wrist-keypoint distance 48 mm shorter on the right (505 mm, against 553 on the left and 552 measured), so the
+# filter stretches the arm until the elbow sits at its straight limit. The local frames of the left and right
+# shoulder, upper arm, forearm and hand are mirror images (diag(-1, 1, 1) within 0.003), so the left values are
+# used with x negated. The dot placements of the right arm must be refitted after a change of these points.
 #
 # ToeBase is the ball of the foot, where the toe joint is, so it is bound to the foot and not to the toe: bound to the
 # toe it moves with the toe's rotation, which leaves the foot with the ankle keypoint alone and lets the toe joint
@@ -89,13 +91,13 @@ markers:
   offset: [-0.0, 0.038, 0.0114]
 - name: RightShoulder
   parent: shoulder.R
-  offset: [-0.0159, 0.0285, 0.0118]
+  offset: [-0.0087, -0.0229, 0.0277]
 - name: RightArm
   parent: upper_arm.R
-  offset: [0.0106, 0.0066, 0.0074]
+  offset: [0.0039, -0.0412, 0.0123]
 - name: RightForeArm
   parent: forearm.R
-  offset: [0.0066, 0.0287, -0.0279]
+  offset: [-0.006, -0.0229, -0.0052]
 - name: RightHand
   parent: hand.R
   offset: [0.0035, -0.002, 0.0138]

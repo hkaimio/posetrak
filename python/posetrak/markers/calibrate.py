@@ -45,6 +45,9 @@ MAX_SPREAD_M = 0.03      # a track this loose in a bone's frame is not rigid on 
 MAX_ANCHOR_DIST_M = 0.12  # nor a slot this far from where it is expected, unless the slot gives its own reach
 MAX_NOMINAL_DIST_M = 0.08  # the same when the slot has a full placement on the reference body
 MIN_VISIBLE_COSINE = -0.2  # a camera this far behind the way a marker faces cannot have seen it
+# Windows overlap by half and look at every sixth frame of every camera: the masks of one window are
+# the next one's too, so keep enough (about 130 kB each) for two windows of six cameras.
+MASK_CACHE_FRAMES = 1024
 MAX_VIOLATIONS = 0.5       # a track seen mostly from behind its normal is not that slot
 
 
@@ -118,13 +121,29 @@ def open_context(
             (shot_id,),
         )
     }
-    masks = SubjectMasks(conn, seg_run_id, mask_label, mask_margin_px, native) if seg_run_id else _AnyMask()
+    masks = SubjectMasks(conn, seg_run_id, mask_label, mask_margin_px, native, cache_size=MASK_CACHE_FRAMES) if seg_run_id else _AnyMask()
     pose = BodyPose(conn, tracking_run_id)
     bones, frames = rest_bones(pose.layout, pose.layout.decode_state_blob(pose._blobs[0]))
     return CalibrationContext(
         conn, shot_id, detection_run_id, states, sync_table, svid_by_cam, masks, pose, slots_of(modules),
         bones, frames,
     )
+
+
+_worker_ctx: CalibrationContext | None = None
+
+
+def _init_worker(path: str, args: tuple) -> None:
+    from pathlib import Path
+    from posetrak.db.db import open_session
+    global _worker_ctx
+    conn = open_session(Path(path))
+    conn.row_factory = sqlite3.Row
+    _worker_ctx = open_context(conn, *args)
+
+
+def _worker_window(span: tuple[float, float]) -> list[GroupTrack]:
+    return window_tracks(_worker_ctx, *span)
 
 
 def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples: int = 30) -> list[GroupTrack]:
@@ -398,7 +417,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
                   mask_label: int | None = None, parent_set: str | None = None, include_locked: bool = False,
                   name: str | None = None, window_s: float = 6.0, stride_s: float = 3.0,
                   progress: Callable[[int, int], None] | None = None,
-                  cancelled: Callable[[], bool] | None = None) -> tuple[str, list[dict]]:
+                  cancelled: Callable[[], bool] | None = None, workers: int = 4) -> tuple[str, list[dict]]:
     """Find where the subject's markers sit on its skeleton and store the result as a placement set.
 
     The dot tracklets of each window are grouped into markers, tested against the slots of
@@ -408,6 +427,10 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
 
     Returns the set's id and a report row per slot (``slot``, ``bone``, ``samples``, ``windows``,
     ``spread_mm``, ``confidence``, ``note``) followed by one per unplaced cluster.
+
+    The windows are independent and take nearly all the time, so with a session file and
+    *workers* > 1 they are worked on by that many processes (each with a connection of its own);
+    the result does not depend on the number.
 
     *progress* is called with (windows done, windows in all) before the first window and after each;
     *cancelled* is asked before each window and before the slots are matched, and a true answer raises
@@ -454,12 +477,32 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     ctx = open_context(conn, capture, detection_run, pose_run, seg_run, mask_label or 0, modules)
     spans = windows(t0, t1, window_s, stride_s)
     tracks = []
-    for done, (t0_, t1_) in enumerate(spans):
-        if progress:
-            progress(done, len(spans))
-        if cancelled and cancelled():
-            raise Cancelled()
-        tracks += window_tracks(ctx, t0_, t1_)
+    path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+    workers = min(workers, len(spans))
+    if workers > 1 and path:
+        from concurrent.futures import ProcessPoolExecutor
+        import multiprocessing
+        args = (capture, detection_run, pose_run, seg_run, mask_label or 0, modules)
+        with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), initializer=_init_worker,
+                                 initargs=(path, args)) as pool:
+            futures = [pool.submit(_worker_window, span) for span in spans]
+            try:
+                for done, future in enumerate(futures):
+                    if progress:
+                        progress(done, len(spans))
+                    if cancelled and cancelled():
+                        raise Cancelled()
+                    tracks += future.result()
+            finally:
+                for future in futures:
+                    future.cancel()
+    else:
+        for done, (t0_, t1_) in enumerate(spans):
+            if progress:
+                progress(done, len(spans))
+            if cancelled and cancelled():
+                raise Cancelled()
+            tracks += window_tracks(ctx, t0_, t1_)
     if progress:
         progress(len(spans), len(spans))
     if cancelled and cancelled():

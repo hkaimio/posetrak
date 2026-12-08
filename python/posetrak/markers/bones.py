@@ -54,6 +54,18 @@ class BodyPose:
             self._cache[i] = self.layout.compute_joint_transforms(self.layout.decode_state_blob(self._blobs[i]))
         return self._cache[i]
 
+    def inverse_frames(self, t: float) -> dict[str, np.ndarray] | None:
+        """The inverses of :meth:`joint_frames` (world to joint), worked out once per state."""
+        frames = self.joint_frames(t)
+        if frames is None:
+            return None
+        cache = self.__dict__.setdefault("_inverse_cache", {})
+        key = id(frames)
+        if key not in cache:
+            # the frames are kept beside their inverses so the id stays theirs
+            cache[key] = (frames, {name: np.linalg.inv(F) for name, F in frames.items()})
+        return cache[key][1]
+
 
 def marker_observations(
     members: list[tuple[str, int]], tracklets_by_cam: dict, sync_table, svid_by_cam: dict,
@@ -166,14 +178,16 @@ class BoneFit:
 
 def fit_bones(times: np.ndarray, points: np.ndarray, pose: BodyPose, joints: list[str] | None = None) -> list[BoneFit]:
     """For every candidate bone, the marker's track in the bone's frame. Best (least spread) first."""
-    frames = [(t, X, pose.joint_frames(t)) for t, X in zip(times, points)]
+    inverse = getattr(pose, "inverse_frames", None) or (
+        lambda t: None if (F := pose.joint_frames(t)) is None else {n: np.linalg.inv(M) for n, M in F.items()})
+    frames = [(t, X, inverse(t)) for t, X in zip(times, points)]
     frames = [(t, X, F) for t, X, F in frames if F is not None]
     if len(frames) < 3:
         return []
     names = joints or sorted(frames[0][2])
     fits = []
     for name in names:
-        local = np.array([(np.linalg.inv(F[name]) @ np.append(X, 1.0))[:3] for _, X, F in frames if name in F])
+        local = np.array([(F[name] @ np.append(X, 1.0))[:3] for _, X, F in frames if name in F])
         if len(local) < 3:
             continue
         mean = local.mean(axis=0)

@@ -48,16 +48,31 @@ def count_shared_frames(frames_a: dict, frames_b: dict, sync_table, svid_a: str,
     return n
 
 
+def partner_frames(frames_a, sync_table, svid_a: str, svid_b: str) -> dict[int, int | None]:
+    """{frame of camera A: frame of camera B at that time (None if there is none)} for the given frames.
+    One tracklet pair needs this for every frame it has; the frames are few and the pairs many."""
+    out = {}
+    for vf_a in frames_a:
+        t = sync_table.frame_to_global_time(vf_a, svid_a)
+        out[vf_a] = None if t is None else sync_table.lookup(t, svid_b)
+    return out
+
+
 def pairwise_stats(
     frames_a: dict[int, tuple[float, float]], frames_b: dict[int, tuple[float, float]],
     sync_table, svid_a: str, svid_b: str, state_a, state_b, min_shared: int,
+    partner: dict[int, int | None] | None = None,
 ) -> dict | None:
+    """Reprojection statistics of two tracklets over the frames both have. *partner* maps a
+    frame of camera A to the frame of camera B at the same time (:func:`partner_frames`); it
+    is worked out from the sync table when not given."""
     shared_a, shared_b = [], []
     for vf_a, xy in frames_a.items():
-        t = sync_table.frame_to_global_time(vf_a, svid_a)
-        if t is None:
-            continue
-        vf_b = sync_table.lookup(t, svid_b)
+        if partner is not None:
+            vf_b = partner.get(vf_a)
+        else:
+            t = sync_table.frame_to_global_time(vf_a, svid_a)
+            vf_b = None if t is None else sync_table.lookup(t, svid_b)
         if vf_b is None or vf_b not in frames_b:
             continue
         shared_a.append(xy)
@@ -172,11 +187,14 @@ def build_groups(
     pair_stats: dict[tuple, dict] = {}
     for i, cam_a in enumerate(cam_ids):
         for cam_b in cam_ids[i + 1:]:
+            partner = partner_frames(
+                {f for frames in tracklets_by_cam[cam_a].values() for f in frames}, sync_table,
+                svid_by_cam[cam_a], svid_by_cam[cam_b])
             for tid_a, frames_a in tracklets_by_cam[cam_a].items():
                 for tid_b, frames_b in tracklets_by_cam[cam_b].items():
                     stats = pairwise_stats(
                         frames_a, frames_b, sync_table, svid_by_cam[cam_a], svid_by_cam[cam_b],
-                        states[cam_a], states[cam_b], min_shared,
+                        states[cam_a], states[cam_b], min_shared, partner,
                     )
                     if stats is not None:
                         key = tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)]))

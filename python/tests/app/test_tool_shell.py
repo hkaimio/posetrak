@@ -99,17 +99,16 @@ def test_zooming_out_past_the_whole_picture_fits(qapp):
     assert v.view is None
 
 
-def test_hover_and_click_report_the_area_in_picture_pixels(qapp):
+def test_hover_reports_the_area_in_picture_pixels_and_a_click_does_not_pin(qapp):
     v = ts.ImageView("a")
     v.resize(320, 180)                                  # scale 0.5
     v.set_image(picture())
     got = []
     v.hovered.connect(lambda *a: got.append(("hover", *a)))
-    v.pinned.connect(lambda *a: got.append(("pin", *a)))
     QTest.mouseMove(v, QPoint(160, 90))
     QTest.mouseClick(v, Qt.LeftButton, Qt.NoModifier, QPoint(160, 90))
-    assert got[-1] == ("pin", pytest.approx(320.0), pytest.approx(180.0), pytest.approx(24.0))
-    assert any(g[0] == "hover" for g in got)
+    assert got[-1] == ("hover", pytest.approx(320.0), pytest.approx(180.0), pytest.approx(24.0))
+    assert not hasattr(v, "pinned")
 
 
 # --- bands, progress, legend ---------------------------------------------------------------------------

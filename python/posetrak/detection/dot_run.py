@@ -200,7 +200,8 @@ class DotChecker:
     def labels_available(self) -> list[str]:
         return sorted(self._cams)
 
-    def _video(self, label: str):
+    def _entry(self, label: str) -> list:
+        """[video, background, detect arguments, key of the background held]; opening a video makes no background."""
         from posetrak.detection import dot_check
 
         if label not in self._videos:
@@ -209,24 +210,56 @@ class DotChecker:
                 raise ValueError(f"{label}: no video in this capture and time range.")
             video = dot_check.CheckVideo(self.session, self.pipeline, cam, self.config,
                                          dot_check.cache_dir(self.session_path))
-            self._videos[label] = (video, video.background(), self.config.detect_args(cam.camera_instance_id))
+            self._videos[label] = [video, None, self.config.detect_args(cam.camera_instance_id), None]
         return self._videos[label]
 
-    def ready(self, label: str) -> bool:
-        """Whether the camera's video reader and background have been made (the background is the slow part)."""
-        return label in self._videos
+    def needs_background(self, label: str) -> bool:
+        """Whether the settings use a background the camera does not have yet."""
+        entry = self._entry(label)
+        key = entry[0].background_key()
+        return key is not None and key != entry[3]
+
+    def build_background(self, label: str, progress=None) -> None:
+        """Make (or load from the cache) the camera's background for the current settings."""
+        entry = self._entry(label)
+        key = entry[0].background_key()
+        entry[1], entry[3] = (entry[0].background(progress) if key is not None else None), key
+
+    def _video(self, label: str):
+        if self.needs_background(label):
+            self.build_background(label)
+        return tuple(self._entry(label)[:3])
+
+    def set_options(self, options: Mapping[str, object]) -> None:
+        """Change the settings of the same range and cameras: videos and the backgrounds the new settings
+        still agree with are kept."""
+        arguments = dot_arguments(self.session, {**DOT_DEFAULTS, **options})
+        for name, value in arguments.items():
+            if name == "dot_mask_seg_run":
+                self.pipeline._dot_mask_revision = self.pipeline._check_mask_run(value) if value else None
+            if hasattr(self.pipeline, "_" + name):
+                setattr(self.pipeline, "_" + name, value)
+        self.config = self.pipeline._dot_config()
+        for label, entry in self._videos.items():
+            entry[0].config = self.config
+            entry[2] = self.config.detect_args(self._cams[label].camera_instance_id)
 
     def frame_number(self, label: str, time_s: float) -> int:
-        return self._video(label)[0].frame_at(time_s)
+        return self._entry(label)[0].frame_at(time_s)
 
     def read(self, label: str, frame: int):
-        return self._video(label)[0].read(frame)
+        return self._entry(label)[0].read(frame)
 
-    def detect(self, label: str, frame: int, img=None):
-        """``(image, accepted candidates, rejected blobs)`` of a frame."""
+    def detect(self, label: str, frame: int, img=None, wait_for_background: bool = True):
+        """``(image, accepted candidates, rejected blobs)`` of a frame. Without *wait_for_background* a background
+        not made yet is left out, as if the settings used none."""
         from posetrak.detection import dot_check
 
-        video, background, args = self._video(label)
+        if wait_for_background:
+            video, background, args = self._video(label)
+        else:
+            video, background, args = self._entry(label)[:3]
+            background = None if self.needs_background(label) else background
         img = video.read(frame) if img is None else img
         accepted, rejected = dot_check.detect(img, background, args)
         return img, accepted, rejected

@@ -102,18 +102,37 @@ class CheckVideo:
                     yield o, self._decoder.read(o)
         return every, ordinals[-1] + 1 - ordinals[0]
 
-    def background(self) -> np.ndarray | None:
-        """The background of the settings, from the cache if it holds it; None if they use none."""
+    def background_key(self) -> list | None:
+        """What the background depends on (None: the settings use none); equal keys give the same background."""
+        cfg = self.config
+        if not cfg.uses_background():
+            return None
+        stat = Path(self.cam.file_path).stat() if Path(self.cam.file_path).is_file() else None
+        return [self.cam.shot_video_id, self.cam.file_path, stat and stat.st_size, stat and stat.st_mtime_ns,
+                self._ordinals[0], self._ordinals[-1], len(self._ordinals), cfg.bg_sample_count,
+                cfg.mask_seg_run, cfg.mask_revision, cfg.mask_margin_px if cfg.mask_seg_run else None]
+
+    def background(self, progress=None) -> np.ndarray | None:
+        """The background of the settings, from the cache if it holds it; None if they use none.
+        *progress*, if given, is called with the share (0..1) of the sample frames read."""
         cfg = self.config
         if not cfg.uses_background():
             return None
         frames, span = self._frames()
+        if progress is not None:
+            base = frames
+
+            def frames(step):
+                stream = base(step)
+                try:
+                    for done, item in enumerate(stream, 1):
+                        progress(min(done / max(cfg.bg_sample_count, 1), 1.0))
+                        yield item
+                finally:
+                    stream.close()
         path = None
         if self.cache is not None and Path(self.cam.file_path).is_file():
-            stat = Path(self.cam.file_path).stat()
-            key = [self.cam.shot_video_id, self.cam.file_path, stat.st_size, stat.st_mtime_ns,
-                   self._ordinals[0], self._ordinals[-1], len(self._ordinals), cfg.bg_sample_count,
-                   cfg.mask_seg_run, cfg.mask_revision, cfg.mask_margin_px if cfg.mask_seg_run else None]
+            key = self.background_key()
             path = self.cache / f"{hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24]}.png"
             if path.exists():
                 return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_GRAYSCALE)

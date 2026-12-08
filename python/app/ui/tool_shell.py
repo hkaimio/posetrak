@@ -17,13 +17,16 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -332,10 +335,11 @@ class _StripCanvas(QWidget):
 class ImageView(QWidget):
     """One camera's picture, aspect-fitted without margins: the wheel zooms at the cursor, a drag pans, a double
     click fits again; the zoom stays when the picture is replaced. The pointer carries the area query circle;
-    moving over the picture emits ``hovered``, a click ``pinned`` (both in picture pixels with the radius)."""
+    moving over the picture emits ``hovered`` (picture pixels with the radius). A click gives the picture the
+    keyboard focus, so arrow keys reach the window and not a field that was being edited. While *busy_text* is set
+    the picture is dimmed and the text is drawn over it beside a spinner."""
 
     hovered = Signal(float, float, float)
-    pinned = Signal(float, float, float)
     picked = Signal()
     view_changed = Signal()
 
@@ -347,6 +351,12 @@ class ImageView(QWidget):
         self.progress: float | None = None          # share 0..1 of this camera's work; None: no bar
         self.override = False                       # the camera's settings differ from All cameras
         self.dimmed = False                         # the picture is stale until its result arrives
+        self.busy_text = ""                         # what is being waited for, drawn over the picture
+        self._spin = 0
+        self._spinner = QTimer(self)
+        self._spinner.setInterval(90)
+        self._spinner.timeout.connect(self._spun)
+        self.setFocusPolicy(Qt.ClickFocus)
         self.overlay: Callable[[QPainter, Callable[[float, float], QPointF]], None] | None = None
         self._cursor: QPointF | None = None
         self._press: QPointF | None = None
@@ -405,8 +415,22 @@ class ImageView(QWidget):
     def mouseDoubleClickEvent(self, _e) -> None:
         self.fit()
 
+    def set_busy(self, text: str) -> None:
+        """Show *text* with a spinner over the (dimmed) picture; an empty text removes both."""
+        self.busy_text = text
+        if text and not self._spinner.isActive():
+            self._spinner.start()
+        elif not text:
+            self._spinner.stop()
+        self.update()
+
+    def _spun(self) -> None:
+        self._spin = (self._spin + 30) % 360
+        self.update()
+
     def mousePressEvent(self, e) -> None:
         self._press, self._moved = e.position(), False
+        self.setFocus(Qt.MouseFocusReason)
 
     def mouseMoveEvent(self, e) -> None:
         self._cursor = e.position()
@@ -431,8 +455,6 @@ class ImageView(QWidget):
             return
         if self.thumbnail:
             self.picked.emit()
-        elif self.image is not None:
-            self.pinned.emit(*self.to_image(e.position()), self.query_radius())
 
     def leaveEvent(self, _e) -> None:
         self._cursor = None
@@ -442,6 +464,7 @@ class ImageView(QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#101010"))
         if self.image is None:
+            self._paint_busy(p)
             return
         cx, cy, k = self.geometry_now()
         w, h = self.image.width() * k, self.image.height() * k
@@ -450,6 +473,7 @@ class ImageView(QWidget):
             self.overlay(p, self.to_widget)
         if self.dimmed:
             p.fillRect(self.rect(), QColor(0, 0, 0, 120))
+        self._paint_busy(p)
         p.setPen(QColor("#c0c0c0"))
         p.drawText(6, 14, self.name + (" *" if self.override else ""))
         if self.progress is not None:
@@ -461,6 +485,24 @@ class ImageView(QWidget):
             p.drawEllipse(self._cursor, r, r)
 
 
+    def _paint_busy(self, p: QPainter) -> None:
+        if not self.busy_text:
+            return
+        font = p.font()
+        font.setPointSize(font.pointSize() + (0 if self.thumbnail else 3))
+        p.setFont(font)
+        metrics = p.fontMetrics()
+        size = 14 if self.thumbnail else 26
+        width = size + 8 + metrics.horizontalAdvance(self.busy_text)
+        x, y = (self.width() - width) / 2, self.height() / 2
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(QRectF(x - 8, y - size / 2 - 6, width + 16, size + 12), QColor(0, 0, 0, 170))
+        p.setPen(QPen(QColor("#ffffff"), 3))
+        p.drawArc(QRectF(x, y - size / 2, size, size), -self._spin * 16, 270 * 16)
+        p.setPen(QColor("#ffffff"))
+        p.drawText(QPointF(x + size + 8, y + metrics.ascent() / 2 - 1), self.busy_text)
+
+
 QUERY_DRAW_RADIUS = 12.0
 
 
@@ -470,7 +512,6 @@ class CameraStage(QWidget):
 
     focus_changed = Signal(str)
     query = Signal(str, float, float, float)         # camera, x, y (picture pixels), radius (picture pixels)
-    pinned = Signal(str, float, float, float)
 
     def __init__(self) -> None:
         super().__init__()
@@ -486,7 +527,6 @@ class CameraStage(QWidget):
             v = ImageView(n)
             v.setParent(self)
             v.hovered.connect(lambda x, y, r, n=n: self.query.emit(n, x, y, r))
-            v.pinned.connect(lambda x, y, r, n=n: self.pinned.emit(n, x, y, r))
             v.picked.connect(lambda n=n: self.set_focus(n))
             self.views[n] = v
         self.focus = names[0] if names else ""
@@ -562,6 +602,7 @@ class ToolWindow(QWidget):
         self.run_button, self.close_button = QPushButton("Run"), QPushButton("Close")
         self.run_button.clicked.connect(self.run_requested)
         self.close_button.clicked.connect(self.close)
+        self.stage.setFocusPolicy(Qt.ClickFocus)
         self.stage.query.connect(self.query)
         self.stage.focus_changed.connect(self._focus_changed)
         centre = QVBoxLayout()
@@ -581,6 +622,21 @@ class ToolWindow(QWidget):
         root.addLayout(bar)
         self.set_layout(LAYOUTS[1])
         self.resize(1200, 760)
+
+    def _leave_fields(self) -> None:
+        """Watch the fields: Enter and Escape in one, and a click on the time strip, give the keyboard back to the
+        pictures, where the arrow keys step frames."""
+        for kind in (QAbstractSpinBox, QLineEdit, QComboBox):
+            for field in self.findChildren(kind):
+                field.installEventFilter(self)
+        self.time.canvas.installEventFilter(self)
+
+    def eventFilter(self, obj, e) -> bool:
+        if e.type() == QEvent.KeyPress and e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+            QTimer.singleShot(0, self.stage.setFocus)      # after the field has taken the value
+        elif e.type() == QEvent.MouseButtonPress and obj is self.time.canvas:
+            self.stage.setFocus()
+        return False
 
     def set_layout(self, mode: str) -> None:
         for m, b in self.layout_buttons.items():
@@ -603,6 +659,7 @@ class ToolWindow(QWidget):
     def open_with(self, t0: float, t1: float, playhead: float, camera: str | None = None,
                   limits: tuple[float, float] | None = None) -> None:
         """Show the window on a range, a playhead and a camera (the dot view's, when opened from it)."""
+        self._leave_fields()
         self.time.set_limits(*(limits or (t0, t1)))
         self.time.set_range(t0, t1)
         self.time.set_playhead(playhead)

@@ -29,21 +29,18 @@ def _asked_by_pane(window, monkeypatch):
     return pane
 
 
-def test_hover_names_the_place_in_picture_pixels_and_a_right_click_pins_it(app, monkeypatch):  # noqa: F811
+def test_hover_names_the_place_in_picture_pixels(app, monkeypatch):  # noqa: F811
     window = _window(monkeypatch, Data())
     monkeypatch.setattr(window, "ask_why", lambda *a: None)
     pane = _asked_by_pane(window, monkeypatch)
-    hovered, pinned, clicks = [], [], []
+    hovered, clicks = [], []
     pane.hovered.connect(lambda *a: hovered.append(a))
-    pane.why_requested.connect(lambda *a: pinned.append(a[:4]))
     pane.clicked.connect(lambda: clicks.append(1))
     _move(pane, 50, 25)
     assert hovered == [("a", 100.0, 50.0, None)] and pane._cursor == QPointF(50, 25)
     pane._outlines = [(QPointF(60, 30), "slot_x")]
     _move(pane, 55, 28)
     assert hovered[-1] == ("a", 120.0, 60.0, "slot_x")                              # the outline's centre, not the pointer
-    QTest.mouseClick(pane, Qt.RightButton, Qt.NoModifier, QPoint(50, 25))
-    assert pinned == [("a", 120.0, 60.0, "slot_x")] or pinned[-1][0] == "a"
     QTest.mouseClick(pane, Qt.LeftButton, Qt.NoModifier, QPoint(50, 25))
     assert clicks == [1]
     window.unsaved = False
@@ -53,19 +50,17 @@ def test_hover_names_the_place_in_picture_pixels_and_a_right_click_pins_it(app, 
 def test_the_answer_is_one_line_with_the_details_in_its_tooltip(app, monkeypatch):  # noqa: F811
     window = _window(monkeypatch, Data())
     monkeypatch.setattr(window, "ask_why", lambda *a: None)
-    window._why_asked = ("a", "slot_x")
+    window._why_asked = ("a", "slot_x", window._why_seq)
     window._show_why({"why": ("no dot: brightest 162, threshold 235 · passes at 160", "details")})
     assert window.why_line.text() == "slot_x: no dot: brightest 162, threshold 235 · passes at 160"
     assert window.why_line.toolTip() == "details" and window._why_asked is None
     window.why_hover("a", 1.0, 2.0, None)
     assert window.why_timer.isActive() and window._why_next == ("a", 1.0, 2.0, None)
-    window.why_pin("a", 3.0, 4.0, None)
-    assert window.why_pinned
-    window._why_next = None
-    window.why_hover("a", 5.0, 6.0, None)                  # a pinned answer is not replaced by the pointer
-    assert window._why_next is None
-    window.why_unpin()
-    assert not window.why_pinned
+    assert window.why_timer.interval() == 400
+    before = window._why_seq
+    window.why_hover("a", 5.0, 6.0, None)                  # moving drops the answer shown and the one in flight
+    assert window.why_line.text() == "" and window._why_seq == before + 1
+    assert not hasattr(window, "why_pin")
     window.unsaved = False
     window.close()
 

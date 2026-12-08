@@ -308,3 +308,104 @@ def summarise(plan: Plan, clock: RunClock) -> tuple[list[dict], list[dict], list
                "labels": ", ".join(f"{slot or kind} {a}-{b} (#{old})" for a, b, kind, slot, old in j.runs)}
               for j in plan.joined]
     return rows, lost, joined
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The preview a person sees before keeping a review
+# ---------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CheckRow:
+    """A carried decision to look at again: where it is on the new run."""
+
+    kind: str                  # "merged": a new tracklet received it and another label; "split": it lies on several
+    camera_id: str
+    camera: str                # the camera's label
+    tracklet_id: int           # the new tracklet that holds its first matched frame
+    frame: int                 # that frame, in the camera's video
+    time_s: float
+
+
+@dataclass(frozen=True)
+class CarryPreview:
+    """What carrying would do, by decision. The five counts add up to the decisions of the earlier run:
+    ``kept + merged + split`` are the plan's carried, joined and divided, ``outside + no_dot`` its lost."""
+
+    kept: int                  # on one new tracklet, nothing to look at
+    merged: int
+    split: int
+    outside: int               # not carried: at least half of the decision is outside the new run's time range
+    no_dot: int                # not carried: inside the range, but the new run has no dot where it was
+    checks: tuple[CheckRow, ...]
+
+    @property
+    def total(self) -> int:
+        return self.kept + self.merged + self.split + self.outside + self.no_dot
+
+
+def _inside_share(first: float, last: float, start: float, end: float) -> float:
+    """The share of the span [first, last] that lies in [start, end]; a span of no length is in or out."""
+    if last <= first:
+        return float(start <= first <= end)
+    return max(0.0, min(last, end) - max(first, start)) / (last - first)
+
+
+def preview(plan: Plan, clock: RunClock, new_range: tuple[float, float]) -> CarryPreview:
+    """The counts of a plan, with the lost decisions told apart by where they are in time."""
+    counts: Counter[str] = Counter()
+    checks: list[CheckRow] = []
+    for d in plan.decisions:
+        cam = d.edit.camera_id
+        if d.result == "lost":
+            inside = _inside_share(clock.time_of(cam, d.first_frame), clock.time_of(cam, d.last_frame + 1), *new_range)
+            counts["outside" if inside < 0.5 else "no_dot"] += 1
+            continue
+        if d.result == "carried":
+            counts["kept"] += 1
+            continue
+        kind = "merged" if d.result == "joined" else "split"
+        counts[kind] += 1
+        frame, target = min((min(frames), target) for target, frames in d.matched.items())
+        checks.append(CheckRow(kind, cam, clock.labels.get(cam, cam), target, frame, clock.time_of(cam, frame)))
+    return CarryPreview(counts["kept"], counts["merged"], counts["split"], counts["outside"], counts["no_dot"],
+                        tuple(sorted(checks, key=lambda c: (c.time_s, c.camera))))
+
+
+def carry_review(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run: str,
+                 store: bool = False) -> CarryPreview:
+    """The preview of carrying the trial's decisions from *from_run* to *to_run*; with *store*, also store them
+    exactly as ``markers carry`` does. *conn* must return rows by name; errors are those of :func:`plan_carry`."""
+    plan, clock = plan_carry(conn, trial_id, from_run, to_run)
+    new_range = tuple(conn.execute("SELECT time_start_s, time_end_s FROM detection_runs WHERE id=?",
+                                   (to_run,)).fetchone())
+    if store:
+        store_carry(conn, trial_id, from_run, to_run, plan)
+    return preview(plan, clock, new_range)
+
+
+@dataclass(frozen=True)
+class EarlierRun:
+    run_id: str
+    name: str
+    decisions: int             # decisions of the trial on it that touch the new run's time range
+
+
+def earlier_runs(conn: sqlite3.Connection, trial_id: str, new_run: str) -> list[EarlierRun]:
+    """The dot runs the trial's decisions could be carried to *new_run* from, the one with most decisions inside
+    the new run's range first. A decision of a whole tracklet counts as inside. *conn* must return rows by name."""
+    shot, sync, start, end = conn.execute(
+        "SELECT shot_id, sync_config_id, time_start_s, time_end_s FROM detection_runs WHERE id=?", (new_run,)).fetchone()
+    out = []
+    for run in conn.execute(
+            "SELECT id, name FROM detection_runs WHERE shot_id=? AND sync_config_id IS ? AND id!=? AND id IN "
+            "(SELECT detection_run_id FROM dot_assignment_edits WHERE trial_id=?)", (shot, sync, new_run, trial_id)):
+        clock = RunClock(conn, run["id"])
+        bounds = {cam: (clock.frame_at(cam, start), clock.frame_at(cam, end)) for cam in clock.svid_by_cam}
+        n = sum(1 for e in load_edits(conn, trial_id, run["id"]) if e.kind != "split" and e.camera_id in bounds
+                and (e.first_frame is None or bounds[e.camera_id][0] <= (e.last_frame if e.last_frame is not None
+                                                                           else e.first_frame)
+                     and e.first_frame <= bounds[e.camera_id][1]))
+        if n:
+            out.append(EarlierRun(run["id"], run["name"] or run["id"][:8], n))
+    return sorted(out, key=lambda r: (-r.decisions, r.name))

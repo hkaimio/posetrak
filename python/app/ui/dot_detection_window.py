@@ -25,10 +25,11 @@ from PySide6.QtWidgets import (
 )
 
 from app.pose.dot_detection import (
-    AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan, runs_with_decisions,
+    AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan,
 )
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
 from app.ui.tool_shell import ToolWindow
+from posetrak.markers.carry import earlier_runs
 from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations
 from posetrak.db.sync_repository import resolve_config_id
 from posetrak.db.trial_sync import (
@@ -147,7 +148,8 @@ class DotDetectionWindow(ToolWindow):
         self._hover_asked = 0
         self._job: DotRunJob | None = None
         self._worker: DotCheckWorker | None = None
-        self._carry_window: QWidget | None = None
+        self._carry_panel: CarryPanel | None = None
+        self._dot_view = None
         self._reconfigure = False
         self._ended_line = False             # the status line still says how the last run ended
         self._check_timer = self._timer(self._check_now)
@@ -631,14 +633,48 @@ class DotDetectionWindow(ToolWindow):
         self._refresh_attach()
         self._ended_line = True
         self.run_finished.emit(run_id)
-        earlier = runs_with_decisions(self._conn, self._trial_id, run_id)
-        if earlier:
-            self._carry_window = QWidget(self, Qt.Window)
-            self._carry_window.setWindowTitle("Carry decisions")
-            column = QVBoxLayout(self._carry_window)
-            column.addWidget(CarryPanel(self._session_path, self._trial_id, run_id, earlier))
-            self._carry_window.show()
+        self._offer_carry(run_id)
         self._check_timer.start()
+
+    def _offer_carry(self, run_id: str) -> None:
+        """Where an earlier reviewed run overlaps the new one, the carry panel takes the place of the run bar."""
+        try:
+            earlier = earlier_runs(self._conn, self._trial_id, run_id)
+        except (ValueError, KeyError, sqlite3.Error):
+            return
+        if not earlier:
+            return
+        panel = self._carry_panel = CarryPanel(self._session_path, self._trial_id, run_id, earlier)
+        panel.finished.connect(self._end_carry)
+        panel.show_tracklet.connect(lambda cam, tid, frame: self._show_tracklet(run_id, cam, tid, frame))
+        self.layout().insertWidget(1, panel)
+        self.run_bar.hide()
+
+    def _end_carry(self, text: str) -> None:
+        if self._carry_panel is not None:
+            self._carry_panel.deleteLater()
+            self._carry_panel = None
+        self.run_bar.show()
+        if text:
+            self._status(text)
+
+    def _show_tracklet(self, run_id: str, camera_id: str, tracklet_id: int, frame: int) -> None:
+        """Open the dot view of the new run at a tracklet."""
+        from app.ui.dot_view import DotView, data_for, warm_clock
+
+        try:
+            if self._dot_view is None:
+                data = data_for(self._conn, self._trial_id, run_id)
+                warm_clock(data)
+                self._dot_view = DotView(data)
+            data = self._dot_view.data
+            t = data.tracklets[camera_id][tracklet_id]
+        except (ValueError, KeyError, OSError, sqlite3.Error) as error:
+            self._carry_panel.counts.setText(f"The dot view cannot be opened: {error}")
+            return
+        self._dot_view.show()
+        self._dot_view.raise_()
+        self._dot_view.go_to(t, (t.first_frame, t.last_frame), frame)
 
     def _remember_speed(self) -> None:
         if self._first_frame is None:
@@ -668,6 +704,9 @@ class DotDetectionWindow(ToolWindow):
         if self._worker is not None:
             self._worker.stop()
             self._worker = None
+        if self._dot_view is not None:
+            self._dot_view.shutdown()
+            self._dot_view.close()
         super().closeEvent(e)
 
 

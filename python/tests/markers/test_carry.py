@@ -3,6 +3,7 @@
 """Carrying the decisions of a dot review to a new detection run."""
 
 import json
+from collections import Counter
 import sqlite3
 import struct
 
@@ -12,7 +13,7 @@ from click.testing import CliRunner
 from posetrak.cli.main import main
 from posetrak.db.db import create_session
 from posetrak.markers import carry
-from posetrak.markers.carry import plan_camera
+from posetrak.markers.carry import carry_review, earlier_runs, plan_camera, preview
 from posetrak.markers.ranges import add_range, load_ranges
 from posetrak.markers.review import Edit, add_edit, load_edits
 
@@ -115,6 +116,9 @@ class Clock:
     def time_of(self, cam, frame):
         return frame / 10.0
 
+    def frame_at(self, cam, t):
+        return int(round(t * 10))
+
 
 def _insert(conn, table, **values):
     for _, name, kind, required, default, _ in conn.execute(f"PRAGMA table_info({table})").fetchall():
@@ -153,3 +157,76 @@ def test_markers_carry_reports_first_then_stores_decisions_and_ranges(tmp_path, 
         == [("B", "score", None)]
     again = CliRunner().invoke(main, args)
     assert again.exit_code == 1 and "already has decisions" in again.output
+
+
+def _counts(p):
+    return Counter(d.result for d in p.decisions)
+
+
+def test_the_preview_splits_the_old_counts_without_changing_their_sum():
+    old = run((1, 0, 99, 0), (2, 0, 99, 100), (3, 0, 99, 200))
+    new = run((7, 0, 39, 0), (8, 50, 99, 0), (9, 0, 48, 100), (10, 0, 99, 204))
+    p = plan(old, new, edit(1, "assign", "a"), edit(2, "assign", "b"), edit(3, "other"))
+    before = _counts(p)
+    for new_range, outside, no_dot in (((0, 10), 0, 2), ((6, 10), 2, 0), ((20, 30), 2, 0)):
+        pv = preview(p, Clock(), new_range)
+        assert (pv.kept, pv.merged, pv.split) == (before["carried"], before["joined"], before["divided"])
+        assert (pv.outside, pv.no_dot) == (outside, no_dot) and pv.outside + pv.no_dot == before["lost"]
+        assert pv.total == len(p.decisions)
+    assert [(c.kind, c.tracklet_id, c.frame) for c in preview(p, Clock(), (0, 10)).checks] == [("split", 7, 0)]
+
+
+def test_merged_decisions_are_listed_with_where_they_are_on_the_new_run():
+    old = run((1, 0, 49, 0), (2, 50, 99, 0))
+    pv = preview(plan(old, run((7, 0, 99, 0)), edit(1, "assign", "a"), edit(2, "assign", "b")), Clock(), (0, 10))
+    assert (pv.kept, pv.merged, pv.split) == (0, 2, 0)
+    assert [(c.kind, c.camera, c.tracklet_id, c.frame, c.time_s) for c in pv.checks] == [
+        ("merged", "cam", 7, 0, 0.0), ("merged", "cam", 7, 50, 5.0)]
+
+
+def _review_session(tmp_path, name):
+    path = tmp_path / name
+    create_session(path).close()
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    _insert(conn, "trials", id="trial-1", name="one")
+    for run_id, tracklet, run_name, (a, b) in (("old-run", 1, "Dots 1", (0, 5)), ("late-run", 1, "Dots 2", (50, 60)),
+                                                ("new-run", 5, "Dots 3", (0, 0.9))):
+        _insert(conn, "detection_runs", id=run_id, status="complete", name=run_name, time_start_s=a, time_end_s=b)
+        for frame in range(10):
+            row = np.array([[0, 0, 9, 1, 3, 3, 1, 0, tracklet]], dtype=np.float32)
+            _insert(conn, "detection_keypoints", detection_run_id=run_id, shot_video_id="video", video_frame=frame,
+                    track_id=0, region_type="dots", keypoints=struct.pack("<i", 1) + row.tobytes())
+    add_edit(conn, "trial-1", "old-run", Edit("c", 1, "assign", "a", method="one"))
+    add_edit(conn, "trial-1", "old-run", Edit("c", 1, "reject", None, 3, 4, method="one"))
+    add_edit(conn, "trial-1", "late-run", Edit("c", 1, "assign", "a", 500, 600, method="one"))
+    add_range(conn, "trial-1", "old-run", "B", 0.0, 1.0, "score")
+    conn.commit()
+    return path, conn
+
+
+def test_keeping_stores_exactly_what_the_command_stores(tmp_path, monkeypatch):
+    monkeypatch.setattr(carry, "RunClock", Clock)
+    cli_path, cli = _review_session(tmp_path, "cli.db")
+    ui_path, ui = _review_session(tmp_path, "ui.db")
+    done = CliRunner().invoke(main, ["--session", str(cli_path), "markers", "carry", "--trial", "one",
+                                     "--from-run", "old", "--to-run", "new"])
+    assert done.exit_code == 0, done.output
+    pv = carry_review(ui, "trial-1", "old-run", "new-run")
+    assert not load_edits(ui, "trial-1", "new-run")                   # nothing is stored by the preview
+    assert pv.total == 3 and pv.merged == 3
+    assert carry_review(ui, "trial-1", "old-run", "new-run", store=True) == pv
+
+    def stored_rows(conn):
+        return ([(e.tracklet_id, e.kind, e.slot, e.first_frame, e.last_frame, e.method)
+                 for e in load_edits(conn, "trial-1", "new-run")],
+                [(r.name, r.role, r.time_start_s, r.time_end_s) for r in load_ranges(conn, "trial-1", "new-run")])
+
+    assert stored_rows(ui) == stored_rows(cli) and stored_rows(ui)[0]
+
+
+def test_earlier_runs_are_those_with_decisions_in_the_new_range_most_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(carry, "RunClock", Clock)
+    _, conn = _review_session(tmp_path, "runs.db")
+    assert [(r.name, r.decisions) for r in earlier_runs(conn, "trial-1", "new-run")] == [("Dots 1", 2)]
+    assert earlier_runs(conn, "trial-1", "old-run") == []              # the other runs' decisions are elsewhere in time

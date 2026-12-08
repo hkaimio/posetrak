@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QComboBox, QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from app.setup.job_runner import BackgroundJob
 from posetrak.db.db import open_session
@@ -332,10 +332,9 @@ class DotCheckWorker(QThread):
 
 
 class CarryJob(QThread):
-    """Plan what carrying a trial's decisions to a new run would store (``store=False``), or store it."""
+    """Work out what carrying a trial's decisions to a new run would do (``store=False``), or store them."""
 
-    planned = Signal(str)
-    stored = Signal(str)
+    done = Signal(object)               # the CarryPreview
     failed = Signal(str)
 
     def __init__(self, session_path: str, trial_id: str, from_run: str, to_run: str, store: bool) -> None:
@@ -344,115 +343,115 @@ class CarryJob(QThread):
         _keep_alive(self)
 
     def run(self) -> None:
-        from posetrak.markers.carry import plan_carry, store_carry
+        from posetrak.markers.carry import carry_review
 
         session_path, trial_id, from_run, to_run, store = self._args
         session = open_session(Path(session_path))
         try:
-            plan, clock = plan_carry(session, trial_id, from_run, to_run)
-            text = carry_text(plan, clock)
-            if store:
-                ranges = store_carry(session, trial_id, from_run, to_run, plan)
-                edits = sum(e.kind != "split" for e in plan.edits)
-                self.stored.emit(f"{text}\n\nStored {edits} edits and {len(plan.edits) - edits} splits; "
-                                 f"ranges copied: {', '.join(ranges) or 'none'}.")
-            else:
-                self.planned.emit(text)
+            self.done.emit(carry_review(session, trial_id, from_run, to_run, store))
         except (ValueError, KeyError, sqlite3.Error) as error:
             self.failed.emit(str(error))
         finally:
             session.close()
 
 
-def carry_text(plan, clock) -> str:
-    """The counts of a carry plan per camera and result, the decisions lost and the tracklets that received
-    several labels, as the ``markers carry`` command prints them."""
-    from posetrak.markers.carry import summarise
-
-    rows, lost, joined = summarise(plan, clock)
-
-    def table(items: list[dict]) -> list[str]:
-        keys = list(items[0])
-        widths = [max(len(str(k)), *(len(str(r[k])) for r in items)) for k in keys]
-        return ["  ".join(str(k).ljust(w) for k, w in zip(keys, widths)),
-                *("  ".join(str(r[k]).ljust(w) for k, w in zip(keys, widths)) for r in items)]
-
-    lines = table(rows) if len(rows) > 1 else ["No decision to carry."]
-    if joined:
-        lines += ["", "Joined (a new tracklet received two labels; check them):", *table(joined)]
-    if lost:
-        lines += ["", "Lost (fewer than half of the frames matched):", *table(lost)]
-    lines.append("")
-    lines.append(f"Splits of the earlier review: {plan.splits['carried']} carried, {plan.splits['apart']} on separate "
-                 f"tracklets now, {plan.splits['lost']} lost. Edits that decide no frame: {plan.without_effect}.")
-    return "\n".join(lines)
+def counts_text(preview) -> str:
+    """The counts of a carry preview on one line; groups with nothing in them are left out."""
+    groups = [f"kept {preview.kept}"]
+    if preview.merged or preview.split:
+        groups.append(f"check {preview.merged + preview.split} ({preview.merged} merged, {preview.split} split)")
+    if preview.outside:
+        groups.append(f"not in this run's range {preview.outside}")
+    if preview.no_dot:
+        groups.append(f"no dot nearby {preview.no_dot}")
+    return " · ".join(groups)
 
 
-class CarryPanel(QGroupBox):
-    """Offered after a run: carry the decisions of an earlier run of the trial to the new one, with a summary of
-    what would be carried before anything is stored."""
+class CarryPanel(QWidget):
+    """Replaces the run bar after a run that overlaps an earlier reviewed one: keep that review on the new run's
+    dots? Nothing is stored before Keep."""
 
-    def __init__(self, session_path: str, trial_id: str, new_run: str, runs: list[tuple[str, str]],
-                 parent: QWidget | None = None) -> None:
-        super().__init__("Carry decisions", parent)
+    finished = Signal(str)                      # the status line to leave behind
+    show_tracklet = Signal(str, int, int)       # camera id, tracklet id of the new run, video frame
+
+    def __init__(self, session_path: str, trial_id: str, new_run: str, runs: list, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
         self._args = (session_path, trial_id, new_run)
         self._job: CarryJob | None = None
+        self._runs = {r.run_id: r for r in runs}
+        self._preview = None
+        self._checks: tuple = ()
+        self.title = QLabel()
         self.source = QComboBox()
-        for run_id, text in runs:
-            self.source.addItem(text, run_id)
-        self.preview_btn = QPushButton("Show what would be carried")
-        self.carry_btn = QPushButton("Carry decisions")
-        self.carry_btn.setEnabled(False)
-        self.preview_btn.clicked.connect(lambda: self._start(False))
-        self.carry_btn.clicked.connect(lambda: self._start(True))
-        self.source.currentIndexChanged.connect(lambda _i: self.carry_btn.setEnabled(False))
-        self.summary = QPlainTextEdit()
-        self.summary.setReadOnly(True)
-        self.summary.setMaximumHeight(220)
-        self.summary.setStyleSheet("font-family: Consolas, monospace;")
-        row = QHBoxLayout()
-        row.addWidget(QLabel("From run:"))
-        row.addWidget(self.source, 1)
-        row.addWidget(self.preview_btn)
-        row.addWidget(self.carry_btn)
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Decisions are matched by position: candidates of the new run within 3 px of a "
-                                "decided one, in the same camera and frame."))
-        layout.addLayout(row)
-        layout.addWidget(self.summary)
+        for r in runs:
+            self.source.addItem(r.name, r.run_id)
+        self.source.setVisible(len(runs) > 1)
+        self.source.setToolTip("The earlier review to keep")
+        self.show_btn, self.keep_btn, self.skip_btn = QPushButton("Show"), QPushButton("Keep"), QPushButton("Skip")
+        self.show_btn.setToolTip("List the decisions to check")
+        self.keep_btn.setToolTip("Store the kept decisions on this run")
+        self.skip_btn.setToolTip("Leave this run undecided")
+        self.counts = QLabel()
+        self.rows = QLabel()
+        self.rows.setTextFormat(Qt.RichText)
+        self.rows.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.rows.linkActivated.connect(self._open_row)
+        self.scroll = QScrollArea()
+        self.scroll.setWidget(self.rows)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setMaximumHeight(130)
+        self.scroll.hide()
+        top = QHBoxLayout()
+        top.addWidget(self.title, 1)
+        for w in (self.source, self.show_btn, self.keep_btn, self.skip_btn):
+            top.addWidget(w)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addLayout(top)
+        column.addWidget(self.counts)
+        column.addWidget(self.scroll)
+        self.source.currentIndexChanged.connect(lambda _i: self._plan())
+        self.show_btn.clicked.connect(lambda: self.scroll.setVisible(not self.scroll.isVisible()))
+        self.keep_btn.clicked.connect(lambda: self._start(True))
+        self.skip_btn.clicked.connect(lambda: self.finished.emit(""))
+        self._plan()
 
     def _start(self, store: bool) -> None:
         if self._job is not None and self._job.isRunning():
             return
+        for b in (self.show_btn, self.keep_btn):
+            b.setEnabled(False)
         session_path, trial_id, new_run = self._args
-        self.preview_btn.setEnabled(False)
-        self.carry_btn.setEnabled(False)
-        self.summary.setPlainText("Working…")
         self._job = CarryJob(session_path, trial_id, self.source.currentData(), new_run, store)
-        self._job.planned.connect(self._on_planned)
-        self._job.stored.connect(self._on_stored)
+        self._job.done.connect(self._on_stored if store else self._on_planned)
         self._job.failed.connect(self._on_failed)
         self._job.start()
 
-    def _on_planned(self, text: str) -> None:
-        self.summary.setPlainText(text)
-        self.preview_btn.setEnabled(True)
-        self.carry_btn.setEnabled(True)
+    def _plan(self) -> None:
+        run = self._runs[self.source.currentData()]
+        self.title.setText(f"Keep your review from {run.name} ({run.decisions} decisions)?")
+        self.counts.setText("Counting…")
+        self.scroll.hide()
+        self._start(False)
 
-    def _on_stored(self, text: str) -> None:
-        self.summary.setPlainText(text)
-        self.preview_btn.setEnabled(False)
+    def _on_planned(self, preview) -> None:
+        run = self._runs[self.source.currentData()]
+        self._preview, self._checks = preview, preview.checks
+        self.title.setText(f"Keep your review from {run.name} ({preview.total} decisions)?")
+        self.counts.setText(counts_text(preview))
+        self.rows.setText("<br>".join(
+            f'<a href="{i}">{c.kind} · {c.camera} · {c.time_s:.2f} s</a>' for i, c in enumerate(self._checks)))
+        self.show_btn.setEnabled(bool(self._checks))
+        self.keep_btn.setEnabled(preview.kept + preview.merged + preview.split > 0)
+
+    def _on_stored(self, preview) -> None:
+        run = self._runs[self.source.currentData()]
+        self.finished.emit(f"Kept {preview.kept + preview.merged + preview.split} of {preview.total} decisions "
+                           f"from {run.name}")
 
     def _on_failed(self, message: str) -> None:
-        self.summary.setPlainText(f"Nothing carried: {message}")
-        self.preview_btn.setEnabled(True)
+        self.counts.setText(f"Not kept: {message}")
 
-
-def runs_with_decisions(conn: sqlite3.Connection, trial_id: str, new_run: str) -> list[tuple[str, str]]:
-    """Dot runs of the trial, other than *new_run*, that have review decisions: ``(run id, description)``, the run
-    with most decisions first."""
-    rows = conn.execute(
-        "SELECT e.detection_run_id, COUNT(*) n, r.created_at, r.time_start_s, r.time_end_s FROM dot_assignment_edits e "
-        "JOIN detection_runs r ON r.id = e.detection_run_id WHERE e.trial_id = ? AND e.detection_run_id != ? "
-        "GROUP BY e.detection_run_id ORDER BY n DESC", (trial_id, new_run)).fetchall()
-    return [(r[0], f"{r[0][:8]} — {r[1]} decisions, {r[3]:g}–{r[4]:g} s, {str(r[2])[:19]}") for r in rows]
+    def _open_row(self, index: str) -> None:
+        c = self._checks[int(index)]
+        self.show_tracklet.emit(c.camera_id, c.tracklet_id, c.frame)

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtGui import QColor, QImage
+from PySide6.QtWidgets import QWidget
 
 from posetrak.db.db import create_session
 
@@ -594,17 +595,72 @@ def test_worker_threads_end_with_the_window(window):
     assert ("stop",) in worker.calls
 
 
-def test_carry_summary_text(qapp):
-    from app.pose.dot_detection import carry_text
-    from posetrak.markers.carry import Decision, Plan
-    from posetrak.markers.review import Edit
+def test_carry_counts_line(qapp):
+    from app.pose.dot_detection import counts_text
+    from posetrak.markers.carry import CarryPreview
 
-    edit = Edit(camera_id="c1", tracklet_id=3, kind="assign", slot="head", first_frame=0, last_frame=9)
-    decisions = [Decision(edit, 0, 9, 10, result="carried"), Decision(edit, 20, 29, 10, result="lost")]
-    clock = SimpleNamespace(labels={"c1": "cam_A"}, time_of=lambda cam, frame: frame / 10)
-    text = carry_text(Plan(decisions, [], [], {"carried": 1, "apart": 0, "lost": 0}, 0), clock)
-    assert "cam_A" in text and "all" in text and "Lost (fewer than half" in text and "0.0" not in text.split("Lost")[0]
-    assert "No decision to carry." in carry_text(Plan([], [], [], {"carried": 0, "apart": 0, "lost": 0}, 0), clock)
+    assert counts_text(CarryPreview(195, 4, 13, 1010, 13, ())) == \
+        "kept 195 · check 17 (4 merged, 13 split) · not in this run's range 1010 · no dot nearby 13"
+    assert counts_text(CarryPreview(3, 0, 0, 0, 0, ())) == "kept 3"
+
+
+def test_carry_panel_lists_checks_as_links_and_stores_only_on_keep(qapp, monkeypatch):
+    from app.pose import dot_detection as dd
+    from posetrak.markers.carry import CarryPreview, CheckRow, EarlierRun
+
+    jobs = []
+
+    class Job(QObject):
+        done = Signal(object)
+        failed = Signal(str)
+
+        def __init__(self, session, trial, source, new, store):
+            super().__init__()
+            self.args = (source, new, store)
+            jobs.append(self)
+
+        def start(self):
+            self.done.emit(CarryPreview(5, 1, 0, 2, 1, (CheckRow("merged", "c1", "cam_A", 7, 12, 1.2),)))
+
+        def isRunning(self):
+            return False
+
+    monkeypatch.setattr(dd, "CarryJob", Job)
+    panel = dd.CarryPanel("s.db", "trial1", "new", [EarlierRun("a", "Dots 1", 9), EarlierRun("b", "Dots 2", 4)])
+    said, shown = [], []
+    panel.finished.connect(said.append)
+    panel.show_tracklet.connect(lambda *a: shown.append(a))
+    assert panel.title.text() == "Keep your review from Dots 1 (9 decisions)?"
+    assert jobs[0].args == ("a", "new", False) and panel.source.isVisibleTo(panel)
+    panel._open_row("0")
+    assert shown == [("c1", 7, 12)]
+    panel.keep_btn.click()
+    assert jobs[-1].args == ("a", "new", True) and said == ["Kept 6 of 9 decisions from Dots 1"]
+    panel.skip_btn.click()
+    assert said[-1] == ""
+
+
+def test_carry_panel_replaces_the_run_bar_only_where_an_earlier_review_overlaps(window, monkeypatch):
+    from app.ui import dot_detection_window as dw
+    from posetrak.markers.carry import EarlierRun
+
+    class Panel(QWidget):
+        finished = Signal(str)
+        show_tracklet = Signal(str, int, int)
+
+        def __init__(self, *args):
+            super().__init__()
+
+    monkeypatch.setattr(dw, "CarryPanel", Panel)
+    monkeypatch.setattr(dw, "earlier_runs", lambda *a: [])
+    window._offer_carry("new")
+    assert window._carry_panel is None and not window.run_bar.isHidden()
+    monkeypatch.setattr(dw, "earlier_runs", lambda *a: [EarlierRun("a", "Dots 1", 2)])
+    window._offer_carry("new")
+    assert window.run_bar.isHidden() and window._carry_panel is not None
+    window._carry_panel.finished.emit("Kept 2 of 2 decisions from Dots 1")
+    assert not window.run_bar.isHidden() and window._carry_panel is None
+    assert window.status.text() == "Kept 2 of 2 decisions from Dots 1"
 
 
 def test_verdict_sentences(qapp):

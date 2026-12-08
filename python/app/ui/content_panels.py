@@ -19,6 +19,7 @@ from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
 from posetrak.db.deletion import Kind
+from posetrak.db.run_names import detection_run_kind
 from posetrak.db.run_status import display_status
 from posetrak.db.seg_revisions import (
     FrameIdentity,
@@ -2277,7 +2278,7 @@ class StandaloneRunPanel(QWidget):
     def _build(self) -> None:
         run = self._conn.execute(
             "SELECT dr.id, dr.detector_type, dr.detector_model, dr.pose_model, dr.created_at, "
-            "       dr.trial_id, dr.capture_object_id, t.name AS trial_name, "
+            "       dr.name, dr.config_json, dr.time_start_s, dr.time_end_s, dr.status, dr.trial_id, dr.capture_object_id, t.name AS trial_name, "
             "       c.label AS capture_label "
             "FROM detection_runs dr "
             "LEFT JOIN trials t ON t.id = dr.trial_id "
@@ -2303,6 +2304,10 @@ class StandaloneRunPanel(QWidget):
             bc = QLabel("  /  ".join(parts))
             bc.setStyleSheet("color: gray; font-size: 11px;")
             vbox.addWidget(bc)
+
+        if run is not None and detection_run_kind(run["detector_type"], run["config_json"]) == "Dots":
+            self._build_dot_run_summary(vbox, run)
+            return
 
         if run is not None and run["detector_type"] == "aruco":
             self._build_object_summary(vbox, run)
@@ -2374,6 +2379,22 @@ class StandaloneRunPanel(QWidget):
         hint = QLabel("Click a camera, then ← / → step its native frames (Shift: ten).")
         vbox.addWidget(hint)
         vbox.addWidget(self._policy_view, 1)
+
+    def _build_dot_run_summary(self, vbox: QVBoxLayout, run: sqlite3.Row) -> None:
+        """A dot run is not finalised: it has no sequence, its dots are reviewed in the person or object view."""
+        subject = self._conn.execute(
+            "SELECT name FROM capture_objects WHERE id = ?", (run["capture_object_id"],)).fetchone()
+        lines = [f"<b>{run['name'] or 'Dots'}</b>  {run['time_start_s']:.1f}–{run['time_end_s']:.1f} s"
+                 f"  ({run['status']})"]
+        if subject:
+            lines.append(f"Object: {subject['name']}")
+        lines.append("Dot run. Its dots are reviewed in the dot view of a person or object, "
+                     "and used by tracking runs that name it; it needs no finalising.")
+        for text in lines:
+            label = QLabel(text)
+            label.setWordWrap(True)
+            vbox.addWidget(label)
+        vbox.addStretch()
 
     def _build_object_summary(self, vbox: QVBoxLayout, run: sqlite3.Row) -> None:
         object_row = self._conn.execute(

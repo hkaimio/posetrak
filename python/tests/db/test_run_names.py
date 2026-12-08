@@ -41,7 +41,7 @@ def _setup(conn):
     conn.execute("INSERT INTO trials(id,capture_id,name,time_start_s,time_end_s) VALUES ('t2','capture','two',0,1)")
 
 
-def test_detection_runs_are_numbered_per_trial_and_kind(session_db):
+def test_detection_runs_are_numbered_per_capture_and_kind(session_db):
     _setup(session_db)
     names = lambda trial: [r[0] for r in session_db.execute(
         "SELECT name FROM detection_runs WHERE trial_id IS ? ORDER BY created_at, rowid", (trial,))]
@@ -51,10 +51,10 @@ def test_detection_runs_are_numbered_per_trial_and_kind(session_db):
     _run(session_db, "t2")
     _run(session_db)
     assert names("t1") == ["Pose 1", "Pose 2", "Dots 1"]
-    assert names("t2") == ["Pose 1"] and names(None) == ["Pose 1"]
+    assert names("t2") == ["Pose 3"] and names(None) == ["Pose 4"]
     # A deleted run's number is not reused; a renamed run no longer counts as "Pose n".
     session_db.execute("DELETE FROM detection_runs WHERE name='Pose 1' AND trial_id='t1'")
-    assert _run(session_db, "t1") and names("t1")[-1] == "Pose 3"
+    assert _run(session_db, "t1") and names("t1")[-1] == "Pose 5"
     run = session_db.execute("SELECT id FROM detection_runs WHERE name='Dots 1'").fetchone()[0]
     rename(session_db, "detection_runs", run, " Gym ")
     assert session_db.execute("SELECT name FROM detection_runs WHERE id=?", (run,)).fetchone()[0] == "Gym"
@@ -126,7 +126,7 @@ def test_old_database_is_numbered_by_the_migration(tmp_path):
         _run(conn, trial, detector_type="aruco" if kind_config else "pose", config_json=kind_config)
     conn.execute("INSERT INTO sync_configs(id,shot_id,format) VALUES ('m1','capture','policy-time-map-v2')")
     conn.execute("INSERT INTO sync_configs(id,shot_id,format) VALUES ('m2','capture','policy-time-map-v2')")
-    expected = [r[0] for r in conn.execute("SELECT name FROM detection_runs ORDER BY created_at, rowid")]
+    expected = ["Pose 1", "Dots 1", "Pose 2", "Pose 1"]  # the migration numbers per trial; new runs per capture
     conn.execute("UPDATE detection_runs SET name=NULL")
     conn.execute("UPDATE sync_configs SET name=NULL")
     conn.commit()

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Readable names of runs and timings: "<kind> <n>", numbered per trial and kind, never reused."""
+"""Readable names of runs and timings: "<kind> <n>", numbered per capture and kind, never reused."""
 import json
 import re
 
@@ -26,10 +26,9 @@ def _next_name(names, kind):
 
 
 def next_detection_run_name(session, shot_id, trial_id, kind):
-    """The next free "<kind> <n>" among the runs of the trial (of the capture when there is no trial)."""
-    rows = session.execute(
-        "SELECT name FROM detection_runs WHERE " + ("trial_id = ?" if trial_id else "trial_id IS NULL AND shot_id = ?"),
-        (trial_id or shot_id,)).fetchall()
+    """The next free "<kind> <n>" among all runs of the capture, so a name is unique in the capture
+    whether or not its run belongs to a trial."""
+    rows = session.execute("SELECT name FROM detection_runs WHERE shot_id = ?", (shot_id,)).fetchall()
     return _next_name([r[0] for r in rows], kind)
 
 

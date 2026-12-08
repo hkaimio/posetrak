@@ -30,6 +30,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from app.pose.db_cache import decode_dot_candidates
+from posetrak.db.sync_repository import resolve_config_id
 from posetrak.markers.ranges import RunClock, add_range, load_ranges
 from posetrak.markers.review import Edit, add_edit, load_edits, parts
 
@@ -238,6 +239,33 @@ def plan_camera(camera_id: str, old: Candidates, new: Candidates, edits: dict[in
     return Plan(decisions, out, joined, splits, without_effect)
 
 
+def run_files(conn: sqlite3.Connection, run_id: str) -> dict[str, tuple]:
+    """What each camera of a run reads, as a key that is equal exactly when frame numbers of the two runs mean the
+    same frames: on a time map the verified source hash and decode of the camera's file (its frame numbers are
+    positions in that file's frame list, whatever the timing), on manual sync points the video itself."""
+    from posetrak.calibration.session_cameras import load_run_timing
+    from posetrak.sync.policy_frames import PolicyFrames
+
+    timing, svid_by_cam = load_run_timing(conn, run_id)
+    if not isinstance(timing, PolicyFrames):
+        return {cam: ("index", svid) for cam, svid in svid_by_cam.items()}
+    return {v.camera_id: ("native", v.ledger.source_sha256, v.ledger.decoder, v.ledger.transform_id,
+                          len(v.ledger.frames)) for v in timing.policy.configuration.videos}
+
+
+def same_files(conn: sqlite3.Connection, a: str, b: str) -> bool:
+    """Whether two runs of one capture number the frames of their cameras alike: every camera they share reads the
+    same file the same way. The timing a run was made on does not matter, only how frames are numbered."""
+    rows = [conn.execute("SELECT shot_id, sync_config_id FROM detection_runs WHERE id=?", (r,)).fetchone()
+            for r in (a, b)]
+    if rows[0][0] != rows[1][0]:
+        return False
+    if resolve_config_id(conn, rows[0][1]) == resolve_config_id(conn, rows[1][1]):
+        return True
+    old, new = run_files(conn, a), run_files(conn, b)
+    return bool(set(old) & set(new)) and all(old[c] == new[c] for c in set(old) & set(new))
+
+
 def plan_carry(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run: str,
                max_px: float = MAX_PX) -> tuple[Plan, RunClock]:
     """What carrying the trial's decisions from *from_run* to *to_run* would store, and the clock of
@@ -246,17 +274,16 @@ def plan_carry(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run: s
     Raises
     ------
     ValueError
-        If the runs are not two dot runs of one capture and synchronization, or the trial already has
+        If the runs are not two dot runs of one capture reading the same video files, or the trial already has
         decisions on *to_run*.
     """
     if from_run == to_run:
         raise ValueError("--from-run and --to-run are the same run")
-    runs = [conn.execute("SELECT shot_id, sync_config_id, status FROM detection_runs WHERE id=?", (r,)).fetchone()
-            for r in (from_run, to_run)]
-    if tuple(runs[0])[:2] != tuple(runs[1])[:2]:
-        raise ValueError("the two runs are not of the same capture and synchronization")
-    if runs[1][2] != "complete":
-        raise ValueError(f"the new run's status is '{runs[1][2]}', not 'complete'")
+    status = conn.execute("SELECT status FROM detection_runs WHERE id=?", (to_run,)).fetchone()[0]
+    if not same_files(conn, from_run, to_run):
+        raise ValueError("the two runs are not of the same capture and the same video files")
+    if status != "complete":
+        raise ValueError(f"the new run's status is '{status}', not 'complete'")
     if load_edits(conn, trial_id, to_run):
         raise ValueError("the trial already has decisions on the new run; they are not added to")
     old_clock, new_clock = RunClock(conn, from_run), RunClock(conn, to_run)
@@ -279,15 +306,28 @@ def plan_carry(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run: s
 
 def store_carry(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run: str, plan: Plan) -> list[str]:
     """Store the plan's edits on *to_run* and copy the ranges of the trial, unpinned; ranges are left
-    alone if *to_run* has some already. Returns the names of the ranges copied."""
+    alone if *to_run* has some already. Returns the names of the ranges copied. On another timing a range
+    keeps its frames: its seconds are converted through the first camera both runs have."""
     for e in plan.edits:
         add_edit(conn, trial_id, to_run, e)
     if load_ranges(conn, trial_id, to_run):
         return []
     ranges = load_ranges(conn, trial_id, from_run)
+    convert = _range_converter(conn, from_run, to_run) if ranges else (lambda t: t)
     for r in ranges:
-        add_range(conn, trial_id, to_run, r.name, r.time_start_s, r.time_end_s, r.role)
+        add_range(conn, trial_id, to_run, r.name, convert(r.time_start_s), convert(r.time_end_s), r.role)
     return [r.name for r in ranges]
+
+
+def _range_converter(conn: sqlite3.Connection, from_run: str, to_run: str):
+    """Seconds of the old run's timing to seconds of the new run's, by the frame of one shared camera."""
+    sync = [conn.execute("SELECT sync_config_id FROM detection_runs WHERE id=?", (r,)).fetchone()[0]
+            for r in (from_run, to_run)]
+    if resolve_config_id(conn, sync[0]) == resolve_config_id(conn, sync[1]):
+        return lambda t: t
+    old, new = RunClock(conn, from_run), RunClock(conn, to_run)
+    cam = min(set(old.svid_by_cam) & set(new.svid_by_cam))
+    return lambda t: new.time_of(cam, old.frame_at(cam, t))
 
 
 def summarise(plan: Plan, clock: RunClock) -> tuple[list[dict], list[dict], list[dict]]:
@@ -351,14 +391,20 @@ def _inside_share(first: float, last: float, start: float, end: float) -> float:
     return max(0.0, min(last, end) - max(first, start)) / (last - first)
 
 
-def preview(plan: Plan, clock: RunClock, new_range: tuple[float, float]) -> CarryPreview:
-    """The counts of a plan, with the lost decisions told apart by where they are in time."""
+def preview(plan: Plan, clock: RunClock, new_range: tuple[float, float], new_clock: RunClock | None = None) -> CarryPreview:
+    """The counts of a plan, with the lost decisions told apart by where they are in the new run's range. The
+    range is turned into frames of each camera on the new run's clock (*new_clock*, default *clock*) and compared
+    with the decision's frames, so the two runs may be on different timings."""
+    new_clock = new_clock or clock
     counts: Counter[str] = Counter()
     checks: list[CheckRow] = []
+    bounds: dict[str, tuple[int, int]] = {}
     for d in plan.decisions:
         cam = d.edit.camera_id
         if d.result == "lost":
-            inside = _inside_share(clock.time_of(cam, d.first_frame), clock.time_of(cam, d.last_frame + 1), *new_range)
+            if cam not in bounds:
+                bounds[cam] = tuple(new_clock.frame_at(cam, t) for t in new_range)
+            inside = _inside_share(d.first_frame, d.last_frame + 1, *bounds[cam])
             counts["outside" if inside < 0.5 else "no_dot"] += 1
             continue
         if d.result == "carried":
@@ -367,7 +413,7 @@ def preview(plan: Plan, clock: RunClock, new_range: tuple[float, float]) -> Carr
         kind = "merged" if d.result == "joined" else "split"
         counts[kind] += 1
         frame, target = min((min(frames), target) for target, frames in d.matched.items())
-        checks.append(CheckRow(kind, cam, clock.labels.get(cam, cam), target, frame, clock.time_of(cam, frame)))
+        checks.append(CheckRow(kind, cam, clock.labels.get(cam, cam), target, frame, new_clock.time_of(cam, frame)))
     return CarryPreview(counts["kept"], counts["merged"], counts["split"], counts["outside"], counts["no_dot"],
                         tuple(sorted(checks, key=lambda c: (c.time_s, c.camera))))
 
@@ -381,7 +427,7 @@ def carry_review(conn: sqlite3.Connection, trial_id: str, from_run: str, to_run:
                                    (to_run,)).fetchone())
     if store:
         store_carry(conn, trial_id, from_run, to_run, plan)
-    return preview(plan, clock, new_range)
+    return preview(plan, clock, new_range, RunClock(conn, to_run))
 
 
 @dataclass(frozen=True)
@@ -392,16 +438,19 @@ class EarlierRun:
 
 
 def earlier_runs(conn: sqlite3.Connection, trial_id: str, new_run: str) -> list[EarlierRun]:
-    """The dot runs the trial's decisions could be carried to *new_run* from, the one with most decisions inside
-    the new run's range first. A decision of a whole tracklet counts as inside. *conn* must return rows by name."""
-    shot, sync, start, end = conn.execute(
-        "SELECT shot_id, sync_config_id, time_start_s, time_end_s FROM detection_runs WHERE id=?", (new_run,)).fetchone()
+    """The dot runs the trial's decisions could be carried to *new_run* from (runs reading the same video files,
+    whatever their timing), the one with most decisions inside the new run's range first. The range is taken in
+    frames on the new run's clock. A decision of a whole tracklet counts as inside. *conn* must return rows by name."""
+    shot, start, end = conn.execute(
+        "SELECT shot_id, time_start_s, time_end_s FROM detection_runs WHERE id=?", (new_run,)).fetchone()
+    clock = RunClock(conn, new_run)
+    bounds = {cam: (clock.frame_at(cam, start), clock.frame_at(cam, end)) for cam in clock.svid_by_cam}
     out = []
     for run in conn.execute(
-            "SELECT id, name FROM detection_runs WHERE shot_id=? AND sync_config_id IS ? AND id!=? AND id IN "
-            "(SELECT detection_run_id FROM dot_assignment_edits WHERE trial_id=?)", (shot, sync, new_run, trial_id)):
-        clock = RunClock(conn, run["id"])
-        bounds = {cam: (clock.frame_at(cam, start), clock.frame_at(cam, end)) for cam in clock.svid_by_cam}
+            "SELECT id, name FROM detection_runs WHERE shot_id=? AND id!=? AND id IN "
+            "(SELECT detection_run_id FROM dot_assignment_edits WHERE trial_id=?)", (shot, new_run, trial_id)):
+        if not same_files(conn, run["id"], new_run):
+            continue
         n = sum(1 for e in load_edits(conn, trial_id, run["id"]) if e.kind != "split" and e.camera_id in bounds
                 and (e.first_frame is None or bounds[e.camera_id][0] <= (e.last_frame if e.last_frame is not None
                                                                            else e.first_frame)
@@ -409,3 +458,17 @@ def earlier_runs(conn: sqlite3.Connection, trial_id: str, new_run: str) -> list[
         if n:
             out.append(EarlierRun(run["id"], run["name"] or run["id"][:8], n))
     return sorted(out, key=lambda r: (-r.decisions, r.name))
+
+
+def uncarried_review(conn: sqlite3.Connection, trial_id: str, new_run: str) -> str:
+    """One line naming the trial's reviewed runs whose decisions cannot be carried to *new_run* because they read
+    other video files (frame numbers mean other frames), or ``""``. *conn* must return rows by name."""
+    shot = conn.execute("SELECT shot_id FROM detection_runs WHERE id=?", (new_run,)).fetchone()[0]
+    names = [r["name"] or r["id"][:8] for r in conn.execute(
+        "SELECT id, name FROM detection_runs WHERE shot_id=? AND id!=? AND id IN "
+        "(SELECT detection_run_id FROM dot_assignment_edits WHERE trial_id=?) ORDER BY created_at",
+        (shot, new_run, trial_id)) if not same_files(conn, r["id"], new_run)]
+    if not names:
+        return ""
+    return (f"Reviewed decisions exist on {', '.join(names)}, but that run reads other video files than this one, "
+            "so they cannot be carried.")

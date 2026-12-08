@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 28
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 99
+SESSION_SCHEMA_VERSION: Final[int] = 100
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1225,6 +1225,19 @@ def _migrate_session_v98_to_v99(conn: sqlite3.Connection) -> None:
     _add_missing_columns(conn, "detection_runs", [("name", "TEXT")])
     _add_missing_columns(conn, "sync_configs", [("name", "TEXT")])
     conn.executescript((_DB_DIR / "migrations" / "055_run_names.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_session_v99_to_v100(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 99 to 100.
+
+    v100 pins every trial that has detection runs to the timing of its work (no schema change; see
+    :func:`posetrak.db.trial_sync.pin_trials_to_their_work`).
+    """
+    from posetrak.db.trial_sync import pin_trials_to_their_work
+
+    pin_trials_to_their_work(conn)
+    _set_schema_version(conn, 100)
+    conn.commit()
 
 
 def _migrate_session_v97_to_v98(conn: sqlite3.Connection) -> None:
@@ -3504,6 +3517,9 @@ def open_session(
         actual = 98
     if actual == 98:
         _migrate_session_v98_to_v99(conn)
+        actual = 99
+    if actual == 99:
+        _migrate_session_v99_to_v100(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

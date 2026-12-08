@@ -8,6 +8,7 @@ import sqlite3
 import struct
 
 import numpy as np
+import pytest
 from click.testing import CliRunner
 
 from posetrak.cli.main import main
@@ -230,3 +231,34 @@ def test_earlier_runs_are_those_with_decisions_in_the_new_range_most_first(tmp_p
     _, conn = _review_session(tmp_path, "runs.db")
     assert [(r.name, r.decisions) for r in earlier_runs(conn, "trial-1", "new-run")] == [("Dots 1", 2)]
     assert earlier_runs(conn, "trial-1", "old-run") == []              # the other runs' decisions are elsewhere in time
+
+
+def test_carry_needs_the_same_files_not_the_same_timing(tmp_path, monkeypatch):
+    class Shifted(Clock):               # the new run's timing is 0.3 s later: frame f is at f / 10 + 0.3
+        def __init__(self, conn, run):
+            self.run = run
+
+        def time_of(self, cam, frame):
+            return frame / 10.0 + (0.3 if self.run == "new-run" else 0.0)
+
+        def frame_at(self, cam, t):
+            return int(round((t - (0.3 if self.run == "new-run" else 0.0)) * 10))
+
+    monkeypatch.setattr(carry, "RunClock", Shifted)
+    _, conn = _review_session(tmp_path, "timing.db")
+    for run, timing in (("old-run", "wand-1"), ("late-run", "wand-1"), ("new-run", "wand-3")):
+        conn.execute("UPDATE detection_runs SET sync_config_id=? WHERE id=?", (timing, run))
+    files = {"wand-1": {"c": ("native", "sha")}, "wand-3": {"c": ("native", "sha")}}
+    monkeypatch.setattr(carry, "run_files",
+                        lambda c, run: files[c.execute("SELECT sync_config_id FROM detection_runs WHERE id=?",
+                                                       (run,)).fetchone()[0]])
+    # The new run's range 0-0.9 s is frames 0-6 on its clock (0.3 s later), the same frames of the same files.
+    assert [r.name for r in earlier_runs(conn, "trial-1", "new-run")] == ["Dots 1"]
+    assert carry_review(conn, "trial-1", "old-run", "new-run").total == 3
+    assert carry.uncarried_review(conn, "trial-1", "new-run") == ""
+    files["wand-3"] = {"c": ("native", "other file")}
+    assert earlier_runs(conn, "trial-1", "new-run") == []
+    with pytest.raises(ValueError, match="same video files"):
+        carry_review(conn, "trial-1", "old-run", "new-run")
+    line = carry.uncarried_review(conn, "trial-1", "new-run")
+    assert "Dots 1" in line and "other video files" in line and "cannot be carried" in line

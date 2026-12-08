@@ -94,7 +94,8 @@ from PySide6.QtWidgets import (
 
 from app.pose.frame_service import FrameService
 from app.setup.policy_scrub import PLAY_WIDTH
-from app.ui.timeline_nav import PAN_MARGIN, STEP_FRAMES, slid_into_extent, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
+from app.ui.image_view import area_radius_img, slid_view, wheel_view
+from app.ui.timeline_nav import STEP_FRAMES, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
 from app.ui.dot_timeline import (
     CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
     DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, TimeStrip, Tracklet,
@@ -484,6 +485,11 @@ class CameraPane(QWidget):
                     across = min(self.FOLLOW_VIEW, sw)
         return cx, cy, across, self.width() / across
 
+    def query_radius(self) -> float | None:
+        """Picture-pixel radius of the area a "why" question covers at the current zoom (None without a frame)."""
+        got = self._frame()
+        return None if got is None else area_radius_img(self._geometry(got)[3])
+
     def wanted_width(self) -> int:
         """Image width that shows what the pane draws at one picture pixel per widget pixel (0: no frame yet)."""
         got = self._frame()
@@ -495,14 +501,7 @@ class CameraPane(QWidget):
         """The view [cx, cy, across] moved, never resized, so that it leaves the frame by at most the pan
         margin: panning stops at the edge with a black margin."""
         _, _, _, sx, sy, sw, sh = got
-        if self.width() < 2 or self.height() < 2:
-            return list(self.view or (cx, cy, across))      # not laid out: its aspect ratio is unknown
-        h = across * self.height() / self.width()
-        if across > sw * (1 + 2 * PAN_MARGIN) or h > sh * (1 + 2 * PAN_MARGIN):
-            return list(self.view or (cx, cy, across))      # does not fit the frame: centring would only jump
-        x0, y0, x1, y1 = slid_into_extent((cx - across / 2, cy - h / 2, cx + across / 2, cy + h / 2),
-                                          (sx, sy, sx + sw, sy + sh))
-        return [(x0 + x1) / 2, (y0 + y1) / 2, across]
+        return slid_view((sx, sy, sx + sw, sy + sh), (self.width(), self.height()), cx, cy, across, self.view)
 
     def reset(self) -> None:
         self.view, self.looking = None, None
@@ -517,16 +516,11 @@ class CameraPane(QWidget):
         got = self._frame()
         if got is None:
             return
-        cx, cy, across, scale = self._geometry(got)
-        sw = got[5]
-        new = min(max(across * (0.8 if e.angleDelta().y() > 0 else 1.25), 40.0), sw)
+        cx, cy, across, _scale = self._geometry(got)
+        _, _, _, sx, sy, sw, sh = got
         pos = e.position()
-        # keep the source point under the cursor where it is
-        ux, uy = cx + (pos.x() - self.width() / 2) / scale, cy + (pos.y() - self.height() / 2) / scale
-        k = new / across
-        self.view = self._slid(got, ux - (ux - cx) * k, uy - (uy - cy) * k, new)
-        if new >= sw:
-            self.view = None
+        self.view = wheel_view((sx, sy, sx + sw, sy + sh), (self.width(), self.height()), (cx, cy, across), sw,
+                               (pos.x(), pos.y()), e.angleDelta().y(), self.view)
         self.update()
         self.view_changed.emit()
 
@@ -2032,7 +2026,9 @@ class DotView(QWidget):
             self.why_worker.busy.connect(lambda text: text and self.status.setText(text))
             self.why_worker.start()
         label = self.data.labels.get(camera, camera)
-        self.why_worker.why(label, self.data.frame_at(camera, self.frame.t), (x, y))
+        radius = self.frame.panes[camera].query_radius()
+        extra = {} if radius is None else {"radius": radius}
+        self.why_worker.why(label, self.data.frame_at(camera, self.frame.t), (x, y), **extra)
 
     def _show_why(self, result: dict) -> None:
         self._show_why_text("\n".join(result["lines"]))

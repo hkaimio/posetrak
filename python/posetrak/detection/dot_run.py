@@ -185,14 +185,16 @@ class DotChecker:
         accepted, rejected = dot_check.detect(img, background, args)
         return img, accepted, rejected
 
-    def explain(self, label: str, frame: int, point: tuple[float, float], img=None) -> dict:
+    def explain(self, label: str, frame: int, point: tuple[float, float], img=None, radius: float | None = None) -> dict:
         """The detector's verdict at *point* of a frame (``dot_check.explain``) and the setting it was made with,
         under ``args``."""
         from posetrak.detection import dot_check
 
         video, background, args = self._video(label)
         img = video.read(frame) if img is None else img
-        result = {**dot_check.explain(img, background, args, point), "args": args, "camera": label, "frame": frame}
+        reach = {} if radius is None else {"radius": radius}
+        result = {**dot_check.explain(img, background, args, point, **reach), "args": args, "camera": label,
+                  "frame": frame}
         if self.labels is not None:
-            result["run"] = self.labels.at_point(video, frame, img.shape[:2], point, self.mask_run)
+            result["run"] = self.labels.at_point(video, frame, img.shape[:2], point, self.mask_run, **reach)
         return result

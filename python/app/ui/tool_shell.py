@@ -1,0 +1,584 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""tool_shell.py — the window every marker tool is built on.
+
+A :class:`ToolWindow` is a non-modal window with a settings column on the left, a camera pane in the centre
+(:class:`CameraStage`: one camera, one camera with thumbnails, or a grid), a legend strip above it, a one-line
+answer to the area query under it, a time strip with coverage bands, a status line and a run bar. A tool fills
+the parts; the shell owns the layout and the interaction rules, which are the dot view's: wheel zooms at the
+cursor, drag pans, double-click fits.
+"""
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen
+from PySide6.QtWidgets import (
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.ui.image_view import area_radius_img, fit_across, slid_view, wheel_view
+from app.ui.timeline_nav import ruler_ticks
+
+LAYOUTS = ("one", "one + thumbnails", "grid")
+THUMB_HEIGHT_FRACTION = 0.2         # the thumbnail row's share of the pane height
+PROGRESS_MIN_SHARE = 0.05           # "left" is shown once this share of the work is done
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Pure rules
+# ---------------------------------------------------------------------------------------------------------
+
+
+def fit_rect(w: float, h: float, box: QRectF) -> QRectF:
+    """The largest *w* x *h* aspect rectangle centred in *box*."""
+    k = min(box.width() / max(w, 1e-9), box.height() / max(h, 1e-9))
+    return QRectF(box.x() + (box.width() - w * k) / 2, box.y() + (box.height() - h * k) / 2, w * k, h * k)
+
+
+def grid_shape(n: int, width: float, height: float, aspect: float) -> tuple[int, int]:
+    """(rows, columns) for *n* pictures of *aspect* (width / height) that leave the least unused area in a pane."""
+    best = (n, 1)
+    best_area = -1.0
+    for cols in range(1, n + 1):
+        rows = math.ceil(n / cols)
+        cell_w, cell_h = width / cols, height / rows
+        area = min(cell_w, cell_h * aspect) * min(cell_h, cell_w / aspect)
+        if area > best_area + 1e-9:
+            best, best_area = (rows, cols), area
+    return best
+
+
+def stage_cells(mode: str, n: int, focus: int, width: float, height: float, aspect: float) -> list[QRectF]:
+    """The cell of each of *n* cameras in a pane of width x height; a camera with an empty cell is not shown.
+    ``one``: only *focus*; ``one + thumbnails``: *focus* large over a row of the others; ``grid``: all."""
+    empty = QRectF()
+    if n == 0:
+        return []
+    if mode == "grid":
+        rows, cols = grid_shape(n, width, height, aspect)
+        cw, ch = width / cols, height / rows
+        return [QRectF((i % cols) * cw, (i // cols) * ch, cw, ch) for i in range(n)]
+    if mode == "one" or n == 1:
+        return [QRectF(0, 0, width, height) if i == focus else empty for i in range(n)]
+    th = height * THUMB_HEIGHT_FRACTION
+    others = [i for i in range(n) if i != focus]
+    cells = [empty] * n
+    cells[focus] = QRectF(0, 0, width, height - th)
+    for k, i in enumerate(others):
+        cells[i] = QRectF(k * width / len(others), height - th, width / len(others), th)
+    return cells
+
+
+def format_clock(seconds: float) -> str:
+    """``1:42`` for 102 s; ``1:02:03`` from an hour."""
+    s = int(max(seconds, 0))
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def progress_text(elapsed: float, done: float, preparing: str = "") -> str:
+    """``1:42 elapsed · about 1:10 left``; "left" only once :data:`PROGRESS_MIN_SHARE` of the work is done
+    (before that the *preparing* text, if any)."""
+    text = f"{format_clock(elapsed)} elapsed"
+    if done >= PROGRESS_MIN_SHARE:
+        text += f" · about {format_clock(elapsed * (1 - done) / done)} left"
+    elif preparing:
+        text += f" · {preparing}"
+    return text
+
+
+def band_rects(bands: list[Band], t0: float, t1: float, width: float, row_h: float) -> list[tuple[QRectF, Band]]:
+    """Rectangles of every band's spans on a strip showing [t0, t1] over *width* pixels, one row per band;
+    spans outside the range are clipped away."""
+    out = []
+    span = max(t1 - t0, 1e-9)
+    for row, band in enumerate(bands):
+        for a, b in band.spans:
+            a, b = max(a, t0), min(b, t1)
+            if b > a:
+                out.append((QRectF((a - t0) / span * width, row * row_h, (b - a) / span * width, row_h), band))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Widgets
+# ---------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Band:
+    """A named coverage band of the time strip: where a run the tool uses has data."""
+
+    name: str
+    spans: list[tuple[float, float]]
+    colour: str = "#5090d0"
+
+
+class ProgressLine(QLabel):
+    """``1:42 elapsed · about 1:10 left``, ticking every second while running."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        super().__init__()
+        self._clock, self._start, self._done, self._preparing = clock, None, 0.0, ""
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self.tick)
+
+    def start(self) -> None:
+        self._start, self._done, self._preparing = self._clock(), 0.0, ""
+        self.tick()
+        self._timer.start()
+
+    def set_done(self, share: float, preparing: str = "") -> None:
+        self._done, self._preparing = share, preparing
+        self.tick()
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self._start = None
+
+    def tick(self) -> None:
+        if self._start is not None:
+            self.setText(progress_text(self._clock() - self._start, self._done, self._preparing))
+
+
+class LegendStrip(QWidget):
+    """One chip per class: colour swatch, name and count; a click hides or shows the class."""
+
+    changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.classes: list[tuple[str, str, int]] = []
+        self.hidden: set[str] = set()
+        self._chips: list[tuple[QRectF, str]] = []
+        self.setFixedHeight(22)
+
+    def set_classes(self, classes: list[tuple[str, str, int]], hidden: set[str] | None = None) -> None:
+        """*classes*: (name, colour, count) in the order shown; *hidden* replaces the hidden set when given."""
+        self.classes = list(classes)
+        if hidden is not None:
+            self.hidden = set(hidden)
+        self.update()
+
+    def toggle(self, name: str) -> None:
+        self.hidden ^= {name}
+        self.update()
+        self.changed.emit()
+
+    def _layout(self) -> list[tuple[QRectF, str]]:
+        fm = QFontMetrics(self.font())
+        x, out = 4.0, []
+        for name, _colour, count in self.classes:
+            w = 18 + fm.horizontalAdvance(f"{name} {count}")
+            out.append((QRectF(x, 2, w, self.height() - 4), name))
+            x += w + 8
+        return out
+
+    def mousePressEvent(self, e) -> None:
+        for rect, name in self._layout():
+            if rect.contains(e.position()):
+                self.toggle(name)
+                return
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#1c1c1c"))
+        rects = self._chips = self._layout()
+        for (rect, name), (_, colour, count) in zip(rects, self.classes):
+            off = name in self.hidden
+            p.setPen(QPen(QColor(colour), 2))
+            p.setBrush(Qt.NoBrush if off else QColor(colour))
+            p.drawEllipse(QPointF(rect.x() + 7, rect.center().y()), 5, 5)
+            p.setPen(QColor("#808080" if off else "#e0e0e0"))
+            p.drawText(rect.adjusted(16, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, f"{name} {count}")
+
+
+class TimeStrip(QWidget):
+    """The time axis of a tool: exact range fields, the playhead and coverage bands (one row per named band)."""
+
+    range_changed = Signal(float, float)
+    playhead_moved = Signal(float)
+    ROW_H = 8
+    RULER_H = 16
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.limits = (0.0, 1.0)
+        self.range = (0.0, 1.0)
+        self.playhead = 0.0
+        self.bands: list[Band] = []
+        self.start_box, self.end_box = QDoubleSpinBox(), QDoubleSpinBox()
+        for box in (self.start_box, self.end_box):
+            box.setDecimals(6)
+            box.setSuffix(" s")
+            box.setMaximum(1e9)
+            box.editingFinished.connect(self._typed)
+        self.canvas = _StripCanvas(self)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.canvas, 1)
+        row.addWidget(self.start_box)
+        row.addWidget(QLabel("–"))
+        row.addWidget(self.end_box)
+
+    def set_limits(self, t0: float, t1: float) -> None:
+        self.limits = (t0, t1)
+        self.canvas.update()
+
+    def set_range(self, t0: float, t1: float, emit: bool = False) -> None:
+        self.range = (t0, t1)
+        for box, v in ((self.start_box, t0), (self.end_box, t1)):
+            box.blockSignals(True)
+            box.setValue(v)
+            box.blockSignals(False)
+        self.canvas.update()
+        if emit:
+            self.range_changed.emit(t0, t1)
+
+    def set_playhead(self, t: float) -> None:
+        self.playhead = t
+        self.canvas.update()
+
+    def set_bands(self, bands: list[Band]) -> None:
+        self.bands = list(bands)
+        self.canvas.setFixedHeight(self.RULER_H + self.ROW_H * max(len(bands), 1) + 4)
+        self.canvas.update()
+
+    def _typed(self) -> None:
+        a, b = sorted((self.start_box.value(), self.end_box.value()))
+        self.set_range(a, b, emit=True)
+
+
+class _StripCanvas(QWidget):
+    def __init__(self, strip: TimeStrip) -> None:
+        super().__init__()
+        self.strip = strip
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFixedHeight(TimeStrip.RULER_H + TimeStrip.ROW_H + 4)
+
+    def _t(self, x: float) -> float:
+        t0, t1 = self.strip.limits
+        return t0 + min(max(x / max(self.width(), 1), 0.0), 1.0) * (t1 - t0)
+
+    def mousePressEvent(self, e) -> None:
+        self.mouseMoveEvent(e)
+
+    def mouseMoveEvent(self, e) -> None:
+        self.strip.set_playhead(self._t(e.position().x()))
+        self.strip.playhead_moved.emit(self.strip.playhead)
+
+    def paintEvent(self, _e) -> None:
+        s, p = self.strip, QPainter(self)
+        t0, t1 = s.limits
+        p.fillRect(self.rect(), QColor("#1c1c1c"))
+        px = self.width() / max(t1 - t0, 1e-9)
+        p.setPen(QColor("#a0a0a0"))
+        for t, level in ruler_ticks(t0, t1, px):
+            if level == 0:
+                x = (t - t0) * px
+                p.drawLine(int(x), 0, int(x), 6)
+                p.drawText(int(x) + 3, 13, f"{t:g}")
+        for rect, band in band_rects(s.bands, t0, t1, self.width(), s.ROW_H):
+            p.fillRect(rect.translated(0, s.RULER_H), QColor(band.colour))
+        a, b = ((s.range[0] - t0) * px, (s.range[1] - t0) * px)
+        p.setPen(QPen(QColor("#ffe040"), 2))
+        p.drawLine(int(a), 0, int(a), self.height())
+        p.drawLine(int(b), 0, int(b), self.height())
+        p.setPen(QPen(QColor("#ff6060"), 1))
+        x = (s.playhead - t0) * px
+        p.drawLine(int(x), 0, int(x), self.height())
+
+
+class ImageView(QWidget):
+    """One camera's picture, aspect-fitted without margins: the wheel zooms at the cursor, a drag pans, a double
+    click fits again; the zoom stays when the picture is replaced. The pointer carries the area query circle;
+    moving over the picture emits ``hovered``, a click ``pinned`` (both in picture pixels with the radius)."""
+
+    hovered = Signal(float, float, float)
+    pinned = Signal(float, float, float)
+    picked = Signal()
+    view_changed = Signal()
+
+    def __init__(self, name: str, thumbnail: bool = False) -> None:
+        super().__init__()
+        self.name, self.thumbnail = name, thumbnail
+        self.image: QImage | None = None
+        self.view: list[float] | None = None
+        self.progress: float | None = None          # share 0..1 of this camera's work; None: no bar
+        self.override = False                       # the camera's settings differ from All cameras
+        self.dimmed = False                         # the picture is stale until its result arrives
+        self.overlay: Callable[[QPainter, Callable[[float, float], QPointF]], None] | None = None
+        self._cursor: QPointF | None = None
+        self._press: QPointF | None = None
+        self._moved = False
+        self.setMouseTracking(True)
+        self.setMinimumSize(40, 30)
+
+    # --- geometry
+    def _extent(self) -> tuple:
+        return (0.0, 0.0, float(self.image.width()), float(self.image.height()))
+
+    def _fit(self) -> float:
+        return fit_across(self.image.width(), self.image.height(), self.width(), self.height())
+
+    def geometry_now(self) -> tuple[float, float, float]:
+        """(centre x, centre y, widget pixels per picture pixel)."""
+        if self.view is None:
+            across = self._fit()
+            return self.image.width() / 2, self.image.height() / 2, self.width() / across
+        return self.view[0], self.view[1], self.width() / self.view[2]
+
+    def scale(self) -> float:
+        return self.geometry_now()[2] if self.image is not None else 1.0
+
+    def to_widget(self, x: float, y: float) -> QPointF:
+        cx, cy, k = self.geometry_now()
+        return QPointF((x - cx) * k + self.width() / 2, (y - cy) * k + self.height() / 2)
+
+    def to_image(self, pos: QPointF) -> tuple[float, float]:
+        cx, cy, k = self.geometry_now()
+        return cx + (pos.x() - self.width() / 2) / k, cy + (pos.y() - self.height() / 2) / k
+
+    def query_radius(self) -> float:
+        return area_radius_img(self.scale())
+
+    def set_image(self, image: QImage | None, dimmed: bool = False) -> None:
+        self.image, self.dimmed = image, dimmed
+        self.update()
+
+    def fit(self) -> None:
+        self.view = None
+        self.update()
+        self.view_changed.emit()
+
+    # --- events
+    def wheelEvent(self, e) -> None:
+        if self.image is None or self.thumbnail:
+            return
+        cx, cy, k = self.geometry_now()
+        pos = e.position()
+        self.view = wheel_view(self._extent(), (self.width(), self.height()), (cx, cy, self.width() / k), self._fit(),
+                               (pos.x(), pos.y()), e.angleDelta().y(), self.view)
+        self.update()
+        self.view_changed.emit()
+
+    def mouseDoubleClickEvent(self, _e) -> None:
+        self.fit()
+
+    def mousePressEvent(self, e) -> None:
+        self._press, self._moved = e.position(), False
+
+    def mouseMoveEvent(self, e) -> None:
+        self._cursor = e.position()
+        if self.image is not None and self._press is not None and e.buttons() & Qt.LeftButton and not self.thumbnail:
+            d = e.position() - self._press
+            if self._moved or d.manhattanLength() >= 5:
+                self._moved = True
+                cx, cy, k = self.geometry_now()
+                if self.view is not None:
+                    self.view = slid_view(self._extent(), (self.width(), self.height()), cx - d.x() / k,
+                                          cy - d.y() / k, self.view[2], self.view)
+                    self._press = e.position()
+                    self.view_changed.emit()
+        elif self.image is not None and not self.thumbnail:
+            self.hovered.emit(*self.to_image(e.position()), self.query_radius())
+        self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        click = self._press is not None and not self._moved and e.button() == Qt.LeftButton
+        self._press = None
+        if not click:
+            return
+        if self.thumbnail:
+            self.picked.emit()
+        elif self.image is not None:
+            self.pinned.emit(*self.to_image(e.position()), self.query_radius())
+
+    def leaveEvent(self, _e) -> None:
+        self._cursor = None
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#101010"))
+        if self.image is None:
+            return
+        cx, cy, k = self.geometry_now()
+        w, h = self.image.width() * k, self.image.height() * k
+        p.drawImage(QRectF(self.width() / 2 - cx * k, self.height() / 2 - cy * k, w, h), self.image)
+        if self.overlay is not None:
+            self.overlay(p, self.to_widget)
+        if self.dimmed:
+            p.fillRect(self.rect(), QColor(0, 0, 0, 120))
+        p.setPen(QColor("#c0c0c0"))
+        p.drawText(6, 14, self.name + (" *" if self.override else ""))
+        if self.progress is not None:
+            p.fillRect(QRectF(0, self.height() - 3, self.width() * self.progress, 3), QColor("#40c060"))
+        if self._cursor is not None and not self.thumbnail:
+            r = QUERY_DRAW_RADIUS
+            p.setPen(QPen(QColor("#ffffff"), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(self._cursor, r, r)
+
+
+QUERY_DRAW_RADIUS = 12.0
+
+
+class CameraStage(QWidget):
+    """The cameras of a tool in one of three layouts (:data:`LAYOUTS`) without scrolling. Cells are placed by
+    :func:`stage_cells`; each picture is aspect-fitted into its cell."""
+
+    focus_changed = Signal(str)
+    query = Signal(str, float, float, float)         # camera, x, y (picture pixels), radius (picture pixels)
+    pinned = Signal(str, float, float, float)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.views: dict[str, ImageView] = {}
+        self.mode, self.focus = LAYOUTS[1], ""
+        self.setMinimumSize(320, 240)
+
+    def set_cameras(self, names: list[str]) -> None:
+        for v in self.views.values():
+            v.deleteLater()
+        self.views = {}
+        for n in names:
+            v = ImageView(n)
+            v.setParent(self)
+            v.hovered.connect(lambda x, y, r, n=n: self.query.emit(n, x, y, r))
+            v.pinned.connect(lambda x, y, r, n=n: self.pinned.emit(n, x, y, r))
+            v.picked.connect(lambda n=n: self.set_focus(n))
+            self.views[n] = v
+        self.focus = names[0] if names else ""
+        self.relayout()
+
+    def set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self.relayout()
+
+    def set_focus(self, name: str) -> None:
+        if name in self.views and name != self.focus:
+            self.focus = name
+            self.relayout()
+            self.focus_changed.emit(name)
+
+    def set_image(self, name: str, image: QImage | None, dimmed: bool = False) -> None:
+        self.views[name].set_image(image, dimmed)
+
+    def _aspect(self) -> float:
+        for v in self.views.values():
+            if v.image is not None:
+                return v.image.width() / v.image.height()
+        return 16 / 9
+
+    def resizeEvent(self, _e) -> None:
+        self.relayout()
+
+    def relayout(self) -> None:
+        names = list(self.views)
+        if not names:
+            return
+        focus = names.index(self.focus) if self.focus in names else 0
+        cells = stage_cells(self.mode, len(names), focus, self.width(), self.height(), self._aspect())
+        large = {names[focus]} if self.mode != "grid" else set()
+        for n, cell in zip(names, cells):
+            v = self.views[n]
+            v.setVisible(not cell.isEmpty())
+            v.thumbnail = self.mode == "one + thumbnails" and n not in large
+            if not cell.isEmpty():
+                v.setGeometry(cell.toRect())
+
+
+class ToolWindow(QWidget):
+    """The shell. Fill :attr:`settings` (a form), call :meth:`set_cameras`, feed pictures to :attr:`stage`, bands
+    to :attr:`time`, classes to :attr:`legend`, text to :meth:`say`, and connect :attr:`run_requested`."""
+
+    run_requested = Signal()
+    query = Signal(str, float, float, float)
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.Window)
+        self.setWindowTitle(title)
+        self.settings = QFormLayout()
+        side = QWidget()
+        side.setLayout(self.settings)
+        side.setFixedWidth(240)
+        self.layout_buttons = {m: QPushButton(m) for m in LAYOUTS}
+        self.camera_label = QLabel()
+        top = QHBoxLayout()
+        for m, b in self.layout_buttons.items():
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, m=m: self.set_layout(m))
+            top.addWidget(b)
+        top.addStretch(1)
+        top.addWidget(self.camera_label)
+        self.legend = LegendStrip()
+        self.stage = CameraStage()
+        self.why = QLabel()
+        self.time = TimeStrip()
+        self.status = QLabel()
+        self.progress = ProgressLine()
+        self.run_button, self.close_button = QPushButton("Run"), QPushButton("Close")
+        self.run_button.clicked.connect(self.run_requested)
+        self.close_button.clicked.connect(self.close)
+        self.stage.query.connect(self.query)
+        self.stage.focus_changed.connect(self._focus_changed)
+        centre = QVBoxLayout()
+        for item in (top, self.legend, self.stage, self.why, self.time):
+            centre.addLayout(item) if hasattr(item, "addWidget") else centre.addWidget(item)
+        centre.setStretchFactor(self.stage, 1)
+        body = QHBoxLayout()
+        body.addWidget(side)
+        body.addLayout(centre, 1)
+        bar = QHBoxLayout()
+        bar.addWidget(self.status, 1)
+        bar.addWidget(self.progress)
+        bar.addWidget(self.run_button)
+        bar.addWidget(self.close_button)
+        root = QVBoxLayout(self)
+        root.addLayout(body, 1)
+        root.addLayout(bar)
+        self.set_layout(LAYOUTS[1])
+        self.resize(1200, 760)
+
+    def set_layout(self, mode: str) -> None:
+        for m, b in self.layout_buttons.items():
+            b.setChecked(m == mode)
+        self.stage.set_mode(mode)
+
+    def set_cameras(self, names: list[str]) -> None:
+        self.stage.set_cameras(names)
+        self._focus_changed(self.stage.focus)
+
+    def _focus_changed(self, name: str) -> None:
+        self.camera_label.setText(name)
+
+    def say(self, why: str = "", status: str | None = None) -> None:
+        """The one-line answer under the pictures and, when given, the status line."""
+        self.why.setText(why)
+        if status is not None:
+            self.status.setText(status)
+
+    def open_with(self, t0: float, t1: float, playhead: float, camera: str | None = None,
+                  limits: tuple[float, float] | None = None) -> None:
+        """Show the window on a range, a playhead and a camera (the dot view's, when opened from it)."""
+        self.time.set_limits(*(limits or (t0, t1)))
+        self.time.set_range(t0, t1)
+        self.time.set_playhead(playhead)
+        if camera:
+            self.stage.set_focus(camera)
+        self.show()

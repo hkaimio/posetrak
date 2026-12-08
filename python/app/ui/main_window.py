@@ -572,13 +572,13 @@ class MainWindow(QMainWindow):
 
     def _marker_job(self, sequence_id: str, which: str) -> None:
         """Open the calibrate or the mask-from-pose dialog for the subject of a person or object sequence."""
-        from app.ui import marker_job_dialogs as jobs
+        from app.ui import marker_windows as jobs
         found = jobs.sequence_context(self._session_conn, sequence_id)
         if found is None:
             return
-        capture_id, subject_id = found
+        capture_id, subject_id, trial_id = found
         opener = jobs.open_calibrate if which == "calibrate" else jobs.open_mask_from_pose
-        dlg = opener(self._session_conn, capture_id, self, subject_id=subject_id)
+        dlg = opener(self._session_conn, capture_id, self, subject_id=subject_id, trial_id=trial_id)
         if dlg is not None:
             dlg.job_finished.connect(lambda _result: self.reload_tree())
 

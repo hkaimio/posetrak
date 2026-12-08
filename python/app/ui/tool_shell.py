@@ -605,7 +605,7 @@ class ToolWindow(QWidget):
         self.stage.setFocusPolicy(Qt.ClickFocus)
         self.stage.query.connect(self.query)
         self.stage.focus_changed.connect(self._focus_changed)
-        centre = QVBoxLayout()
+        centre = self.centre = QVBoxLayout()
         for item in (top, self.legend, self.stage, self.why, self.time):
             centre.addLayout(item) if hasattr(item, "addWidget") else centre.addWidget(item)
         centre.setStretchFactor(self.stage, 1)

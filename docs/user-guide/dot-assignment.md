@@ -129,23 +129,30 @@ on the dragged range (else the run's), the playhead and the large camera; from a
 
 ## Calibrate markers and masks from the tracked pose
 
-Both are long jobs. They run in the background with a progress bar and **Cancel** (a cancelled job
-stores nothing), and are opened from the **Tools** row of the dot view, from the right-click menu of a
-person or object in the session tree, and from the buttons below the detection runs of a trial. Dragging
-a range in the dope sheet adds both to the menu that offers new ranges; the dialog then starts with that
-range. Times are in seconds on the detection run's timing and are shown to the microsecond.
+Both are long jobs. Each has its own window, opened from the **Tools** row of the dot view, from the
+right-click menu of a person or object in the session tree, and from the buttons below the detection runs of
+a trial. Dragging a range in the dope sheet adds both to the menu that offers new ranges; the window then
+starts with that range. Times are in seconds on the trial's timing.
+
+Every run a job reads is chosen from the range: the one covering most of it, the newest on a tie. A line shows
+its name, the stretch it covers and its date; **change** appears where there is a choice and lists the runs
+with a bar for how much of the range each covers. The run's id is in the tooltip and in the right-click
+menu ("Copy id"). Coloured bands under the range show where the chosen dot run (at least two cameras with
+dots) and pose run have data. Run stays off while a 6 s window of the range lacks either; the line under it
+says what is covered and **Use** shortens the range to the covered part. A job shows `elapsed · about … left`,
+and **Stop** ends it after the window it is on without storing anything.
 
 * **Calibrate markers** finds where the subject's markers sit on its skeleton, the same as
-  `posetrak markers calibrate`; the same inputs give the same set. Choose the subject, a parent set (or
-  "catalog only"; locked rows of the parent are kept), the catalog modules, the dot run, the mask run
-  (runs made from the tracked pose are listed as "mask from tracked pose"; none: every dot counts), the
-  pose run and the range. "refit locked slots too" lets the fit move locked rows. When it ends the new set
-  becomes the subject's default and the dialog lists it: slot, bone, source, state, samples, windows,
-  cameras, rms, and how far the slot moved against the parent set (mm). A calibration records no camera
-  count or rms, so those columns show "-".
+  `posetrak markers calibrate`; the same inputs give the same set. Choose the subject, the set to start
+  from ("model only", or a set by name; its locked rows are kept), the parts (the catalog modules that fit
+  the subject's skeleton; a subject with one shows its name without a box), the mask (none: every dot
+  counts) and the range. "Refit locked slots" lets the fit move locked rows. When it ends the new set
+  becomes the subject's default (`Saved as <name> · now in use`) and the window lists it: slot, bone, source,
+  state, samples, windows, cameras, rms, and how far the slot moved against the parent set (mm). A
+  calibration records no camera count or rms, so those columns show "-".
 * **Make a mask from the tracked pose** is `posetrak seg from-pose`: one or more subjects, each with the
   tracking run that poses it, the range, the seed interval (each camera is seeded afresh in every window of
-  that length; 0 seeds once) and cameras to leave out. The capture must be timed by a policy time map.
+  that length; 0 seeds once) and the cameras to use. The capture must be timed by a policy time map.
 
 ## What to do in which order
 

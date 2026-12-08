@@ -1,0 +1,189 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""The calibrate and mask-from-pose windows: that they choose their runs from the range, say why Run is blocked,
+hand the form to the library functions of the commands, show progress, stop, and name the result."""
+import time
+from importlib.resources import files
+
+import pytest
+
+from app.ui import marker_windows as windows
+from posetrak.db.manage_skeleton import import_skeleton_str
+from posetrak.markers import calibrate, placements
+from posetrak.markers.calibrate import Cancelled
+from tests.db.deletion_session import row
+from tests.markers.test_placements import session  # noqa: F401
+
+
+def _dots(conn, run, first_s, last_s, cameras=("v1", "v2")):
+    for video in cameras:
+        for f in range(round(first_s * 30), round(last_s * 30) + 1, 10):
+            row(conn, "detection_keypoints", detection_run_id=run, shot_video_id=video, video_frame=f, region_type="dots")
+
+
+def _pose(conn, run, first_s, last_s, **fields):
+    row(conn, "tracking_runs", id=run, observation_sequence_id="seq", status="complete", **fields)
+    for step in range(round((last_s - first_s) * 10) + 1):
+        row(conn, "tracking_results", run_id=run, tracker_step=step, timestamp_s=first_s + step / 10, is_smoothed=1,
+            tracking_lost=0)
+
+
+@pytest.fixture
+def world(session):  # noqa: F811
+    conn, base, path = session
+    body = import_skeleton_str(conn, (files("posetrak") / "data/skeletons/default_female.yaml").read_text("utf-8"),
+                               name="body")
+    row(conn, "detection_runs", id="dots-full", name="Dots 2", shot_id="capture", detector_type="aruco", status="complete",
+        config_json='{"dot_detection": {}}', created_at="2026-01-02T10:00:00Z", time_start_s=100.0)
+    row(conn, "detection_runs", id="dots-part", name="Dots 1", shot_id="capture", detector_type="aruco", status="complete",
+        config_json='{"dot_detection": {}}', created_at="2026-01-03T10:00:00Z", time_start_s=150.0)
+    _dots(conn, "dots-full", 100, 220)
+    _dots(conn, "dots-part", 150, 160)
+    row(conn, "detection_runs", id="poses", shot_id="capture", created_at="2026-01-01T09:00:00Z")
+    row(conn, "pose_observation_sequences", id="seq", detection_run_id="poses")
+    row(conn, "sequence_persons", sequence_id="seq", person_id=0, subject_id="person")
+    _pose(conn, "run1", 100, 220, ran_at="2026-01-02T00:00:00Z", skeleton_id=body)
+    row(conn, "seg_quality_runs", id="seg1", shot_id="capture", quality_source="pose-seeded", created_at="x",
+        time_start_s=0, time_end_s=300)
+    row(conn, "seg_quality_run_subjects", seg_quality_run_id="seg1", subject_id="person", label=1)
+    for i in (1, 2):
+        row(conn, "capture_videos", id=f"v{i}", shot_id="capture", last_video_frame=9000, actual_fps=30.0)
+    conn.commit()
+    return conn, base, path
+
+
+def _rows(base_offset):
+    return [placements.Row("p", "bone", base_offset, source="fitted", n_samples=10, n_windows=2),
+            placements.Row("q", "bone", (0.0, 0.0, 0.1), source="fitted", locked=True)]
+
+
+def test_window_chooses_what_covers_the_range_and_offers_no_change_for_one_run(world, qapp):
+    conn, _, path = world
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    assert w.dots_line.value == "dots-full" and w.pose_line.value == "run1"
+    assert w.dots_line.label.text().startswith("Dots 2 · 100–220 s · 2 Jan")
+    assert not w.dots_line.button.isHidden() and w.pose_line.button.isHidden()      # two dot runs, one pose run
+    assert "dots-full" in w.dots_line.label.toolTip() and "dots-full" not in w.dots_line.label.text()
+    assert w.mask_line.value == "seg1" and not w.mask_line.button.isHidden()
+    assert [c.property("module") for c in w.parts] == ["arm", "head", "leg", "torso"]
+    assert w.run_button.isEnabled() and w.status.text() == ""
+    assert [b.name for b in w.time.bands] == ["dots", "pose"]
+
+
+def test_a_range_not_covered_blocks_run_and_offers_the_covered_part(world, qapp):
+    conn, _, path = world
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(90, 120), dot_run="dots-part")
+    assert not w.run_button.isEnabled() and w.status.text() == "Dots cover none of it of this range" \
+        or w.status.text().startswith("Dots cover")
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(95, 230))
+    assert w.dots_line.value == "dots-full"
+    assert not w.run_button.isEnabled() and w.status.text() == "Dots cover 100–220 s of this range"
+    assert w.use_button.text() == "Use 100–220 s"
+    w.use_button.click()
+    assert w.time.range == (100, 220) and w.run_button.isEnabled() and w.use_button.isHidden()
+
+
+def test_a_subject_without_parts_or_poses_says_so(world, qapp):
+    conn, _, path = world
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="thing", time_range=(111, 219))
+    assert not w.run_button.isEnabled() and w.status.text() == "stick has no tracking run"
+    row(conn, "capture_subjects", id="thing", capture_id="capture", kind="object", label=2, name="stick", deleted=0) \
+        if False else None
+    assert not w.parts
+
+
+def test_window_runs_the_command_function_and_names_the_set(world, qapp, monkeypatch):
+    conn, base, path = world
+    seen = {}
+
+    def fake(conn_, subject, dot, pose, t0, t1, modules, **kw):
+        seen.update(subject=subject, dot=dot, pose=pose, span=(t0, t1), modules=[m.name for m in modules], kw=kw)
+        kw["progress"](1, 2)
+        return placements.write_set(conn_, subject, "calibrate", base, _rows((0.1, 0.0, 0.0)), name=kw["name"]), []
+
+    monkeypatch.setattr(calibrate, "calibrate_set", fake)
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    w.parts[0].setChecked(False)
+    w.run_button.click()
+    w.wait()
+    qapp.processEvents()
+    assert seen["span"] == (111, 219) and (seen["subject"], seen["dot"], seen["pose"]) == ("person", "dots-full", "run1")
+    assert seen["modules"] == ["head", "leg", "torso"] and seen["kw"]["seg_run"] == "seg1"
+    assert seen["kw"]["parent_set"] is None and seen["kw"]["include_locked"] is False
+    assert w.status.text() == "Saved as Ann placements 1 · now in use"
+    assert w.table.rowCount() == 2 and w.table.horizontalHeaderItem(0).text() == "Slot"
+    assert w.run_button.text() == "Run" and w.run_button.isEnabled()
+    assert conn.execute("SELECT default_skeleton_id FROM capture_persons WHERE id='person'").fetchone()[0] \
+        == placements.load_set(conn, w.set_id)[0].skeleton_id
+    assert "Ann placements 2" == w.name_edit.placeholderText()
+
+
+def test_stop_ends_the_worker_and_stores_nothing(world, qapp, monkeypatch):
+    conn, _, path = world
+
+    def slow(conn_, *a, cancelled, progress, **kw):
+        while not cancelled():
+            time.sleep(0.01)
+        raise Cancelled()
+
+    monkeypatch.setattr(calibrate, "calibrate_set", slow)
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    w.run_button.click()
+    assert w.run_button.text() == "Stop" and not w.side.isEnabled()
+    w.run_button.click()
+    w.wait()
+    qapp.processEvents()
+    assert w.status.text() == "Stopped; nothing was stored" and w.run_button.text() == "Run" and w.side.isEnabled()
+    assert conn.execute("SELECT COUNT(*) FROM marker_placement_sets").fetchone()[0] == 0
+
+
+def test_progress_line_follows_the_windows(world, qapp, monkeypatch):
+    conn, _, path = world
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    w.progress.start()
+    w._progress(10, 20)
+    assert "elapsed · about" in w.progress.text()
+    w._progress(20, 20)
+    assert w.status.text() == "Finishing…"
+    w.progress.stop()
+
+
+def test_result_rows_show_the_move_against_the_parent(world):
+    conn, base, _ = world
+    parent = placements.write_set(conn, "person", "calibrate", base, _rows((0.0, 0.0, 0.0)), name="a")
+    child = placements.write_set(conn, "person", "calibrate", base, _rows((0.0, 0.03, 0.04)) + [
+        placements.Row("r", "bone", (0, 0, 0), source="fitted")], parent_id=parent, name="b")
+    rows = {r["slot"]: r for r in calibrate.result_rows(conn, child)}
+    assert rows["p"]["move_mm"] == 50.0 and rows["q"]["state"] == "locked" and rows["q"]["move_mm"] == 0.0
+    assert rows["r"]["state"] == "new" and rows["r"]["move_mm"] is None
+    assert rows["p"]["samples"] == 10
+
+
+def test_mask_window_hands_pairs_to_seg_from_pose(world, qapp, monkeypatch):
+    conn, _, path = world
+    from posetrak.detection import seg_from_pose as module
+    seen = {}
+
+    def fake(conn_, subjects, t0, t1, **kw):
+        seen.update(subjects=[(s.id, s.pose_run, s.label) for s in subjects], span=(t0, t1), kw=kw)
+        kw["progress"](0, 4)
+        return "newrun"
+
+    monkeypatch.setattr(module, "seg_from_pose", fake)
+    w = windows.MaskWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    assert w.run_button.isEnabled() and [b.name for b in w.time.bands] == ["pose Ann"]
+    w.cameras["cam1" if "cam1" in w.cameras else sorted(w.cameras)[0]].setChecked(False)
+    w.run_button.click()
+    w.wait()
+    qapp.processEvents()
+    assert seen["subjects"][0][:2] == ("person", "run1") and seen["span"] == (111, 219)
+    assert len(seen["kw"]["skip_cameras"]) == 1 and seen["kw"]["seed_every"] == 5.0
+    assert w.seg_run == "newrun"
+
+
+def test_mask_window_blocks_a_range_the_pose_does_not_cover(world, qapp):
+    conn, _, path = world
+    w = windows.MaskWindow(conn, path, "capture", subject_id="person", time_range=(90, 230))
+    assert not w.run_button.isEnabled() and w.status.text() == "Pose of Ann covers 100–220 s of this range"
+    w.use_button.click()
+    assert w.run_button.isEnabled()

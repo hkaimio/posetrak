@@ -31,8 +31,9 @@ from app.pose.db_cache import decode_dot_candidates
 from posetrak.detection.dot_blob_detector import BlobCandidate, RejectedBlob, detect_blobs
 from posetrak.detection.marker_pipeline import (
     DotDetectionConfig, FrameSource, MarkerCameraInfo, MarkerDetectionPipeline, _compute_dot_background,
-    _subject_cover, file_frames,
+    _subject_cover, background_sample_frames, file_frames,
 )
+from posetrak.db.video_indexes import stored_keyframes
 from posetrak.markers.review import SECTION_SLOTS, effective_slot, load_edits
 from posetrak.markers.tracklets import collect_tracklets
 
@@ -55,6 +56,7 @@ class CheckVideo:
         self.session, self.cam, self.config, self.cache = session, cam, config, cache
         self.pipeline = pipeline
         job = pipeline._policy_job
+        self._keyframes = None
         if job is None:
             self._decoder = None
             first, last = pipeline._frame_range(cam)
@@ -73,6 +75,7 @@ class CheckVideo:
             self._ordinals = _frames_in_range(TimeMap.from_snapshot(job.policy.configuration),
                                               cam.shot_video_id, pipeline._time_start_s, pipeline._time_end_s)
             self._timing = PolicyFrames(job.policy)
+            self._keyframes = stored_keyframes(session, cam.shot_video_id, len(native.ledgers[cam.shot_video_id].frames))
 
     def frame_at(self, time_s: float) -> int:
         timing = self.pipeline._sync_table if self._decoder is None else self._timing
@@ -102,34 +105,50 @@ class CheckVideo:
                     yield o, self._decoder.read(o)
         return every, ordinals[-1] + 1 - ordinals[0]
 
+    def background_samples(self) -> list[int] | None:
+        """The frames the background is made of, as a run over the same range reads them (None: in one
+        pass at even spacing, as a video file without frame list is read)."""
+        if self._decoder is None or self._keyframes is None:
+            return None
+        return background_sample_frames(self._ordinals, self._keyframes, self.config.bg_sample_count)
+
     def background_key(self) -> list | None:
         """What the background depends on (None: the settings use none); equal keys give the same background."""
         cfg = self.config
         if not cfg.uses_background():
             return None
         stat = Path(self.cam.file_path).stat() if Path(self.cam.file_path).is_file() else None
+        samples = self.background_samples()
         return [self.cam.shot_video_id, self.cam.file_path, stat and stat.st_size, stat and stat.st_mtime_ns,
                 self._ordinals[0], self._ordinals[-1], len(self._ordinals), cfg.bg_sample_count,
-                cfg.mask_seg_run, cfg.mask_revision, cfg.mask_margin_px if cfg.mask_seg_run else None]
+                cfg.mask_seg_run, cfg.mask_revision, cfg.mask_margin_px if cfg.mask_seg_run else None,
+                # the frames the median is taken over; a background of other frames is another picture
+                "even" if samples is None else hashlib.sha256(json.dumps(samples).encode()).hexdigest()[:16]]
 
-    def background(self, progress=None) -> np.ndarray | None:
+    def background(self, progress=None, session=None, cancelled=lambda: False) -> np.ndarray | None:
         """The background of the settings, from the cache if it holds it; None if they use none.
-        *progress*, if given, is called with the share (0..1) of the sample frames read."""
+        *progress*, if given, is called with the share (0..1) of the sample frames read. *session* is a
+        connection of the calling thread (default: the checker's); *cancelled* stops the reading."""
         cfg = self.config
         if not cfg.uses_background():
             return None
+        session = session or self.session
         frames, span = self._frames()
-        if progress is not None:
-            base = frames
+        wanted = self.background_samples()
+        total = len(wanted) if wanted is not None else max(cfg.bg_sample_count, 1)
 
-            def frames(step):
-                stream = base(step)
-                try:
-                    for done, item in enumerate(stream, 1):
-                        progress(min(done / max(cfg.bg_sample_count, 1), 1.0))
-                        yield item
-                finally:
-                    stream.close()
+        def reporting(stream):
+            try:
+                for done, item in enumerate(stream, 1):
+                    if cancelled():
+                        raise InterruptedError("Background cancelled")
+                    if progress is not None:
+                        progress(min(done / total, 1.0))
+                    yield item
+            finally:
+                stream.close()
+
+        sampled = None if wanted is None else (lambda: reporting(self._read_all(wanted)))
         path = None
         if self.cache is not None and Path(self.cam.file_path).is_file():
             key = self.background_key()
@@ -139,12 +158,17 @@ class CheckVideo:
         cover = None
         if cfg.mask_seg_run:
             def cover(frame, shape):
-                return _subject_cover(self.session, cfg, self.cam.shot_video_id, frame, shape)
-        background = _compute_dot_background(frames, span, cfg.bg_sample_count, self.cam.label, cover)
+                return _subject_cover(session, cfg, self.cam.shot_video_id, frame, shape)
+        every = (lambda step: reporting(frames(step))) if wanted is None else frames
+        background = _compute_dot_background(every, span, cfg.bg_sample_count, self.cam.label, cover, sampled)
         if path is not None and background is not None:
             path.parent.mkdir(exist_ok=True)
             cv2.imencode(".png", background)[1].tofile(path)
         return background
+
+    def _read_all(self, wanted):
+        for ordinal in wanted:
+            yield ordinal, self._decoder.read(ordinal)
 
 
 def detect(img: np.ndarray, background: np.ndarray | None, args: dict) -> tuple[list[BlobCandidate], list[RejectedBlob]]:

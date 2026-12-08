@@ -14,9 +14,10 @@ from __future__ import annotations
 import sqlite3
 import threading
 from collections.abc import Collection, Mapping
+from contextlib import closing
 from pathlib import Path
 
-from posetrak.db.db import resolve_id_prefix
+from posetrak.db.db import open_session, resolve_id_prefix
 
 # The value of every dot option when it is not given; the command's defaults.
 DOT_DEFAULTS: dict[str, object] = {
@@ -224,6 +225,31 @@ class DotChecker:
         entry = self._entry(label)
         key = entry[0].background_key()
         entry[1], entry[3] = (entry[0].background(progress) if key is not None else None), key
+
+    def build_backgrounds(self, labels, progress=None, done=None, cancelled=lambda: False, workers: int = 3) -> None:
+        """:meth:`build_background` of several cameras at a time, each on a connection of its own.
+        *progress* is called with (label, share) from the building threads, *done* with each label
+        on the calling thread as its background is ready."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        entries = {label: self._entry(label) for label in labels}
+        keys = {label: entry[0].background_key() for label, entry in entries.items()}
+
+        def build(label):
+            with closing(open_session(Path(self.session_path))) as session:
+                return entries[label][0].background(
+                    (lambda share: progress(label, share)) if progress else None, session, cancelled)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(entries)))) as pool:
+            jobs = {pool.submit(build, label): label for label in entries}
+            for job in as_completed(jobs):
+                label = jobs[job]
+                try:
+                    entries[label][1], entries[label][3] = job.result(), keys[label]
+                except InterruptedError:
+                    continue
+                if done:
+                    done(label)
 
     def _video(self, label: str):
         if self.needs_background(label):

@@ -58,6 +58,7 @@ import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
+from collections.abc import Collection, Sequence
 from typing import Callable, Iterator
 
 import cv2
@@ -209,13 +210,48 @@ def _subject_cover(conn, cfg: DotDetectionConfig, shot_video_id: str, frame: int
     return cv2.resize(subject, (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST) > 0
 
 
+def background_sample_frames(ordinals: Sequence[int], keyframes: Collection[int] | None, count: int) -> list[int]:
+    """The frames of *ordinals* (ascending) a background of about *count* samples is made of.
+
+    A frame is read by decoding from the key frame before it, so the choice minimises that decoding:
+    key frames spread evenly over the range; when the range has fewer than *count*, all of them and
+    then, round by round, the frame one after, two after, ... the key frames, spread evenly among the
+    key frames, until there are *count*. Without a key frame list (*keyframes* None or none in
+    reach) the frames are evenly spaced, one every ``len // count`` ordinals counted from the first.
+    """
+    if not ordinals:
+        return []
+    count = max(count, 1)
+    present = set(ordinals)
+    # a key frame just before the range also anchors the frames after it
+    anchors = sorted(k for k in (keyframes or ()) if k in present)
+    before = [k for k in (keyframes or ()) if k < ordinals[0]]
+    if before:
+        anchors.insert(0, max(before))
+    if not anchors:
+        step = max(1, (ordinals[-1] + 1 - ordinals[0]) // count)
+        return [o for o in ordinals if (o - ordinals[0]) % step == 0]
+    chosen: list[int] = []
+    ends = anchors[1:] + [ordinals[-1] + 1]
+    for after in range(max(ends[i] - a for i, a in enumerate(anchors))):
+        if len(chosen) >= count:
+            break
+        found = [a + after for a, end in zip(anchors, ends) if a + after < end and a + after in present]
+        need = count - len(chosen)
+        if len(found) > need:
+            found = [found[(2 * i + 1) * len(found) // (2 * need)] for i in range(need)]
+        chosen += found
+    return sorted(chosen)
+
+
 def _compute_dot_background(frames: FrameSource, span: int, bg_sample_count: int, name: str,
-                            cover: Callable[[int, tuple[int, int]], "np.ndarray | None"] | None = None):
+                            cover: Callable[[int, tuple[int, int]], "np.ndarray | None"] | None = None,
+                            sampled: Callable[[], Iterator[tuple[int, "np.ndarray"]]] | None = None):
     """Median background of about *bg_sample_count* frames spread over a range of *span* frames,
-    read in one sequential pass. *cover* (frame number, image size) says which pixels of a sample
-    the subject hides (see ``compute_background``)."""
+    read in one sequential pass, or of the frames *sampled* gives. *cover* (frame number, image
+    size) says which pixels of a sample the subject hides (see ``compute_background``)."""
     samples, covered = [], []
-    with closing(frames(max(1, span // bg_sample_count))) as stream:
+    with closing(sampled() if sampled else frames(max(1, span // bg_sample_count))) as stream:
         for frame, img in stream:
             samples.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
             covered.append(cover(frame, samples[-1].shape) if cover else None)
@@ -247,8 +283,10 @@ def process_camera(
     span: int,
     total: int,
     on_progress: ProgressCallback | None,
+    background_samples: Callable[[], Iterator[tuple[int, "np.ndarray"]]] | None = None,
 ) -> int:
-    """The per-camera detect and write loop, whatever supplies the frames. *span* is the
+    """The per-camera detect and write loop, whatever supplies the frames. *background_samples*, if given,
+    reads the frames the background is made of (:func:`background_sample_frames`). *span* is the
     number of frames from the first to the last of the camera's range, *total* the number of
     frames to process. Returns the number processed."""
     name = cam.label or cam.camera_instance_id
@@ -270,7 +308,8 @@ def process_camera(
             cover = None
             if dot_cfg.mask_seg_run:
                 cover = functools.partial(_subject_cover, conn, dot_cfg, cam.shot_video_id)
-            dot_background = _compute_dot_background(frames, span, dot_cfg.bg_sample_count, cam.file_path, cover)
+            dot_background = _compute_dot_background(frames, span, dot_cfg.bg_sample_count, cam.file_path, cover,
+                                                    background_samples)
 
     frames_done = 0
     try:

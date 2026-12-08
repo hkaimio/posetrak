@@ -156,9 +156,11 @@ class DotCheckWorker(QThread):
     def check(self, time_s: float, cameras: list[str]) -> None:
         self._requests.put(("check", time_s, cameras))
 
-    def why(self, label: str, frame: int | None, point: tuple[float, float], time_s: float | None = None) -> None:
-        """The verdict at *point* of a camera's frame *frame*, or of its frame at *time_s*."""
-        self._requests.put(("why", label, frame, point, time_s))
+    def why(self, label: str, frame: int | None, point: tuple[float, float], time_s: float | None = None,
+            radius: float | None = None) -> None:
+        """The verdict within *radius* picture pixels of *point* of a camera's frame *frame*, or of its frame at
+        *time_s*; without a radius the checker's default."""
+        self._requests.put(("why", label, frame, point, time_s, radius))
 
     def stop(self) -> None:
         self._requests.put(None)
@@ -181,13 +183,13 @@ class DotCheckWorker(QThread):
                             self.busy.emit(f"Checking {label}")
                             self._check(checker, label, request[1])
                     else:
-                        _, label, frame, point, time_s = request
+                        _, label, frame, point, time_s, radius = request
                         self.busy.emit(f"Looking at {label}")
                         if frame is None:
                             frame = checker.frame_number(label, time_s)
                         held = self._frames.get(label)
                         img = held[1] if held and held[0] == frame else None
-                        result = checker.explain(label, frame, point, img)
+                        result = checker.explain(label, frame, point, img, radius)
                         self.verdict.emit({**result, "lines": dot_check.verdict_lines(result)})
                 except Exception as error:  # noqa: BLE001 -- reported in the window; the worker stays usable
                     self.failed.emit(str(error))

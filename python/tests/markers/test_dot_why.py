@@ -81,3 +81,15 @@ def test_the_question_goes_to_a_worker_with_the_runs_own_settings(app, monkeypat
 def dot_view_rate():
     from .test_refit import RATE
     return RATE
+
+
+def test_the_question_covers_an_area_that_follows_the_zoom(app, monkeypatch):  # noqa: F811
+    window = _window(monkeypatch, Data())
+    pane = window.frame.panes["a"]
+    pane.resize(200, 100)
+    monkeypatch.setattr(pane, "_frame", lambda: (b"", 400, 200, 0, 0, 400, 200))
+    assert pane.query_radius() == 24.0                       # 0.5 widget pixels per picture pixel
+    pane.view = [200.0, 100.0, 25.0]                          # 8 widget pixels per picture pixel
+    assert pane.query_radius() == 3.0
+    window.unsaved = False
+    window.close()

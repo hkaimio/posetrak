@@ -224,3 +224,21 @@ def test_reading_removes_a_python_ffmpeg_log_callback(review_videos):
         av.logging.set_level(av.logging.ERROR)  # what importing torchvision does
         call()
         assert av.logging.get_level() is None
+
+
+def test_file_is_checked_once_with_progress_and_not_again_on_open(review_videos, monkeypatch):
+    path, index, _ = review_videos["video-a"]
+    checks = []
+    real = review_frame_reader.source_hash
+    monkeypatch.setattr(review_frame_reader, "source_hash",
+                        lambda *a, **k: checks.append(k.get("progress")) or real(*a, **k))
+    seen = []
+    decoder = ReviewDecoder(path, index.ledger)
+    decoder.on_check = lambda done, total: seen.append((done, total))
+    decoder.verify()
+    decoder.verify()
+    decoder.read(3)
+    decoder.close()
+    decoder.read(4)
+    assert len(checks) == 1 and seen and seen[-1][0] == seen[-1][1]
+    decoder.close()

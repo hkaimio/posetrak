@@ -37,6 +37,7 @@ from PySide6.QtCore import QThread, Signal
 
 from posetrak.analysis.native_source import NativeSourceError, source_hash
 from posetrak.analysis.native_video import frame_rotation, rotate, upright_size
+from posetrak.detection.step_log import step
 from posetrak.ffmpeg_log import silence_ffmpeg_log
 
 # A target at most this many frames ahead is reached by decoding on; anything
@@ -63,6 +64,9 @@ class ReviewDecoder:
 
     def __init__(self, path, ledger):
         self.path, self.ledger = Path(path), ledger
+        self.label = self.path.stem  # names the camera in the step log
+        self.on_check = None  # called with (bytes read, file size) while the file's hash is read
+        self._verified = None  # (size, mtime_ns) of the file when it was verified
         self._pts = [row.pts for row in ledger.frames]
         self._container = self._stream = self._frames = self._position = self._stat = None
         self._rotation = None  # clockwise rotation the file states, read at its first frame
@@ -93,24 +97,37 @@ class ReviewDecoder:
         self.close()
         raise ReviewReadError(reason)
 
-    def open(self, cancelled=lambda: False):
-        """Verify the file against the ledger and open it. A mismatch is final."""
+    def verify(self, cancelled=lambda: False, progress=None):
+        """Check the file against the ledger, once: a later call (and :meth:`open`) does not check again while
+        the file is as it was. A mismatch is final. *progress* is called with the bytes read and the file
+        size while the file's hash is read (not at all if this computer noted it); it defaults to
+        :attr:`on_check`."""
         if self._refusal:
             raise ReviewReadError(self._refusal)
         before = self._file_stat()
+        if self._verified == before:
+            return before
         expected = self.ledger.source_sha256
         try:
-            found = source_hash(self.path, cancelled, expected)
+            with step(self.label, "file check"):
+                found = source_hash(self.path, cancelled, expected, progress=progress or self.on_check)
         except NativeSourceError:
             self._refuse("Video file changed while it was being verified")
         if found != expected:
             self._refuse("Video file differs from the file the timing was made from")
         if self._file_stat() != before:
             self._refuse("Video file changed while it was being verified")
-        container = av.open(str(self.path))
-        stream = container.streams.video[self.ledger.stream_index]
-        stream.thread_type = "AUTO"
-        stream.codec_context.thread_count = _DECODE_THREADS
+        self._verified = before
+        return before
+
+    def open(self, cancelled=lambda: False):
+        """Verify the file against the ledger and open it. A mismatch is final."""
+        before = self.verify(cancelled)
+        with step(self.label, "decoder open"):
+            container = av.open(str(self.path))
+            stream = container.streams.video[self.ledger.stream_index]
+            stream.thread_type = "AUTO"
+            stream.codec_context.thread_count = _DECODE_THREADS
         self._container, self._stream, self._stat = container, stream, before
 
     def close(self):
@@ -127,7 +144,8 @@ class ReviewDecoder:
         Raises InterruptedError when *cancelled* turns true; the decode position
         is kept, so a following request ahead of it continues from there.
         """
-        frame = self._frame(ordinal, cancelled)
+        with step(self.label, "frame decode", str(ordinal)):
+            frame = self._frame(ordinal, cancelled)
         self._keep(self._shown, ordinal, frame)
         if self._rotation is None:
             # Read once per open file: a frame's side data forms a reference cycle with the frame, which

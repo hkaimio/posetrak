@@ -494,6 +494,7 @@ class DotDetectionWindow(ToolWindow):
             return
         view.dimmed = view.dimmed or what == "background"
         view.set_busy({"frame": "Loading frame…", "check": "Checking…",
+                       "file": f"Checking video file {100 * share:.0f} %",
                        "background": "Background" + (f" {100 * share:.0f} %" if share >= 0 else "…")}[what])
 
     def _on_query(self, camera: str, x: float, y: float, radius: float) -> None:

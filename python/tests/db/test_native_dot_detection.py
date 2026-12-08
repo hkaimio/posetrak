@@ -383,3 +383,34 @@ def test_a_checked_frame_has_the_candidates_of_a_run(session, config_id):
         stored = labels.candidates("video0", frame)
         assert len(stored)
         assert np.allclose(sorted((b.cx, b.cy) for b in accepted), sorted(map(tuple, stored[:, :2])), atol=1e-3)
+
+
+def test_checker_checks_each_file_once_and_keeps_its_decoders_for_a_new_range(session, monkeypatch):
+    from app.setup import review_frame_reader
+    from posetrak.detection.dot_run import DotChecker
+
+    conn, fixture = session
+    checked = []
+    real = review_frame_reader.source_hash
+
+    def counting(path, *args, **kwargs):
+        checked.append(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_frame_reader, "source_hash", counting)
+    options = dict(dot_background_mode="blacklist")
+    first = DotChecker(conn, fixture.path, "capture", fixture.config_id, START_S, END_S, ["camera0", "camera1"],
+                       options)
+    labels = first.labels_available()
+    first.check_files(labels)
+    first.read(labels[0], first.frame_number(labels[0], 1.0))      # opening the decoder does not check again
+    assert len(checked) == len(labels)
+
+    # only the range changes: the decoders (open, checked) are the new checker's
+    second = DotChecker(conn, fixture.path, "capture", fixture.config_id, START_S + 0.2, END_S - 0.2,
+                        ["camera0", "camera1"], options, reuse=first)
+    second.check_files(labels)
+    assert len(checked) == len(labels)
+    for label in labels:
+        assert second._entry(label)[0]._decoder is first._entry(label)[0]._decoder
+    assert second.frame_number(labels[0], 1.0) == first.frame_number(labels[0], 1.0)

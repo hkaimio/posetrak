@@ -65,37 +65,43 @@ is no figure for how well the result will hold on footage you did not check. Mis
 accepted can also reinforce each other through the fit, and nothing in the data would
 reveal it. A capture used for anything important should have one.
 
-## Detecting the dots in the detection dialog
+## Detecting the dots in the Detect dots window
 
-The detection dialog (**Run detection** on a trial) has the type **Reflective dots**. It runs the same detection as
-`posetrak detect run --type dots`, and for equal settings the two store the same rows.
+**Detect dots…** (on a trial, and in the **Tools** row of the dot view) opens a window that runs the same detection as
+`posetrak detect run --type dots`; for equal settings the two store the same rows. From the dot view the window opens
+on the dragged range (else the run's), the playhead and the large camera; from a trial it opens on the trial's range.
 
-* **Settings for all cameras:** threshold, smallest blob, background (*none*: raw brightness against the threshold;
-  *blacklist*: raw brightness, and a dot on a background that is bright without the subject is vetoed; *subtract*:
-  the difference from the background against the threshold), the veto fraction and radius, the highest colour
-  saturation, the number of background samples, and optionally a segmentation whose subjects are kept out of the
-  background so that a subject who stands still keeps their dots.
-* **Per camera:** tick the cameras to use and type a camera's own threshold, smallest blob, veto fraction or highest
-  saturation in its row; an empty cell uses the value for all cameras. Cameras differ: an under-exposed one needs a
-  lower threshold, one that shows a small dot as a pixel or two needs a smaller smallest blob.
-* **Progress and cancelling:** each camera has its own progress bar and the dialog gives the estimated time. The time is
-  from the speeds measured on 4K footage with the cameras detected at once and is a guide only. **Stop** ends the
-  run after the frame each camera is on; the unfinished run stays in the session marked as failed, and nothing is
-  attached.
-* **Attach:** when the run ends it is attached to the ticked person sequences of the capture, as
-  `posetrak sequence add-dots` does. A sequence that already has dots for a camera is left as it is unless
-  *Replace* is ticked; a sequence with tracking results or manual edits is never replaced.
-* **Check frame…** runs the detector on one frame of each camera at a time you choose, with the settings in the dialog, and
-  stores nothing. Accepted candidates are solid green rings; blobs the detector rejected are dashed rings in the
-  colour of the test they failed (too small, too large, not round, too saturated, vetoed by the background). The wheel zooms
-  and a drag pans, as in the dot view. The first check builds the background of each camera, which takes
-  a while; the backgrounds are kept beside the session.
-* **Why not detected?** Click a point in a checked picture, or right-click a point in a camera view of the dot view
-  (on a dashed amber outline, the question is about that slot). The answer names the test that rejected the blob,
-  or says that no pixel there is above the threshold, and names the one setting that would let the dot pass, if any.
-  In the dot view the settings are those the run recorded, and the answer also says what the run has at the place:
-  its tracklet, how long it is, and whether it is on the mask.
-* **Carry decisions:** after a run for a trial that has an earlier dot run with decisions, the dialog offers to carry
+* **Settings** are on the left. They are set for all cameras; **Edit** chooses one camera, which shows its own value of
+  a setting in bold with a reset button (↺), and its thumbnail carries `*`. Threshold, smallest blob, veto fraction and
+  highest saturation may differ per camera: an under-exposed camera needs a lower threshold, one that shows a small
+  dot as a pixel or two a smaller smallest blob. Background *none* is raw brightness against the threshold,
+  *blacklist* vetoes a dot on a background that is bright without the subject, *subtract* tests the difference from the
+  background. A mask keeps a subject who stands still out of the background, so that they keep their dots.
+* **The picture** is the frame under the playhead (scrub the strip below the pictures, or step with the arrow keys),
+  checked with the settings 300 ms after the last change. The large camera comes first; pictures that are not yet checked
+  again are dimmed. Layouts: one camera, one with the others as thumbnails, or all cameras in a grid. Wheel zooms, a drag
+  pans, a double click fits. The first check of a camera builds its background, which takes a while; backgrounds are
+  kept beside the session, and *none* needs no background.
+* **The legend** above the pictures counts the dots and the blobs rejected by each test in the large camera's frame (too
+  small, too large, not round, too coloured, background). Dots are solid green rings, rejected blobs dashed rings in the
+  colour of their chip. A click on a chip shows or hides that class; *too small* starts hidden.
+* **Range:** drag the two yellow lines of the strip, or type the times exactly.
+* **Why not detected?** Move the pointer over a picture: the circle under it is the area asked about (12 screen pixels,
+  so zooming in asks about a smaller part of the picture). One line under the pictures names the test that rejected the
+  nearest blob, or says that no pixel there is above the threshold, and names the one setting that lets the dot pass,
+  if any; its tooltip has the details. A click holds the answer until the next click. The dot view answers the same
+  way (a right click holds the answer there), with the settings its run recorded; the details then also say what the
+  run has at the place: its tracklet, how long it is, and whether it is on the mask.
+* **Timing** is shown, not chosen: the trial's timing.
+* **Where the dots go.** A line above **Run** says what happens to the person's sequence that meets the range:
+  `Dots go to: Person`; `Person has dots from Dots 3` with a *replace* box; `Person has dots in use; this run stays
+  separate` for a sequence with tracking results or manual edits (never changed); or `No tracked person here; dots stay
+  with the trial`. After the run one line says what was done.
+* **Time.** Before the run the status line says `about 3 min`, from the speeds this computer measured in its earlier
+  runs (an estimate from fixed speeds before the first run). While it runs the strip below shows
+  `1:42 elapsed · about 1:10 left` and each camera has a thin progress bar. **Stop** ends the run after the frame each camera
+  is on; the unfinished run stays in the session marked as failed and nothing is attached.
+* **Carry decisions:** after a run for a trial that has an earlier dot run with decisions, a second window offers to carry
   the decisions over to the new run. **Show what would be carried** lists, per camera, how many decisions are
   carried, joined, divided or lost, and the decisions that are lost or joined; **Carry decisions** stores them. Nothing is
   stored before that. The new run's candidates are matched to the decided ones by position (within 3 px, same camera and frame).

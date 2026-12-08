@@ -606,10 +606,11 @@ reference workflow). A 3D placement editor is not part of this design.
 
 ### 3.7 Detect dots [3]
 
-The existing detection dialog (`run_detection_dialog`) gets the type "Reflective dots". Per camera
-[3.1]: threshold, minimum blob size, background (none, blacklist, subtract), veto fraction, highest
-saturation, and optionally a mask run whose subjects are kept out of the background. The run is
-attached to the sequences of the chosen subjects when it ends.
+A tool window on the shared shell (`app/ui/dot_detection_window.py`, `app/ui/tool_shell.py`), opened from a trial or
+from the dot view. Per camera [3.1]: threshold, minimum blob size, veto fraction, highest saturation; for all cameras the
+background (none, blacklist, subtract) and optionally a mask run whose subjects are kept out of the background. A live
+check of the frame under the playhead shows what the settings accept and reject. The run is attached to the
+person sequence that meets its range when it ends, unless that sequence is tracked or edited.
 
 Visible markers are missed for different reasons on different cameras, so one setting for all does
 not do. Of 2278 camera sightings of a person's markers that had no tracklet, although two other

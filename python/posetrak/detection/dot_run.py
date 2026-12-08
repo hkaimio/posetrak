@@ -108,13 +108,55 @@ def build_dot_pipeline(
     return pipeline
 
 
-def estimated_seconds(session: sqlite3.Connection, capture_id: str, labels: Collection[str], start: float,
-                      end: float, uses_background: bool) -> float:
-    """Wall time of a run over these cameras and this range, from the speeds measured on 4K footage."""
+def _frames_in(session: sqlite3.Connection, capture_id: str, labels: Collection[str], start: float, end: float) -> float:
+    """Frames of these cameras in the range, from the videos' frame rates."""
     fps = sum(r[0] for r in session.execute(
         "SELECT cv.actual_fps FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
         f"WHERE cv.shot_id = ? AND ci.label IN ({','.join('?' * len(labels))})", (capture_id, *labels)))
-    return max(end - start, 0.0) * fps * (SECONDS_PER_FRAME_BACKGROUND if uses_background else SECONDS_PER_FRAME)
+    return max(end - start, 0.0) * fps
+
+
+def estimated_seconds(session: sqlite3.Connection, capture_id: str, labels: Collection[str], start: float,
+                      end: float, uses_background: bool, speeds: Mapping[str, float] | None = None) -> float:
+    """Wall time of a run over these cameras and this range.
+
+    *speeds* are the ones :func:`measured_speeds` made from this computer's earlier runs: seconds per frame
+    summed over the cameras, without (``plain``) and with (``background``) a background, and the seconds a
+    camera's background takes (``background_build``). A kind not measured yet uses the constants, which were
+    measured on 4K footage at 120 fps with six cameras detected at once.
+    """
+    speeds = speeds or {}
+    frames = _frames_in(session, capture_id, labels, start, end)
+    if not uses_background:
+        return frames * speeds.get("plain", SECONDS_PER_FRAME)
+    if "background" in speeds:
+        return frames * speeds["background"] + len(labels) * speeds.get("background_build", 0.0)
+    return frames * SECONDS_PER_FRAME_BACKGROUND
+
+
+def measured_speeds(previous: Mapping[str, float] | None, *, wall_s: float, prepare_s: float, frames: float,
+                    cameras: int, uses_background: bool) -> dict[str, float]:
+    """*previous* speeds updated with a finished run: *prepare_s* is the time before its first frame (the
+    backgrounds), *frames* the frames of all cameras, *wall_s* the whole run."""
+    out = dict(previous or {})
+    if frames <= 0 or wall_s <= prepare_s:
+        return out
+    out["background" if uses_background else "plain"] = (wall_s - prepare_s) / frames
+    if uses_background and cameras:
+        out["background_build"] = prepare_s / cameras
+    return out
+
+
+def estimate_text(seconds: float) -> str:
+    """``about 3 min``: under 2 min to 30 s, under 10 min to the minute, above to 5 min; nothing more is claimed."""
+    if seconds < 15:
+        return "under 30 s"
+    if seconds < 120:
+        n = max(round(seconds / 30), 1) * 30
+        return f"about {n} s" if n < 60 else f"about {n // 60} min" if n % 60 == 0 else f"about {n} s"
+    if seconds < 600:
+        return f"about {round(seconds / 60)} min"
+    return f"about {max(round(seconds / 300), 2) * 5} min"
 
 
 class DotChecker:
@@ -169,6 +211,10 @@ class DotChecker:
                                          dot_check.cache_dir(self.session_path))
             self._videos[label] = (video, video.background(), self.config.detect_args(cam.camera_instance_id))
         return self._videos[label]
+
+    def ready(self, label: str) -> bool:
+        """Whether the camera's video reader and background have been made (the background is the slow part)."""
+        return label in self._videos
 
     def frame_number(self, label: str, time_s: float) -> int:
         return self._video(label)[0].frame_at(time_s)

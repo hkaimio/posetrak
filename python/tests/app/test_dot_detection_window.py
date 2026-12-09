@@ -508,12 +508,21 @@ def test_close_during_a_run_only_asks_it_to_stop(window):
     FakeJob.last.running = False
 
 
-def test_a_range_outside_a_time_map_trial_is_refused(window, monkeypatch):
-    monkeypatch.setattr(window, "_policy", lambda: True)
-    window.time.set_range(0.0, 12.0)
+def test_a_range_beyond_the_trial_is_run(window):
+    window.time.set_range(0.0, 12.0)             # the trial is 0-10 s
     FakeJob.last = None
     window.run_button.click()
-    assert FakeJob.last is None and window.status.text().startswith("The range is outside the trial") and window.status.error
+    assert FakeJob.last.args[3:5] == (0.0, 12.0) and FakeJob.last.kwargs["trial_id"] == "trial1"
+    FakeJob.last.running = False
+
+
+def test_the_range_choice_lists_every_trial_of_the_capture(window, capture_db, monkeypatch):
+    capture_db.execute("INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s)"
+                       " VALUES ('trial2', 'cap1', 'U', 11, 20)")
+    listed = []
+    monkeypatch.setattr(window.time, "set_choices", listed.extend)
+    window._show_trials()
+    assert [span for _name, span, _on in listed] == [(0, 10), (11, 20)]
 
 
 # --- the run job ------------------------------------------------------------------------------------------------

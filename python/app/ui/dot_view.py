@@ -131,7 +131,7 @@ def data_for(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -> 
 
 def warm_clock(data: ReviewData, progress=None) -> None:
     """Make every camera's clock answer ``frame_at`` quickly: the first one builds the camera's table of
-    frame times (about a second a camera on a time map). The table belongs to the thread that made the time
+    frame times. The table belongs to the thread that made the time
     map and cannot be built on another, so this runs on the calling thread; *progress(done, total)* is
     called between the cameras so that the caller can show it and keep the window alive."""
     cams = list(data.tracklets)

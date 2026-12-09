@@ -12,7 +12,6 @@ depends on the GUI.
 from __future__ import annotations
 
 import sqlite3
-from fractions import Fraction
 import struct
 import sys
 from typing import NamedTuple
@@ -231,13 +230,14 @@ def require_file_numbering(timing, camera_names: dict[str, str]) -> dict[str, in
     counts = {}
     for video in timing.policy.configuration.videos:
         name = camera_names.get(video.camera_id, video.camera_id)
-        times = np.array([float(f.pts * Fraction(f.time_base)) for f in video.ledger.frames])
+        times = np.array([f.seconds for f in video.ledger.frames])
         numbers = file_frame_numbers(times)
         if (numbers - numbers[0] != np.arange(len(numbers))).any():
             raise ValueError(
                 f"camera {name}: the time stamps of its video are not evenly spaced, so its frames "
                 "cannot be shown by frame number")
-        if any(timing.frame_to_global_time(n, video.video_id) is None for n in range(len(times))):
+        # A frame has a shared time exactly when it is in a support interval (they do not overlap).
+        if sum(r.end_frame - r.first_frame for r in video.intervals) != len(times):
             raise ValueError(f"camera {name}: some frames of its video have no shared time")
         counts[video.video_id] = len(times)
     return counts

@@ -16,22 +16,24 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QTableWidget,
-    QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
+    QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
-from app.ui.tool_shell import Band, ToolWindow
+from app.ui.tool_shell import BAND_COLOURS, Band, ElidedLabel, ToolWindow
 from posetrak.markers import coverage
-from posetrak.markers.calibrate import Cancelled
+from posetrak.markers.calibrate import Cancelled, windows
 from posetrak.markers.coverage import Candidate
 
 RESULT_COLUMNS = (
     ("slot", "Slot"), ("bone", "Bone"), ("source", "Source"), ("state", "State"), ("samples", "Samples"),
-    ("windows", "Windows"), ("cameras", "Cameras"), ("rms_px", "RMS px"), ("move_mm", "Moved mm"),
-    ("confidence", "Confidence"),
+    ("windows", "Windows"), ("cameras", "Cameras"), ("rms_px", "RMS (px)"), ("spread_mm", "Spread (mm)"),
+    ("move_mm", "Moved (mm)"), ("confidence", "Confidence"),
 )
-BAND_COLOURS = {"dots": "#40b070", "pose": "#5090d0", "mask": "#c08040"}
+PLAN_STYLE = ("<style>td { padding: 3px 14px 3px 0; } td.k { color: #606060; } h3 { margin: 0 0 8px 0; }"
+              " p.note { color: #606060; margin-top: 12px; }</style>")
 NONE_TEXT = "none"
+WINDOW_S, STRIDE_S = 6.0, 3.0      # the window and stride calibrate_set uses by default
 
 
 # --- what the capture offers ------------------------------------------------------------------
@@ -135,9 +137,7 @@ class RunLine(QWidget):
         self.candidates: list[Candidate] = []
         self.current: Candidate | None = None
         self.range = (0.0, 1.0)
-        self.label = QLabel()
-        self.label.setTextInteractionFlags(Qt.NoTextInteraction)
-        self.label.setWordWrap(True)
+        self.label = ElidedLabel()
         self.button = QToolButton()
         self.button.setText("change")
         self.button.clicked.connect(self._pick)
@@ -176,7 +176,7 @@ class RunLine(QWidget):
             self.label.setToolTip("")
         else:
             self.label.setText(f"{c.name} · {extent(c.spans)} · {day(c.created)}".rstrip(" ·"))
-            self.label.setToolTip(f"Run id: {c.id}")
+            self.label.setToolTip(f"{self.label.text()}\nRun id: {c.id}")
         self.button.setVisible(len(self.candidates) > (1 if self._none_text is None else 0))   # else nothing to change to
 
     def _pick(self) -> None:
@@ -221,7 +221,18 @@ class _JobWindow(ToolWindow):
             w.hide()
         self.table = QTableWidget()
         self.table.hide()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().hide()
+        self.plan = QLabel()
+        self.plan.setTextFormat(Qt.RichText)
+        self.plan.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.plan.setWordWrap(True)
+        self.plan.setMargin(12)
+        self.plan.setStyleSheet("background: #fafafa; border: 1px solid #d8d8d8; font-size: 11pt;")
+        self._result_shown = self._finishing = False
         self.centre.insertWidget(0, self.table, 1)
+        self.centre.insertWidget(0, self.plan, 1)
         self.use_button = QPushButton()
         self.use_button.hide()
         self.use_button.clicked.connect(self._use_covered)
@@ -260,6 +271,37 @@ class _JobWindow(ToolWindow):
     def set_bands(self, bands: list[tuple[str, list]]) -> None:
         self.time.set_bands([Band(n, s, BAND_COLOURS.get(n.split()[0], "#5090d0")) for n, s in bands])
 
+    def show_plan(self, title: str, rows: list[tuple[str, str]], note: str = "") -> None:
+        """The centre before a run: what Run will do, as *title* and a table of (what, value) rows. After a run the
+        result table takes the place until a setting changes."""
+        from html import escape
+        body = "".join(f"<tr><td class='k'>{escape(k)}</td><td>{escape(v)}</td></tr>" for k, v in rows)
+        self.plan.setText(f"{PLAN_STYLE}<h3>{escape(title)}</h3><table>{body}</table>"
+                          + (f"<p class='note'>{escape(note)}</p>" if note else ""))
+        if not self._finishing:
+            self._result_shown = False
+        self.table.setVisible(self._result_shown)
+        self.plan.setVisible(not self._result_shown)
+
+    def show_table(self, rows: list[dict], columns=RESULT_COLUMNS) -> None:
+        """The result: one row per dict, without the columns that are empty in every row."""
+        shown = [(k, h) for k, h in columns if any(r.get(k) is not None for r in rows)]
+        self.table.setColumnCount(len(shown))
+        self.table.setHorizontalHeaderLabels([h for _k, h in shown])
+        self.table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for j, (key, _h) in enumerate(shown):
+                v = row.get(key)
+                item = QTableWidgetItem("-" if v is None else str(v))
+                if isinstance(v, (int, float)):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.table.setItem(i, j, item)
+        self.table.resizeColumnsToContents()
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self._result_shown = True
+        self.table.show()
+        self.plan.hide()
+
     def block(self, text: str, covered: tuple[float, float] | None = None) -> None:
         """Stop Run with one line saying why, and a button for the covered part where there is one."""
         self.status.setText(text)
@@ -270,6 +312,7 @@ class _JobWindow(ToolWindow):
             self.use_button.setText(f"Use {covered[0]:g}–{covered[1]:g} s")
 
     def allow(self, text: str = "") -> None:
+        """Let Run start; *text* says what it will do."""
         self.status.setText(text)
         self.run_button.setEnabled(True)
         self.use_button.hide()
@@ -295,6 +338,9 @@ class _JobWindow(ToolWindow):
             return
         self.side.setEnabled(False)
         self.use_button.hide()
+        self._result_shown = False
+        self.table.hide()
+        self.plan.show()
         self.run_button.setText("Stop")
         self.status.setText("")
         self.progress.start()
@@ -330,7 +376,11 @@ class _JobWindow(ToolWindow):
 
     def _done(self, result) -> None:
         self._after()
-        self.finished_ok(result)
+        self._finishing = True
+        try:
+            self.finished_ok(result)
+        finally:
+            self._finishing = False
         self.job_finished.emit(result)
 
     def wait(self) -> None:
@@ -392,11 +442,23 @@ class CalibrateWindow(_JobWindow):
         self.dots_line, self.pose_line, self.mask_line = RunLine(), RunLine(), RunLine(NONE_TEXT)
         self.locked_box = QCheckBox("Refit locked slots")
         self.name_edit = QLineEdit()
-        for label, w in (("Subject", self.subject_box), ("Based on", self.based_box), ("Parts", self.parts_holder),
-                         ("Dots", self.dots_line), ("Pose", self.pose_line), ("Mask", self.mask_line),
-                         ("", self.locked_box), ("Name", self.name_edit)):
+        self.name_edit.setToolTip("The name of the new placement set; empty takes the one shown.")
+        for box in (self.subject_box, self.based_box):      # as wide as the column, like the other fields
+            box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            box.setMinimumContentsLength(10)
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.add_group("What to calibrate")
+        for label, w in (("Subject", self.subject_box), ("Parts", self.parts_holder), ("Based on", self.based_box)):
+            self.settings.addRow(label, w)
+        self.add_group("Calibrate from")
+        for label, w in (("Dots", self.dots_line), ("Pose", self.pose_line), ("Mask", self.mask_line)):
+            self.settings.addRow(label, w)
+        self.add_group("Output")
+        for label, w in (("Name", self.name_edit), ("", self.locked_box)):
             self.settings.addRow(label, w)
         self.subject_box.currentIndexChanged.connect(self._subject_changed)
+        self.name_edit.textChanged.connect(lambda _t: self.refresh())
+        self.locked_box.toggled.connect(lambda _c: self.refresh())
         for key, line in (("dots", self.dots_line), ("pose", self.pose_line), ("mask", self.mask_line)):
             line.changed.connect(lambda key=key, line=line: self._chosen_by_hand(key, line))
         self._load_subject()
@@ -487,26 +549,47 @@ class CalibrateWindow(_JobWindow):
         self._choose_runs()
         t0, t1 = self.time.range
         dots, pose, mask = self.dots_line.current, self.pose_line.current, self.mask_line.current
-        self.set_bands([("dots", dots.spans if dots else []), ("pose", pose.spans if pose else [])])
+        bands = [("dots", dots.spans if dots else []), ("pose", pose.spans if pose else [])]
+        if mask is not None:
+            bands.append(("mask", mask.spans))
+        self.set_bands(bands)
         name = self.subject_box.currentText()
+        self._show_plan(name, t0, t1)
         if self._subject() is None:
-            return self.block("No subject to calibrate")
+            return self.block("Run is off: the capture has no person or object to calibrate.")
         if not t1 > t0:
-            return self.block("The range ends before it starts")
+            return self.block("Run is off: the range ends before it starts. Drag its handles or type the times.")
         if dots is None:
-            return self.block("No dots in this capture")
+            return self.block("Run is off: this capture has no dot run. Detect dots first (Detect dots window).")
         if pose is None:
-            return self.block(f"{name} has no tracking run")
+            return self.block(f"Run is off: {name} has no tracking run. Track {name} first.")
         if not self.parts:
-            return self.block(f"{name} has no marker parts")
+            return self.block(f"Run is off: {name} has no marker parts to calibrate.")
         if not self.chosen_modules():
-            return self.block("Tick at least one part")
+            return self.block("Run is off: no part is ticked. Tick at least one part.")
         both = _intersect(dots.spans, pose.spans)
         for what, run in (("Dots", dots), ("Pose", pose)):
             if not coverage.covers(run.spans, t0, t1):
-                return self.block(f"{what} cover {_short(run.spans, t0, t1)} of this range",
-                                  coverage.covered_part(both, t0, t1))
-        self.allow()
+                return self.block(f"Run is off: {what.lower()} cover {_short(run.spans, t0, t1)} of this range. "
+                                  "Use the covered part, or pick another run.", coverage.covered_part(both, t0, t1))
+        n = len(windows(t0, t1, WINDOW_S, STRIDE_S))
+        self.allow(f"Ready: Run fits {', '.join(self.chosen_modules())} of {name} over {t0:g}–{t1:g} s "
+                   f"({n} windows) and saves “{self._set_name()}”.")
+
+    def _set_name(self) -> str:
+        return self.name_edit.text().strip() or self.name_edit.placeholderText()
+
+    def _show_plan(self, name: str, t0: float, t1: float) -> None:
+        """What Run will do with the current settings, in the centre."""
+        n = len(windows(t0, t1, WINDOW_S, STRIDE_S)) if t1 > t0 else 0
+        rows = [("Subject", name or "none"), ("Parts", ", ".join(self.chosen_modules()) or "none"),
+                ("Range", f"{t0:g}–{t1:g} s ({t1 - t0:g} s, {n} windows of {WINDOW_S:g} s)"),
+                ("Based on", self.based_box.currentText()), ("Dots", self.dots_line.label.text()),
+                ("Pose", self.pose_line.label.text()), ("Mask", self.mask_line.label.text()),
+                ("Result", f"a new placement set “{self._set_name()}”, put in use when it is saved")]
+        self.show_plan(f"Calibrate the marker placements of {name or 'a subject'}", rows,
+                       "Each window of the range is fitted from the dots and the pose, then every slot is tested "
+                       "against the fitted tracks. The time left is shown once 5 % of the work is done.")
 
     # --- the run
     def job(self):
@@ -540,17 +623,7 @@ class CalibrateWindow(_JobWindow):
             self.status.setText(f"Saved as {name} · not in use: {error}")
         else:
             self.status.setText(f"Saved as {name} · now in use")
-        rows = result_rows(self._conn, set_id)
-        self.table.setColumnCount(len(RESULT_COLUMNS))
-        self.table.setHorizontalHeaderLabels([h for _, h in RESULT_COLUMNS])
-        self.table.setRowCount(len(rows))
-        for i, row in enumerate(rows):
-            for j, (key, _h) in enumerate(RESULT_COLUMNS):
-                v = row[key]
-                self.table.setItem(i, j, QTableWidgetItem("-" if v is None else str(v)))
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.show()
+        self.show_table(result_rows(self._conn, set_id))
         self._load_subject()
         self.refresh_after_stop()
 
@@ -572,6 +645,11 @@ class MaskWindow(_JobWindow):
             except TimingChoiceRequired:
                 timing = None
         self.rows: list[tuple[str, str, QCheckBox, RunLine, list[Candidate]]] = []
+        subjects, grid = QWidget(), QGridLayout()          # one row each: tick and name, the pose run it uses
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        subjects.setLayout(grid)
         for sid, name, _kind in subjects_of(conn, capture_id):
             candidates = coverage.pose_candidates(conn, capture_id, sid, timing)
             check, line = QCheckBox(name), RunLine("no pose run")
@@ -580,24 +658,32 @@ class MaskWindow(_JobWindow):
             check.toggled.connect(lambda _c: self.refresh())
             line.changed.connect(self.refresh)
             self.rows.append((sid, name, check, line, candidates))
-            self.settings.addRow(check)
-            self.settings.addRow(line)
+            grid.addWidget(check, len(self.rows) - 1, 0)
+            grid.addWidget(line, len(self.rows) - 1, 1)
         self.cameras: dict[str, QCheckBox] = {}
-        holder, column = QWidget(), QVBoxLayout()
-        column.setContentsMargins(0, 0, 0, 0)
-        holder.setLayout(column)
-        for label in self._camera_labels():
+        holder, cells = QWidget(), QGridLayout()           # the cameras in two columns
+        cells.setContentsMargins(0, 0, 0, 0)
+        holder.setLayout(cells)
+        for i, label in enumerate(self._camera_labels()):
             box = QCheckBox(label)
             box.setChecked(True)
-            column.addWidget(box)
+            box.toggled.connect(lambda _c: self.refresh())
+            cells.addWidget(box, i // 2, i % 2)
             self.cameras[label] = box
         self.seed_box = QDoubleSpinBox()
         self.seed_box.setRange(0.0, 600.0)
         self.seed_box.setValue(5.0)
         self.seed_box.setSuffix(" s")
         self.seed_box.setToolTip("Each camera is seeded afresh from the poses in every window this long; 0 seeds once.")
+        self.seed_box.valueChanged.connect(lambda _v: self.refresh())
         self.name_edit = QLineEdit()
-        for label, w in (("Seed every", self.seed_box), ("Cameras", holder), ("Name", self.name_edit)):
+        self.name_edit.setPlaceholderText("Mask from pose")
+        self.add_group("Make masks for")
+        self.settings.addRow(subjects)
+        self.add_group("Cameras")
+        self.settings.addRow(holder)
+        self.add_group("Output")
+        for label, w in (("Seed every", self.seed_box), ("Name", self.name_edit)):
             self.settings.addRow(label, w)
         self.open_range(time_range)
         if subject_id is None:           # no subject asked for: those whose pose covers the range
@@ -625,15 +711,27 @@ class MaskWindow(_JobWindow):
                     blocked = (f"Pose of {name} covers {_short(line.current.spans, t0, t1)} of this range",
                                coverage.covered_part(line.current.spans, t0, t1))
         self.set_bands(bands)
+        ticked = [(n, line) for _s, n, check, line, _c in self.rows if check.isChecked() and line.current]
+        cams = [label for label, box in self.cameras.items() if box.isChecked()]
+        self.show_plan("Make masks from the tracked pose", [
+            ("Subjects", ", ".join(n for n, _l in ticked) or "none ticked"),
+            *[(f"Pose of {n}", line.label.text()) for n, line in ticked],
+            ("Range", f"{t0:g}–{t1:g} s ({t1 - t0:g} s)"),
+            ("Seed", f"afresh every {self.seed_box.value():g} s" if self.seed_box.value() else "once"),
+            ("Cameras", f"{len(cams)} of {len(self.cameras)}"),
+            ("Result", f"a new mask run “{self.name_edit.text().strip() or self.name_edit.placeholderText()}”")],
+            "Each camera is seeded from the projected pose; the mask follows the subject between the seeds.")
         if not bands:
-            return self.block("Tick a subject that has a pose run")
+            return self.block("Run is off: no subject is ticked. Tick a subject that has a pose run.")
         if not t1 > t0:
-            return self.block("The range ends before it starts")
-        if not any(b.isChecked() for b in self.cameras.values()):
-            return self.block("Tick at least one camera")
+            return self.block("Run is off: the range ends before it starts. Drag its handles or type the times.")
+        if not cams:
+            return self.block("Run is off: no camera is ticked. Tick at least one camera.")
         if blocked:
-            return self.block(*blocked)
-        self.allow()
+            return self.block(f"Run is off: {blocked[0][0].lower()}{blocked[0][1:]}. Use the covered part, or pick "
+                              "another run.", blocked[1])
+        self.allow(f"Ready: Run makes masks for {', '.join(n for n, _l in ticked)} over {t0:g}–{t1:g} s "
+                   f"on {len(cams)} cameras.")
 
     def seed_window(self) -> float:
         return max(self.seed_box.value(), 1.0)

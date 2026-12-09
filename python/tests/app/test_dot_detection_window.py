@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
 from posetrak.db.db import create_session
 
@@ -385,9 +385,9 @@ def test_estimate_uses_measured_speeds_after_the_first_run(capture_db):
 
 
 def test_window_shows_the_estimate_only(window):
-    assert window.status.text() == "about 30 s"          # 10 s of two 120 fps cameras at the constants
+    assert window.status.text() == "Ready: Run detects dots in 2 cameras over 0–10 s · about 30 s"          # 10 s of two 120 fps cameras at the constants
     window.background.setCurrentIndex(window.background.findData("none"))
-    assert window.status.text().startswith(("about", "under"))
+    assert window.status.text().startswith("Ready: Run detects dots") and ("about" in window.status.text() or "under" in window.status.text())
     assert "frame" not in window.status.text() and "ms" not in window.status.text()
 
 
@@ -461,7 +461,7 @@ def test_run_shows_elapsed_and_left_and_ends_with_one_line(window, monkeypatch):
     window._on_busy("")                                   # the check after the run does not overwrite how it ended
     assert window.status.text() == "Done · dots added to Alice"
     window.fields["dot_threshold"].box.setValue(220)      # a change makes the status the estimate again
-    assert window.status.text().startswith(("about", "under"))
+    assert window.status.text().startswith("Ready: Run detects dots") and ("about" in window.status.text() or "under" in window.status.text())
     window.fields["dot_threshold"].box.setValue(235)
     assert window.side.isEnabled() and window.stage.views["cam_A"].progress is None
     speeds = dw.stored_speeds()
@@ -642,7 +642,7 @@ def test_carry_panel_lists_checks_as_links_and_stores_only_on_keep(qapp, monkeyp
     assert said[-1] == ""
 
 
-def test_carry_panel_replaces_the_run_bar_only_where_an_earlier_review_overlaps(window, monkeypatch):
+def test_carry_dialog_opens_only_where_an_earlier_review_overlaps(window, monkeypatch):
     from app.ui import dot_detection_window as dw
     from posetrak.markers.carry import EarlierRun
 
@@ -652,20 +652,22 @@ def test_carry_panel_replaces_the_run_bar_only_where_an_earlier_review_overlaps(
 
         def __init__(self, *args):
             super().__init__()
+            self.show_btn, self.skip_btn, self.keep_btn = (QPushButton(t) for t in ("Show", "Skip", "Keep"))
 
     monkeypatch.setattr(dw, "CarryPanel", Panel)
     monkeypatch.setattr(dw, "earlier_runs", lambda *a: [])
     monkeypatch.setattr(dw, "uncarried_review", lambda *a: "")
     window._offer_carry("new")
-    assert window._carry_panel is None and not window.run_bar.isHidden()
+    assert window._carry_panel is None and not window.run_bar.isHidden() and window._carry_dialog is None
     monkeypatch.setattr(dw, "uncarried_review", lambda *a: "Reviewed decisions exist on Dots 4")
     window._offer_carry("new")
     assert window._carry_panel is None and window.status.text().startswith("Reviewed decisions exist on Dots 4")
     monkeypatch.setattr(dw, "earlier_runs", lambda *a: [EarlierRun("a", "Dots 1", 2)])
     window._offer_carry("new")
-    assert window.run_bar.isHidden() and window._carry_panel is not None
+    assert not window.run_bar.isHidden() and window._carry_panel is not None and window._carry_dialog.isVisible()
+    assert [b.text() for b in (window._carry_panel.show_btn, window._carry_panel.skip_btn, window._carry_panel.keep_btn)] == ["Show", "Skip", "Keep"]
     window._carry_panel.finished.emit("Kept 2 of 2 decisions from Dots 1")
-    assert not window.run_bar.isHidden() and window._carry_panel is None
+    assert window._carry_panel is None and window._carry_dialog is None
     assert window.status.text() == "Kept 2 of 2 decisions from Dots 1"
 
 

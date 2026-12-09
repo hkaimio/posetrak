@@ -731,3 +731,39 @@ def test_predicted_places_can_be_hidden_and_the_choice_is_remembered(view):
     assert str(dot_view._settings().value(dot_view.EMPTIES_KEY)).lower() == "false"
     view.empties_box.setChecked(True)
     assert _drawn(view, "a", 250)[1] == {"p"}
+
+
+def test_a_tracking_run_shows_what_it_assigned_and_the_box_says_why(view):
+    from app.ui.dot_timeline import DISAGREE_COLOUR, RUN_COLOUR
+    from posetrak.markers.dot_outcomes import RunOutcomes
+
+    _wait_refit(view)
+    cam = view.camera
+    agreed, unnamed = view.data.tracklets[cam][1], view.data.tracklets[cam][2]
+    unnamed.proposal = dataclasses.replace(unnamed.proposal, slot=None, confidence="none")
+    label = view.data.labels.get(cam, cam)
+    rows = {(label, 1): [("assigned", 1, 1.0, "", f, 0) for f in range(100)],       # 1 is q; proposed p
+            (label, 2): [("assigned", 0, 1.0, "", f, 0) for f in range(100)]}       # p; no proposal
+    view.sheet.collapsed.clear()
+    view.source_box.addItem("Tracking run mine", "r")
+    view.source_box.blockSignals(True)
+    view.source_box.setCurrentIndex(1)
+    view.source_box.blockSignals(False)
+    view.run_outcomes = RunOutcomes(["p", "q"], rows, {0: None}, {0: 9.21}, True)
+    view._show_run()
+
+    assert view.sheet.run_only(unnamed, 0, 99, None) == "p"
+    assert view.sheet._lane_of[2, 0][0] == "p"                      # on the row of the run's slot
+    view.sheet.resize(900, 600)
+    image = view.sheet.grab().toImage()
+    seen = {image.pixelColor(x, y).name() for x in range(image.width()) for y in range(image.height())}
+    assert RUN_COLOUR in seen and DISAGREE_COLOUR in seen
+    view.go_to(agreed, (0, 99))
+    said = view.selected_box.text()
+    assert "Proposal: p (high)" in said and "Tracking run mine: assigned 100 %" in said
+
+    view.run_outcomes = RunOutcomes(["p", "q"], {}, {}, {}, False)
+    view._show_run()
+    assert "did not record" in view.selected_box.text() and "--" not in view.selected_box.text()
+    view.source_box.setCurrentIndex(0)
+    assert view.sheet.run == {} and "Tracking run" not in view.selected_box.text()

@@ -15,11 +15,15 @@ import json
 import sqlite3
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 from statistics import median
 
 from posetrak.tracker.explain import not_recorded
 
 NOT_RECORDED = not_recorded("dots")
+NEVER_OFFERED = "the run never offered this tracklet to its dot assignment"
+DEFAULT_GATE = 9.21                    # the tracker's assignment gate where a configuration names none
+MODIFIER_TEXT = {"segmentation_mask": "mask"}
 
 OUTCOME_TEXT = {
     "assigned": "assigned",
@@ -60,7 +64,11 @@ def tracklet_outcomes(conn: sqlite3.Connection, run_id: str, camera_label: str, 
     if person_id is not None:
         sql += " AND person_id=?"
         args.append(person_id)
-    rows = conn.execute(sql, args).fetchall()
+    return summarise(conn.execute(sql, args).fetchall(), markers)
+
+
+def summarise(rows: list, markers: list[str]) -> list[OutcomeShare]:
+    """The shares of outcome rows (outcome, marker_idx, mahal_cost, excluded_by), most frequent first."""
     groups: dict[str, list] = {}
     for row in rows:
         groups.setdefault(row[0], []).append(row)
@@ -76,22 +84,102 @@ def tracklet_outcomes(conn: sqlite3.Connection, run_id: str, camera_label: str, 
     return sorted(result, key=lambda s: -s.steps)
 
 
+def line(shares: list[OutcomeShare], gate: float | None = None) -> str:
+    """The shares as one line; with *gate*, a cost is given against it."""
+    if not shares:
+        return NEVER_OFFERED
+    parts = []
+    for s in shares:
+        text = f"{OUTCOME_TEXT[s.outcome]} {round(100 * s.share)} %"
+        if s.outcome == "excluded" and s.excluded_by:
+            text += f" by {MODIFIER_TEXT.get(s.excluded_by, s.excluded_by)}"
+        if s.slot is not None and s.outcome != "assigned":
+            text += f", nearest {s.slot}"
+        if s.median_cost is not None and s.outcome in ("outside_gate", "slot_taken"):
+            text += f", cost {s.median_cost:.1f}"
+            if gate is not None and s.outcome == "outside_gate":
+                text += f" against gate {gate:.1f}"
+        parts.append(text)
+    return "; ".join(parts)
+
+
 def describe(conn: sqlite3.Connection, run_id: str, camera_label: str, tracklet_id: int,
              person_id: int | None = None) -> str:
     """One line for the "why" box: the share of steps per outcome, with the nearest slot and cost."""
     if not recorded(conn, run_id):
         return NOT_RECORDED
-    shares = tracklet_outcomes(conn, run_id, camera_label, tracklet_id, person_id)
-    if not shares:
-        return "the run never offered this tracklet to its dot assignment"
-    parts = []
-    for s in shares:
-        text = f"{OUTCOME_TEXT[s.outcome]} {round(100 * s.share)} %"
-        if s.outcome == "excluded" and s.excluded_by:
-            text += f" by {s.excluded_by}"
-        if s.slot is not None and s.outcome != "assigned":
-            text += f", nearest {s.slot}"
-        if s.median_cost is not None and s.outcome in ("outside_gate", "slot_taken"):
-            text += f", cost {s.median_cost:.1f}"
-        parts.append(text)
-    return "; ".join(parts)
+    return line(tracklet_outcomes(conn, run_id, camera_label, tracklet_id, person_id))
+
+
+def runs_of(conn: sqlite3.Connection, detection_run_id: str, trial_id: str,
+            subjects: set[str]) -> list[tuple[str, str]]:
+    """(tracking run id, display name) of the complete runs that were given dot rules of
+    *detection_run_id*, whose tracklet ids they share, for one of *subjects* in *trial_id*; newest first."""
+    out: dict[str, str] = {}
+    for run_id, name, ran_at, trial, subject in conn.execute(
+            "SELECT r.id, r.name, r.ran_at, p.dot_edits_trial_id, p.subject_id FROM tracking_run_persons p"
+            " JOIN tracking_runs r ON r.id = p.run_id WHERE p.dot_detection_run_id=? AND r.status='complete'"
+            " ORDER BY r.ran_at DESC", (detection_run_id,)):
+        if (trial is None or trial == trial_id) and (subject is None or subject in subjects):
+            out[run_id] = name or f"of {_local(ran_at)}"
+    return list(out.items())
+
+
+def _local(utc: str) -> str:
+    try:
+        return datetime.fromisoformat(utc.replace("Z", "+00:00")).astimezone().strftime("%d.%m. %H:%M")
+    except ValueError:
+        return utc
+
+
+@dataclass(frozen=True)
+class RunOutcomes:
+    """All outcome rows of one run for some of its subjects, held by tracklet."""
+
+    markers: list[str]
+    rows: dict            # (camera label, tracklet id) -> [(outcome, marker_idx, cost, excluded_by, frame, person)]
+    subjects: dict        # person_id -> capture_subjects.id
+    gates: dict           # person_id -> the assignment gate its dots were given
+    recorded: bool
+
+    def line(self, camera_label: str, tracklet_id: int) -> str:
+        """:func:`describe` of the tracklet, with the gate."""
+        if not self.recorded:
+            return NOT_RECORDED
+        rows = self.rows.get((camera_label, tracklet_id), [])
+        persons = Counter(r[5] for r in rows)
+        return line(summarise(rows, self.markers), self.gates[persons.most_common(1)[0][0]] if rows else None)
+
+    def assigned(self) -> dict:
+        """(camera label, tracklet id) -> [(video frame, marker name, subject id)] of the assigned steps,
+        in frame order."""
+        out = {}
+        for key, rows in self.rows.items():
+            found = sorted((r[4], self.markers[r[1]], self.subjects[r[5]]) for r in rows if r[0] == "assigned")
+            if found:
+                out[key] = found
+        return out
+
+
+def load_run(conn: sqlite3.Connection, run_id: str, subjects: set[str]) -> RunOutcomes:
+    """The outcome rows of a run for those of its subjects that are in *subjects* (or unnamed). About
+    400 000 rows per minute of footage, so a reader with a window calls it off its GUI thread."""
+    cameras, markers, config = conn.execute(
+        "SELECT active_camera_ids, marker_names, tracker_config_id FROM tracking_runs WHERE id=?", (run_id,)).fetchone()
+    cameras, markers = json.loads(cameras or "[]"), json.loads(markers or "[]")
+    general, person, obj = conn.execute(
+        "SELECT dot_assignment_gate_mahalanobis, person_dot_gate_mahalanobis, object_dot_gate_mahalanobis"
+        " FROM tracker_configs WHERE id=?", (config,)).fetchone() or (None, None, None)
+    persons, gates = {}, {}
+    for person_id, subject, capture_object in conn.execute(
+            "SELECT person_id, subject_id, capture_object_id FROM tracking_run_persons WHERE run_id=?", (run_id,)):
+        if subject is None or subject in subjects:
+            persons[person_id] = subject
+            gates[person_id] = (obj if capture_object else person) or general or DEFAULT_GATE
+    rows: dict = {}
+    for cam, tracklet, outcome, marker, cost, excluded, frame, who in conn.execute(
+            "SELECT camera_idx, tracklet_id, outcome, marker_idx, mahal_cost, excluded_by, video_frame, person_id"
+            " FROM tracking_dot_outcomes WHERE run_id=?", (run_id,)):
+        if who in persons:
+            rows.setdefault((cameras[cam], tracklet), []).append((outcome, marker, cost, excluded, frame, who))
+    return RunOutcomes(markers, rows, persons, gates, recorded(conn, run_id))

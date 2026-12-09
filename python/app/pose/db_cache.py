@@ -15,11 +15,19 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from posetrak.analysis.decoder_configuration import (
+    DecoderConfiguration,
+    require_decoder_configuration,
+)
 from posetrak.db.db import generate_id
+from posetrak.db.run_names import detection_run_kind, next_detection_run_name
 from posetrak.detection import stage_timing as st
 from posetrak.detection.kp_candidates import PersonLinker, TrackletIds, decode_kp_candidates_blob, encode_kp_candidates_blob
 from posetrak.db.observation_merge import (
     BODY_SOURCE,
+    apply_edit,
+    full_width,
+    widen,
     infer_body_width,
     merge_observation_sources,
     pad_to_common_width,
@@ -78,19 +86,27 @@ def create_detection_run(
 ) -> str:
     run_id = generate_id()
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    name = next_detection_run_name(session, shot_id, trial_id, detection_run_kind(detector_type, config_json))
+    if trial_id:
+        # Before the insert: the new run must not count as the trial's earlier work.
+        from posetrak.db.trial_sync import TimingChoiceRequired, pin_trial_timing
+        try:
+            pin_trial_timing(session, trial_id, sync_config_id)
+        except TimingChoiceRequired:
+            pass    # the trial's runs disagree; the run is made on the timing it was given and nothing is pinned
     session.execute(
         "INSERT INTO detection_runs "
         "(id, shot_id, sync_config_id, trial_id, time_start_s, time_end_s, "
         " detector_model, pose_model, detector_version, pose_version, "
         " detector_conf, pose_conf_threshold, "
         " pose_input_width, pose_input_height, status, created_at, "
-        " detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'running',?,?,?,?,?,?)",
+        " detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id, name) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?)",
         (run_id, shot_id, sync_config_id, trial_id, time_start_s, time_end_s,
          detector_model, pose_model, detector_version, pose_version,
          detector_conf, pose_conf_threshold,
          pose_input_width, pose_input_height, now,
-         detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id),
+         detector_type, config_json, seg_quality_run_id, seg_revision, source_detection_run_id, name),
     )
     session.commit()
     return run_id
@@ -110,6 +126,9 @@ def create_marker_detection_run(
     capture_object_id: str | None = None,
     marker_body_definition_id: str | None = None,
     dot_detection_config: dict | None = None,
+    decoder_configuration: DecoderConfiguration | None = None,
+    seg_quality_run_id: str | None = None,
+    seg_revision: int | None = None,
 ) -> str:
     """Create a detection_runs row for an ArUco marker detection pass.
 
@@ -149,6 +168,10 @@ def create_marker_detection_run(
         "min_marker_perimeter_rate": min_marker_perimeter_rate,
         "frame_step": frame_step,
     }
+    if decoder_configuration is not None:
+        config["native_decoder"] = require_decoder_configuration(
+            decoder_configuration
+        ).audit()
     if marker_body_definition_id is not None:
         config["marker_body_definition_id"] = marker_body_definition_id
     if capture_object_id is not None:
@@ -169,6 +192,8 @@ def create_marker_detection_run(
         trial_id=trial_id,
         detector_type="aruco",
         config_json=json.dumps(config),
+        seg_quality_run_id=seg_quality_run_id,
+        seg_revision=seg_revision,
     )
     if capture_object_id is not None:
         session.execute(
@@ -754,19 +779,6 @@ def read_observations_with_edits(
     if default_width is None and edits:
         default_width = next(iter(edits.values()))[0].shape[0]
 
-    def _apply_edit(kp: np.ndarray, edit_kp: np.ndarray, mask: bytes) -> None:
-        if edit_kp.shape[0] != kp.shape[0]:
-            return
-        for i in range(kp.shape[0]):
-            byte_idx, bit_idx = divmod(i, 8)
-            if byte_idx < len(mask) and (mask[byte_idx] >> bit_idx) & 1:
-                kp[i, 0] = edit_kp[i, 0]
-                kp[i, 1] = edit_kp[i, 1]
-                if edit_kp[i, 2] != 0.0:  # is_outlier → zero confidence
-                    kp[i, 2] = 0.0
-                else:
-                    kp[i, 2] = 1.0  # manually placed → full confidence
-
     result: dict[int, np.ndarray] = {}
     for frame, rows in by_frame.items():
         kp = merge_observation_sources(rows, default_width=default_width, primary_source=primary_source)
@@ -779,17 +791,17 @@ def read_observations_with_edits(
             kp = rows[0][1]
         result[frame] = kp
     pad_to_common_width(result)
+    width = full_width(default_width or 0, primary_source)
     for frame, kp in result.items():
-        if frame in edits:
-            _apply_edit(kp, *edits[frame])
+        kp = widen(kp, width)
+        result[frame] = apply_edit(kp, *edits[frame]) if frame in edits else kp
 
     # Include ghost frames: edit rows with no backing pose_observations row.
     for frame, (edit_kp, mask) in edits.items():
         if frame in result:
             continue
-        kp = np.zeros_like(edit_kp)  # all-zero confidence base
-        _apply_edit(kp, edit_kp, mask)
-        result[frame] = kp
+        base = np.zeros((max(width, edit_kp.shape[0]), 3), dtype=np.float32)  # all-zero confidence
+        result[frame] = apply_edit(base, edit_kp, mask)
 
     return result
 
@@ -874,6 +886,7 @@ def update_single_keypoint_edit(
             return  # no observations at all — cannot determine keypoint count
         n_kp = len(bytes(any_obs["kp_blob"])) // (3 * 4)
 
+    n_kp = full_width(n_kp, source)
     n_mask_bytes = (n_kp + 7) // 8
 
     edit_row = session.execute(
@@ -885,6 +898,8 @@ def update_single_keypoint_edit(
     if edit_row is not None:
         edit_kp = np.frombuffer(bytes(edit_row["kp_blob"]), dtype=np.float32).reshape(-1, 3).copy()
         mask = bytearray(bytes(edit_row["kp_mask"]))
+        edit_kp = widen(edit_kp, n_kp)  # a row that covers only part of the layout
+        mask.extend(bytes(max(0, n_mask_bytes - len(mask))))
     else:
         edit_kp = np.zeros((n_kp, 3), dtype=np.float32)
         mask = bytearray(n_mask_bytes)
@@ -1058,6 +1073,8 @@ def clear_disabled_hand_edits(
     edit_kp = np.frombuffer(bytes(edit_row["kp_blob"]), dtype=np.float32).reshape(-1, 3)
     mask = bytearray(bytes(edit_row["kp_mask"]))
     base = _HAND_BASE_IDX[side]
+    if edit_kp.shape[0] < 133:  # a narrow body row: the hands are appended after its 77 keypoints
+        base = 77 + (_HAND_N_KP if side == "right" else 0)
     changed = False
     for i in range(base, min(base + _HAND_N_KP, edit_kp.shape[0])):
         byte_idx, bit_idx = divmod(i, 8)

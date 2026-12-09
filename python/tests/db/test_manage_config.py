@@ -16,6 +16,8 @@ import pytest
 from posetrak.db.manage_config import (
     BASELINE_CONFIG_ID,
     BASELINE_CONFIG_NAME,
+    DOT_OBJECT_CONFIG_ID,
+    DOT_OBJECT_CONFIG_NAME,
     create_config_from_toml,
     edit_config,
     list_configs,
@@ -364,7 +366,8 @@ def test_refresh_baseline_tracker_config_noop_if_missing(
     own idempotency), rather than raising."""
     from posetrak.db.manage_config import refresh_baseline_tracker_config
 
-    registry_db.execute("DELETE FROM tracker_configs WHERE id = ?", (BASELINE_CONFIG_ID,))
+    for config_id in (DOT_OBJECT_CONFIG_ID, BASELINE_CONFIG_ID):  # the child first
+        registry_db.execute("DELETE FROM tracker_configs WHERE id = ?", (config_id,))
     registry_db.commit()
     assert refresh_baseline_tracker_config(registry_db) is False  # must not raise
     count = registry_db.execute(
@@ -544,20 +547,19 @@ def test_create_config_from_toml_reads_post_v21_field(
 
 
 def test_list_configs_empty(registry_db: sqlite3.Connection) -> None:
-    """A fresh registry contains only the seeded baseline config."""
-    rows = list_configs(registry_db)
-    assert len(rows) == 1
-    assert rows[0]["name"] == BASELINE_CONFIG_NAME
+    """A fresh registry contains only the seeded checked-in configs."""
+    names = {row["name"] for row in list_configs(registry_db)}
+    assert names == {BASELINE_CONFIG_NAME, DOT_OBJECT_CONFIG_NAME}
 
 
 def test_list_configs_returns_all(registry_db: sqlite3.Connection, tmp_path: Path) -> None:
     """list_configs() returns all rows when no name filter is given (plus the
-    seeded baseline config)."""
+    seeded checked-in configs)."""
     toml_path = _write_toml(tmp_path)
     create_config_from_toml(registry_db, "config_a", toml_path)
     create_config_from_toml(registry_db, "config_b", toml_path)
     rows = list_configs(registry_db)
-    assert len(rows) == 3
+    assert len(rows) == 4
 
 
 def test_list_configs_filter_by_name(registry_db: sqlite3.Connection, tmp_path: Path) -> None:
@@ -609,6 +611,170 @@ def test_resolve_default_tracker_config_falls_back_to_baseline(
     assert session_db.execute(
         "SELECT COUNT(*) FROM tracker_configs WHERE id = ?", (BASELINE_CONFIG_ID,)
     ).fetchone()[0] == 1
+
+
+def test_the_dot_object_config_is_selectable_but_never_the_resolved_default(
+    tmp_path: Path,
+) -> None:
+    from posetrak.db.db import create_session, seed_bundled_defaults
+
+    conn = create_session(tmp_path / "s.db")
+    seed_bundled_defaults(conn)
+    row = conn.execute(
+        "SELECT * FROM tracker_configs WHERE id = ?", (DOT_OBJECT_CONFIG_ID,)).fetchone()
+    assert (row["is_named"], row["measurement_noise_std"], row["outlier_threshold"],
+            row["dot_assignment_gate_mahalanobis"], row["process_noise_std"]) == (1, 5.0, 20.0, 1.0, 0.3)
+
+    _, trial_id = _make_capture_and_trial(conn)
+    conn.execute(
+        "INSERT INTO skeletons (id, name, yaml_content, created_at) VALUES ('prop', 'prop', ?, '2026-01-01')",
+        ("name: s\njoints: [{name: prop_root, type: root}]\n"
+         "input_tracks: [{id: d, type: unlabeled_points}]\n",),
+    )
+    conn.commit()
+    assert resolve_default_tracker_config(
+        conn, trial_id=trial_id, skeleton_ids=["prop"]) == BASELINE_CONFIG_ID
+    conn.close()
+
+
+_SUBJECT_DOT_COLUMNS = [
+    f"{kind}_dot_{name}" for kind in ("person", "object")
+    for name in ("noise_std", "gate_mahalanobis", "outlier_threshold")
+] + ["object_corner_noise_std", "object_corner_outlier_threshold"]
+
+
+@pytest.mark.parametrize("kind, old", [("session", 84), ("registry", 23)])
+def test_an_older_database_gains_the_subject_dot_columns(tmp_path: Path, kind: str, old: int) -> None:
+    from posetrak.db.db import create_registry, create_session, open_registry, open_session
+
+    create, reopen = ((create_session, open_session) if kind == "session"
+                      else (create_registry, open_registry))
+    path = tmp_path / "old.db"
+    conn = create(path)
+    seed_baseline_tracker_config(conn)
+    # Rebuild tracker_configs without the columns: SQLite's DROP COLUMN cannot rewrite a table
+    # definition whose last column is followed by comments.
+    kept = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)")
+                     if r[1] not in _SUBJECT_DOT_COLUMNS)
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"CREATE TABLE older AS SELECT {kept} FROM tracker_configs")
+    conn.execute("DROP TABLE tracker_configs")
+    conn.execute("ALTER TABLE older RENAME TO tracker_configs")
+    conn.execute(f"PRAGMA user_version = {old}")
+    conn.commit()
+    conn.close()
+
+    conn = reopen(path)
+    row = conn.execute(
+        "SELECT * FROM tracker_configs WHERE id = ?", (BASELINE_CONFIG_ID,)).fetchone()
+    assert [row[c] for c in _SUBJECT_DOT_COLUMNS] == [None] * len(_SUBJECT_DOT_COLUMNS)
+    assert conn.execute(
+        "SELECT 1 FROM tracker_configs WHERE id = ?", (DOT_OBJECT_CONFIG_ID,)).fetchone()
+    copy = edit_config(conn, BASELINE_CONFIG_ID, object_dot_noise_std=5.0)
+    assert conn.execute(
+        "SELECT object_dot_noise_std FROM tracker_configs WHERE id = ?", (copy,)).fetchone()[0] == 5.0
+    conn.close()
+
+
+@pytest.mark.parametrize("kind, old", [("session", 93), ("registry", 24)])
+def test_an_older_database_gains_the_hand_wrist_minimum(tmp_path: Path, kind: str, old: int) -> None:
+    from posetrak.db.db import create_registry, create_session, open_registry, open_session
+
+    create, reopen = ((create_session, open_session) if kind == "session"
+                      else (create_registry, open_registry))
+    path = tmp_path / "old.db"
+    conn = create(path)
+    seed_baseline_tracker_config(conn)
+    kept = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)")
+                     if r[1] != "hand_wrist_min_confidence")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"CREATE TABLE older AS SELECT {kept} FROM tracker_configs")
+    conn.execute("DROP TABLE tracker_configs")
+    conn.execute("ALTER TABLE older RENAME TO tracker_configs")
+    conn.execute(f"PRAGMA user_version = {old}")
+    conn.commit()
+    conn.close()
+
+    conn = reopen(path)
+    query = "SELECT hand_wrist_min_confidence FROM tracker_configs WHERE id = ?"
+    assert conn.execute(query, (BASELINE_CONFIG_ID,)).fetchone()[0] is None
+    child = edit_config(conn, BASELINE_CONFIG_ID, hand_wrist_min_confidence=3.0)
+    grandchild = edit_config(conn, child, outlier_threshold=5.0)
+    assert conn.execute(query, (grandchild,)).fetchone()[0] == 3.0   # inherited
+    off = edit_config(conn, child, hand_wrist_min_confidence=0.0)
+    assert conn.execute(query, (off,)).fetchone()[0] == 0.0
+    conn.close()
+
+
+@pytest.mark.parametrize("kind, old", [("session", 96), ("registry", 26)])
+def test_an_older_database_gains_smoother_limits_off(tmp_path: Path, kind: str, old: int) -> None:
+    from posetrak.db.db import create_registry, create_session, open_registry, open_session
+
+    create, reopen = ((create_session, open_session) if kind == "session"
+                      else (create_registry, open_registry))
+    path = tmp_path / "old.db"
+    conn = create(path)
+    seed_baseline_tracker_config(conn)
+    kept = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)")
+                     if r[1] != "smoother_limits")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"CREATE TABLE older AS SELECT {kept} FROM tracker_configs")
+    conn.execute("DROP TABLE tracker_configs")
+    conn.execute("ALTER TABLE older RENAME TO tracker_configs")
+    conn.execute(f"PRAGMA user_version = {old}")
+    conn.commit()
+    conn.close()
+
+    conn = reopen(path)
+    query = "SELECT smoother_limits FROM tracker_configs WHERE id = ?"
+    assert conn.execute(query, (BASELINE_CONFIG_ID,)).fetchone()[0] is None   # NULL = off: runs reproduce
+    child = edit_config(conn, BASELINE_CONFIG_ID, smoother_limits="clamp")
+    grandchild = edit_config(conn, child, outlier_threshold=5.0)
+    assert conn.execute(query, (grandchild,)).fetchone()[0] == "clamp"   # inherited
+    conn.close()
+
+
+@pytest.mark.parametrize("kind, old", [("session", 97), ("registry", 27)])
+def test_an_older_database_gains_explain_none(tmp_path: Path, kind: str, old: int) -> None:
+    from posetrak.db.db import create_registry, create_session, open_registry, open_session
+
+    create, reopen = ((create_session, open_session) if kind == "session"
+                      else (create_registry, open_registry))
+    path = tmp_path / "old.db"
+    conn = create(path)
+    seed_baseline_tracker_config(conn)
+    kept = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)") if r[1] != "explain")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"CREATE TABLE older AS SELECT {kept} FROM tracker_configs")
+    conn.execute("DROP TABLE tracker_configs")
+    conn.execute("ALTER TABLE older RENAME TO tracker_configs")
+    conn.execute(f"PRAGMA user_version = {old}")
+    conn.commit()
+    conn.close()
+
+    conn = reopen(path)
+    query = "SELECT explain FROM tracker_configs WHERE id = ?"
+    assert conn.execute(query, (BASELINE_CONFIG_ID,)).fetchone()[0] is None   # NULL = none: runs reproduce
+    child = edit_config(conn, BASELINE_CONFIG_ID, explain="dots")
+    assert conn.execute(query, (edit_config(conn, child, outlier_threshold=5.0),)).fetchone()[0] == "dots"
+    conn.close()
+
+
+def test_a_new_baseline_config_explains_nothing(session_db: sqlite3.Connection) -> None:
+    seed_baseline_tracker_config(session_db)
+    assert session_db.execute("SELECT explain FROM tracker_configs WHERE id = ?",
+                              (BASELINE_CONFIG_ID,)).fetchone()[0] is None
+
+
+def test_a_new_baseline_config_smooths_with_projected_limits(session_db: sqlite3.Connection) -> None:
+    seed_baseline_tracker_config(session_db)
+    value = session_db.execute("SELECT smoother_limits FROM tracker_configs WHERE id = ?",
+                               (BASELINE_CONFIG_ID,)).fetchone()[0]
+    assert value == "project"
 
 
 def test_resolve_default_tracker_config_picks_the_hierarchical_default_for_hand_groups(

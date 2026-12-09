@@ -18,7 +18,7 @@ from posetrak.db.manage_config import (
     refresh_baseline_tracker_config,
 )
 
-from posetrak.cli._output import print_table, print_record
+from posetrak.cli._output import explain_option, print_table, print_record
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +145,7 @@ def config_show(obj: dict, config_id: str) -> None:
     try:
         resolved = resolve_id_prefix(conn, "tracker_configs", config_id)
         row = conn.execute(
-            "SELECT id, name, created_at, parent_id, notes "
+            "SELECT id, name, created_at, parent_id, notes, hand_wrist_min_confidence, smoother_limits, explain "
             "FROM tracker_configs WHERE id = ?",
             (resolved,),
         ).fetchone()
@@ -165,12 +165,52 @@ def config_show(obj: dict, config_id: str) -> None:
             "created_at": row[2] or "",
             "parent_id": row[3] or "",
             "notes": row[4] or "",
+            "hand_wrist_min_confidence": row[5] or "off",
+            "smoother_limits": row[6] or "off",
+            "explain": row[7] or "none",
         },
         json_mode=obj["json_mode"],
     )
 
 
+_SUBJECT_SETTINGS = (
+    ("dot_assignment_gate_mahalanobis", "Gate on assigning a dot to a marker"),
+    *((f"{kind}_dot_{setting}", f"{label} of {whose} dots; unset takes the general one")
+      for kind, whose in (("person", "a person's"), ("object", "an object's"))
+      for setting, label in (("noise_std", "Measurement noise (px)"),
+                             ("gate_mahalanobis", "Assignment gate"),
+                             ("outlier_threshold", "Outlier threshold"))),
+    ("object_corner_noise_std",
+     "Measurement noise (px) of an object's marker corners; unset takes the general one"),
+    ("object_corner_outlier_threshold",
+     "Outlier threshold of an object's marker corners; unset takes the general one"),
+)
+
+
+def _subject_options(command):
+    for column, text in reversed(_SUBJECT_SETTINGS):
+        command = click.option(
+            "--" + column.replace("_", "-"), column, default=None,
+            type=click.FloatRange(min=0, min_open=True), help=text)(command)
+    return command
+
+
+_HAND_WRIST_HELP = (
+    "Ignore a camera's hand-pass rows in a frame whose body wrist confidence is below this value, or that "
+    "has no body wrist; keypoints edited by hand stay. The confidence scale depends on the pose model "
+    "(SOMA-77: about 3.0 to 3.5). 0 = use every hand row")
+
+
 @config_group.command("edit")
+@_subject_options
+@click.option("--hand-wrist-min-confidence", type=click.FloatRange(min=0), default=None, help=_HAND_WRIST_HELP)
+@click.option("--smoother-limits", type=click.Choice(["off", "clamp", "project"]), default=None,
+              help="How the RTS smoother keeps joint angles inside their limits: off (ignore them), clamp "
+                   "(clamp inside the backward sweep), project (clamp and share the correction with "
+                   "correlated joints). Unset keeps the source config's value")
+@click.option("--explain", "explain", default=None, metavar="TOPICS", callback=explain_option,
+              help="Explanation topics the run records, a comma list (all = every topic): dots = what the dot "
+                   "assignment did with each dot candidate. Unset keeps the source config's value")
 @click.option("--global", "global_registry", is_flag=True, default=False)
 @click.option("--id", "config_id", required=True, metavar="UUID",
               help="ID of the existing tracker_configs row to derive from")
@@ -184,6 +224,8 @@ def config_show(obj: dict, config_id: str) -> None:
 @click.option("--outlier-threshold", type=float, default=None)
 @click.option("--tracker-fps", type=float, default=None)
 @click.option("--notes", default="", metavar="S")
+@click.option("--name", default=None, metavar="S",
+              help="Save the new config under this name; without it, it is an unnamed copy of the source")
 @click.pass_obj
 def config_edit(
     obj: dict,
@@ -199,6 +241,11 @@ def config_edit(
     outlier_threshold: float | None,
     tracker_fps: float | None,
     notes: str,
+    name: str | None,
+    hand_wrist_min_confidence: float | None,
+    smoother_limits: str | None,
+    explain: str | None,
+    **subject_settings: float | None,
 ) -> None:
     """Derive a new tracker config by overriding selected fields."""
     session_path = obj.get("session")
@@ -219,12 +266,23 @@ def config_edit(
         outlier_threshold=outlier_threshold,
         tracker_fps=tracker_fps,
         notes=notes or None,
+        name=name,
+        is_named=bool(name),
+        hand_wrist_min_confidence=hand_wrist_min_confidence,
+        smoother_limits=smoother_limits,
+        explain=explain,
+        **subject_settings,
     )
+
+    def edit(conn) -> str:
+        if name and conn.execute("SELECT 1 FROM tracker_configs WHERE name = ?", (name,)).fetchone():
+            raise ValueError(f"A tracker config named {name!r} exists already.")
+        return edit_config(conn, config_id, **kwargs)
 
     if global_registry:
         registry = _open_registry(obj)
         try:
-            new_id = edit_config(registry, config_id, **kwargs)
+            new_id = edit(registry)
         except ValueError as exc:
             registry.close()
             raise click.ClickException(str(exc)) from exc
@@ -234,7 +292,7 @@ def config_edit(
     if session_path is not None:
         session = _open_session(session_path)
         try:
-            new_id = edit_config(session, config_id, **kwargs)
+            new_id = edit(session)
         except ValueError as exc:
             session.close()
             raise click.ClickException(str(exc)) from exc

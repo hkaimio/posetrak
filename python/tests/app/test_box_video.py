@@ -81,7 +81,7 @@ class _FakeSync:
 
 def _detections(config, R_box, t_box, cams, rng, noise_px, bad=None):
     out = {}
-    for name in cams:
+    for name in sorted(cams):
         R, t = _CAMERAS[name]
         dets = []
         for marker_id, corners in config.marker_corners.items():
@@ -143,6 +143,8 @@ def _world_camera_centres():
 def test_anchor_is_a_window_every_camera_sees_and_world_is_the_final_rest_position(scenario):
     res = scenario()
     assert res.ok, format_report(res)
+    assert [w.timestamp_s for w in res.windows] == [10.0, 11.0, 12.0, 13.0]
+    assert [w.n_corners for w in res.windows] == [48, 48, 48, 24]
     assert res.anchor_ts != res.final_ts  # the final rest position is seen by 2 of 4 cameras only
     assert res.aligned_to_final
     truth = _world_camera_centres()
@@ -206,3 +208,13 @@ def test_rigid_fit_recovers_a_transform():
     t = np.array([1.0, -2.0, 0.5])
     R2, t2, rms = _rigid_fit(q, q @ R.T + t)
     assert np.allclose(R2, R) and np.allclose(t2, t) and rms < 1e-9
+
+
+def test_synthetic_noise_is_independent_of_camera_iteration_order():
+    config = _box()
+    R, t, _ = _BOX_POSES[0]
+    forward = _detections(config, R, t, list(_CAMERAS), np.random.default_rng(1), 0.3)
+    reverse = _detections(config, R, t, list(reversed(_CAMERAS)), np.random.default_rng(1), 0.3)
+    for camera in forward:
+        for a, b in zip(forward[camera], reverse[camera]):
+            assert [(c.px, c.py) for c in a.corners] == [(c.px, c.py) for c in b.corners]

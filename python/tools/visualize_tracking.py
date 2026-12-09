@@ -410,17 +410,21 @@ def _load_sync_from_db(
     to get camera_instances.label and actual_fps.
     """
     from collections import defaultdict
-    rows = conn.execute(
-        """
-        SELECT sp.video_frame, sp.timestamp_s, cv.actual_fps, ci.label
-        FROM sync_points sp
-        JOIN capture_videos cv ON cv.id = sp.shot_video_id
-        JOIN camera_instances ci ON ci.id = cv.camera_instance_id
-        WHERE sp.sync_config_id = ?
-        ORDER BY ci.label, sp.video_frame
-        """,
-        (sync_config_id,)
-    ).fetchall()
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(conn).load_legacy(
+        sync_config_id,
+        consumer='Tracking visualization sync adapter',
+    )
+    rows = legacy_timing.records(
+        (
+            ('video_frame', 'video_frame'),
+            ('timestamp_s', 'timestamp_s'),
+            ('actual_fps', 'actual_fps'),
+            ('video_label', 'label'),
+        ),
+        order_by=('video_label', 'video_frame'),
+        require_camera='video',
+    )
     data: dict[str, dict] = defaultdict(lambda: {"fps": 0.0, "syncpoints": []})
     for row in rows:
         label = row["label"]

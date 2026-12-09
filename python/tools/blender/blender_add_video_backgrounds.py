@@ -3,28 +3,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """blender_add_video_backgrounds.py — PROTOTYPE: attach each camera's
-undistorted proxy video as that camera's background image, so playing
-the scene's animation shows the character over the real footage.
+undistorted proxy video (make_blender_proxy_videos.py) as that camera's
+background, so looking through the camera shows the animation over the footage.
 
-Run inside Blender after blender_add_cameras.py has already added the
-`cam_<label>` objects (headless: `blender --background FILE.blend
---python blender_add_video_backgrounds.py`).
+Run inside Blender after blender_add_cameras.py:
 
-Timing: the proxy videos (make_blender_proxy_videos.py) were trimmed to
-start exactly at the tracking run's own time_start_s, so proxy-video
-frame 0 always corresponds to the same instant as the animation's own
-first *tracked* frame. Per this project's BVH export convention
-(posetrak.export.bvh, include_rest_frame=True default), that's animation
-frame 2 (frame 1 is a prepended rest pose) -- confirmed for this specific
-armature: frame 1's pose is a clear outlier next to frames 2 onward's
-otherwise-continuous motion. If a future export changes that convention,
-adjust FIRST_TRACKED_FRAME below.
+    blender --background IN.blend --python blender_add_video_backgrounds.py -- \\
+        MANIFEST.json --save OUT.blend [--first-frame 2]
 
-Camera and video native fps both being 120 (this session's tracking run
-matched the video's own frame rate almost exactly, to within 0.1%) means
-a single constant frame offset stays in sync for the whole clip without
-needing a speed-ramp effect -- verify this holds if reusing this script
-against a differently-configured capture.
+Timing: proxy frame k is the video frame at the time of tracker step k+1, and
+a BVH exported with its rest frame has the rest pose at frame 1 and step 1 at
+frame 2, so each clip starts at scene frame 2 (``--first-frame``; use 1 for a
+BVH exported without the rest frame). The proxies already hold one frame per
+tracker step, so no speed change is needed however the real camera rates
+differ.
 """
 
 import json
@@ -33,11 +25,7 @@ from pathlib import Path
 
 import bpy
 
-MANIFEST_PATH = Path(__file__).resolve().parents[3] / "scratch" / "blender_proxy_videos" / "manifest.json"
-FIRST_TRACKED_FRAME = 2  # see module docstring
-
-
-def add_video_backgrounds(manifest_path: Path) -> None:
+def add_video_backgrounds(manifest_path: Path, first_frame: int = 2) -> None:
     with open(manifest_path, encoding="utf-8") as f:
         manifest = json.load(f)
 
@@ -57,7 +45,7 @@ def add_video_backgrounds(manifest_path: Path) -> None:
         # own frame 0 plays" -- applies uniformly to every user of this
         # clip, background image here and the compositor's Movie Clip node
         # alike.
-        clip.frame_start = FIRST_TRACKED_FRAME
+        clip.frame_start = first_frame
         clip.frame_offset = 0
 
         cam_data = cam_obj.data
@@ -76,11 +64,10 @@ def add_video_backgrounds(manifest_path: Path) -> None:
 
 
 if __name__ == "__main__":
-    add_video_backgrounds(MANIFEST_PATH)
-    save_path = None
-    for i, a in enumerate(sys.argv):
-        if a == "--save":
-            save_path = sys.argv[i + 1]
-    if save_path:
-        bpy.ops.wm.save_as_mainfile(filepath=save_path)
-        print(f"Saved -> {save_path}")
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    first = int(argv[argv.index("--first-frame") + 1]) if "--first-frame" in argv else 2
+    add_video_backgrounds(Path(argv[0]), first)
+    if "--save" in argv:
+        out = argv[argv.index("--save") + 1]
+        bpy.ops.wm.save_as_mainfile(filepath=out)
+        print(f"Saved -> {out}")

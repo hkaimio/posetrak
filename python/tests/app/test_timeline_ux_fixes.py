@@ -827,3 +827,22 @@ def test_pick_tick_interval_keeps_labels_legibly_spaced(canvas):
     interval = ruler._pick_tick_interval_ms(span_ms=10_000, px_width=600)
     px_per_tick = 600 * interval / 10_000
     assert px_per_tick >= 60
+
+
+def test_ruler_ticks_add_half_second_tenth_and_frame_ticks_as_the_view_zooms_in():
+    from app.ui.timeline_nav import frames_between, ruler_ticks
+
+    def levels(px_per_s, frames=None):
+        return {lvl for _t, lvl in ruler_ticks(10.0, 12.0, px_per_s, frames)}
+
+    fps = 30.0
+    frames = lambda a, b: frames_between(lambda t: int(t * fps), lambda f: f / fps, a, b)  # noqa: E731
+    assert {lvl for _t, lvl in ruler_ticks(0.0, 120.0, 2.0, frames)} == {0}      # zoomed out: labelled ticks only
+    assert levels(40.0, frames) == {0, 1}                   # 0.5 s ticks between the labelled ones
+    assert levels(150.0, frames) == {0, 2}                  # labelled every 0.5 s, 0.1 s ticks between
+    assert levels(400.0, frames) == {0, 2, 3}               # labelled every 0.2 s; frames 13 px apart
+    assert levels(1000.0, frames) == {0, 3}                 # labelled every 0.1 s, frames 33 px apart
+    assert levels(1000.0) == {0}                            # no frame times, no frame ticks
+    ticks = {round(t, 3): lvl for t, lvl in ruler_ticks(10.0, 12.0, 400.0, frames)}
+    assert ticks[10.2] == 0 and ticks[10.1] == 2 and ticks[10.0] == 0   # a finer tick never replaces a coarser
+    assert len(ruler_ticks(10.0, 12.0, 1000.0, frames)) == len({round(t * 1000) for t, _ in ruler_ticks(10.0, 12.0, 1000.0, frames)})

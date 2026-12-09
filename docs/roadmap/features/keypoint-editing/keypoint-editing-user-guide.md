@@ -26,6 +26,17 @@ Edit mode is per-person and per-sequence.  Edits from a previous tracker run are
 
 ---
 
+## Wand-timed sequences
+
+Editing works the same on a sequence timed by a time map, with these differences:
+
+- Edits are stored on the native frame shown in each camera. While a frame is still being decoded the previous image stays on screen, and an edit of the current frame is refused with a message until the new image appears.
+- The tracker reads an edit only on a frame that has a stored detection. A camera's status line says "no stored detection" where it has none.
+- "Auto-redetect hands" works as on other sequences. It reads each frame through the same verified reader as the display, so the first redetection on a camera in an editing session waits while the video file is checked. A frame that cannot be read is skipped and named in a red line under the grid. Leaving edit mode drops redetections that have not run yet.
+- **Segmentation** draws each camera's mask of exactly the native frame shown, also while playing; a camera's status line says "no mask" where that frame has none. A segmentation whose masks are numbered by video frame index is not drawn, and the reason is shown under the grid. The capture video view has the same check box.
+- **Play** (or `Space`) plays in real time at reduced resolution, and every camera shows the frames of one shared time. A computer that cannot decode fast enough plays slower; the line under the grid gives the speed. Any seek, entering edit mode or leaving the view stops playback, and edits are refused while it runs. Pausing returns to full resolution on the frames shown. The capture video view has the same button.
+- In a hierarchical tracking run the hand stages follow the smoothed body trajectory, so an edit can change hand results on earlier frames as well.
+
 ## Navigating frames
 
 | Key | Action |

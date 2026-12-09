@@ -113,12 +113,20 @@ struct PersonSpec {
     /// marker is refused (see build_person_context()). Optional for any other
     /// subject, which then skips its normal init search.
     std::optional<Eigen::Vector3d> seed_position;
+    /// CSV file of decisions about whole dot tracklets that this subject's slots follow
+    /// (tracklet_assignment.hpp); marker names are those of its skeleton. Empty: none.
+    std::string tracklet_assignments_path;
+    /// This subject's label (1..N) in the masks of BuildPersonContextOptions::seg_run_id;
+    /// 0: no mask is held against it.
+    int seg_mask_label = 0;
 };
 
 /// @brief Options shared by every person built within one CLI invocation
 /// (single- or multi-person).
 struct BuildPersonContextOptions {
     std::string db_path;
+    /// Immutable timing config selected for this run; empty uses the sequence's build-time config.
+    std::string sync_config_id;
     double min_confidence = 0.1;
     std::vector<std::string> active_joint_groups;
     double override_start_time = std::numeric_limits<double>::quiet_NaN();
@@ -127,14 +135,29 @@ struct BuildPersonContextOptions {
     bool debug_init = false;
     bool smooth_output = false;
     bool quiet = true;
+    /// The cameras of a run that tracks several subjects, by label: every camera with
+    /// observations in any subject's sequence, numbered in label order. Camera ids are matched
+    /// across subjects, so all of them use this numbering; a camera a subject has no
+    /// observations in is one it never sees. Empty: the cameras of the subject's own sequence.
+    std::map<std::string, Camera> run_cameras;
+    /// Segmentation whose masks the subjects with a PersonSpec::seg_mask_label are held against,
+    /// and the closed mask revision every mask of the run is read at. Empty: no masks.
+    std::string seg_run_id;
+    int seg_revision = -1;
+    /// First and last tracker step (inclusive) whose dot-assignment decisions are recorded in
+    /// tracking_assignment_trace, each subject's slots with its own run. None when last < first.
+    /// Explanation topics replacing the tracker config's own list (see explain.hpp);
+    /// unset = the config's.
+    std::optional<std::string> explain;
+    int trace_assignment_start = -1;
+    int trace_assignment_end = -1;
 };
 
 /// @brief Owns everything needed to track one person through a sequence and record
 /// the results: the loaded skeleton/cameras/config/observations, the Tracker itself,
 /// and the exporters/writers. Built by build_person_context(), advanced one frame at
 /// a time by step_person_context_frame0()/step_person_context(), and closed out by
-/// finalize_person_context() -- mirroring run_track_from_db()'s previous inline
-/// setup/loop/teardown exactly, so behavior is unchanged.
+/// finalize_person_context().
 ///
 /// Non-copyable, non-movable (holds ResultWriter/TrackingExporter/ofstream members
 /// with reference/no-move semantics) -- always held via std::unique_ptr.
@@ -146,7 +169,24 @@ struct PersonContext {
 
     // Loaded once in build_person_context().
     Skeleton skeleton;
+    /// The cameras with observations in this subject's sequence, which its observations are
+    /// read with. cameras_by_id holds all cameras of the run (BuildPersonContextOptions).
     std::map<std::string, Camera> cameras_by_name;
+    std::shared_ptr<SyncJobContext const> timing_job;
+    std::vector<TimingReport> timing_reports;
+
+    template <class Read>
+    auto read_timed(Read read) {
+        try {
+            auto result = read();
+            emit_timing_report(result.report);
+            timing_reports.push_back(std::move(result.report));
+            return std::move(result.payload);
+        } catch (ObservationReadError const& error) {
+            emit_timing_report(error.report());
+            throw;
+        }
+    }
     std::unordered_map<int, Camera> cameras_by_id;
     TrackerConfig tracker_config;
     double tracker_fps = 100.0;
@@ -190,6 +230,13 @@ struct PersonContext {
     /// candidates; empty otherwise). The candidates themselves are in
     /// unlabeled_candidates_by_camera alongside any dots.
     std::unordered_map<int, int> kp_marker_keypoint;
+
+    /// Read from spec.tracklet_assignments_path.
+    TrackletAssignments tracklet_assignments;
+    /// The segmentation this subject's slots are held against: empty and label 0 without one.
+    SegMaskSubjectConfig seg_mask;
+    /// camera_id -> capture video id, which the mask rows are keyed by; filled with seg_mask.
+    std::unordered_map<int, std::string> camera_shot_video_ids;
 
     /// Whether this person takes part in the shared assignment phase on the steps that have
     /// candidates.
@@ -250,14 +297,12 @@ struct PersonContext {
 
 /// @brief Load a person's skeleton/cameras/config/observations from the session DB,
 /// construct and initialize their Tracker, and open their output CSVs/DB writer.
-/// Throws std::runtime_error on failure (no observations, bad time range, etc.) --
-/// same failure conditions as today's run_track_from_db() setup.
+/// Throws std::runtime_error on failure (no observations, bad time range, etc.).
 std::unique_ptr<PersonContext>
 build_person_context(PersonSpec const& spec, BuildPersonContextOptions const& opts, bool verbose);
 
 /// @brief Process the first post-initialization frame (step 0). Unlike every later
-/// step, this one does not export/write anything -- matching run_track_from_db()'s
-/// existing (long-standing) behavior of only tracking, not recording, that frame.
+/// step, this one only tracks: nothing is exported or written.
 void step_person_context_frame0(PersonContext& ctx);
 
 /// @brief Process tracker step *step* (1-based, i.e. the second tracked frame
@@ -280,8 +325,7 @@ void finalize_person_context(PersonContext& ctx, bool smooth_output, bool quiet,
 // call for every subject with nothing to resolve this step. The pair below
 // exists only for a subject that *does* have dot candidates queued this step,
 // so an orchestrator can predict every such subject before resolving jointly,
-// then update each with its own resolved share -- see MultiPersonTracker::run()
-// and run_track_from_db() for the two real call sites.
+// then update each with its own resolved share -- see MultiPersonTracker::run().
 // ---------------------------------------------------------------------------
 
 /// @brief The [t_start, t_end) window step_person_context() itself uses for
@@ -439,6 +483,9 @@ std::vector<Observation> build_cross_person_anchors(
 /// asymmetry doesn't consistently favor the same person.
 class MultiPersonTracker {
    public:
+    /// @brief Load every subject. Throws std::runtime_error when subjects that track dots
+    /// disagree on a setting of the shared assignment, or do not count tracker steps alike; the
+    /// runs already created are marked failed.
     MultiPersonTracker(std::vector<PersonSpec> const& specs, BuildPersonContextOptions const& opts,
                        bool verbose);
 
@@ -448,6 +495,17 @@ class MultiPersonTracker {
     std::vector<std::unique_ptr<PersonContext>> const& persons() const { return persons_; }
 
    private:
+    /// Throws when the dot-bearing subjects cannot share one dot assignment.
+    void check_shared_assignment() const;
+
+    /// Judges each tracklet of a subject with dot_seg_mask_tracklet_share > 0 once, over the
+    /// tracked window, and records the verdict in tracklet_mask_state_.
+    void judge_tracklets_by_mask();
+
+    /// Reads the masks of this step's candidates at the run's revision into *masks*.
+    void load_step_masks(std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates,
+                         SegMasksByFrame& masks);
+
     /// @brief Re-evaluate the active contact set from every (still-running)
     /// person's current FK marker positions -- gate levels 1-2.
     void update_contact_gate();
@@ -471,6 +529,12 @@ class MultiPersonTracker {
     /// Per-person marker name -> id, built once at construction (skeletons/markers
     /// don't change during a run).
     std::vector<std::unordered_map<std::string, int>> marker_name_to_id_;
+
+    std::unique_ptr<SessionReader> seg_mask_reader_;  ///< Null when no subject has a mask.
+    std::unordered_map<int, std::string> camera_shot_video_ids_;  ///< Of the masked subjects.
+    TrackletMaskState tracklet_mask_state_;
+    int mask_steps_ = 0;                      ///< Assignment steps that read masks,
+    int mask_steps_with_several_frames_ = 0;  ///< and those holding two or more frames of a camera.
 };
 
 }  // namespace posetrak

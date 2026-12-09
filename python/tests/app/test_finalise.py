@@ -524,3 +524,121 @@ def test_finalise_copies_candidate_rows_with_the_body_manifest(session):
 
     merged = read_observations_with_edits(session, seq_id, _CAM_ID)    # readers of keypoint blobs skip the candidates
     assert set(merged) == {0}
+
+
+# -- several boxes of one person in one camera frame ---------------------------------------------
+
+
+def _pose(x: float, confidence: float, found: int = 17) -> bytes:
+    """17 keypoints standing at horizontal position *x*; only the first *found* are confident."""
+    kp = np.zeros((17, 3), dtype=np.float32)
+    kp[:, 0] = x + np.arange(17) % 3 * 20.0
+    kp[:, 1] = np.arange(17) * 25.0
+    kp[:, 2] = np.where(np.arange(17) < found, confidence, 0.05)
+    return kp.tobytes()
+
+
+def _add_box(session, frame: int, track: int, blob: bytes, region: str = "full_body") -> None:
+    session.execute(
+        "INSERT INTO detection_keypoints"
+        " (detection_run_id, shot_video_id, video_frame, track_id, region_type, keypoints, noise_scale)"
+        " VALUES ('run1', ?, ?, ?, ?, ?, ?)",
+        (_SVID, frame, track, region, blob, float(track)),
+    )
+
+
+def _finalise(session, *assignments):
+    session.commit()
+    return finalise_to_db(
+        session, detection_run_id="run1", shot_id=_SHOT_ID, sync_config_id=_SYNC_ID,
+        assignments=[TrackAssignment(_SVID, *a) for a in assignments], pose_model="vitpose-l-133kp",
+    )
+
+
+def _kept_tracks(session, seq_id: str, source: str = "body") -> dict[int, int]:
+    """video_frame -> track whose row is stored (the tests mark a row's track in its noise_scale)."""
+    return {r["video_frame"]: int(r["noise_scale"]) for r in session.execute(
+        "SELECT video_frame, noise_scale FROM pose_observations WHERE sequence_id = ? AND source = ?",
+        (seq_id, source))}
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_second_box_that_leaves_the_persons_path_is_dropped_although_more_confident(session, order):
+    for frame in range(10):
+        _add_box(session, frame, 1, _pose(100 + 2 * frame, 0.6))
+    for frame in range(3, 7):      # somebody else, detected better
+        _add_box(session, frame, 2, _pose(600, 0.95))
+    spans = {1: (1, "alice", 0, 9), 2: (2, "alice", 3, 6)}
+
+    result = _finalise(session, *(spans[t] for t in order))
+
+    assert _kept_tracks(session, result[0]) == {frame: 1 for frame in range(10)}
+    assert result.two_box_frames == {("alice", _SVID): (4, 0)}
+    assert "several boxes in 4 frames" in result.two_box_lines({_SVID: "cam1"})[0]
+
+
+def test_two_boxes_are_followed_from_the_neighbours_on_either_side(session):
+    # Track 1 ends and track 2 takes the person over; they overlap with a box of somebody else in neither.
+    for frame in range(0, 6):
+        _add_box(session, frame, 1, _pose(100 + 5 * frame, 0.9))
+    for frame in range(3, 10):
+        _add_box(session, frame, 2, _pose(400 if frame < 5 else 100 + 5 * frame, 0.9))
+
+    result = _finalise(session, (1, "alice", 0, 5), (2, "alice", 3, 9))
+
+    assert _kept_tracks(session, result[0]) == {f: 1 if f < 6 else 2 for f in range(10)}
+
+
+def test_partial_box_does_not_win_by_the_few_points_it_has(session):
+    _add_box(session, 0, 1, _pose(100, 0.9))
+    _add_box(session, 1, 1, _pose(104, 0.9))
+    _add_box(session, 1, 2, _pose(100, 0.9, found=6))      # its few points are the closer ones
+
+    result = _finalise(session, (1, "alice", 0, 1), (2, "alice", 1, 1))
+
+    assert _kept_tracks(session, result[0])[1] == 1
+
+
+def test_hand_and_candidate_rows_follow_the_chosen_box(session):
+    _add_box(session, 0, 1, _pose(100, 0.9))
+    for frame_track in (1, 2):
+        _add_box(session, 1, frame_track, _pose(100 if frame_track == 1 else 600, 0.9))
+    _add_box(session, 1, 2, _kp(2.0, 21), "hand_l")        # only the dropped box has a left hand
+    _add_box(session, 1, 1, _kp(1.0, 21), "hand_r")
+    _add_box(session, 1, 2, _kp(2.0, 21), "hand_r")
+
+    result = _finalise(session, (1, "alice", 0, 1), (2, "alice", 1, 1))
+
+    assert _kept_tracks(session, result[0], "hand_r") == {1: 1}
+    assert _kept_tracks(session, result[0], "hand_l") == {}
+
+
+def test_without_a_one_box_frame_the_more_confident_box_is_kept_and_counted(session):
+    _add_box(session, 0, 1, _pose(100, 0.9))
+    _add_box(session, 0, 2, _pose(600, 0.5))
+
+    result = _finalise(session, (1, "alice", 0, 0), (2, "alice", 0, 0))
+
+    assert _kept_tracks(session, result[0]) == {0: 1}
+    assert result.two_box_frames == {("alice", _SVID): (1, 1)}
+
+
+def test_boxes_of_different_persons_stay_with_their_person(session):
+    for frame in range(3):
+        _add_box(session, frame, 1, _pose(100, 0.9))
+        _add_box(session, frame, 2, _pose(600, 0.9))
+
+    result = _finalise(session, (1, "alice", 0, 2), (2, "bob", 0, 2))
+
+    assert [_kept_tracks(session, seq) for seq in result] == [{0: 1, 1: 1, 2: 1}, {0: 2, 1: 2, 2: 2}]
+    assert result.two_box_frames == {}
+
+
+def test_segments_of_one_track_sharing_a_frame_are_one_box(session):
+    for frame in range(3):
+        _add_box(session, frame, 1, _pose(100, 0.9))
+
+    result = _finalise(session, (1, "alice", 0, 1), (1, "alice", 1, 2))
+
+    assert _kept_tracks(session, result[0]) == {0: 1, 1: 1, 2: 1}
+    assert result.two_box_frames == {}

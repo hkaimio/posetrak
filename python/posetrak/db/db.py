@@ -13,11 +13,17 @@ This module handles:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.resources
 import json
 import logging
+import os
+import shutil
 import sqlite3
+import tempfile
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -27,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 23
+REGISTRY_SCHEMA_VERSION: Final[int] = 28
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 74
+SESSION_SCHEMA_VERSION: Final[int] = 100
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -197,6 +203,66 @@ def _check_schema_version(
         )
 
 
+def _claim_backup_name(path: Path, version: int) -> Path:
+    """Create an empty file beside *path* under a backup name that was free."""
+    number = 1
+    while True:
+        suffix = f"-{number}" if number > 1 else ""
+        candidate = path.with_name(f"{path.stem}.v{version}-backup{suffix}{path.suffix}")
+        try:
+            candidate.open("xb").close()
+        except FileExistsError:
+            number += 1
+        else:
+            return candidate
+
+
+def _back_up_before_upgrade(
+    conn: sqlite3.Connection,
+    path: Path,
+    version: int,
+    kind: str,
+    on_backup: Callable[[Path], None] | None,
+) -> None:
+    """Save a copy of the database beside it, as it is before its first migration.
+
+    The copy is made through SQLite, so it holds what is still in the write-ahead
+    log. It gets its name only when complete, and no existing file is replaced.
+
+    Raises
+    ------
+    ValueError
+        If the copy cannot be made; the database must then not be upgraded.
+    """
+    partial = backup = None
+    try:
+        handle, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".partial")
+        os.close(handle)
+        partial = Path(name)
+        with contextlib.closing(sqlite3.connect(partial)) as copy:
+            conn.backup(copy)
+        shutil.copymode(path, partial)
+        backup = _claim_backup_name(path, version)
+        os.replace(partial, backup)  # replaces only the empty file claimed above
+    except (OSError, sqlite3.Error) as exc:
+        if backup is not None:
+            backup.unlink(missing_ok=True)
+        raise ValueError(
+            f"The {kind} database {path} was not upgraded, because it could not first "
+            f"be copied to {path.parent} ({exc}). The copy needs write access to that "
+            f"folder and free space of about the size of the database."
+        ) from exc
+    finally:
+        if partial is not None:
+            partial.unlink(missing_ok=True)
+    _log.warning(
+        "Upgrading the %s database %s from schema version %d. A copy from before the "
+        "upgrade is saved as %s", kind, path, version, backup,
+    )
+    if on_backup is not None:
+        on_backup(backup)
+
+
 # ---------------------------------------------------------------------------
 # Registry database
 # ---------------------------------------------------------------------------
@@ -261,30 +327,67 @@ def create_registry(path: Path) -> sqlite3.Connection:
 
 
 def seed_bundled_defaults(conn: sqlite3.Connection) -> None:
-    """Seed the bundled default skeletons and baseline tracker config.
+    """Seed the bundled default skeletons and checked-in tracker configs.
 
     create_registry() always calls this. create_session() deliberately
     does *not* -- it's also used internally for exports/round-trips that
     need a genuinely empty session (see e.g. trial_export.py), so callers
-    that create a session a person will actually start using (the setup
-    wizard, `session create`, `session add-camera`, ...) call this
+    that create a session a person will actually start using (the main
+    window, `session create`, `session add-camera`, ...) call this
     themselves right after create_session() instead. Idempotent
     (INSERT OR IGNORE, keyed by content hash / a fixed ID), so safe to
     call on an already-seeded connection.
     """
     from posetrak.db.manage_skeleton import seed_default_skeletons
     seed_default_skeletons(conn)
-    from posetrak.db.manage_config import seed_baseline_tracker_config
-    seed_baseline_tracker_config(conn)
+    from posetrak.db.manage_config import seed_dot_object_tracker_config
+    seed_dot_object_tracker_config(conn)  # seeds the baseline, its parent, too
 
 
-def open_registry(path: Path) -> sqlite3.Connection:
-    """Open an existing registry database and verify its schema version.
+def check_registry_file(path: Path) -> None:
+    """Verify, without writing to it, that *path* is a registry database.
+
+    To be called on a file somebody picked before :func:`open_registry`, which
+    migrates what it opens. A session database has the registry's tables too, and
+    is told apart by its sessions table.
+
+    Raises
+    ------
+    FileNotFoundError
+        If *path* does not exist.
+    ValueError
+        If the file is not a registry database.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"Registry database not found: {path}")
+    uri = path.absolute().as_uri()
+    if not uri.startswith("file:///"):  # a network share: SQLite takes no host name
+        uri = "file:////" + uri.removeprefix("file://")
+    try:
+        with contextlib.closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as conn:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.Error as exc:
+        raise ValueError(f"Not a registry database: {path} ({exc})") from exc
+    if "camera_models" not in tables or "mocap_sessions" in tables:
+        raise ValueError(f"Not a registry database: {path}")
+
+
+def open_registry(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
+    """Open an existing registry database, upgrading one of an older schema version.
+
+    Before an upgrade the file is copied beside itself and the copy's path is
+    logged as a warning.
 
     Parameters
     ----------
     path:
         Path to an existing registry ``.db`` file.
+    on_backup:
+        Called with the path of the copy, before the upgrade starts. Not called
+        when nothing is upgraded.
 
     Returns
     -------
@@ -296,12 +399,19 @@ def open_registry(path: Path) -> sqlite3.Connection:
     FileNotFoundError
         If *path* does not exist.
     ValueError
-        If the schema version does not match :data:`REGISTRY_SCHEMA_VERSION`.
+        If the schema version does not match :data:`REGISTRY_SCHEMA_VERSION`, or an
+        older database cannot be copied before its upgrade.
     """
     if not path.exists():
         raise FileNotFoundError(f"Registry database not found: {path}")
     conn = _connect(path)
     actual = get_schema_version(conn)
+    if 1 <= actual < REGISTRY_SCHEMA_VERSION:
+        try:
+            _back_up_before_upgrade(conn, path, actual, "registry", on_backup)
+        except BaseException:
+            conn.close()
+            raise
     if actual == 1:
         _migrate_registry_v1_to_v2(conn)
         actual = 2
@@ -367,6 +477,21 @@ def open_registry(path: Path) -> sqlite3.Connection:
         actual = 22
     if actual == 22:
         _migrate_registry_v22_to_v23(conn)
+        actual = 23
+    if actual == 23:
+        _migrate_registry_v23_to_v24(conn)
+        actual = 24
+    if actual == 24:
+        _migrate_registry_v24_to_v25(conn)
+        actual = 25
+    if actual == 25:
+        _migrate_registry_v25_to_v26(conn)
+        actual = 26
+    if actual == 26:
+        _migrate_registry_v26_to_v27(conn)
+        actual = 27
+    if actual == 27:
+        _migrate_registry_v27_to_v28(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -931,6 +1056,249 @@ def _add_camera_mode_columns(conn: sqlite3.Connection) -> None:
     """Give camera_modes its name and capture settings, and the index that keeps a model's names unique."""
     _add_missing_columns(conn, "camera_modes", [("name", "TEXT"), ("capture_settings", "TEXT")])
     conn.executescript((_DB_DIR / "migrations" / "034_camera_mode_capture_settings.sql").read_text(encoding="utf-8"))
+
+
+def _add_subject_dot_config_columns(conn: sqlite3.Connection) -> None:
+    """Add the settings per subject kind to tracker_configs where they are missing, and the
+    selectable config for rigid objects with dots."""
+    existing = _tracker_config_columns(conn)
+    sql = (_DB_DIR / "migrations" / "045_subject_dot_settings.sql").read_text(encoding="utf-8")
+    for statement in _split_statements(sql):
+        # ALTER TABLE tracker_configs ADD COLUMN <name> <type>;
+        if statement.split()[5] not in existing:
+            conn.execute(statement)
+    from posetrak.db.manage_config import seed_dot_object_tracker_config
+    seed_dot_object_tracker_config(conn)
+
+
+def _migrate_registry_v23_to_v24(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 23 to 24.
+
+    v24 adds the tracker_configs settings per subject kind (mirroring session v84->v85).
+    """
+    _add_subject_dot_config_columns(conn)
+    _set_schema_version(conn, 24)
+    conn.commit()
+
+
+def _migrate_session_v84_to_v85(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 84 to 85.
+
+    v85 adds the tracker_configs settings per subject kind. A configuration from before keeps
+    NULL, which means the general settings.
+    """
+    _add_subject_dot_config_columns(conn)
+    _set_schema_version(conn, 85)
+    conn.commit()
+
+
+def _migrate_session_v85_to_v86(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 85 to 86.
+
+    v86 adds dot_assignment_proposals.check_reason and the switch stretch
+    (switch_first_frame, switch_last_frame, switch_slot), NULL for existing proposals.
+    """
+    present = {row[1] for row in conn.execute("PRAGMA table_info(dot_assignment_proposals)")}
+    sql = (_DB_DIR / "migrations" / "046_dot_proposal_check.sql").read_text(encoding="utf-8")
+    for statement in _split_statements(sql):
+        # ALTER TABLE dot_assignment_proposals ADD COLUMN <name> <type>;
+        if present and statement.split()[5] not in present:
+            conn.execute(statement)
+    _set_schema_version(conn, 86)
+    conn.commit()
+
+
+def _migrate_session_v86_to_v87(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 86 to 87.
+
+    v87 adds the dot_assignment_edits kind 'split' and the column method. See
+    047_dot_split_method.sql.
+    """
+    sql = (_DB_DIR / "migrations" / "047_dot_split_method.sql").read_text(encoding="utf-8")
+    enforced = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys = OFF")  # the rows are copied as they are
+    conn.executescript(sql)
+    conn.execute(f"PRAGMA foreign_keys = {int(enforced)}")
+
+
+def _migrate_session_v87_to_v88(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 87 to 88.
+
+    v88 adds dot_review_ranges (the learn and score time ranges of a dot review). See
+    048_dot_review_ranges.sql.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "048_dot_review_ranges.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_session_v88_to_v89(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 88 to 89.
+
+    v89 adds dot_assignment_edits.carried_from_id. See 049_dot_edit_carried_from.sql.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "049_dot_edit_carried_from.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_session_v89_to_v90(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 89 to 90.
+
+    v90 adds dot_flag_dismissals (cleared flags of a dot review). See 050_dot_flag_dismissals.sql.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "050_dot_flag_dismissals.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_session_v90_to_v91(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 90 to 91.
+
+    v91 adds the marker placement sets, capture_objects.default_skeleton_id and
+    dot_assignment_proposals.unsettled_previous_slot. See 051_marker_placement_sets.sql.
+    """
+    sql = (_DB_DIR / "migrations" / "051_marker_placement_sets.sql").read_text(encoding="utf-8")
+    for table, column in (("capture_objects", "default_skeleton_id"),
+                          ("dot_assignment_proposals", "unsettled_previous_slot")):
+        if column in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+            sql = sql.replace(f"ALTER TABLE {table} ADD COLUMN {column} TEXT;", "")
+    conn.executescript(sql)
+
+
+def _migrate_session_v91_to_v92(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 91 to 92.
+
+    v92 adds the frozen dot truth, the dot scores and dot_assignment_proposals.placement_set_id.
+    See 052_dot_truth_and_scores.sql.
+    """
+    sql = (_DB_DIR / "migrations" / "052_dot_truth_and_scores.sql").read_text(encoding="utf-8")
+    if "placement_set_id" in {row[1] for row in conn.execute("PRAGMA table_info(dot_assignment_proposals)")}:
+        sql = sql.replace("ALTER TABLE dot_assignment_proposals ADD COLUMN placement_set_id TEXT;", "")
+    conn.executescript(sql)
+
+
+def _migrate_session_v92_to_v93(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 92 to 93.
+
+    v93 adds the record of the dot inputs of tracking runs (tracking_run_persons columns,
+    tracking_dot_rules) and dot_proposal_passes. See 053_dot_run_record.sql.
+    """
+    sql = (_DB_DIR / "migrations" / "053_dot_run_record.sql").read_text(encoding="utf-8")
+    present = {row[1] for row in conn.execute("PRAGMA table_info(tracking_run_persons)")}
+    for column, kind in (("dot_rules_recorded", "INTEGER"), ("dot_detection_run_id", "TEXT"),
+                         ("dot_edits_trial_id", "TEXT"), ("placement_set_id", "TEXT")):
+        if column in present:
+            sql = sql.replace(f"ALTER TABLE tracking_run_persons ADD COLUMN {column} {kind};", "")
+    conn.executescript(sql)
+
+
+def _migrate_registry_v24_to_v25(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 24 to 25.
+
+    v25 adds tracker_configs.hand_wrist_min_confidence (mirroring session v93->v94).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("hand_wrist_min_confidence", "REAL")])
+    _set_schema_version(conn, 25)
+    conn.commit()
+
+
+def _migrate_registry_v26_to_v27(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 26 to 27.
+
+    v27 adds tracker_configs.smoother_limits (mirroring session v96->v97).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("smoother_limits", "TEXT")])
+    _set_schema_version(conn, 27)
+    conn.commit()
+
+
+def _migrate_registry_v27_to_v28(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 27 to 28.
+
+    v28 adds tracker_configs.explain (mirroring session v97->v98).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("explain", "TEXT")])
+    _set_schema_version(conn, 28)
+    conn.commit()
+
+
+def _migrate_session_v98_to_v99(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 98 to 99.
+
+    v99 adds detection_runs.name and sync_configs.name and numbers the existing rows. See 055_run_names.sql.
+    """
+    _add_missing_columns(conn, "detection_runs", [("name", "TEXT")])
+    _add_missing_columns(conn, "sync_configs", [("name", "TEXT")])
+    conn.executescript((_DB_DIR / "migrations" / "055_run_names.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_session_v99_to_v100(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 99 to 100.
+
+    v100 pins every trial that has detection runs to the timing of its work (no schema change; see
+    :func:`posetrak.db.trial_sync.pin_trials_to_their_work`).
+    """
+    from posetrak.db.trial_sync import pin_trials_to_their_work
+
+    pin_trials_to_their_work(conn)
+    _set_schema_version(conn, 100)
+    conn.commit()
+
+
+def _migrate_session_v97_to_v98(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 97 to 98.
+
+    v98 adds tracker_configs.explain. A configuration from before keeps NULL (no explanations).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("explain", "TEXT")])
+    _set_schema_version(conn, 98)
+    conn.commit()
+
+
+def _migrate_session_v96_to_v97(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 96 to 97.
+
+    v97 adds tracker_configs.smoother_limits. A configuration from before keeps NULL: the smoother
+    ignores the joint limits, as it did before the column existed.
+    """
+    _add_missing_columns(conn, "tracker_configs", [("smoother_limits", "TEXT")])
+    _set_schema_version(conn, 97)
+    conn.commit()
+
+
+def _migrate_session_v93_to_v94(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 93 to 94.
+
+    v94 adds tracker_configs.hand_wrist_min_confidence. A configuration from before keeps NULL: every
+    hand row is used.
+    """
+    _add_missing_columns(conn, "tracker_configs", [("hand_wrist_min_confidence", "REAL")])
+    _set_schema_version(conn, 94)
+    conn.commit()
+
+
+def _migrate_session_v94_to_v95(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 94 to 95.
+
+    v95 adds tracking_dot_outcomes. See 054_tracking_dot_outcomes.sql.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "054_tracking_dot_outcomes.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_registry_v25_to_v26(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 25 to 26.
+
+    v26 adds tracker_configs.dot_seg_mask_tracklet_share (mirroring session v95->v96).
+    """
+    _add_missing_columns(conn, "tracker_configs", [("dot_seg_mask_tracklet_share", "REAL")])
+    _set_schema_version(conn, 26)
+    conn.commit()
+
+
+def _migrate_session_v95_to_v96(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 95 to 96.
+
+    v96 adds tracker_configs.dot_seg_mask_tracklet_share. A configuration from before keeps NULL: the
+    mask is judged frame by frame, as before.
+    """
+    _add_missing_columns(conn, "tracker_configs", [("dot_seg_mask_tracklet_share", "REAL")])
+    _set_schema_version(conn, 96)
+    conn.commit()
 
 
 def _migrate_registry_v22_to_v23(conn: sqlite3.Connection) -> None:
@@ -2344,6 +2712,234 @@ def _migrate_session_v68_to_v69(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_session_v78_to_v79(conn: sqlite3.Connection) -> None:
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    sql = (_DB_DIR / "migrations" / "039_trial_sync_config.sql").read_text(encoding="utf-8")
+    try:
+        conn.executescript("BEGIN IMMEDIATE; " + sql)
+        _set_schema_version(conn, 79)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v79_to_v80(conn: sqlite3.Connection) -> None:
+    """Install detached wand extrinsics candidate metadata."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        sql = (_DB_DIR / "migrations" / "040_wand_extrinsic_candidates.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("Incomplete wand extrinsics candidate migration")
+        _set_schema_version(conn, 80)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v80_to_v81(conn: sqlite3.Connection) -> None:
+    """Install wand extrinsics solve bounds if absent."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(wand_extrinsic_candidates)")}
+        sql = (_DB_DIR / "migrations" / "041_wand_extrinsic_range.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            if not statement and (not line.strip() or line.lstrip().startswith("--")):
+                continue
+            statement += line
+            if sqlite3.complete_statement(statement):
+                parts = statement.split()
+                if parts[:5] != ["ALTER", "TABLE", "wand_extrinsic_candidates", "ADD", "COLUMN"]:
+                    raise RuntimeError("Unexpected wand extrinsics range migration statement")
+                if parts[5] not in columns:
+                    conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("Incomplete wand extrinsics range migration")
+        _set_schema_version(conn, 81)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v81_to_v82(conn: sqlite3.Connection) -> None:
+    """Record the frame identity of segmentation runs, if the column is absent."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if "frame_identity" not in {row[1] for row in conn.execute("PRAGMA table_info(seg_quality_runs)")}:
+            sql = (_DB_DIR / "migrations" / "042_seg_frame_identity.sql").read_text(encoding="utf-8")
+            # The file holds one statement, preceded by comment lines.
+            conn.execute("".join(line for line in sql.splitlines(keepends=True)
+                                 if not line.lstrip().startswith("--")))
+        _set_schema_version(conn, 82)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v82_to_v83(conn: sqlite3.Connection) -> None:
+    """Install the video index tables."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        sql = (_DB_DIR / "migrations" / "043_video_index.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("Incomplete video index migration")
+        _set_schema_version(conn, 83)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v83_to_v84(conn: sqlite3.Connection) -> None:
+    """Add each calibration's name and origin, and fill the origin of stored wand results."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        present = {(table, row[1]) for table in ("extrinsic_calibrations", "extrinsic_entries")
+                   for row in conn.execute(f"PRAGMA table_info({table})")}
+        sql = (_DB_DIR / "migrations" / "044_calibration_origin.sql").read_text(encoding="utf-8")
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for statement in _split_statements(sql):
+            words = statement.split()
+            if words[:2] == ["ALTER", "TABLE"]:
+                if (words[2], words[5]) in present:
+                    continue
+            # A session from before the camera tables has no stored wand result to fill from.
+            elif not {"camera_instances", "wand_extrinsic_candidates"} <= tables:
+                continue
+            conn.execute(statement)
+        _set_schema_version(conn, 84)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v77_to_v78(conn: sqlite3.Connection) -> None:
+    """Install wand manifests and explicit capture selections under one migration-owned transaction."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        sql = (_DB_DIR / "migrations" / "038_wand_analyses.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("Incomplete wand manifest migration")
+        _set_schema_version(conn, 78)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v76_to_v77(conn: sqlite3.Connection) -> None:
+    """Install immutable recording storage under one migration-owned transaction."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        sql = (_DB_DIR / "migrations" / "037_camera_recordings.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("Incomplete recording migration")
+        _set_schema_version(conn, 77)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v75_to_v76(conn: sqlite3.Connection) -> None:
+    """Install immutable detection producer ownership in one owner transaction."""
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute((_DB_DIR / "migrations" / "036_detection_video_spaces.sql").read_text(encoding="utf-8"))
+        _set_schema_version(conn, 76)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _migrate_session_v74_to_v75(conn: sqlite3.Connection) -> None:
+    """Install normalized timing storage under one migration-owned transaction."""
+    from .sync_storage import _convert_bodies
+
+    if conn.in_transaction:
+        raise RuntimeError("Schema migration requires transaction ownership")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_configs)")}
+        if "format" not in columns:
+            conn.execute("ALTER TABLE sync_configs ADD COLUMN format TEXT NOT NULL DEFAULT 'legacy-anchors'")
+        sql = (_DB_DIR / "migrations" / "035_sync_time_maps.sql").read_text(encoding="utf-8")
+        statement = ""
+        for line in sql.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip() and any(not line.lstrip().startswith("--") and line.strip() for line in statement.splitlines()):
+            raise sqlite3.OperationalError("Incomplete timing migration statement")
+        _convert_bodies(conn)
+        _set_schema_version(conn, 75)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _historical_policy_format_migration(conn: sqlite3.Connection) -> None:
+    """Frozen unpublished format-column helper; not an active upgrade path."""
+    sql = (_DB_DIR / "migrations" / "035_sync_time_maps.sql").read_text(encoding="utf-8")
+    if "format" in {row[1] for row in conn.execute("PRAGMA table_info(sync_configs)")}:
+        sql = sql.replace("ALTER TABLE sync_configs ADD COLUMN format TEXT NOT NULL DEFAULT 'legacy-anchors';", "")
+    try:
+        conn.executescript("BEGIN IMMEDIATE;\n" + sql + "\nPRAGMA user_version=75;\nCOMMIT;")
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate_session_v73_to_v74(conn: sqlite3.Connection) -> None:
     """Migrate a session database from schema version 73 to 74.
 
@@ -2589,13 +3185,21 @@ def _migrate_session_v59_to_v60(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def open_session(path: Path) -> sqlite3.Connection:
-    """Open an existing session database and verify its schema version.
+def open_session(
+    path: Path, *, on_backup: Callable[[Path], None] | None = None
+) -> sqlite3.Connection:
+    """Open an existing session database, upgrading one of an older schema version.
+
+    Before an upgrade the file is copied beside itself and the copy's path is
+    logged as a warning.
 
     Parameters
     ----------
     path:
         Path to an existing session ``.db`` file.
+    on_backup:
+        Called with the path of the copy, before the upgrade starts. Not called
+        when nothing is upgraded.
 
     Returns
     -------
@@ -2607,12 +3211,19 @@ def open_session(path: Path) -> sqlite3.Connection:
     FileNotFoundError
         If *path* does not exist.
     ValueError
-        If the schema version does not match :data:`SESSION_SCHEMA_VERSION`.
+        If the schema version does not match :data:`SESSION_SCHEMA_VERSION`, or an
+        older database cannot be copied before its upgrade.
     """
     if not path.exists():
         raise FileNotFoundError(f"Session database not found: {path}")
     conn = _connect(path)
     actual = get_schema_version(conn)
+    if 1 <= actual < SESSION_SCHEMA_VERSION:
+        try:
+            _back_up_before_upgrade(conn, path, actual, "session", on_backup)
+        except BaseException:
+            conn.close()
+            raise
     if actual == 1:
         _migrate_session_v1_to_v2(conn)
         actual = 2
@@ -2831,6 +3442,84 @@ def open_session(path: Path) -> sqlite3.Connection:
         actual = 73
     if actual == 73:
         _migrate_session_v73_to_v74(conn)
+        actual = 74
+    if actual == 74:
+        _migrate_session_v74_to_v75(conn)
+        actual = 75
+    if actual == 75:
+        _migrate_session_v75_to_v76(conn)
+        actual = 76
+    if actual == 76:
+        _migrate_session_v76_to_v77(conn)
+        actual = 77
+    if actual == 77:
+        _migrate_session_v77_to_v78(conn)
+        actual = 78
+    if actual == 78:
+        _migrate_session_v78_to_v79(conn)
+        actual = 79
+    if actual == 79:
+        _migrate_session_v79_to_v80(conn)
+        actual = 80
+    if actual == 80:
+        _migrate_session_v80_to_v81(conn)
+        actual = 81
+    if actual == 81:
+        _migrate_session_v81_to_v82(conn)
+        actual = 82
+    if actual == 82:
+        _migrate_session_v82_to_v83(conn)
+        actual = 83
+    if actual == 83:
+        _migrate_session_v83_to_v84(conn)
+        actual = 84
+    if actual == 84:
+        _migrate_session_v84_to_v85(conn)
+        actual = 85
+    if actual == 85:
+        _migrate_session_v85_to_v86(conn)
+        actual = 86
+    if actual == 86:
+        _migrate_session_v86_to_v87(conn)
+        actual = 87
+    if actual == 87:
+        _migrate_session_v87_to_v88(conn)
+        actual = 88
+    if actual == 88:
+        _migrate_session_v88_to_v89(conn)
+        actual = 89
+    if actual == 89:
+        _migrate_session_v89_to_v90(conn)
+        actual = 90
+    if actual == 90:
+        _migrate_session_v90_to_v91(conn)
+        actual = 91
+    if actual == 91:
+        _migrate_session_v91_to_v92(conn)
+        actual = 92
+    if actual == 92:
+        _migrate_session_v92_to_v93(conn)
+        actual = 93
+    if actual == 93:
+        _migrate_session_v93_to_v94(conn)
+        actual = 94
+    if actual == 94:
+        _migrate_session_v94_to_v95(conn)
+        actual = 95
+    if actual == 95:
+        _migrate_session_v95_to_v96(conn)
+        actual = 96
+    if actual == 96:
+        _migrate_session_v96_to_v97(conn)
+        actual = 97
+    if actual == 97:
+        _migrate_session_v97_to_v98(conn)
+        actual = 98
+    if actual == 98:
+        _migrate_session_v98_to_v99(conn)
+        actual = 99
+    if actual == 99:
+        _migrate_session_v99_to_v100(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 
@@ -3207,6 +3896,51 @@ def create_mocap_session(
     return session_id
 
 
+@dataclass(frozen=True)
+class MocapSession:
+    """What a ``mocap_sessions`` row says about a session."""
+
+    recorded_at: str  # ISO date or datetime
+    location: str  # "" when none is stored
+    notes: str  # "" when none are stored
+    capture_count: int  # captures of this session
+
+
+def read_mocap_session(session: sqlite3.Connection, session_id: str) -> MocapSession:
+    """Return the session *session_id*; raise ValueError if there is none."""
+    row = session.execute(
+        "SELECT recorded_at, location, notes, "
+        "(SELECT COUNT(*) FROM captures WHERE session_id = s.id) "
+        "FROM mocap_sessions s WHERE id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Session not found: {session_id}")
+    return MocapSession(row[0], row[1] or "", row[2] or "", row[3])
+
+
+def update_mocap_session(
+    session: sqlite3.Connection,
+    session_id: str,
+    *,
+    location: str | None = None,
+    notes: str | None = None,
+) -> None:
+    """Change the location and notes of a session.
+
+    An argument left as None keeps the stored value; "" clears it. Raises
+    ValueError if there is no session *session_id*.
+    """
+    with session:
+        changed = session.execute(
+            "UPDATE mocap_sessions SET location = COALESCE(?, location), "
+            "notes = COALESCE(?, notes) WHERE id = ?",
+            (location, notes, session_id),
+        ).rowcount
+    if not changed:
+        raise ValueError(f"Session not found: {session_id}")
+
+
 def add_session_camera(
     session: sqlite3.Connection,
     registry: sqlite3.Connection,
@@ -3413,6 +4147,12 @@ def add_capture_video(
 ) -> str:
     """Insert a capture_videos row and return its ID.
 
+    Raises
+    ------
+    UnsupportedOrientation
+        A ``ValueError``: the file can be read and states a picture orientation that is not
+        supported.
+
     Parameters
     ----------
     session:
@@ -3435,6 +4175,9 @@ def add_capture_video(
     str
         UUID of the newly created ``capture_videos`` row.
     """
+    from posetrak.analysis.native_video import file_view
+
+    file_view(file_path)  # refuses an unsupported orientation
     video_id = generate_id()
     with session:
         session.execute(
@@ -3450,6 +4193,31 @@ def add_capture_video(
 
 # Backwards-compatible alias.
 add_shot_video = add_capture_video
+
+
+def check_video_calibration_orientation(
+    session: sqlite3.Connection, video_id: str, path: str | Path
+) -> str | None:
+    """Check the picture size of a capture video's calibration against the file's orientation.
+
+    The calibration's own image size decides; the camera mode's size is used only for a
+    calibration that states none, or a video without one. *path* is the video's resolved file path.
+    See :func:`posetrak.analysis.native_video.check_calibration_orientation`.
+    """
+    from posetrak.analysis.native_video import check_calibration_orientation
+
+    row = session.execute(
+        "SELECT m.width_px, m.height_px, c.image_width, c.image_height FROM capture_videos v "
+        "LEFT JOIN camera_modes m ON m.id = v.camera_mode_id "
+        "LEFT JOIN intrinsics_calibrations c ON c.id = "
+        "COALESCE(v.intrinsics_calibration_id, m.default_intrinsics_calibration_id) "
+        "WHERE v.id = ?",
+        (video_id,),
+    ).fetchone()
+    mode, calibration = ((None, None),) * 2 if row is None else ((row[0], row[1]), (row[2], row[3]))
+    if all(calibration):
+        return check_calibration_orientation(path, calibration)
+    return check_calibration_orientation(path, mode, "camera mode")
 
 
 def set_capture_extrinsics(
@@ -3522,8 +4290,31 @@ def resolve_path(path_str: str, registry: sqlite3.Connection) -> Path:
     return project_root / p
 
 
+def matching_ids(conn: sqlite3.Connection, table: str, prefix: str) -> list[str]:
+    """The ids of *table* that *prefix* selects.
+
+    A row whose id is exactly *prefix* wins, then the only row whose ``name`` is exactly
+    *prefix*, then every row whose id starts with it. Without the exact matches an id
+    that begins another one (``factory-defaults`` and ``factory-defaults-hierarchical``)
+    could not be selected at all. Several rows of that name and no id match returns them
+    all, so that the caller reports the ambiguity.
+    """
+    def ids(where: str) -> list[str]:
+        rows = conn.execute(f"SELECT id FROM {table} WHERE {where}", (prefix,))  # noqa: S608
+        return [r[0] for r in rows]
+
+    if exact := ids("id = ?"):
+        return exact
+    named: list[str] = []
+    if any(column[1] == "name" for column in conn.execute(f"PRAGMA table_info({table})")):
+        named = ids("name = ?")
+    if len(named) == 1:
+        return named
+    return ids("id LIKE ? || '%'") or named
+
+
 def resolve_id_prefix(conn: sqlite3.Connection, table: str, prefix: str) -> str:
-    """Resolve a UUID prefix to a full ID, raising if ambiguous or not found.
+    """Resolve an id, name or id prefix to a full ID, raising if ambiguous or not found.
 
     Parameters
     ----------
@@ -3532,26 +4323,24 @@ def resolve_id_prefix(conn: sqlite3.Connection, table: str, prefix: str) -> str:
     table:
         Table name to search (must have an ``id`` TEXT PRIMARY KEY column).
     prefix:
-        Full UUID or a unique prefix thereof.
+        Full ID, exact name, or a unique prefix of an ID (precedence: ``matching_ids``).
 
     Returns
     -------
     str
-        The full UUID matching *prefix*.
+        The full ID matching *prefix*.
 
     Raises
     ------
     ValueError
         If zero or more than one row matches *prefix*.
     """
-    rows = conn.execute(
-        f"SELECT id FROM {table} WHERE id LIKE ? || '%'", (prefix,)  # noqa: S608
-    ).fetchall()
+    rows = matching_ids(conn, table, prefix)
     if len(rows) == 0:
         raise ValueError(f"No {table} record found with id prefix '{prefix}'")
     if len(rows) > 1:
-        matches = ", ".join(r[0] for r in rows)
+        matches = ", ".join(rows)
         raise ValueError(
             f"Ambiguous prefix '{prefix}' matches {len(rows)} {table} records: {matches}"
         )
-    return rows[0][0]
+    return rows[0]

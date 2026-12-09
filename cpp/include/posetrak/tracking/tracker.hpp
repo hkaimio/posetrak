@@ -113,6 +113,9 @@ class Tracker {
             std::unordered_map<int, Camera> const& cameras,
             TrackerConfig const& config = TrackerConfig{});
 
+    /// @brief The configuration this Tracker was constructed with.
+    TrackerConfig const& config() const { return config_; }
+
     /**
      * @brief The calibrated cameras this Tracker was constructed against.
      *
@@ -485,6 +488,7 @@ class Tracker {
      * but does not affect the filtered estimates produced by track_frame().
      *
      * @param enable  True to enable, false to disable (and clear the cache).
+     * @throws std::runtime_error if TrackerConfig::smoother_limits holds an unknown value.
      */
     void enable_smoothing(bool enable);
 
@@ -493,6 +497,9 @@ class Tracker {
      *
      * Requires enable_smoothing(true) to have been called before tracking,
      * and at least one tracked frame.
+     *
+     * TrackerConfig::smoother_limits, read by enable_smoothing(), selects the joint-limit
+     * handling: "off", "clamp" or "project" (see SmootherLimits).
      *
      * @return Smoothed frames in chronological order (same order as track_frame calls).
      * @throws std::runtime_error if smoothing was not enabled or cache is empty.
@@ -653,6 +660,7 @@ class Tracker {
 
     // RTS smoother
     bool smoothing_enabled_ = false;
+    SmootherLimits smoother_limits_ = SmootherLimits::Off;
     std::vector<FrameSmootherData> smoother_cache_;
 
     // Callbacks

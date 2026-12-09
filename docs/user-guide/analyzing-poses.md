@@ -19,7 +19,7 @@ than almost any other single decision in the pipeline.
   simple, single-performer capture can show more than one detection row
   for that one person (a brief occlusion or a fast pose change is
   enough to start a new track) — assign every row for the same person
-  to them during "Save assignments."
+  to them before pressing "Confirm persons."
 - Works well when performers don't cross paths in frame — the same
   overlap-based tracking can lose or swap identities across an
   occlusion or a crossing, which direct detection has no way to correct

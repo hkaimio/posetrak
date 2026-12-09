@@ -53,15 +53,28 @@ def create_person(
     str
         UUID of the newly created ``capture_persons`` row.
     """
+    with session:
+        return insert_person(
+            session, capture_id, name, default_skeleton_id=default_skeleton_id, notes=notes)
+
+
+def insert_person(
+    session: sqlite3.Connection,
+    capture_id: str,
+    name: str,
+    *,
+    default_skeleton_id: str | None = None,
+    notes: str | None = None,
+) -> str:
+    """:func:`create_person` inside the caller's transaction."""
     person_id = generate_id()
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with session:
-        session.execute(
-            "INSERT INTO capture_persons "
-            "(id, capture_id, name, default_skeleton_id, notes, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (person_id, capture_id, name, default_skeleton_id, notes, created_at),
-        )
+    session.execute(
+        "INSERT INTO capture_persons "
+        "(id, capture_id, name, default_skeleton_id, notes, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (person_id, capture_id, name, default_skeleton_id, notes, created_at),
+    )
     return person_id
 
 
@@ -97,8 +110,9 @@ def list_persons(session: sqlite3.Connection, capture_id: str) -> list[sqlite3.R
 
 
 def persons_ordered_for_seg_run(session: sqlite3.Connection, seg_quality_run_id: str) -> list[str]:
-    """Return the label->name list of a segmentation: index i is the name of
-    mask label i+1, ``""`` for a label no subject has.
+    """Return the label->person list of a segmentation: index i is the name of
+    the person mask label i+1 means, ``""`` for a label that is an object's or
+    no subject's. Only the named labels are persons to detect and finalise.
 
     Built from the capture's subject registry and the segmentation's exception
     rows (:mod:`posetrak.db.manage_subject`), so a subject added, renamed or
@@ -126,8 +140,19 @@ def persons_ordered_for_seg_run(session: sqlite3.Connection, seg_quality_run_id:
         subject = subject_for_label_in_run(
             session, seg_quality_run_id, label, include_deleted=True
         )
-        names.append(subject["name"] if subject is not None else "")
+        names.append(subject["name"] if subject is not None and subject["kind"] == "person" else "")
     return names
+
+
+def person_detection_refusal(session: sqlite3.Connection, seg_quality_run_id: str) -> str | None:
+    """Why persons cannot be detected from a segmentation, or None if they can.
+
+    Only the labels are looked at. Whether the masks show a labelled person is
+    known once detection has read them.
+    """
+    if any(persons_ordered_for_seg_run(session, seg_quality_run_id)):
+        return None
+    return "it has no person label"
 
 
 def resolve_seg_mask_label(

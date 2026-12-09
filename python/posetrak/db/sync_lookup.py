@@ -20,23 +20,13 @@ def load_sync_table(session: sqlite3.Connection, sync_config_id: str):
 
     Returns
     -------
-    app.setup.db_context.SyncTable
+    posetrak.sync.legacy.SyncTable or posetrak.sync.table.PolicySyncTable
         ``frame_to_global_time(frame, shot_video_id)`` returns ``None`` for a
         video the configuration has no points for.
     """
-    # Imported here: it lives in the GUI application's package.
-    from app.setup.db_context import SyncPoint, SyncTable
-
-    rows = session.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-        "FROM sync_points sp JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ?",
-        (sync_config_id,),
-    ).fetchall()
-    return SyncTable(
-        [
-            SyncPoint(camera_instance_id="", shot_video_id=r[0], video_frame=r[1], timestamp_s=r[2])
-            for r in rows
-        ],
-        {r[0]: float(r[3]) for r in rows},
-    )
+    from .sync_repository import SyncConfigRepository, PolicyConfig
+    config = SyncConfigRepository(session).load(sync_config_id)
+    if isinstance(config, PolicyConfig):
+        from posetrak.sync.table import PolicySyncTable
+        return PolicySyncTable(config.clock())
+    return config.table()

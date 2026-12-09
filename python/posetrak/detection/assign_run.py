@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.setup.db_context import SyncPoint, SyncTable
+from posetrak.sync.policy_frames import PolicyFrames, load_frame_timing, require_detection_sources
 from app.setup.extrinsics_solver import _proj_matrix, _undistort_pts
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.db.manage_person import find_or_create_person, list_persons
@@ -33,6 +33,10 @@ from posetrak.detection.pose_models import spec_for_pose_model
 
 class AssignError(Exception):
     """The run cannot be assigned (unknown pose model, existing rows, missing calibration, ...)."""
+
+
+class AssignmentsExist(AssignError):
+    """The run already has assignment rows and *existing* does not say what may happen to them."""
 
 
 @dataclass
@@ -95,14 +99,9 @@ def _subtract(first: int, last: int, taken: list[tuple[int, int]]) -> list[tuple
     return out
 
 
-def load_sync(conn: sqlite3.Connection, sync_id: str) -> SyncTable:
-    """The sync table of one sync configuration."""
-    rows = conn.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps FROM sync_points sp "
-        "JOIN capture_videos cv ON cv.id = sp.shot_video_id WHERE sp.sync_config_id = ?", (sync_id,)).fetchall()
-    pts = [SyncPoint(r["shot_video_id"], r["shot_video_id"], int(r["video_frame"]), float(r["timestamp_s"]))
-           for r in rows]
-    return SyncTable(pts, {r["shot_video_id"]: float(r["actual_fps"]) for r in rows})
+def load_sync(conn: sqlite3.Connection, sync_id: str):
+    """Load timing for the assignment frame producer."""
+    return load_frame_timing(conn, sync_id, consumer="Detection assignment frame producer")
 
 
 def _load_observations(conn, run, spec, states, prm):
@@ -177,7 +176,7 @@ def assign_run(
         "SELECT shot_video_id, track_id, person_name, first_frame, last_frame FROM detection_track_assignments "
         "WHERE detection_run_id = ? ORDER BY first_frame, shot_video_id", (run_id,))]
     if prior and existing == "refuse":
-        raise AssignError(
+        raise AssignmentsExist(
             f"the run has {len(prior)} track assignment rows already (hand-made or earlier); use --fill-only to "
             "keep them and assign the rest, or --replace to rewrite them")
     try:
@@ -185,6 +184,8 @@ def assign_run(
     except ValueError as exc:
         raise AssignError(str(exc)) from exc
     sync = load_sync(conn, run["sync_config_id"])
+    if isinstance(sync, PolicyFrames):
+        require_detection_sources(conn, run_id, sync)
     obs_by_cam, cam_of, tid_of, piece_frames = _load_observations(conn, run, spec, states, prm)
     if len(obs_by_cam) < 2:
         raise AssignError("fewer than two calibrated cameras have trunk keypoints in the run")

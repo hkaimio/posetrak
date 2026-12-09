@@ -205,10 +205,10 @@ Fill this in. Paste the corresponding probe output next to the results where it 
 
 ## Soak results, first run (2026-10-17, two Hero13s, home WLAN, 5 s polling)
 
-Camera 4713 recorded video; camera 4243 turned out to be in timelapse mode, so only its link
+Camera 9003 recorded video; camera 9002 turned out to be in timelapse mode, so only its link
 statistics are representative.
 
-| | 4713 (video) | 4243 (timelapse) |
+| | 9003 (video) | 9002 (timelapse) |
 |---|---|---|
 | Polls / failed | 284 ok until shutdown | 385 / 0 over 38 min |
 | State request latency | median 219 ms, p95 290 ms, max 836 ms | median 215 ms, p95 400 ms, max 1.0 s |

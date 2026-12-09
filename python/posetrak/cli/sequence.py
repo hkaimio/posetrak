@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import click
 
-from posetrak.cli.detect import _camera_id, _resolve_capture_object
+from posetrak.cli.detect import _resolve_capture_object
+from posetrak.detection.dot_run import resolve_camera
 from posetrak.cli.session import _open_session_required, _resolve
 from posetrak.db.object_marker_run import derive_object_marker_run
 from posetrak.db.sequence_dots import add_dots_to_sequence
@@ -82,9 +83,13 @@ def sequence_finalise_object(
                     conn, run_id, _resolve_capture_object(conn, shot_id, object_ref), with_dots=with_dots,
                 )
             seg_run_id = _resolve(conn, "seg_quality_runs", dot_mask_seg_run)
+            def report_timing(report):
+                for count in report.counts:
+                    click.echo(f"Timing {count.video_id}: {count.reason}={count.frames} frames", err=True)
             sequence_id = finalise_object_to_db(
                 conn, run_id, notes=notes,
                 dot_mask_seg_run_id=seg_run_id, dot_mask_dilate_px=dot_mask_dilate_px,
+                timing_report=report_timing,
             )
         except (ValueError, RuntimeError) as exc:
             raise click.ClickException(str(exc)) from exc
@@ -125,7 +130,7 @@ def sequence_add_dots(obj: dict, run: str, sequence: str, cameras: tuple[str, ..
         run_id = _resolve(conn, "detection_runs", run)
         sequence_id = _resolve(conn, "pose_observation_sequences", sequence)
         try:
-            camera_ids = {_camera_id(conn, label, "--camera") for label in cameras} or None
+            camera_ids = {resolve_camera(conn, label, "--camera") for label in cameras} or None
             result = add_dots_to_sequence(conn, run_id, sequence_id, cameras=camera_ids, replace=replace)
         except (ValueError, RuntimeError) as exc:
             raise click.ClickException(str(exc)) from exc

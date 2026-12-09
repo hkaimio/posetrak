@@ -13,8 +13,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "posetrak/core/config.hpp"
+#include "posetrak/core/explain.hpp"
 
 using namespace posetrak;
 using Catch::Approx;
@@ -73,6 +75,7 @@ TEST_CASE("TrackerAppConfig load minimal config applies defaults", "[config]") {
     // -- TOML-only, same as rigid_init_max_residual_m's own real shape, no
     // tracker_configs DB column.
     REQUIRE(cfg.dot_assignment_gate_mahalanobis == Approx(9.21));
+    REQUIRE(cfg.smoother_limits == "off");
 
     // UKF defaults
     REQUIRE(cfg.ukf_alpha == Approx(0.5));
@@ -91,6 +94,26 @@ TEST_CASE("TrackerAppConfig to_tracker_config threads dot_assignment_gate_mahala
     cfg.dot_assignment_gate_mahalanobis = 12.5;
     TrackerConfig tc = cfg.to_tracker_config();
     REQUIRE(tc.dot_assignment_gate_mahalanobis == Approx(12.5));
+}
+
+TEST_CASE("TrackerAppConfig to_tracker_config threads smoother_limits through", "[config]") {
+    auto cfg = make_valid_base_config();
+    cfg.smoother_limits = "project";
+    REQUIRE(cfg.to_tracker_config().smoother_limits == "project");
+}
+
+TEST_CASE("explain topics: parse, all, none and unknown", "[config][explain]") {
+    REQUIRE_FALSE(ExplainTopics::parse("").has("dots"));
+    REQUIRE(ExplainTopics::parse("dots").has("dots"));
+    REQUIRE(ExplainTopics::parse(" dots ,").has("dots"));
+    REQUIRE(ExplainTopics::parse("all").has("dots"));
+    REQUIRE_THROWS_WITH(ExplainTopics::parse("dots,hands"),
+                        Catch::Matchers::ContainsSubstring("unknown explain topic 'hands'"));
+    auto cfg = make_valid_base_config();
+    cfg.explain = "hands";
+    REQUIRE_THROWS(cfg.validate());
+    cfg.explain = "dots";
+    REQUIRE(cfg.to_tracker_config().explain == "dots");
 }
 
 TEST_CASE("TrackerAppConfig validate rejects non-positive dot_assignment_gate_mahalanobis",

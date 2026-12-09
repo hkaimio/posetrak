@@ -227,7 +227,7 @@ def cli(tmp_path: Path, fake: FakeGoPro, monkeypatch):
     reg = create_registry(tmp_path / "registry.db")
     create_camera_model(reg, manufacturer="GoPro", model_name="Hero13")
     create_camera_instance(reg, list_camera_models(reg)[0]["id"], label="gopro13_01")
-    link_gopro(reg, find_camera(reg, "gopro13_01"), "4609")
+    link_gopro(reg, find_camera(reg, "gopro13_01"), "9001")
     reg.close()
     config = tmp_path / "config.toml"
     config.write_text(f'[daemon]\ntoken = "t"\nregistry_db = "{(tmp_path / "registry.db").as_posix()}"\n', encoding="utf-8")

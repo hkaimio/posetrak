@@ -41,5 +41,6 @@ markers:
   - {name: chest_L, parent_joint: spine2, along: 0.5942, lateral: 0.0853, anterior: 0.1035, normal: [0.2, 0.201, 0.959]}
   # Neck: single back marker.
   - {name: neck_back, parent_joint: neck1, along: 0.3332, lateral: -0.0023, anterior: -0.0783, normal: [0.237, 0.009, -0.971]}
-  # Shoulder girdle (clavicle attachment), front.
-  - {name: clavicle_R, parent_joint: shoulder.R, along: -0.1206, lateral: -0.0132, anterior: 0.0592, normal: [-0.109, 0.679, 0.726], mirror: true}
+  # Shoulder girdle, front: one marker a side on the upper front of the collarbone, about
+  # half way along it.
+  - {name: clavicle_R, parent_joint: shoulder.R, along: 0.5, lateral: 0.03, anterior: 0.05, normal: [-0.109, 0.679, 0.726], mirror: true}

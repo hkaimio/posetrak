@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+from contextlib import closing
 
 import numpy as np
 import pytest
@@ -17,6 +18,28 @@ import pytest
 def qt_offscreen():
     """Force Qt to use the offscreen platform so tests run without a display."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+@pytest.fixture(autouse=True)
+def stop_video_hashing():
+    """No file check started by one test runs into the next."""
+    yield
+    from app.setup.video_hash import video_hasher
+
+    if video_hasher.cache_info().currsize:
+        video_hasher().shutdown()
+
+
+@pytest.fixture()
+def no_sam2_model(monkeypatch):
+    """Click controllers are built without a SAM2 model; every segmentation panel builds one.
+
+    Building the model asks huggingface.co about the checkpoint (about 11 s per panel when the
+    request gets no answer; a download when the checkpoint is not cached) and puts 450 MB on the
+    GPU. A test's panel is never deleted, so it keeps that memory, and a few dozen panels need
+    more than the card has. A test of the model itself must not use this fixture.
+    """
+    monkeypatch.setattr("app.pose.cutie_click_controller._AVAILABLE", False)
 
 
 @pytest.fixture(scope="session")
@@ -128,3 +151,86 @@ def seq_db(tmp_path):
     conn.commit()
     yield conn
     conn.close()
+
+
+REVIEW_VIDEO_FRAMES = 150
+REVIEW_VIDEO_RATE = 120
+
+
+def _write_review_video(path, bframes):
+    """Short inter-coded video with several keyframes and distinct frames."""
+    import av
+
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("libx264", rate=REVIEW_VIDEO_RATE)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.options = {"g": "25", "bf": str(bframes), "sc_threshold": "0"}
+        for n in range(REVIEW_VIDEO_FRAMES):
+            image = np.zeros((48, 64, 3), np.uint8)
+            image[:, :, 0] = n
+            image[(n % 6) * 8:(n % 6) * 8 + 8, :, 1] = 255
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format="bgr24")):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+
+@pytest.fixture(scope="session")
+def review_videos(tmp_path_factory):
+    """{video id: (path, native index, every frame decoded sequentially)}"""
+    from posetrak.analysis.native_source import NativeSource
+
+    folder = tmp_path_factory.mktemp("review_videos")
+    result = {}
+    for video_id, bframes in (("video-a", 0), ("video-b", 2)):
+        path = folder / f"{video_id}.mp4"
+        _write_review_video(path, bframes)
+        source = NativeSource(path, video_id)
+        index = source.scan()
+        with closing(source.selected(index, range(len(index.identities)))) as frames:
+            images = [frame.image.bgr().copy() for frame in frames]
+        result[video_id] = path, index, images
+    return result
+
+
+def wait_until(qapp, condition, timeout_s=20):
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        qapp.processEvents()
+        time.sleep(0.005)
+
+
+@pytest.fixture()
+def stop_question(monkeypatch):
+    """Records the questions asked and answers them with ``answers`` (Yes unless set)."""
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QMessageBox
+
+    record = SimpleNamespace(asked=[], answer=QMessageBox.StandardButton.Yes)
+
+    def question(parent, title, text, *args):
+        record.asked.append(text)
+        return record.answer
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    return record
+
+
+def close_window(dialog, way):
+    """Close *dialog* the way a user does: its Close button, Esc or the window's X."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+
+    if way == "button":
+        (button,) = [b for b in dialog.findChildren(QPushButton)
+                     if b.text().replace("&", "") == "Close"]
+        button.click()
+    elif way == "esc":
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    else:
+        dialog.close()

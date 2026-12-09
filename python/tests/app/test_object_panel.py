@@ -315,3 +315,28 @@ def test_object_crop_grid_frame_ready_ignores_stale_frame(qapp, session_with_obj
     grid._on_frame_ready(_CAM_ID, 999, np.zeros((10, 10, 3), dtype=np.uint8))
     assert grid._cells[0]._canvas._pixmap is None  # stale result discarded
     grid.shutdown()
+
+
+@pytest.mark.parametrize("timing", ["policy-time-map-v1", "policy-time-map-v2"])
+def test_time_map_object_page_says_review_is_unavailable_and_still_runs_the_tracker(
+    qapp, session_with_object_sequence, tmp_path, monkeypatch, timing
+):
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from app.pose.run_tracker import ObjectRunTrackerDialog
+    from app.ui.content_panels import ObjectPanel
+
+    conn, seq_id, _object_id = session_with_object_sequence
+    conn.execute("UPDATE sync_configs SET format = ? WHERE id = ?", (timing, _SYNC_ID))
+    conn.commit()
+    opened = []
+    monkeypatch.setattr(ObjectRunTrackerDialog, "exec", lambda self: opened.append(self))
+
+    panel = ObjectPanel(conn, seq_id, tmp_path / "test.db")
+    texts = [label.text() for label in panel._crop_grid.findChildren(QLabel)]
+    assert len(texts) == 1 and "not available on this capture's timing" in texts[0]
+    assert "Run tracker below" in texts[0]
+    button = next(b for b in panel.findChildren(QPushButton) if b.text().startswith("Run tracker"))
+    button.click()
+    assert len(opened) == 1
+    panel.shutdown()

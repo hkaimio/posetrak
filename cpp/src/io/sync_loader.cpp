@@ -52,6 +52,9 @@ std::unordered_map<std::string, CameraSyncData> load_sync_metadata(std::string c
     if (!root.is_object()) {
         throw std::runtime_error("Sync metadata root must be a JSON object");
     }
+    if (root.contains("schema") || root.contains("required_capabilities"))
+        throw std::runtime_error(
+            "Policy time-map JSON requires the policy reader and explicit video bindings");
 
     std::unordered_map<std::string, CameraSyncData> sync_data;
 

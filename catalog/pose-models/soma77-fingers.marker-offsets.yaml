@@ -1,0 +1,182 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# SOMA-77 finger markers: the 20 finger keypoints per hand that the body model itself reports, for tracking
+# fingers without a hand pass. Each marker has the parent joint and offset of the hand21 marker at the same
+# anatomical point (SOMA Thumb1..ThumbEnd are hand21 thumb_1..4; for the other fingers SOMA 2, 3, 4 and End are
+# hand21 1..4, SOMA 1 being the base in the palm). The offsets are those nominal positions, not a calibration
+# against SOMA keypoints, which localise a finger less accurately from a body crop than from a hand crop.
+#
+# Not part of the default skeletons. A skeleton that carries these and the hand21 markers feeds its hand stages
+# two observations of each finger point from a sequence with refined hands, which tracks worse than the refined
+# hands alone. To track with these markers only, the skeleton needs to be composed without hand21:
+#
+#   posetrak skeleton compose --sex male --marker-set coco133 --marker-set soma77 --marker-set soma77-fingers
+#
+# `--base SKELETON --marker-set soma77-fingers` adds them to an existing skeleton and keeps its other markers.
+pose_model: soma77
+groups:
+  HandL:
+  - LeftHandThumb1
+  - LeftHandThumb2
+  - LeftHandThumb3
+  - LeftHandThumbEnd
+  - LeftHandIndex2
+  - LeftHandIndex3
+  - LeftHandIndex4
+  - LeftHandIndexEnd
+  - LeftHandMiddle2
+  - LeftHandMiddle3
+  - LeftHandMiddle4
+  - LeftHandMiddleEnd
+  - LeftHandRing2
+  - LeftHandRing3
+  - LeftHandRing4
+  - LeftHandRingEnd
+  - LeftHandPinky2
+  - LeftHandPinky3
+  - LeftHandPinky4
+  - LeftHandPinkyEnd
+  HandR:
+  - RightHandThumb1
+  - RightHandThumb2
+  - RightHandThumb3
+  - RightHandThumbEnd
+  - RightHandIndex2
+  - RightHandIndex3
+  - RightHandIndex4
+  - RightHandIndexEnd
+  - RightHandMiddle2
+  - RightHandMiddle3
+  - RightHandMiddle4
+  - RightHandMiddleEnd
+  - RightHandRing2
+  - RightHandRing3
+  - RightHandRing4
+  - RightHandRingEnd
+  - RightHandPinky2
+  - RightHandPinky3
+  - RightHandPinky4
+  - RightHandPinkyEnd
+markers:
+- name: LeftHandThumb1
+  parent: thumb.01.L
+  offset: [-9.87201929e-08, -1.08033419e-07, -2.79396772e-08]
+- name: LeftHandThumb2
+  parent: thumb.01.L
+  offset: [0.000734118512, 0.05793548, 0.000670012087]
+- name: LeftHandThumb3
+  parent: thumb.02.L
+  offset: [-0.000842327252, 0.0277034044, -0.000579740852]
+- name: LeftHandThumbEnd
+  parent: thumb.03.L
+  offset: [-0.00153571926, 0.0280690379, 0.000466682017]
+- name: LeftHandIndex2
+  parent: f_index.01.L
+  offset: [7.4505806e-09, 8.54488462e-08, 3.09664756e-08]
+- name: LeftHandIndex3
+  parent: f_index.02.L
+  offset: [1.11758709e-08, -1.34990842e-07, 2.2072345e-07]
+- name: LeftHandIndex4
+  parent: f_index.02.L
+  offset: [-0.000704167411, 0.0282903276, 0.00125396904]
+- name: LeftHandIndexEnd
+  parent: f_index.03.L
+  offset: [-0.00101020932, 0.0282687284, -0.00054776296]
+- name: LeftHandMiddle2
+  parent: f_middle.01.L
+  offset: [2.70083547e-08, 4.59840521e-09, 9.12696123e-08]
+- name: LeftHandMiddle3
+  parent: f_middle.02.L
+  offset: [0.0, -2.279412e-07, 2.46800482e-08]
+- name: LeftHandMiddle4
+  parent: f_middle.03.L
+  offset: [0.0, -6.26314431e-08, 5.65778464e-08]
+- name: LeftHandMiddleEnd
+  parent: f_middle.03.L
+  offset: [0.000208709389, 0.0303753316, 0.00285207783]
+- name: LeftHandRing2
+  parent: f_ring.01.L
+  offset: [-5.58793545e-09, -5.424954e-08, -6.42612576e-08]
+- name: LeftHandRing3
+  parent: f_ring.01.L
+  offset: [-0.000285290182, 0.0468716361, 0.000670166686]
+- name: LeftHandRing4
+  parent: f_ring.02.L
+  offset: [-0.0012226291, 0.0280739665, 0.00100518018]
+- name: LeftHandRingEnd
+  parent: f_ring.03.L
+  offset: [0.00104570179, 0.0280715637, -0.000280059874]
+- name: LeftHandPinky2
+  parent: f_pinky.01.L
+  offset: [-1.86264515e-08, -1.77707989e-07, -8.38190317e-08]
+- name: LeftHandPinky3
+  parent: f_pinky.02.L
+  offset: [-1.49011612e-08, 7.91624188e-08, -1.11758709e-07]
+- name: LeftHandPinky4
+  parent: f_pinky.03.L
+  offset: [-7.4505806e-09, -1.00815669e-07, 1.22003257e-07]
+- name: LeftHandPinkyEnd
+  parent: f_pinky.03.L
+  offset: [0.00108332932, 0.0191649497, 0.00174076203]
+- name: RightHandThumb1
+  parent: thumb.01.R
+  offset: [-1.02445483e-07, 3.91155481e-08, -1.76951289e-07]
+- name: RightHandThumb2
+  parent: thumb.02.R
+  offset: [-1.68103725e-07, -2.00932845e-07, -4.93600965e-08]
+- name: RightHandThumb3
+  parent: thumb.03.R
+  offset: [4.28408384e-08, -1.17346644e-07, 8.19563866e-08]
+- name: RightHandThumbEnd
+  parent: thumb.03.R
+  offset: [0.00154499244, 0.0280685872, 0.000449959189]
+- name: RightHandIndex2
+  parent: f_index.01.R
+  offset: [-5.58793545e-09, 1.21362973e-07, -2.47964635e-08]
+- name: RightHandIndex3
+  parent: f_index.02.R
+  offset: [5.58793545e-09, -1.40273187e-07, 9.35979187e-08]
+- name: RightHandIndex4
+  parent: f_index.03.R
+  offset: [1.3038516e-08, -5.34928404e-08, -1.53668225e-07]
+- name: RightHandIndexEnd
+  parent: f_index.03.R
+  offset: [0.000830110162, 0.0282772537, -0.000398012809]
+- name: RightHandMiddle2
+  parent: f_middle.01.R
+  offset: [5.77419996e-08, 1.39916665e-07, -8.00937414e-08]
+- name: RightHandMiddle3
+  parent: f_middle.02.R
+  offset: [3.7252903e-09, 4.5762863e-07, -3.70200723e-08]
+- name: RightHandMiddle4
+  parent: f_middle.03.R
+  offset: [0.0, -1.77300535e-07, 5.05242497e-08]
+- name: RightHandMiddleEnd
+  parent: f_middle.03.R
+  offset: [-0.000204272568, 0.0303761419, 0.00284145772]
+- name: RightHandRing2
+  parent: f_ring.01.R
+  offset: [-7.4505806e-09, 1.95810571e-07, 6.14672899e-08]
+- name: RightHandRing3
+  parent: f_ring.02.R
+  offset: [0.0, 3.6455458e-07, -1.2665987e-07]
+- name: RightHandRing4
+  parent: f_ring.03.R
+  offset: [-4.23751771e-08, -1.8987339e-07, -2.14204192e-07]
+- name: RightHandRingEnd
+  parent: f_ring.03.R
+  offset: [-0.00103667798, 0.0280720145, -0.00024048239]
+- name: RightHandPinky2
+  parent: f_pinky.01.R
+  offset: [1.49011612e-08, 2.71829776e-08, -1.86264515e-09]
+- name: RightHandPinky3
+  parent: f_pinky.02.R
+  offset: [-3.7252903e-08, -2.70840246e-07, -1.2293458e-07]
+- name: RightHandPinky4
+  parent: f_pinky.02.R
+  offset: [0.00152251869, 0.0192671753, 0.000896215439]
+- name: RightHandPinkyEnd
+  parent: f_pinky.03.R
+  offset: [-0.00107096881, 0.0191666987, 0.00172566529]

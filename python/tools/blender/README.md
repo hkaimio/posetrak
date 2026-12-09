@@ -19,12 +19,14 @@ directory relative to their own location, so they must stay at this depth
 
 ## Building a scene over the real footage
 
-1. `blender_add_cameras.py` — add the solved cameras, with FOV from each
-   camera's undistorted intrinsics.
-2. `make_blender_proxy_videos.py` — undistort and downscale the capture's
-   videos into proxies (plain Python; writes a manifest).
+1. `make_blender_proxy_videos.py` — for one tracking run: undistorted,
+   downscaled proxy videos with one frame per tracker step (through the run's
+   own timing), plus `cameras.json` and a manifest (plain Python).
+2. `blender_add_cameras.py` — add the run's cameras from `cameras.json`.
 3. `blender_add_video_backgrounds.py` — attach each proxy as that camera's
    background so playback shows the character over the real footage.
+   `blender_project_armature.py` + `check_blender_alignment.py` check the
+   result numerically against the stored 2D observations.
 4. `blender_add_compositor_render.py` — one render scene per camera that
    composites the animated character over its footage.
 5. `blender_render_scene_range.py` — render those scenes over a frame range

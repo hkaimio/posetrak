@@ -9,7 +9,7 @@
  * MultiPersonTracker must produce output that is bitwise-identical to
  * tracking each person through the single-person pipeline
  * (build_person_context/step_person_context/finalize_person_context, the
- * same functions run_track_from_db() itself now calls) separately.
+ * same functions MultiPersonTracker is built from) separately.
  *
  * Builds a small self-contained session DB (3 cameras, a real trackable
  * skeleton, a handful of frames of synthetic observations duplicated across
@@ -247,7 +247,11 @@ void create_fixture_db(fs::path const& path, int num_frames, double dt) {
             kp_choice_skip_camera_ids TEXT, kp_strict_filter INTEGER,
             kp_strict_filter_window_frames INTEGER, kp_strict_filter_min_fraction REAL,
             kp_mask_term_weight REAL, kp_mask_term_window_s REAL, kp_mask_term_classes TEXT,
-            kp_strict_filter_classes TEXT, kp_choice_switch_penalty REAL, kp_choice_jump_box REAL
+            kp_strict_filter_classes TEXT, kp_choice_switch_penalty REAL, kp_choice_jump_box REAL,
+            person_dot_noise_std REAL, person_dot_gate_mahalanobis REAL,
+            person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
+            object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
+            object_corner_noise_std REAL, object_corner_outlier_threshold REAL, hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT, explain TEXT
         );
     )");
     exec_sql(db, R"(
@@ -576,7 +580,7 @@ bool states_bitwise_equal(State const& a, State const& b) {
 // Shared dot-assignment phase support: the two pure helpers
 // person_context_step_window()/bucket_candidates_by_camera() the
 // step_person_context_predict()/_update() wiring depends on. The wiring
-// itself (MultiPersonTracker::run(), run_track_from_db()) is exercised
+// itself (MultiPersonTracker::run()) is exercised
 // indirectly by every other test in this file continuing to pass unchanged
 // (none of the existing fixtures have an unlabeled_points track, so
 // has_dot_track stays false and the ordinary step_person_context() path is
@@ -666,7 +670,7 @@ TEST_CASE("MultiPersonTracker Stage 1: output matches single-person path bitwise
     opts.db_path = db_path.string();
     opts.quiet = true;
 
-    // ---- Direct single-person runs (today's run_track_from_db() code path) ----
+    // ---- Direct single-person runs (the per-subject functions alone) ----
     PersonSpec spec0;
     spec0.sequence_id = "seq1";
     spec0.skeleton_id = "skel1";
@@ -690,7 +694,7 @@ TEST_CASE("MultiPersonTracker Stage 1: output matches single-person path bitwise
     specs[1] = spec0;
     specs[1].person_id = 1;
 
-    // Mirror run_multi_person_track_from_db()'s output-dir convention directly
+    // Mirror the CLI's output-dir convention directly
     // (that function lives in cli/track.cpp, not the library) so this test
     // exercises MultiPersonTracker exactly as the CLI does.
     specs[0].output_dir = out_root / "multi" / "person_0";
@@ -723,7 +727,7 @@ TEST_CASE("MultiPersonTracker Stage 1: output matches single-person path bitwise
 // ---------------------------------------------------------------------------
 // Stage 4: --smooth wires each person's independent RTS pass after the full
 // coupled forward pass (see finalize_person_context()'s smooth_output branch,
-// shared with the single-person run_track_from_db() path). Not new logic --
+// Not new logic --
 // this is a regression test confirming MultiPersonTracker::run() reaches that
 // shared code per person with each person's own output_dir.
 // ---------------------------------------------------------------------------
@@ -883,7 +887,11 @@ void replace_fixture_skeleton_with_dots(fs::path const& db_path, int n_dots) {
     }
     sqlite3* db = nullptr;
     REQUIRE(sqlite3_open(db_path.string().c_str(), &db) == SQLITE_OK);
-    exec_sql(db, "DELETE FROM pose_observations");  // no labeled observations
+    exec_sql(db, "DELETE FROM pose_observations WHERE person_id <> 0");
+    // One anonymous candidate per camera/frame, with no labelled observations.
+    exec_sql(db,
+             "UPDATE pose_observations SET source='dots', "
+             "kp_blob=CAST(X'010000000000804300004843' || zeroblob(28) AS BLOB)");
     // Sequences of marker bodies carry a keypoint manifest; the subject has none here.
     exec_sql(db, R"(CREATE TABLE IF NOT EXISTS pose_sequence_keypoints (
         sequence_id TEXT NOT NULL, keypoint_idx INTEGER NOT NULL, name TEXT NOT NULL,
@@ -949,4 +957,129 @@ TEST_CASE("smoothed_step maps a timestamp to its tracker step", "[rts_smoother]"
     // An entry after a skipped step keeps its own step number.
     CHECK(smoothed_step(start + 12 * dt, start, dt) == 12);
     CHECK(smoothed_step(start + 12 * dt + 1e-9, start, dt) == 12);
+}
+
+// ---------------------------------------------------------------------------
+// Camera ids are matched across subjects (cross-person anchors, the shared dot assignment), so
+// a run numbers the cameras of all its subjects alike.
+// ---------------------------------------------------------------------------
+TEST_CASE("Subjects with different camera sets share one camera numbering",
+          "[multi_person_tracker][tracker][camera_set]") {
+    fs::path db_path = fs::temp_directory_path() / "posetrak_test_multi_person_camera_sets.db";
+    double const dt = 1.0 / 30.0;
+    create_fixture_db(db_path, /*num_frames=*/12, dt);
+
+    // seq2: the observations of seq1 without those of the first camera in label order.
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open_v2(db_path.string().c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) ==
+            SQLITE_OK);
+    exec_sql(db,
+             "INSERT INTO pose_observation_sequences "
+             "(id,shot_id,sync_config_id,time_start_s,time_end_s) "
+             "SELECT 'seq2',shot_id,sync_config_id,time_start_s,time_end_s "
+             "FROM pose_observation_sequences WHERE id='seq1';"
+             "INSERT INTO pose_observations "
+             "(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,kp_blob) "
+             "SELECT 'seq2',camera_instance_id,video_frame,timestamp_s,person_id,kp_blob "
+             "FROM pose_observations WHERE sequence_id='seq1' AND camera_instance_id<>'inst0';");
+
+    fs::path out_root = fs::temp_directory_path() / "posetrak_test_multi_person_camera_sets_out";
+    fs::remove_all(out_root);
+    BuildPersonContextOptions opts;
+    opts.db_path = db_path.string();
+    opts.quiet = true;
+
+    std::vector<PersonSpec> specs(2);
+    for (int i = 0; i < 2; ++i) {
+        specs[i].sequence_id = i == 0 ? "seq2" : "seq1";
+        specs[i].skeleton_id = "skel1";
+        specs[i].config_id = "tc1";
+        specs[i].person_id = i;
+        specs[i].output_dir = out_root / ("person_" + std::to_string(i));
+    }
+    MultiPersonTracker multi(specs, opts, /*verbose=*/false);
+    auto const& partial = *multi.persons()[0];
+    auto const& full = *multi.persons()[1];
+
+    // Both sequences hold the same pixels, so observations that agree in camera id, marker and
+    // frame -- what a cross-person anchor pairs -- are identical exactly when the id means the
+    // same camera for both.
+    auto const partial_obs = partial.observations.get_all_in_range(-1.0, 10.0);
+    auto const full_obs = full.observations.get_all_in_range(-1.0, 10.0);
+    int compared = 0;
+    int mismatched = 0;
+    for (auto const& a : partial_obs) {
+        for (auto const& b : full_obs) {
+            if (a.camera_id != b.camera_id || a.marker_id != b.marker_id ||
+                a.frame_idx != b.frame_idx || a.mode != b.mode)
+                continue;
+            ++compared;
+            if (a.position != b.position)
+                ++mismatched;
+        }
+    }
+    CHECK(compared > 0);
+    CHECK(mismatched == 0);
+
+    // The shared dot assignment pools candidates and predictions by camera id.
+    for (auto const* ctx : {&partial, &full}) {
+        CHECK(ctx->cameras_by_id.size() == 3);
+        for (auto const& [id, camera] : ctx->cameras_by_id)
+            CHECK(camera.name() == "cam" + std::to_string(id));
+    }
+    // A camera a subject has no observations in is not one of its own cameras.
+    CHECK(partial.cameras_by_name.count("cam0") == 0);
+
+    multi.run();
+    CHECK(partial.frames_tracked > 0);
+
+    // The stored camera axis is the run's: the unseen camera's slots stay empty, and the others
+    // hold the same pixels as the subject that sees all cameras.
+    auto first_row = [&](char const* sql, std::string const& run_id) {
+        sqlite3_stmt* stmt = nullptr;
+        REQUIRE(sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK);
+        sqlite3_bind_text(stmt, 1, run_id.c_str(), -1, SQLITE_STATIC);
+        REQUIRE(sqlite3_step(stmt) == SQLITE_ROW);
+        auto const* data = static_cast<char const*>(sqlite3_column_blob(stmt, 0));
+        std::string out(data, static_cast<size_t>(sqlite3_column_bytes(stmt, 0)));
+        sqlite3_finalize(stmt);
+        return out;
+    };
+    char const* cameras_sql = "SELECT active_camera_ids FROM tracking_runs WHERE id=?";
+    char const* obs_sql =
+        "SELECT obs_blob FROM tracking_obs_results WHERE run_id=? ORDER BY tracker_step";
+    std::string const partial_run = partial.result_writer->run_id();
+    std::string const full_run = full.result_writer->run_id();
+    CHECK(first_row(cameras_sql, partial_run) == R"(["cam0","cam1","cam2"])");
+    CHECK(first_row(cameras_sql, full_run) == R"(["cam0","cam1","cam2"])");
+
+    std::string const partial_blob = first_row(obs_sql, partial_run);
+    std::string const full_blob = first_row(obs_sql, full_run);
+    REQUIRE(partial_blob.size() == full_blob.size());
+    size_t const n_floats = partial_blob.size() / sizeof(float);
+    std::vector<float> p(n_floats), f(n_floats);
+    std::memcpy(p.data(), partial_blob.data(), partial_blob.size());
+    std::memcpy(f.data(), full_blob.data(), full_blob.size());
+    size_t const per_camera = n_floats / 3;
+    int unseen_filled = 0;
+    int seen = 0;
+    int differing = 0;
+    for (size_t slot = 0; slot + 8 <= n_floats; slot += 8) {
+        if (slot < per_camera) {
+            unseen_filled += !std::isnan(p[slot]);
+        } else if (!std::isnan(p[slot]) && !std::isnan(f[slot])) {
+            ++seen;
+            differing += p[slot] != f[slot] || p[slot + 1] != f[slot + 1];
+        }
+    }
+    CHECK(unseen_filled == 0);
+    CHECK(seen > 0);
+    CHECK(differing == 0);
+    sqlite3_close(db);
+
+    // A single subject numbers the cameras of its own sequence.
+    specs.resize(1);
+    MultiPersonTracker single(specs, opts, /*verbose=*/false);
+    REQUIRE(single.persons()[0]->cameras_by_id.size() == 2);
+    CHECK(single.persons()[0]->cameras_by_id.at(0).name() == "cam1");
 }

@@ -8,6 +8,7 @@
 
 #include <toml++/toml.h>
 
+#include "posetrak/core/explain.hpp"
 #include <fstream>
 #include <stdexcept>
 
@@ -100,6 +101,7 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
             tracking["dot_seg_mask_cost_scale_at_zero_fraction"].value_or(4.0);
         result.dot_seg_mask_hard_distance_px =
             tracking["dot_seg_mask_hard_distance_px"].value_or(0.0);
+        result.dot_seg_mask_tracklet_share = tracking["dot_seg_mask_tracklet_share"].value_or(0.0);
         if (auto vel_cams = tracking["velocity_mode_camera_ids"].as_array()) {
             for (auto&& elem : *vel_cams) {
                 if (auto v = elem.value<int64_t>())
@@ -192,6 +194,9 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
         result.nis_feedback_max_multiplier = tracking["nis_feedback_max_multiplier"].value_or(10.0);
 
         result.edited_kp_noise_std = tracking["edited_kp_noise_std"].value_or(0.0);
+        result.hand_wrist_min_confidence = tracking["hand_wrist_min_confidence"].value_or(0.0);
+        result.smoother_limits = tracking["smoother_limits"].value_or(std::string("off"));
+        result.explain = tracking["explain"].value_or(std::string());
 
         if (auto names = tracking["confidence_threshold_marker_names"].as_array()) {
             for (auto&& elem : *names) {
@@ -251,6 +256,7 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
 }
 
 void TrackerAppConfig::validate() const {
+    (void)ExplainTopics::parse(explain);  // refuse an unknown topic before tracking
     // Check required files exist
     if (!std::filesystem::exists(skeleton_path)) {
         throw std::runtime_error(
@@ -370,6 +376,11 @@ void TrackerAppConfig::validate() const {
         throw std::runtime_error(
             fmt::format("Invalid dot_seg_mask_hard_distance_px: {} (must be >= 0)",
                         dot_seg_mask_hard_distance_px));
+    }
+    if (dot_seg_mask_tracklet_share < 0.0 || dot_seg_mask_tracklet_share > 1.0) {
+        throw std::runtime_error(
+            fmt::format("Invalid dot_seg_mask_tracklet_share: {} (must be in [0, 1])",
+                        dot_seg_mask_tracklet_share));
     }
     if (dot_seg_mask_min_tracklet_fraction < 0.0 || dot_seg_mask_min_tracklet_fraction > 1.0) {
         throw std::runtime_error(

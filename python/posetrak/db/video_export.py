@@ -155,11 +155,18 @@ def plan_clip(
             f"Camera {camera_label!r} has no video registered for capture {capture_id!r}."
         )
 
-    rows = conn.execute(
-        "SELECT video_frame, timestamp_s FROM sync_points "
-        "WHERE sync_config_id = ? AND shot_video_id = ?",
-        (sync_config_id, video_row["id"]),
-    ).fetchall()
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(conn).load_legacy(
+        sync_config_id,
+        consumer='Legacy clip export',
+    )
+    rows = legacy_timing.records(
+        (
+            ('video_frame', 'video_frame'),
+            ('timestamp_s', 'timestamp_s'),
+        ),
+        video_id=video_row['id'],
+    )
     if len(rows) < 2:
         raise VideoExportError(
             f"Camera {camera_label!r} has fewer than 2 sync points for sync "

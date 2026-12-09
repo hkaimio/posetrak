@@ -28,10 +28,11 @@ from typing import Any
 
 from pipeline.capture import offload_manifest as manifest
 from pipeline.capture import register as registration
-from pipeline.capture.collect import is_video, mark_deleted, offload_camera, sidecar_path
+from pipeline.capture.collect import is_video, mark_deleted, offload_camera, recorded_hash, sidecar_path
 from pipeline.capture.devices import CameraDriver, MediaFile, OffloadError
 from pipeline.capture.events import EventBus
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, open_registry
+from posetrak.db.video_hashes import hash_file
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +113,7 @@ class CaptureOffloader:
         concurrency: int = 2,
         on_alert: Callable[[str | None, str, str, bool], None] | None = None,
         registrar: Callable[..., Any] | None = None,
+        on_finalized: Callable[..., Any] | None = None,
     ) -> None:
         self._session = session
         self._session_id = session_id
@@ -123,6 +125,7 @@ class CaptureOffloader:
         self._concurrency = max(1, concurrency)
         self._on_alert = on_alert or (lambda *args: None)
         self._registrar = registrar
+        self._on_finalized = on_finalized
         self._baseline: dict[str, set[str] | None] = {}
         self._progress: dict[str, _Progress] = {}
         self._task: asyncio.Task[None] | None = None
@@ -264,6 +267,8 @@ class CaptureOffloader:
             opened = registry
 
             await asyncio.gather(*(self._one(capture_id, t, root, opened, gate, only) for t in targets))
+            if self._on_finalized is not None:
+                self._finalized(capture_id, root, targets)
         except asyncio.CancelledError:
             for p in self._progress.values():
                 if p.state in ("waiting", "copying", "registering"):
@@ -281,6 +286,28 @@ class CaptureOffloader:
             self.refresh_incomplete()
             self._running = False
             self._publish()
+
+    def _finalized(self, capture_id: str, root: Path, targets: list[OffloadTarget]) -> None:
+        """Tell the listener that a copy of *capture_id* has ended, and whether all of it is there.
+
+        A copy that finishes an earlier one covers only some cameras, so the cameras of the
+        capture come from its manifest as well as from *targets*.
+        """
+        requested = {e.camera_instance_id: e.mode_id for e in manifest.load(root).values()}
+        requested.update({t.camera_instance_id: t.mode_id for t in targets})
+        self.refresh_incomplete()
+        finalized = (
+            bool(targets)
+            and all(c.capture_id != capture_id for c in self._incomplete)
+            and all(
+                p.state == "done" and p.videos and all(v["status"] == "ok" for v in p.videos)
+                for p in self._progress.values()
+            )
+        )
+        try:
+            self._on_finalized(capture_id, requested, finalized=finalized)
+        except Exception:
+            logger.exception("Optional wand ingestion enqueue failed")
 
     async def _one(
         self,
@@ -400,16 +427,27 @@ class CaptureOffloader:
 
     async def _register(self, capture_id: str, target: OffloadTarget, result: Any, registry: sqlite3.Connection | None, progress: _Progress) -> None:
         earlier = self._registered_video(capture_id, target, result)
-        if earlier is not None:  # copied before; adding the file again would register the video twice
-            progress.videos.append(earlier)
-            return
         facts = None
-        if self._registrar is None:
+        if self._registrar is None and earlier is None:
             try:
                 facts = await asyncio.to_thread(registration.read_video_facts, result.path)
             except registration.ProbeError:
                 facts = None
+        sha256 = result.sha256
+        # A file is read in full for its hash once: by the download that copies it, or here if
+        # it was copied earlier. Registration compares that value with the copy sidecar's.
+        if sha256 is None:
+            try:
+                sha256 = (await asyncio.to_thread(hash_file, result.path)).sha256
+            except (OSError, ValueError) as exc:
+                logger.warning("%s: %s was not hashed: %s", target.label, result.file.name, exc)
         try:
+            if earlier is not None:  # copied before; adding the file again would register the video twice
+                recorded = recorded_hash(result.path)
+                if sha256 is not None and recorded is not None and sha256 != recorded:
+                    raise registration.HashMismatchError(result.path, recorded, sha256)
+                progress.videos.append(earlier)
+                return
             video = (self._registrar or registration.register_video)(
                 self._session,
                 registry,
@@ -420,7 +458,7 @@ class CaptureOffloader:
                 expected_mode_id=target.mode_id,
                 facts=facts,
                 source_path=result.file.path,
-                sha256=result.sha256,
+                sha256=sha256,
                 label=target.label,
             )
         except registration.RegisterError as exc:

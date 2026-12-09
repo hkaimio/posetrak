@@ -37,6 +37,7 @@ arm time, the WLANs the cameras may be on, and the cameras themselves::
 from __future__ import annotations
 
 import secrets
+import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +74,11 @@ class DaemonConfig:
     auto_offload: bool = False
     #: delete a recording from the camera once its copy has been checked and registered
     delete_after_offload: bool = False
+    #: measured target request for optional, non-selecting wand ingestion
+    wand_request: Path | None = None
+    wand_output_dir: Path | None = None
+    wand_workers: int = 3
+    wand_resource_cap: int | None = None
 
 
 @dataclass(frozen=True)
@@ -196,8 +202,20 @@ def parse_config(data: dict[str, Any]) -> CaptureConfig:
         offload_dir=_path(d, "offload_dir"),
         auto_offload=bool(d.get("auto_offload", False)),
         delete_after_offload=bool(d.get("delete_after_offload", False)),
+        wand_request=_path(d, "wand_request"),
+        wand_output_dir=_path(d, "wand_output_dir"),
+        wand_workers=int(d.get("wand_workers", 3)),
+        wand_resource_cap=int(d["wand_resource_cap"])
+        if d.get("wand_resource_cap") is not None
+        else None,
     )
 
+    budget = min(24, os.process_cpu_count() or 1)
+    if not 1 <= daemon.wand_workers <= 4 or (
+        daemon.wand_resource_cap is not None
+        and not daemon.wand_workers <= daemon.wand_resource_cap <= budget
+    ):
+        raise ConfigError("wand worker/resource bounds exceed the machine budget")
     p = data.get("profile", {})
     profile = ProfileConfig(
         name=str(p.get("name", "default")),
@@ -303,6 +321,10 @@ token = "{token}"
 # offload_dir = "D:/captures/videos"
 # auto_offload = true
 # delete_after_offload = false   # delete a video from the camera once its copy has been checked
+# wand_request = "D:/captures/measured-wand-request.json"
+# wand_workers = 3
+# wand_resource_cap = 24
+# wand_output_dir = "D:/captures/wand-analysis"
 
 [profile]
 name = "default"

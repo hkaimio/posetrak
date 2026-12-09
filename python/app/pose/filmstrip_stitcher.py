@@ -25,6 +25,7 @@ from app.pose.filmstrip_bar import FilmstripBarItem, decode_jpeg_to_pixmap, LABE
 from app.pose.db_cache import read_track_spans
 from app.pose.segment_ops import split as _ops_split, merge as _ops_merge
 from app.setup.db_context import SyncTable
+from posetrak.sync.policy_frames import PolicyFrames
 
 
 # ---------------------------------------------------------------------------
@@ -61,16 +62,22 @@ def _build_frame_to_time(
     shot_video_ids: list[str],
 ) -> dict[str, tuple[int, float, float]]:
     """Return {svid: (ref_frame, ref_ts_s, fps)} from the first sync point per video."""
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(session).load_legacy(
+        sync_config_id,
+        consumer='Stitcher frame/FPS adapter',
+    )
     result: dict[str, tuple[int, float, float]] = {}
     for svid in shot_video_ids:
-        row = session.execute(
-            "SELECT sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.shot_video_id = ? AND sp.sync_config_id = ? "
-            "ORDER BY sp.video_frame ASC LIMIT 1",
-            (svid, sync_config_id),
-        ).fetchone()
+        row = legacy_timing.first_record(
+            (
+                ('video_frame', 'video_frame'),
+                ('timestamp_s', 'timestamp_s'),
+                ('actual_fps', 'actual_fps'),
+            ),
+            video_id=svid,
+            order_by=('video_frame',),
+        )
         if row:
             fps = float(row["actual_fps"] or 30.0)
             result[svid] = (int(row["video_frame"]), float(row["timestamp_s"]), fps)
@@ -414,7 +421,9 @@ class FilmstripStitcherWidget(QGraphicsView):
         ).fetchall()
         svids = [r["id"] for r in rows]
 
-        self._anchors = _build_frame_to_time(session, sync_config_id, svids)
+        # A policy time map has no sync anchors; the sync table gives every frame's time.
+        self._anchors = ({} if isinstance(self._sync_table, PolicyFrames)
+                         else _build_frame_to_time(session, sync_config_id, svids))
 
         cam_labels: dict[str, str] = {}
         for svid in svids:

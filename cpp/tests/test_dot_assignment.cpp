@@ -23,6 +23,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <map>
+#include <tuple>
 
 using namespace posetrak;
 
@@ -111,6 +113,18 @@ TEST_CASE("resolve_dot_assignment: candidate beyond the gate resolves to nothing
     auto result = resolve_dot_assignment({subject}, candidates, make_context());
 
     REQUIRE(result.count(0) == 0);
+}
+
+TEST_CASE("resolve_dot_assignment uses the assignment frame timestamp", "[dot_assignment]") {
+    SubjectDotPredictions subject;
+    subject.subject_id = 0;
+    subject.predictions_by_camera[0][7] = make_prediction(100.0, 200.0);
+    auto candidate = make_candidate(0, 100.5, 200.5);
+    candidate.timestamp = 1.4992;
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {candidate};
+    auto result = resolve_dot_assignment({subject}, candidates, make_context(3, 1.5));
+    REQUIRE(result.at(0).resolved[0].timestamp == Catch::Approx(1.5));
 }
 
 // ---------------------------------------------------------------------------
@@ -1347,6 +1361,64 @@ TEST_CASE(
     CHECK_FALSE(far_entry.in_final_assignment);
 }
 
+TEST_CASE("resolve_dot_assignment: outcomes classify every dot candidate once",
+          "[dot_assignment]") {
+    SubjectDotPredictions subject;
+    subject.subject_id = 0;
+    subject.predictions_by_camera[0][7] = make_prediction(100.0, 200.0);
+
+    UnlabeledCandidate winner = make_candidate(0, 100.2, 200.2);
+    UnlabeledCandidate loser = make_candidate(0, 100.6, 200.6);  // same slot, further away
+    loser.tracklet_id = 5;
+    UnlabeledCandidate far_away = make_candidate(0, 500.0, 900.0);
+    UnlabeledCandidate unowned = make_candidate(0, 100.4, 200.4);
+    unowned.subject_mask = 0;
+    UnlabeledCandidate keypoint = make_candidate(0, 100.1, 200.1);
+    keypoint.keypoint_idx = 3;
+    UnlabeledCandidate no_camera_slot = make_candidate(1, 10.0, 10.0);  // camera 1 has no slot
+
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {winner, loser, far_away, unowned, keypoint};
+    candidates[1] = {no_camera_slot};
+
+    AssignmentTrace trace;  // no traced range: outcomes do not depend on it
+    trace.record_outcomes = true;
+    auto result = resolve_dot_assignment({subject}, candidates, make_context(), &trace);
+
+    REQUIRE(result.at(0).resolved.size() == 1);
+    CHECK(trace.entries.empty());
+    using Kind = DotOutcomeEntry::Kind;
+    std::map<std::pair<int, int>, DotOutcomeEntry> by_row;
+    for (auto const& e : trace.outcomes)
+        by_row.emplace(std::pair{e.camera_id, e.candidate_row}, e);
+    REQUIRE(trace.outcomes.size() == 5);  // the keypoint candidate has none
+
+    CHECK(by_row.at({0, 0}).kind == Kind::Assigned);
+    CHECK(by_row.at({0, 0}).marker_id == 7);
+    CHECK(by_row.at({0, 0}).subject_id == 0);
+    CHECK(by_row.at({0, 1}).kind == Kind::SlotTaken);
+    CHECK(by_row.at({0, 1}).marker_id == 7);
+    CHECK(by_row.at({0, 1}).tracklet_id == 5);
+    CHECK(by_row.at({0, 1}).cost <= kGate);
+    CHECK(by_row.at({0, 2}).kind == Kind::OutsideGate);
+    CHECK(by_row.at({0, 2}).cost > kGate);
+    CHECK(by_row.at({0, 3}).kind == Kind::NoSlot);
+    CHECK(by_row.at({0, 3}).marker_id == -1);
+    CHECK(by_row.count({0, 4}) == 0);
+    CHECK(by_row.at({1, 0}).kind == Kind::NoSlot);
+}
+
+TEST_CASE("resolve_dot_assignment: no outcomes unless asked for", "[dot_assignment]") {
+    SubjectDotPredictions subject;
+    subject.subject_id = 0;
+    subject.predictions_by_camera[0][7] = make_prediction(100.0, 200.0);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {make_candidate(0, 100.2, 200.2)};
+    AssignmentTrace trace;
+    resolve_dot_assignment({subject}, candidates, make_context(), &trace);
+    CHECK(trace.outcomes.empty());
+}
+
 TEST_CASE("resolve_dot_assignment: trace outside its requested frame range stays empty",
           "[dot_assignment]") {
     SubjectDotPredictions subject;
@@ -1479,7 +1551,7 @@ TEST_CASE(
     DotAssignmentContext context = make_context();
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
     context.dot_seg_mask_min_tracklet_fraction = 0.9;  // strict -- would exclude if it applied
-    context.seg_masks_by_camera[0] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
     TrackletMaskState state;  // empty: no history for any tracklet yet
     context.tracklet_mask_state = &state;
 
@@ -1500,7 +1572,7 @@ TEST_CASE("SegmentationMaskModifier: excludes only when off-mask now AND trackle
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
     context.dot_seg_mask_min_tracklet_fraction = 0.3;
     context.dot_seg_mask_dilate_px = 0.0;
-    context.seg_masks_by_camera[0] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
 
     TrackletMaskState state;
     // Tracklet 7's history: mostly out of mask (fraction well below 0.3).
@@ -1525,13 +1597,41 @@ TEST_CASE("SegmentationMaskModifier: excludes only when off-mask now AND trackle
     REQUIRE_FALSE(in_support.exclude);
 }
 
+TEST_CASE("SegmentationMaskModifier: a whole-tracklet verdict replaces the frame-by-frame rule",
+          "[dot_assignment][seg_mask]") {
+    DotAssignmentContext context = make_context();
+    context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
+    context.dot_seg_mask_dilate_px = 0.0;
+    context.seg_masks_by_frame[{0, 0}] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
+
+    TrackletMaskState state;
+    state[0][0][7].set_verdict(true);   // on the mask as a whole
+    state[0][0][8].set_verdict(false);  // off it as a whole
+    context.tracklet_mask_state = &state;
+
+    auto pred = make_prediction(0.0, 0.0);
+    SegmentationMaskModifier modifier;
+
+    // Tracklet 7 is outside the mask in this frame, and still not held to it.
+    UnlabeledCandidate far_on = make_candidate(0, 90.0, 90.0);
+    far_on.tracklet_id = 7;
+    CostSupport on = modifier.apply(make_slot(0, 0, 7, pred), far_on, context);
+    REQUIRE_FALSE(on.exclude);
+    REQUIRE(on.factor == Catch::Approx(1.0));
+
+    // Tracklet 8 is inside the mask in this frame, and excluded all the same.
+    UnlabeledCandidate inside_off = make_candidate(0, 15.0, 15.0);
+    inside_off.tracklet_id = 8;
+    REQUIRE(modifier.apply(make_slot(0, 0, 7, pred), inside_off, context).exclude);
+}
+
 TEST_CASE("SegmentationMaskModifier: hard distance excludes a far candidate with no history",
           "[dot_assignment][seg_mask]") {
     DotAssignmentContext context = make_context();
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
     context.dot_seg_mask_dilate_px = 0.0;
     context.dot_seg_mask_hard_distance_px = 30.0;
-    context.seg_masks_by_camera[0] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/1);
     TrackletMaskState state;  // empty: every tracklet is new
     context.tracklet_mask_state = &state;
 
@@ -1558,7 +1658,7 @@ TEST_CASE("SegmentationMaskModifier: hard distance is skipped when the mask lack
     DotAssignmentContext context = make_context();
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
     context.dot_seg_mask_hard_distance_px = 30.0;
-    context.seg_masks_by_camera[0] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/2);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/2);
     TrackletMaskState state;
     context.tracklet_mask_state = &state;
 
@@ -1640,7 +1740,7 @@ TEST_CASE(
     context.dot_seg_mask_min_tracklet_fraction = 0.3;
     context.dot_seg_mask_dilate_px = 0.0;
     // Mask covers the region around (115,100) but not (90,90).
-    context.seg_masks_by_camera[0] = make_mask(200, 200, 105, 90, 125, 110, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(200, 200, 105, 90, 125, 110, /*label=*/1);
 
     TrackletMaskState state;
     for (int i = 0; i < 10; ++i)
@@ -1669,7 +1769,7 @@ TEST_CASE("resolve_dot_assignment: updates the winning candidate's tracklet mask
     DotAssignmentContext context = make_context();
     context.dot_seg_mask_enabled = true;
     context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
-    context.seg_masks_by_camera[0] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 0}] = make_mask(100, 100, 10, 10, 20, 20, /*label=*/1);
     TrackletMaskState state;
     context.tracklet_mask_state = &state;
 
@@ -2022,4 +2122,103 @@ TEST_CASE(
     context.kp_candidate_tracklet_multiplier = 1.0;
     context.dot_tracklet_gate_multiplier = 2.0;
     CHECK(resolve_dot_assignment({subject}, candidates, context).count(0) == 0);
+}
+
+TEST_CASE("SegmentationMaskModifier: each candidate is judged with the mask of its own frame",
+          "[dot_assignment][seg_mask]") {
+    DotAssignmentContext context = make_context();
+    context.seg_mask_subject[0] = SegMaskSubjectConfig{"seg-run", 1};
+    context.dot_seg_mask_dilate_px = 0.0;
+    context.dot_seg_mask_hard_distance_px = 5.0;
+    // The subject moves between two frames of one camera.
+    context.seg_masks_by_frame[{0, 7}] = make_mask(200, 200, 10, 10, 20, 20, /*label=*/1);
+    context.seg_masks_by_frame[{0, 8}] = make_mask(200, 200, 110, 110, 120, 120, /*label=*/1);
+    TrackletMaskState state;
+    context.tracklet_mask_state = &state;
+    auto pred = make_prediction(0.0, 0.0);
+    SegmentationMaskModifier modifier;
+
+    for (auto const& [frame, position, excluded] :
+         {std::tuple{7, 15.0, false}, std::tuple{7, 115.0, true}, std::tuple{8, 15.0, true},
+          std::tuple{8, 115.0, false}, std::tuple{9, 15.0, false}}) {
+        UnlabeledCandidate cand = make_candidate(0, position, position);
+        cand.frame_idx = frame;
+        CAPTURE(frame, position);
+        REQUIRE(modifier.apply(make_slot(0, 0, 7, pred), cand, context).exclude == excluded);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dot settings of one subject (DotAssignmentContext::subject_dot).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("resolve_dot_assignment: each subject's dots pass its own gate", "[dot_assignment]") {
+    // Each candidate lies 4 px from its slot (std 2 px): squared Mahalanobis distance 4.
+    SubjectDotPredictions person{0, {}};
+    person.predictions_by_camera[0][1] = make_prediction(100.0, 200.0);
+    SubjectDotPredictions object{1, {}};
+    object.predictions_by_camera[0][2] = make_prediction(500.0, 200.0);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {make_candidate(0, 104.0, 200.0), make_candidate(0, 504.0, 200.0)};
+
+    DotAssignmentContext context = make_context();  // general gate 9.21
+    context.subject_dot[1].gate_mahalanobis = 1.0;
+    auto result = resolve_dot_assignment({person, object}, candidates, context);
+    REQUIRE(result[0].resolved.size() == 1);
+    REQUIRE(result[1].resolved.empty());
+
+    // A looser gate of its own, with the general one tight.
+    context.gate_mahalanobis = 1.0;
+    context.subject_dot[1].gate_mahalanobis = 9.21;
+    result = resolve_dot_assignment({person, object}, candidates, context);
+    REQUIRE(result[0].resolved.empty());
+    REQUIRE(result[1].resolved.size() == 1);
+}
+
+TEST_CASE("resolve_dot_assignment: a tight-gated slot does not take a candidate past its gate",
+          "[dot_assignment]") {
+    // One candidate, squared distance 4 from the object's slot and 6.25 from the person's. The
+    // object's is nearer but fails its gate, so the person's slot gets it.
+    SubjectDotPredictions person{0, {}};
+    person.predictions_by_camera[0][1] = make_prediction(109.0, 200.0);
+    SubjectDotPredictions object{1, {}};
+    object.predictions_by_camera[0][2] = make_prediction(100.0, 200.0);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {make_candidate(0, 104.0, 200.0)};
+
+    DotAssignmentContext context = make_context();
+    context.subject_dot[1].gate_mahalanobis = 1.0;
+    auto result = resolve_dot_assignment({person, object}, candidates, context);
+    REQUIRE(result[0].resolved.size() == 1);
+    REQUIRE(result[1].resolved.empty());
+}
+
+TEST_CASE("resolve_dot_assignment: a subject's dot noise and outlier limit mark its observations",
+          "[dot_assignment]") {
+    SubjectDotPredictions person{0, {}};
+    person.predictions_by_camera[0][1] = make_prediction(100.0, 200.0);
+    SubjectDotPredictions object{1, {}};
+    object.predictions_by_camera[0][2] = make_prediction(500.0, 200.0);
+    object.predictions_by_camera[0][3] = make_prediction(900.0, 200.0);
+    std::unordered_map<int, std::vector<UnlabeledCandidate>> candidates;
+    candidates[0] = {make_candidate(0, 100.0, 200.0), make_candidate(0, 500.0, 200.0),
+                     make_streak_candidate(0, 900.0, 200.0, 6.0, 1.0, 0.0)};
+
+    DotAssignmentContext context = make_context();
+    context.calib_noise_std = 25.0;
+    context.subject_dot[1].noise_std = 5.0;
+    context.subject_dot[1].outlier_threshold = 20.0;
+    context.dot_camera_noise_scale[0] = 2.0;
+    auto result = resolve_dot_assignment({person, object}, candidates, context);
+
+    REQUIRE(result[0].resolved.size() == 1);
+    CHECK(result[0].resolved[0].noise_std_override == Catch::Approx(50.0));
+    CHECK(result[0].resolved[0].outlier_threshold_override == 0.0);
+
+    REQUIRE(result[1].resolved.size() == 2);
+    for (Observation const& obs : result[1].resolved) {
+        double const expected = obs.marker_id == 2 ? 10.0 : 2.0 * (5.0 + 6.0 / std::sqrt(12.0));
+        CHECK(obs.noise_std_override == Catch::Approx(expected));
+        CHECK(obs.outlier_threshold_override == 20.0);
+    }
 }

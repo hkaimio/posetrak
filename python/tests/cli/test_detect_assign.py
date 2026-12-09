@@ -77,3 +77,17 @@ def test_finalise_builds_one_sequence_per_person(tmp_path: Path) -> None:
     assert check.execute("SELECT COUNT(*) FROM pose_observation_sequences WHERE detection_run_id = ?",
                          (run_id,)).fetchone()[0] == 2
     check.close()
+
+
+def test_finalise_says_how_many_frames_had_several_boxes(tmp_path: Path) -> None:
+    conn, run_id, videos = build_session(tmp_path / "s.db", STARTS, VELOCITIES, 90)
+    for track in (0, 1):      # two people's tracks given to one person in one camera
+        conn.execute("INSERT INTO detection_track_assignments (detection_run_id, shot_video_id, track_id, "
+                     "person_name, first_frame, last_frame) VALUES (?, ?, ?, 'Alice', 0, 89)", (run_id, videos[0], track))
+    conn.commit()
+    conn.close()
+
+    result = _invoke(tmp_path / "s.db", run_id, "--fill-only", "--finalise")
+
+    assert result.exit_code == 0, result.output
+    assert "Alice, cam1: several boxes in 90 frames, one kept in each (90 by confidence alone" in result.output

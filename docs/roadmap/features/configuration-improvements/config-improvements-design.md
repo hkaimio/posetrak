@@ -784,6 +784,23 @@ whichever row it started from) — matching the brief's "editing... creates
 tracking run specific configuration" exactly. That per-run row can
 optionally be named and saved afterward (A2) but doesn't have to be.
 
+**One default for every entry point.** `posetrak track run` without
+`--config`, `track run-persons`, "Run Tracker" for people and for objects all
+resolve the default the same way, from the trial (or, for a sequence without a
+trial, the capture) and the tracked skeletons: a skeleton with hand groups gets
+the hierarchical factory default. Widgets start from
+`BASELINE_CONFIG_VALUES`. The per-run row is an `edit_config()` copy that
+overrides only what the user set (CLI options, or dialog fields that differ
+from the loaded row), so an untouched run reproduces the default exactly,
+including `NULL` columns (the tracker's own fallbacks apply), values with more
+decimals than a field shows and joint lists the tabs cannot express. Rewriting
+every column from the widgets would make the same default give different
+results in the UI and the CLI.
+
+When a skeleton change in a dialog resolves to another default, fields and
+stage rows the user edited stay on top of it, and a configuration the user
+loaded or saved stays in place; the dialog says which happened.
+
 **Self-containment gap, noted but out of scope for this doc**: session DBs
 are supposed to be portable without the registry DB present (see
 `session_schema.sql`'s own "SELF-CONTAINMENT REQUIREMENT" header), and

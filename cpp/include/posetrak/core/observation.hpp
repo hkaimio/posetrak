@@ -34,6 +34,8 @@ struct Observation {
     int marker_id;     ///< Marker identifier
     int frame_idx;     ///< Camera-specific frame number
     double timestamp;  ///< Time in seconds
+    /// Support classification from the run-pinned time map; empty for legacy timestamps.
+    std::string timing_support_kind;
 
     Eigen::Vector2d position;            ///< Undistorted pixel coordinates (for UKF)
     Eigen::Vector2d position_distorted;  ///< Original distorted coordinates (for diagnostics)
@@ -53,6 +55,8 @@ struct Observation {
     double crop_scale = 1.0;          ///< bbox_width / pose_input_width from detection pipeline.
                                       ///< 1.0 = unknown (calibration-only noise formula).
     double noise_std_override = 0.0;  ///< When > 0, replaces computed noise for this observation.
+    /// When > 0, replaces the filter's outlier threshold for this observation.
+    double outlier_threshold_override = 0.0;
     /// Set for keypoints overridden by a human-placed pose_observation_edits row (see
     /// TrackerConfig::edited_kp_noise_std). When true, UnscentedKalmanFilter::reject_outliers()
     /// exempts this observation from both outlier-rejection paths (standard Mahalanobis

@@ -311,7 +311,59 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     -- its best score on its own.
     kp_choice_switch_penalty          REAL,
     -- Box heights between consecutive frames above which a move of the pick counts as a change; NULL = 0.04.
-    kp_choice_jump_box                REAL
+    kp_choice_jump_box                REAL,
+    -- Added in schema migration v85 (session)/v24 (registry): settings of reflective dots by the kind of the
+    -- tracked subject, a person or a capture object (the sequence's detection run names an object). Only dots read
+    -- the *_dot_* columns. Unlike the general dot settings, they may differ between subjects that share one dot
+    -- assignment.
+    -- Measurement noise of a person's assigned dots, pixels in the original video (a streak's elongation is added
+    -- and dot_camera_noise_scale multiplies it); NULL = measurement_noise_std.
+    person_dot_noise_std              REAL,
+    -- Chi-square gate on the assignment cost of a person's dots; NULL = dot_assignment_gate_mahalanobis.
+    person_dot_gate_mahalanobis       REAL,
+    -- Outlier limit of a person's assigned dots, in the units of outlier_threshold; NULL = outlier_threshold.
+    person_dot_outlier_threshold      REAL,
+    -- Measurement noise of an object's assigned dots, pixels in the original video, as person_dot_noise_std;
+    -- NULL = measurement_noise_std.
+    object_dot_noise_std              REAL,
+    -- Chi-square gate on the assignment cost of an object's dots; NULL = dot_assignment_gate_mahalanobis.
+    object_dot_gate_mahalanobis       REAL,
+    -- Outlier limit of an object's assigned dots, in the units of outlier_threshold; NULL = outlier_threshold.
+    object_dot_outlier_threshold      REAL,
+    -- Measurement noise of an object's labelled marker points (coded-marker corners), pixels in the original video;
+    -- it replaces measurement_noise_std in the noise formula; NULL = measurement_noise_std.
+    object_corner_noise_std           REAL,
+    -- Outlier limit of an object's labelled marker points, in the units of outlier_threshold;
+    -- NULL = outlier_threshold.
+    object_corner_outlier_threshold   REAL,
+    -- Added in schema migration v94 (session)/v25 (registry): smallest confidence of a camera's body wrist keypoint
+    -- for using that camera's hand rows. A hand pass crops around the body model's wrist and finds a hand there
+    -- also when the arm is hidden. Per camera, frame and side, the stored rows of source 'hand_l' / 'hand_r'
+    -- (refined ones included) are ignored if the same frame's body wrist keypoint is below the value or there is
+    -- no body row. Keypoints edited by hand are always used; a wrist placed by hand counts as present and a
+    -- rejected one as none. Body keypoints are not affected. The unit is the confidence stored in the sequence,
+    -- whose scale depends on the pose model (SOMA-77 body keypoints run to about 5, where 3.0 to 3.5 separates
+    -- hidden wrists): a value does not carry over to another model. NULL/0 = every hand row is used.
+    hand_wrist_min_confidence         REAL,
+    -- Added in schema migration v96 (session)/v26 (registry): smallest share of a dot tracklet's frames,
+    -- within the tracked window and among those that have a mask, whose dot lies within
+    -- dot_seg_mask_dilate_px of the subject's mask label for the tracklet to count as on the mask. The
+    -- whole tracklet is then judged once: on the mask, it is not held to the mask in any frame; off it,
+    -- none of its dots can be assigned to the subject. Tracklets with no frame that has a mask fall back
+    -- to the per-frame rule of dot_seg_mask_min_tracklet_fraction. Needs dot_seg_mask_enabled. Unit: share
+    -- in [0, 1]. NULL/0 = off: the mask is judged frame by frame, as before.
+    dot_seg_mask_tracklet_share       REAL,
+    -- Added in schema migration v97 (session)/v27 (registry): how the RTS smoother keeps joint angles inside
+    -- their limits. 'off' = the backward sweep ignores the limits (smoothed angles may lie beyond them);
+    -- 'clamp' = each smoothed state is clamped to the limits inside the sweep; 'project' = as clamp, but the
+    -- correction is also shared with the correlated joints through the state covariance. Forward-filter
+    -- states are not affected. NULL = 'off', so a configuration from before the column reproduces its run.
+    smoother_limits                   TEXT,
+    -- Added in schema migration v98 (session)/v28 (registry): the explanation topics the run records, a comma
+    -- list of the topics known to posetrak.tracker.explain ('dots' = what the dot assignment did with each
+    -- dot candidate, one row per candidate and step); 'all' = every topic. NULL or empty = none: the run records
+    -- no explanation tables, so a configuration from before the column writes none that it did not write.
+    explain                           TEXT
 );
 
 -- Added in schema migration v37: hierarchical body/hand solver -- per-stage

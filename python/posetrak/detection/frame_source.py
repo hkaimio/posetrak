@@ -2,80 +2,23 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""frame_source.py — Sequential BGR frame decoding with rotation correction.
+"""frame_source.py — Sequential decoding of upright BGR frames.
 
 Extracted from ``pipeline.py`` so a later pass over the same run (e.g. the
 hand-detection refinement stage in ``hand_refinement.py``) can re-decode the
 exact frames a detection run's keypoints were built from, without
-duplicating the pyav/cv2 rotation-handling logic.
+duplicating the frame addressing and rotation handling.
 """
 from __future__ import annotations
 
 import logging
-import math
-import struct
 
-import cv2
+import av
 import numpy as np
 
+from posetrak.analysis.native_video import frame_rotation, rotate
+
 _log = logging.getLogger(__name__)
-
-try:
-    import av as _av  # noqa: F401
-    _AV_AVAILABLE = True
-except ImportError:
-    _AV_AVAILABLE = False
-
-
-def _stream_rotation(stream) -> int:
-    """Return clockwise rotation degrees from stream metadata (older cameras)."""
-    rotate_str = (stream.metadata or {}).get("rotate", "0") or "0"
-    try:
-        return int(rotate_str) % 360
-    except (ValueError, TypeError):
-        return 0
-
-
-def _parse_displaymatrix(data: bytes) -> int:
-    """Parse clockwise rotation from a DISPLAYMATRIX side-data blob.
-
-    Modern Android phones (Pixel 7+, OnePlus 10 Pro confirmed 2026-08-15)
-    store rotation as a 3×3 fixed-point matrix in frame side data rather
-    than a plain 'rotate' metadata tag. The blob is 36 bytes: nine 32-bit
-    little-endian integers (16.16 fixed).
-
-    No negation here, unlike FFmpeg's own ``av_display_rotation_get()``
-    (which returns degrees to rotate *counter*-clockwise) -- this function
-    returns clockwise degrees directly, matching ``_apply_rotation``'s own
-    convention. A stray negation here (matching FFmpeg's CCW convention
-    literally, then treating the result as clockwise degrees) previously
-    produced exactly 180° of extra rotation -- confirmed against a real
-    OnePlus 10 Pro portrait capture whose matrix is
-    ``[0, 65536, 0, -65536, 0, 0, 0, 0, 1<<30]``: the negated formula
-    computed 270° clockwise, which is empirically upside-down (verified by
-    comparing against the same frame read via a backend that auto-rotates
-    correctly); the un-negated formula below computes the correct 90°.
-    """
-    if len(data) < 36:
-        return 0
-    m = struct.unpack("<9i", data[:36])
-    scale_x = math.hypot(m[0], m[3])
-    scale_y = math.hypot(m[1], m[4])
-    if scale_x == 0 or scale_y == 0:
-        return 0
-    return round(math.atan2(m[1] / scale_y, m[0] / scale_x) * 180 / math.pi) % 360
-
-
-def _apply_rotation(img: np.ndarray, degrees: int) -> np.ndarray:
-    """Rotate *img* clockwise by *degrees* (must be 0/90/180/270)."""
-    if degrees == 90:
-        return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
-    if degrees == 180:
-        return cv2.rotate(img, cv2.ROTATE_180)
-    if degrees == 270:
-        return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    return img
-
 
 # A target frame this close ahead of the decoder is reached by decoding on rather than seeking:
 # a seek decodes forward from the preceding keyframe, on average half a GOP (60 frames for the
@@ -89,12 +32,22 @@ def iter_frames(path: str, first_frame: int, last_frame: int, step: int = 1):
     With *step* > 1 only every step-th frame, counted from *first_frame*, is yielded; the
     others are decoded but not converted to BGR.
     """
-    _log.debug("iter_frames: opening %s (av=%s)", path, _AV_AVAILABLE)
-    if _AV_AVAILABLE:
-        yield from _iter_frames_av(path, first_frame, last_frame, step)
-    else:
-        yield from _iter_frames_cv2(path, first_frame, last_frame, step)
+    _log.debug("iter_frames: opening %s", path)
+    yield from _iter_frames_av(path, first_frame, last_frame, step)
     _log.debug("iter_frames: closed %s", path)
+
+
+def file_frame_numbers(times_s: np.ndarray) -> np.ndarray:
+    """The number ``iter_frames`` addresses each frame of a file by, from the time stamps of all
+    its frames in presentation order: the time stamp in frame periods of the average rate.
+
+    Equal to the position of the frame in the file only if the time stamps are evenly spaced and
+    start at zero.
+    """
+    if len(times_s) < 2:
+        return np.zeros(len(times_s), dtype=np.int64)
+    rate = (len(times_s) - 1) / (times_s[-1] - times_s[0])
+    return np.rint(times_s * rate).astype(np.int64)
 
 
 def _open_av_stream(container):
@@ -119,21 +72,14 @@ def _open_av_stream(container):
     # (e.g. 120 for slow-motion) rather than the container's pts cadence.
     container_fps = float(stream.average_rate)
 
-    # Rotation correction: PyAV does not apply container rotation
-    # automatically in to_ndarray().  Try stream metadata first (older
-    # cameras); fall back to DISPLAYMATRIX in frame side data (Pixel 7+).
-    rotation = _stream_rotation(stream)
-    rotation_source = "metadata"
-    if rotation == 0:
-        for probe_frame in container.decode(stream):
-            for sd in (probe_frame.side_data or []):
-                if "DISPLAYMATRIX" in str(sd.type).upper():
-                    rotation = _parse_displaymatrix(bytes(sd))
-                    rotation_source = "DISPLAYMATRIX"
-            break
-        container.seek(0, stream=stream, backward=True, any_frame=False)
+    # PyAV does not apply the file's rotation in to_ndarray().
+    rotation = 0
+    for probe_frame in container.decode(stream):
+        rotation = frame_rotation(container, stream, probe_frame, container.name)
+        break
+    container.seek(0, stream=stream, backward=True, any_frame=False)
     if rotation:
-        _log.info("_open_av_stream: rotate=%d° from %s", rotation, rotation_source)
+        _log.info("_open_av_stream: rotate=%d°", rotation)
     return stream, time_base, container_fps, rotation
 
 
@@ -145,7 +91,6 @@ def _seek_av(container, stream, time_base: float, container_fps: float, first_fr
 
 
 def _iter_frames_av(path: str, first_frame: int, last_frame: int, step: int):
-    import av
     _log.debug("_iter_frames_av: av.open(%s)", path)
     with av.open(path) as container:
         _log.debug("_iter_frames_av: opened ok")
@@ -168,10 +113,7 @@ def _iter_frames_av(path: str, first_frame: int, last_frame: int, step: int):
             # caller does not want are decoded (they are references of later ones) but not
             # converted.
             if (frame_idx - first_frame) % step == 0:
-                img = av_frame.to_ndarray(format="bgr24")
-                if rotation:
-                    img = _apply_rotation(img, rotation)
-                yield frame_idx, img
+                yield frame_idx, rotate(av_frame.to_ndarray(format="bgr24"), rotation)
             frame_idx += 1
 
 
@@ -184,11 +126,6 @@ def iter_frames_at(path: str, frame_indices):
     target's presentation index is the target. An index past the end of the video is skipped.
     """
     wanted = sorted(set(frame_indices))
-    if not _AV_AVAILABLE:
-        for idx in wanted:
-            yield from _iter_frames_cv2(path, idx, idx + 1)
-        return
-    import av
     with av.open(path) as container:
         stream, time_base, container_fps, rotation = _open_av_stream(container)
         decoder = None
@@ -203,27 +140,7 @@ def iter_frames_at(path: str, frame_indices):
                     continue
                 last_pts_idx = round(float(av_frame.pts) * time_base * container_fps)
                 if last_pts_idx >= target:
-                    img = av_frame.to_ndarray(format="bgr24")
-                    yield target, _apply_rotation(img, rotation) if rotation else img
+                    yield target, rotate(av_frame.to_ndarray(format="bgr24"), rotation)
                     break
             else:
                 decoder = None  # end of video
-
-
-def _iter_frames_cv2(path: str, first_frame: int, last_frame: int, step: int = 1):
-    cap = cv2.VideoCapture(path)
-    # cv2 does not auto-rotate on most backends; read the orientation flag
-    # and apply it manually so the fallback path behaves the same as av.
-    rotation = int(cap.get(cv2.CAP_PROP_ORIENTATION_META) or 0) % 360
-    if rotation:
-        _log.info("_iter_frames_cv2: %s rotate=%d° from metadata", path, rotation)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, first_frame)
-    frame_idx = first_frame
-    while frame_idx < last_frame:
-        ok, img = cap.read()
-        if not ok:
-            break
-        if (frame_idx - first_frame) % step == 0:
-            yield frame_idx, _apply_rotation(img, rotation) if rotation else img
-        frame_idx += 1
-    cap.release()

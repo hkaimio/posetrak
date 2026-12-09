@@ -48,7 +48,8 @@ def test_manifest_rows_and_stored_model_names():
 
 
 def test_viewer_models_use_the_registry_names():
-    assert COCO133.names == pm.COCO133_NAMES and SOMA77.names == pm.SOMA77_NAMES
+    assert COCO133.names == pm.COCO133_NAMES
+    assert SOMA77.names[:77] == pm.SOMA77_NAMES and SOMA77.names[77 + 21:] == pm.COCO133_NAMES[112:]
     assert get_pose_model("soma77-dinov3-vitpose") is SOMA77
 
 

@@ -152,6 +152,10 @@ def test_migrate_registry_v6_to_v7_catches_up_stale_columns_and_adds_is_named(
         "INSERT INTO tracker_configs (id, name, parent_id, created_at, alpha, is_named) "
         "VALUES ('cfg1', 'old-config', NULL, '2020-01-01', 0.5, 1)"
     )
+    # A v6 registry has no config derived from the baseline, and one would trip the foreign key
+    # of the table rebuild below.
+    from posetrak.db.manage_config import DOT_OBJECT_CONFIG_ID
+    conn.execute("DELETE FROM tracker_configs WHERE id = ?", (DOT_OBJECT_CONFIG_ID,))
     conn.commit()
 
     # Downgrade to a pre-v22 tracker_configs shape (drop every column added
@@ -1379,6 +1383,7 @@ _SESSION_TABLES = {
     "session_cameras",
     "extrinsic_calibrations",
     "extrinsic_entries",
+    "wand_extrinsic_candidates",
     "captures",
     "trials",
     "capture_videos",
@@ -1526,7 +1531,7 @@ def test_create_session_does_not_seed_bundled_defaults(
     it's also used internally for exports/round-trips that need a
     genuinely empty session (see trial_export.py). Callers representing a
     person actually starting a new session call seed_bundled_defaults()
-    themselves right after (setup wizard, `session create`, `session
+    themselves right after (main window, `session create`, `session
     add-camera`, ...)."""
     assert session_db.execute("SELECT COUNT(*) FROM skeletons").fetchone()[0] == 0
     assert session_db.execute("SELECT COUNT(*) FROM tracker_configs").fetchone()[0] == 0
@@ -1666,6 +1671,17 @@ def test_copy_rows_if_missing_missing_row_raises(
         _copy_rows_if_missing(
             registry_db, session_db, "camera_models", ["nonexistent-uuid"]
         )
+
+
+def test_session_v85_to_v86_adds_proposal_check_columns_and_is_repeatable():
+    from posetrak.db.db import _migrate_session_v61_to_v62, _migrate_session_v85_to_v86
+    conn = sqlite3.connect(":memory:")
+    _migrate_session_v61_to_v62(conn)
+    _migrate_session_v85_to_v86(conn)
+    _migrate_session_v85_to_v86(conn)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(dot_assignment_proposals)")}
+    assert {"check_reason", "switch_first_frame", "switch_last_frame", "switch_slot"} <= columns
+    assert get_schema_version(conn) == 86
 
 
 def test_session_v61_to_v62_adds_dot_assignment_tables_and_is_repeatable():

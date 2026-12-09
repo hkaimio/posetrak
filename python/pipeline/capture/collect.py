@@ -53,6 +53,16 @@ def sidecar_path(target: Path) -> Path:
     return target.with_name(target.name + ".json")
 
 
+def recorded_hash(target: Path) -> str | None:
+    """The SHA-256 the sidecar of *target* recorded when it was copied; None if it states none."""
+    try:
+        sidecar = json.loads(sidecar_path(target).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = sidecar.get("sha256") if isinstance(sidecar, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
 def mark_deleted(target: Path) -> None:
     """Note in the sidecar of *target* that the recording was deleted from the camera."""
     path = sidecar_path(target)
@@ -154,4 +164,4 @@ async def offload_camera(
     return results
 
 
-__all__ = ["OffloadError", "OffloadedFile", "already_copied", "is_video", "offload_camera", "sidecar_path", "target_path"]
+__all__ = ["OffloadError", "OffloadedFile", "already_copied", "is_video", "offload_camera", "recorded_hash", "sidecar_path", "target_path"]

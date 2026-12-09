@@ -8,10 +8,15 @@
 import subprocess
 import datetime
 import sys
+from pathlib import Path
+
+# The build runs this script from the build directory, which can lie outside the
+# source tree or inside another repository, so git is pointed at the sources.
+SOURCE_DIR = Path(__file__).resolve().parent
 
 
 def git(cmd):
-    return subprocess.check_output(['git'] + cmd, stderr=subprocess.DEVNULL).decode().strip()
+    return subprocess.check_output(['git', '-C', str(SOURCE_DIR)] + cmd, stderr=subprocess.DEVNULL).decode().strip()
 
 
 try:

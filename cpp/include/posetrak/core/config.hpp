@@ -34,6 +34,19 @@ struct VelocityNoiseScope {
     double vel_ref = 1.0;                  ///< Reference velocity (rad/s).
 };
 
+/// @brief Dot settings of one kind of subject (person or object). An unset member takes the
+/// general setting.
+struct SubjectDotSettings {
+    /// Measurement noise of an assigned dot, pixels in the original video; unset =
+    /// TrackerConfig::calib_noise_std. A streak's elongation is still added to it, and
+    /// TrackerConfig::dot_camera_noise_scale still multiplies it.
+    std::optional<double> noise_std;
+    /// unset = TrackerConfig::dot_assignment_gate_mahalanobis
+    std::optional<double> gate_mahalanobis;
+    /// Outlier limit of an assigned dot; unset = TrackerConfig::outlier_threshold.
+    std::optional<double> outlier_threshold;
+};
+
 /**
  * @brief Configuration parameters for Tracker
  */
@@ -95,6 +108,22 @@ struct TrackerConfig {
     /// could otherwise have used. Same chi-squared-threshold units and
     /// 2-DOF convention as outlier_threshold's own default.
     double dot_assignment_gate_mahalanobis = 9.21;  ///< Chi-squared threshold (99% for 2-DOF)
+
+    /// @brief Dot settings that replace the general ones when this config tracks a person, or an
+    /// object (a rigid prop). Only reflective dots read them.
+    SubjectDotSettings person_dot;
+    SubjectDotSettings object_dot;
+    /// @brief Measurement noise (pixels in the original video) and outlier limit of an object's
+    /// labelled marker points, such as coded-marker corners; unset = calib_noise_std and
+    /// outlier_threshold. A person's observations always take those.
+    std::optional<double> object_corner_noise_std;
+    std::optional<double> object_corner_outlier_threshold;
+    /// The tracked subject is a capture object. Set from the subject's observation sequence,
+    /// not stored with a config.
+    bool subject_is_object = false;
+    SubjectDotSettings const& subject_dot() const {
+        return subject_is_object ? object_dot : person_dot;
+    }
 
     /// @brief Divides a candidate-to-slot pairing's squared-Mahalanobis cost when the
     /// candidate's own tracklet_id (dot_tracklet.MotionGatedLinker) matches the
@@ -194,6 +223,13 @@ struct TrackerConfig {
     /// tracklet's history (a young tracklet has none). 0 = off. Skipped for a camera
     /// whose mask does not contain the label at all.
     double dot_seg_mask_hard_distance_px = 0.0;
+    /// Judge each tracklet once instead of frame by frame: it is on the mask when at least this
+    /// share of its frames (within the tracked window) that have a mask hold a dot within
+    /// dot_seg_mask_dilate_px of the subject's label. An on-mask tracklet is not held to the mask
+    /// in any frame, an off-mask one is excluded from the subject's slots in all. For a thin prop
+    /// whose mask is right in only part of the frames. A tracklet with no frame that has a mask
+    /// keeps the frame-by-frame rule. In [0, 1]; 0 = off.
+    double dot_seg_mask_tracklet_share = 0.0;
 
     /// Use the sequence's keypoint candidates (pose_observations source 'kp_candidates') through
     /// the shared assignment instead of the fixed body observations, for the markers bound to the
@@ -317,6 +353,21 @@ struct TrackerConfig {
     // placing a keypoint is not zero-error. Interim convention: set to the run's own
     // calib_noise_std (puts edits on par with a normal detection, not privileged).
     double edited_kp_noise_std = 0.0;
+
+    /// A hand pass crops around the body model's wrist, and finds a "hand" there also when the
+    /// arm is hidden. When > 0, the 'hand_l' / 'hand_r' rows (refined ones included) of a camera
+    /// frame are ignored if that frame's body wrist keypoint has a confidence below this value,
+    /// or if there is none. Keypoints edited by hand are kept; a wrist placed by hand counts as
+    /// present, a rejected one as none. The scale of the confidence depends on the pose model.
+    /// 0 = every hand row is used.
+    double hand_wrist_min_confidence = 0.0;
+
+    /// How the RTS smoother keeps joint angles inside their limits: "off" (the backward sweep
+    /// ignores them), "clamp" or "project" (see SmootherLimits). Checked when smoothing is enabled.
+    std::string smoother_limits = "off";
+
+    /// Explanation topics the run records, a comma list (see explain.hpp); empty = none.
+    std::string explain;
 
     // UKF sigma point parameters
     double ukf_alpha = 0.5;  ///< Sigma point spread (0.001 for Python compatibility)
@@ -468,6 +519,7 @@ struct TrackerAppConfig {
     /// tracklet's history (a young tracklet has none). 0 = off. Skipped for a camera
     /// whose mask does not contain the label at all.
     double dot_seg_mask_hard_distance_px = 0.0;
+    double dot_seg_mask_tracklet_share = 0.0;       ///< See TrackerConfig's own field doc comment.
     bool kp_candidates_enabled = false;             ///< See TrackerConfig's own field doc comment.
     double kp_candidate_peak_weight = 0.0;          ///< See TrackerConfig's own field doc comment.
     double kp_candidate_tracklet_multiplier = 1.0;  ///< See TrackerConfig's own field doc comment.
@@ -514,6 +566,9 @@ struct TrackerAppConfig {
 
     // === Trusted keypoint edits (Phase 0) ===
     double edited_kp_noise_std = 0.0;
+    double hand_wrist_min_confidence = 0.0;  ///< See TrackerConfig's own field doc comment.
+    std::string smoother_limits = "off";     ///< See TrackerConfig's own field doc comment.
+    std::string explain;                     ///< See TrackerConfig's own field doc comment.
 
     // === Per-marker confidence-threshold override (experimental) ===
     // See TrackerConfig's own field doc comment.
@@ -632,6 +687,7 @@ inline TrackerConfig TrackerAppConfig::to_tracker_config() const {
     tc.dot_seg_mask_min_tracklet_fraction = dot_seg_mask_min_tracklet_fraction;
     tc.dot_seg_mask_cost_scale_at_zero_fraction = dot_seg_mask_cost_scale_at_zero_fraction;
     tc.dot_seg_mask_hard_distance_px = dot_seg_mask_hard_distance_px;
+    tc.dot_seg_mask_tracklet_share = dot_seg_mask_tracklet_share;
     tc.kp_candidates_enabled = kp_candidates_enabled;
     tc.kp_candidate_peak_weight = kp_candidate_peak_weight;
     tc.kp_candidate_tracklet_multiplier = kp_candidate_tracklet_multiplier;
@@ -663,6 +719,9 @@ inline TrackerConfig TrackerAppConfig::to_tracker_config() const {
     tc.nis_feedback_threshold = nis_feedback_threshold;
     tc.nis_feedback_max_multiplier = nis_feedback_max_multiplier;
     tc.edited_kp_noise_std = edited_kp_noise_std;
+    tc.hand_wrist_min_confidence = hand_wrist_min_confidence;
+    tc.smoother_limits = smoother_limits;
+    tc.explain = explain;
     tc.confidence_threshold_marker_names = confidence_threshold_marker_names;
     tc.confidence_threshold_override = confidence_threshold_override;
     tc.ukf_alpha = ukf_alpha;

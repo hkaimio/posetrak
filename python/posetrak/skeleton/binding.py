@@ -15,7 +15,7 @@ import sqlite3
 
 import yaml
 
-from posetrak.detection.pose_models import COCO133_HAND_BASE
+from posetrak.detection.pose_models import COCO133_HAND_BASE, HAND21_NAMES, HAND_SIDE
 
 
 def missing_pose_models(conn: sqlite3.Connection, sequence_id: str, skeleton_yaml: str) -> list[str] | None:
@@ -43,6 +43,41 @@ def missing_pose_models(conn: sqlite3.Connection, sequence_id: str, skeleton_yam
             if COCO133_HAND_BASE[side] + idx in coco_ids:
                 return None
     return sorted({source for *_, source in rows})
+
+
+def unfed_markers(conn: sqlite3.Connection, sequence_id: str, markers: list[dict]) -> set[str]:
+    """Names of the markerless keypoint markers that no slot of the sequence can feed.
+
+    *markers* are skeleton marker mappings (``name``, ``landmark``, ``openpose_keypoint``, ``track``). A marker
+    with a ``track`` is a physical one and is never listed. Empty for a sequence whose primary row has no
+    manifest, which has the implied COCO layout. A hand row without manifest rows has the implied COCO-133 hand
+    slots, if the sequence holds such a row.
+    """
+    rows = conn.execute(
+        "SELECT obs_source, keypoint_idx, name, source FROM pose_sequence_keypoints "
+        "WHERE sequence_id = ? AND obs_source != 'kp_candidates'",
+        (sequence_id,),
+    ).fetchall()
+    layers = {r[0] for r in rows}
+    if not layers - set(HAND_SIDE):
+        return set()
+    names: set[str] = set()
+    coco_ids: set[int] = set()
+    for obs_source, idx, name, source in rows:
+        names.add(name if ":" in name else f"{source}:{name}")
+        if obs_source not in HAND_SIDE:
+            if source == "coco133":
+                coco_ids.add(idx)
+        elif source == "hand21":
+            coco_ids.add(COCO133_HAND_BASE[HAND_SIDE[obs_source]] + idx)
+    for obs_source, side in HAND_SIDE.items():
+        if obs_source not in layers and conn.execute(
+            "SELECT 1 FROM pose_observations WHERE sequence_id = ? AND source IN (?, ?) LIMIT 1",
+            (sequence_id, obs_source, f"{obs_source}.refined"),
+        ).fetchone():
+            coco_ids.update(range(COCO133_HAND_BASE[side], COCO133_HAND_BASE[side] + len(HAND21_NAMES)))
+    return {m["name"] for m in markers
+            if not m.get("track") and m.get("landmark") not in names and m.get("openpose_keypoint") not in coco_ids}
 
 
 def missing_pose_model_message(models: list[str]) -> str:

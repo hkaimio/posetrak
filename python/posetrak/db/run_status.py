@@ -75,6 +75,60 @@ def display_status(
     return status
 
 
+def tracking_run_ids(conn: sqlite3.Connection, sequence_id: str) -> set[str]:
+    """Ids of the tracking runs of a sequence."""
+    rows = conn.execute("SELECT id FROM tracking_runs WHERE observation_sequence_id = ?", (sequence_id,))
+    return {row[0] for row in rows}
+
+
+def run_sync_configs(conn: sqlite3.Connection, run_id: str) -> tuple[str, str] | None:
+    """(timing config of a tracking run, timing config its sequence was built with)."""
+    row = conn.execute(
+        "SELECT r.sync_config_id, s.sync_config_id FROM tracking_runs r"
+        " JOIN pose_observation_sequences s ON s.id = r.observation_sequence_id WHERE r.id = ?",
+        (run_id,),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def fail_cancelled_runs(conn: sqlite3.Connection, sequence_id: str, earlier: set[str]) -> None:
+    """Mark 'failed' the running tracking runs of a sequence that are not in *earlier*:
+    those of a tracker process that was stopped on request and cannot update its rows."""
+    for run_id in tracking_run_ids(conn, sequence_id) - earlier:
+        updated = conn.execute(
+            "UPDATE tracking_runs SET status='failed', completed_at=?, failure=?"
+            " WHERE id=? AND status='running'",
+            (_utc_now().isoformat(), "cancelled by the user", run_id),
+        ).rowcount
+        if updated:
+            conn.execute("DELETE FROM run_progress WHERE run_id = ?", (run_id,))
+    conn.commit()
+
+
+def forward_steps(conn: sqlite3.Connection, run_id: str, person_id: int = 0) -> list[sqlite3.Row]:
+    """(tracking_lost, nis_value, nis_dof) of every forward (unsmoothed) step of a run."""
+    return conn.execute(
+        "SELECT tracking_lost, nis_value, nis_dof FROM tracking_results"
+        " WHERE run_id=? AND person_id=? AND is_smoothed=0 ORDER BY tracker_step",
+        (run_id, person_id),
+    ).fetchall()
+
+
+def observation_blobs(conn: sqlite3.Connection, run_id: str, person_id: int = 0):
+    """Yield tracking_obs_results.obs_blob of every step of a run that has one."""
+    for row in conn.execute(
+        "SELECT obs_blob FROM tracking_obs_results WHERE run_id=? AND person_id=?",
+        (run_id, person_id),
+    ):
+        yield row[0]
+
+
+def has_smoothed_results(conn: sqlite3.Connection, run_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM tracking_results WHERE run_id=? AND is_smoothed=1 LIMIT 1", (run_id,)
+    ).fetchone() is not None
+
+
 def interrupted_runs(
     conn: sqlite3.Connection, *, stale_after_s: float = STALE_AFTER_S
 ) -> list[tuple[str, str]]:

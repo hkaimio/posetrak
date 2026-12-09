@@ -249,6 +249,15 @@ like `main` that isn't wired up as a child stage.
   pair are expected and fine — see the design doc's "wrist ownership"
   section).
 
+  A skeleton with markers of several pose models has one wrist marker per model
+  (`MRK-wrist.L` binds the COCO-133 wrist, `LeftHand` the SOMA-77 one), and a
+  sequence observes only its own model's. When `ref_marker` has no observation
+  anywhere in the sequence (not just in the tracked range), the stage uses the
+  observed marker attached to the same joint that is nearest to it, at most
+  5 cm away, and the tracker logs the substitution and the distance. Without such
+  a marker the stage is not run: it is left `pending` and the log names the
+  reason. A sequence that observes `ref_marker` always uses it.
+
 Example — a hand group anchored at the forearm, with the wrist marker as
 its `PAIR_DIFF` reference (matches this repo's production skeletons):
 

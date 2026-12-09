@@ -111,6 +111,8 @@ def import_sync_json(
     """
     with sync_json_path.open(encoding="utf-8") as fh:
         raw: dict[str, object] = json.load(fh)
+    if "schema" in raw or "required_capabilities" in raw:
+        raise ValueError("Policy timeline JSON requires import_analysis_time_map and explicit video bindings")
 
     cam_keys = sorted(raw.keys())
 

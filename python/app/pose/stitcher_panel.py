@@ -10,17 +10,26 @@ prompt-on-leave and the Apply button.
 Uses FilmstripStitcherWidget as its timeline.  FrameViewWidget and
 PersonPreviewWidget are not used here; crop preview is handled by the
 SegmentCropPanel on the right side of the splitter.
+
+On a run timed by a policy time map, frame numbers are native ordinals of that
+map: times come from PolicyFrames, the crop shown is the one stored for exactly
+the frame under the cursor, and the map's support kind is shown as information.
+The panel then also offers automatic assignment and lists the frames per camera
+of the finalised sequences.
 """
 from __future__ import annotations
 
 import sqlite3
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import groupby
 
 import numpy as np
 from PySide6.QtCore import QByteArray, Qt, Signal
-from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QGroupBox,
     QHBoxLayout,
@@ -43,6 +52,11 @@ from app.pose.filmstrip_stitcher import (
 )
 from app.pose.person_preview import draw_skeleton_qt
 from app.setup.db_context import SyncPoint, SyncTable
+from app.setup.policy_detection_view import skeleton_edges
+from posetrak.db.detection_producers import policy_run_span, run_sequence_cameras
+from posetrak.db.sync_repository import SyncConfigRepository
+from posetrak.db.trial_sync import cameras_with_extrinsics
+from posetrak.sync.policy_frames import PolicyFrames, require_detection_sources
 
 
 @dataclass
@@ -55,31 +69,20 @@ class _Selection:
     sel_last: int       # selected frame range end   (== seg_last  for full-bar click)
 
 
-def _load_sync_table(conn: sqlite3.Connection, sync_config_id: str) -> SyncTable:
-    rows = conn.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, sv.actual_fps "
-        "FROM sync_points sp "
-        "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ? ORDER BY sp.shot_video_id, sp.video_frame",
-        (sync_config_id,),
-    ).fetchall()
-    fps_by_video: dict[str, float] = {}
-    sync_points: list[SyncPoint] = []
-    for r in rows:
-        svid = r["shot_video_id"]
-        fps_by_video.setdefault(svid, float(r["actual_fps"] or 30.0))
-        sync_points.append(SyncPoint(
-            camera_instance_id=svid,
-            shot_video_id=svid,
-            video_frame=int(r["video_frame"]),
-            timestamp_s=float(r["timestamp_s"]),
-        ))
-    return SyncTable(sync_points, fps_by_video)
+def _load_sync_table(session: sqlite3.Connection, sync_config_id: str) -> SyncTable:
+    """Load legacy anchors or a policy-bearing native timeline."""
+    from posetrak.db.sync_lookup import load_sync_table
+    return load_sync_table(session, sync_config_id)
 
 
-# ---------------------------------------------------------------------------
-# SegmentCropPanel — right-side preview of the hovered bar frame
-# ---------------------------------------------------------------------------
+@contextmanager
+def _wait_cursor():
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
+
 
 class SegmentCropPanel(QWidget):
     """Displays the person crop for the frame currently under the mouse cursor.
@@ -98,6 +101,9 @@ class SegmentCropPanel(QWidget):
         super().__init__(parent)
         self._conn = conn
         self._run_id = run_id
+        self._frames: PolicyFrames | None = None
+        self._labels: dict[str, str] = {}
+        self._draw_options: dict = {}
 
         self.setMinimumWidth(160)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
@@ -123,6 +129,14 @@ class SegmentCropPanel(QWidget):
 
         self._show_empty()
 
+    def use_policy(self, frames: PolicyFrames, labels: dict[str, str], pose_model: str) -> None:
+        """Show exact native frames of a policy-timed run, with their time and support."""
+        self._frames = frames
+        self._labels = labels
+        self._draw_options = {"edges": skeleton_edges(pose_model)}
+        self._info_label.setWordWrap(True)
+        self._info_label.setMaximumHeight(48)
+
     def _show_empty(self, msg: str = "Hover over a bar") -> None:
         self._image_label.clear()
         self._image_label.setText(msg)
@@ -141,7 +155,9 @@ class SegmentCropPanel(QWidget):
         The JPEG is decoded directly into a QPixmap; keypoints are then drawn
         on top using QPainter (no OpenCV round-trip needed).
         """
-        # Fetch the closest cached crop (±3 frames for tolerance)
+        # Fetch the closest cached crop (±3 frames for tolerance); a native
+        # ordinal is shown only with its own crop.
+        tolerance = 3 if self._frames is None else 0
         row = self._conn.execute(
             "SELECT image_data, height_px, src_x, src_y, src_h "
             "FROM frame_cache_entries "
@@ -150,11 +166,12 @@ class SegmentCropPanel(QWidget):
             "  AND frame_idx BETWEEN ? AND ? "
             "ORDER BY ABS(frame_idx - ?) LIMIT 1",
             (svid, tid, self._run_id,
-             frame_idx - 3, frame_idx + 3, frame_idx),
+             frame_idx - tolerance, frame_idx + tolerance, frame_idx),
         ).fetchone()
 
         if row is None:
-            self._show_empty("No crop available")
+            self._show_empty("No crop available" if self._frames is None
+                             else f"No crop for frame {frame_idx}")
             return
 
         # Decode JPEG directly to QPixmap — no OpenCV / numpy needed for the image
@@ -196,14 +213,20 @@ class SegmentCropPanel(QWidget):
             n = len(kp_bytes) // (3 * 4)   # float32, 3 values per keypoint
             kp = np.frombuffer(kp_bytes, dtype=np.float32).reshape(n, 3)
             painter = QPainter(pix)
-            draw_skeleton_qt(painter, kp, src_x, src_y, total_scale)
+            draw_skeleton_qt(painter, kp, src_x, src_y, total_scale, **self._draw_options)
             painter.end()
 
         self._image_label.setPixmap(pix)
         self._image_label.setStyleSheet("background: #1a1a1a;")
-        cam_short = svid[:8]
         person_str = f" · {person_name}" if person_name else ""
-        self._info_label.setText(f"{cam_short} t{tid} f{frame_idx}{person_str}")
+        if self._frames is None:
+            self._info_label.setText(f"{svid[:8]} t{tid} f{frame_idx}{person_str}")
+            return
+        estimate = self._frames.time_of_ordinal(svid, frame_idx)
+        timing = (f"{estimate.time_s:.3f} s · {estimate.support_kind}" if estimate.usable
+                  else f"no time: {estimate.reason}")
+        self._info_label.setText(
+            f"{self._labels.get(svid, svid)} t{tid} f{frame_idx}{person_str}\n{timing}")
 
 
 # ---------------------------------------------------------------------------
@@ -234,9 +257,19 @@ class StitcherPanel(QWidget):
         run_id: str,
         parent: QWidget | None = None,
     ) -> None:
+        # Loaded before any widget exists: a policy run that cannot be used
+        # raises ValueError, with the reason, and leaves nothing behind.
+        span = policy_run_span(conn, run_id)
+        frames = None
+        if span is not None:
+            frames = PolicyFrames(SyncConfigRepository(conn).load_policy(span.config_id))
+            require_detection_sources(conn, run_id, frames)
+
         super().__init__(parent)
         self._conn = conn
         self._run_id = run_id
+        self._span = span
+        self._frames: PolicyFrames | None = frames   # set for a policy-timed run
         self._shot_id: str | None = None
         self._sync_config_id: str | None = None
 
@@ -303,22 +336,27 @@ class StitcherPanel(QWidget):
             QMessageBox.warning(self, "Warning", "No valid assignments found.")
             return False
 
+        if not self._confirm_final_save():
+            return False
+
         run_row = self._conn.execute(
             "SELECT pose_model FROM detection_runs WHERE id=?", (self._run_id,)
         ).fetchone()
         pose_model = run_row["pose_model"] if run_row else ""
 
         try:
-            seq_ids = finalise_to_db(
-                session=self._conn,
-                detection_run_id=self._run_id,
-                shot_id=self._shot_id,
-                sync_config_id=self._sync_config_id,
-                assignments=assignment_list,
-                pose_model=pose_model,
-                confidence_scale=conf_scale_for_model(pose_model),
-            )
+            with _wait_cursor():
+                seq_ids = finalise_to_db(
+                    session=self._conn,
+                    detection_run_id=self._run_id,
+                    shot_id=self._shot_id,
+                    sync_config_id=self._sync_config_id,
+                    assignments=assignment_list,
+                    pose_model=pose_model,
+                    confidence_scale=conf_scale_for_model(pose_model),
+                )
         except Exception as e:
+            self._conn.rollback()
             QMessageBox.critical(self, "Apply Error", str(e))
             return False
 
@@ -326,12 +364,34 @@ class StitcherPanel(QWidget):
         self._last_applied = dict(self._assignments)
         if was_dirty:
             self.dirty_changed.emit(False)
+        summary = self._refresh_sequence_summary()
         self.applied.emit()
         QMessageBox.information(
             self, "Applied",
-            f"Created {len(seq_ids)} person sequence(s):\n" + "\n".join(seq_ids),
+            f"Created {len(seq_ids)} person sequence(s):\n" + "\n".join(seq_ids)
+            + (f"\n\n{summary}" if summary else ""),
         )
         return True
+
+    def _confirm_final_save(self) -> bool:
+        """Ask before the one save that cannot be changed: the first one on a policy time map.
+
+        A legacy run can be saved again until its sequences are tracked or edited, and a
+        finalised policy run is refused by the save itself, so neither is asked about.
+        """
+        if self._frames is None or self._conn.execute(
+            "SELECT 1 FROM pose_observation_sequences WHERE detection_run_id = ? LIMIT 1",
+            (self._run_id,),
+        ).fetchone():
+            return True
+        return QMessageBox.question(
+            self, "Confirm persons",
+            "This is final: on wand timing the persons of this detection run cannot be "
+            "changed afterwards.\n\nTo change them later, run detection again on the trial "
+            "and assign persons on that new run.\n\nConfirm persons now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) == QMessageBox.StandardButton.Yes
 
     # ------------------------------------------------------------------
     # UI construction
@@ -408,22 +468,37 @@ class StitcherPanel(QWidget):
         self._assign_btn.clicked.connect(self._on_assign)
         btn_row.addWidget(self._assign_btn)
 
+        self._auto_btn = QPushButton("Auto-assign (1 person)")
+        self._auto_btn.setToolTip(
+            "Finds one person's track segments in all cameras automatically. "
+            "Nothing is stored until “Confirm persons”."
+        )
+        self._auto_btn.clicked.connect(self._on_auto_assign)
+        self._auto_btn.hide()
+        btn_row.addWidget(self._auto_btn)
+
         self._conflict_label = QLabel("")
         self._conflict_label.setStyleSheet("color: #c00; font-size: 10px;")
         btn_row.addWidget(self._conflict_label)
         btn_row.addStretch()
 
-        self._apply_btn = QPushButton("Save assignments")
+        self._apply_btn = QPushButton("Confirm persons")
         self._apply_btn.setToolTip(
             "Finalise person assignments and create person sequences (Ctrl+S)"
         )
         self._apply_btn.clicked.connect(self.apply)
+        # No shortcut of its own for Ctrl+S: the window's File > Save calls apply(), and a
+        # second binding would make the key ambiguous, so that neither runs.
         btn_row.addWidget(self._apply_btn)
         assign_layout.addLayout(btn_row)
 
         root.addWidget(assign_group)
 
-        QShortcut(QKeySequence.StandardKey.Save, self).activated.connect(self.apply)
+        self._sequence_label = QLabel()
+        self._sequence_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._sequence_label.setWordWrap(True)
+        self._sequence_label.hide()
+        root.addWidget(self._sequence_label)
 
     # ------------------------------------------------------------------
     # Run loading
@@ -439,10 +514,13 @@ class StitcherPanel(QWidget):
         self._shot_id = run_row["shot_id"]
         self._sync_config_id = run_row["sync_config_id"]
 
-        sync_table = (
-            _load_sync_table(self._conn, self._sync_config_id)
-            if self._sync_config_id else None
-        )
+        if self._frames is not None:
+            sync_table = self._frames
+        else:
+            sync_table = (
+                _load_sync_table(self._conn, self._sync_config_id)
+                if self._sync_config_id else None
+            )
         self._stitcher.set_sync_table(sync_table)
 
         # Load camera info for status bar
@@ -465,13 +543,27 @@ class StitcherPanel(QWidget):
         self._stitcher.load_run(self._conn, self._run_id)
         self._restore_assignments()
         self._last_applied = dict(self._assignments)
+        if self._frames is not None:
+            labels = {svid: info["label"] for svid, info in self._camera_info.items()}
+            self._crop_panel.use_policy(self._frames, labels, self._span.pose_model)
+            self._auto_btn.show()
+            self._apply_btn.setToolTip(
+                "Finalise person assignments and create person sequences (Ctrl+S). "
+                "On wand timing a run can be finalised only once.")
+            # The first inverse lookup of a camera builds its table (seconds); do it
+            # while opening, not on the first mouse move over the timeline.
+            for svid in labels:
+                self._frames.lookup(self._span.start_s, svid)
+            self._refresh_sequence_summary()
 
     def _load_check_list(self) -> None:
         """List the stretches the report of `detect assign` asks to check (contacts, hand-overs, splits, ...)."""
         from posetrak.detection.assign_run import load_report
 
-        db = next((r[2] for r in self._conn.execute("PRAGMA database_list") if r[1] == "main"), "")
-        report = load_report(db, self._run_id) if db else None
+        db = self._database_path()
+        self._show_checks(load_report(db, self._run_id) if db else None)
+
+    def _show_checks(self, report: dict | None) -> None:
         self._check_combo.clear()
         if not report or not report["checks"]:
             self._check_combo.hide()
@@ -481,6 +573,9 @@ class StitcherPanel(QWidget):
             self._check_combo.addItem(
                 f"{c['t0']:8.2f}-{c['t1']:.2f} s  {c['kind']}  {', '.join(c['persons'])}", userData=c["t0"])
         self._check_combo.show()
+
+    def _database_path(self) -> str:
+        return next((r[2] for r in self._conn.execute("PRAGMA database_list") if r[1] == "main"), "")
 
     def _on_check_chosen(self, index: int) -> None:
         t0 = self._check_combo.itemData(index)
@@ -518,12 +613,14 @@ class StitcherPanel(QWidget):
             "ORDER BY shot_video_id, track_id, first_frame",
             (self._run_id,),
         ).fetchall()
-        if not rows:
-            return
+        self._show_rows([tuple(r) for r in rows])
 
+    def _show_rows(self, rows) -> None:
+        """Show ``(video, track, person, first, last)`` rows, ordered by first frame
+        within a track, on unsplit bars."""
         by_track: dict[tuple[str, int], list] = defaultdict(list)
-        for r in rows:
-            by_track[(r["shot_video_id"], r["track_id"])].append(r)
+        for svid, tid, *row in rows:
+            by_track[(svid, tid)].append(row)
 
         for (svid, tid), track_rows in by_track.items():
             spans = self._stitcher.get_spans()
@@ -533,9 +630,7 @@ class StitcherPanel(QWidget):
             if seg_first is None:
                 continue
             cur_sf = seg_first
-            for r in track_rows:
-                row_first = int(r["first_frame"])
-                row_last = int(r["last_frame"])
+            for person_name, row_first, row_last in track_rows:
 
                 # Gap before this assigned row — split to leave it unassigned
                 if row_first > cur_sf:
@@ -553,8 +648,98 @@ class StitcherPanel(QWidget):
                 if row_last < seg_end[1]:
                     self._stitcher.split_segment(svid, tid, cur_sf, row_last + 1)
 
-                self._apply_assignment(svid, tid, cur_sf, r["person_name"])
+                self._apply_assignment(svid, tid, cur_sf, person_name)
                 cur_sf = row_last + 1
+
+    # ------------------------------------------------------------------
+    # Automatic assignment and finalised sequences (policy-timed runs)
+    # ------------------------------------------------------------------
+
+    def _on_auto_assign(self) -> None:
+        from posetrak.detection.assign_run import (
+            AssignError, AssignmentsExist, assign_run, format_report, report_path, save_report,
+        )
+
+        if self._assignments and self.is_dirty and QMessageBox.question(
+            self, "Replace assignments",
+            "Replace the unsaved assignments in the editor with automatic ones?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            with _wait_cursor():
+                # Refuses a run that already has stored assignment rows.
+                result = assign_run(self._conn, self._run_id, persons=1)
+        except (AssignError, ValueError) as error:
+            reason = ("this detection run already has stored assignments, which auto-assign does "
+                      "not overwrite" if isinstance(error, AssignmentsExist) else str(error))
+            QMessageBox.warning(
+                self, "Auto-assign",
+                f"Auto-assign refused: {reason}.\n\nAssign by hand instead: select a track "
+                "segment, choose the person and press “Assign”.")
+            return
+        if not result.rows:
+            QMessageBox.information(self, "Auto-assign", "No track segment could be assigned.")
+            return
+
+        self._selection = None
+        self._selected_label.setText("None selected")
+        self._assignments.clear()
+        self._stitcher.load_run(self._conn, self._run_id)
+        self._show_rows(sorted(
+            ((r.svid, r.tid, r.person, r.first, r.last) for r in result.rows),
+            key=lambda row: (row[0], row[1], row[3])))
+        self._refresh_conflicts()
+        self._stitcher.refresh_person_view()
+        self._emit_dirty()
+        db = self._database_path()
+        if db:
+            save_report(result, report_path(db, self._run_id))
+        self._show_checks(result.report)
+
+        labels = {svid: info["label"] for svid, info in self._camera_info.items()}
+        per_camera = "\n".join(
+            f"  {label}: {sum(r.svid == svid for r in result.rows)} segments"
+            for svid, label in sorted(labels.items(), key=lambda item: item[1]))
+        box = QMessageBox(self)
+        box.setWindowTitle("Auto-assign")
+        box.setText(
+            f"Assigned {len(result.rows)} track segments to "
+            f"{', '.join(p['name'] for p in result.persons)}.\n{per_camera}\n\n"
+            "Not saved yet: correct the bars, then press “Confirm persons”.")
+        box.setDetailedText(format_report(result, labels))
+        box.exec()
+
+    def _refresh_sequence_summary(self) -> str:
+        """Show and return the frames per camera of the run's sequences ("" on legacy timing)."""
+        if self._frames is None:
+            return ""
+        placed = cameras_with_extrinsics(self._conn, self._shot_id)
+        lines = []
+        sequences = run_sequence_cameras(self._conn, self._run_id)
+        for sequence_id, group in groupby(sequences, key=lambda c: c.sequence_id):
+            cameras = {c.video_id: c for c in group}
+            person = next(iter(cameras.values())).person_name
+            lines.append(f"Sequence {sequence_id[:8]} · {person} · frames per camera:")
+            for video_id, info in sorted(self._camera_info.items(), key=lambda item: item[1]["label"]):
+                camera = cameras.get(video_id)
+                if camera is None:
+                    lines.append(f"    {info['label']}: no observations")
+                    continue
+                unqualified = sum(
+                    self._frames.time_of_ordinal(video_id, n).support_kind == "unqualified"
+                    for n in camera.ordinals)
+                line = (f"    {info['label']}: {len(camera.ordinals)} frames "
+                        f"({unqualified} with unqualified timing)")
+                if camera.camera_id not in placed:
+                    line += " · no extrinsics: the tracker refuses a sequence with this camera"
+                lines.append(line)
+        if lines:
+            lines.append("This run is finalised. To change the assignments, run detection again.")
+        text = "\n".join(lines)
+        self._sequence_label.setText(text)
+        self._sequence_label.setVisible(bool(text))
+        return text
 
     # ------------------------------------------------------------------
     # View mode
@@ -577,8 +762,12 @@ class StitcherPanel(QWidget):
         parts = [f"t = {int(mm):02d}:{ss:06.3f}"]
         for svid, info in sorted(self._camera_info.items(), key=lambda x: x[1]["label"]):
             frame = self._stitcher._sync_table.lookup(global_s, svid)
-            if frame is not None:
-                parts.append(f"{info['label']}: {frame}")
+            if frame is None:
+                continue
+            part = f"{info['label']}: {frame}"
+            if self._frames is not None:
+                part += f" ({self._frames.time_of_ordinal(svid, frame).support_kind})"
+            parts.append(part)
         self._status_label.setText("  |  ".join(parts))
 
     # ------------------------------------------------------------------
@@ -603,14 +792,16 @@ class StitcherPanel(QWidget):
     ) -> None:
         self._selection = _Selection(svid, tid, seg_first, sel_first, sel_last)
         is_partial = (sel_first != seg_first or sel_last != seg_last)
+        camera = (f"video: {svid[:8]}" if self._frames is None
+                  else f"camera: {self._camera_info[svid]['label']}")
         if is_partial:
             self._selected_label.setText(
-                f"video: {svid[:8]}  track: {tid}  "
+                f"{camera}  track: {tid}  "
                 f"selection: {sel_first}–{sel_last}"
             )
         else:
             self._selected_label.setText(
-                f"video: {svid[:8]}  track: {tid}  "
+                f"{camera}  track: {tid}  "
                 f"frames: {seg_first}–{seg_last}"
             )
         # Pre-fill combo with current assignment

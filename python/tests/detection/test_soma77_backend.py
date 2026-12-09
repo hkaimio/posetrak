@@ -44,7 +44,7 @@ def test_soma77_pose_model_is_registered_for_the_viewer():
     from app.pose.kp_models import get_pose_model
 
     model = get_pose_model("soma77-dinov3-vitpose")
-    assert model.model_id == "soma-77" and model.names == soma.SOMA77_NAMES
+    assert model.model_id == "soma-77" and model.names[:77] == soma.SOMA77_NAMES
     assert model.limb_chain_indices("Left leg") == [67, 68, 69, 70, 71]
 
 

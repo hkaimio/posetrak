@@ -2,43 +2,38 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""make_blender_proxy_videos.py — PROTOTYPE: undistort + downscale a
-capture's real videos into lightweight proxies for use as camera
-background footage in Blender.
+"""make_blender_proxy_videos.py — PROTOTYPE: for one tracking run, write
+undistorted, downscaled proxy videos of its cameras and the matching Blender
+camera description, so a BVH exported from the run can be viewed over the
+footage.
 
-Reuses this project's own stored per-camera undistortion maps
-(intrinsics_calibrations.undistort_mapx/mapy, zlib-compressed float32 --
-same format/decoding as pipeline/calibration/calibrate_extrinsics.py) so
-the proxy's pixel space matches exactly what the rest of the pipeline
-already treats as "undistorted" -- not a fresh, possibly-inconsistent
-undistortion recomputed from scratch.
+Timing: proxy frame k is the camera's video frame at the time of the run's
+tracker step k+1 (``tracking_results.timestamp_s``), looked up through the
+run's own timing (``tracking_runs.sync_config_id``, a policy time map; its
+``frame_at_time`` gives the file frame number). Nothing assumes a constant
+frame offset or frame rate: a source frame is held when a camera runs a
+little slower than the tracker and skipped when it runs faster. A BVH exported
+with its rest frame has the rest pose at frame 1 and tracker step 1 at frame 2
+(``blender_add_video_backgrounds.py`` starts the clips there). The proxies
+are 1 frame per tracker step, so their own fps is the tracker's, which
+Blender's clip playback ignores anyway (it maps scene frame to clip frame by
+index).
 
-Trims to the tracking run's own time range (synced-timeline seconds ->
-each camera's own frame range via the session's SyncTable) rather than
-processing whole raw recordings.
+Pixels: the stored undistortion maps (``intrinsics_calibrations.undistort_map*``)
+take a raw frame to the undistorted pixel space in which the stored
+fx/fy/cx/cy hold and in which the tracker's observations live, so the proxy
+matches the Blender camera built from ``cameras.json``.
 
-Output frame rate (Harri, 2026-09-07): the consuming Blender scene's
-camera-background/compositor Movie Clip playback maps scene frame to clip
-frame by a *plain index offset* -- it never reads a clip's own declared
-fps at all. So the proxy's *content* must already advance at exactly
---tracker-fps in real time; relabeling a clip encoded at a camera's real
-capture rate (never exactly 120, and never trust any single fps number
-for this -- see below) does nothing. Each output frame N is therefore
-resolved to a source frame via ``SyncTable.lookup(time_start_s +
-N/tracker_fps, shot_video_id)`` -- the *only* ground truth for global-time
-<-> video-frame is a capture's own sync anchor pairs (interpolated
-locally between the two real anchors bracketing the query, not any
-measured/nominal fps value -- see SyncTable.lookup's own local_fps
-derivation). A source frame is naturally held (repeated) when the real
-camera runs a hair slower than --tracker-fps, or dropped when it runs a
-hair faster -- never assumed from an fps ratio.
+``cameras.json`` (next to the manifest) has per camera the proxy size, the
+intrinsics scaled to it, and the camera's 4x4 ``matrix_world`` in Blender's
+camera convention (looks along -Z, +Y up) in the tracker's world frame, which
+is also the Blender world of a default BVH import (Y-up BVH to Z-up Blender
+is the inverse of the exporter's Z-up to Y-up).
 
 Usage
 -----
-    python make_blender_proxy_videos.py \\
-        --session SESSION.db --capture b21fa02d \\
-        --time-start 33.62 --time-end 130.19 --tracker-fps 120 \\
-        --target-width 1280 --output-dir scratch/blender_proxy_videos
+    python make_blender_proxy_videos.py --session SESSION.db --run 8a6913b3 \\
+        --target-width 1920 --workers 3 --output-dir OUT
 """
 
 from __future__ import annotations
@@ -54,7 +49,6 @@ import numpy as np
 import sqlite3
 
 from posetrak.detection.frame_source import iter_frames
-from app.setup.db_context import SyncPoint, SyncTable
 
 
 def _load_undistort_maps(
@@ -91,91 +85,63 @@ def _load_undistort_maps(
     return mapx, mapy
 
 
-def compute_frame_mapping(
-    sync_table: SyncTable, shot_video_id: str, time_start_s: float, time_end_s: float, tracker_fps: float,
-) -> list[int]:
-    """One source-frame index per output tick at exactly tracker_fps,
-    resolved purely via SyncTable.lookup() -- see module docstring for why
-    this must never be derived from an fps ratio instead.
+def compute_frame_mapping(clock, video_id: str, times_s: list[float]) -> tuple[list[int], int]:
+    """File frame number for each query time through the run's time map.
+
+    A time the map cannot place (outside the video's frames, or no usable
+    estimate) holds the previous frame; the number of such times is returned
+    so the caller can report it.
     """
-    n_total = round((time_end_s - time_start_s) * tracker_fps)
-    mapping = []
-    for i in range(n_total):
-        t = time_start_s + i / tracker_fps
-        f = sync_table.lookup(t, shot_video_id)
-        if f is None:
-            raise SystemExit(f"No sync data for {shot_video_id} at t={t}")
-        mapping.append(round(f))
-    # Sequential single-pass decoding (process_camera below) requires this;
-    # a real capture's sync anchors should never produce anything else for
-    # a forward time range, but fail loudly rather than silently emit
-    # frames out of order if they ever did.
+    mapping, held, prev = [], 0, None
+    for t in times_s:
+        est = clock.frame_at_time(video_id, t)
+        if est.usable:
+            prev = est.frame_address.ordinal
+        else:
+            held += 1
+        mapping.append(prev)
+    first = next((m for m in mapping if m is not None), None)
+    if first is None:
+        raise SystemExit(f"{video_id}: no query time has a usable frame")
+    mapping = [first if m is None else m for m in mapping]
     if any(b < a for a, b in zip(mapping, mapping[1:])):
-        raise SystemExit(f"{shot_video_id}: frame mapping is not monotonic -- check sync data")
-    return mapping
+        raise SystemExit(f"{video_id}: frame mapping is not monotonic -- check the timing")
+    return mapping, held
 
 
 def process_camera(
-    conn: sqlite3.Connection,
-    label: str,
-    file_path: str,
-    intrinsics_calib_id: str,
-    frame_mapping: list[int],
-    tracker_fps: float,
-    target_width: int,
-    out_path: Path,
-    fallback_width: int = 1920,
-    fallback_height: int = 1080,
-    log_every: int = 200,
-) -> None:
+    session: str, label: str, file_path: str, intrinsics_calib_id: str,
+    frame_mapping: list[int], tracker_fps: float, target_width: int, out_path: str,
+    fallback_width: int = 3840, fallback_height: int = 2160, log_every: int = 600,
+) -> str:
+    import subprocess
+    conn = sqlite3.connect(f"file:{session}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
     mapx, mapy = _load_undistort_maps(conn, intrinsics_calib_id, fallback_width, fallback_height)
-    src_h, src_w = mapx.shape
-    target_height = int(round(target_width * src_h / src_w))
-    # Even dimensions -- required by yuv420p, which most players (and
-    # Blender's own VSE) expect.
+    conn.close()
+    target_height = int(round(target_width * mapx.shape[0] / mapx.shape[1]))
     target_width -= target_width % 2
     target_height -= target_height % 2
 
-    # cv2.VideoWriter's mp4v encoder produces enormous files (mpeg4 at an
-    # effectively uncontrolled bitrate -- ~14MB/s at 1280x720 measured here).
-    # Piping raw frames into ffmpeg's libx264 instead gives real control
-    # over size (CRF) -- this is the same real-world constraint the
-    # tracker's own video pipeline already works around elsewhere in this
-    # project. Output fps is declared as the exact --tracker-fps the
-    # content has now genuinely been resampled to (see compute_frame_mapping)
-    # -- Blender itself ignores this value for its own scene-frame mapping,
-    # but it's what makes the file's own internal timing honest for anyone
-    # (or anything else) that plays it back directly.
-    import subprocess
+    # Raw frames are piped into ffmpeg's libx264 (cv2.VideoWriter's mp4v makes huge files).
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "bgr24",
         "-s", f"{target_width}x{target_height}", "-r", f"{tracker_fps:.6f}",
         "-i", "-",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-        str(out_path),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-g", "30", out_path,   # short GOP: scrubbing in Blender is cheap
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
-    # Group by source frame -> how many times it's needed (usually 1;
-    # >1 when the real camera ran a hair slower than tracker_fps and a
-    # frame must be held; a source frame absent from this map entirely is
-    # naturally skipped, for a camera running a hair faster).
     needed: dict[int, int] = {}
     for raw_idx in frame_mapping:
         needed[raw_idx] = needed.get(raw_idx, 0) + 1
     raw_start, raw_end = min(needed), max(needed) + 1
-    n_dupes = sum(c - 1 for c in needed.values() if c > 1)
-    if n_dupes:
-        print(f"  {label}: {n_dupes} source frame(s) held an extra tick "
-              f"(camera running a hair slower than {tracker_fps:.3f}fps)")
-    n_skipped = (raw_end - raw_start) - len(needed)
-    if n_skipped:
-        print(f"  {label}: {n_skipped} source frame(s) skipped "
-              f"(camera running a hair faster than {tracker_fps:.3f}fps)")
+    print(f"{label}: {sum(c - 1 for c in needed.values())} held, "
+          f"{(raw_end - raw_start) - len(needed)} skipped source frames", flush=True)
 
-    n = 0
-    total = len(frame_mapping)
+    n, total = 0, len(frame_mapping)
     try:
         for frame_idx, img in iter_frames(file_path, raw_start, raw_end):
             count = needed.get(frame_idx)
@@ -187,105 +153,118 @@ def process_camera(
             for _ in range(count):
                 proc.stdin.write(payload)
                 n += 1
-            if n % log_every < count or n == total:
+            if n % log_every < count:
                 print(f"  {label}: {n}/{total}", flush=True)
     finally:
         proc.stdin.close()
         proc.wait()
-    print(f"{label}: wrote {n} frames -> {out_path}")
+    if n != total:
+        raise SystemExit(f"{label}: wrote {n} of {total} frames (decoder ended early)")
+    print(f"{label}: wrote {n} frames -> {out_path}", flush=True)
+    return label
+
+
+def blender_matrix_world(R: np.ndarray, t: np.ndarray) -> list[list[float]]:
+    """Camera-to-world matrix in Blender's camera convention from the stored
+    world-to-camera (OpenCV: x right, y down, z forward) R, t."""
+    M = np.eye(4)
+    M[:3, :3] = R.T @ np.diag([1.0, -1.0, -1.0])
+    M[:3, 3] = -R.T @ t
+    return M.tolist()
 
 
 def main() -> None:
     import argparse
     import json
+    from concurrent.futures import ProcessPoolExecutor
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--session", required=True)
-    ap.add_argument("--capture", required=True, help="captures.id (or prefix)")
-    ap.add_argument("--time-start", type=float, required=True)
-    ap.add_argument("--time-end", type=float, required=True)
-    ap.add_argument("--tracker-fps", type=float, default=120.0,
-                     help="The rate the consuming Blender scene's animation plays at "
-                          "(tracker_configs.tracker_fps for the tracking run being synced "
-                          "to) -- NOT a per-camera capture rate. Every output frame is "
-                          "resolved via the sync table, never assumed from this or any "
-                          "other fps number (default: %(default)s).")
-    ap.add_argument("--target-width", type=int, default=1280)
-    ap.add_argument("--output-dir", default="scratch/blender_proxy_videos")
+    ap.add_argument("--run", required=True, help="tracking_runs.id (or unique prefix)")
+    ap.add_argument("--target-width", type=int, default=1920)
+    ap.add_argument("--output-dir", required=True)
     ap.add_argument("--camera-label", nargs="*", default=None,
-                     help="Restrict to these cameras (default: all in the capture)")
+                    help="Restrict to these cameras (default: the run's active cameras)")
+    ap.add_argument("--workers", type=int, default=1, help="cameras processed in parallel")
+    ap.add_argument("--max-steps", type=int, default=None, help="only the first N steps (testing)")
     args = ap.parse_args()
 
-    conn = sqlite3.connect(args.session)
+    from posetrak.db.sync_repository import SyncConfigRepository
+
+    conn = sqlite3.connect(f"file:{args.session}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    capture_row = conn.execute(
-        "SELECT id FROM captures WHERE id LIKE ? || '%'", (args.capture,)
-    ).fetchone()
-    if capture_row is None:
-        raise SystemExit(f"No captures row matching {args.capture!r}")
-    capture_id = capture_row["id"]
-
-    cam_rows = conn.execute(
-        """
-        SELECT ci.label, cv.file_path, cv.actual_fps, cm.nominal_fps,
-               cv.intrinsics_calibration_id, cv.id AS shot_video_id,
-               cm.width_px, cm.height_px
-        FROM capture_videos cv
-        JOIN camera_instances ci ON ci.id = cv.camera_instance_id
-        JOIN camera_modes cm ON cm.id = cv.camera_mode_id
-        WHERE cv.shot_id = ?
-        """,
-        (capture_id,),
-    ).fetchall()
+    runs = conn.execute("SELECT * FROM tracking_runs WHERE id LIKE ? || '%'", (args.run,)).fetchall()
+    if len(runs) != 1:
+        raise SystemExit(f"{len(runs)} tracking runs match {args.run!r}")
+    run = runs[0]
+    labels = json.loads(run["active_camera_ids"])
     if args.camera_label:
-        cam_rows = [r for r in cam_rows if r["label"] in args.camera_label]
+        labels = [x for x in labels if x in args.camera_label]
+    shot_id = conn.execute(
+        "SELECT shot_id FROM pose_observation_sequences WHERE id = ?", (run["observation_sequence_id"],)
+    ).fetchone()[0]
 
-    sync_config = conn.execute(
-        "SELECT id FROM sync_configs WHERE shot_id = ?", (capture_id,)
-    ).fetchone()
-    sp_rows = conn.execute(
-        "SELECT shot_video_id, video_frame, timestamp_s FROM sync_points WHERE sync_config_id = ?",
-        (sync_config["id"],),
-    ).fetchall()
-    sync_points = [
-        SyncPoint(camera_instance_id="", shot_video_id=r["shot_video_id"],
-                  video_frame=r["video_frame"], timestamp_s=r["timestamp_s"])
-        for r in sp_rows
-    ]
-    # fps_by_video is only SyncTable's last-resort fallback for a video with
-    # a single sync anchor (no second point to derive a real local rate
-    # from) -- with >=2 anchors bracketing the query, as here, it is never
-    # consulted; see SyncTable.lookup's own local_fps derivation. Do not
-    # read anything into this value beyond that.
-    fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or r["nominal_fps"] or 120.0) for r in cam_rows}
-    sync_table = SyncTable(sync_points, fps_by_video)
+    person = conn.execute(
+        "SELECT MIN(person_id) FROM tracking_results WHERE run_id = ?", (run["id"],)).fetchone()[0]
+    steps = conn.execute(
+        "SELECT tracker_step, timestamp_s FROM tracking_results"
+        " WHERE run_id = ? AND person_id = ? AND is_smoothed = 0 ORDER BY tracker_step",
+        (run["id"], person)).fetchall()
+    if args.max_steps:
+        steps = steps[:args.max_steps]
+    times = [r["timestamp_s"] for r in steps]
+    tracker_fps = conn.execute(
+        "SELECT tracker_fps FROM tracker_configs WHERE id = ?", (run["tracker_config_id"],)).fetchone()[0] or 120.0
+    print(f"run {run['id']}: {len(steps)} steps, t {times[0]:.4f}-{times[-1]:.4f} s, person {person}")
 
-    manifest = []
-    for cam in cam_rows:
-        frame_mapping = compute_frame_mapping(
-            sync_table, cam["shot_video_id"], args.time_start, args.time_end, args.tracker_fps,
-        )
-        out_path = out_dir / f"{cam['label']}_proxy.mp4"
-        print(f"{cam['label']}: {len(frame_mapping)} output frames, source range "
-              f"[{frame_mapping[0]}, {frame_mapping[-1]}] -> {out_path}")
-        process_camera(
-            conn, cam["label"], cam["file_path"], cam["intrinsics_calibration_id"],
-            frame_mapping, args.tracker_fps, args.target_width, out_path,
-            fallback_width=cam["width_px"], fallback_height=cam["height_px"],
-        )
-        manifest.append({
-            "label": cam["label"], "proxy_path": str(out_path),
-            "source_frame_start": frame_mapping[0], "fps": args.tracker_fps,
+    clock = SyncConfigRepository(conn).load(run["sync_config_id"]).clock()
+
+    vids = {r["label"]: r for r in conn.execute(
+        "SELECT ci.label, cv.id AS video_id, cv.file_path, cv.intrinsics_calibration_id,"
+        " cv.camera_instance_id, cm.width_px, cm.height_px"
+        " FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id"
+        " JOIN camera_modes cm ON cm.id = cv.camera_mode_id WHERE cv.shot_id = ?", (shot_id,))}
+
+    cameras, jobs = [], []
+    for label in labels:
+        v = vids[label]
+        ic = conn.execute("SELECT fx, fy, cx, cy, image_width, image_height FROM intrinsics_calibrations"
+                          " WHERE id = ?", (v["intrinsics_calibration_id"],)).fetchone()
+        ex = conn.execute("SELECT R, t FROM extrinsic_entries WHERE extrinsic_calibration_id = ?"
+                          " AND camera_instance_id = ?",
+                          (run["extrinsic_calibration_id"], v["camera_instance_id"])).fetchone()
+        R = np.frombuffer(ex["R"], dtype="<f8").reshape(3, 3)
+        t = np.frombuffer(ex["t"], dtype="<f8")
+        w, h = ic["image_width"] or v["width_px"], ic["image_height"] or v["height_px"]
+        tw = args.target_width - args.target_width % 2
+        th = int(round(tw * h / w)); th -= th % 2
+        sc = tw / w
+        cameras.append({
+            "label": label, "width": tw, "height": th,
+            "fx": ic["fx"] * sc, "fy": ic["fy"] * sc, "cx": ic["cx"] * sc, "cy": ic["cy"] * sc,
+            "matrix_world": blender_matrix_world(R, t),
         })
-
-    manifest_path = out_dir / "manifest.json"
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
-    print(f"\nWrote manifest -> {manifest_path}")
+        mapping, held = compute_frame_mapping(clock, v["video_id"], times)
+        print(f"{label}: source frames {mapping[0]}-{mapping[-1]}, {held} unplaced time(s)")
+        out_path = out_dir / f"{label}_proxy.mp4"
+        jobs.append((args.session, label, v["file_path"], v["intrinsics_calibration_id"],
+                     mapping, tracker_fps, args.target_width, str(out_path), w, h))
     conn.close()
+
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        for f in [pool.submit(process_camera, *j) for j in jobs]:
+            f.result()
+
+    (out_dir / "cameras.json").write_text(json.dumps(cameras, indent=1), encoding="utf-8")
+    manifest = [{"label": c["label"], "proxy_path": str(out_dir / f"{c['label']}_proxy.mp4"),
+                 "source_frame_start": j[4][0], "fps": tracker_fps}
+                for c, j in zip(cameras, jobs)]
+    manifest_path = out_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(f"Wrote {out_dir / 'cameras.json'} and {manifest_path}")
 
 
 if __name__ == "__main__":

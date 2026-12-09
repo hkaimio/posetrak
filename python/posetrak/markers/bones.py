@@ -54,6 +54,18 @@ class BodyPose:
             self._cache[i] = self.layout.compute_joint_transforms(self.layout.decode_state_blob(self._blobs[i]))
         return self._cache[i]
 
+    def inverse_frames(self, t: float) -> dict[str, np.ndarray] | None:
+        """The inverses of :meth:`joint_frames` (world to joint), worked out once per state."""
+        frames = self.joint_frames(t)
+        if frames is None:
+            return None
+        cache = self.__dict__.setdefault("_inverse_cache", {})
+        key = id(frames)
+        if key not in cache:
+            # the frames are kept beside their inverses so the id stays theirs
+            cache[key] = (frames, {name: np.linalg.inv(F) for name, F in frames.items()})
+        return cache[key][1]
+
 
 def marker_observations(
     members: list[tuple[str, int]], tracklets_by_cam: dict, sync_table, svid_by_cam: dict,
@@ -77,10 +89,16 @@ def triangulate(observations: list[tuple[str, tuple[float, float]]], states: dic
         seen.setdefault(cam_id, xy)
     if len(seen) < 2:
         return None
+    return triangulate_undistorted(
+        [_undistort_pts(np.array([xy]), states[cam_id])[0] for cam_id, xy in seen.items()],
+        [_proj_matrix(states[cam_id]) for cam_id in seen],
+    )
+
+
+def triangulate_undistorted(points: list[np.ndarray], projections: list[np.ndarray]) -> np.ndarray | None:
+    """DLT triangulation from undistorted pixels and the cameras' projection matrices."""
     rows = []
-    for cam_id, xy in seen.items():
-        point = _undistort_pts(np.array([xy]), states[cam_id])[0]
-        P = _proj_matrix(states[cam_id])
+    for point, P in zip(points, projections):
         rows.append(point[0] * P[2] - P[0])
         rows.append(point[1] * P[2] - P[1])
     _, _, vt = np.linalg.svd(np.array(rows))
@@ -88,6 +106,46 @@ def triangulate(observations: list[tuple[str, tuple[float, float]]], states: dic
     if abs(X[3]) < 1e-12:
         return None
     return X[:3] / X[3]
+
+
+def triangulate_many(points: np.ndarray, projections: np.ndarray) -> np.ndarray:
+    """:func:`triangulate_undistorted` of many moments seen by equally many cameras: points
+    (n, m, 2) and projections (n, m, 3, 4) to world points (n, 3), NaN where there is none."""
+    rows = points[..., None] * projections[:, :, None, 2, :] - projections[:, :, :2, :]
+    _, _, vt = np.linalg.svd(rows.reshape(len(points), -1, 4), full_matrices=False)
+    X = vt[:, -1]
+    out = np.full((len(points), 3), np.nan)
+    good = np.abs(X[:, 3]) >= 1e-12
+    out[good] = X[good, :3] / X[good, 3:]
+    return out
+
+
+def reprojection_error(X: np.ndarray, point: np.ndarray, P: np.ndarray) -> float:
+    """Distance in undistorted pixels between *point* and the projection of the world point *X*."""
+    q = P @ np.append(X, 1.0)
+    return float(np.hypot(*(q[:2] / q[2] - point)))
+
+
+def camera_residuals(observations: Observations, states: dict[str, CamCalibState]) -> dict[str, float]:
+    """How far each camera's observations of a marker lie from the point triangulated from all
+    cameras: the median reprojection error (undistorted pixels) over the moments three or more
+    cameras saw it. Two cameras alone cannot tell which of them is off, so a camera never in
+    such a moment is absent."""
+    errors: dict[str, list[float]] = {}
+    for sightings in observations.values():
+        seen: dict[str, tuple[float, float]] = {}
+        for cam_id, xy in sightings:
+            seen.setdefault(cam_id, xy)
+        if len(seen) < 3:
+            continue
+        points = [_undistort_pts(np.array([xy]), states[c])[0] for c, xy in seen.items()]
+        projections = [_proj_matrix(states[c]) for c in seen]
+        X = triangulate_undistorted(points, projections)
+        if X is None:
+            continue
+        for cam_id, point, P in zip(seen, points, projections):
+            errors.setdefault(cam_id, []).append(reprojection_error(X, point, P))
+    return {cam_id: float(np.median(v)) for cam_id, v in errors.items()}
 
 
 def marker_track(observations: Observations, states: dict[str, CamCalibState]) -> tuple[np.ndarray, np.ndarray]:
@@ -120,14 +178,16 @@ class BoneFit:
 
 def fit_bones(times: np.ndarray, points: np.ndarray, pose: BodyPose, joints: list[str] | None = None) -> list[BoneFit]:
     """For every candidate bone, the marker's track in the bone's frame. Best (least spread) first."""
-    frames = [(t, X, pose.joint_frames(t)) for t, X in zip(times, points)]
+    inverse = getattr(pose, "inverse_frames", None) or (
+        lambda t: None if (F := pose.joint_frames(t)) is None else {n: np.linalg.inv(M) for n, M in F.items()})
+    frames = [(t, X, inverse(t)) for t, X in zip(times, points)]
     frames = [(t, X, F) for t, X, F in frames if F is not None]
     if len(frames) < 3:
         return []
     names = joints or sorted(frames[0][2])
     fits = []
     for name in names:
-        local = np.array([(np.linalg.inv(F[name]) @ np.append(X, 1.0))[:3] for _, X, F in frames if name in F])
+        local = np.array([(F[name] @ np.append(X, 1.0))[:3] for _, X, F in frames if name in F])
         if len(local) < 3:
             continue
         mean = local.mean(axis=0)

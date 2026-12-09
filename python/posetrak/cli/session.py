@@ -12,6 +12,8 @@ from pathlib import Path
 
 import click
 
+from posetrak.cli._calibration import consent_options, give_capture
+from posetrak.db.calibrations import calibration_name
 from posetrak.db.db import (
     add_capture_video,
     add_session_camera,
@@ -22,7 +24,7 @@ from posetrak.db.db import (
     open_session,
     resolve_id_prefix,
     seed_bundled_defaults,
-    set_capture_extrinsics,
+    update_mocap_session,
 )
 from posetrak.db.import_extrinsics import import_extrinsics
 from posetrak.db.import_session_yaml import import_session_yaml
@@ -192,6 +194,26 @@ def session_show(obj: dict, session_id: str) -> None:
         {"id": row[0], "recorded_at": row[1], "location": row[2] or "", "notes": row[3] or ""},
         json_mode=obj["json_mode"],
     )
+
+
+@session_group.command("edit")
+@click.argument("session_id", metavar="ID_OR_PREFIX")
+@click.option("--location", default=None, metavar="S", help='"" clears the location.')
+@click.option("--notes", default=None, metavar="S", help='"" clears the notes.')
+@click.pass_obj
+def session_edit(obj: dict, session_id: str, location: str | None, notes: str | None) -> None:
+    """Change the location or notes of a mocap session."""
+    if location is None and notes is None:
+        raise click.UsageError("Give --location, --notes or both.")
+    conn = _open_session_required(obj)
+    try:
+        resolved = _resolve(conn, "mocap_sessions", session_id)
+        update_mocap_session(conn, resolved, location=location, notes=notes)
+    except (sqlite3.Error, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        conn.close()
+    click.echo(f"session_id: {resolved}")
 
 
 @session_group.command("import-yaml")
@@ -636,6 +658,8 @@ def capture_add_video(
             last_frame,
             fps,
         )
+    except ValueError as exc:  # an unresolved id, or an unsupported picture orientation
+        raise click.ClickException(str(exc)) from exc
     finally:
         conn.close()
 
@@ -718,6 +742,7 @@ def extrinsics_group() -> None:
 @click.option("--method", default="pose2sim", metavar="S")
 @click.option("--shot", default=None, metavar="UUID",
               help="captures.id to link after import (sets extrinsic_calibration_id)")
+@consent_options
 @click.pass_obj
 def extrinsics_import(
     obj: dict,
@@ -726,6 +751,7 @@ def extrinsics_import(
     camera_instance: tuple[str, ...],
     method: str,
     shot: str | None,
+    **consent: bool,
 ) -> None:
     """Import extrinsic calibration from a Pose2Sim TOML file."""
     cam_inst = _parse_camera_instances(camera_instance)
@@ -735,31 +761,32 @@ def extrinsics_import(
     registry = _open_registry(obj)
     conn = _open_session_required(obj)
     try:
-        session_id = _resolve(conn, "mocap_sessions", session)
-        result = import_extrinsics(
-            conn,
-            session_id,
-            Path(calib),
-            cam_inst,
-            registry=registry,
-            method=method or "pose2sim",
-        )
-        if shot:
-            shot_id = _resolve(conn, "captures", shot)
-            set_capture_extrinsics(conn, shot_id, result.extrinsic_calibration_id)
-    except Exception as exc:  # noqa: BLE001
-        conn.close()
-        registry.close()
-        raise click.ClickException(f"Error importing extrinsics: {exc}") from exc
+        # Resolved first, so that a mistyped capture stores nothing.
+        shot_id = _resolve(conn, "captures", shot) if shot else None
+        try:
+            session_id = _resolve(conn, "mocap_sessions", session)
+            result = import_extrinsics(
+                conn,
+                session_id,
+                Path(calib),
+                cam_inst,
+                registry=registry,
+                method=method or "pose2sim",
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise click.ClickException(f"Error importing extrinsics: {exc}") from exc
+
+        click.echo(f"extrinsic_calibration_id: {result.extrinsic_calibration_id}")
+        for cam_key, iid in result.camera_instance_ids.items():
+            click.echo(f"  {cam_key}  instance={iid}")
+        if result.skipped:
+            click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
+        if shot_id:
+            give_capture(conn, shot_id, result.extrinsic_calibration_id, stored=True, **consent)
+            click.echo(f"linked to capture {shot_id}")
     finally:
         conn.close()
         registry.close()
-
-    click.echo(f"extrinsic_calibration_id: {result.extrinsic_calibration_id}")
-    for cam_key, iid in result.camera_instance_ids.items():
-        click.echo(f"  {cam_key}  instance={iid}")
-    if result.skipped:
-        click.echo(f"  skipped: {', '.join(sorted(result.skipped))}")
 
 
 @extrinsics_group.command("list")
@@ -770,7 +797,10 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
     """List extrinsic calibrations in a session database."""
     conn = _open_session_required(obj)
     try:
-        q = "SELECT id, session_id, calibrated_at, method FROM extrinsic_calibrations"
+        q = ("SELECT e.id, e.session_id, e.calibrated_at, e.method, "
+             "COALESCE(e.source_start_s, w.start_s), COALESCE(e.source_end_s, w.end_s), "
+             "w.extrinsic_calibration_id, e.name, e.source_capture_label FROM extrinsic_calibrations e "
+             "LEFT JOIN wand_extrinsic_candidates w ON w.extrinsic_calibration_id=e.id")
         params: list = []
         if session:
             q += " WHERE session_id = ?"
@@ -789,8 +819,12 @@ def extrinsics_list(obj: dict, session: str | None) -> None:
         return
 
     print_table(
-        [{"id": r[0], "session_id": r[1], "calibrated_at": r[2], "method": r[3] or ""} for r in rows],
-        columns=["id", "session_id", "calibrated_at", "method"],
+        [{"id": r[0], "session_id": r[1], "calibrated_at": r[2], "method": r[3] or "",
+          "solve_range": (f"[{r[4]:g}, {r[5]:g}) s" if r[4] is not None
+                          else "whole take" if r[6] is not None else ""),
+          "start_s": r[4], "end_s": r[5],
+          "name": calibration_name(r[3], r[2], r[7]), "calculated_from": r[8] or ""} for r in rows],
+        columns=["id", "session_id", "name", "method", "calculated_from", "solve_range"],
         json_mode=obj["json_mode"],
     )
 
@@ -856,7 +890,7 @@ def sync_list(obj: dict, shot: str | None) -> None:
     """List sync configs in a session database."""
     conn = _open_session_required(obj)
     try:
-        q = "SELECT id, shot_id FROM sync_configs"
+        q = "SELECT id, shot_id, name FROM sync_configs"
         params: list = []
         if shot:
             q += " WHERE shot_id = ?"
@@ -874,7 +908,24 @@ def sync_list(obj: dict, shot: str | None) -> None:
         return
 
     print_table(
-        [{"id": r[0], "shot_id": r[1]} for r in rows],
-        columns=["id", "shot_id"],
+        [{"id": r[0], "shot_id": r[1], "name": r[2]} for r in rows],
+        columns=["id", "shot_id", "name"],
         json_mode=obj["json_mode"],
     )
+
+
+@sync_group.command("rename")
+@click.argument("config")
+@click.argument("name")
+@click.pass_obj
+def sync_rename(obj: dict, config: str, name: str) -> None:
+    """Give sync config CONFIG (id, name or id prefix) the name NAME; an empty NAME clears it."""
+    from posetrak.db.run_names import rename
+
+    conn = _open_session_required(obj)
+    try:
+        rename(conn, "sync_configs", resolve_id_prefix(conn, "sync_configs", config), name)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        conn.close()

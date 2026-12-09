@@ -39,7 +39,7 @@ FHD_240 = ModeSpec("m3", "FHD 240 linear", 1920, 1080, 240, {"lens": "linear"})
 NO_LENS = ModeSpec("m4", "4K 120", 3840, 2160, 120, {})
 MODES = (UHD_120_LINEAR, UHD_120_SUPER, FHD_240, NO_LENS)
 
-SERIAL = "C3531325084609"
+SERIAL = "C0000000019001"
 
 
 def facts(width=3840, height=2160, fps=119.88, lens="Linear", serial=SERIAL, model="HERO13 Black") -> VideoFacts:
@@ -160,7 +160,7 @@ def test_the_camera_is_found_by_the_serial_number(registry) -> None:
 def test_a_camera_linked_before_its_serial_was_recorded_is_found_too(registry) -> None:
     reg, model = registry
     create_camera_instance(reg, model, label="gopro13_01")
-    link_gopro(reg, find_camera(reg, "gopro13_01"), "4609")
+    link_gopro(reg, find_camera(reg, "gopro13_01"), "9001")
     assert match_registry(reg, facts()).label == "gopro13_01"
 
 

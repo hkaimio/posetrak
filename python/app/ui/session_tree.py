@@ -20,8 +20,12 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
 )
 
+from app.ui.delete_dialog import confirm_and_delete, report_failure
+from posetrak.db.capture_status import tree_label
+from posetrak.db.deletion import DeletionRefused, Kind, delete
+from posetrak.db.run_names import rename, tracking_run_names
 from posetrak.db.run_status import INTERRUPTED, display_status
-from posetrak.db.seg_revisions import delete_run as delete_seg_run_masks
+from posetrak.db.seg_revisions import rename_segmentation
 
 _KIND = Qt.ItemDataRole.UserRole
 _ID   = Qt.ItemDataRole.UserRole + 1
@@ -54,6 +58,9 @@ class SessionTreeWidget(QTreeWidget):
     object_track_selected          = Signal(str)  # sequence_id (marker-based-mocap object)
     tracking_run_selected          = Signal(str)  # tracking_run_id
     selection_changed              = Signal(str, str)  # kind.value, item_id
+    calibrate_requested            = Signal(str)  # sequence_id of a person or object ("Calibrate markers…")
+    mask_from_pose_requested       = Signal(str)  # sequence_id ("Make a mask from the tracked pose…")
+    selection_lost                 = Signal()  # a rebuild no longer found the selected item
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -61,6 +68,8 @@ class SessionTreeWidget(QTreeWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._on_context_menu)
         self.currentItemChanged.connect(self._on_item_changed)
+        self.itemClicked.connect(self._on_item_clicked)
+        self._kept_over_reload = False  # the current item's panel may be older than the tree
         self._conn: sqlite3.Connection | None = None
         self._filter = ""
 
@@ -69,6 +78,7 @@ class SessionTreeWidget(QTreeWidget):
     # ------------------------------------------------------------------
 
     def load(self, conn: sqlite3.Connection) -> None:
+        self.clear()  # nothing of the previous session stays selected
         self._conn = conn
         self.reload()
 
@@ -77,13 +87,19 @@ class SessionTreeWidget(QTreeWidget):
         self.clear()
 
     def reload(self) -> None:
-        self.clear()
-        if self._conn is None:
-            return
+        """Rebuild the items. The current item stays current without being announced as a new selection;
+        the next click on it announces it, so that its panel can be brought up to date."""
         selected_id = self._current_id()
-        self._populate()
-        self.set_filter(self._filter)
-        self._restore_selection(selected_id)
+        blocked = self.blockSignals(True)
+        self.clear()
+        if self._conn is not None:
+            self._populate()
+            self.set_filter(self._filter)
+            self._restore_selection(selected_id)
+        self.blockSignals(blocked)
+        self._kept_over_reload = self.currentItem() is not None
+        if selected_id is not None and not self._kept_over_reload:
+            self.selection_lost.emit()
 
     def set_filter(self, text: str) -> None:
         """Show only the items whose label or id contains *text* (case-insensitive), their ancestors and, for a
@@ -106,6 +122,36 @@ class SessionTreeWidget(QTreeWidget):
             visit(self.topLevelItem(i), False)
 
     # ------------------------------------------------------------------
+    # Mouse: a right click only opens the context menu. The base class would also make the item
+    # current, which loads its panel.
+    # ------------------------------------------------------------------
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.RightButton:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if not event.buttons() & Qt.MouseButton.RightButton:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.RightButton:
+            super().mouseReleaseEvent(event)
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        # With no current item the base class makes the first one current when the focus arrives. After a
+        # menu or a dialog that must not load a panel; moving there with the keyboard does.
+        if event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+            super().focusInEvent(event)
+            return
+        had_current = self.currentItem() is not None
+        blocked = self.blockSignals(True)
+        super().focusInEvent(event)
+        self.blockSignals(blocked)
+        if not had_current and self.currentItem() is not None:
+            self._kept_over_reload = True  # a click on it shows its panel
+
+    # ------------------------------------------------------------------
     # Private — population
     # ------------------------------------------------------------------
 
@@ -126,14 +172,10 @@ class SessionTreeWidget(QTreeWidget):
 
         for cap in captures:
             label = cap["label"] or f"Capture {cap['capture_number']}"
-            has_sync = conn.execute(
-                "SELECT COUNT(*) FROM sync_configs WHERE shot_id = ?",
-                (cap["id"],),
-            ).fetchone()[0] > 0
-            sync_indicator = "  ✓" if has_sync else "  (no sync)"
-            cap_item = _make_item(ItemKind.CAPTURE, cap["id"], label + sync_indicator)
-            if not has_sync:
-                _grey(cap_item)
+            state = tree_label(conn, cap["id"])
+            separator = "  " if state == "✓" else "  · "
+            cap_item = _make_item(ItemKind.CAPTURE, cap["id"], label + separator + state)
+            cap_item.setToolTip(0, cap_item.text(0))  # the state of a long name is cut off
             self._add_capture_children(cap_item, cap["id"])
             self.addTopLevelItem(cap_item)
             cap_item.setExpanded(True)
@@ -211,13 +253,13 @@ class SessionTreeWidget(QTreeWidget):
     def _load_detection_runs(self, capture_id: str, trial_id: str | None):
         if trial_id is None:
             return self._conn.execute(
-                "SELECT id, detector_model, status, created_at "
+                "SELECT id, name, detector_model, status, created_at, time_start_s, time_end_s "
                 "FROM detection_runs "
                 "WHERE shot_id = ? AND trial_id IS NULL ORDER BY created_at",
                 (capture_id,),
             ).fetchall()
         return self._conn.execute(
-            "SELECT id, detector_model, status, created_at "
+            "SELECT id, name, detector_model, status, created_at, time_start_s, time_end_s "
             "FROM detection_runs "
             "WHERE shot_id = ? AND trial_id = ? ORDER BY created_at",
             (capture_id, trial_id),
@@ -226,10 +268,11 @@ class SessionTreeWidget(QTreeWidget):
     def _make_detection_run_item(self, dr) -> QTreeWidgetItem:
         ts = _fmt_ts(dr["created_at"])
         status = display_status(self._conn, "detection_runs", dr["id"], dr["status"])
-        label = f"Detection [{dr['detector_model']}]  {ts}"
+        label = f"{dr['name'] or 'Detection'}  {dr['time_start_s']:.1f}\u2013{dr['time_end_s']:.1f} s  {ts[:10]}"
         if status != "complete":
             label += f"  ({status})"
         item = _make_item(ItemKind.DETECTION_RUN, dr["id"], label)
+        item.setToolTip(0, f"Detector {dr['detector_model']}\nRun {ts}\n{dr['id']}")
         if status in ("failed", INTERRUPTED):
             _grey(item)
         item.setExpanded(True)
@@ -289,9 +332,10 @@ class SessionTreeWidget(QTreeWidget):
             "WHERE tr.observation_sequence_id = ? ORDER BY tr.ran_at",
             (sequence_id,),
         ).fetchall()
+        names = tracking_run_names(self._conn, [run["id"] for run in runs])
         for run in runs:
             status = display_status(self._conn, "tracking_runs", run["id"], run["status"])
-            label = tracking_run_label(run["id"], run["name"], run["skel_name"], run["ran_at"], status)
+            label = tracking_run_label(run["id"], names[run["id"]], run["skel_name"], run["ran_at"], status)
             item = _make_item(ItemKind.TRACKING_RUN, run["id"], label)
             item.setToolTip(0, "\n".join(x for x in (run["name"], run["id"], run["notes"], run["failure"]) if x))
             if status != "complete":
@@ -305,6 +349,7 @@ class SessionTreeWidget(QTreeWidget):
     def _on_item_changed(self, current: QTreeWidgetItem, _prev) -> None:
         if current is None:
             return
+        self._kept_over_reload = False
         kind = current.data(0, _KIND)
         if not isinstance(kind, ItemKind):
             kind = ItemKind(kind)
@@ -324,6 +369,11 @@ class SessionTreeWidget(QTreeWidget):
         elif kind == ItemKind.TRACKING_RUN:
             self.tracking_run_selected.emit(item_id)
         self.selection_changed.emit(kind.value, item_id)
+
+    def _on_item_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        # A click that changes the current item has already announced it.
+        if self._kept_over_reload:
+            self._on_item_changed(item, item)
 
     def _current_id(self) -> str | None:
         item = self.currentItem()
@@ -352,11 +402,12 @@ class SessionTreeWidget(QTreeWidget):
         if not isinstance(kind, ItemKind):
             kind = ItemKind(kind)
         item_id: str = item.data(0, _ID)
+        if kind == ItemKind.SEGMENTATION_GROUP:
+            return  # a folder, with nothing to do on it
         menu = QMenu(self)
         {
             ItemKind.CAPTURE:            self._capture_menu,
             ItemKind.TRIAL:              self._trial_menu,
-            ItemKind.SEGMENTATION_GROUP: self._segmentation_group_menu,
             ItemKind.SEGMENTATION_RUN:   self._segmentation_run_menu,
             ItemKind.DETECTION_RUN:      self._detection_run_menu,
             ItemKind.PERSON_TRACK:       self._person_track_menu,
@@ -366,26 +417,18 @@ class SessionTreeWidget(QTreeWidget):
         menu.exec(self.viewport().mapToGlobal(pos))
 
     def _capture_menu(self, menu: QMenu, capture_id: str) -> None:
-        menu.addAction("New trial…").setEnabled(False)
-        menu.addAction("Set up sync…").setEnabled(False)
-        menu.addAction("Import extrinsics…").setEnabled(False)
-        menu.addSeparator()
         menu.addAction("Delete capture").triggered.connect(
-            lambda: self._delete_capture(capture_id)
+            lambda: self._delete(Kind.CAPTURE, capture_id)
         )
 
     def _trial_menu(self, menu: QMenu, trial_id: str) -> None:
-        menu.addAction("Run detection…").setEnabled(False)
         menu.addAction("Rename…").triggered.connect(
             lambda: self._rename_trial(trial_id)
         )
         menu.addSeparator()
         menu.addAction("Delete trial").triggered.connect(
-            lambda: self._confirm_delete("trials", trial_id)
+            lambda: self._delete(Kind.TRIAL, trial_id)
         )
-
-    def _segmentation_group_menu(self, menu: QMenu, capture_id: str) -> None:
-        menu.addAction("New segmentation…").setEnabled(False)
 
     def _segmentation_run_menu(self, menu: QMenu, seg_run_id: str) -> None:
         menu.addAction("Open / Continue…").triggered.connect(
@@ -400,41 +443,51 @@ class SessionTreeWidget(QTreeWidget):
         )
 
     def _detection_run_menu(self, menu: QMenu, run_id: str) -> None:
-        menu.addAction("Finalise → person tracks…").setEnabled(False)
+        menu.addAction("Rename…").triggered.connect(lambda: self._rename_detection_run(run_id))
+        menu.addAction("Copy run id").triggered.connect(lambda: QApplication.clipboard().setText(run_id))
         menu.addSeparator()
         menu.addAction("Delete run").triggered.connect(
-            lambda: self._confirm_delete("detection_runs", run_id)
+            lambda: self._delete(Kind.DETECTION_RUN, run_id)
         )
 
+    def _marker_job_actions(self, menu: QMenu, seq_id: str) -> None:
+        menu.addAction("Calibrate markers…").triggered.connect(lambda: self.calibrate_requested.emit(seq_id))
+        menu.addAction("Make a mask from the tracked pose…").triggered.connect(
+            lambda: self.mask_from_pose_requested.emit(seq_id))
+        menu.addSeparator()
+
     def _person_track_menu(self, menu: QMenu, seq_id: str) -> None:
-        menu.addAction("Run tracker…").setEnabled(False)
         menu.addAction("Rename…").triggered.connect(
             lambda: self._rename_person(seq_id)
         )
-        menu.addSeparator()
+        self._marker_job_actions(menu, seq_id)
         menu.addAction("Delete person").triggered.connect(
-            lambda: self._confirm_delete("pose_observation_sequences", seq_id)
+            lambda: self._delete(Kind.SEQUENCE, seq_id)
         )
 
     def _object_track_menu(self, menu: QMenu, seq_id: str) -> None:
         # No rename here -- an object sequence's display name comes from
         # its capture_objects row (renamed via CaptureObjectsSection), not
         # the sequence itself.
-        menu.addAction("Run tracker…").setEnabled(False)
-        menu.addSeparator()
+        self._marker_job_actions(menu, seq_id)
         menu.addAction("Delete object sequence").triggered.connect(
-            lambda: self._confirm_delete("pose_observation_sequences", seq_id)
+            lambda: self._delete(Kind.SEQUENCE, seq_id)
         )
+
+    def _rename_detection_run(self, run_id: str) -> None:
+        current = self._conn.execute("SELECT name FROM detection_runs WHERE id = ?", (run_id,)).fetchone()
+        name, ok = QInputDialog.getText(self, "Rename detection run", "Run name (empty clears it):",
+                                        text=(current["name"] if current and current["name"] else ""))
+        if ok:
+            rename(self._conn, "detection_runs", run_id, name)
+            self.reload()
 
     def _tracking_run_menu(self, menu: QMenu, run_id: str) -> None:
         menu.addAction("Rename…").triggered.connect(lambda: self._rename_tracking_run(run_id))
         menu.addAction("Copy run id").triggered.connect(lambda: QApplication.clipboard().setText(run_id))
         menu.addSeparator()
-        menu.addAction("View results…").setEnabled(False)
-        menu.addAction("Export BVH…").setEnabled(False)
-        menu.addSeparator()
         menu.addAction("Delete run").triggered.connect(
-            lambda: self._confirm_delete("tracking_runs", run_id)
+            lambda: self._delete(Kind.TRACKING_RUN, run_id)
         )
 
     # ------------------------------------------------------------------
@@ -488,10 +541,7 @@ class SessionTreeWidget(QTreeWidget):
         )
         if not ok:
             return
-        self._conn.execute(
-            "UPDATE seg_quality_runs SET name = ? WHERE id = ?", (name.strip(), seg_run_id)
-        )
-        self._conn.commit()
+        rename_segmentation(self._conn, seg_run_id, name)
         self.reload()
 
     # ------------------------------------------------------------------
@@ -518,85 +568,17 @@ class SessionTreeWidget(QTreeWidget):
             "will no longer be selectable or continuable afterwards.",
         ):
             return
-        with self._conn:
-            delete_seg_run_masks(self._conn, seg_run_id)
-            self._conn.execute(
-                "DELETE FROM keypoint_obs_quality WHERE seg_run_id = ?", (seg_run_id,)
-            )
-            self._conn.execute("DELETE FROM seg_quality_runs WHERE id = ?", (seg_run_id,))
+        try:
+            delete(self._conn, Kind.SEGMENTATION, seg_run_id)
+        except (DeletionRefused, sqlite3.Error) as error:
+            report_failure(self, error)
+            return
         self.reload()
 
-    def _confirm_delete(self, table: str, item_id: str) -> None:
-        if not _ask_delete(self):
-            return
-        with self._conn:
-            self._conn.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
-        self.reload()
-
-    def _delete_capture(self, capture_id: str) -> None:
-        if not _ask_delete(self, "Delete this capture and all its data?"):
-            return
-        conn = self._conn
-        # Manual cascade (no ON DELETE CASCADE in schema)
-        with conn:
-            seq_ids = [
-                r[0] for r in conn.execute(
-                    "SELECT id FROM pose_observation_sequences WHERE shot_id = ?",
-                    (capture_id,),
-                )
-            ]
-            for sid in seq_ids:
-                conn.execute("DELETE FROM tracking_results WHERE run_id IN "
-                             "(SELECT id FROM tracking_runs WHERE observation_sequence_id = ?)", (sid,))
-                conn.execute("DELETE FROM tracking_obs_results WHERE run_id IN "
-                             "(SELECT id FROM tracking_runs WHERE observation_sequence_id = ?)", (sid,))
-                conn.execute("DELETE FROM tracking_runs WHERE observation_sequence_id = ?", (sid,))
-                conn.execute("DELETE FROM sequence_persons WHERE sequence_id = ?", (sid,))
-                conn.execute("DELETE FROM pose_observations WHERE sequence_id = ?", (sid,))
-            conn.execute(
-                "DELETE FROM pose_observation_sequences WHERE shot_id = ?", (capture_id,)
-            )
-            dr_ids = [
-                r[0] for r in conn.execute(
-                    "SELECT id FROM detection_runs WHERE shot_id = ?", (capture_id,)
-                )
-            ]
-            for did in dr_ids:
-                conn.execute(
-                    "DELETE FROM detection_keypoints WHERE detection_run_id = ?", (did,)
-                )
-                conn.execute(
-                    "DELETE FROM person_detections WHERE detection_run_id = ?", (did,)
-                )
-                conn.execute(
-                    "DELETE FROM person_tracks WHERE detection_run_id = ?", (did,)
-                )
-            conn.execute("DELETE FROM detection_runs WHERE shot_id = ?", (capture_id,))
-            seg_ids = [
-                r[0] for r in conn.execute(
-                    "SELECT id FROM seg_quality_runs WHERE shot_id = ?", (capture_id,)
-                )
-            ]
-            for seg_id in seg_ids:
-                delete_seg_run_masks(conn, seg_id)
-                conn.execute(
-                    "DELETE FROM keypoint_obs_quality WHERE seg_run_id = ?", (seg_id,)
-                )
-            conn.execute("DELETE FROM seg_quality_runs WHERE shot_id = ?", (capture_id,))
-            conn.execute("DELETE FROM trials WHERE capture_id = ?", (capture_id,))
-            conn.execute(
-                "DELETE FROM sync_points WHERE sync_config_id IN "
-                "(SELECT id FROM sync_configs WHERE shot_id = ?)", (capture_id,)
-            )
-            conn.execute("DELETE FROM sync_configs WHERE shot_id = ?", (capture_id,))
-            conn.execute(
-                "DELETE FROM sync_anchor_observations WHERE shot_video_id IN "
-                "(SELECT id FROM capture_videos WHERE shot_id = ?)", (capture_id,)
-            )
-            conn.execute("DELETE FROM sync_anchors WHERE shot_id = ?", (capture_id,))
-            conn.execute("DELETE FROM capture_videos WHERE shot_id = ?", (capture_id,))
-            conn.execute("DELETE FROM captures WHERE id = ?", (capture_id,))
-        self.reload()
+    def _delete(self, kind: Kind, item_id: str) -> None:
+        name = next((i.text(0).strip() for i in _iter_items(self) if i.data(0, _ID) == item_id), item_id)
+        if confirm_and_delete(self, self._conn, kind, item_id, name):
+            self.reload()
 
 
 # ---------------------------------------------------------------------------

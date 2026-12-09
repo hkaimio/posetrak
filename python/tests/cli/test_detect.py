@@ -554,9 +554,12 @@ class TestDetectRunModels:
         mock_create.return_value = self._estimator()
         mock_pipeline_cls.return_value.cameras = ["cam"]
         mock_pipeline_cls.return_value.run.return_value = PipelineResult(detection_run_id="run-2")
+        from app.pose.finalise import FinaliseResult
+
         finalised = []
         monkeypatch.setattr("app.pose.finalise.finalise_from_source_run",
-                            lambda session, run, src, model, **kw: finalised.append((run, src, model)) or ["seq"])
+                            lambda session, run, src, model, **kw: finalised.append((run, src, model))
+                            or FinaliseResult(["seq"], {}))
 
         result = self._run(seeded_session_db_path, capture_id, sync_id, "--pose-model", "rtmpose-l-133kp",
                            "--from-run", source[:8])
@@ -717,6 +720,52 @@ def _last_run(session_path: Path) -> sqlite3.Row:
     row = conn.execute("SELECT * FROM detection_runs ORDER BY created_at DESC LIMIT 1").fetchone()
     conn.close()
     return row
+
+
+class TestDetectCheck:
+    """``detect check`` on the faked frames of a marker run."""
+
+    def _check(self, session_path: Path, *args: str) -> list[dict]:
+        with patch("posetrak.detection.marker_pipeline.iter_frames", _dot_frames):
+            result = _invoke(["--json", "detect", "check", "--camera", "cam1", "--time", "0.5", *args], session_path)
+        assert result.exit_code == 0, result.output
+        return [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
+
+    def test_candidates_rejections_and_a_point(
+        self, seeded_session_db_path: Path, capture_id: str, sync_id: str
+    ) -> None:
+        where = ("--capture", capture_id, "--sync", sync_id, "--start", "0", "--end", "1")
+
+        (blob,) = self._check(seeded_session_db_path, *where)
+        assert (round(blob["x"]), round(blob["y"]), blob["rejected"]) == (50, 60, "")
+        (blob,) = self._check(seeded_session_db_path, *where, "--dot-min-area-by-camera", "cam1=200")
+        assert blob["rejected"] != ""
+        (why,) = self._check(seeded_session_db_path, *where, "--point", "50,60", "--dot-threshold", "252")
+        assert why["reason"] == "below_threshold"
+        assert why["passes"] == [{"threshold": 247}]
+
+    def test_compare_counts_the_labelled_dots_of_a_run(
+        self, seeded_session_db_path: Path, capture_id: str, sync_id: str
+    ) -> None:
+        from posetrak.markers.review import Edit, add_edit
+
+        assert _run_markers(seeded_session_db_path, capture_id, sync_id, "--type", "dots", "--dots-camera",
+                            "cam1", "--dot-threshold", "200").exit_code == 0
+        run = _last_run(seeded_session_db_path)
+        conn = sqlite3.connect(str(seeded_session_db_path))
+        conn.row_factory = sqlite3.Row
+        camera = json.loads(run["config_json"])["dot_detection"]["cameras"][0]
+        conn.execute("INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s) VALUES ('t',?,'t',0,1)",
+                     (capture_id,))
+        add_edit(conn, "t", run["id"], Edit(camera, 0, "assign", "hilt"))
+        conn.close()
+
+        *_, total = self._check(seeded_session_db_path, "--compare-run", run["id"])
+        assert (total["kept"], total["lost"], total["added"]) == (1, 0, 0)
+        *_, compared, total = self._check(seeded_session_db_path, "--compare-run", run["id"],
+                                          "--dot-threshold", "252")
+        assert (total["kept"], total["lost"]) == (0, 1)
+        assert compared["lost"][0]["reason"] == "below_threshold"
 
 
 class TestDetectRunMarkers:

@@ -71,12 +71,22 @@ def main() -> None:
         raise ValueError("no sync_configs row found for this capture")
     sync_id = sync_row["id"]
 
-    sp_rows = conn.execute(
-        "SELECT sp.shot_video_id, sp.video_frame, sp.timestamp_s, cv.actual_fps, cv.file_path "
-        "FROM sync_points sp JOIN capture_videos cv ON cv.id = sp.shot_video_id "
-        "WHERE sp.sync_config_id = ? AND cv.camera_instance_id = ? AND cv.shot_id = ?",
-        (sync_id, args.camera_instance_id, args.shot_id),
-    ).fetchall()
+    from posetrak.db.sync_repository import SyncConfigRepository
+    legacy_timing = SyncConfigRepository(conn).load_legacy(
+        sync_id,
+        consumer='Dot prototype decoder',
+    )
+    sp_rows = legacy_timing.records(
+        (
+            ('shot_video_id', 'shot_video_id'),
+            ('video_frame', 'video_frame'),
+            ('timestamp_s', 'timestamp_s'),
+            ('actual_fps', 'actual_fps'),
+            ('file_path', 'file_path'),
+        ),
+        video_camera_id=args.camera_instance_id,
+        capture_id=args.shot_id,
+    )
     if not sp_rows:
         raise ValueError("no sync_points for this camera")
     svid = sp_rows[0]["shot_video_id"]

@@ -77,6 +77,26 @@ alternatives:
   suppress. On the same capture it raised recall (about 65% to 76%) and
   precision (about 50% to 77%) together.
 
+  A bright background alone does not veto: a dot in front of a lamp or a
+  window sits on a bright background while the subject covers it. The veto
+  applies only where the frame still shows what is bright in the background:
+  of the background pixels at or above the veto level (``blacklist_frac`` of
+  the candidate's peak) within twice ``blacklist_radius_px``, at least half
+  must be that bright in the frame too. A fixed glint or lamp passes that; a
+  subject in front of one does not, and its dots are kept. The shape of the
+  bright background cannot tell the two apart: a large lamp is no dot, yet
+  thresholded near the dot level it yields many small pieces, and requiring a
+  dot-shaped blob in the background left several times as many candidates,
+  much of them fixed spots. ``blacklist_unchanged=False`` vetoes on any bright
+  background pixel instead, which loses dots in front of bright background;
+  runs recorded without the setting were made that way.
+
+  A subject standing still through most of the samples would put their own
+  markers into that background. Given the subject's segmentation masks,
+  `compute_background()` builds it from the unmasked samples only; the veto
+  itself still applies on the subject, because a mask can be wrong and a
+  static source behind the subject must stay vetoed.
+
   ``threshold`` should be set per camera in this mode. Different sensors'
   tone mapping caps a real marker's peak brightness at very different
   levels even with identical markers and lighting (one camera's markers
@@ -146,6 +166,55 @@ class BlobCandidate:
     tracklet_id: int = -1
 
 
+@dataclass
+class RejectedBlob:
+    """A blob above the threshold that `detect_blobs()` did not accept, and the test it failed."""
+    cx: float
+    cy: float
+    area: float                # contour area, px
+    compactness: float
+    major_axis_px: float       # minimum-area rectangle
+    minor_axis_px: float
+    reason: str                # too_small | too_large | shape | saturation | background
+    value: float               # saturation: mean saturation; background: background peak / live peak;
+                               # otherwise the contour area
+    contour: np.ndarray        # (n, 1, 2) pixels
+
+
+def _classify(c, min_area: float, max_area: float, min_compactness: float, max_streak_length_px: float):
+    """(reason, area, compactness, rect, major, minor, dir_x, dir_y) of a contour; *reason* is None
+    for a round dot or a motion-blur streak.
+
+    Shape is classified BEFORE any area-based rejection (see module docstring): a long, thin
+    streak's raw pixel area scales with its length, so bounding it by the round-dot-sized
+    max_area conflates "long" with "big" -- area only ever gates the round-dot path.
+    """
+    area = cv2.contourArea(c)
+    perimeter = cv2.arcLength(c, True)
+    rect = cv2.minAreaRect(c)
+    rect_major, rect_minor = max(rect[1]), min(rect[1])
+    compactness = 4 * np.pi * area / (perimeter * perimeter) if perimeter > 0 else 0.0
+    if area < 1.0 or perimeter <= 0:      # one or two pixels: no shape to judge, whatever min_area says
+        return "too_small", area, compactness, rect, rect_major, rect_minor, 0.0, 0.0
+    if compactness >= min_compactness and min_area <= area <= max_area:
+        diameter = 2.0 * np.sqrt(area / np.pi)
+        return None, area, compactness, rect, diameter, diameter, 0.0, 0.0
+    min_diameter, max_diameter = 2.0 * np.sqrt(np.array([min_area, max_area]) / np.pi)
+    if min_diameter <= rect_minor <= max_diameter and rect_major <= max_streak_length_px:
+        return (None, area, compactness, rect, rect_major, rect_minor, *_streak_direction(rect))
+    reason = "too_small" if area < min_area else "too_large" if area > max_area else "shape"
+    return reason, area, compactness, rect, rect_major, rect_minor, 0.0, 0.0
+
+
+def _still_bright(gray: np.ndarray, background: np.ndarray, x: int, y: int, radius: int, level: float) -> bool:
+    """Whether at least half of the background pixels at or above *level*, in the square of
+    half-width ``2 * radius`` at (*x*, *y*), are that bright in the frame too."""
+    half = 2 * radius
+    window = (slice(max(0, y - half), y + half + 1), slice(max(0, x - half), x + half + 1))
+    bright = background[window] >= level
+    return bool(bright.any()) and 2 * int((gray[window][bright] >= level).sum()) >= int(bright.sum())
+
+
 def detect_blobs(
     gray: np.ndarray,
     *,
@@ -158,8 +227,10 @@ def detect_blobs(
     background_mode: str = "subtract",
     blacklist_frac: float = 0.7,
     blacklist_radius_px: int = 6,
+    blacklist_unchanged: bool = True,
     bgr: np.ndarray | None = None,
     max_saturation: float = 255.0,
+    rejected: list[RejectedBlob] | None = None,
 ) -> list[BlobCandidate]:
     """Detect anonymous reflective-dot candidates in a grayscale frame.
 
@@ -205,8 +276,12 @@ def detect_blobs(
         contour, never on a blob that can span the whole subject. On real
         footage it recovers markers 'subtract' fuses away, with both better
         recall and better precision.
-    blacklist_frac, blacklist_radius_px:
-        Only used when `background_mode='blacklist'`. See above.
+    blacklist_frac, blacklist_radius_px, blacklist_unchanged:
+        Only used when `background_mode='blacklist'`. See above; *blacklist_unchanged* is the
+        module docstring's requirement that the bright background still be bright in the frame.
+    rejected:
+        A list to append every blob to that passed the threshold but not a later test, with
+        that test. Does not change what is returned.
     bgr:
         The original color frame (same frame `gray` was derived from,
         before grayscale conversion), needed only for the `max_saturation`
@@ -223,37 +298,25 @@ def detect_blobs(
     mask_input = cv2.subtract(gray, background) if subtract_mode else gray
     _, mask = cv2.threshold(mask_input, threshold, 255, cv2.THRESH_BINARY)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    min_diameter = 2.0 * np.sqrt(min_area / np.pi)
-    max_diameter = 2.0 * np.sqrt(max_area / np.pi)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if bgr is not None and max_saturation < 255.0 else None
+    shape = (min_area, max_area, min_compactness, max_streak_length_px)
     out = []
     for c in contours:
-        area = cv2.contourArea(c)
-        if area < 1.0:
-            continue
-        perimeter = cv2.arcLength(c, True)
-        if perimeter <= 0:
-            continue
-        compactness = 4 * np.pi * area / (perimeter * perimeter)
-        rect = cv2.minAreaRect(c)
-        rw, rh = rect[1]
-        rect_major, rect_minor = max(rw, rh), min(rw, rh)
+        reason, area, compactness, rect, major_axis_px, minor_axis_px, dir_x, dir_y = _classify(c, *shape)
 
-        # Shape-classify BEFORE any area-based rejection (see module docstring):
-        # a long, thin streak's raw pixel area scales with its length, so bounding
-        # it by the round-dot-sized max_area conflates "long" with "big" -- area
-        # only ever gates the round-dot path below, never the streak path.
-        dir_x = dir_y = 0.0
-        if compactness >= min_compactness and min_area <= area <= max_area:
-            equiv_diameter = 2.0 * np.sqrt(area / np.pi)
-            major_axis_px = minor_axis_px = equiv_diameter
-        elif min_diameter <= rect_minor <= max_diameter and rect_major <= max_streak_length_px:
-            major_axis_px, minor_axis_px = rect_major, rect_minor
-            dir_x, dir_y = _streak_direction(rect)
-        else:
+        def reject(why: str, value: float) -> None:
+            if rejected is not None:
+                px, py = c.reshape(-1, 2).mean(axis=0)
+                if (m := cv2.moments(c))["m00"] > 0:       # the centroid an accepted candidate would have
+                    px, py = m["m10"] / m["m00"], m["m01"] / m["m00"]
+                rejected.append(RejectedBlob(float(px), float(py), area, compactness, max(rect[1]), min(rect[1]),
+                                             why, float(value), c))
+
+        if reason is not None:
+            reject(reason, area)
             continue
 
-        if hsv is not None and max_saturation < 255.0:
+        if hsv is not None:
             x, y, w, h = cv2.boundingRect(c)
             local_mask = np.zeros((h, w), dtype=np.uint8)
             cv2.drawContours(local_mask, [c - [x, y]], -1, 255, thickness=cv2.FILLED)
@@ -267,7 +330,8 @@ def detect_blobs(
             sel = eroded_mask == 255
             if not sel.any():
                 sel = local_mask == 255
-            if sel.any() and float(hsv[y:y + h, x:x + w, 1][sel].mean()) > max_saturation:
+            if sel.any() and (saturation := float(hsv[y:y + h, x:x + w, 1][sel].mean())) > max_saturation:
+                reject("saturation", saturation)
                 continue
 
         m = cv2.moments(c)
@@ -289,7 +353,10 @@ def detect_blobs(
             bx0, bx1 = max(0, cx_i - r), min(gray.shape[1], cx_i + r + 1)
             bg_peak = int(background[by0:by1, bx0:bx1].max())
             live_peak = int(gray[by0:by1, bx0:bx1].max())
-            if bg_peak >= blacklist_frac * live_peak:
+            level = blacklist_frac * live_peak
+            if bg_peak >= level and (not blacklist_unchanged
+                                     or _still_bright(gray, background, cx_i, cy_i, r, level)):
+                reject("background", bg_peak / max(live_peak, 1))
                 continue
 
         out.append(BlobCandidate(cx, cy, area, compactness, (x, y, w, h),
@@ -299,6 +366,7 @@ def detect_blobs(
 
 def compute_background(
     frames: list[np.ndarray],
+    covered: list[np.ndarray | None] | None = None,
 ) -> np.ndarray:
     """Per-camera median background frame from a list of sampled grayscale
     frames -- pass `detect_blobs()`'s own `background` parameter. Sample
@@ -308,8 +376,30 @@ def compute_background(
     Median (not mean): robust to the object actually being at a given pixel
     in a minority of the samples, the standard reason a median is preferred
     for background estimation.
+
+    *covered*, when given, holds per frame a boolean image of the pixels the
+    subject hides in it (None: nothing hidden). A pixel's median is then taken
+    over the frames that show what is behind the subject, so that a subject
+    standing still does not turn its own markers into "background". A pixel
+    hidden in every frame has no background: it is 0, which vetoes nothing in
+    'blacklist' mode and leaves plain brightness thresholding in 'subtract' mode.
     """
-    return np.median(np.stack(frames, axis=0), axis=0).astype(np.uint8)
+    if covered is None or all(c is None for c in covered):
+        return np.median(np.stack(frames, axis=0), axis=0).astype(np.uint8)
+    out = np.empty_like(frames[0])
+    for top in range(0, out.shape[0], 128):       # in bands, to bound the working memory
+        band = slice(top, top + 128)
+        stack = np.stack([f[band] for f in frames])
+        hidden = np.stack([np.zeros(stack.shape[1:], bool) if c is None else c[band] for c in covered])
+        shown = len(frames) - hidden.sum(axis=0)
+        stack[hidden] = 255                       # hidden samples sort behind every shown one
+        stack.sort(axis=0)
+        low = np.take_along_axis(stack, (np.maximum(shown - 1, 0) // 2)[None], axis=0)[0]
+        high = np.take_along_axis(stack, (shown // 2).clip(max=len(frames) - 1)[None], axis=0)[0]
+        median = ((low.astype(np.uint16) + high) // 2).astype(np.uint8)
+        median[shown == 0] = 0
+        out[band] = median
+    return out
 
 
 def _streak_direction(rect: tuple) -> tuple[float, float]:

@@ -40,7 +40,7 @@ from posetrak.db.db import (
 @pytest.fixture()
 def camera_id(registry_db: sqlite3.Connection) -> str:
     model = create_camera_model(registry_db, manufacturer="GoPro", model_name="Hero13 Black")
-    return create_camera_instance(registry_db, model, label="gopro-13_01", serial_number="C3501")
+    return create_camera_instance(registry_db, model, label="gopro-13_01", serial_number="C0000")
 
 
 @pytest.fixture()

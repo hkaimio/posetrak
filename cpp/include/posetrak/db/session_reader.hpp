@@ -8,7 +8,9 @@
 #include <posetrak/core/config.hpp>
 #include <posetrak/core/observation.hpp>
 #include <posetrak/core/skeleton.hpp>
+#include <posetrak/core/sync_job.hpp>
 #include <posetrak/db/blob_codec.hpp>
+#include <posetrak/db/sync_repository.hpp>
 
 #include <sqlite3.h>
 
@@ -77,6 +79,9 @@ struct UnlabeledCandidate {
     int camera_id;
     int frame_idx;
     double timestamp;
+    /// Timing support attached to this source frame by the run-pinned time map.
+    /// Empty for legacy timing without a support classification.
+    std::string timing_support_kind;
     Eigen::Vector2d position;            ///< Undistorted pixels, matches Observation::position
     Eigen::Vector2d position_distorted;  ///< Original distorted pixels, for diagnostics
     /// No per-candidate detector confidence exists in the underlying blob (unlike a
@@ -183,12 +188,79 @@ struct KeypointChoiceData {
     std::vector<KeypointChoiceRow> candidates;
 };
 
-/// @brief Reads tracking data from a per-session SQLite database
-///
-/// Opens the DB read-only and provides typed accessors for all data needed
-/// to run the tracker.
+enum class ObservationSource { Labelled, Body, Dots, KeypointCandidates };
+
+struct SharedTimeWindow {
+    double start_s, end_s;
+    bool contains(double time) const { return start_s <= time && time < end_s; }
+};
+
+struct ObservationQuery {
+    std::string sequence_id;
+    std::optional<int> person_id;
+    std::optional<std::string> subject_id;
+    ObservationSource source = ObservationSource::Labelled;
+    std::optional<SharedTimeWindow> shared_window;
+};
+
+struct TimingCount {
+    std::string camera_id, video_id;
+    TimingReason reason;
+    std::size_t input_frames;
+};
+struct TimingSupportCount {
+    std::string camera_id, video_id, support_kind;
+    std::size_t input_frames;
+};
+struct TimingSample {
+    std::string video_id;
+    int producer_ordinal;
+    TimeEstimate estimate;
+};
+struct TimingReportData {
+    std::string sequence_id, reader;
+    std::size_t input_frames = 0, kept_frames = 0, outside_window_frames = 0;
+    std::vector<TimingCount> counts;
+    std::vector<TimingSupportCount> support_counts;
+    std::vector<TimingSample> estimate_samples;
+    bool samples_truncated = false;
+};
+using TimingReport = SyncValue<TimingReportData>;
+template <class Payload>
+struct TimedReadResult {
+    Payload payload;
+    TimingReport report;
+};
+class ObservationReadError : public std::runtime_error {
+   public:
+    ObservationReadError(std::string message, TimingReport report)
+        : std::runtime_error(std::move(message)), report_(std::move(report)) {}
+    TimingReport const& report() const { return report_; }
+
+   private:
+    TimingReport report_;
+};
+
+// Transitional diagnostics for CLI callers. Readers themselves do not write to stderr.
+void emit_timing_report(TimingReport const& report) noexcept;
+
+struct LabelledReadOptions {
+    double min_confidence = .1;
+    bool use_relative_obs = false;
+    double relative_min_conf = .5, pose_noise_std = 0., cross_pair_max_px = 0.;
+    int cross_pair_max_n = 10;
+    double edited_kp_noise_std = 0.;
+    std::vector<std::string> confidence_threshold_marker_names;
+    double confidence_threshold_override = 0.;
+    double hand_wrist_min_confidence = 0.;
+    KeypointRowOverrides const* row_overrides = nullptr;
+};
+
+/// @brief Reads tracking data from a per-session SQLite database.
+/// Opens the DB read-only and provides typed accessors for tracker inputs.
 class SessionReader {
    public:
+    SyncLoadMetrics const& sync_load_metrics() const { return sync_metrics_; }
     /// @brief Open a session database file
     /// @param db_path Path to the SQLite session DB
     /// @throws std::runtime_error if the file cannot be opened
@@ -234,6 +306,10 @@ class SessionReader {
     /// @return SequenceInfo with start and end timestamps
     SequenceInfo load_sequence_info(std::string const& sequence_id);
 
+    /// @brief True when the sequence's detection run was made for a capture object, false for a
+    /// person's sequence (and for one without a detection run)
+    bool sequence_tracks_object(std::string const& sequence_id);
+
     /// @brief Load key IDs (session, extrinsic calibration, sync config) for a sequence
     /// @param sequence_id Primary key of the pose_observation_sequences record
     /// @return SequenceMetadata containing associated IDs
@@ -243,11 +319,13 @@ class SessionReader {
     /// @brief Load cameras by resolving all IDs from a pose observation sequence
     ///
     /// Derives session_id, extrinsic_calibration_id, and sync_config_id by following
-    /// the link chain: pose_observation_sequences → shots → (session, extrinsics, sync).
+    /// the link chain: pose_observation_sequences â†’ shots â†’ (session, extrinsics, sync).
     ///
     /// @param sequence_id pose_observation_sequences primary key
     /// @return Map from camera label to Camera (ordered by label for deterministic ID assignment)
-    std::map<std::string, Camera> load_cameras_for_sequence(std::string const& sequence_id);
+    std::map<std::string, Camera>
+    load_cameras_for_sequence(std::string const& sequence_id,
+                              std::optional<std::string> sync_config_override = std::nullopt);
 
     /// @brief Load cameras for a session with calibration and sync data applied
     ///
@@ -257,9 +335,10 @@ class SessionReader {
     /// @param extrinsic_calibration_id extrinsic_calibrations primary key
     /// @param sync_config_id sync_configs primary key
     /// @return Map from camera label to Camera (ordered by label for deterministic ID assignment)
-    std::map<std::string, Camera> load_cameras(std::string const& session_id,
-                                               std::string const& extrinsic_calibration_id,
-                                               std::string const& sync_config_id);
+    std::map<std::string, Camera>
+    load_cameras(std::string const& session_id, std::string const& extrinsic_calibration_id,
+                 std::string const& sync_config_id,
+                 std::optional<std::string> sequence_id = std::nullopt);
 
     /// @brief Camera integer ID -> capture_videos.id ("shot_video_id" in table
     /// comments) for every camera in *sync_config_id*'s capture, in the same
@@ -268,15 +347,16 @@ class SessionReader {
     /// physical camera as the matching camera_id in a Camera map built from
     /// the same sync_config_id. Used to resolve which seg_masks row (keyed by
     /// shot_video_id, not camera_instance_id) covers a given camera
-    /// (segmentation-mask-dot-assignment-design.md §5).
+    /// (segmentation-mask-dot-assignment-design.md Â§5).
     /// @param sync_config_id sync_configs primary key
     std::unordered_map<int, std::string>
-    load_camera_shot_video_ids(std::string const& sync_config_id);
+    load_camera_shot_video_ids(std::string const& sync_config_id,
+                               std::optional<std::string> sequence_id = std::nullopt);
 
     /// @brief Highest closed revision of a segmentation run's masks, or
     /// std::nullopt if the run has none. A job resolves this once at its start
     /// and reads every mask at that revision, so a save made while it runs
-    /// cannot change what it reads (segmentation-versioning-design.md §2.3).
+    /// cannot change what it reads (segmentation-versioning-design.md Â§2.3).
     /// @param seg_run_id seg_quality_runs primary key
     std::optional<int> newest_closed_seg_revision(std::string const& seg_run_id);
 
@@ -301,7 +381,7 @@ class SessionReader {
     /// @brief Load pose observations for a sequence
     ///
     /// @param sequence_id pose_observation_sequences primary key
-    /// @param cameras Camera map (label → Camera) as returned by load_cameras()
+    /// @param cameras Camera map (label â†’ Camera) as returned by load_cameras()
     /// @param skeleton Skeleton whose markers have COCO IDs to map keypoints
     /// @param min_confidence Minimum keypoint confidence to include (default 0.1)
     /// @param person_id Person index within each frame blob (default 0)
@@ -324,6 +404,8 @@ class SessionReader {
     ///   sequence are the largest part of the tracker's memory otherwise.
     /// @param row_overrides Rows that replace the stored primary row of a (camera, frame) before
     ///   the observations are built; null: the stored rows.
+    /// @param hand_wrist_min_confidence When > 0, hand rows of a camera frame whose body wrist
+    ///   is below this confidence are ignored (see TrackerConfig::hand_wrist_min_confidence).
     /// @return ObservationSet ready for the tracker
     ObservationSet
     load_observations(std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
@@ -335,7 +417,8 @@ class SessionReader {
                       double confidence_threshold_override = 0.0,
                       double window_start_s = -std::numeric_limits<double>::infinity(),
                       double window_end_s = std::numeric_limits<double>::infinity(),
-                      KeypointRowOverrides const* row_overrides = nullptr);
+                      KeypointRowOverrides const* row_overrides = nullptr,
+                      double hand_wrist_min_confidence = 0.0);
 
     /// @brief Load anonymous reflective-dot candidates for a sequence.
     ///
@@ -351,7 +434,7 @@ class SessionReader {
     /// ambiguity the shared dot-assignment phase resolves at tracking time.
     ///
     /// @param sequence_id pose_observation_sequences primary key
-    /// @param cameras Camera map (label → Camera) as returned by load_cameras()
+    /// @param cameras Camera map (label â†’ Camera) as returned by load_cameras()
     /// @return Every candidate across every camera/frame with a `source='dots'`
     ///         row, ordered by camera then frame. Empty if the sequence has no
     ///         such rows (every sequence before the dot-detection write path
@@ -394,6 +477,27 @@ class SessionReader {
                               double window_start_s = -std::numeric_limits<double>::infinity(),
                               double window_end_s = std::numeric_limits<double>::infinity());
 
+    // Build once from the snapshot loaded during camera setup. Null denotes legacy timing.
+    std::shared_ptr<SyncJobContext const>
+    build_sync_job(std::string const& sequence_id, std::map<std::string, Camera> const& cameras,
+                   ConsumerRequirements requirements = {},
+                   std::optional<std::string> sync_config_override = std::nullopt);
+    TimedReadResult<ObservationSet>
+    read_observations(ObservationQuery const&, SyncJobContext const*,
+                      std::map<std::string, Camera> const&, Skeleton const&,
+                      LabelledReadOptions const& = {}, std::size_t sample_limit = 0);
+    TimedReadResult<std::vector<UnlabeledCandidate>>
+    read_unlabeled_candidates(ObservationQuery const&, SyncJobContext const*,
+                              std::map<std::string, Camera> const&, std::size_t sample_limit = 0);
+    TimedReadResult<KeypointCandidates>
+    read_keypoint_candidates(ObservationQuery const&, SyncJobContext const*,
+                             std::map<std::string, Camera> const&, Skeleton const&,
+                             double min_confidence = .1, std::size_t sample_limit = 0);
+    TimedReadResult<KeypointChoiceData>
+    read_keypoint_choice_data(ObservationQuery const&, SyncJobContext const*,
+                              std::map<std::string, Camera> const&, Skeleton const&,
+                              std::size_t sample_limit = 0);
+
    private:
     /// @brief Read pose_observation_sequences.pixels_are_undistorted for sequence_id.
     /// @return true (safe default for pre-flag data) if NULL or the row is absent.
@@ -406,8 +510,32 @@ class SessionReader {
     /// @note The returned pointers alias `cameras`; callers must not outlive it.
     std::unordered_map<std::string, Camera const*>
     load_instance_camera_map(std::string const& sequence_id,
-                             std::map<std::string, Camera> const& cameras);
+                             std::map<std::string, Camera> const& cameras,
+                             SyncJobContext const* job);
 
+    int resolve_observation_person(ObservationQuery const&);
+    ObservationSet read_observations_impl(ObservationQuery const& query, SyncJobContext const* job,
+                                          std::map<std::string, Camera> const& cameras,
+                                          Skeleton const& skeleton,
+                                          LabelledReadOptions const& options,
+                                          TimingReportData& report, std::size_t sample_limit);
+    std::vector<UnlabeledCandidate>
+    read_unlabeled_candidates_impl(ObservationQuery const& query, SyncJobContext const* job,
+                                   std::map<std::string, Camera> const& cameras,
+                                   TimingReportData& report, std::size_t sample_limit);
+    KeypointCandidates
+    read_keypoint_candidates_impl(ObservationQuery const& query, SyncJobContext const* job,
+                                  std::map<std::string, Camera> const& cameras,
+                                  Skeleton const& skeleton, double min_confidence,
+                                  TimingReportData& report, std::size_t sample_limit);
+    KeypointChoiceData read_keypoint_choice_data_impl(ObservationQuery const& query,
+                                                      SyncJobContext const* job,
+                                                      std::map<std::string, Camera> const& cameras,
+                                                      Skeleton const& skeleton,
+                                                      TimingReportData& report,
+                                                      std::size_t sample_limit);
+
+    SyncLoadMetrics sync_metrics_;
     sqlite3* db_{};
 
     /// @brief RAII wrapper around a prepared SQLite statement

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import click
@@ -21,8 +22,10 @@ from click.core import ParameterSource
 from posetrak.cli._output import fail, print_jsonl, print_record, print_table
 from posetrak.db.db import open_session, resolve_id_prefix
 from posetrak.db.manage_capture_object import list_capture_objects
+from posetrak.db.run_names import rename
 from posetrak.detection.backends_rtmdet import YOLOXDetector
 from posetrak.detection.pipeline import DetectionPipeline
+from posetrak.detection.dot_run import dot_arguments, resolve_camera
 from posetrak.detection.kp_candidates import CandidateOptions
 from posetrak.detection.pose_model_choice import POSE_MODELS, create_estimator, resolve_pose_model
 
@@ -53,7 +56,61 @@ _DOT_OPTIONS = (
     "dot_threshold", "dot_threshold_by_camera", "dot_background_mode", "dot_bg_subtract",
     "dot_blacklist_frac", "dot_blacklist_frac_by_camera", "dot_blacklist_radius_px",
     "dot_max_saturation", "dot_max_saturation_by_camera", "dot_bg_sample_count",
+    "dot_mask_segmentation", "dot_mask_margin_px", "dot_min_area", "dot_min_area_by_camera",
 )
+
+
+def _camera_labels(session, run_id: str) -> dict[str, str]:
+    """capture_videos.id -> camera label, for the capture of a detection run."""
+    return {r["id"]: r["label"] for r in session.execute(
+        "SELECT cv.id, ci.label FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
+        "JOIN detection_runs dr ON dr.shot_id = cv.shot_id WHERE dr.id = ?", (run_id,))}
+
+
+# The dot detector's settings, shared by ``detect run`` and ``detect check``.
+_DOT_SETTING_OPTIONS = (
+    click.option("--dot-threshold", type=int, default=235, show_default=True,
+                  help="Brightness threshold: raw pixel value, or the background residual with "
+                       "--dot-bg-subtract (use a much lower value then)."),
+    click.option("--dot-min-area", type=click.FloatRange(min=0.0), default=4.0, show_default=True,
+                  help="Smallest blob, as contour area in pixels, that is accepted. A blob of one or two "
+                       "pixels has no area and is never accepted."),
+    click.option("--dot-min-area-by-camera", multiple=True, metavar="LABEL=AREA",
+                  help="Per-camera --dot-min-area; a camera may render a small dot as only a few pixels."),
+    click.option("--dot-threshold-by-camera", multiple=True, metavar="LABEL=THRESHOLD",
+                  help="Per-camera --dot-threshold; cameras differ in the peak brightness of a real marker."),
+    click.option("--dot-background-mode", type=click.Choice(["subtract", "blacklist"]), default="subtract",
+                  show_default=True,
+                  help="subtract: threshold the background-subtracted residual. blacklist: threshold raw "
+                       "brightness and use the background only to veto spots that are bright with no "
+                       "subject present (avoids fusing a marker into the subject's own limb)."),
+    click.option("--dot-bg-subtract", is_flag=True, default=False,
+                  help="Build a per-camera background model for 'subtract' mode ('blacklist' always builds one)."),
+    click.option("--dot-blacklist-frac", type=float, default=0.7, show_default=True,
+                  help="Glare veto looseness in 'blacklist' mode; higher vetoes fewer real markers."),
+    click.option("--dot-blacklist-frac-by-camera", multiple=True, metavar="LABEL=FRAC",
+                  help="Per-camera --dot-blacklist-frac."),
+    click.option("--dot-blacklist-radius-px", type=int, default=6, show_default=True,
+                  help="Radius of the glare veto in 'blacklist' mode."),
+    click.option("--dot-max-saturation", type=float, default=255.0, show_default=True,
+                  help="Reject a candidate whose mean HSV saturation exceeds this (skin is chromatic, "
+                       "dots are near-neutral); 255 turns the filter off."),
+    click.option("--dot-max-saturation-by-camera", multiple=True, metavar="LABEL=MAXSAT",
+                  help="Per-camera --dot-max-saturation; some cameras render a marker colour-tinted."),
+    click.option("--dot-bg-sample-count", type=int, default=40, show_default=True,
+                  help="Frames sampled to build each camera's background model."),
+    click.option("--dot-mask-segmentation", default=None,
+                  help="Seg quality run ID (prefix accepted): build the dot background only from samples in which "
+                       "no segmented subject covers the pixel, so that a subject standing still keeps their markers."),
+    click.option("--dot-mask-margin", "dot_mask_margin_px", type=click.FloatRange(min=0.0), default=40.0,
+                  show_default=True, help="With --dot-mask-segmentation: grow the masks by this many pixels."),
+)
+
+
+def _dot_settings(command):
+    for option in reversed(_DOT_SETTING_OPTIONS):
+        command = option(command)
+    return command
 
 
 @detect_group.command("run")
@@ -119,34 +176,11 @@ _DOT_OPTIONS = (
               help="Camera label to run reflective-dot detection on; repeat for several. Required "
                    "for --type dots. Only cameras with a ring light or reflective markers in view "
                    "are worth naming.")
-@click.option("--dot-threshold", type=int, default=235, show_default=True,
-              help="Brightness threshold: raw pixel value, or the background residual with "
-                   "--dot-bg-subtract (use a much lower value then).")
-@click.option("--dot-threshold-by-camera", multiple=True, metavar="LABEL=THRESHOLD",
-              help="Per-camera --dot-threshold; cameras differ in the peak brightness of a real marker.")
-@click.option("--dot-background-mode", type=click.Choice(["subtract", "blacklist"]), default="subtract",
-              show_default=True,
-              help="subtract: threshold the background-subtracted residual. blacklist: threshold raw "
-                   "brightness and use the background only to veto spots that are bright with no "
-                   "subject present (avoids fusing a marker into the subject's own limb).")
-@click.option("--dot-bg-subtract", is_flag=True, default=False,
-              help="Build a per-camera background model for 'subtract' mode ('blacklist' always builds one).")
-@click.option("--dot-blacklist-frac", type=float, default=0.7, show_default=True,
-              help="Glare veto looseness in 'blacklist' mode; higher vetoes fewer real markers.")
-@click.option("--dot-blacklist-frac-by-camera", multiple=True, metavar="LABEL=FRAC",
-              help="Per-camera --dot-blacklist-frac.")
-@click.option("--dot-blacklist-radius-px", type=int, default=6, show_default=True,
-              help="Radius of the glare veto in 'blacklist' mode.")
-@click.option("--dot-max-saturation", type=float, default=255.0, show_default=True,
-              help="Reject a candidate whose mean HSV saturation exceeds this (skin is chromatic, "
-                   "dots are near-neutral); 255 turns the filter off.")
-@click.option("--dot-max-saturation-by-camera", multiple=True, metavar="LABEL=MAXSAT",
-              help="Per-camera --dot-max-saturation; some cameras render a marker colour-tinted.")
-@click.option("--dot-bg-sample-count", type=int, default=40, show_default=True,
-              help="Frames sampled to build each camera's background model.")
+@_dot_settings
 @click.option("--parallel", is_flag=True, default=False,
               help="Marker runs: process cameras concurrently, one process each. No cancellation "
-                   "and per-camera rather than per-frame progress.")
+                   "and per-camera rather than per-frame progress. Not used on a time map, where "
+                   "dot-only runs always detect several cameras at a time.")
 @click.option("--max-workers", type=int, default=None, help="With --parallel: worker process cap.")
 @click.pass_context
 def cmd_run(
@@ -173,18 +207,9 @@ def cmd_run(
     min_marker_perimeter_rate: float | None,
     frame_step: int,
     dots_camera: tuple[str, ...],
-    dot_threshold: int,
-    dot_threshold_by_camera: tuple[str, ...],
-    dot_background_mode: str,
-    dot_bg_subtract: bool,
-    dot_blacklist_frac: float,
-    dot_blacklist_frac_by_camera: tuple[str, ...],
-    dot_blacklist_radius_px: int,
-    dot_max_saturation: float,
-    dot_max_saturation_by_camera: tuple[str, ...],
-    dot_bg_sample_count: int,
     parallel: bool,
     max_workers: int | None,
+    **dot_options,
 ) -> None:
     """Run detection for a capture time range.
 
@@ -282,25 +307,14 @@ def cmd_run(
         ids = [m.strip() for m in marker_ids.split(",") if m.strip()] if marker_ids else []
         if run_type == "aruco" and object_id is None and not ids:
             raise ValueError("--type aruco needs --object, or --marker-ids for a run bound to no object.")
-        dot_cameras = {_camera_id(session, label, "--dots-camera") for label in dots_camera}
+        dot_cameras = {resolve_camera(session, label, "--dots-camera") for label in dots_camera}
         settings = dict(
             min_marker_perimeter_rate=min_marker_perimeter_rate,
             frame_step=frame_step,
             trial_id=trial_id,
             detect_dots_for_cameras=dot_cameras,
-            dot_bg_subtract=dot_bg_subtract,
-            dot_threshold=dot_threshold,
-            dot_threshold_by_camera=_per_camera(session, dot_threshold_by_camera, "--dot-threshold-by-camera", int),
-            dot_background_mode=dot_background_mode,
-            dot_blacklist_frac=dot_blacklist_frac,
-            dot_blacklist_frac_by_camera=_per_camera(
-                session, dot_blacklist_frac_by_camera, "--dot-blacklist-frac-by-camera", float),
-            dot_blacklist_radius_px=dot_blacklist_radius_px,
-            dot_max_saturation=dot_max_saturation,
-            dot_max_saturation_by_camera=_per_camera(
-                session, dot_max_saturation_by_camera, "--dot-max-saturation-by-camera", float),
-            dot_bg_sample_count=dot_bg_sample_count,
             detect_coded=run_type == "aruco",
+            **dot_arguments(session, dot_options),
         )
         from posetrak.detection.marker_pipeline import MarkerDetectionPipeline, load_pipeline_for_capture_object
 
@@ -334,15 +348,201 @@ def cmd_run(
     def on_camera_done(n_done: int, n_total: int) -> None:
         click.echo(f"\nCamera {n_done}/{n_total} done", err=True)
 
+    def on_prepare(cam_label: str, text: str) -> None:
+        click.echo(f"  {cam_label}  {text}", err=True)
+
     if parallel:
-        result = pipeline.run_parallel(max_workers=max_workers, on_camera_done=on_camera_done)
+        result = pipeline.run_parallel(max_workers=max_workers, on_camera_done=on_camera_done,
+                                       on_prepare=on_prepare)
     else:
-        result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done)
+        result = pipeline.run(on_progress=on_progress, on_camera_done=on_camera_done, on_prepare=on_prepare)
     click.echo("", err=True)
 
     click.echo(result.detection_run_id)
     if result.status != "complete":
         fail(f"Detection run {result.detection_run_id} ended with status '{result.status}'.")
+
+
+# ---------------------------------------------------------------------------
+# detect check
+# ---------------------------------------------------------------------------
+
+
+@detect_group.command("check")
+@click.option("--capture", help="Capture ID (prefix accepted). Defaults to --compare-run's.")
+@click.option("--sync", help="Sync config ID (prefix accepted). Defaults to --compare-run's.")
+@click.option("--camera", "cameras", multiple=True, required=True, help="Camera label; repeat for several.")
+@click.option("--time", "times", multiple=True, required=True, type=float,
+              help="Time in seconds (global) of the frame to check; repeat for several.")
+@click.option("--start", type=float, help="Start of the range the background is built from, as a run's.")
+@click.option("--end", type=float, help="End of that range.")
+@click.option("--trial", help="Trial whose range is the default of --start/--end.")
+@click.option("--point", metavar="X,Y",
+              help="Say why there is or is not a candidate within 10 px of this pixel, and which single "
+                   "setting would let the dot pass. One camera and one time.")
+@click.option("--compare-run",
+              help="A dot detection run: its settings, range, capture and sync are the defaults here, and "
+                   "its labelled dots (review decisions) that the settings keep and lose are counted.")
+@click.option("--dot-veto-unchanged/--dot-veto-any-bright", default=None,
+              help="'blacklist' mode vetoes only where the bright background is still bright in the frame "
+                   "(default), or on any bright background pixel, as runs recorded without the setting did.")
+@_dot_settings
+@click.pass_context
+def cmd_check(
+    ctx: click.Context, capture: str | None, sync: str | None, cameras: tuple[str, ...],
+    times: tuple[float, ...], start: float | None, end: float | None, trial: str | None, point: str | None,
+    compare_run: str | None, dot_veto_unchanged: bool | None, **dot_options,
+) -> None:
+    """Try dot detection settings on single frames, without storing anything.
+
+    Prints the candidates of each frame and every blob above the threshold that was rejected, with
+    the test it failed. Settings are those of ``detect run``; with --compare-run the run's recorded
+    settings apply unless given here. Backgrounds are built once and kept in a directory beside the
+    session.
+    """
+    from dataclasses import fields, replace
+
+    from posetrak.detection import dot_check
+    from posetrak.detection.marker_pipeline import DotDetectionConfig, MarkerDetectionPipeline
+
+    session_path: str | None = ctx.obj.get("session")
+    if session_path is None:
+        fail("--session / POSETRAK_SESSION_DB is required for 'detect check'.")
+    json_mode = bool(ctx.obj.get("json_mode"))
+    if point is not None:
+        try:
+            point_xy = tuple(float(v) for v in point.split(","))
+            assert len(point_xy) == 2
+        except (ValueError, AssertionError):
+            fail(f"--point: expected X,Y, got {point!r}")
+        if len(cameras) != 1 or len(times) != 1:
+            fail("--point needs exactly one --camera and one --time.")
+
+    try:
+        session = open_session(Path(session_path))
+        labels = None
+        if compare_run is not None:
+            run_id = resolve_id_prefix(session, "detection_runs", compare_run)
+            labels = dot_check.RunLabels(session, run_id)
+            run = session.execute("SELECT * FROM detection_runs WHERE id = ?", (run_id,)).fetchone()
+            capture, sync = capture or run["shot_id"], sync or run["sync_config_id"]
+            start = run["time_start_s"] if start is None else start
+            end = run["time_end_s"] if end is None else end
+        if capture is None or sync is None:
+            fail("--capture and --sync are required without --compare-run.")
+        capture_id = resolve_id_prefix(session, "captures", capture)
+        sync_id = resolve_id_prefix(session, "sync_configs", sync)
+        if trial is not None:
+            row = session.execute("SELECT time_start_s, time_end_s FROM trials WHERE id = ?",
+                                  (resolve_id_prefix(session, "trials", trial),)).fetchone()
+            start = row["time_start_s"] if start is None else start
+            end = row["time_end_s"] if end is None else end
+        if start is None or end is None:
+            fail("--start/--end are required unless --trial or --compare-run supplies them.")
+
+        camera_ids = [resolve_camera(session, label, "--camera") for label in cameras]
+        config_changes = {}
+        if labels is None:
+            pipeline_arguments = dot_arguments(session, dot_options)
+        else:
+            # The run's record, with what was given here on top. A setting given for all cameras
+            # replaces the run's per-camera values of it too.
+            given = dot_arguments(session, {
+                name: value for name, value in dot_options.items()
+                if ctx.get_parameter_source(name) in (ParameterSource.COMMANDLINE, ParameterSource.ENVIRONMENT)})
+            names = {f.name for f in fields(DotDetectionConfig)}
+            for argument, value in given.items():
+                name = argument.removeprefix("dot_")
+                config_changes[name] = value
+                if f"{name}_by_camera" in names:
+                    config_changes.setdefault(f"{name}_by_camera", {})
+            wanted = replace(labels.config, **config_changes)
+            # only what the pipeline checks; the rest of the record is applied below
+            pipeline_arguments = {"dot_mask_seg_run": wanted.mask_seg_run,
+                                  "dot_background_mode": wanted.background_mode,
+                                  "dot_bg_subtract": wanted.bg_subtract}
+        pipeline = MarkerDetectionPipeline(
+            session, shot_id=capture_id, sync_config_id=sync_id, time_start_s=start, time_end_s=end,
+            detect_coded=False, detect_dots_for_cameras=set(camera_ids), **pipeline_arguments,
+        )
+        config = pipeline._dot_config()
+        if labels is not None:
+            config = replace(labels.config, **config_changes)
+            if "mask_seg_run" in config_changes:
+                config = replace(config, mask_revision=pipeline._dot_mask_revision)
+        if dot_veto_unchanged is not None:
+            config = replace(config, blacklist_unchanged=dot_veto_unchanged)
+        by_id = {c.camera_instance_id: c for c in pipeline.cameras}
+        for camera_id, label in zip(camera_ids, cameras):
+            if camera_id not in by_id:
+                raise ValueError(f"--camera {label}: no video in this capture and time range.")
+        mask_run = config.mask_seg_run or (run["seg_quality_run_id"] if labels is not None else None)
+
+        for camera_id, label in zip(camera_ids, cameras):
+            video = dot_check.CheckVideo(session, pipeline, by_id[camera_id], config,
+                                         dot_check.cache_dir(session_path))
+            background = video.background()
+            args = config.detect_args(camera_id)
+            totals = {"kept": 0, "lost": 0, "added": 0, "added_on_mask": 0}
+            for time_s in times:
+                frame = video.frame_at(time_s)
+                img = video.read(frame)
+                where = {"camera": label, "time": time_s, "frame": frame}
+                if point is not None:
+                    result = {**where, **dot_check.explain(img, background, args, point_xy)}
+                    if labels is not None:
+                        result["run"] = labels.at_point(video, frame, img.shape[:2], point_xy, mask_run)
+                    _print_point(result, args, json_mode)
+                    continue
+                accepted, rejected = dot_check.detect(img, background, args)
+                _print_frame(where, accepted, rejected, json_mode)
+                if labels is not None:
+                    result = labels.compare(video, frame, img, background, args, accepted, mask_run)
+                    for key in totals:
+                        totals[key] += len(result[key]) if key == "lost" else result[key] or 0
+                    if json_mode:
+                        print_jsonl([{"kind": "compare", **where, **result}])
+                    else:
+                        for dot in result["lost"]:
+                            click.echo(f"  lost {dot['slot']} at ({dot['x']:.0f}, {dot['y']:.0f}): {dot['reason']}")
+            if labels is not None and point is None:
+                if mask_run is None:
+                    totals["added_on_mask"] = None
+                if json_mode:
+                    print_jsonl([{"kind": "compare_total", "camera": label, "frames": len(times), **totals}])
+                else:
+                    on = "" if mask_run is None else f", {totals['added_on_mask']} of them on the mask"
+                    click.echo(f"{label}: {len(times)} frames, labelled dots kept {totals['kept']}, "
+                               f"lost {totals['lost']}; candidates the run does not have {totals['added']}{on}")
+    except (FileNotFoundError, ValueError) as exc:
+        fail(str(exc))
+
+
+def _print_frame(where: dict, accepted, rejected, json_mode: bool) -> None:
+    rows = [{"x": round(b.cx, 1), "y": round(b.cy, 1), "area": round(b.area, 1),
+             "compactness": round(b.compactness, 2), "length": round(b.major_axis_px, 1),
+             "width": round(b.minor_axis_px, 1), "rejected": "", "value": ""} for b in accepted]
+    rows += [{"x": round(b.cx, 1), "y": round(b.cy, 1), "area": round(b.area, 1),
+              "compactness": round(b.compactness, 2), "length": round(b.major_axis_px, 1),
+              "width": round(b.minor_axis_px, 1), "rejected": b.reason, "value": round(b.value, 2)}
+             for b in rejected]
+    if json_mode:
+        print_jsonl([{"kind": "blob", **where, **row} for row in rows])
+        return
+    reasons = Counter(b.reason for b in rejected)
+    click.echo(f"{where['camera']} {where['time']:.3f} s, frame {where['frame']}: {len(accepted)} candidates; "
+               f"rejected {len(rejected)}" + "".join(f", {k} {v}" for k, v in sorted(reasons.items())))
+    print_table(rows, list(rows[0]) if rows else [], json_mode=False)
+
+
+def _print_point(result: dict, args: dict, json_mode: bool) -> None:
+    if json_mode:
+        print_jsonl([{"kind": "point", **result}])
+        return
+    from posetrak.detection.dot_check import verdict_lines
+
+    for line in verdict_lines({**result, "args": args}):
+        click.echo(line)
 
 
 def _licence_prompt(assume_yes: bool):
@@ -387,10 +587,12 @@ def _run_pose_detection(
     persons_ordered = source_run_id = None
     try:
         if segmentation is not None:
-            from posetrak.db.manage_person import persons_ordered_for_seg_run
+            from posetrak.db.manage_person import person_detection_refusal, persons_ordered_for_seg_run
             from posetrak.detection.box_sources import MaskBoxSource
 
             seg_run_id = resolve_id_prefix(session, "seg_quality_runs", segmentation)
+            if refusal := person_detection_refusal(session, seg_run_id):
+                raise ValueError(f"Segmentation {seg_run_id} cannot be used to detect persons: {refusal}.")
             persons_ordered = persons_ordered_for_seg_run(session, seg_run_id)
             box_source = MaskBoxSource(session, seg_run_id, persons_ordered, gate_margin_px=mask_gate_margin)
             click.echo(f"Bbox source: segmentation {seg_run_id} revision {box_source.revision}", err=True)
@@ -429,40 +631,51 @@ def _run_pose_detection(
     def on_progress(done: int, total: int, cam_id: str) -> None:
         click.echo(f"\r  {cam_id}  {done}/{total} frames", nl=False, err=True)
 
-    pipeline = DetectionPipeline(
-        session=session,
-        shot_id=capture_id,
-        sync_config_id=sync_id,
-        time_start_s=start,
-        time_end_s=end,
-        box_source=box_source,
-        estimator=estimator,
-        hand_pass=hand_pass,
-        decode_mode=decode,
-        trial_id=trial_id,
-    )
+    try:
+        pipeline = DetectionPipeline(
+            session=session,
+            shot_id=capture_id,
+            sync_config_id=sync_id,
+            time_start_s=start,
+            time_end_s=end,
+            box_source=box_source,
+            estimator=estimator,
+            hand_pass=hand_pass,
+            decode_mode=decode,
+            trial_id=trial_id,
+        )
+    except ValueError as exc:  # e.g. a segmentation numbered otherwise than the timing's frames
+        fail(str(exc))
     if not pipeline.cameras:
         fail("No cameras with sync data for this time range.")
 
-    result = pipeline.run(on_progress=on_progress)
+    result = pipeline.run(
+        on_progress=on_progress, on_prepare=lambda cam, text: click.echo(f"  {cam}  {text}", err=True))
     click.echo("", err=True)  # newline after progress
+    if summary := result.mask_coverage_summary():
+        click.echo(summary, err=True)
 
     if result.status == "complete":
         from app.pose.finalise import (
-            auto_assign_and_finalise, conf_scale_for_model, finalise_from_source_run,
+            NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model, finalise_from_source_run,
         )
 
         scale = conf_scale_for_model(model)
         if persons_ordered is not None:
             # A segmentation label is already a stable identity, so no stitching decision is left to make.
-            auto_assign_and_finalise(
+            if not auto_assign_and_finalise(
                 session=session, detection_run_id=result.detection_run_id, shot_id=capture_id,
                 sync_config_id=sync_id, persons_ordered=persons_ordered, pose_model=model, confidence_scale=scale,
-            )
+            ):
+                click.echo(NO_PERSON_IN_MASKS, err=True)
         elif source_run_id is not None:
-            if not finalise_from_source_run(session, result.detection_run_id, source_run_id, model,
-                                            confidence_scale=scale):
+            finalised = finalise_from_source_run(session, result.detection_run_id, source_run_id, model,
+                                                 confidence_scale=scale)
+            if not finalised:
                 click.echo("The source run has no track assignments; the run is not finalised.", err=True)
+            else:
+                for line in finalised.two_box_lines(_camera_labels(session, result.detection_run_id)):
+                    click.echo(line, err=True)
 
     # Print the run ID to stdout (bare, machine-readable)
     click.echo(result.detection_run_id)
@@ -598,9 +811,7 @@ def cmd_assign(ctx: click.Context, run_id: str, persons: int | None, subjects: s
         result = assign_run(session, full_id, persons=persons, subjects=names, existing=existing)
     except AssignError as exc:
         fail(str(exc))
-    labels = {r["id"]: r["label"] for r in session.execute(
-        "SELECT cv.id, ci.label FROM capture_videos cv JOIN camera_instances ci ON ci.id = cv.camera_instance_id "
-        "JOIN detection_runs dr ON dr.shot_id = cv.shot_id WHERE dr.id = ?", (full_id,))}
+    labels = _camera_labels(session, full_id)
     click.echo(format_report(result, labels))
     if dry_run:
         return
@@ -615,13 +826,15 @@ def cmd_assign(ctx: click.Context, run_id: str, persons: int | None, subjects: s
                               (full_id,)).fetchone()
         rows = [*result.kept, *result.rows]
         try:
-            finalise_to_db(
+            finalised = finalise_to_db(
                 session=session, detection_run_id=full_id, shot_id=run["shot_id"],
                 sync_config_id=run["sync_config_id"],
                 assignments=[TrackAssignment(r.svid, r.tid, r.person, r.first, r.last) for r in rows],
                 pose_model=run["pose_model"], confidence_scale=conf_scale_for_model(run["pose_model"]))
         except RuntimeError as exc:
             fail(str(exc))
+        for line in finalised.two_box_lines(labels):
+            click.echo(line, err=True)
         click.echo("Built the person sequences.", err=True)
 
 
@@ -662,21 +875,25 @@ def cmd_stale(ctx: click.Context, run_id: str, tolerance: float, refresh: bool) 
         return
     if not stale:
         fail("Nothing to refresh.")
-    new_id = refresh_run(
-        session, full_id, stale,
-        on_progress=lambda done, total, cam: click.echo(f"\r  {cam}  {done}/{total} frames", nl=False, err=True))
+    try:
+        new_id = refresh_run(
+            session, full_id, stale,
+            on_progress=lambda done, total, cam: click.echo(f"\r  {cam}  {done}/{total} frames", nl=False, err=True))
+    except ValueError as exc:
+        fail(str(exc))
     click.echo("", err=True)
     run = session.execute("SELECT shot_id, sync_config_id, pose_model FROM detection_runs WHERE id = ?", (new_id,)).fetchone()
     from posetrak.db.manage_person import persons_ordered_for_seg_run
 
     seg_id = session.execute("SELECT seg_quality_run_id FROM detection_runs WHERE id = ?", (new_id,)).fetchone()[0]
     if session.execute("SELECT 1 FROM detection_track_assignments WHERE detection_run_id = ? LIMIT 1", (full_id,)).fetchone():
-        from app.pose.finalise import auto_assign_and_finalise, conf_scale_for_model
+        from app.pose.finalise import NO_PERSON_IN_MASKS, auto_assign_and_finalise, conf_scale_for_model
 
-        auto_assign_and_finalise(
-            session=session, detection_run_id=new_id, shot_id=run["shot_id"], sync_config_id=run["sync_config_id"],
-            persons_ordered=persons_ordered_for_seg_run(session, seg_id), pose_model=run["pose_model"],
-            confidence_scale=conf_scale_for_model(run["pose_model"]))
+        if not auto_assign_and_finalise(
+                session=session, detection_run_id=new_id, shot_id=run["shot_id"], sync_config_id=run["sync_config_id"],
+                persons_ordered=persons_ordered_for_seg_run(session, seg_id), pose_model=run["pose_model"],
+                confidence_scale=conf_scale_for_model(run["pose_model"])):
+            click.echo(NO_PERSON_IN_MASKS, err=True)
     click.echo(new_id)
 
 
@@ -716,8 +933,24 @@ def cmd_list(ctx: click.Context, capture: str | None, output_json: bool) -> None
         print_jsonl(rows)
         return
 
-    columns = ["id", "capture_id", "detector", "pose_model", "status", "created_at"]
+    columns = ["id", "name", "capture_id", "detector", "pose_model", "status", "created_at"]
     print_table(rows, columns, json_mode=output_json)
+
+
+@detect_group.command("rename")
+@click.argument("run")
+@click.argument("name")
+@click.pass_context
+def cmd_rename(ctx: click.Context, run: str, name: str) -> None:
+    """Give detection run RUN (id, name or id prefix) the name NAME; an empty NAME clears it."""
+    session_path: str | None = ctx.obj.get("session")
+    if session_path is None:
+        fail("--session / POSETRAK_SESSION_DB is required for 'detect rename'.")
+    try:
+        session = open_session(Path(session_path))
+        rename(session, "detection_runs", resolve_id_prefix(session, "detection_runs", run), name)
+    except (FileNotFoundError, ValueError) as exc:
+        fail(str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -747,7 +980,7 @@ def cmd_show(ctx: click.Context, run_id: str, output_json: bool) -> None:
 
     row = session.execute(
         "SELECT id, shot_id AS capture_id, sync_config_id, "
-        "       time_start_s, time_end_s, "
+        "       name, time_start_s, time_end_s, "
         "       detector_model AS detector, detector_version, "
         "       pose_model, pose_version, "
         "       detector_conf, pose_conf_threshold, "
@@ -784,7 +1017,7 @@ def _list_detection_runs(
     status, created_at.
     """
     query = (
-        "SELECT id, shot_id AS capture_id, "
+        "SELECT id, name, shot_id AS capture_id, "
         "       detector_model AS detector, pose_model, "
         "       status, created_at "
         "FROM detection_runs"
@@ -809,26 +1042,3 @@ def _resolve_capture_object(session, capture_id: str, ref: str) -> str:
     if not matches:
         raise ValueError(f"--object: no capture object {ref!r} in this capture (objects: {names}).")
     raise ValueError(f"--object: {ref!r} matches several capture objects (objects: {names}).")
-
-
-def _camera_id(session, label: str, flag: str) -> str:
-    """Resolve a camera_instances label to its ID."""
-    rows = session.execute("SELECT id FROM camera_instances WHERE label = ?", (label,)).fetchall()
-    if len(rows) != 1:
-        raise ValueError(f"{flag}: {'no' if not rows else 'several'} camera_instances with label {label!r}.")
-    return rows[0]["id"]
-
-
-def _per_camera(session, entries: tuple[str, ...], flag: str, cast) -> dict[str, object]:
-    """Parse ``LABEL=VALUE`` entries into ``{camera_instance_id: cast(VALUE)}``."""
-    out: dict[str, object] = {}
-    for entry in entries:
-        label, sep, value = entry.partition("=")
-        if not sep:
-            raise ValueError(f"{flag}: expected LABEL=VALUE, got {entry!r}.")
-        camera_id = _camera_id(session, label, flag)
-        try:
-            out[camera_id] = cast(value)
-        except ValueError:
-            raise ValueError(f"{flag}: bad value in {entry!r}.") from None
-    return out

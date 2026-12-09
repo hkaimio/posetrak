@@ -2,18 +2,17 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for app.setup.page_sync — SyncPage and SyncWidget."""
+"""Tests for app.setup.page_sync — SyncWidget and SyncDialog."""
 
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
 from app.setup.db_context import DBContext
-from app.setup.page_sync import SyncDialog, SyncPage, SyncWidget, _ShotMeta
+from app.setup.page_sync import SyncDialog, SyncWidget, _ShotMeta
 from posetrak.db.db import create_session, generate_id
 
 
@@ -75,15 +74,6 @@ def _make_ctx(conn, session_id):
     return DBContext(conn, session_id)
 
 
-def _attach_wizard(page: SyncPage, conn, session_id: str):
-    ctx = _make_ctx(conn, session_id)
-    wiz = MagicMock()
-    wiz.db_context = ctx
-    wiz.new_shot_ids = []
-    page.wizard = MagicMock(return_value=wiz)
-    return ctx
-
-
 @pytest.fixture
 def session_1shot(qapp, tmp_path):
     conn, session_id, shot_id = _make_session(tmp_path, n_shots=1, videos_per_shot=2)
@@ -105,68 +95,6 @@ def widget_1shot(session_1shot):
     w = SyncWidget(ctx, shot_id)
     yield w, ctx, shot_id, conn
     w.shutdown()
-
-
-# ---------------------------------------------------------------------------
-# SyncPage — construction
-# ---------------------------------------------------------------------------
-
-
-def test_sync_page_constructs(qapp) -> None:
-    page = SyncPage()
-    assert page.title() == "Camera Synchronisation"
-
-
-def test_sync_page_is_always_complete(qapp) -> None:
-    assert SyncPage().isComplete()
-
-
-# ---------------------------------------------------------------------------
-# SyncPage — initializePage
-# ---------------------------------------------------------------------------
-
-
-def test_sync_page_creates_widget_on_init(qapp, tmp_path) -> None:
-    conn, session_id, _ = _make_session(tmp_path)
-    page = SyncPage()
-    _attach_wizard(page, conn, session_id)
-    page.initializePage()
-    assert page._widget is not None
-    page.cleanupPage()
-    conn.close()
-
-
-def test_sync_page_shot_row_hidden_for_single_shot(qapp, tmp_path) -> None:
-    conn, session_id, _ = _make_session(tmp_path, n_shots=1)
-    page = SyncPage()
-    _attach_wizard(page, conn, session_id)
-    page.initializePage()
-    assert page._shot_row_w.isHidden()
-    page.cleanupPage()
-    conn.close()
-
-
-def test_sync_page_shot_row_visible_for_multi_shot(qapp, tmp_path) -> None:
-    conn, session_id, _ = _make_session(tmp_path, n_shots=2)
-    page = SyncPage()
-    _attach_wizard(page, conn, session_id)
-    page.initializePage()
-    # isHidden() reflects the explicit visibility flag; isVisible() also requires
-    # the parent chain to be shown, which is not the case in unit tests.
-    assert not page._shot_row_w.isHidden()
-    page.cleanupPage()
-    conn.close()
-
-
-def test_sync_page_cleanup_destroys_widget(qapp, tmp_path) -> None:
-    conn, session_id, _ = _make_session(tmp_path)
-    page = SyncPage()
-    _attach_wizard(page, conn, session_id)
-    page.initializePage()
-    assert page._widget is not None
-    page.cleanupPage()
-    assert page._widget is None
-    conn.close()
 
 
 # ---------------------------------------------------------------------------

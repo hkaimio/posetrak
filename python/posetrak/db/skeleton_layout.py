@@ -105,6 +105,8 @@ class MarkerInfo:
     parent: str
     local_pos: np.ndarray    # 3-vector in parent joint frame
     openpose_keypoint: Optional[int]  # COCO keypoint ID
+    track: Optional[str] = None       # input track of a physical marker
+    landmark: Optional[str] = None    # model-qualified keypoint name, e.g. 'soma77:LeftHand'
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +322,8 @@ class SkeletonLayout:
                 parent=mparent,
                 local_pos=local_pos,
                 openpose_keypoint=coco_id,
+                track=md.get("track"),
+                landmark=md.get("landmark"),
             ))
 
     # -----------------------------------------------------------------------
@@ -359,7 +363,8 @@ class SkeletonLayout:
     def markers(self) -> list:
         return [
             {"name": m.name, "parent": m.parent, "local_pos": m.local_pos,
-             "openpose_keypoint": m.openpose_keypoint}
+             "openpose_keypoint": m.openpose_keypoint, "track": m.track,
+             "landmark": m.landmark}
             for m in self._markers
         ]
 

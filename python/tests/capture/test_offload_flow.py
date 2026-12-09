@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ from posetrak.db.db import (
 )
 from tests.capture.scripted_driver import ScriptedDriver
 
-SERIAL = "C3531325084609"
+SERIAL = "C0000000019001"
 
 
 def run(coro):
@@ -116,6 +117,50 @@ def test_the_new_recordings_are_copied_and_registered_after_the_capture_stops(ma
     view = rig.ctl.snapshot()["offload"]
     assert not view["busy"] and all(c["state"] == "done" and c["files_done"] == 1 for c in view["cameras"].values())
     assert rig.ctl.alerts == []
+
+
+def test_a_file_copied_earlier_is_hashed_when_it_is_registered_again(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        with rig.session:
+            rig.session.execute("DELETE FROM capture_videos")
+        rig.ctl.offload_now()  # the files are there already, so nothing is copied
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    rows = rig.videos_in_session()
+    assert len(rows) == 2
+    assert all(r["sha256"] == hashlib.sha256(Path(r["file_path"]).read_bytes()).hexdigest() for r in rows)
+
+
+def test_a_file_that_changed_since_it_was_copied_is_not_registered_again(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        changed = next(rig.videos.rglob("GX010000.MP4"))
+        original = changed.read_bytes()
+        changed.write_bytes(original[::-1])  # same size, so it counts as copied
+        before = [tuple(r) for r in rig.videos_in_session()]
+        rig.ctl.offload_now()
+        await rig.ctl._offloader.wait()
+        return changed, original, before
+
+    changed, original, before = run(go())
+    rows = [tuple(r) for r in rig.videos_in_session()]
+    assert all(r in rows for r in before)  # nothing overwritten
+    assert [r["source_path"] for r in rig.videos_in_session()].count("100GOPRO/GX010000.MP4") == 1
+    assert changed.read_bytes() == original[::-1]
+    assert hashlib.sha256(original).hexdigest() in changed.with_name(changed.name + ".json").read_text("utf-8")
+    [alert] = rig.ctl.alerts
+    assert alert.camera == "cam0" and all(
+        text in alert.message
+        for text in (changed.name, hashlib.sha256(original).hexdigest(), hashlib.sha256(original[::-1]).hexdigest())
+    )
 
 
 def test_nothing_is_copied_unless_asked_to(make) -> None:
@@ -451,3 +496,36 @@ def test_deleting_is_refused_without_a_directory_to_copy_to(make) -> None:
     rig = make(with_offload=False)
     with pytest.raises(CaptureStateError, match="no directory"):
         rig.ctl.set_delete_after_offload(True)
+
+
+def test_finalized_hook_runs_after_registration_and_is_nonfatal(make):
+    rig=make();calls=[]
+    def callback(capture,requested,*,finalized):
+        calls.append((capture,requested,finalized))
+        assert rig.session.execute("SELECT count(*) FROM capture_videos WHERE shot_id=?",(capture,)).fetchone()[0]==2
+        raise RuntimeError("optional analysis unavailable")
+    rig.ctl._offloader._on_finalized=callback
+    async def go():
+        await rig.take();await rig.ctl._offloader.wait()
+        assert all(p["state"]=="done" for p in rig.ctl.snapshot()["offload"]["cameras"].values())
+        await rig.ctl.close()
+    run(go())
+    assert len(calls)==1 and calls[0][2] is True
+
+
+def test_finishing_a_copy_reports_the_whole_capture_to_the_finalized_hook(make) -> None:
+    rig = make()
+    calls = []
+    rig.ctl._offloader._on_finalized = lambda capture, requested, *, finalized: calls.append((set(requested), finalized))
+    rig.drivers[0].fail_download = "the card was ejected"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        rig.drivers[0].fail_download = None
+        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    cameras = {r["camera_instance_id"] for r in rig.videos_in_session()}
+    assert calls == [(cameras, False), (cameras, True)]

@@ -1,0 +1,111 @@
+{
+  "schema": "posetrak.recording-index-vectors.v1",
+  "capture_id": "capture/\u96ea",
+  "camera_id": "camera/\u96ea",
+  "recording_id": "47aacf99752b4eafd7858767e7e8ffbf1d771efac5eef0af89986b9105110430",
+  "index_space_id": "ebe7d5b997be6d21e6e70748fb59f1b135673350b8e998d963870a60093cda83",
+  "chapters": [
+    {
+      "source_video_id": "camera/\u96ea/chapter0",
+      "ledger": {
+        "id": "0240b0b1aa4848c5049b6ac2f2d679db836fb24f8246474d15c8278c07941953",
+        "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "decoder": "fixture-v1",
+        "stream_index": 0,
+        "transform_id": "native-v1",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": 9007199254740993,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 9007199254740993,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 2,
+            "pts": 0,
+            "time_base": "1/1000",
+            "pts_segment": 1
+          }
+        ],
+        "translations": []
+      },
+      "width": 320,
+      "height": 240
+    },
+    {
+      "source_video_id": "camera/\u96ea/chapter1",
+      "ledger": {
+        "id": "ef3be1d2d9bf95a7c4ebf450182f58604ed27bd85a943590fd018737480c17d2",
+        "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "decoder": "fixture-v1",
+        "stream_index": 0,
+        "transform_id": "native-v1",
+        "frames": [
+          {
+            "ordinal": 0,
+            "pts": -40,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          },
+          {
+            "ordinal": 1,
+            "pts": 20,
+            "time_base": "1/1000",
+            "pts_segment": 0
+          }
+        ],
+        "translations": []
+      },
+      "width": 320,
+      "height": 240
+    }
+  ],
+  "expected": [
+    [
+      "camera/\u96ea/chapter0",
+      0,
+      9007199254740993,
+      1,
+      1000,
+      0
+    ],
+    [
+      "camera/\u96ea/chapter0",
+      1,
+      9007199254740993,
+      1,
+      1000,
+      0
+    ],
+    [
+      "camera/\u96ea/chapter0",
+      2,
+      0,
+      1,
+      1000,
+      1
+    ],
+    [
+      "camera/\u96ea/chapter1",
+      0,
+      -40,
+      1,
+      1000,
+      0
+    ],
+    [
+      "camera/\u96ea/chapter1",
+      1,
+      20,
+      1,
+      1000,
+      0
+    ]
+  ]
+}

@@ -151,13 +151,16 @@ def construct_with_corrupt_checkpoint_retry(
     onnxruntime with an InvalidProtobuf error on every single subsequent
     attempt, with no way to recover short of a user manually finding and
     deleting a cache file under their own ~/.cache/rtmlib/. Self-heal
-    instead: on any failure constructing the model, delete the specific
+    instead: on InvalidProtobuf, delete the specific
     cached file(s) for this checkpoint's URL and retry the exact same
     factory once, so a fresh download replaces the corrupt one.
     """
     try:
         return factory()
-    except Exception:
+    except Exception as error:
+        # Only ONNX checkpoint parse failures justify replacing a cached file.
+        if type(error).__name__ != "InvalidProtobuf":
+            raise
         stale = [p for p in _rtmlib_checkpoint_cache_paths(checkpoint_url) if p.exists()]
         if not stale:
             raise

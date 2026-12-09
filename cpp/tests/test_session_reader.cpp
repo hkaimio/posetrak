@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -234,7 +236,12 @@ static void create_fixture_db() {
             kp_choice_skip_camera_ids TEXT, kp_strict_filter INTEGER,
             kp_strict_filter_window_frames INTEGER, kp_strict_filter_min_fraction REAL,
             kp_mask_term_weight REAL, kp_mask_term_window_s REAL, kp_mask_term_classes TEXT, kp_strict_filter_classes TEXT,
-            kp_choice_switch_penalty REAL, kp_choice_jump_box REAL
+            kp_choice_switch_penalty REAL, kp_choice_jump_box REAL,
+            person_dot_noise_std REAL, person_dot_gate_mahalanobis REAL,
+            person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
+            object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
+            object_corner_noise_std REAL, object_corner_outlier_threshold REAL,
+            hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT, explain TEXT
         );
     )");
 
@@ -432,6 +439,10 @@ static void create_fixture_db() {
              "(id,name,created_at,alpha,beta,process_noise_std,measurement_noise_std,tracker_fps) "
              "VALUES ('tc1','test','2024-01-01',0.5,2.0,0.15,20.0,120.0);");
     exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at) VALUES "
+             "('factory-defaults','(factory defaults)','2024-01-01'),"
+             "('factory-defaults-hierarchical','(factory defaults, hierarchical)','2024-01-01');");
+    exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,active_joint_groups) "
              "VALUES ('tc_main','parent main','2024-01-01',120.0,'[\"main\"]');");
     exec_sql(db,
@@ -447,6 +458,19 @@ static void create_fixture_db() {
              "kp_choice_switch_penalty,kp_choice_jump_box) "
              "VALUES ('tc_win','window','2024-01-01',120.0,1,'window',1.5,0.5,0.4,0.1,2,'[3,4]',"
              "1,8,0.6,0.3,2.5,'body,feet','body,hands',0.7,0.06);");
+
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,person_dot_noise_std,"
+             "object_dot_gate_mahalanobis,object_dot_outlier_threshold,object_corner_noise_std,"
+             "object_corner_outlier_threshold,hand_wrist_min_confidence,smoother_limits,explain) "
+             "VALUES ('tc_dots','per kind','2024-01-01',120.0,3.0,1.0,20.0,4.0,15.0,3.5,'project',"
+             "'dots');");
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,explain) "
+             "VALUES ('tc_bad_explain','unknown topic','2024-01-01',120.0,'dots,hands');");
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,object_dot_noise_std) "
+             "VALUES ('tc_bad_dots','zero noise','2024-01-01',120.0,0.0);");
 
     // Pose observation sequence
     exec_sql(db,
@@ -759,8 +783,9 @@ static void create_fixture_db() {
                          "', '" + model + "')");
         }
     };
-    for (char const* id :
-         {"seq_soma", "seq_soma_bare", "seq_coco_manifest", "seq_unbound", "seq_kpc"})
+    for (char const* id : {"seq_soma", "seq_soma_bare", "seq_soma_body_edit", "seq_soma_wide_edit",
+                           "seq_coco_manifest", "seq_unbound", "seq_kpc", "seq_soma_wrist_rejected",
+                           "seq_soma_wrist_placed", "seq_soma_no_body"})
         exec_sql(db, std::string("INSERT INTO pose_observation_sequences "
                                  "(id,shot_id,sync_config_id,time_start_s,time_end_s) "
                                  "VALUES ('") +
@@ -773,6 +798,48 @@ static void create_fixture_db() {
         {{14, "soma77:LeftHand"}, {15, "soma77:LeftHandThumb1"}, {19, "soma77:LeftHandIndex1"}});
     insert_manifest("seq_soma", "hand_l", 21, "hand21",
                     {{0, "hand21:left_hand_root"}, {5, "hand21:left_index_1"}});
+    // SOMA body and left-hand rows with an edit as wide as the body, and with one covering both
+    // hands although the frame has no right-hand row.
+    auto insert_soma_edit = [&](std::string const& seq, int n, std::vector<int> const& rejected,
+                                std::vector<int> const& placed) {
+        insert_blob_row(seq, "body", 77, 1000.f, 500.f);
+        insert_blob_row(seq, "hand_l", 21, 2000.f, 600.f);
+        insert_manifest(seq, "body", 77, "soma77",
+                        {{14, "soma77:LeftHand"}, {19, "soma77:LeftHandIndex1"}});
+        insert_manifest(seq, "hand_l", 21, "hand21", {{0, "hand21:left_hand_root"}});
+        insert_manifest(seq, "hand_r", 21, "hand21", {{5, "hand21:left_index_1"}});
+        std::vector<float> kps(static_cast<size_t>(n) * 3, 0.f);
+        std::vector<uint8_t> mask(static_cast<size_t>((n + 7) / 8), 0);
+        auto flag = [&](int i) { mask[i / 8] |= static_cast<uint8_t>(1u << (i % 8)); };
+        for (int i : rejected) {
+            flag(i);
+            kps[static_cast<size_t>(i) * 3 + 2] = 1.f;
+        }
+        for (int i : placed) {
+            flag(i);
+            kps[static_cast<size_t>(i) * 3] = 3000.f + static_cast<float>(i);
+        }
+        bind_and_step(db,
+                      ("INSERT INTO pose_observation_edits "
+                       "(id, sequence_id, camera_instance_id, video_frame, kp_blob, kp_mask) "
+                       "VALUES ('edit_" +
+                       seq + "', '" + seq + "', 'inst1', 0, ?, ?)")
+                          .c_str(),
+                      encode_float32_blob(kps), mask);
+    };
+    insert_soma_edit("seq_soma_body_edit", 77, {14}, {19});
+    insert_soma_edit("seq_soma_wide_edit", 119, {14}, {98 + 5});
+    // Hand rows against the body wrist: a rejected left wrist beside an untouched right one; a
+    // hand-placed left wrist; a frame without a body row. The last two and the first have a
+    // left-hand keypoint (slot 77) or the wrist placed by hand.
+    insert_soma_edit("seq_soma_wrist_rejected", 119, {14}, {77});
+    insert_blob_row("seq_soma_wrist_rejected", "hand_l.refined", 21, 2500.f, 600.f);
+    insert_blob_row("seq_soma_wrist_rejected", "hand_r", 21, 4000.f, 600.f);
+    insert_soma_edit("seq_soma_wrist_placed", 119, {}, {14});
+    insert_soma_edit("seq_soma_no_body", 119, {}, {77});
+    exec_sql(db,
+             "DELETE FROM pose_observations WHERE sequence_id = 'seq_soma_no_body' AND "
+             "source = 'body'");
     // SOMA names written before landmarks were model-qualified.
     insert_blob_row("seq_soma_bare", "body", 20, 1000.f, 500.f);
     insert_manifest("seq_soma_bare", "body", 20, "soma77", {{14, "LeftHand"}});
@@ -893,6 +960,21 @@ TEST_CASE("SessionReader load_skeleton_yaml", "[session_reader]") {
     REQUIRE(yaml == "name: test\njoints: []");
 }
 
+TEST_CASE("SessionReader resolve_id prefers an exact id or name to the prefix",
+          "[session_reader]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+
+    auto resolve = [&](char const* given) { return reader.resolve_id("tracker_configs", given); };
+    CHECK(resolve("factory-defaults") == "factory-defaults");
+    CHECK(resolve("factory-defaults-hierarchical") == "factory-defaults-hierarchical");
+    CHECK(resolve("factory-defaults-h") == "factory-defaults-hierarchical");
+    CHECK(resolve("(factory defaults)") == "factory-defaults");
+    CHECK_THROWS_WITH(resolve("factory"), Catch::Matchers::ContainsSubstring("Ambiguous"));
+    CHECK_THROWS_WITH(resolve("nothing"), Catch::Matchers::ContainsSubstring("No tracker_configs"));
+    CHECK(reader.resolve_id("skeletons", "skel1") == "skel1");
+}
+
 TEST_CASE("SessionReader load_tracker_config", "[session_reader]") {
     auto db_path = ensure_fixture();
     SessionReader reader(db_path.string());
@@ -937,6 +1019,65 @@ TEST_CASE("SessionReader load_tracker_config reads the parent stage's joint grou
     REQUIRE(reader.load_tracker_config("tc1").tracker.active_joint_groups.empty());
     REQUIRE(reader.load_tracker_config("tc_main").tracker.active_joint_groups ==
             std::vector<std::string>{"main"});
+}
+
+TEST_CASE("SessionReader load_tracker_config reads the dot settings of each subject kind",
+          "[session_reader]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+
+    auto const plain = reader.load_tracker_config("tc1").tracker;
+    for (auto const* dot : {&plain.person_dot, &plain.object_dot}) {
+        REQUIRE_FALSE(dot->noise_std.has_value());
+        REQUIRE_FALSE(dot->gate_mahalanobis.has_value());
+        REQUIRE_FALSE(dot->outlier_threshold.has_value());
+    }
+
+    auto config = reader.load_tracker_config("tc_dots").tracker;
+    REQUIRE(config.subject_dot().noise_std == 3.0);  // a person unless said otherwise
+    REQUIRE_FALSE(config.subject_dot().gate_mahalanobis.has_value());
+    config.subject_is_object = true;
+    REQUIRE_FALSE(config.subject_dot().noise_std.has_value());
+    REQUIRE(config.subject_dot().gate_mahalanobis == 1.0);
+    REQUIRE(config.subject_dot().outlier_threshold == 20.0);
+    REQUIRE(config.object_corner_noise_std == 4.0);
+    REQUIRE(config.object_corner_outlier_threshold == 15.0);
+    REQUIRE(config.hand_wrist_min_confidence == 3.5);
+    REQUIRE(plain.hand_wrist_min_confidence == 0.0);
+    REQUIRE(config.smoother_limits == "project");
+    REQUIRE(plain.smoother_limits == "off");
+    REQUIRE(config.explain == "dots");
+    REQUIRE(plain.explain.empty());
+    REQUIRE_FALSE(plain.object_corner_noise_std.has_value());
+    REQUIRE_FALSE(plain.object_corner_outlier_threshold.has_value());
+
+    REQUIRE_THROWS(reader.load_tracker_config("tc_bad_dots"));
+    REQUIRE_THROWS_WITH(reader.load_tracker_config("tc_bad_explain"),
+                        Catch::Matchers::ContainsSubstring("known topics: all, dots"));
+}
+
+TEST_CASE("SessionReader sequence_tracks_object follows the detection run's capture object",
+          "[session_reader]") {
+    auto const path = std::filesystem::temp_directory_path() / "posetrak_test_subject_kind.db";
+    std::filesystem::remove(path);
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db, "CREATE TABLE detection_runs (id TEXT PRIMARY KEY, capture_object_id TEXT);");
+    exec_sql(
+        db,
+        "CREATE TABLE pose_observation_sequences (id TEXT PRIMARY KEY, detection_run_id TEXT);");
+    exec_sql(db, "INSERT INTO detection_runs VALUES ('dr_person', NULL), ('dr_object', 'sword');");
+    exec_sql(db,
+             "INSERT INTO pose_observation_sequences VALUES ('p','dr_person'), ('o','dr_object'),"
+             " ('none', NULL);");
+    sqlite3_close(db);
+    {
+        SessionReader reader(path.string());
+        REQUIRE(reader.sequence_tracks_object("o"));
+        REQUIRE_FALSE(reader.sequence_tracks_object("p"));
+        REQUIRE_FALSE(reader.sequence_tracks_object("none"));
+    }
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("SessionReader load_tracker_config reads kp_candidates_enabled", "[session_reader]") {
@@ -1125,6 +1266,36 @@ TEST_CASE("SessionReader load_cameras_for_sequence", "[session_reader]") {
     REQUIRE(cam.fps() == Catch::Approx(120.0));
 
     REQUIRE_THROWS_AS(reader.load_cameras_for_sequence("nonexistent"), std::runtime_error);
+}
+
+TEST_CASE("Sequence camera selection requires only contributing calibrations", "[session_reader]") {
+    auto path = ensure_fixture().parent_path() / "posetrak_test_sequence_camera_subset.db";
+    fs::copy_file(ensure_fixture(), path, fs::copy_options::overwrite_existing);
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db, "INSERT INTO camera_instances VALUES ('extra','model1',NULL,'cam0');");
+    exec_sql(
+        db,
+        "INSERT INTO capture_videos "
+        "(id,shot_id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,"
+        "camera_mode_id,intrinsics_calibration_id)"
+        " VALUES ('extra-video','shot1','extra','cam0.mp4',0,1000,120.0,'mode1','ic1');");
+    {
+        SessionReader reader(path.string());
+        auto cameras = reader.load_cameras_for_sequence("seq1");
+        REQUIRE(cameras.size() == 1);
+        CHECK(cameras.at("cam1").id() == 0);
+        CHECK(reader.load_camera_shot_video_ids("sc1", "seq1").at(0) == "sv1");
+        exec_sql(db,
+                 "INSERT INTO pose_observations "
+                 "(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,kp_blob)"
+                 " SELECT sequence_id,'extra',video_frame,timestamp_s,person_id,kp_blob"
+                 " FROM pose_observations WHERE sequence_id='seq1' LIMIT 1");
+        REQUIRE_THROWS_WITH(reader.load_cameras_for_sequence("seq1"),
+                            "No extrinsic entry for camera 'cam0' in calibration 'ec1'");
+    }
+    sqlite3_close(db);
+    fs::remove(path);
 }
 
 TEST_CASE("SessionReader error on missing record", "[session_reader]") {
@@ -1508,6 +1679,77 @@ TEST_CASE("Refined hand rows of a SOMA sequence bind through their own manifest"
     CHECK(xs.at("hand_l_index") == Catch::Approx(2005.0));
 }
 
+TEST_CASE("Edits of a SOMA sequence apply whether or not they cover the hands",
+          "[session_reader][pose_model]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+    auto skeleton = make_dual_set_skeleton();
+    auto load = [&](std::string const& seq) {
+        auto cameras = reader.load_cameras_for_sequence(seq);
+        return x_by_marker(reader.load_observations(seq, cameras, skeleton, 0.1, 0), skeleton);
+    };
+
+    auto body = load("seq_soma_body_edit");
+    CHECK(body.count("LeftHand") == 0);
+    CHECK(body.at("LeftHandIndex1") == Catch::Approx(3019.0));
+    CHECK(body.at("hand_l_root") == Catch::Approx(2000.0));
+
+    auto wide = load("seq_soma_wide_edit");
+    CHECK(wide.count("LeftHand") == 0);
+    CHECK(wide.at("LeftHandIndex1") == Catch::Approx(1019.0));
+    CHECK(wide.at("hand_l_index") == Catch::Approx(3103.0));  // placed on the absent right hand row
+}
+
+TEST_CASE("Hand rows are ignored where the body wrist is below hand_wrist_min_confidence",
+          "[session_reader][pose_model]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+    auto skeleton = make_dual_set_skeleton();
+    // Every detected keypoint of the SOMA fixtures has confidence 1.
+    auto load = [&](std::string const& seq, double floor) {
+        auto cameras = reader.load_cameras_for_sequence(seq);
+        double const inf = std::numeric_limits<double>::infinity();
+        return x_by_marker(reader.load_observations(seq, cameras, skeleton, 0.1, 0, false, 0.5, 0.0,
+                                                    0.0, 10, 0.0, {}, 0.0, -inf, inf, nullptr,
+                                                    floor),
+                           skeleton);
+    };
+
+    CHECK(load("seq_soma", 0.0) == load("seq_soma", 1.0));
+    auto low = load("seq_soma", 1.5);
+    CHECK(low.count("hand_l_root") == 0);
+    CHECK(low.count("hand_l_index") == 0);
+    CHECK(low.at("LeftHand") == Catch::Approx(1014.0));  // body keypoints stay
+    CHECK(low.at("LeftHandIndex1") == Catch::Approx(1019.0));
+
+    // A rejected wrist counts as none, for its own side only; the hand keypoint placed by hand
+    // stays. The right hand's row binds hand_l_index in this fixture.
+    auto rejected = load("seq_soma_wrist_rejected", 0.5);
+    CHECK(rejected.count("LeftHand") == 0);
+    CHECK(rejected.at("hand_l_root") == Catch::Approx(3077.0));
+    CHECK(rejected.at("hand_l_index") == Catch::Approx(4005.0));
+
+    // A wrist placed by hand counts as present whatever the minimum.
+    auto placed = load("seq_soma_wrist_placed", 3.0);
+    CHECK(placed.at("hand_l_root") == Catch::Approx(2000.0));
+    CHECK(placed.at("hand_l_index") == Catch::Approx(2005.0));
+
+    // Without a body row there is no wrist: only the keypoint placed by hand is left.
+    CHECK(load("seq_soma_no_body", 0.0).at("hand_l_index") == Catch::Approx(2005.0));
+    auto no_body = load("seq_soma_no_body", 0.5);
+    CHECK(no_body.count("hand_l_index") == 0);
+    CHECK(no_body.at("hand_l_root") == Catch::Approx(3077.0));
+
+    // COCO numbering: the wrists are slots 9 and 10, without confidence in these rows. Of the
+    // 16 observations, the hand rows' unedited ones go; slot 95 edited in frame 0 stays.
+    auto cameras = reader.load_cameras_for_sequence("seq_hands");
+    double const inf = std::numeric_limits<double>::infinity();
+    auto coco =
+        reader.load_observations("seq_hands", cameras, make_test_skeleton_with_hands(), 0.1, 0,
+                                 false, 0.5, 0.0, 0.0, 10, 0.0, {}, 0.0, -inf, inf, nullptr, 0.5);
+    CHECK(coco.total_observations() == 10);
+}
+
 TEST_CASE("A bare SOMA manifest name binds the model-qualified landmark",
           "[session_reader][pose_model]") {
     auto db_path = ensure_fixture();
@@ -1545,6 +1787,38 @@ TEST_CASE("A COCO-133 manifest binds markers by landmark and by COCO index",
         reader.load_observations("seq_coco_manifest", cameras, coco_only, 0.1, 0), coco_only);
     CHECK(xs2.at("left_ankle") == Catch::Approx(1015.0));
     CHECK(xs2.at("nose") == Catch::Approx(1000.0));
+}
+
+TEST_CASE("Relative pairs take the nearest ancestor marker the sequence can feed",
+          "[session_reader][pose_model]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+
+    // Both pose models' wrists on the forearm joint, the COCO one first.
+    Skeleton skeleton;
+    skeleton.add_joint("forearm", std::nullopt, JointType::FIXED, Eigen::Vector3d::Zero());
+    skeleton.add_joint("hand", 0, JointType::FIXED, Eigen::Vector3d::Zero());
+    skeleton.add_marker("coco_wrist", 0, Eigen::Vector3d::Zero(), 9, "", "coco133:left_wrist");
+    skeleton.add_marker("LeftHand", 0, Eigen::Vector3d::Zero(), std::nullopt, "",
+                        "soma77:LeftHand");
+    skeleton.add_marker("finger", 1, Eigen::Vector3d::Zero(), 96, "", "hand21:left_index_1");
+    skeleton.add_marker("coco_ankle", 1, Eigen::Vector3d::Zero(), 15, "", "coco133:left_ankle");
+
+    auto parents = [&](std::string const& seq) {
+        auto cameras = reader.load_cameras_for_sequence(seq);
+        auto set = reader.load_observations(seq, cameras, skeleton, 0.1, 0, true, 0.1, 5.0);
+        std::set<std::string> out;
+        for (auto const& [id, s] : set.sequences())
+            for (auto const& o : s.observations)
+                if (o.mode == MeasurementMode::PAIR_DIFF)
+                    out.insert(skeleton.markers()[static_cast<size_t>(o.marker_id)].name + ">" +
+                               skeleton.markers()[static_cast<size_t>(o.ref_marker_id)].name);
+        return out;
+    };
+
+    CHECK(parents("seq_soma") == std::set<std::string>{"finger>LeftHand"});
+    CHECK(parents("seq_coco_manifest") ==
+          std::set<std::string>{"coco_ankle>coco_wrist", "finger>coco_wrist"});
 }
 
 TEST_CASE("A skeleton that binds no marker of the manifest names the pose model",
@@ -1737,6 +2011,40 @@ TEST_CASE("SessionReader reads segmentation masks at a pinned revision", "[sessi
         CHECK(blob(2, 0) == std::string("\xBB"));
         CHECK_FALSE(blob(2, 1).has_value());  // NULL blob: no mask from revision 1 on
         CHECK_FALSE(blob(3, 1).has_value());  // never had a mask
+    }
+    fs::remove(path);
+}
+
+TEST_CASE("Timing repository admits legacy data without a format column", "[session_reader]") {
+    auto path = ensure_fixture();
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open_v2(path.string().c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) ==
+            SQLITE_OK);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    SyncConfigRepository repository(db.get());
+    auto summary = repository.inspect("sc1");
+    CHECK(summary.format == SyncFormat::LegacyAnchors);
+    auto value = repository.load_legacy("sc1", "Native legacy fixture");
+    CHECK(value.value().config_id == "sc1");
+    REQUIRE_FALSE(value.value().anchors.empty());
+    CHECK(value.value().anchors.front().fps == Catch::Approx(120.));
+    CHECK(std::holds_alternative<LegacyConfig>(repository.load("sc1")));
+    CHECK_THROWS_AS(repository.load_policy("sc1"), UnsupportedSyncFormat);
+    CHECK_THROWS_AS(repository.load("missing"), SyncLoadError);
+}
+
+TEST_CASE("Recording policies refuse chapter-specific segmentation mapping", "[session_reader]") {
+    auto path = fs::temp_directory_path() / "posetrak_test_recording_seg_refusal.db";
+    fs::remove(path);
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    exec_sql(db,
+             "CREATE TABLE sync_configs(id TEXT,shot_id TEXT,format TEXT);"
+             "INSERT INTO sync_configs VALUES ('recording','capture','policy-recording-map-v1');");
+    sqlite3_close(db);
+    {
+        SessionReader reader(path.string());
+        CHECK_THROWS_AS(reader.load_camera_shot_video_ids("recording"), UnsupportedSyncFormat);
     }
     fs::remove(path);
 }

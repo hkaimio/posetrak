@@ -25,6 +25,8 @@ import cv2
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.sparse import lil_matrix
+from posetrak.calibration.marker_domain import ControlPoint, MarkerGroup, ObsPoint, marker_local_corners
+from posetrak.db.calibrations import CalibrationOrigin, CameraPosition, insert_calibration
 
 _log = logging.getLogger(__name__)
 
@@ -60,33 +62,6 @@ class CamCalibState:
 
 
 @dataclass
-class ObsPoint:
-    """One control point's observation in one camera.
-
-    See docs/roadmap/features/extrinsics-improvements/
-    extrinsics-improvements-design.md, "Per-control-point, per-frame
-    observations" — `frame_idx` records which video frame the point was
-    placed on for this camera (independent of every other camera's frame,
-    and independent of any other control point's frame in this same
-    camera). Only `px`/`py` (distorted pixel coordinates, same convention
-    as before) feed the solver; `frame_idx` is provenance for the UI and
-    the saved file.
-    """
-    frame_idx: int
-    px: float
-    py: float
-
-
-@dataclass
-class ControlPoint:
-    name: str
-    # distorted pixel observations per camera; solver undistorts before use
-    obs: dict[str, ObsPoint] = field(default_factory=dict)
-    # if set, this point's 3D position is fixed in the BA
-    world_xyz: np.ndarray | None = None
-
-
-@dataclass
 class CamPosObs:
     """User-placed observation of one camera's world position in another camera's view.
 
@@ -97,53 +72,6 @@ class CamPosObs:
     observer: str               # video_id of the camera whose view we're looking at
     subject: str                # video_id of the camera whose position is being observed
     pixel: tuple[float, float]  # observed pixel in observer's (distorted) image
-
-
-@dataclass
-class MarkerGroup:
-    """One physical ArUco marker's corner observations across cameras.
-
-    See docs/roadmap/features/extrinsics-improvements/
-    extrinsics-improvements-design.md, sections 3 and 5. Detected corners
-    accumulate here across however many cameras/detect-clicks find this
-    ``marker_id``; ``size`` (if known) drives the rigid-pose post-pass in
-    ``solve_marker_groups`` -- see that function's docstring for how this
-    differs from the design's originally-sketched joint-BA parameter block.
-    """
-    marker_id: str
-    size: float | None = None  # None = unknown; corners contribute as free points only
-    # ArUco dictionary this marker was decoded from -- carried along so a
-    # solved pose (once it has a real size, see solve_marker_groups) can be
-    # persisted to scene_marker_bodies with enough information to redetect
-    # it later (design doc section 9 Tier B); not used by the solve itself.
-    dictionary: str = "DICT_4X4_50"
-    obs: dict[str, dict[int, ObsPoint]] = field(default_factory=dict)  # video_id -> {corner_index: ObsPoint}
-
-    def cameras_observing(self) -> set[str]:
-        """video_ids with all 4 corners observed (partial detections don't count)."""
-        return {vid for vid, corners in self.obs.items() if len(corners) == 4}
-
-    def as_control_points(self) -> list["ControlPoint"]:
-        """Represent this marker's 4 corners as independent free ControlPoints.
-
-        This is how *every* detected marker -- known size or not -- helps
-        constrain camera poses during the ordinary SIFT+CP bundle
-        adjustment: each corner becomes its own DLT-triangulated free point,
-        reusing the existing, unmodified free-CP machinery instead of new
-        solver code. A marker observed by fewer than 2 cameras degrades
-        gracefully here for free, the same way any other single-observation
-        free CP already does (skipped by run_bundle_adjustment's own
-        ``len(solved_obs) >= 2`` check) -- no special-casing needed.
-        """
-        cps = []
-        for corner_idx in range(4):
-            cp = ControlPoint(name=f"aruco_{self.marker_id}_c{corner_idx}")
-            for vid, corners in self.obs.items():
-                obs = corners.get(corner_idx)
-                if obs is not None:
-                    cp.obs[vid] = obs
-            cps.append(cp)
-        return cps
 
 
 @dataclass
@@ -1558,6 +1486,8 @@ def write_extrinsics_to_db(
     session_id: str,
     label_to_instance_id: dict[str, str],
     method: str = "auto-sift",
+    origin: CalibrationOrigin = CalibrationOrigin(),
+    fit_px: dict[str, float | None] | None = None,
 ) -> str:
     """Write a solved ``CalibResult`` directly to ``extrinsic_calibrations``/
     ``extrinsic_entries``, bypassing the TOML round-trip
@@ -1585,43 +1515,40 @@ def write_extrinsics_to_db(
     method:
         Stored in ``extrinsic_calibrations.method`` (default
         ``"auto-sift"``, matching the GUI's own default).
+    origin:
+        What the positions were calculated from.
+    fit_px:
+        Camera label -> fit error in pixels. Default: the mean reprojection
+        error the solve reports for the camera, over its control points where
+        it has no others.
 
     Returns
     -------
     str
         The newly created ``extrinsic_calibrations.id``.
     """
-    import datetime
     import struct
 
-    from posetrak.db.db import generate_id
-
-    calib_id = generate_id()
-    calibrated_at = datetime.date.today().isoformat()
-    rows: list[tuple[str, str, bytes, bytes]] = []
+    positions: list[CameraPosition] = []
     for vid, s in result.cameras.items():
         if s.R is None:
             continue
         instance_id = label_to_instance_id.get(s.label) or label_to_instance_id.get(vid)
         if instance_id is None:
             continue
-        R_blob = struct.pack("<9d", *s.R.flatten())
-        t_blob = struct.pack("<3d", *s.t.flatten())
-        rows.append((calib_id, instance_id, R_blob, t_blob))
+        if fit_px is not None:
+            fit = fit_px.get(s.label)
+        else:
+            errors = (result.reprojection_errors.get(vid)
+                      or result.cp_reprojection_errors.get(vid) or {})
+            fit = errors.get("mean")
+        positions.append(CameraPosition(
+            instance_id, struct.pack("<9d", *s.R.flatten()),
+            struct.pack("<3d", *s.t.flatten()), fit))
 
     with conn:
-        conn.execute(
-            "INSERT INTO extrinsic_calibrations (id, session_id, calibrated_at, method)"
-            " VALUES (?, ?, ?, ?)",
-            (calib_id, session_id, calibrated_at, method),
-        )
-        conn.executemany(
-            "INSERT INTO extrinsic_entries"
-            " (extrinsic_calibration_id, camera_instance_id, R, t)"
-            " VALUES (?, ?, ?, ?)",
-            rows,
-        )
-    return calib_id
+        return insert_calibration(
+            conn, session_id=session_id, method=method, positions=positions, origin=origin)
 
 
 # ---------------------------------------------------------------------------
@@ -1733,25 +1660,6 @@ def load_control_points(
 # piggybacks on the rest of run_calibration's solved cameras) -- only the
 # marker's own 6 DOF are recovered, from per-corner pixel observations
 # across >= 2 cameras. Validated in test_marker_pose_prototype.py.
-
-
-def marker_local_corners(size: float) -> np.ndarray:
-    """Corner offsets (4, 3) for a square planar marker of side length
-    *size*, centred at the local origin, lying in the local XY plane (Z=0).
-
-    Order matches cv2.aruco's convention (top-left, top-right, bottom-right,
-    bottom-left, clockwise as seen facing the marker) -- re-verify against
-    real ``cv2.aruco.ArucoDetector`` output when Phase 3 wires up actual
-    detection.  This prototype only needs a *consistent* order among corner
-    index / local offset / observed pixel, not necessarily the final one.
-    """
-    half = size / 2.0
-    return np.array([
-        [-half, half, 0.0],
-        [half, half, 0.0],
-        [half, -half, 0.0],
-        [-half, -half, 0.0],
-    ], dtype=np.float64)
 
 
 def project_marker_corners(

@@ -19,6 +19,7 @@ def session_db(tmp_path):
     detection runs -- the fixture only needs enough to exercise
     segmentation-run listing/rename/delete."""
     from posetrak.db.db import create_session
+    from app.ui.session_tree import SessionTreeWidget
 
     conn = create_session(tmp_path / "tree_test.db")
     conn.execute(
@@ -246,3 +247,59 @@ def test_delete_segmentation_run_removes_masks_first(qapp, session_db, monkeypat
     assert session_db.execute(
         "SELECT COUNT(*) FROM seg_masks WHERE seg_quality_run_id='seg1'"
     ).fetchone()[0] == 0
+
+
+def test_capture_with_only_an_old_timing_is_marked(qapp, tmp_path):
+    from posetrak.db.db import create_session
+    from app.ui.session_tree import SessionTreeWidget
+
+    conn = create_session(tmp_path / "old.db")
+    conn.execute("INSERT INTO mocap_sessions(id,recorded_at) VALUES ('s','2026-01-01')")
+    conn.execute("INSERT INTO captures(id,session_id,capture_number) VALUES ('c','s',1)")
+    conn.execute("INSERT INTO sync_configs(id,shot_id,format) VALUES ('old','c','policy-time-map-v1')")
+    tree = SessionTreeWidget()
+
+    tree.load(conn)
+
+    assert tree.topLevelItem(0).text(0) == "Capture 1  · timing cannot be read"
+    conn.close()
+
+
+def test_capture_labels_say_what_is_missing(qapp, session_db):
+    tree = _tree_for(session_db)
+    assert tree.topLevelItem(0).text(0) == "Capture 1  · no timing"
+
+    session_db.execute("PRAGMA foreign_keys = OFF")
+    session_db.execute("INSERT INTO capture_videos(id,shot_id,camera_instance_id,file_path,"
+                       "first_video_frame,last_video_frame,actual_fps) "
+                       "VALUES ('sv1','cap1','cam1','v.mp4',0,9,30.0)")
+    session_db.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('manual','cap1')")
+    session_db.execute("INSERT INTO sync_points VALUES ('manual','cam1','sv1',0,0.0)")
+    tree.reload()
+    assert tree.topLevelItem(0).text(0) == "Capture 1  · no calibration"
+
+    session_db.execute("INSERT INTO extrinsic_calibrations(id,session_id,calibrated_at) "
+                       "VALUES ('cal','sess1','2026-01-01')")
+    session_db.execute("INSERT INTO extrinsic_entries(extrinsic_calibration_id,"
+                       "camera_instance_id,R,t) VALUES ('cal','cam1',x'00',x'00')")
+    session_db.execute("UPDATE captures SET extrinsic_calibration_id='cal'")
+    tree.reload()
+    assert tree.topLevelItem(0).toolTip(0) == tree.topLevelItem(0).text(0)
+    assert tree.topLevelItem(0).text(0) == "Capture 1  ✓"
+
+
+def test_detection_run_is_named_by_its_range(qapp, session_db):
+    session_db.execute("PRAGMA foreign_keys = OFF")
+    session_db.execute(
+        "INSERT INTO detection_runs(id,shot_id,sync_config_id,time_start_s,time_end_s,"
+        "detector_model,pose_model,status,created_at,name) VALUES "
+        "('run','cap1','s',510.94,644.91,'yolox-x','rtmpose','complete','2026-01-01T10:00:00Z','Pose 3')")
+
+    tree = _tree_for(session_db)
+    item = tree.topLevelItem(0)
+    run = next(item.child(i) for i in range(item.childCount())
+               if item.child(i).text(0).startswith("Pose 3"))
+
+    assert run.text(0) == "Pose 3  510.9–644.9 s  2026-01-01"
+    assert run.toolTip(0).splitlines()[0] == "Detector yolox-x"
+    assert run.toolTip(0).splitlines()[1].startswith("Run 2026-01-01")

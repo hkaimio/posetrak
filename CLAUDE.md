@@ -49,6 +49,28 @@ All tests are compiled into a single executable `builddir/cpp/tests/test_posetra
 ./run_tests.sh --test-args="test_name_here"
 ```
 
+### Python tests
+
+```bash
+# The full suite, in parallel, with its time logged
+uv run python scripts/run_python_tests.py --log /path/to/test-times.csv
+
+# One directory or test, serially
+uv run pytest python/tests/db
+```
+
+Use `scripts/run_python_tests.py` for every full run. It appends one record to
+the log given by `--log` or `$POSETRAK_TEST_LOG` (time, commit, machine,
+workers, passed/failed/skipped, wall seconds, slowest tests) and warns when the
+run takes more than 20 % longer than the recent runs of the same machine, or a
+test not slow in them takes more than 10 s. `--workers 0` runs serially;
+arguments after `--` go to pytest and such a run is not logged. The default 8
+workers need about 20 GiB of free memory; use fewer on a smaller machine. A log
+belongs to a machine's local setup, outside the repository.
+
+Tests run in several processes at once: a test must not depend on another test
+having run, and must write only under its `tmp_path`.
+
 ## Test Coverage
 
 ```bash
@@ -109,7 +131,12 @@ builddir/cpp/cli/posetrak-tracker track config.toml
 
 # Post-process bone-length calibration run
 builddir/cpp/cli/posetrak-tracker scale config.toml
+
+# Git commit and build time of a binary
+builddir/cpp/cli/posetrak-tracker --version
 ```
+
+The Python CLI, GUI and MCP server choose the tracker binary in this order: an explicit choice (`--binary`, the dialog's "Tracker binary" field), `$POSETRAK_TRACKER`, the repository's `optbuild/cpp/cli/posetrak-tracker`, the installed `~/.posetrak/posetrak-tracker`. A binary too old to read a sequence's dot or keypoint-candidate rows is refused before it starts. Each run's binary (version, build time, path) is in `tracking_runs.posetrak_version`. Session DB ids given to the tracker or the CLI resolve as: exact id, else exact name, else unique id prefix.
 
 Performacne between debug & optimized builds is big; therefore before executing actual tracking tests with posetrak CLI create another meson build environmnet to `optbuild/` directory and use it. For unit testing and debugging it is ok to use the debug build in `builddir/`.
 

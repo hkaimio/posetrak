@@ -428,6 +428,8 @@ Marker detection reuses `detection_runs` rather than adding a parallel table:
   but is not implemented.
 - `config_json` holds the detector-specific settings, so a run can be inspected and
   reproduced later.
+- A marker run whose dot background left the segmented subject out records the masks it read in
+  `seg_quality_run_id` and `seg_revision`, as a mask-sourced pose run does.
 - `capture_object_id` is NULL for person (pose) runs and names the prop for an object run.
 
 In a tracking run, `tracking_run_persons.capture_object_id` is non-NULL when that subject
@@ -501,6 +503,27 @@ index allows one open revision per segmentation run. Only closed revisions are v
 `seg_masks_latest` view returns the current mask of every masked frame, and the helpers in
 `posetrak.db.seg_revisions` (Python) and `SessionReader::load_seg_mask_blob` (C++) read a frame at a
 given revision.
+
+`frame_idx` identifies a frame the same way the capture's observations do: on a capture timed by a
+policy time map it is the native ordinal of the video (`posetrak.db.seg_revisions.NativeMaskFrames`),
+otherwise the OpenCV file frame index. The two are never converted into each other.
+`seg_quality_runs.frame_identity` (`native-ordinal` or `video-index`,
+`posetrak.db.seg_revisions.FrameIdentity`) records which one a run's masks use, because a capture
+can have both kinds of timing. A reader compares it with the identity of its own frames and refuses
+the other one with the reason: the review overlays, the segmentation panel, mask-sourced detection
+boxes, the dot mask filter of object finalisation and `posetrak track --seg-run`.
+
+On a policy time map, masks supply detection boxes (the run reads each frame by native ordinal and takes
+the mask of that ordinal; a frame without one gets no detections, and the run says how many there were),
+the runs are finalised from the mask labels, and the tracker's windowed keypoint choice reads the mask of
+each candidate's own frame. These are refused there:
+- the mask gate of dot assignment (`dot_seg_mask_enabled`, `--strict-mask`): the tracker reads one mask
+  per camera and step, and a step of cameras that are not frame-locked can hold two frames of a camera;
+- the dot mask filter of object finalisation, which has no reader for these masks;
+- refreshing stale frames of a mask-sourced run (`detect stale --refresh`), which reads frames by video
+  index.
+
+The segmentation panel's own pose jobs also read by video index and are not offered there.
 
 Results derived from masks record the revision they read, resolved once when the job starts:
 `detection_runs.seg_quality_run_id` / `seg_revision` for runs whose boxes or heatmap gate come from masks,
@@ -931,7 +954,10 @@ this by 60–70% in practice given the NaN-heavy sparse structure.
 - BLOB byte layout is under application control → explicit, self-documenting
 - Foreign key constraints enforce referential integrity
 - WAL mode gives safe concurrent reads (e.g. GUI + tracker at same time)
-- `PRAGMA user_version` enables forward-compatible schema migration
+- `PRAGMA user_version` enables forward-compatible schema migration. Migrations are one way, so
+  before the first one the opener copies the database beside itself
+  (`<name>.v<old version>-backup.db`, numbered if that name is taken), logs the path, and does not
+  upgrade if the copy fails
 
 **Cons:**
 - obs_result BLOBs are large for high-fps multi-camera runs; compression recommended

@@ -13,6 +13,18 @@ There are two primary entry points:
 
 ## `posetrak-ui` — GUI application
 
+The application uses one registry at a time and names it in the status bar. It takes
+the one given with `--registry PATH`, else the one in `POSETRAK_REGISTRY`, else the
+one the user chose before, which is remembered per user, else the default
+`~/.posetrak/registry.db` if it exists. When there is no default either, or the
+remembered or default file cannot be opened, it asks: use the default (created if it
+is missing), open an existing file or create one; cancelling ends the program and
+writes nothing. A remembered file that is missing is not replaced by the default
+without asking. File > Registry changes the choice, unless `--registry` or the
+variable set the registry. The choice is the application's: the `posetrak` command
+reads only its own `--registry` option, the variable and the default. Processes the
+application starts get the registry in use through `POSETRAK_REGISTRY`.
+
 The single GUI entry point covers everything a user does interactively:
 
 - **Setup** — camera registration, intrinsics, extrinsics, sync configuration
@@ -44,7 +56,7 @@ Session tree click
     capture  →  CapturePanel       (New trial… → _NewTrialDialog)
     trial    →  TrialPanel         (Run detection… → RunDetectionDialog;
                                     double-click rows → navigate)
-    det run  →  StandaloneRunPanel (track assignment, Save assignments)
+    det run  →  StandaloneRunPanel (track assignment, Confirm persons)
     person   →  PersonPanel        (crop grid, keypoint editing, tracking run selector)
 ```
 
@@ -64,9 +76,9 @@ The person-detector implementation itself (`YOLOXDetector`, rtmlib's YOLOX +
 a lightweight IoU tracker) lives in `python/posetrak/detection/backends_rtmdet.py`,
 shared with the `posetrak-pose`/`posetrak` CLIs rather than being GUI-specific.
 
-### Setup wizard modules — `python/app/setup/`
+### Setup modules — `python/app/setup/`
 
-Wizard pages for camera hardware, intrinsics, extrinsics, and sync.  Entry via `page_*.py` modules orchestrated from `setup/main.py`.
+Widgets, dialogs and New capture wizard pages for cameras, videos, intrinsics, sync, extrinsics and skeletons, opened from the main window.  `posetrak-setup` is an alias of `posetrak-ui`.
 
 ---
 
@@ -78,7 +90,7 @@ Key command groups:
 
 | Command | Purpose |
 |---|---|
-| `posetrak session` | Create sessions, import a project YAML, clone camera intrinsics from another session/registry (`add-camera`) |
+| `posetrak session` | Create sessions, edit their location and notes, import a project YAML, clone camera intrinsics from another session/registry (`add-camera`) |
 | `posetrak trial` | Create, list, show trials; extract per-camera video clips for a time range (`export-video`) |
 | `posetrak capture` | List and show captures |
 | `posetrak video` | List, locate, and relocate video files |
@@ -125,7 +137,7 @@ python/
 │   │   ├── run_tracker.py
 │   │   └── cutie_*.py
 │   │
-│   ├── setup/              Setup wizard (embedded in posetrak-ui)
+│   ├── setup/              Capture setup (embedded in posetrak-ui)
 │   │   └── page_*.py
 │   │
 │   ├── analysis/           Marimo analysis scripts

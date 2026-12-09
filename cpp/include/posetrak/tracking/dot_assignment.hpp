@@ -24,10 +24,8 @@
  * split for the structurally analogous cross-person case
  * (multi_person_tracker.hpp).
  *
- * Wired into run_track_from_db()'s single-subject loop (cpp/cli/track.cpp);
- * MultiPersonTracker::run() still needs the same predict-all/resolve/
- * update-all three-pass wiring (design doc §9/§11) -- real plumbing, not
- * something this file's own scope covers.
+ * MultiPersonTracker::run() drives the predict-all / resolve / update-all passes around it,
+ * for one subject as for several.
  */
 #pragma once
 
@@ -175,6 +173,10 @@ struct DotAssignmentContext {
     /// chi-squared 99% for 2 DOF). A pairing above it is dropped, not forced
     /// ("ambiguity policy: drop, don't guess", marker-detection-analysis.md).
     double gate_mahalanobis = 9.21;
+    /// Dot settings of the subjects that have their own (subject_id -> settings); a dot of any
+    /// other subject, and every keypoint candidate, takes gate_mahalanobis, calib_noise_std and
+    /// the filter's outlier threshold.
+    std::unordered_map<int, SubjectDotSettings> subject_dot;
     int frame_idx = 0;       ///< Stamped onto every resolved Observation.
     double timestamp = 0.0;  ///< Stamped onto every resolved Observation.
     /// Base calibration noise (TrackerConfig::calib_noise_std) a resolved
@@ -244,7 +246,7 @@ struct DotAssignmentContext {
     /// phase (segmentation-mask-dot-assignment-design.md). Shared tunables
     /// (must agree across subjects, same convention as
     /// dot_tracklet_gate_multiplier); per-subject identity
-    /// (seg_mask_subject) and per-frame decoded masks (seg_masks_by_camera)
+    /// (seg_mask_subject) and per-frame decoded masks (seg_masks_by_frame)
     /// do not have to agree and are not TrackerConfig fields -- see
     /// SegMaskSubjectConfig's own doc comment.
     bool dot_seg_mask_enabled = false;
@@ -270,11 +272,8 @@ struct DotAssignmentContext {
     /// subject absent from the map (or present with mask_label<=0) has
     /// segmentation masking disabled regardless of dot_seg_mask_enabled.
     std::unordered_map<int, SegMaskSubjectConfig> seg_mask_subject;
-    /// This frame's already-decoded masks, keyed by camera_id. A camera
-    /// absent from the map means "no mask for this (camera, frame)" -- the
-    /// same "don't know, keep everything" no-penalty treatment
-    /// _make_dot_mask_filter already gives a missing seg_masks row.
-    std::unordered_map<int, DecodedSegMask> seg_masks_by_camera;
+    /// The already-decoded masks of this step's candidates, see SegMasksByFrame.
+    SegMasksByFrame seg_masks_by_frame;
     /// Caller-owned running per-tracklet trust state (TrackletMaskState),
     /// updated in place by resolve_dot_assignment() as candidates resolve.
     /// nullptr (the default) disables SegmentationMaskModifier entirely: with
@@ -288,10 +287,10 @@ struct DotAssignmentContext {
     /// excluding an established one).
     TrackletMaskState* tracklet_mask_state = nullptr;
 
-    /// Decisions about whole tracklets made outside the tracker (see
-    /// TrackletAssignmentModifier). nullptr or empty means no tracklet has one, and the
-    /// modifier is not registered.
-    TrackletAssignments const* tracklet_assignments = nullptr;
+    /// Per subject, the decisions about whole tracklets made outside the tracker (see
+    /// TrackletAssignmentModifier). A subject absent from the map has none; with no entry
+    /// holding a rule the modifier is not registered.
+    std::unordered_map<int, TrackletAssignments const*> tracklet_assignments;
     /// Cost divisor for a pair an ASSIGN rule names: large enough that the pair passes the
     /// gate whatever the prediction error of the frame, which the rule exists to overrule.
     double dot_assigned_factor = 1000.0;
@@ -473,12 +472,11 @@ class CrossViewCorroborationModifier final : public CostModifier {
 ///
 /// Two independent checks, both against
 /// context.seg_mask_subject[slot.subject_id]:
-///  - this frame's candidate position (context.seg_masks_by_camera[slot.camera_id],
-///    mask_label_present_near() with context.dot_seg_mask_dilate_px) -- a
-///    "hard now" signal, and, because it is tested against *this slot's*
-///    subject label specifically rather than "any subject's" label, the
-///    thing that lets this modifier arbitrate between two subjects
-///    competing for the same shared candidate pool, not only between "the
+///  - the candidate's position in the mask of its own frame
+///    (context.seg_masks_by_frame, mask_label_present_near() with context.dot_seg_mask_dilate_px)
+///    -- a "hard now" signal, and, because it is tested against *this slot's* subject label
+///    specifically rather than "any subject's" label, the thing that lets this modifier arbitrate
+///    between two subjects competing for the same shared candidate pool, not only between "the
 ///    scene" and "off-scene";
 ///  - the candidate's tracklet's running in-mask fraction *for this subject*
 ///    (context.tracklet_mask_state) -- a "soft, over time" signal, built for
@@ -510,7 +508,7 @@ class SegmentationMaskModifier final : public CostModifier {
 };
 
 /// @brief Applies decisions made about whole tracklets
-/// (DotAssignmentContext::tracklet_assignments).
+/// (DotAssignmentContext::tracklet_assignments), each subject's rules to that subject's slots.
 ///
 /// For a candidate with a tracklet id, in the frame it was detected in:
 ///  - an ASSIGN rule makes the pair with the named marker cheaper by dot_assigned_factor and
@@ -522,6 +520,9 @@ class SegmentationMaskModifier final : public CostModifier {
 ///    leaves the others alone.
 /// A candidate without a tracklet id, or whose tracklet has no rule covering its frame, is not
 /// touched. See tracklet_assignment.hpp for how a later rule overrides an earlier one.
+///
+/// A dot tracklet is one physical marker, so one that another subject's rules assign is excluded
+/// from every slot of a subject whose own rules do not assign it.
 class TrackletAssignmentModifier final : public CostModifier {
    public:
     CostSupport apply(DotSlotRef const& slot, UnlabeledCandidate const& candidate,
@@ -576,6 +577,33 @@ struct AssignmentTraceEntry {
         false;  ///< True iff this exact pair won the camera's Hungarian solve.
 };
 
+/// @brief What the dot assignment did with one dot candidate in one camera and step (the row of
+/// tracking_dot_outcomes). Keypoint candidates have none.
+struct DotOutcomeEntry {
+    enum class Kind {
+        Assigned,     ///< Won a slot of its camera's solve.
+        SlotTaken,    ///< Within the gate of a slot, but the solve gave the slot or the candidate
+                      ///< away.
+        OutsideGate,  ///< No slot not excluded by a modifier was within its gate.
+        Excluded,  ///< Every slot was excluded by a cost modifier other than the structural ones.
+        NoSlot,    ///< The camera had no slot the candidate could be compared against.
+    };
+    int camera_id;
+    int candidate_row;  ///< Index into that camera's *this-frame* candidate list.
+    int tracklet_id;    ///< -1 if the candidate has none.
+    int video_frame;    ///< UnlabeledCandidate::frame_idx.
+    double x;
+    double y;
+    Kind kind;
+    /// The subject of the slot below: the assigned one, else the cheapest. For NoSlot the lowest
+    /// owner of the candidate, or -1 when the candidate has no owner recorded.
+    int subject_id;
+    int marker_id;  ///< The assigned slot, else the cheapest; -1 for NoSlot.
+    double cost;    ///< Cost to that slot after modifiers (raw when Excluded); NaN for NoSlot.
+    std::string
+        excluded_by;  ///< The excluding modifier of the cheapest excluded slot (Excluded only).
+};
+
 /// @brief Sink for resolve_dot_assignment()'s optional per-cell trace. A
 /// caller not debugging assignment leaves this out entirely (the parameter
 /// defaults to nullptr); one that wants to see every candidate considered for
@@ -585,6 +613,10 @@ struct AssignmentTrace {
     int start_frame = 0;
     int end_frame = -1;  ///< Inclusive; -1 (the default) means "never wanted".
     std::vector<AssignmentTraceEntry> entries;
+    /// True: also collect one DotOutcomeEntry per dot candidate and camera into *outcomes*, for
+    /// every frame, independent of the traced range.
+    bool record_outcomes = false;
+    std::vector<DotOutcomeEntry> outcomes;
 
     bool wants(int frame_idx) const {
         return end_frame >= start_frame && frame_idx >= start_frame && frame_idx <= end_frame;
@@ -644,6 +676,9 @@ struct DotAssignmentSubject {
     /// The markers of this subject that take keypoint candidates, marker index -> keypoint_idx
     /// (KeypointCandidates::marker_keypoint). Empty for a subject that tracks dots only.
     std::unordered_map<int, int> marker_keypoint;
+    /// This subject's decisions about whole tracklets (DotAssignmentContext::
+    /// tracklet_assignments), with marker ids of its own skeleton. nullptr means none.
+    TrackletAssignments const* tracklet_assignments = nullptr;
 };
 
 /// @brief Merges one subject's candidates into the shared pool of a camera.
@@ -721,8 +756,8 @@ std::string find_dot_config_disagreement(std::vector<TrackerConfig const*> const
 ///       itself (not a case this round's real captures produce).
 /// @param trace Optional decision-trace sink, forwarded unchanged to
 ///        resolve_dot_assignment() -- see that function and AssignmentTrace.
-/// @param seg_masks_by_camera This frame's already-decoded segmentation
-///        masks, forwarded unchanged into DotAssignmentContext::seg_masks_by_camera
+/// @param seg_masks_by_frame The already-decoded segmentation masks of this step's
+///        candidates, forwarded unchanged into DotAssignmentContext::seg_masks_by_frame
 ///        -- reading and decoding the raw seg_masks row is DB work the caller
 ///        (cpp/cli/track.cpp) does, same division of labour as candidates_by_camera
 ///        itself. Empty (the default) is the correct value for a caller with
@@ -731,14 +766,11 @@ std::string find_dot_config_disagreement(std::vector<TrackerConfig const*> const
 ///        forwarded unchanged to DotAssignmentContext::tracklet_mask_state.
 ///        nullptr (the default) disables the tracklet-history signal -- see
 ///        that field's own doc comment.
-/// @param tracklet_assignments Decisions about whole tracklets, forwarded to
-///        DotAssignmentContext::tracklet_assignments. nullptr (the default) means none.
 std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     std::vector<DotAssignmentSubject> const& subjects,
     std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates_by_camera,
     TrackerConfig const& config, int frame_idx, double timestamp, AssignmentTrace* trace = nullptr,
-    std::unordered_map<int, DecodedSegMask> const& seg_masks_by_camera = {},
-    TrackletMaskState* tracklet_mask_state = nullptr,
-    TrackletAssignments const* tracklet_assignments = nullptr);
+    SegMasksByFrame const& seg_masks_by_frame = {},
+    TrackletMaskState* tracklet_mask_state = nullptr);
 
 }  // namespace posetrak

@@ -6,7 +6,10 @@
 
 #include "posetrak/tracking/assignment.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <limits>
+#include <string_view>
 #include <utility>
 
 namespace posetrak {
@@ -109,10 +112,24 @@ CostSupport CandidateOwnershipModifier::apply(DotSlotRef const& slot,
 CostSupport TrackletAssignmentModifier::apply(DotSlotRef const& slot,
                                               UnlabeledCandidate const& candidate,
                                               DotAssignmentContext const& context) const {
-    if (context.tracklet_assignments == nullptr || candidate.tracklet_id < 0)
+    if (candidate.tracklet_id < 0)
         return {};
-    auto const verdict = context.tracklet_assignments->verdict(
-        candidate.camera_id, candidate.tracklet_id, candidate.frame_idx);
+    auto const verdict_of = [&](TrackletAssignments const& rules) {
+        return rules.verdict(candidate.camera_id, candidate.tracklet_id, candidate.frame_idx);
+    };
+    TrackletVerdict verdict;
+    if (auto const it = context.tracklet_assignments.find(slot.subject_id);
+        it != context.tracklet_assignments.end())
+        verdict = verdict_of(*it->second);
+    // Keypoint tracklets are numbered apart from dot tracklets, so only a dot can be the marker
+    // another subject's rule assigns.
+    if (verdict.kind != TrackletVerdict::Kind::ASSIGNED && candidate.keypoint_idx < 0) {
+        for (auto const& [subject_id, rules] : context.tracklet_assignments) {
+            if (subject_id != slot.subject_id &&
+                verdict_of(*rules).kind == TrackletVerdict::Kind::ASSIGNED)
+                return {1.0, true};
+        }
+    }
     switch (verdict.kind) {
         case TrackletVerdict::Kind::EXCLUDED:
             return {1.0, true};
@@ -176,6 +193,29 @@ namespace {
 // subject, or 1.0 (fully trusted) if there's no history yet -- see
 // SegmentationMaskModifier's own doc comment for why "no history" must not
 // read as "untrusted".
+TrackletMaskAccumulator const* find_tracklet_mask(DotSlotRef const& slot,
+                                                  UnlabeledCandidate const& candidate,
+                                                  DotAssignmentContext const& context) {
+    if (candidate.tracklet_id < 0 || context.tracklet_mask_state == nullptr)
+        return nullptr;
+    auto const subject_it = context.tracklet_mask_state->find(slot.subject_id);
+    if (subject_it == context.tracklet_mask_state->end())
+        return nullptr;
+    auto const camera_it = subject_it->second.find(slot.camera_id);
+    if (camera_it == subject_it->second.end())
+        return nullptr;
+    auto const tracklet_it = camera_it->second.find(candidate.tracklet_id);
+    return tracklet_it == camera_it->second.end() ? nullptr : &tracklet_it->second;
+}
+
+// The whole-tracklet verdict on *candidate*'s tracklet for *slot*'s subject, if one was made.
+std::optional<bool> tracklet_mask_verdict(DotSlotRef const& slot,
+                                          UnlabeledCandidate const& candidate,
+                                          DotAssignmentContext const& context) {
+    auto const* tracklet = find_tracklet_mask(slot, candidate, context);
+    return tracklet != nullptr ? tracklet->verdict() : std::nullopt;
+}
+
 double tracklet_mask_fraction(DotSlotRef const& slot, UnlabeledCandidate const& candidate,
                               DotAssignmentContext const& context) {
     if (candidate.tracklet_id < 0 || context.tracklet_mask_state == nullptr)
@@ -205,10 +245,15 @@ CostSupport SegmentationMaskModifier::apply(DotSlotRef const& slot,
     if (subject_it == context.seg_mask_subject.end() || subject_it->second.mask_label <= 0)
         return {};
 
+    // A tracklet judged as a whole (dot_seg_mask_tracklet_share): on the mask it is not held to the
+    // mask in any frame, off it none of its dots can be the subject's.
+    if (auto const verdict = tracklet_mask_verdict(slot, candidate, context))
+        return *verdict ? CostSupport{} : CostSupport{1.0, true};
+
     double const fraction = tracklet_mask_fraction(slot, candidate, context);
 
-    auto const mask_it = context.seg_masks_by_camera.find(slot.camera_id);
-    if (mask_it != context.seg_masks_by_camera.end()) {
+    auto const mask_it = context.seg_masks_by_frame.find({slot.camera_id, candidate.frame_idx});
+    if (mask_it != context.seg_masks_by_frame.end()) {
         // Far from the subject in this frame: not its dot, whatever the tracklet's
         // history -- a young tracklet (a flickering background light gets a new id
         // every few frames) has none to judge it by. Only when the subject is in
@@ -250,7 +295,8 @@ default_cost_modifiers(DotAssignmentContext const& context) {
     if (context.dot_seg_mask_enabled && !context.seg_mask_subject.empty() &&
         context.tracklet_mask_state != nullptr)
         modifiers.push_back(std::make_unique<SegmentationMaskModifier>());
-    if (context.tracklet_assignments != nullptr && !context.tracklet_assignments->empty())
+    if (std::any_of(context.tracklet_assignments.begin(), context.tracklet_assignments.end(),
+                    [](auto const& entry) { return !entry.second->empty(); }))
         modifiers.push_back(std::make_unique<TrackletAssignmentModifier>());
     return modifiers;
 }
@@ -328,12 +374,58 @@ CameraPairFundamental build_camera_fundamentals(std::unordered_map<int, Camera> 
     return result;
 }
 
+namespace {
+
+/// What one dot candidate's row of the cost matrix says, for DotOutcomeEntry.
+struct RowSummary {
+    int best_col = -1;  ///< Slot with the lowest cost relative to its gate among the unexcluded.
+    double best_ratio = std::numeric_limits<double>::infinity();
+    double best_cost = 0.0;
+    int excluded_col = -1;  ///< Cheapest slot excluded by a non-structural modifier.
+    double excluded_raw = 0.0;
+    double excluded_ratio = std::numeric_limits<double>::infinity();  ///< excluded_raw / gate
+    char const* excluded_by = "";
+
+    void add(int col, double cost, double raw, double gate, char const* by) {
+        if (by[0] == '\0') {
+            double const ratio = cost / std::max(gate, 1e-12);
+            if (ratio < best_ratio) {
+                best_ratio = ratio;
+                best_col = col;
+                best_cost = cost;
+            }
+        } else if (std::string_view(by) != "keypoint_class" &&
+                   std::string_view(by) != "candidate_ownership" &&
+                   raw / std::max(gate, 1e-12) < excluded_ratio) {
+            excluded_raw = raw;
+            excluded_ratio = raw / std::max(gate, 1e-12);
+            excluded_col = col;
+            excluded_by = by;
+        }
+    }
+};
+
+void push_no_slot_outcome(AssignmentTrace& trace, int camera_id, int row,
+                          UnlabeledCandidate const& cand) {
+    if (cand.keypoint_idx >= 0)
+        return;
+    int const owner = cand.subject_mask != 0
+                          ? std::countr_zero(static_cast<std::uint64_t>(cand.subject_mask))
+                          : -1;
+    trace.outcomes.push_back(DotOutcomeEntry{
+        camera_id, row, cand.tracklet_id, cand.frame_idx, cand.position.x(), cand.position.y(),
+        DotOutcomeEntry::Kind::NoSlot, owner, -1, std::numeric_limits<double>::quiet_NaN(), ""});
+}
+
+}  // namespace
+
 std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
     std::vector<SubjectDotPredictions> const& subjects,
     std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates_by_camera,
     DotAssignmentContext const& context, AssignmentTrace* trace) {
     std::unordered_map<int, SubjectDotAssignment> result;
     bool const tracing = trace != nullptr && trace->wants(context.frame_idx);
+    bool const outcomes_on = trace != nullptr && trace->record_outcomes;
 
     double const gate_mahalanobis = context.gate_mahalanobis;
     int const frame_idx = context.frame_idx;
@@ -380,8 +472,13 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                 columns.push_back(Column{subject.subject_id, marker_id, &prediction});
             }
         }
-        if (columns.empty())
+        if (columns.empty()) {
+            if (outcomes_on) {
+                for (int r = 0; r < static_cast<int>(candidates.size()); ++r)
+                    push_no_slot_outcome(*trace, camera_id, r, candidates[static_cast<size_t>(r)]);
+            }
             continue;
+        }
 
         int const n_rows = static_cast<int>(candidates.size());
         int const n_cols = static_cast<int>(columns.size());
@@ -391,7 +488,16 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
         std::vector<double> extra(cost.size(), 0.0);
         double min_extra = 0.0;
         double max_extra = 0.0;
+        // The largest gate of any pair of this camera: the solver's one gate, and the cost of
+        // every pair that failed its own.
+        double camera_gate = 0.0;
+        std::vector<size_t> hopeless;
         size_t const trace_start = tracing ? trace->entries.size() : 0;
+        // Per candidate: the slot cheapest against its own gate among those no modifier excluded,
+        // and the cheapest excluded one. The structural exclusions (a slot of another keypoint
+        // class or of a subject that does not own the candidate) are not slots for the candidate.
+        std::vector<RowSummary> rows(outcomes_on ? static_cast<size_t>(n_rows) : 0);
+        std::vector<double> final_cost(outcomes_on ? cost.size() : 0);
         for (int r = 0; r < n_rows; ++r) {
             UnlabeledCandidate const& row_cand = candidates[static_cast<size_t>(r)];
             Eigen::Vector2d const cand_pos = row_cand.position;
@@ -401,6 +507,12 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                 Eigen::Vector2d const diff = cand_pos - pred.position;
                 Eigen::Matrix2d covariance = pred.covariance;
                 double nll_extra = 0.0;
+                double pair_gate = gate_mahalanobis;
+                if (row_cand.keypoint_idx < 0) {
+                    if (auto const it = context.subject_dot.find(col.subject_id);
+                        it != context.subject_dot.end())
+                        pair_gate = it->second.gate_mahalanobis.value_or(gate_mahalanobis);
+                }
                 if (row_cand.keypoint_idx >= 0) {
                     // A keypoint's detection error is not part of the state's uncertainty: add it
                     // the way the filter's innovation covariance does for a fixed observation.
@@ -428,6 +540,13 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                     }
                     if (support.factor != 1.0)
                         mahal_sq /= support.factor;
+                }
+
+                if (outcomes_on && row_cand.keypoint_idx < 0) {
+                    final_cost[static_cast<size_t>(r) * static_cast<size_t>(n_cols) +
+                               static_cast<size_t>(c)] = mahal_sq;
+                    rows[static_cast<size_t>(r)].add(c, mahal_sq, raw_mahal_sq, pair_gate,
+                                                     excluded_by);
                 }
 
                 if (tracing) {
@@ -463,14 +582,17 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                 // that camera at all). Clamping removes the incentive: every hopeless pairing
                 // now costs the same regardless of which specific row it lands on, so the
                 // solver has nothing left to gain by disturbing a pairing that already beats
-                // the gate on its own merits.
-                if (mahal_sq > gate_mahalanobis && mahal_sq < kExcludedCost) {
-                    mahal_sq = gate_mahalanobis + 1.0;
-                }
+                // the gate on its own merits. Subjects may have different gates; the shared cost is
+                // set once the largest is known, below.
                 size_t const cell =
                     static_cast<size_t>(r) * static_cast<size_t>(n_cols) + static_cast<size_t>(c);
                 cost[cell] = mahal_sq;
-                if (nll_extra != 0.0 && mahal_sq <= gate_mahalanobis) {
+                if (mahal_sq < kExcludedCost) {
+                    camera_gate = std::max(camera_gate, pair_gate);
+                    if (mahal_sq > pair_gate)
+                        hopeless.push_back(cell);
+                }
+                if (nll_extra != 0.0 && mahal_sq <= pair_gate) {
                     extra[cell] = nll_extra;
                     min_extra = std::min(min_extra, nll_extra);
                     max_extra = std::max(max_extra, nll_extra);
@@ -478,15 +600,20 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             }
         }
 
+        if (camera_gate == 0.0)
+            camera_gate = gate_mahalanobis;
+        for (size_t const cell : hopeless)
+            cost[cell] = camera_gate + 1.0;
+
         // The gate above tested the distance alone. The extra terms can be negative, and the solver
         // takes non-negative costs below one gate: shift every pair that passed by the smallest
         // extra and widen the gate by the spread, so the pairs that passed stay below the gate and
         // the hopeless and excluded ones above it. Without keypoint candidates both are zero and
         // the matrix is untouched.
-        double const solver_gate = gate_mahalanobis + (max_extra - min_extra);
-        if (solver_gate != gate_mahalanobis) {
+        double const solver_gate = camera_gate + (max_extra - min_extra);
+        if (solver_gate != camera_gate) {
             for (size_t i = 0; i < cost.size(); ++i) {
-                if (cost[i] <= gate_mahalanobis)
+                if (cost[i] <= camera_gate)
                     cost[i] += extra[i] - min_extra;
                 else if (cost[i] < kExcludedCost)
                     cost[i] = solver_gate + 1.0;
@@ -510,6 +637,52 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                                    static_cast<size_t>(pair.row) * static_cast<size_t>(n_cols) +
                                    static_cast<size_t>(pair.col);
                 trace->entries[idx].in_final_assignment = true;
+            }
+        }
+        if (outcomes_on) {
+            std::vector<int> assigned_col(static_cast<size_t>(n_rows), -1);
+            for (auto const& pair : pairs)
+                assigned_col[static_cast<size_t>(pair.row)] = pair.col;
+            for (int r = 0; r < n_rows; ++r) {
+                UnlabeledCandidate const& cand = candidates[static_cast<size_t>(r)];
+                if (cand.keypoint_idx >= 0)
+                    continue;
+                RowSummary const& row = rows[static_cast<size_t>(r)];
+                using Kind = DotOutcomeEntry::Kind;
+                int col = -1;
+                double value = 0.0;
+                Kind kind = Kind::NoSlot;
+                char const* by = "";
+                if (assigned_col[static_cast<size_t>(r)] >= 0) {
+                    col = assigned_col[static_cast<size_t>(r)];
+                    value = final_cost[static_cast<size_t>(r) * static_cast<size_t>(n_cols) +
+                                       static_cast<size_t>(col)];
+                    kind = Kind::Assigned;
+                } else if (row.excluded_col >= 0 && (row.best_col < 0 || row.best_ratio > 1.0) &&
+                           row.excluded_ratio <= 1.0) {
+                    // Near a slot that a modifier excluded, and within no slot's gate otherwise.
+                    col = row.excluded_col;
+                    value = row.excluded_raw;
+                    kind = Kind::Excluded;
+                    by = row.excluded_by;
+                } else if (row.best_col >= 0) {
+                    col = row.best_col;
+                    value = row.best_cost;
+                    kind = row.best_ratio <= 1.0 ? Kind::SlotTaken : Kind::OutsideGate;
+                } else if (row.excluded_col >= 0) {
+                    col = row.excluded_col;
+                    value = row.excluded_raw;
+                    kind = Kind::Excluded;
+                    by = row.excluded_by;
+                }
+                if (col < 0) {
+                    push_no_slot_outcome(*trace, camera_id, r, cand);
+                    continue;
+                }
+                trace->outcomes.push_back(DotOutcomeEntry{
+                    camera_id, r, cand.tracklet_id, cand.frame_idx, cand.position.x(),
+                    cand.position.y(), kind, columns[static_cast<size_t>(col)].subject_id,
+                    columns[static_cast<size_t>(col)].marker_id, value, by});
             }
         }
         for (auto const& pair : pairs) {
@@ -541,8 +714,9 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             if (context.tracklet_mask_state != nullptr && cand.tracklet_id >= 0) {
                 auto const seg_it = context.seg_mask_subject.find(col.subject_id);
                 if (seg_it != context.seg_mask_subject.end() && seg_it->second.mask_label > 0) {
-                    auto const mask_it = context.seg_masks_by_camera.find(camera_id);
-                    if (mask_it != context.seg_masks_by_camera.end()) {
+                    auto const mask_it =
+                        context.seg_masks_by_frame.find({camera_id, cand.frame_idx});
+                    if (mask_it != context.seg_masks_by_frame.end()) {
                         bool const in_mask = mask_label_present_near(
                             mask_it->second, cand.position_distorted, seg_it->second.mask_label,
                             context.dot_seg_mask_dilate_px);
@@ -560,6 +734,19 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             // alone should dominate Observation::measurement_noise_std(). (A keypoint candidate
             // keeps the crop scale set above.)
 
+            // The subject's own dot noise and outlier limit, where it has them.
+            double dot_noise_std = calib_noise_std;
+            if (cand.keypoint_idx < 0) {
+                if (auto const it = context.subject_dot.find(col.subject_id);
+                    it != context.subject_dot.end()) {
+                    obs.outlier_threshold_override = it->second.outlier_threshold.value_or(0.0);
+                    if (it->second.noise_std) {
+                        dot_noise_std = *it->second.noise_std;
+                        obs.noise_std_override = dot_noise_std;
+                    }
+                }
+            }
+
             // Motion-blur streak (dot_blob_detector.py's elongated-blob
             // acceptance path): its centroid is genuinely less precise than
             // a round dot's, roughly in proportion to how far the dot moved
@@ -575,7 +762,7 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             // round dot, where major_axis == minor_axis.
             double const elongation = cand.major_axis - cand.minor_axis;
             if (elongation > 1.0) {
-                obs.noise_std_override = calib_noise_std + elongation / std::sqrt(12.0);
+                obs.noise_std_override = dot_noise_std + elongation / std::sqrt(12.0);
             }
             // Per-camera trust: scales whatever noise this observation would otherwise
             // get (the streak-inflated value above, or the base calibration noise), not
@@ -584,7 +771,7 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
             // this camera) leaves noise_std_override exactly as set above.
             if (camera_noise_scale != 1.0) {
                 double const base =
-                    obs.noise_std_override > 0.0 ? obs.noise_std_override : calib_noise_std;
+                    obs.noise_std_override > 0.0 ? obs.noise_std_override : dot_noise_std;
                 obs.noise_std_override = base * camera_noise_scale;
             }
 
@@ -639,6 +826,8 @@ std::unordered_map<int, SubjectDotAssignment> resolve_dot_assignment(
                                     vel_obs.prev_position = cand.position - frame_equiv_disp;
                                     vel_obs.crop_scale = 0.0;
                                     vel_obs.noise_std_override = streak_config.velocity_noise_std;
+                                    vel_obs.outlier_threshold_override =
+                                        obs.outlier_threshold_override;
                                     if (camera_noise_scale != 1.0) {
                                         vel_obs.noise_std_override *= camera_noise_scale;
                                     }
@@ -715,6 +904,7 @@ std::string find_dot_config_disagreement(std::vector<TrackerConfig const*> const
         POSETRAK_CHECK_DOT_FIELD(dot_seg_mask_min_tracklet_fraction)
         POSETRAK_CHECK_DOT_FIELD(dot_seg_mask_cost_scale_at_zero_fraction)
         POSETRAK_CHECK_DOT_FIELD(dot_seg_mask_hard_distance_px)
+        POSETRAK_CHECK_DOT_FIELD(dot_seg_mask_tracklet_share)
         POSETRAK_CHECK_DOT_FIELD(pose_noise_std)
         POSETRAK_CHECK_DOT_FIELD(kp_candidate_peak_weight)
         POSETRAK_CHECK_DOT_FIELD(kp_candidate_tracklet_multiplier)
@@ -727,8 +917,7 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     std::vector<DotAssignmentSubject> const& subjects,
     std::unordered_map<int, std::vector<UnlabeledCandidate>> const& candidates_by_camera,
     TrackerConfig const& config, int frame_idx, double timestamp, AssignmentTrace* trace,
-    std::unordered_map<int, DecodedSegMask> const& seg_masks_by_camera,
-    TrackletMaskState* tracklet_mask_state, TrackletAssignments const* tracklet_assignments) {
+    SegMasksByFrame const& seg_masks_by_frame, TrackletMaskState* tracklet_mask_state) {
     std::vector<SubjectDotPredictions> predictions;
     predictions.reserve(subjects.size());
     PrevDotPositions prev_positions;
@@ -780,6 +969,13 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
 
     DotAssignmentContext context;
     context.gate_mahalanobis = config.dot_assignment_gate_mahalanobis;
+    // Each subject's own, from its tracker's config: unlike the settings read from *config*, they
+    // may differ between the subjects of one solve.
+    for (auto const& subject : subjects) {
+        SubjectDotSettings const& own = subject.tracker->config().subject_dot();
+        if (own.noise_std || own.gate_mahalanobis || own.outlier_threshold)
+            context.subject_dot[subject.subject_id] = own;
+    }
     context.frame_idx = frame_idx;
     context.timestamp = timestamp;
     context.calib_noise_std = config.calib_noise_std;
@@ -809,9 +1005,12 @@ std::unordered_map<int, SubjectDotAssignment> resolve_shared_dot_assignment(
     context.dot_seg_mask_cost_scale_at_zero_fraction =
         config.dot_seg_mask_cost_scale_at_zero_fraction;
     context.seg_mask_subject = std::move(seg_mask_subject);
-    context.seg_masks_by_camera = seg_masks_by_camera;
+    context.seg_masks_by_frame = seg_masks_by_frame;
     context.tracklet_mask_state = tracklet_mask_state;
-    context.tracklet_assignments = tracklet_assignments;
+    for (auto const& subject : subjects) {
+        if (subject.tracklet_assignments != nullptr)
+            context.tracklet_assignments[subject.subject_id] = subject.tracklet_assignments;
+    }
     // Fundamental matrices are pure geometry from the calibrated cameras, so any
     // subject's own Tracker gives the same answer -- same "first subject" precedent
     // as streak_k_state above (every dot-bearing subject here is assumed built

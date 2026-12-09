@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""DBContext — session-DB access layer for the setup wizard.
+"""DBContext — session-DB access layer for the setup pages.
 
 All wizard pages read and write through this object; they do not open their
 own connections.  A single transaction is held open within each page so that
@@ -11,7 +11,8 @@ own connections.  A single transaction is held open within each page so that
 
 from __future__ import annotations
 
-import bisect
+from posetrak.sync.legacy import SyncPoint, SyncAnchorObservation, SyncTable
+
 import logging
 import sqlite3
 import struct
@@ -28,25 +29,6 @@ from posetrak.db.db import generate_id
 # ---------------------------------------------------------------------------
 # Typed return types
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class SyncPoint:
-    """One sync anchor: a (frame, timestamp) pair for a single camera video."""
-    camera_instance_id: str
-    shot_video_id: str
-    video_frame: int
-    timestamp_s: float
-
-
-@dataclass(frozen=True)
-class SyncAnchorObservation:
-    """One video's observation of a shared sync event."""
-    id: str
-    sync_anchor_id: str
-    shot_video_id: str
-    video_frame: int
-    subframe: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -89,135 +71,6 @@ ShotVideoInfo = CaptureVideoInfo  # backwards-compat alias
 # ---------------------------------------------------------------------------
 
 
-class SyncTable:
-    """Piecewise-linear timestamp → frame index mapping for each shot video.
-
-    Mirrors the lookup algorithm used by visualize_tracking.py but indexed
-    by ``shot_video_id`` rather than camera label.
-    """
-
-    def __init__(
-        self,
-        points: list[SyncPoint],
-        fps_by_video: dict[str, float],
-    ) -> None:
-        # Build per-video sorted anchor lists
-        self._tables: dict[str, tuple[list[float], list[int], float]] = {}
-        grouped: dict[str, list[SyncPoint]] = {}
-        for pt in points:
-            grouped.setdefault(pt.shot_video_id, []).append(pt)
-
-        for vid_id, pts in grouped.items():
-            pts_sorted = sorted(pts, key=lambda p: p.timestamp_s)
-            timestamps = [p.timestamp_s for p in pts_sorted]
-            frames = [p.video_frame for p in pts_sorted]
-            fps = fps_by_video.get(vid_id, 0.0)
-            self._tables[vid_id] = (timestamps, frames, fps)
-
-    def lookup(self, timestamp_s: float, shot_video_id: str) -> int | None:
-        """Return the video frame index for *shot_video_id* at *timestamp_s*.
-
-        Uses the local fps of the enclosing anchor interval rather than the
-        globally stored fps so that per-segment drift is handled correctly.
-        Returns ``None`` if no sync data is available for this video.
-        """
-        if shot_video_id not in self._tables:
-            return None
-        timestamps, frames, fps = self._tables[shot_video_id]
-        if not timestamps:
-            return None
-
-        idx = bisect.bisect_right(timestamps, timestamp_s)
-
-        if len(timestamps) == 1:
-            anchor_ts, anchor_frame = timestamps[0], frames[0]
-            local_fps = fps
-        elif idx == 0:
-            anchor_ts, anchor_frame = timestamps[0], frames[0]
-            dt = timestamps[1] - timestamps[0]
-            local_fps = (frames[1] - frames[0]) / dt if dt > 0 else fps
-        elif idx >= len(timestamps):
-            anchor_ts, anchor_frame = timestamps[-1], frames[-1]
-            dt = timestamps[-1] - timestamps[-2]
-            local_fps = (frames[-1] - frames[-2]) / dt if dt > 0 else fps
-        else:
-            anchor_ts, anchor_frame = timestamps[idx - 1], frames[idx - 1]
-            dt = timestamps[idx] - timestamps[idx - 1]
-            local_fps = (frames[idx] - frames[idx - 1]) / dt if dt > 0 else fps
-
-        if local_fps > 0:
-            frame = anchor_frame + round((timestamp_s - anchor_ts) * local_fps)
-            return frame
-        # No usable fps: snap to nearest anchor
-        if idx == 0:
-            return frames[0]
-        if idx >= len(timestamps):
-            return frames[-1]
-        if abs(timestamps[idx] - timestamp_s) < abs(timestamps[idx - 1] - timestamp_s):
-            return frames[idx]
-        return frames[idx - 1]
-
-    def frame_to_global_time(self, frame_idx: int, shot_video_id: str) -> float | None:
-        """Return the approximate global timestamp for a local frame index.
-
-        Uses the local fps of the enclosing anchor interval (same as ``lookup``)
-        so that per-segment drift is handled correctly.
-        Returns ``None`` if no sync data is available for the video.
-        """
-        if shot_video_id not in self._tables:
-            return None
-        timestamps, frames, fps = self._tables[shot_video_id]
-        if not timestamps:
-            return None
-
-        if len(frames) == 1:
-            anchor_ts, anchor_frame = timestamps[0], frames[0]
-            local_fps = fps
-        else:
-            # Bisect on frame index to find the enclosing interval.
-            # frames is sorted by timestamp; for well-formed sync data it is
-            # also monotonically increasing in frame index.
-            idx = bisect.bisect_right(frames, frame_idx)
-            if idx == 0:
-                anchor_ts, anchor_frame = timestamps[0], frames[0]
-                dt = timestamps[1] - timestamps[0]
-                local_fps = (frames[1] - frames[0]) / dt if dt > 0 else fps
-            elif idx >= len(frames):
-                anchor_ts, anchor_frame = timestamps[-1], frames[-1]
-                dt = timestamps[-1] - timestamps[-2]
-                local_fps = (frames[-1] - frames[-2]) / dt if dt > 0 else fps
-            else:
-                anchor_ts, anchor_frame = timestamps[idx - 1], frames[idx - 1]
-                dt = timestamps[idx] - timestamps[idx - 1]
-                local_fps = (frames[idx] - frames[idx - 1]) / dt if dt > 0 else fps
-
-        if local_fps <= 0:
-            _log.debug(
-                "frame_to_global_time vid=%.8s frame=%d -> anchor_ts=%.4f (no fps)",
-                shot_video_id, frame_idx, anchor_ts,
-            )
-            return float(anchor_ts)
-
-        t = float(anchor_ts) + (frame_idx - anchor_frame) / local_fps
-        _log.debug(
-            "frame_to_global_time vid=%.8s frame=%d anchor=(%.4f, %d) local_fps=%.4f -> t=%.4f",
-            shot_video_id, frame_idx, anchor_ts, anchor_frame, local_fps, t,
-        )
-        return t
-
-    def video_ids(self) -> list[str]:
-        return list(self._tables.keys())
-
-    def time_range(self) -> tuple[float, float] | None:
-        """Return (min_timestamp, max_timestamp) across all videos, or None if empty."""
-        all_ts: list[float] = []
-        for timestamps, _frames, _fps in self._tables.values():
-            all_ts.extend(timestamps)
-        if not all_ts:
-            return None
-        return (min(all_ts), max(all_ts))
-
-
 # ---------------------------------------------------------------------------
 # DBContext
 # ---------------------------------------------------------------------------
@@ -225,9 +78,8 @@ class SyncTable:
 # Preference order for sync method selection in get_active_sync().
 _SYNC_METHOD_RANK: dict[str, int] = {"led-graph": 0, "led-auto": 1, "manual-rough": 2}
 
-
 class DBContext:
-    """Session-DB write gateway for the setup wizard.
+    """Session-DB write gateway for the setup pages.
 
     Parameters
     ----------
@@ -359,7 +211,13 @@ class DBContext:
         camera_mode_id: str | None = None,
         intrinsics_calibration_id: str | None = None,
     ) -> str:
-        """Insert a ``capture_videos`` row and return its ID."""
+        """Insert a ``capture_videos`` row and return its ID.
+
+        Raises ValueError for a file with an unsupported picture orientation.
+        """
+        from posetrak.analysis.native_video import file_view
+
+        file_view(path)
         video_id = generate_id()
         self._conn.execute(
             "INSERT INTO capture_videos "
@@ -523,6 +381,26 @@ class DBContext:
             " FROM camera_modes WHERE camera_model_id = ? ORDER BY width_px DESC, nominal_fps DESC",
             (model_id,),
         ).fetchall()
+
+    def default_calibration(self, camera_mode_id: str) -> sqlite3.Row | None:
+        """The intrinsics calibration a new video of *camera_mode_id* gets, or None.
+
+        The default of the session's mode row, else of the registry's: the
+        session's copy of a mode is stored without a default (see
+        ``upsert_camera_records``).  Columns: id, calibrated_at, rms_error, notes.
+        """
+        for conn in (self._conn, self._registry_conn):
+            if conn is None:
+                continue
+            row = conn.execute(
+                "SELECT ic.id, ic.calibrated_at, ic.rms_error, ic.notes FROM camera_modes cm"
+                " JOIN intrinsics_calibrations ic ON ic.id = cm.default_intrinsics_calibration_id"
+                " WHERE cm.id = ?",
+                (camera_mode_id,),
+            ).fetchone()
+            if row:
+                return row
+        return None
 
     def get_camera_model_id(self, camera_instance_id: str) -> str | None:
         """Return the camera_model_id for *camera_instance_id*, or None if not found."""
@@ -754,28 +632,16 @@ class DBContext:
         return [(r["id"], r["created_by"] or "") for r in rows]
 
     def load_sync_config(self, config_id: str) -> SyncTable | None:
-        """Load a specific sync config into a SyncTable."""
-        rows = self._conn.execute(
-            "SELECT sp.camera_instance_id, sp.shot_video_id, "
-            "sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (config_id,),
-        ).fetchall()
-        if not rows:
+        """Load the selected configuration through the repository."""
+        from posetrak.db.sync_repository import SyncConfigRepository, PolicyConfig
+        config = SyncConfigRepository(self._conn).load(config_id)
+        if isinstance(config, PolicyConfig):
+            from posetrak.sync.table import PolicySyncTable
+            return PolicySyncTable(config.clock())
+        if not config.anchors:
             return None
-        points = [
-            SyncPoint(
-                camera_instance_id=r["camera_instance_id"],
-                shot_video_id=r["shot_video_id"],
-                video_frame=r["video_frame"],
-                timestamp_s=r["timestamp_s"],
-            )
-            for r in rows
-        ]
-        fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in rows}
-        return SyncTable(points, fps_by_video)
+        return SyncTable(list(config.anchors),
+                         {video: float(fps or 30.0) for video, fps in config.fps_by_video})
 
     def get_active_sync(self, shot_id: str) -> SyncTable | None:
         """Return a ``SyncTable`` for the best available sync config, or ``None``.
@@ -788,6 +654,10 @@ class DBContext:
             "SELECT id, created_by FROM sync_configs WHERE shot_id = ? ORDER BY rowid",
             (shot_id,),
         ).fetchall()
+        # Automatic legacy selection never opts a producer into policy timing.
+        if "format" in {r[1] for r in self._conn.execute("PRAGMA table_info(sync_configs)")}:
+            legacy_ids = {r[0] for r in self._conn.execute("SELECT id FROM sync_configs WHERE format='legacy-anchors'")}
+            configs = [r for r in configs if r["id"] in legacy_ids]
         if not configs:
             return None
 
@@ -797,28 +667,4 @@ class DBContext:
             key=lambda r: (_SYNC_METHOD_RANK.get(r["created_by"] or "", 99), r.keys()),
         )
         config_id = best["id"]
-
-        # Load sync points
-        rows = self._conn.execute(
-            "SELECT sp.camera_instance_id, sp.shot_video_id, "
-            "sp.video_frame, sp.timestamp_s, sv.actual_fps "
-            "FROM sync_points sp "
-            "JOIN capture_videos sv ON sv.id = sp.shot_video_id "
-            "WHERE sp.sync_config_id = ?",
-            (config_id,),
-        ).fetchall()
-
-        if not rows:
-            return None
-
-        points = [
-            SyncPoint(
-                camera_instance_id=r["camera_instance_id"],
-                shot_video_id=r["shot_video_id"],
-                video_frame=r["video_frame"],
-                timestamp_s=r["timestamp_s"],
-            )
-            for r in rows
-        ]
-        fps_by_video = {r["shot_video_id"]: float(r["actual_fps"] or 30.0) for r in rows}
-        return SyncTable(points, fps_by_video)
+        return self.load_sync_config(config_id)

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from pipeline.capture.mode_detect import VideoFacts
-from pipeline.capture.register import RegisterError, VideoStatus, register_video
+from pipeline.capture.register import HashMismatchError, RegisterError, VideoStatus, register_video
 from posetrak.db.db import (
     create_camera_instance,
     create_camera_mode,
@@ -22,7 +22,7 @@ from posetrak.db.db import (
     create_session,
 )
 
-SERIAL = "C3531325084609"
+SERIAL = "C0000000019001"
 
 
 @pytest.fixture
@@ -84,6 +84,24 @@ def test_a_file_that_agrees_with_one_mode_gets_that_mode_and_its_calibration(wor
     assert stored["actual_fps"] == pytest.approx(119.88)
     assert (stored["source_path"], stored["sha256"], stored["verify_status"]) == ("100GOPRO/GX010001.MP4", "abc", "ok")
     assert stored["collected_at"] and stored["verify_notes"] is None
+
+
+@pytest.mark.parametrize("sidecar", [None, "not json", "[]", '{"size": 0}', '{"sha256": null}', '{"sha256": "abc"}'])
+def test_a_file_is_registered_unless_its_sidecar_states_another_hash(world, sidecar) -> None:
+    if sidecar is not None:
+        (world[7] / "clip.mp4.json").write_text(sidecar, encoding="utf-8")
+    assert row(world, add(world).video_id)["sha256"] == "abc"
+
+
+def test_a_file_that_differs_from_its_sidecar_hash_is_refused_and_nothing_is_stored(world) -> None:
+    session, tmp = world[1], world[7]
+    (tmp / "clip.mp4.json").write_text('{"sha256": "def"}', encoding="utf-8")
+    before = session.total_changes
+    with pytest.raises(HashMismatchError) as refused:
+        add(world)
+    assert (refused.value.path, refused.value.recorded, refused.value.actual) == (tmp / "clip.mp4", "def", "abc")
+    assert all(text in str(refused.value) for text in ("clip.mp4", "abc", "def"))
+    assert session.total_changes == before
 
 
 def test_the_session_is_made_self_contained(world) -> None:

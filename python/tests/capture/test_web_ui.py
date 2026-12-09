@@ -18,8 +18,11 @@ WEB_DIR = Path(__file__).parents[2] / "pipeline" / "capture" / "web"
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is not installed")
 def test_client_store() -> None:
+    test_files = sorted(WEB_TESTS.glob("*.test.mjs"))
+    assert test_files, "No web client tests found"
     result = subprocess.run(
-        ["node", "--test", str(WEB_TESTS)], capture_output=True, text=True, timeout=60
+        ["node", "--test", *(str(path) for path in test_files)],
+        capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 

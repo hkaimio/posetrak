@@ -61,6 +61,8 @@ from posetrak.detection.dot_blob_detector import BlobCandidate
 
 _H = np.array([[1.0, 0, 0, 0], [0, 1.0, 0, 0]])
 _I4 = np.eye(4)
+# Relative widening of a gate for screening; far above the rounding error of the screened value.
+_SCREEN = 1.0 + 1e-6
 
 
 @dataclass
@@ -168,17 +170,26 @@ class MotionGatedLinker:
 
         cost = np.full((len(preds), n), 1e9)
         feasible = np.zeros((len(preds), n), dtype=bool)
+        positions = np.array([(c.cx, c.cy) for c in candidates], dtype=float).reshape(n, 2)
         for i, (tr, x_pred, P_pred) in enumerate(preds):
             S = _H @ P_pred @ _H.T + self._R
             Sinv = np.linalg.inv(S)
-            for j, cand in enumerate(candidates):
-                y = np.array([cand.cx, cand.cy]) - _H @ x_pred
-                if tr.n_obs < 2:
-                    d = math.hypot(y[0], y[1])
+            ys = positions - _H @ x_pred
+            # A frame can hold a hundred candidates and as many open tracks, and few pairs
+            # pass a gate. All pairs of a track are screened in one array operation with a
+            # slightly wider gate; the cost and the decision are computed pair by pair for
+            # the survivors, so the array operation's rounding cannot affect a result.
+            if tr.n_obs < 2:
+                near = np.einsum("nj,nj->n", ys, ys) <= self._birth_gate_px ** 2 * _SCREEN
+                for j in np.flatnonzero(near):
+                    d = math.hypot(ys[j, 0], ys[j, 1])
                     if d <= self._birth_gate_px:
                         cost[i, j] = d
                         feasible[i, j] = True
-                else:
+            else:
+                near = np.einsum("nj,nj->n", ys @ Sinv, ys) <= self._mahal_gate * _SCREEN
+                for j in np.flatnonzero(near):
+                    y = ys[j]
                     m2 = float(y @ Sinv @ y)
                     if m2 <= self._mahal_gate:
                         cost[i, j] = m2
@@ -198,11 +209,11 @@ class MotionGatedLinker:
         # out near each other, with no motion evidence yet to call them
         # ambiguous (two adjacent tracks born a frame apart would otherwise
         # spuriously lose their second observation to this check).
-        for i, (tr, _, _) in enumerate(preds):
-            if tr.n_obs < 2:
+        for i in np.flatnonzero(feasible.sum(axis=1) >= 2):
+            if preds[i][0].n_obs < 2:
                 continue
-            row_costs = sorted(cost[i, j] for j in range(n) if feasible[i, j])
-            if len(row_costs) >= 2 and row_costs[1] < row_costs[0] * self._disambiguation_margin:
+            row_costs = np.sort(cost[i, feasible[i]])
+            if row_costs[1] < row_costs[0] * self._disambiguation_margin:
                 feasible[i, :] = False
 
         matched_tids: set[int] = set()

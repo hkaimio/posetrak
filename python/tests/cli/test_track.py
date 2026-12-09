@@ -197,6 +197,18 @@ class TestTrackExport:
         )
         assert result.exit_code != 0
 
+    @patch("posetrak.cli.track.export_bvh")
+    @patch("posetrak.cli.track.unknown_up_warning", return_value="up is unknown")
+    def test_export_prints_the_unknown_up_warning(
+        self, mock_warning, mock_export, seeded_session_db_path: Path, tmp_path: Path
+    ) -> None:
+        run_id = _seed_run(seeded_session_db_path)
+        result = _invoke(["track", "export", "bvh", run_id[:8], str(tmp_path / "a.bvh")],
+                         seeded_session_db_path)
+        assert result.exit_code == 0, result.output
+        assert "Warning: up is unknown" in result.output
+        assert mock_export.called
+
     def test_export_no_session(self, tmp_path: Path) -> None:
         result = _invoke(["track", "export", "bvh", "abc123", str(tmp_path / "out.bvh")])
         assert result.exit_code != 0
@@ -316,6 +328,35 @@ class TestTrackRun:
         conn.close()
         assert cfg is not None
         assert cfg["measurement_noise_std"] == pytest.approx(42.0)
+
+    @patch("posetrak.cli.track.run_tracker")
+    @patch("posetrak.cli.track.default_binary_path")
+    def test_run_records_the_explain_topics_and_refuses_an_unknown_one(
+        self, mock_bin, mock_run, seeded_session_db_path: Path, tmp_path: Path
+    ) -> None:
+        from posetrak.tracker.runner import TrackerResult
+        mock_bin.return_value = tmp_path / "fake"
+        (tmp_path / "fake").touch()
+        mock_run.return_value = TrackerResult(exit_code=0, run_id=generate_id())
+        seq_id, skel_id = _seed_run_prerequisites(seeded_session_db_path)
+        base = ["track", "run", "--sequence", seq_id, "--skeleton", skel_id, "--output-dir", str(tmp_path / "out")]
+
+        def stored() -> object:
+            conn = sqlite3.connect(str(seeded_session_db_path))
+            try:
+                return conn.execute("SELECT explain FROM tracker_configs WHERE name = 'cli-run' "
+                                    "ORDER BY created_at DESC LIMIT 1").fetchone()[0]
+            finally:
+                conn.close()
+
+        assert _invoke(base, seeded_session_db_path).exit_code == 0
+        assert stored() is None   # default: no explanations
+        assert _invoke([*base, "--explain", "all"], seeded_session_db_path).exit_code == 0
+        assert stored() == "dots"
+        mock_run.reset_mock()
+        bad = _invoke([*base, "--explain", "dots,hands"], seeded_session_db_path)
+        assert bad.exit_code != 0 and "known topics: all, dots" in bad.output
+        mock_run.assert_not_called()
 
     @patch("posetrak.cli.track.run_tracker")
     @patch("posetrak.cli.track.default_binary_path")
@@ -1057,6 +1098,13 @@ def test_candidates_option_sets_only_the_candidate_column(tmp_path):
     assert _config_with_options(tmp_path / "off", candidates=False)["kp_candidates_enabled"] == 0
 
 
+def test_mask_tracklet_share_is_stored_with_the_strict_mask_options(tmp_path):
+    row = _config_with_options(tmp_path, strict_mask=True, mask_tracklet_share=0.33)
+    assert (row["dot_seg_mask_enabled"], row["dot_seg_mask_tracklet_share"]) == (1, 0.33)
+    (tmp_path / "off").mkdir()
+    assert _config_with_options(tmp_path / "off", strict_mask=True)["dot_seg_mask_tracklet_share"] is None
+
+
 def test_kp_cost_options_set_their_own_columns(tmp_path):
     row = _config_with_options(tmp_path, kp_peak_weight=1.5, kp_tracklet_multiplier=3.0)
     assert (row["kp_candidate_peak_weight"], row["kp_candidate_tracklet_multiplier"]) == (1.5, 3.0)
@@ -1115,3 +1163,196 @@ def test_window_choice_settings_land_in_the_config_row(tmp_path):
                                choice={"kp_candidate_choice": "window", "kp_choice_gamma": 0.1})
     assert (row["kp_candidates_enabled"], row["kp_candidate_choice"], row["kp_choice_gamma"]) == (1, "window", 0.1)
     assert row["kp_choice_beta"] is None  # not given: the tracker's default (0.3) applies
+
+@pytest.mark.parametrize("group,explicit", [("run", False), ("run", True),
+                                              ("run-persons", False), ("run-persons", True)])
+@patch("posetrak.cli.track.run_tracker")
+@patch("posetrak.cli.track.run_multi_person_tracker")
+@patch("posetrak.cli.track.default_binary_path")
+def test_trial_sync_default_and_explicit_override(mock_bin, mock_multi, mock_single,
+                                                 seeded_session_db_path, tmp_path,
+                                                 group, explicit):
+    from posetrak.tracker.runner import MultiPersonResult, TrackerResult
+
+    mock_bin.return_value = tmp_path / "fake"
+    mock_bin.return_value.touch()
+    mock_single.return_value = TrackerResult(exit_code=0, run_id=generate_id())
+    mock_multi.return_value = MultiPersonResult(exit_code=0, run_ids=[generate_id()])
+    info = _seed_trial_with_person(seeded_session_db_path)
+    trial, sequence = info["trial_id"], info["seq_ids"][0]
+    with sqlite3.connect(seeded_session_db_path) as conn:
+        capture, built = conn.execute(
+            "SELECT shot_id,sync_config_id FROM pose_observation_sequences WHERE id=?",
+            (sequence,),
+        ).fetchone()
+        conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('effective',?)", (capture,))
+        conn.execute(
+            "INSERT INTO trial_sync_config_history VALUES ('history',?,'effective','test',NULL)",
+            (trial,),
+        )
+        conn.execute("INSERT INTO trial_sync_config_pointers VALUES (?,'history')", (trial,))
+    args = ["track", group, "--output-dir", str(tmp_path / "out")]
+    if group == "run":
+        args += ["--sequence", sequence, "--skeleton", info["skel_id"]]
+    else:
+        args += ["--trial", trial, "--persons", "Alice"]
+    if explicit:
+        args += ["--sync-config", built]
+    result = _invoke(args, seeded_session_db_path)
+    assert result.exit_code == 0, result.output
+    launch = mock_single if group == "run" else mock_multi
+    # The sequence's own configuration is what the tracker uses without --sync-config.
+    assert launch.call_args.kwargs["sync_config_id"] == (None if explicit else "effective")
+    assert f"Sync configuration: {built if explicit else 'effective'}" in result.output
+
+
+
+def test_sync_config_argument_is_needed_when_any_sequence_was_built_on_another(seeded_session_db_path):
+    from posetrak.cli.track import sync_config_argument
+
+    info = _seed_trial_with_person(seeded_session_db_path)
+    first = info["seq_ids"][0]
+    with sqlite3.connect(seeded_session_db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        capture, built = conn.execute(
+            "SELECT shot_id,sync_config_id FROM pose_observation_sequences WHERE id=?", (first,)
+        ).fetchone()
+        conn.execute("INSERT INTO sync_configs(id,shot_id) VALUES ('later',?)", (capture,))
+        conn.execute(
+            "INSERT INTO pose_observation_sequences (id,shot_id,sync_config_id,time_start_s,time_end_s)"
+            " VALUES ('second',?,'later',0,1)", (capture,))
+        assert sync_config_argument(conn, None, [first]) is None
+        assert sync_config_argument(conn, built, [first]) is None
+        assert sync_config_argument(conn, "later", ["second"]) is None
+        assert sync_config_argument(conn, built, [first, "second"]) == built
+        assert sync_config_argument(conn, "later", [first, "second"]) == "later"
+
+
+def test_sequence_camera_indices_skip_noncontributing_capture_cameras():
+    import sqlite3
+    from posetrak.cli.track import _get_sequence_cameras
+
+    with sqlite3.connect(":memory:") as conn:
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            CREATE TABLE captures(id TEXT);
+            CREATE TABLE sync_configs(id TEXT, shot_id TEXT);
+            CREATE TABLE capture_videos(shot_id TEXT, camera_instance_id TEXT);
+            CREATE TABLE camera_instances(id TEXT, label TEXT);
+            CREATE TABLE pose_observations(sequence_id TEXT, camera_instance_id TEXT);
+            INSERT INTO captures VALUES ('cap');
+            INSERT INTO sync_configs VALUES ('clock','cap');
+            INSERT INTO camera_instances VALUES ('a','A'),('b','B'),('c','C');
+            INSERT INTO capture_videos VALUES ('cap','a'),('cap','b'),('cap','c');
+            INSERT INTO pose_observations VALUES ('seq','c'),('seq','b'),('other','a'),('seq','b');
+        """)
+        assert _get_sequence_cameras(conn, "clock", "seq") == ["B", "C"]
+
+
+def test_joint_subjects_must_take_a_camera_s_dots_from_one_detection_run():
+    from posetrak.cli.track import ResolvedPerson, _dot_source_problem
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE pose_observation_sequences (id TEXT, detection_run_id TEXT);"
+        "CREATE TABLE pose_observations (sequence_id TEXT, camera_instance_id TEXT, source TEXT, detection_run_id TEXT);"
+        "INSERT INTO pose_observation_sequences VALUES ('a', 'pose'), ('b', 'dots');"
+        "INSERT INTO pose_observations VALUES ('a', 'cam', 'dots', 'dots'), ('b', 'cam', 'dots', NULL);")
+    subjects = [ResolvedPerson("Alice", "a", "k", 0.0, 1.0), ResolvedPerson("stick", "b", "k", 0.0, 1.0)]
+    assert _dot_source_problem(conn, subjects, "dots") is None
+    assert "decisions are of other" in _dot_source_problem(conn, subjects, "other")
+    conn.execute("UPDATE pose_observations SET detection_run_id = 'older' WHERE sequence_id = 'a'")
+    assert "candidate twice" in _dot_source_problem(conn, subjects, None)
+
+
+@patch("posetrak.cli.track.run_multi_person_tracker")
+@patch("posetrak.cli.track.default_binary_path")
+def test_run_persons_refuses_inputs_it_cannot_give_a_subject(
+    mock_bin, mock_run, seeded_session_db_path: Path, tmp_path: Path
+) -> None:
+    mock_bin.return_value = tmp_path / "fake"
+    mock_bin.return_value.touch()
+    info = _seed_trial_with_person(seeded_session_db_path)
+    base = ["track", "run-persons", "--trial", info["trial_id"], "--persons", "Alice",
+            "--output-dir", str(tmp_path / "out")]
+    for extra, message in (
+        (["--seg-label", "Alice=1"], "need --seg-run"),
+        (["--placement-set", "Bob=x"], "NAME one of Alice"),
+        (["--sequence", "Alice"], "expects NAME=VALUE"),
+        (["--dot-edits-trial", info["trial_id"]], "names no subject"),
+    ):
+        result = _invoke(base + extra, seeded_session_db_path)
+        assert result.exit_code != 0 and message in result.output, (extra, result.output)
+    mock_run.assert_not_called()
+
+
+class TestCrossSubjectAnchors:
+    """The cross-subject anchors are the config's cross-person distance; a run derives a config for its switch."""
+
+    @staticmethod
+    def _run(db: Path, tmp_path: Path, *extra: str, with_object: bool, config: str | None = None):
+        from posetrak.tracker.runner import MultiPersonResult
+
+        info = _seed_trial_with_person(db)
+        args = ["track", "run-persons", "--trial", info["trial_id"], "--persons", "Alice",
+                "--output-dir", str(tmp_path / "out"), *extra]
+        if with_object:
+            obj = _seed_object_in_trial(db, info["trial_id"])
+            args += ["--object", f"ball={obj['skel_id']}@0,0,1"]
+        if config:
+            args += ["--config", config]
+        with patch("posetrak.cli.track.run_multi_person_tracker") as run, \
+                patch("posetrak.cli.track.default_binary_path", return_value=tmp_path / "fake"):
+            (tmp_path / "fake").touch()
+            run.return_value = MultiPersonResult(exit_code=0, run_ids=[generate_id()] * (2 if with_object else 1))
+            result = _invoke(args, db)
+        assert result.exit_code == 0, result.output
+        config_id = run.call_args.args[1][0].config_id
+        conn = sqlite3.connect(str(db))
+        mm, parent = conn.execute("SELECT cross_person_max_world_mm, parent_id FROM tracker_configs WHERE id = ?",
+                                  (config_id,)).fetchone()
+        conn.close()
+        return config_id, mm, parent, result.output
+
+    @pytest.mark.parametrize("with_object, flags, expected_mm", [
+        (False, (), 400.0),
+        (True, (), 0.0),
+        (True, ("--cross-subject-anchors",), 400.0),
+        (False, ("--no-cross-subject-anchors",), 0.0),
+    ])
+    def test_default_and_explicit_switch(self, seeded_session_db_path, tmp_path, with_object, flags, expected_mm):
+        from posetrak.db.manage_config import BASELINE_CONFIG_ID
+
+        config_id, mm, parent, output = self._run(seeded_session_db_path, tmp_path, *flags, with_object=with_object)
+        assert (mm or 0.0) == expected_mm
+        assert ("Anchors:    on" in output) == bool(expected_mm)
+        assert (config_id == BASELINE_CONFIG_ID) == (expected_mm == 400.0)  # unchanged config kept as it is
+        if config_id != BASELINE_CONFIG_ID:
+            assert parent == BASELINE_CONFIG_ID  # derived copy, stored in the session
+
+    def test_config_with_anchors_off_is_kept_when_an_object_is_tracked(self, seeded_session_db_path, tmp_path):
+        from posetrak.db.manage_config import BASELINE_CONFIG_ID, edit_config, seed_baseline_tracker_config
+
+        conn = sqlite3.connect(str(seeded_session_db_path))
+        conn.row_factory = sqlite3.Row
+        seed_baseline_tracker_config(conn)
+        off = edit_config(conn, BASELINE_CONFIG_ID, cross_person_max_world_mm=0.0)
+        conn.close()
+        config_id, mm, _, _ = self._run(seeded_session_db_path, tmp_path, with_object=True, config=off)
+        assert config_id == off and mm == 0.0
+
+    def test_run_record_shows_the_effective_setting(self, seeded_session_db_path):
+        from posetrak.db.manage_config import BASELINE_CONFIG_ID, edit_config, seed_baseline_tracker_config
+
+        conn = sqlite3.connect(str(seeded_session_db_path))
+        conn.row_factory = sqlite3.Row
+        seed_baseline_tracker_config(conn)
+        off = edit_config(conn, BASELINE_CONFIG_ID, cross_person_max_world_mm=0.0)
+        for config, text in ((BASELINE_CONFIG_ID, "on, pairs within 400 mm"), (off, "off")):
+            run = _seed_run(seeded_session_db_path)
+            conn.execute("UPDATE tracking_runs SET tracker_config_id = ? WHERE id = ?", (config, run))
+            conn.commit()
+            shown = _invoke(["track", "show", run], seeded_session_db_path)
+            assert shown.exit_code == 0, shown.output
+            assert text in shown.output
+        conn.close()

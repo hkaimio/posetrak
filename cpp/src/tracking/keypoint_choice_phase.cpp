@@ -117,8 +117,15 @@ KeypointChoiceReport run_keypoint_choice_phase(PersonContext& ctx, KeypointChoic
     // ---- 1. load -------------------------------------------------------------------------
     auto t0 = Clock::now();
     SessionReader reader(in.db_path);
-    KeypointChoiceData data = reader.load_keypoint_choice_data(
-        in.sequence_id, ctx.cameras_by_name, ctx.skeleton, in.person_id, window_start, window_end);
+    auto data = ctx.read_timed([&] {
+        return reader.read_keypoint_choice_data({in.sequence_id,
+                                                 in.person_id,
+                                                 {},
+                                                 ObservationSource::KeypointCandidates,
+                                                 SharedTimeWindow{window_start, window_end}},
+                                                ctx.timing_job.get(), ctx.cameras_by_name,
+                                                ctx.skeleton);
+    });
     if (data.candidates.empty() || data.marker_keypoint.empty()) {
         throw std::runtime_error(
             "The tracker config asks for keypoint candidates, but sequence '" + in.sequence_id +
@@ -358,12 +365,19 @@ KeypointChoiceReport run_keypoint_choice_phase(PersonContext& ctx, KeypointChoic
             ctx.result_writer->write_kp_picks(picks);
     }
     auto const& tc = ctx.tracker_config;
-    ctx.observations = reader.load_observations(
-        in.sequence_id, ctx.cameras_by_name, ctx.skeleton, ctx.observation_min_confidence,
-        in.person_id, tc.use_relative_observations, tc.relative_min_confidence, tc.pose_noise_std,
-        tc.cross_pair_max_px, tc.cross_pair_max_n, tc.edited_kp_noise_std,
-        tc.confidence_threshold_marker_names, tc.confidence_threshold_override,
-        ctx.observation_window_start, ctx.observation_window_end, &overrides);
+    ctx.observations = ctx.read_timed([&] {
+        return reader.read_observations(
+            {in.sequence_id,
+             in.person_id,
+             {},
+             ObservationSource::Labelled,
+             SharedTimeWindow{ctx.observation_window_start, ctx.observation_window_end}},
+            ctx.timing_job.get(), ctx.cameras_by_name, ctx.skeleton,
+            {ctx.observation_min_confidence, tc.use_relative_observations,
+             tc.relative_min_confidence, tc.pose_noise_std, tc.cross_pair_max_px,
+             tc.cross_pair_max_n, tc.edited_kp_noise_std, tc.confidence_threshold_marker_names,
+             tc.confidence_threshold_override, tc.hand_wrist_min_confidence, &overrides});
+    });
 
     report.total_s = seconds_since(t_phase);
     report.peak_memory_mb = peak_memory_mb();

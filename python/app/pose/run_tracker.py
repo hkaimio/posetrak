@@ -9,18 +9,20 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import subprocess
 import sys
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import yaml
 from PySide6.QtCore import QPoint, QProcess, QRect, QThread, Qt, Signal
-from PySide6.QtGui import QDoubleValidator, QFont
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -46,21 +48,43 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit, parse_decimal
+from posetrak.cli.track import (
+    RunTiming,
+    _get_sequence_cameras,
+    _uses_window_choice,
+    prepare_window_choice,
+    resolve_run_timing,
+    sync_config_argument,
+    window_choice_problem,
+)
 from posetrak.db.manage_config import (
     BASELINE_CONFIG_ID,
+    BASELINE_CONFIG_VALUES,
     edit_config,
     list_configs,
     resolve_default_tracker_config,
     set_default_tracker_config,
 )
 from posetrak.db.manage_person import list_persons
+from posetrak.db.manage_skeleton import skeleton_yaml
+from posetrak.db.run_status import fail_cancelled_runs, tracking_run_ids
+from posetrak.db.sync_repository import SyncConfigRepository
+from posetrak.db.trial_sync import (
+    labels_with_extrinsics,
+    last_tracked_skeleton,
+    sequence_run_info,
+)
+from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
 from posetrak.tracker.runner import MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
+from posetrak.tracker.runner import binary_build_type, binary_problem, describe_version, is_debug_build
 from posetrak.tracker.runner import run_multi_person_tracker as _run_multi_person_tracker
 from posetrak.tracker.runner import run_tracker as _run_tracker
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _TOOLS_DIR = _REPO_ROOT / "python" / "tools"
 _DEFAULT_BINARY = default_binary_path()
+_CHOOSE_SKELETON = "(choose)"
 
 # Adaptive process noise (Phase 1) joint gain scopes -- prototyping only.
 #
@@ -166,53 +190,15 @@ SOFT_LIMIT_JOINT_NAMES: list[str] = ["upper_arm.L", "upper_arm.R"]
 # ---------------------------------------------------------------------------
 # Numeric field widget
 # ---------------------------------------------------------------------------
+# Most tracker-config values are plain text fields rather than spin boxes: a
+# std-dev or noise scale the user types has no natural step size. See
+# docs/roadmap/features/configuration-improvements/
+# config-improvements-design.md, B2. Small, bounded counts are spin boxes.
 
 
-class NumericLineEdit(QLineEdit):
-    """Validated plain-text numeric field, replacing QDoubleSpinBox/QSpinBox
-    for most tracker-config values.
-
-    See docs/roadmap/features/configuration-improvements/config-improvements-design.md,
-    B2: spin-box up/down arrows have no natural step size for a std-dev or a
-    noise scale the user types a specific tuned number into, so a plain
-    validated field is clearer for most of this dialog's fields. Small,
-    genuinely-bounded integer *counts* (e.g. max cross-pair count) are a
-    reasonable exception and stay QSpinBox elsewhere in this file.
-
-    Exposes the same value()/setValue()/valueChanged surface QDoubleSpinBox
-    has, so it drops into existing wiring code (``.valueChanged.connect``,
-    ``.setEnabled``, ``.setToolTip``) unchanged.
-    """
-
-    valueChanged = Signal(float)
-
-    def __init__(
-        self, default: float, minimum: float, maximum: float, decimals: int = 4, parent=None
-    ) -> None:
-        super().__init__(parent)
-        validator = QDoubleValidator(minimum, maximum, decimals, self)
-        validator.setNotation(QDoubleValidator.Notation.StandardNotation)
-        self.setValidator(validator)
-        self._decimals = decimals
-        self.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.textChanged.connect(lambda _text: self.valueChanged.emit(self.value()))
-        self.setValue(default)
-
-    def value(self) -> float:
-        text = self.text().strip()
-        if not text or text in ("-", "."):
-            return 0.0
-        try:
-            return float(text)
-        except ValueError:
-            return 0.0
-
-    def setValue(self, value: float) -> None:  # noqa: N802 (matches QDoubleSpinBox's API)
-        self.setText(f"{value:.{self._decimals}f}")
-
-
-def _numeric(default: float, mn: float, mx: float, decimals: int) -> NumericLineEdit:
-    return NumericLineEdit(default, mn, mx, decimals)
+def _numeric(mn: float, mx: float, decimals: int) -> NumericLineEdit:
+    """A tracker-config field; TrackerConfigWidget gives it its initial value."""
+    return NumericLineEdit(0.0, mn, mx, decimals)
 
 
 # ---------------------------------------------------------------------------
@@ -301,10 +287,9 @@ class TrackerConfigWidget(QWidget):
         super().__init__(parent)
         self._conn: sqlite3.Connection | None = None
         self._skeleton_ids: list[str] = []
-        # Which named tracker_configs row (if any) this widget was last
-        # loaded from / saved as -- see _open_load_config_dialog()/
-        # _open_save_as_dialog()/load_config_row(). None means "factory
-        # defaults" (manage_config.BASELINE_CONFIG_ID).
+        # The tracker_configs row this widget was last loaded from / saved as --
+        # see load_default()/_open_load_config_dialog()/_open_save_as_dialog().
+        # None means "factory defaults" (manage_config.BASELINE_CONFIG_ID).
         self.loaded_config_id: str | None = None
         self.loaded_config_name: str | None = None
         # Snapshot of collect_config_overrides()/collect_stage_snapshot() at
@@ -313,7 +298,20 @@ class TrackerConfigWidget(QWidget):
         # _is_dirty()/_update_config_status_label()) instead of always
         # saying "Based on X" regardless of whether X's values still match.
         self._loaded_snapshot: dict | None = None
-        self._loaded_stage_snapshot: tuple = ()
+        self._loaded_stage_snapshot: tuple | None = None
+        # (trial id, capture id) whose default this widget follows, and the
+        # skeletons and config id it was last resolved for -- see load_default().
+        self._default_scope: tuple[str | None, str | None] | None = None
+        self._default_skeleton_ids: list[str] = []
+        self._default_id: str | None = None
+        # False once the user has loaded or saved a configuration: a change of
+        # default then leaves it in place.
+        self._loaded_is_default = False
+        # The user's hierarchical-solver choice (None: not edited) and stage
+        # rows by group, kept across changes of default, also across one whose
+        # skeletons have no such group.
+        self._edited_hierarchical: bool | None = None
+        self._edited_stage_rows: dict[str, tuple[bool, list[str]]] = {}
 
         # ---- Load/save bar ------------------------------------------------
         self._config_status_label = QLabel()
@@ -338,46 +336,46 @@ class TrackerConfigWidget(QWidget):
         config_header.addWidget(save_as_config_btn)
 
         # ---- Tabs -----------------------------------------------------
-        self._proc_noise_std  = _numeric(0.1,   0.0, 1000.0, 4)
-        self._proc_vel_noise  = _numeric(0.5,   0.0, 1000.0, 4)
-        self._vel_half_life   = _numeric(0.25,  0.0,   10.0, 4)
+        self._proc_noise_std  = _numeric(0.0, 1000.0, 4)
+        self._proc_vel_noise  = _numeric(0.0, 1000.0, 4)
+        self._vel_half_life   = _numeric(0.0,   10.0, 4)
 
-        self._vel_noise_gain_joint = _numeric(0.0, 0.0, 100.0, 3)
+        self._vel_noise_gain_joint = _numeric(0.0, 100.0, 3)
         self._vel_noise_gain_joint.setToolTip(
             "Adaptive process noise (Phase 1): scales each joint DOF's own process noise\n"
             "by (1 + gain * |its velocity| / reference velocity). 0 = disabled (static noise,\n"
             "matches pre-Phase-1 behaviour)."
         )
-        self._vel_noise_ref_joint = _numeric(1.0, 1.0e-3, 1000.0, 3)
+        self._vel_noise_ref_joint = _numeric(1.0e-3, 1000.0, 3)
         self._vel_noise_ref_joint.setToolTip("Reference velocity for the joint gain above (rad/s).")
-        self._vel_noise_gain_root = _numeric(0.0, 0.0, 100.0, 3)
+        self._vel_noise_gain_root = _numeric(0.0, 100.0, 3)
         self._vel_noise_gain_root.setToolTip(
             "Same as the joint gain above, but for the root's position/orientation DOFs\n"
             "(separate knob: root moves in metres/rad, joints in radians)."
         )
-        self._vel_noise_ref_root = _numeric(1.0, 1.0e-3, 1000.0, 3)
+        self._vel_noise_ref_root = _numeric(1.0e-3, 1000.0, 3)
         self._vel_noise_ref_root.setToolTip(
             "Reference velocity for the root gain above (m/s for position, rad/s for orientation)."
         )
-        self._vel_noise_gain_proximal = _numeric(0.0, 0.0, 100.0, 3)
+        self._vel_noise_gain_proximal = _numeric(0.0, 100.0, 3)
         self._vel_noise_gain_proximal.setToolTip(
             "Independent adaptive process noise gain for ADAPTIVE_NOISE_PROXIMAL_JOINTS\n"
             "(shoulder/upper_arm/forearm, hip/knee) -- excluded from the torso gain above\n"
             "to avoid over-loosening fast normal gestures, so give them their own,\n"
             "separately-tuned gain here instead of none at all. 0 = disabled."
         )
-        self._vel_noise_ref_proximal = _numeric(1.0, 1.0e-3, 1000.0, 3)
+        self._vel_noise_ref_proximal = _numeric(1.0e-3, 1000.0, 3)
         self._vel_noise_ref_proximal.setToolTip(
             "Reference velocity for the proximal-limb gain above (rad/s)."
         )
-        self._vel_noise_gain_distal = _numeric(0.0, 0.0, 100.0, 3)
+        self._vel_noise_gain_distal = _numeric(0.0, 100.0, 3)
         self._vel_noise_gain_distal.setToolTip(
             "Independent adaptive process noise gain for ADAPTIVE_NOISE_DISTAL_JOINTS\n"
             "(wrist/hand/fingers, ankle/foot/toe) -- kept separate from the proximal scope\n"
             "above since distal joints are typically more accurate but move faster, so\n"
             "warrant their own (likely higher) reference velocity. 0 = disabled."
         )
-        self._vel_noise_ref_distal = _numeric(1.0, 1.0e-3, 1000.0, 3)
+        self._vel_noise_ref_distal = _numeric(1.0e-3, 1000.0, 3)
         self._vel_noise_ref_distal.setToolTip(
             "Reference velocity for the distal-limb gain above (rad/s)."
         )
@@ -391,38 +389,38 @@ class TrackerConfigWidget(QWidget):
             ref.setEnabled(False)
             gain.valueChanged.connect(lambda v, r=ref: r.setEnabled(v > 0.0))
 
-        self._pose_reg_equal_split = _numeric(0.0, 0.0, 10.0, 4)
+        self._pose_reg_equal_split = _numeric(0.0, 10.0, 4)
         self._pose_reg_equal_split.setToolTip(
             "Pose regularization: pseudo-measurement pulling POSE_REG_SPINE_CHAIN's joint\n"
             "angles toward each other, per axis (stiffness = this std, radians; smaller =\n"
             "stronger pull). 0 = disabled."
         )
-        self._pose_reg_rest_pose = _numeric(0.0, 0.0, 10.0, 4)
+        self._pose_reg_rest_pose = _numeric(0.0, 10.0, 4)
         self._pose_reg_rest_pose.setToolTip(
             "Pose regularization: pseudo-measurement pulling POSE_REG_SPINE_CHAIN's joint\n"
             "angles toward zero, per axis (stiffness = this std, radians). 0 = disabled."
         )
 
-        self._soft_limit_margin = _numeric(0.0, 0.0, 1.5, 4)
+        self._soft_limit_margin = _numeric(0.0, 1.5, 4)
         self._soft_limit_margin.setToolTip(
             "Soft joint-limit repulsion: width (radians) of the soft zone just inside\n"
             "each SOFT_LIMIT_JOINT_NAMES axis's hard limit. Only matters if the noise std\n"
             "below is nonzero."
         )
-        self._soft_limit_noise_std = _numeric(0.0, 0.0, 10.0, 4)
+        self._soft_limit_noise_std = _numeric(0.0, 10.0, 4)
         self._soft_limit_noise_std.setToolTip(
             "Soft joint-limit repulsion: pseudo-measurement pulling SOFT_LIMIT_JOINT_NAMES's\n"
             "joint angles away from their own hard limits once inside the margin above\n"
             "(stiffness = this std, radians; smaller = stronger pull). 0 = disabled."
         )
 
-        self._nis_feedback_threshold = _numeric(1.5, 0.1, 100.0, 2)
+        self._nis_feedback_threshold = _numeric(0.1, 100.0, 2)
         self._nis_feedback_threshold.setToolTip(
             "NIS-feedback safety net (Mechanism B): windowed NIS/DOF for the 'core' and\n"
             "'limbs' scopes above this triggers a temporary process-noise multiplier.\n"
             "Only takes effect if 'Enable NIS feedback' is checked."
         )
-        self._nis_feedback_max_mult = _numeric(10.0, 1.0, 1000.0, 1)
+        self._nis_feedback_max_mult = _numeric(1.0, 1000.0, 1)
         self._nis_feedback_max_mult.setToolTip("Cap on the variance-domain multiplier above.")
         self._nis_feedback_enabled = QCheckBox()
         self._nis_feedback_enabled.setToolTip(
@@ -435,10 +433,10 @@ class TrackerConfigWidget(QWidget):
         self._nis_feedback_threshold.setEnabled(False)
         self._nis_feedback_max_mult.setEnabled(False)
 
-        self._pose_noise      = _numeric(0.0,   0.0, 1.0e6,  2)
-        self._calib_noise     = _numeric(60.0,  0.0, 1.0e6,  2)
-        self._outlier_thresh  = _numeric(4.0,   0.1,   50.0, 2)
-        self._tracker_fps     = _numeric(120.0, 1.0,  500.0, 1)
+        self._pose_noise      = _numeric(0.0, 1.0e6,  2)
+        self._calib_noise     = _numeric(0.0, 1.0e6,  2)
+        self._outlier_thresh  = _numeric(0.1,   50.0, 2)
+        self._tracker_fps     = _numeric(1.0,  500.0, 1)
 
         self._vel_cam_label = QLabel("None")
         vel_cam_edit_btn = QPushButton("Edit…")
@@ -449,29 +447,37 @@ class TrackerConfigWidget(QWidget):
         vel_cam_row.addWidget(vel_cam_edit_btn)
         self._sequence_cameras: list[str] = []
         self._velocity_cam_indices: set[int] = set()
+        # Selected cameras that are not in the run at the moment.
+        self._velocity_cams_left_out: set[str] = set()
 
         self._use_relative = QCheckBox()
-        self._use_relative.setChecked(False)
         self._use_relative.setToolTip(
             "Emit child-minus-parent pixel observations alongside absolute positions.\n"
             "Calibration error cancels in the difference; requires pose_noise_std > 0."
         )
-        self._relative_min_conf = _numeric(0.5, 0.0, 1.0, 2)
+        self._relative_min_conf = _numeric(0.0, 1.0, 2)
         self._relative_min_conf.setToolTip(
             "Minimum keypoint confidence for both child and parent to form a relative pair."
         )
         self._use_relative.toggled.connect(self._relative_min_conf.setEnabled)
         self._relative_min_conf.setEnabled(False)
 
-        self._cross_pair_max_px = _numeric(0.0, 0.0, 9999.0, 1)
+        self._hand_wrist_min_conf = _numeric(0.0, 99.0, 2)
+        self._hand_wrist_min_conf.setToolTip(
+            "Ignore a camera's hand-pass rows in a frame whose body wrist confidence is below\n"
+            "this value, or that has no body wrist. Keypoints edited by hand stay.\n"
+            "The confidence scale depends on the pose model (SOMA-77: about 3.0 to 3.5).\n"
+            "0 = use every hand row."
+        )
+
+        self._cross_pair_max_px = _numeric(0.0, 9999.0, 1)
         self._cross_pair_max_px.setToolTip(
             "Pixel radius for spatial cross-pair relative observations.\n"
             "Pairs of visible markers within this distance and > 2 skeleton hops apart\n"
             "emit an additional RELATIVE observation. 0 = disabled (Phase 4)."
         )
-        self._cross_pair_max_n = QSpinBox()
+        self._cross_pair_max_n = IntSpinBox()
         self._cross_pair_max_n.setRange(1, 999)
-        self._cross_pair_max_n.setValue(10)
         self._cross_pair_max_n.setToolTip(
             "Maximum spatial cross-pairs per frame per camera (closest pairs kept)."
         )
@@ -480,20 +486,19 @@ class TrackerConfigWidget(QWidget):
         )
         self._cross_pair_max_n.setEnabled(False)
 
-        self._cross_person_max_world_mm = _numeric(0.0, 0.0, 99999.0, 1)
+        self._cross_person_max_world_mm = _numeric(0.0, 99999.0, 1)
         self._cross_person_max_world_mm.setToolTip(
             "3D world-space marker-pair distance gate (mm) for cross-person\n"
             "PAIR_DIFF anchoring between people tracked together below\n"
             "(e.g. ukemi throws, handshakes). 0 = disabled (Phase 5)."
         )
-        self._cross_person_min_conf = _numeric(0.5, 0.0, 1.0, 2)
+        self._cross_person_min_conf = _numeric(0.0, 1.0, 2)
         self._cross_person_min_conf.setToolTip(
             "Minimum keypoint confidence for both people's detections to form\n"
             "a cross-person anchor."
         )
-        self._cross_person_max_n = QSpinBox()
+        self._cross_person_max_n = IntSpinBox()
         self._cross_person_max_n.setRange(1, 999)
-        self._cross_person_max_n.setValue(10)
         self._cross_person_max_n.setToolTip(
             "Maximum cross-person anchor observations per person pair per\n"
             "camera per frame (closest pairs kept)."
@@ -567,6 +572,7 @@ class TrackerConfigWidget(QWidget):
         obs_form.addRow("Relative min confidence:", self._relative_min_conf)
         obs_form.addRow("Cross-pair radius (px):", self._cross_pair_max_px)
         obs_form.addRow("Cross-pair max count:", self._cross_pair_max_n)
+        obs_form.addRow("Hand rows, min wrist confidence:", self._hand_wrist_min_conf)
 
         adaptive_form = QFormLayout()
         adaptive_form.addRow("Gain (joint/core):", self._vel_noise_gain_joint)
@@ -594,6 +600,9 @@ class TrackerConfigWidget(QWidget):
         crossperson_form.addRow("Cross-person min confidence:", self._cross_person_min_conf)
         crossperson_form.addRow("Cross-person max count:", self._cross_person_max_n)
 
+        self._forms = (
+            ukf_form, obs_form, adaptive_form, posereg_form, nis_form, crossperson_form)
+
         hierarchical_layout = QVBoxLayout()
         hierarchical_layout.addWidget(hier_row_widget)
         hierarchical_layout.addWidget(self._stage_table)
@@ -617,7 +626,11 @@ class TrackerConfigWidget(QWidget):
         self._config_tabs.currentChanged.connect(self._on_config_tab_changed)
 
         root = QVBoxLayout(self)
+        self._default_note = QLabel()
+        self._default_note.setWordWrap(True)
+        self._default_note.setVisible(False)
         root.addLayout(config_header)
+        root.addWidget(self._default_note)
         root.addWidget(self._config_tabs, 1)
 
         # Generic dirty-tracking: any tuning field changing should flip the
@@ -633,6 +646,7 @@ class TrackerConfigWidget(QWidget):
         for w in self.findChildren(QSpinBox):
             w.valueChanged.connect(self._update_config_status_label)
 
+        self._apply_config_row(BASELINE_CONFIG_VALUES)
         self._update_config_status_label()
         self._refresh_summary()
 
@@ -645,39 +659,160 @@ class TrackerConfigWidget(QWidget):
 
     def set_skeleton_ids(self, skeleton_ids: list[str]) -> None:
         """Skeletons currently in play, for Hierarchical solver stage
-        discovery -- pushed by the caller (RunTrackerWidget's people table),
-        not queried by this widget, since it has no notion of "people" of
-        its own (DefaultConfigDialog never calls this)."""
-        self._skeleton_ids = skeleton_ids
+        discovery and the default config -- pushed by the caller
+        (RunTrackerWidget's people table), not queried by this widget, since it
+        has no notion of "people" of its own.
 
-    def load_config_row(self, config_id: str, name: str | None, row: sqlite3.Row) -> None:
+        When load_default() is in effect and the new skeletons have another
+        default, that default is loaded with the user's edits kept on top; a
+        configuration the user loaded or saved stays in place. A note says
+        which of the two was kept.
+        """
+        self._skeleton_ids = skeleton_ids
+        ids = sorted(skeleton_ids)
+        if self._default_scope is None or not ids or ids == self._default_skeleton_ids:
+            return
+        config_id, name, row = self._resolve_default(ids)
+        if config_id != self._default_id:
+            self._default_id = config_id
+            self._follow_default(config_id, name, row)
+
+    def load_default(
+        self, *, trial_id: str | None = None, capture_id: str | None = None,
+        skeleton_ids: list[str],
+    ) -> None:
+        """Load the default config of a trial or capture for *skeleton_ids*
+        (manage_config.resolve_default_tracker_config()), discarding edits."""
+        self._default_scope = (trial_id, capture_id)
+        self._skeleton_ids = skeleton_ids
+        self._default_id, name, row = self._resolve_default(sorted(skeleton_ids))
+        self._forget_stage_edits()
+        self.load_config_row(self._default_id, name, row, is_default=True)
+
+    def forget_default(self) -> None:
+        """Stop following a default, until the next load_default()."""
+        self._default_scope = None
+
+    def _forget_stage_edits(self) -> None:
+        self._edited_hierarchical = None
+        self._edited_stage_rows = {}
+
+    def _resolve_default(self, skeleton_ids: list[str]) -> tuple[str, str | None, sqlite3.Row]:
+        self._default_skeleton_ids = skeleton_ids
+        trial_id, capture_id = self._default_scope
+        config_id = resolve_default_tracker_config(
+            self._conn, trial_id=trial_id, capture_id=capture_id, skeleton_ids=skeleton_ids)
+        row = self._conn.execute("SELECT * FROM tracker_configs WHERE id = ?", (config_id,)).fetchone()
+        return config_id, row["name"] if row["is_named"] else None, row
+
+    def _follow_default(self, config_id: str, name: str | None, row: sqlite3.Row) -> None:
+        label = name or "(unnamed snapshot)"
+        if not self._loaded_is_default:
+            self._show_default_note(
+                f"The default for these skeletons is now {label}; kept the configuration you chose.")
+            return
+        edits = self._edited_overrides()
+        unusable = [(f, f.text()) for f in self.findChildren(NumericLineEdit)
+                    if f.error() and f not in self._stage_table.findChildren(NumericLineEdit)]
+        if self._collect_stage_snapshot() != self._loaded_stage_snapshot:
+            self._edited_hierarchical = self._hierarchical_enabled.isChecked()
+            self._edited_stage_rows.update(self._stage_rows())
+        elif self._loaded_stage_snapshot is not None:
+            self._forget_stage_edits()  # the stages are as the default has them
+        # else: a default without stages cannot show an earlier choice to switch them off
+        self.load_config_row(config_id, name, row, is_default=True)
+        if edits:
+            encoded = {k: json.dumps(v) if isinstance(v, list) else v for k, v in edits.items()}
+            self._apply_config_row({**dict(row), **encoded})
+        if self._edited_hierarchical is not None:
+            self._restore_stages(self._edited_hierarchical)
+        for field, typed in unusable:
+            field.setText(typed)
+        kept = list(edits)
+        if self._collect_stage_snapshot() != self._loaded_stage_snapshot:
+            kept.append("hierarchical solver stages")
+        if not kept:
+            return
+        self._show_default_note(f"Default changed to {label}; kept your edits: {', '.join(kept)}.")
+        self._update_config_status_label()
+        self._refresh_summary()
+
+    def _show_default_note(self, text: str) -> None:
+        self._default_note.setText(text)
+        self._default_note.setVisible(bool(text))
+
+    def load_config_row(
+        self, config_id: str, name: str | None, row: sqlite3.Row, *, is_default: bool = False,
+    ) -> None:
         """Apply an already-fetched tracker_configs row and record it as
-        loaded -- for a caller (DefaultConfigDialog) that resolves which row
-        to start from itself, rather than going through the "Load…" picker.
+        loaded. *is_default*: the row is the resolved default, which
+        set_skeleton_ids() may replace by another default.
         """
         self._apply_config_row(row)
         self.loaded_config_id = config_id
         self.loaded_config_name = name
+        self._loaded_is_default = is_default
+        self._show_default_note("")
         self._load_stage_overrides(config_id)
         self._capture_loaded_snapshot()
         self._update_config_status_label()
         self._refresh_summary()
 
     def collect_overrides(self) -> dict:
-        return self._collect_config_overrides()
+        """The edit_config() overrides that turn the loaded config into the tab
+        values: only what differs from the loaded row's, so that an untouched
+        field keeps the stored value exactly (NULL, more decimals than the field
+        shows, joint lists the tabs cannot express). Everything if no row is
+        loaded.
+        """
+        if self._loaded_snapshot is None:
+            return self._collect_config_overrides()
+        overrides = self._edited_overrides()
+        if self._loaded_stage_snapshot is not None and not self._hierarchical_enabled.isChecked():
+            # A hierarchical config restricts its parent stage to some joint
+            # groups; without stages the whole skeleton has to be tracked.
+            overrides["active_joint_groups"] = []
+        return overrides
+
+    def _edited_overrides(self) -> dict:
+        loaded = self._loaded_snapshot or {}
+        return {k: v for k, v in self._collect_config_overrides().items()
+                if k not in loaded or v != loaded[k]}
 
     def sync_stage_overrides(self, config_id: str) -> None:
         self._sync_stage_overrides(config_id)
 
-    def validate_stage_overrides(self) -> str | None:
+    def validation_error(self) -> str | None:
+        """Why the tab values cannot be saved or run, naming the first field
+        that is not a usable number, or None."""
+        for form in self._forms:
+            for row in range(form.rowCount()):
+                item = form.itemAt(row, QFormLayout.ItemRole.FieldRole)
+                field = item.widget() if item else None
+                if isinstance(field, NumericLineEdit) and field.error():
+                    label = form.labelForField(field).text().rstrip(":")
+                    return f"'{label}' {field.error()}."
         return self._validate_stage_overrides()
 
-    def edit_velocity_cameras_context(self, sequence_cameras: list[str]) -> None:
-        """Supply the current trial's camera labels, for the velocity-mode
-        camera picker -- pushed by RunTrackerWidget whenever the selected
-        trial changes, mirroring set_skeleton_ids() above."""
-        self._sequence_cameras = sequence_cameras
+    def clear_velocity_cameras(self) -> None:
+        """Forget the cameras and the selection, when another trial is selected."""
+        self._sequence_cameras = []
         self._velocity_cam_indices = set()
+        self._velocity_cams_left_out = set()
+        self._update_velocity_cam_label()
+
+    def follow_run_cameras(self, cameras: list[str]) -> None:
+        """Supply the labels of the run's cameras in the tracker's index order, for the
+        velocity-mode camera picker -- pushed by RunTrackerWidget whenever the included
+        sequences change. Selected cameras stay selected by label; one that leaves the run
+        is selected again when it returns."""
+        old = self._sequence_cameras
+        named = {i for i in self._velocity_cam_indices if i < len(old)}
+        selected = {old[i] for i in named} | self._velocity_cams_left_out
+        self._velocity_cam_indices = (self._velocity_cam_indices - named) | {
+            i for i, label in enumerate(cameras) if label in selected}
+        self._velocity_cams_left_out = selected - set(cameras)
+        self._sequence_cameras = cameras
         self._update_velocity_cam_label()
 
     @property
@@ -731,6 +866,7 @@ class TrackerConfigWidget(QWidget):
 
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._velocity_cam_indices = {i for i, cb in enumerate(checkboxes) if cb.isChecked()}
+            self._velocity_cams_left_out = set()
             self._update_velocity_cam_label()
 
     # ------------------------------------------------------------------
@@ -765,23 +901,38 @@ class TrackerConfigWidget(QWidget):
             or self._collect_stage_snapshot() != self._loaded_stage_snapshot
         )
 
-    def _collect_stage_snapshot(self) -> tuple:
-        """Serialize the stage table's current enabled rows + override text,
-        for _is_dirty() -- deliberately independent of dict/JSON ordering
-        concerns _collect_config_overrides() doesn't have to worry about."""
+    def _collect_stage_snapshot(self) -> tuple | None:
+        """The stage table's enabled rows and their override text, or None when
+        the hierarchical solver is off."""
         if not self._hierarchical_enabled.isChecked():
-            return ()
-        rows = []
+            return None
+        return tuple(sorted(
+            (group, tuple(values)) for group, (on, values) in self._stage_rows().items() if on))
+
+    def _stage_rows(self) -> dict[str, tuple[bool, list[str]]]:
+        """Group name -> (enabled, override texts) of every stage table row."""
+        return {
+            self._stage_table.item(i, 1).text(): (
+                self._stage_row_enabled(i),
+                [self._stage_table.cellWidget(i, 2 + j).text().strip()
+                 for j in range(len(_STAGE_OVERRIDE_COLUMNS))],
+            )
+            for i in range(self._stage_table.rowCount())
+        }
+
+    def _restore_stages(self, hierarchical: bool) -> None:
+        """Put the user's stage selection back on top of a newly loaded config."""
+        self._hierarchical_enabled.blockSignals(True)
+        self._hierarchical_enabled.setChecked(hierarchical)
+        self._hierarchical_enabled.blockSignals(False)
+        self._refresh_stage_table()
         for i in range(self._stage_table.rowCount()):
-            if not self._stage_row_enabled(i):
+            saved = self._edited_stage_rows.get(self._stage_table.item(i, 1).text())
+            if saved is None:
                 continue
-            group = self._stage_table.item(i, 1).text()
-            values = []
-            for j, (_field, _label) in enumerate(_STAGE_OVERRIDE_COLUMNS):
-                edit = self._stage_table.cellWidget(i, 2 + j)
-                values.append(edit.text().strip() if edit else "")
-            rows.append((group, tuple(values)))
-        return tuple(sorted(rows))
+            self._stage_table.cellWidget(i, 0).findChild(QCheckBox).setChecked(saved[0])
+            for j, text in enumerate(saved[1]):
+                self._stage_table.cellWidget(i, 2 + j).setText(text)
 
     def _open_load_config_dialog(self) -> None:
         if self._conn is None:
@@ -805,14 +956,20 @@ class TrackerConfigWidget(QWidget):
     def _open_save_as_dialog(self) -> None:
         if self._conn is None:
             return
+        error = self.validation_error()
+        if error:
+            QMessageBox.warning(self, "Cannot save configuration", error)
+            return
         name, ok = QInputDialog.getText(self, "Save configuration", "Name:")
         name = name.strip()
         if not ok or not name:
             return
         base = self.loaded_config_id or BASELINE_CONFIG_ID
         new_id = edit_config(self._conn, base, is_named=True, name=name,
-                             **self._collect_config_overrides())
+                             **self.collect_overrides())
         self._sync_stage_overrides(new_id)
+        self._loaded_is_default = False
+        self._show_default_note("")
         self.loaded_config_id = new_id
         self.loaded_config_name = name
         self._capture_loaded_snapshot()
@@ -841,6 +998,7 @@ class TrackerConfigWidget(QWidget):
 
         self._cross_pair_max_px.setValue(float(g("cross_pair_max_px", 0.0)))
         self._cross_pair_max_n.setValue(int(g("cross_pair_max_n", 10)))
+        self._hand_wrist_min_conf.setValue(float(g("hand_wrist_min_confidence", 0.0)))
 
         self._cross_person_max_world_mm.setValue(float(g("cross_person_max_world_mm", 0.0)))
         self._cross_person_min_conf.setValue(float(g("cross_person_min_confidence", 0.5)))
@@ -866,12 +1024,13 @@ class TrackerConfigWidget(QWidget):
         self._soft_limit_margin.setValue(float(g("soft_limit_margin_rad", 0.0)))
         self._soft_limit_noise_std.setValue(float(g("soft_limit_noise_std", 0.0)))
 
-        self._nis_feedback_enabled.setChecked(bool(g("nis_feedback_scopes")))
+        self._nis_feedback_enabled.setChecked(bool(json.loads(g("nis_feedback_scopes", "[]"))))
         self._nis_feedback_threshold.setValue(float(g("nis_feedback_threshold", 1.5)))
         self._nis_feedback_max_mult.setValue(float(g("nis_feedback_max_multiplier", 10.0)))
 
         vel_cam_json = g("velocity_mode_camera_ids")
         self._velocity_cam_indices = set(json.loads(vel_cam_json)) if vel_cam_json else set()
+        self._velocity_cams_left_out = set()
         self._update_velocity_cam_label()
 
     def _collect_config_overrides(self) -> dict:
@@ -955,6 +1114,8 @@ class TrackerConfigWidget(QWidget):
             relative_min_confidence=rel_min_conf,
             cross_pair_max_px=cross_px_val,
             cross_pair_max_n=cross_n,
+            # 0, not None, when off: None would keep the source config's minimum.
+            hand_wrist_min_confidence=self._hand_wrist_min_conf.value(),
             cross_person_max_world_mm=cross_person_mm_val,
             cross_person_min_confidence=cross_person_min_conf,
             cross_person_max_n=cross_person_n,
@@ -998,6 +1159,8 @@ class TrackerConfigWidget(QWidget):
                 f"Cross-pair radius: {self._cross_pair_max_px.value():g}px, "
                 f"max {self._cross_pair_max_n.value()}"
             )
+        if self._hand_wrist_min_conf.value() > 0.0:
+            lines.append(f"Hand rows: min wrist confidence {self._hand_wrist_min_conf.value():g}")
         lines.append("")
         if self._vel_noise_gain_joint.value() > 0.0:
             lines.append(f"Adaptive noise (core): gain {self._vel_noise_gain_joint.value():g}")
@@ -1072,7 +1235,7 @@ class TrackerConfigWidget(QWidget):
             self._stage_table.setItem(i, 1, name_item)
 
             for j, (_field, _label) in enumerate(_STAGE_OVERRIDE_COLUMNS):
-                edit = QLineEdit()
+                edit = NumericLineEdit()
                 edit.setPlaceholderText("inherit")
                 edit.textChanged.connect(lambda _text: self._update_config_status_label())
                 self._stage_table.setCellWidget(i, 2 + j, edit)
@@ -1133,21 +1296,19 @@ class TrackerConfigWidget(QWidget):
             group = self._stage_table.item(i, 1).text()
             for j, (_field, label) in enumerate(_STAGE_OVERRIDE_COLUMNS):
                 edit = self._stage_table.cellWidget(i, 2 + j)
-                text = edit.text().strip() if edit else ""
-                if not text:
-                    continue
-                try:
-                    float(text)
-                except ValueError:
-                    return f"Stage '{group}': '{label}' is not a number: {text!r}"
+                if edit and edit.error():
+                    return f"Stage '{group}': '{label}' {edit.error()}."
         return None
 
     def _sync_stage_overrides(self, config_id: str) -> None:
         """Replace *config_id*'s tracker_config_stages rows with the stage
-        table's current values. Always deletes first: edit_config() already
-        copied the base config's own stage rows forward (if any), and this
-        run's stage selection may add, drop, or re-tune any of them.
+        table's current values, if they differ from the loaded config's.
+        Otherwise the rows edit_config() copied from it stay as they are.
+        Deletes first: the new selection may add, drop, or re-tune any of them.
         """
+        if (self._loaded_snapshot is not None
+                and self._collect_stage_snapshot() == self._loaded_stage_snapshot):
+            return
         with self._conn:
             self._conn.execute(
                 "DELETE FROM tracker_config_stages WHERE tracker_config_id = ?", (config_id,)
@@ -1162,7 +1323,7 @@ class TrackerConfigWidget(QWidget):
                 for j, (_field, _label) in enumerate(_STAGE_OVERRIDE_COLUMNS):
                     edit = self._stage_table.cellWidget(i, 2 + j)
                     text = edit.text().strip() if edit else ""
-                    overrides.append(float(text) if text else None)
+                    overrides.append(parse_decimal(text) if text else None)
                 self._conn.execute(
                     "INSERT INTO tracker_config_stages"
                     " (tracker_config_id, group_name, process_noise_std,"
@@ -1175,11 +1336,86 @@ class TrackerConfigWidget(QWidget):
 
 
 # ---------------------------------------------------------------------------
+# Readiness of a run on a time map
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PolicyRunPlan:
+    """What a run on a time-map sequence is pinned to, and why it cannot start."""
+
+    timing: RunTiming
+    cameras: tuple[str, ...]  # labels of the sequence's contributing cameras, sorted
+    summary: str
+    refusals: tuple[str, ...]
+
+
+def policy_run_plan(conn: sqlite3.Connection, sequence_id: str, skeleton_id: str | None) -> PolicyRunPlan | None:
+    """The plan of a run on *sequence_id*, or None when it runs on legacy sync anchors."""
+    try:
+        timing = resolve_run_timing(conn, sequence_id)
+    except ValueError:
+        return None
+    if SyncConfigRepository(conn).is_legacy(timing.sync_config_id):
+        return None
+    capture_id = sequence_run_info(conn, sequence_id)["shot_id"]
+    cameras = tuple(_get_sequence_cameras(conn, timing.sync_config_id, sequence_id))
+    calibration, placed = labels_with_extrinsics(conn, capture_id)
+    # The wording of the tracker's own camera loader.
+    refusals = [f"No extrinsic entry for camera '{c}' in calibration '{calibration}'"
+                for c in cameras if c not in placed]
+    if not cameras:
+        refusals.append(f"No contributing cameras found for sequence: {sequence_id}")
+    if skeleton_id is not None:
+        content = skeleton_yaml(conn, skeleton_id)
+        models = missing_pose_models(conn, sequence_id, content) if content else []
+        if models:
+            refusals.append(missing_pose_model_message(models))
+    span = ("chosen by the tracker (the sequence was built on another configuration)"
+            if timing.start_s is None else f"{timing.start_s:.3f} – {timing.end_s:.3f} s")
+    states = ", ".join(f"{c}: {'extrinsics' if c in placed else 'NO extrinsics'}" for c in cameras)
+    lines = [f"Sync config (pinned for this run): {timing.sync_config_id}",
+             f"Time range: {span}   Extrinsics calibration: {(calibration or 'none applied')[:8]}",
+             f"Cameras — {states}"]
+    return PolicyRunPlan(timing, cameras, "\n".join(lines), tuple(refusals))
+
+
+def _binary_info_text(binary: Path) -> str:
+    """One line on the chosen tracker binary: its build type and version."""
+    if not binary.is_file():
+        return "Not found. Build an optimized tracker or browse to one."
+    build = binary_build_type(binary)
+    if build is None:
+        kind = "Build type unknown (no meson build directory around it)."
+    else:
+        note = " — debug build, too slow for tracking" if is_debug_build(build) else ""
+        kind = f"Meson build type '{build[0]}', optimization {build[1]}{note}"
+    return f"{kind} · {describe_version(binary)}"
+
+
+# ---------------------------------------------------------------------------
 # Background thread
 # ---------------------------------------------------------------------------
 
 
-class _TrackerThread(QThread):
+class _CancellableThread(QThread):
+    """A thread running one tracker process that can be stopped from the GUI thread."""
+
+    cancelled = False
+    _process: subprocess.Popen | None = None
+
+    def _started_process(self, process: subprocess.Popen) -> None:
+        self._process = process
+        if self.cancelled:  # requested before the process existed
+            process.kill()
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        if self._process is not None:
+            self._process.kill()
+
+
+class _TrackerThread(_CancellableThread):
     """Runs run_tracker() in a background thread and emits Qt signals."""
 
     line_output = Signal(str)
@@ -1200,12 +1436,18 @@ class _TrackerThread(QThread):
         output_dir: Path,
         binary_path: Path,
         person_id: int,
-        start_time: float,
-        end_time: float,
+        start_time: float | None,
+        end_time: float | None,
         smooth: bool,
+        sync_config_id: str | None = None,
+        kp_choice_model_path: Path | None = None,
+        kp_confidence_scale: float | None = None,
     ) -> None:
         super().__init__()
         self._kwargs = dict(
+            sync_config_id=sync_config_id,
+            kp_choice_model_path=kp_choice_model_path,
+            kp_confidence_scale=kp_confidence_scale,
             session_path=Path(session_path),
             sequence_id=sequence_id,
             skeleton_id=skeleton_id,
@@ -1219,11 +1461,12 @@ class _TrackerThread(QThread):
         )
 
     def run(self) -> None:
-        result: TrackerResult = _run_tracker(**self._kwargs, on_progress=self.line_output.emit)
+        result: TrackerResult = _run_tracker(
+            **self._kwargs, on_progress=self.line_output.emit, on_start=self._started_process)
         self.tracking_finished.emit(result.exit_code, result.run_id or "")
 
 
-class _MultiPersonTrackerThread(QThread):
+class _MultiPersonTrackerThread(_CancellableThread):
     """Runs run_multi_person_tracker() in a background thread and emits Qt signals.
 
     Mirrors _TrackerThread above but for the ``--person``-mode multi-person
@@ -1242,12 +1485,14 @@ class _MultiPersonTrackerThread(QThread):
         persons: list[PersonRunSpec],
         output_dir: Path,
         binary_path: Path,
-        start_time: float,
-        end_time: float,
+        start_time: float | None,
+        end_time: float | None,
         smooth: bool,
+        sync_config_id: str | None = None,
     ) -> None:
         super().__init__()
         self._kwargs = dict(
+            sync_config_id=sync_config_id,
             session_path=Path(session_path),
             persons=persons,
             output_dir=output_dir,
@@ -1259,7 +1504,7 @@ class _MultiPersonTrackerThread(QThread):
 
     def run(self) -> None:
         result: MultiPersonResult = _run_multi_person_tracker(
-            **self._kwargs, on_progress=self.line_output.emit
+            **self._kwargs, on_progress=self.line_output.emit, on_start=self._started_process
         )
         self.tracking_finished.emit(result.exit_code, result.run_ids)
 
@@ -1281,7 +1526,6 @@ class RunTrackerWidget(QWidget):
         self._run_id: str | None = None
         self._thread: _TrackerThread | _MultiPersonTrackerThread | None = None
         self._bvh_process = None
-        self._sequence_cameras: list[str] = []
         # (skeleton_id, display name), refreshed once per set_session() and
         # shared by every person row's skeleton combo.
         self._all_skeletons: list[tuple[str, str]] = []
@@ -1289,6 +1533,10 @@ class RunTrackerWidget(QWidget):
         # _show_multi_results() -- the table itself may change before the
         # run finishes if the user starts editing it again).
         self._multi_run_labels: list[str] | None = None
+        # Set while the included people's sequences run on a time map.
+        self._plan: PolicyRunPlan | None = None
+        # (sequence id, its tracking run ids before the run) of the run in progress.
+        self._runs_before: list[tuple[str, set[str]]] = []
 
         self._config_widget = TrackerConfigWidget()
 
@@ -1320,6 +1568,7 @@ class RunTrackerWidget(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self._people_table.verticalHeader().setVisible(False)
         self._people_table.setMinimumHeight(90)
+        self._people_table.setMaximumHeight(120)
         self._people_table.setToolTip(
             "If this trial's capture has defined persons (CapturePanel's\n"
             "Persons section), one row per person is listed with a checkbox\n"
@@ -1342,6 +1591,9 @@ class RunTrackerWidget(QWidget):
         add_person_row.addStretch()
         add_person_row.addWidget(self._add_person_btn)
         people_layout.addLayout(add_person_row)
+        self._skeleton_source_label = QLabel()  # where each preselected skeleton came from
+        self._skeleton_source_label.setWordWrap(True)
+        people_layout.addWidget(self._skeleton_source_label)
 
         people_box = QGroupBox("People")
         people_box.setLayout(people_layout)
@@ -1364,9 +1616,27 @@ class RunTrackerWidget(QWidget):
         bin_row.addWidget(self._binary_edit, 1)
         bin_row.addWidget(bin_browse_btn)
 
+        self._binary_info = QLabel()  # one line: wrapping makes the form reserve three
+        self._binary_edit.textChanged.connect(self._show_binary_info)
+        self._show_binary_info()
+
         run_form = QFormLayout()
         run_form.addRow("Output directory:", out_row)
         run_form.addRow("Tracker binary:", bin_row)
+        run_form.addRow("", self._binary_info)
+
+        self._timing_label = QLabel()
+        self._timing_label.setWordWrap(True)
+        self._timing_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._refusal_label = QLabel()
+        self._refusal_label.setWordWrap(True)
+        self._refusal_label.setStyleSheet("color: #b00020;")
+        timing_layout = QVBoxLayout()
+        timing_layout.addWidget(self._timing_label)
+        timing_layout.addWidget(self._refusal_label)
+        self._timing_box = QGroupBox("Timing and cameras")
+        self._timing_box.setLayout(timing_layout)
+        self._timing_box.setVisible(False)
 
         run_box = QGroupBox("Run")
         run_box.setLayout(run_form)
@@ -1376,7 +1646,7 @@ class RunTrackerWidget(QWidget):
         self._set_trial_default_chk.setToolTip(
             "After this run starts, make its tracker configuration this\n"
             "trial's default -- future runs in this trial will start from\n"
-            "it (see the trial's \"Default tracker config\" row), instead of\n"
+            "it (see the trial's \"Default tracker settings\" row), instead of\n"
             "needing to be set up by hand each time."
         )
 
@@ -1395,6 +1665,11 @@ class RunTrackerWidget(QWidget):
         mono.setStyleHint(QFont.StyleHint.Monospace)
         mono.setPointSize(9)
         self._log.setFont(mono)
+        self._log.setMaximumHeight(160)
+
+        self._cancel_btn = QPushButton("Cancel run")
+        self._cancel_btn.setEnabled(False)
+        self._cancel_btn.clicked.connect(lambda: self.cancel())
 
         prog_layout = QVBoxLayout()
         prog_layout.addWidget(self._progress_bar)
@@ -1418,18 +1693,32 @@ class RunTrackerWidget(QWidget):
         self._results_box.setVisible(False)
 
         # ---- Root layout ------------------------------------------------
-        # Only the tracker-configuration widget stretches to fill extra
-        # space -- people, run controls, the Run button, and progress/
-        # results always stay visible without needing to resize the window.
-        # People first (who's being tracked), then the (usually much taller)
-        # configuration tabs, then the run-mechanics controls (output dir,
-        # binary path) immediately above the button that starts the run.
+        # The setup part scrolls when the window is too low for it, so that
+        # what blocks a run, the Run and Cancel buttons, progress and results
+        # stay on screen. Within it only the tracker-configuration widget
+        # stretches. People first (who's being tracked), then the (usually much
+        # taller) configuration tabs, then the run-mechanics controls (output
+        # dir, binary path).
+        setup = QWidget()
+        setup_layout = QVBoxLayout(setup)
+        setup_layout.setContentsMargins(0, 0, 0, 0)
+        setup_layout.addWidget(people_box)
+        setup_layout.addWidget(self._config_widget, 1)
+        setup_layout.addWidget(run_box)
+        setup_layout.addWidget(self._set_trial_default_chk)
+
         root = QVBoxLayout(self)
-        root.addWidget(people_box)
-        root.addWidget(self._config_widget, 1)
-        root.addWidget(run_box)
-        root.addWidget(self._set_trial_default_chk)
-        root.addWidget(self._run_btn)
+        root.addWidget(_tab_page(setup), 1)
+        root.addWidget(self._timing_box)
+        self._skeleton_reason_label = QLabel()  # why Run is disabled; outside the scrolled part
+        self._skeleton_reason_label.setWordWrap(True)
+        self._skeleton_reason_label.setStyleSheet("color: #b00020;")
+        self._skeleton_reason_label.hide()
+        root.addWidget(self._skeleton_reason_label)
+        run_row = QHBoxLayout()
+        run_row.addWidget(self._run_btn, 1)
+        run_row.addWidget(self._cancel_btn)
+        root.addLayout(run_row)
         root.addWidget(self._prog_box)
         root.addWidget(self._results_box)
 
@@ -1445,6 +1734,26 @@ class RunTrackerWidget(QWidget):
         self._refresh_skeletons()
         self._refresh_trials()
         self._update_run_btn()
+
+    def is_running(self) -> bool:
+        return self._thread is not None
+
+    def cancel(self, *, wait: bool = False) -> None:
+        """Stop the tracker process of the run in progress, if any.
+
+        With *wait*, also record the stopped run before returning, for a caller
+        that is about to discard the widget.
+        """
+        thread = self._thread
+        if thread is None:
+            return
+        self._cancel_btn.setEnabled(False)
+        self._status_label.setText("Cancelling…")
+        thread.cancel()
+        if wait:
+            thread.tracking_finished.disconnect()
+            thread.wait()
+            self._finish_cancelled()
 
     def preselect_sequence(self, seq_id: str) -> None:
         """Pre-select and lock the Trial/Person/Detection run that *seq_id*
@@ -1474,7 +1783,10 @@ class RunTrackerWidget(QWidget):
             " WHERE pos.id = ?",
             (seq_id,),
         ).fetchone()
-        if row is None or row["trial_id"] is None or row["person_name"] is None:
+        if row is None or row["person_name"] is None:
+            return
+        if row["trial_id"] is None:
+            self._select_sequence_without_trial(seq_id, row["person_name"])
             return
 
         for i in range(self._trial_combo.count()):
@@ -1530,6 +1842,75 @@ class RunTrackerWidget(QWidget):
                 dr_combo.setEnabled(False)
 
         self._update_run_btn()
+
+    def _select_sequence_without_trial(self, seq_id: str, person_name: str) -> None:
+        """Offer the one sequence of a detection run that belongs to no trial, locked."""
+        info = sequence_run_info(self._conn, seq_id)
+        label = info["capture_label"] or f"capture{info['capture_number']:03d}"
+        self._trial_combo.addItem(
+            f"{label} — no trial: {person_name}",
+            {"trial_id": None, "sequence_id": seq_id, "person_name": person_name,
+             "capture_id": info["shot_id"]})
+        self._trial_combo.setCurrentIndex(self._trial_combo.count() - 1)
+        self._trial_combo.setEnabled(False)
+
+    def _insert_sequence_row(self, data: dict) -> None:
+        sequence = sequence_run_info(self._conn, data["sequence_id"])
+        self._people_table.insertRow(0)
+        include = QCheckBox(data["person_name"])
+        include.setChecked(True)
+        include.setEnabled(False)
+        self._people_table.setCellWidget(0, 0, include)
+        runs = QComboBox()
+        runs.addItem(self._detection_run_label(sequence),
+                     (data["sequence_id"], sequence["time_start_s"], sequence["time_end_s"],
+                      sequence["detection_run_id"]))
+        runs.setEnabled(False)
+        self._people_table.setCellWidget(0, 1, runs)
+        skeletons = self._make_skeleton_combo()
+        self._preselect_skeleton(
+            skeletons, sequence["shot_id"], sequence["capture_person_id"],
+            data["person_name"], sequence["default_skeleton_id"])
+        skeletons.currentIndexChanged.connect(self._update_run_btn)
+        self._people_table.setCellWidget(0, 2, skeletons)
+
+    def _show_binary_info(self) -> None:
+        self._binary_info.setText(_binary_info_text(Path(self._binary_edit.text())))
+
+    def _refresh_plan(self) -> None:
+        """Show the timing and cameras of a run on a time map, and what blocks it."""
+        plans = []
+        for row in range(self._people_table.rowCount()):
+            data = self._row_detection_run_data(row)
+            if self._conn is not None and self._row_included(row) and data is not None:
+                plans.append((self._row_person_name(row),
+                              policy_run_plan(self._conn, data[0], self._row_skeleton_id(row))))
+        timed = [(name, plan) for name, plan in plans if plan is not None]
+        self._timing_box.setVisible(bool(timed))
+        if not timed:
+            self._plan = None
+            return
+        first = timed[0][1]
+        refusals = list(dict.fromkeys(r for _, plan in timed for r in plan.refusals))
+        if len(timed) != len(plans) or any(
+                plan.timing.sync_config_id != first.timing.sync_config_id for _, plan in timed):
+            refusals.append("The included people run on different sync configurations; track them separately.")
+        self._plan = PolicyRunPlan(first.timing, first.cameras, first.summary, tuple(refusals))
+        self._timing_label.setText("\n\n".join(
+            plan.summary if len(timed) == 1 else f"{name}\n{plan.summary}" for name, plan in timed))
+        self._refusal_label.setText("\n".join(refusals))
+        self._refusal_label.setVisible(bool(refusals))
+
+    def _refresh_run_cameras(self) -> None:
+        """Give the velocity-mode picker the cameras as the tracker numbers them: those with
+        observations in any included sequence, in label order."""
+        labels: set[str] = set()
+        for row in range(self._people_table.rowCount()):
+            data = self._row_detection_run_data(row)
+            if self._conn is not None and self._row_included(row) and data is not None:
+                timing = resolve_run_timing(self._conn, data[0])
+                labels.update(_get_sequence_cameras(self._conn, timing.sync_config_id, data[0]))
+        self._config_widget.follow_run_cameras(sorted(labels))
 
     # ------------------------------------------------------------------
     # Data refresh
@@ -1656,30 +2037,57 @@ class RunTrackerWidget(QWidget):
             label += f"  ⚠ {r['status']}"
         return label
 
-    def _cameras_for_trial(self, trial_id: str) -> list[str]:
-        row = self._conn.execute(
-            "SELECT sync_config_id FROM detection_runs WHERE trial_id = ? LIMIT 1",
-            (trial_id,),
-        ).fetchone()
-        if not row or not row["sync_config_id"]:
-            return []
-        rows = self._conn.execute(
-            "SELECT ci.label"
-            " FROM capture_videos sv"
-            " JOIN captures sh ON sh.id = sv.shot_id"
-            " JOIN sync_configs scfg ON scfg.shot_id = sh.id"
-            " JOIN camera_instances ci ON ci.id = sv.camera_instance_id"
-            " WHERE scfg.id = ?"
-            " ORDER BY ci.label ASC",
-            (row["sync_config_id"],),
-        ).fetchall()
-        return [r["label"] for r in rows]
-
     def _make_skeleton_combo(self) -> QComboBox:
         combo = QComboBox()
         for skel_id, name in self._all_skeletons:
             combo.addItem(name, skel_id)
         return combo
+
+    def _preselect_skeleton(
+        self, combo: QComboBox, capture_id: str, person_id: str | None, name: str,
+        default_id: str | None,
+    ) -> None:
+        """Select the skeleton of the person's newest tracking run, else their default,
+        else a "(choose)" entry without a skeleton: never merely the first one listed."""
+        if combo.itemText(0) != _CHOOSE_SKELETON:
+            combo.insertItem(0, _CHOOSE_SKELETON, None)
+        index, source = 0, ""
+        last = last_tracked_skeleton(self._conn, capture_id, person_id, name)
+        if last is not None:
+            ran_at = datetime.fromisoformat(last["ran_at"].replace("Z", "+00:00")).astimezone()
+            index = combo.findData(last["skeleton_id"])
+            source = f"skeleton of the last tracking run, {ran_at:%Y-%m-%d %H:%M}"
+        elif default_id is not None and combo.findData(default_id) > 0:
+            index = combo.findData(default_id)
+            source = "the person's default skeleton"
+        combo.setProperty("preselected", (combo.itemData(index), source))
+        combo.setCurrentIndex(index)
+
+    def _show_skeleton_notes(self) -> list[str]:
+        """Say where each included person's skeleton came from; return who still lacks one."""
+        notes, missing = [], []
+        for row in range(self._people_table.rowCount()):
+            combo = self._people_table.cellWidget(row, 2)
+            if combo is None or not self._row_included(row):
+                continue
+            name = self._row_person_name(row)
+            if combo.currentData() is None:
+                missing.append(name)
+                continue
+            preselected, source = combo.property("preselected") or (None, "")
+            if combo.currentData() != preselected:
+                source = "skeleton chosen here"
+            notes.append(f"{name}: {source}")
+        self._skeleton_source_label.setText("\n".join(notes))
+        self._skeleton_source_label.setVisible(bool(notes))
+        reason = ""
+        if missing and not self._all_skeletons:
+            reason = "This session has no skeletons. Add one with Session > Manage skeletons…"
+        elif missing:
+            reason = f"Choose a skeleton for {', '.join(missing)} to run the tracker."
+        self._skeleton_reason_label.setText(reason)
+        self._skeleton_reason_label.setVisible(bool(reason))
+        return missing
 
     def _row_detection_run_data(self, row: int) -> tuple[str, float, float, str] | None:
         combo = self._people_table.cellWidget(row, 1)
@@ -1722,14 +2130,22 @@ class RunTrackerWidget(QWidget):
         self._people_table.setCellWidget(row, 0, person_combo)
 
         dr_combo = QComboBox()
+        dr_combo.currentIndexChanged.connect(self._update_run_btn)
         self._people_table.setCellWidget(row, 1, dr_combo)
-        person_combo.currentIndexChanged.connect(
-            lambda _index=None, r=row: self._refresh_detection_run_combo(r)
-        )
-
         skeleton_combo = self._make_skeleton_combo()
-        skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
         self._people_table.setCellWidget(row, 2, skeleton_combo)
+        capture_id = self._capture_id_for_trial(trial_id)
+
+        def _person_changed() -> None:
+            # Found by widget: removing a row above moves this one up.
+            for r in range(self._people_table.rowCount()):
+                if self._people_table.cellWidget(r, 0) is person_combo:
+                    self._preselect_skeleton(
+                        skeleton_combo, capture_id, None, person_combo.currentData(), None)
+                    self._refresh_detection_run_combo(r)
+
+        person_combo.currentIndexChanged.connect(_person_changed)
+        skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
 
         if removable:
             remove_btn = QPushButton("✕")
@@ -1738,8 +2154,7 @@ class RunTrackerWidget(QWidget):
             remove_btn.clicked.connect(self._make_remove_handler(remove_btn))
             self._people_table.setCellWidget(row, 3, remove_btn)
 
-        self._refresh_detection_run_combo(row)
-        self._update_run_btn()
+        _person_changed()
         return row
 
     def _refresh_detection_run_combo(self, row: int) -> None:
@@ -1795,8 +2210,9 @@ class RunTrackerWidget(QWidget):
         section, not ad hoc per run): each row is a checkbox for whether to
         include that person in this run, a detection-run picker (only
         enabled when more than one exists for this person in this trial),
-        and a skeleton combo pre-filled from the person's own default.
+        and a skeleton combo (see _preselect_skeleton()).
         """
+        capture_id = self._capture_id_for_trial(trial_id)
         for person in persons:
             detection_runs = self._detection_runs_for_capture_person(
                 trial_id, person["id"], person["name"]
@@ -1823,10 +2239,9 @@ class RunTrackerWidget(QWidget):
             self._people_table.setCellWidget(row, 1, dr_combo)
 
             skeleton_combo = self._make_skeleton_combo()
-            if person["default_skeleton_id"]:
-                idx = skeleton_combo.findData(person["default_skeleton_id"])
-                if idx >= 0:
-                    skeleton_combo.setCurrentIndex(idx)
+            self._preselect_skeleton(
+                skeleton_combo, capture_id, person["id"], person["name"],
+                person["default_skeleton_id"])
             skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
             self._people_table.setCellWidget(row, 2, skeleton_combo)
 
@@ -1841,13 +2256,25 @@ class RunTrackerWidget(QWidget):
             self._row_included(row) and self._row_detection_run_data(row) is not None
             for row in range(self._people_table.rowCount())
         )
-        self._run_btn.setEnabled(ok)
+        self._refresh_plan()
+        self._refresh_run_cameras()
+        blocked = self._plan is not None and bool(self._plan.refusals)
+        missing = self._show_skeleton_notes()
+        self._run_btn.setEnabled(ok and not blocked and not missing and self._thread is None)
         self._config_widget.set_skeleton_ids(self._current_skeleton_ids())
 
     def _on_trial_changed(self) -> None:
         trial_id = self._current_trial_id()
+        data = self._trial_combo.currentData()
+        without_trial = isinstance(data, dict) and "sequence_id" in data
+        self._config_widget.forget_default()
+        self._config_widget.clear_velocity_cameras()
         self._people_table.setRowCount(0)
-        if trial_id is not None:
+        self._set_trial_default_chk.setEnabled(not without_trial)
+        if without_trial:
+            self._add_person_btn.setVisible(False)
+            self._insert_sequence_row(data)
+        elif trial_id is not None:
             capture_id = self._capture_id_for_trial(trial_id)
             persons = list_persons(self._conn, capture_id) if capture_id else []
             if persons:
@@ -1861,33 +2288,21 @@ class RunTrackerWidget(QWidget):
                 # them via CapturePanel's Persons section.
                 self._insert_person_row(trial_id, used_names=set(), removable=False)
                 self._add_person_btn.setVisible(True)
-            self._sequence_cameras = self._cameras_for_trial(trial_id)
-        else:
-            self._sequence_cameras = []
-        self._config_widget.edit_velocity_cameras_context(self._sequence_cameras)
         self._update_run_btn()
-        self._load_trial_default_config(trial_id)
+        if without_trial:
+            self._config_widget.load_default(
+                capture_id=data["capture_id"], skeleton_ids=self._current_skeleton_ids())
+        else:
+            self._load_trial_default_config(trial_id)
 
     def _load_trial_default_config(self, trial_id: str | None) -> None:
-        """Load *trial_id*'s resolved default tracker config into the config
-        widget, so a run started without touching Load…/a saved config
-        starts from the trial's own tuned default rather than silently
-        falling back to factory defaults -- see
-        manage_config.resolve_default_tracker_config(). Called after
-        _update_run_btn() has already pushed this trial's skeleton
-        selection, so the Hierarchical solver tab can discover the right
-        stage groups for the loaded default's stage rows (if any).
+        """Load *trial_id*'s default tracker config for the included people's
+        skeletons into the config widget -- see TrackerConfigWidget.load_default().
+        Called after _update_run_btn() has built the people table.
         """
         if self._conn is None or trial_id is None:
             return
-        resolved_id = resolve_default_tracker_config(self._conn, trial_id=trial_id)
-        row = self._conn.execute(
-            "SELECT * FROM tracker_configs WHERE id = ?", (resolved_id,)
-        ).fetchone()
-        if row is None:
-            return
-        name = row["name"] if row["is_named"] else None
-        self._config_widget.load_config_row(resolved_id, name, row)
+        self._config_widget.load_default(trial_id=trial_id, skeleton_ids=self._current_skeleton_ids())
 
     def _maybe_set_trial_default(self, config_id: str) -> None:
         """If "Set as trial default" is checked, repoint the current
@@ -1948,16 +2363,34 @@ class RunTrackerWidget(QWidget):
             )
             return
 
+        problem = binary_problem(binary, Path(self._session_path), [p[0] for p in people])
+        if problem:
+            QMessageBox.critical(self, "Cannot run tracker", problem)
+            return
+
         primary_seq_id, primary_skel_id, time_start_s, time_end_s, _ = people[0]
+
+        self._refresh_plan()
+        plan = self._plan
+        if plan is not None:
+            refusals = list(plan.refusals)
+            if is_debug_build(binary_build_type(binary)):
+                refusals.append(f"{binary} is a debug build. Choose an optimized tracker build.")
+            if refusals:
+                QMessageBox.critical(self, "Cannot run tracker", "\n".join(refusals))
+                return
+            time_start_s, time_end_s = plan.timing.start_s, plan.timing.end_s
+        sync_config_id = sync_config_argument(
+            self._conn, plan.timing.sync_config_id, [p[0] for p in people]) if plan else None
 
         err = self._check_sequence_ready(primary_seq_id)
         if err:
             QMessageBox.critical(self, "Cannot run tracker", err)
             return
 
-        stage_err = self._config_widget.validate_stage_overrides()
-        if stage_err:
-            QMessageBox.critical(self, "Cannot run tracker", stage_err)
+        config_err = self._config_widget.validation_error()
+        if config_err:
+            QMessageBox.critical(self, "Cannot run tracker", config_err)
             return
 
         out_dir = self._resolve_out_dir(primary_seq_id, primary_skel_id)
@@ -1968,7 +2401,19 @@ class RunTrackerWidget(QWidget):
             self._conn, base, is_named=False, **self._config_widget.collect_overrides()
         )
         self._config_widget.sync_stage_overrides(config_id)
+
+        choice_model_path, confidence_scale = None, None
+        if plan is not None and len(people) == 1:
+            if _uses_window_choice(self._conn, config_id):
+                problem = window_choice_problem(self._conn, config_id, seg_run=None)
+                if problem:
+                    QMessageBox.critical(self, "Cannot run tracker", problem)
+                    return
+                choice_model_path, confidence_scale, _ = prepare_window_choice(
+                    self._conn, primary_seq_id, out_dir)
+
         self._maybe_set_trial_default(config_id)
+        self._runs_before = [(p[0], tracking_run_ids(self._conn, p[0])) for p in people]
         self._run_id = None
         self._multi_run_labels = None
 
@@ -1978,6 +2423,7 @@ class RunTrackerWidget(QWidget):
         self._prog_box.setVisible(True)
         self._results_box.setVisible(False)
         self._run_btn.setEnabled(False)
+        self._cancel_btn.setEnabled(True)
 
         if len(people) > 1:
             self._multi_run_labels = [label for _, _, _, _, label in people]
@@ -1993,6 +2439,7 @@ class RunTrackerWidget(QWidget):
                 start_time=time_start_s,
                 end_time=time_end_s,
                 smooth=True,
+                sync_config_id=sync_config_id,
             )
             thread.line_output.connect(self._on_output)
             thread.tracking_finished.connect(self._on_multi_finished)
@@ -2008,12 +2455,15 @@ class RunTrackerWidget(QWidget):
                 start_time=time_start_s,
                 end_time=time_end_s,
                 smooth=True,
+                sync_config_id=sync_config_id,
+                kp_choice_model_path=choice_model_path,
+                kp_confidence_scale=confidence_scale,
             )
             thread.line_output.connect(self._on_output)
             thread.tracking_finished.connect(self._on_finished)
 
-        thread.start()
         self._thread = thread
+        thread.start()
 
     def _check_sequence_ready(self, seq_id: str) -> str | None:
         """Return an error message if the sequence is missing sync or extrinsics, else None."""
@@ -2030,13 +2480,14 @@ class RunTrackerWidget(QWidget):
         if not row["sync_config_id"]:
             return (
                 f"Capture \"{shot}\" has no sync configuration.\n\n"
-                "Run the setup wizard and complete the Camera Synchronisation step "
-                "before tracking."
+                "Set the timing in the capture page of the main application before "
+                "tracking."
             )
         if not row["extrinsic_calibration_id"]:
             return (
                 f"Capture \"{shot}\" has no extrinsic calibration.\n\n"
-                "Run the setup wizard and complete the Extrinsics step before tracking."
+                "Set the camera positions in the capture page of the main application "
+                "before tracking."
             )
         return None
 
@@ -2068,10 +2519,31 @@ class RunTrackerWidget(QWidget):
         else:
             self._log.appendPlainText(line)
 
-    def _on_finished(self, exit_code: int, run_id: str) -> None:
-        self._run_id = run_id or None
+    def _finish_cancelled(self) -> None:
+        """Record a stopped run and return the widget to its idle state."""
+        thread, self._thread = self._thread, None
+        thread.wait()
+        for sequence_id, earlier in self._runs_before:
+            fail_cancelled_runs(self._conn, sequence_id, earlier)
+        self._progress_bar.setValue(0)
+        self._status_label.setText("Cancelled. A partly written run is kept, marked as failed.")
+        self._cancel_btn.setEnabled(False)
+        self._update_run_btn()
+
+    def _ended(self, exit_code: int) -> bool:
+        """Common end of a run; True when it was cancelled and has no results to handle."""
+        if self._thread is not None and self._thread.cancelled and exit_code != 0:
+            self._finish_cancelled()
+            return True
         self._thread = None
-        self._run_btn.setEnabled(True)
+        self._cancel_btn.setEnabled(False)
+        self._update_run_btn()
+        return False
+
+    def _on_finished(self, exit_code: int, run_id: str) -> None:
+        if self._ended(exit_code):
+            return
+        self._run_id = run_id or None
 
         if exit_code != 0:
             self._progress_bar.setValue(0)
@@ -2088,8 +2560,8 @@ class RunTrackerWidget(QWidget):
             self.run_finished.emit(self._run_id)
 
     def _on_multi_finished(self, exit_code: int, run_ids: list) -> None:
-        self._thread = None
-        self._run_btn.setEnabled(True)
+        if self._ended(exit_code):
+            return
 
         if exit_code != 0:
             self._progress_bar.setValue(0)
@@ -2243,12 +2715,12 @@ class RunTrackerDialog(QDialog):
         # Wide enough for the widest Hierarchical-solver-tab-included config
         # tab strip (West-positioned, horizontal labels -- see
         # _HorizontalTabBar) to show every tab name at once instead of
-        # falling back to scroll arrows; tall enough for its 8 tab rows plus
-        # the People/Run groups above and the Run button below without
-        # needing an immediate manual resize.
+        # falling back to scroll arrows; tall enough, screen permitting, for
+        # the whole setup part, the "Timing and cameras" box and the Run
+        # button without needing an immediate manual resize.
         self.setMinimumWidth(900)
         self.setMinimumHeight(700)
-        self.resize(980, 820)
+        self.resize(980, min(920, self.screen().availableGeometry().height() - 40))
 
         self._widget = RunTrackerWidget()
         self._widget.set_session(conn, session_path)
@@ -2261,6 +2733,16 @@ class RunTrackerDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(self._widget, 1)
         layout.addWidget(buttons)
+
+    def done(self, result: int) -> None:
+        """Closing during a run cancels it, after confirmation."""
+        if self._widget.is_running():
+            answer = QMessageBox.question(
+                self, "Tracker is running", "Closing this dialog cancels the tracker run. Cancel it?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self._widget.cancel(wait=True)
+        super().done(result)
 
 
 class ObjectRunTrackerDialog(QDialog):
@@ -2325,12 +2807,12 @@ class ObjectRunTrackerDialog(QDialog):
             self._skeleton_combo.addItem(name, skel_id)
         self._skeleton_combo.currentIndexChanged.connect(self._on_skeleton_changed)
 
-        self._start_spin = QDoubleSpinBox()
+        self._start_spin = DecimalSpinBox()
         self._start_spin.setRange(0.0, 100_000.0)
         self._start_spin.setDecimals(2)
         self._start_spin.setSuffix(" s")
         self._start_spin.setValue(time_start_s)
-        self._end_spin = QDoubleSpinBox()
+        self._end_spin = DecimalSpinBox()
         self._end_spin.setRange(0.0, 100_000.0)
         self._end_spin.setDecimals(2)
         self._end_spin.setSuffix(" s")
@@ -2359,11 +2841,16 @@ class ObjectRunTrackerDialog(QDialog):
         bin_row.addWidget(self._binary_edit, 1)
         bin_row.addWidget(bin_browse_btn)
 
+        self._binary_info = QLabel()
+        self._binary_edit.textChanged.connect(self._show_binary_info)
+        self._show_binary_info()
+
         form = QFormLayout()
         form.addRow("Skeleton:", self._skeleton_combo)
         form.addRow("Time range:", time_widget)
         form.addRow("Output directory:", out_row)
         form.addRow("Tracker binary:", bin_row)
+        form.addRow("", self._binary_info)
         top_box = QGroupBox("Run")
         top_box.setLayout(form)
 
@@ -2404,8 +2891,12 @@ class ObjectRunTrackerDialog(QDialog):
         root.addWidget(self._prog_box)
         root.addWidget(buttons)
 
-        if self._skeletons:
-            self._on_skeleton_changed(0)
+        info = sequence_run_info(conn, sequence_id)
+        if info is not None:
+            skeleton_id = self._skeleton_combo.currentData()
+            self._config_widget.load_default(
+                trial_id=info["trial_id"], capture_id=info["shot_id"],
+                skeleton_ids=[skeleton_id] if skeleton_id else [])
 
     def _on_skeleton_changed(self, index: int) -> None:
         skel_id = self._skeleton_combo.itemData(index)
@@ -2416,6 +2907,9 @@ class ObjectRunTrackerDialog(QDialog):
         path = QFileDialog.getExistingDirectory(self, "Select output directory")
         if path:
             self._out_dir_edit.setText(path)
+
+    def _show_binary_info(self) -> None:
+        self._binary_info.setText(_binary_info_text(Path(self._binary_edit.text())))
 
     def _browse_binary(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Select posetrak binary", "", "All files (*)")
@@ -2460,9 +2954,14 @@ class ObjectRunTrackerDialog(QDialog):
             )
             return
 
-        stage_err = self._config_widget.validate_stage_overrides()
-        if stage_err:
-            QMessageBox.critical(self, "Cannot run tracker", stage_err)
+        problem = binary_problem(binary, Path(self._session_path), [self._sequence_id])
+        if problem:
+            QMessageBox.critical(self, "Cannot run tracker", problem)
+            return
+
+        config_err = self._config_widget.validation_error()
+        if config_err:
+            QMessageBox.critical(self, "Cannot run tracker", config_err)
             return
 
         out_dir = self._resolve_out_dir(skel_id)
@@ -2565,8 +3064,6 @@ class DefaultConfigDialog(QDialog):
         self.setMinimumHeight(420)
         self.resize(640, 600)
 
-        from posetrak.db.manage_config import resolve_default_tracker_config
-
         resolved_id = resolve_default_tracker_config(
             conn, trial_id=trial_id, capture_id=capture_id
         )
@@ -2605,6 +3102,10 @@ class DefaultConfigDialog(QDialog):
     def _set_as_default(self) -> None:
         from posetrak.db.manage_config import set_default_tracker_config
 
+        error = self._config_widget.validation_error()
+        if error:
+            QMessageBox.warning(self, "Cannot set the default", error)
+            return
         base = self._config_widget.loaded_config_id or BASELINE_CONFIG_ID
         new_id = edit_config(self._conn, base, is_named=False, **self._config_widget.collect_overrides())
         self._config_widget.sync_stage_overrides(new_id)
@@ -2621,7 +3122,7 @@ def build_default_config_row(
     capture_id: str | None = None,
     parent: QWidget | None = None,
 ) -> QWidget:
-    """Build a "Default tracker config: ‹name› [Edit] [Change…]" row for a
+    """Build a "Default tracker settings: ‹name› [Edit] [Change…]" row for a
     TrialPanel or CapturePanel (config-improvements design doc, phase 3,
     section C). Exactly one of *trial_id*/*capture_id* should be given.
 
@@ -2633,12 +3134,10 @@ def build_default_config_row(
     copy-on-write" rule -- "Change…" is not an edit, so it isn't bound by
     that rule).
     """
-    from posetrak.db.manage_config import resolve_default_tracker_config, set_default_tracker_config
-
     row_widget = QWidget(parent)
     row = QHBoxLayout(row_widget)
     row.setContentsMargins(0, 0, 0, 0)
-    row.addWidget(QLabel("Default tracker config:"))
+    row.addWidget(QLabel("Default tracker settings:"))
     status_label = QLabel()
     row.addWidget(status_label, 1)
     edit_btn = QPushButton("Edit…")

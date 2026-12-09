@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""FrameCache — central decoded-frame provider for the setup wizard UI.
+"""FrameCache — central decoded-frame provider for the UI.
 
 All widgets that display video pixels go through this class.  Frames are
 served from a three-level stack:

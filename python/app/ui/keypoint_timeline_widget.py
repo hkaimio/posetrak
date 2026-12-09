@@ -64,7 +64,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, QPointF, Signal
+from PySide6.QtCore import Qt, QPointF, QRectF, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -77,6 +77,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.timeline_nav import (
+    LABEL_STEPS, TICK_HEIGHTS, ZOOM_IN, ZOOM_OUT, frames_between, label_step, ruler_ticks, wheel_zoom_factor,
+    zoomed_window,
+)
 from app.pose.kp_models import PoseModel
 from app.pose.timeline_status import (
     STATUS_BLUE,
@@ -110,6 +114,9 @@ _LABEL_COLOR = QColor(220, 220, 220)
 _SELECTED_ROW_BG = QColor(60, 90, 130, 130)
 _RANGE_OVERLAY = QColor(255, 255, 255, 60)
 _PLAYHEAD_COLOR = QColor(255, 80, 80)
+TRACKED_COLOR = QColor(0, 210, 210)  # also the tracked skeleton's colour on the video
+_SPAN_BG_COLOR = QColor(70, 70, 70)
+_SPAN_BAR_H = 4
 _MARKER_COLOR = QColor(230, 40, 40)
 _MARKER_FLAG_W = 9   # px — width of the flag triangle
 _MARKER_FLAG_H = 7   # px — height of the flag triangle
@@ -118,15 +125,6 @@ _DRAG_RECT_COLOR = QColor(120, 170, 255, 60)
 _HIDDEN_ROW_OVERLAY = QColor(0, 0, 0, 140)
 _EYE_ICON_COLOR = QColor(200, 200, 200)
 _EYE_ICON_HIDDEN_COLOR = QColor(110, 110, 110)
-
-# "Nice" tick intervals for the ruler, in ms — smallest that keeps labels
-# legibly spaced (see _pick_tick_interval_ms) is picked for the current zoom.
-_NICE_INTERVALS_MS = (
-    10, 20, 50, 100, 200, 500,
-    1000, 2000, 5000, 10000, 15000, 30000,
-    60000, 120000, 300000, 600000,
-)
-
 
 def _fmt_tick(t_abs: float) -> str:
     """Format a ruler tick label — same '<seconds>.<ms>' style as the overlay
@@ -403,15 +401,9 @@ class _TimelineCanvas(QWidget):
         the playhead — not the cursor — per user feedback: zooming around
         wherever the mouse happens to be was disorienting; the playhead is
         the one fixed reference point you're always looking at."""
-        total = self._total_ms()
-        span = max(1, self._view_end_v - self._view_start_v)
-        anchor_v = self._current_v
-        new_span = max(MIN_VIEW_SPAN_MS, min(total, int(round(span * factor))))
-        frac = (anchor_v - self._view_start_v) / span
-        new_start = int(round(anchor_v - frac * new_span))
-        new_start = max(0, min(new_start, total - new_span))
-        self._view_start_v = new_start
-        self._view_end_v = new_start + new_span
+        new_start, new_end = zoomed_window(self._view_start_v, self._view_end_v, 0, self._total_ms(),
+                                           self._current_v, factor, MIN_VIEW_SPAN_MS)
+        self._view_start_v, self._view_end_v = int(round(new_start)), int(round(new_end))
         self.view_changed.emit()
         self.update()
 
@@ -749,7 +741,7 @@ class _TimelineCanvas(QWidget):
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 0.8 if event.angleDelta().y() > 0 else 1.25
+            factor = wheel_zoom_factor(event.angleDelta().y())
             self.zoom(factor)
             event.accept()
             return
@@ -866,7 +858,14 @@ class _RulerWidget(QWidget):
         # canvas's actual (scrollbar-shrunk, when a vertical scrollbar is
         # showing) width — see KeypointTimelineWidget._sync_ruler_margin.
         self._right_margin = 0
+        self._tracked_spans: "list[tuple[int, int]] | None" = None
         self.setFixedHeight(RULER_H)
+
+    def set_tracked_spans(self, spans_v: "list[tuple[int, int]] | None") -> None:
+        self._tracked_spans = spans_v
+        self.setToolTip(
+            "" if spans_v is None else "Cyan bar: time tracked by the selected tracking run")
+        self.update()
 
     def set_collapsed(self, collapsed: bool) -> None:
         self._collapsed = collapsed
@@ -885,13 +884,11 @@ class _RulerWidget(QWidget):
         view_start, view_end = self._canvas.view_range()
         return _time_v_at_x(x, view_start, view_end, self.width() - self._right_margin)
 
-    def _pick_tick_interval_ms(self, span_ms: int, px_width: int, min_px_gap: int = 60) -> int:
+    def _pick_tick_interval_ms(self, span_ms: int, px_width: int) -> int:
+        """The spacing in ms of the labelled ticks (see :func:`app.ui.timeline_nav.label_step`)."""
         if px_width <= 0 or span_ms <= 0:
-            return _NICE_INTERVALS_MS[-1]
-        for interval in _NICE_INTERVALS_MS:
-            if px_width * interval / span_ms >= min_px_gap:
-                return interval
-        return _NICE_INTERVALS_MS[-1]
+            return round(1000 * LABEL_STEPS[-1])
+        return round(1000 * label_step(px_width * 1000.0 / span_ms))
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -940,7 +937,7 @@ class _RulerWidget(QWidget):
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 0.8 if event.angleDelta().y() > 0 else 1.25
+            factor = wheel_zoom_factor(event.angleDelta().y())
             self._canvas.zoom(factor)
             event.accept()
             return
@@ -957,16 +954,23 @@ class _RulerWidget(QWidget):
             view_start, view_end = self._canvas.view_range()
             span = max(1, view_end - view_start)
             w = max(0, self.width() - self._right_margin - LABEL_W)
-            interval = self._pick_tick_interval_ms(span, w)
             t_start = self._canvas._t_start
+            canvas = self._canvas
+            frames = None
+            if canvas._sync_table is not None and canvas._svid is not None:
+                frames = lambda a, b: frames_between(  # noqa: E731
+                    lambda t: canvas._sync_table.lookup(t, canvas._svid),
+                    lambda f: canvas._sync_table.frame_to_global_time(f, canvas._svid) or float("inf"), a, b)
+            px_per_s = w * 1000.0 / span
+            for t, level in ruler_ticks(t_start + view_start / 1000.0, t_start + view_end / 1000.0, px_per_s, frames):
+                x = self._x_at_time_v((t - t_start) * 1000.0)
+                painter.drawLine(int(x), self.height() - TICK_HEIGHTS[level], int(x), self.height())
+                if level == 0:
+                    painter.drawText(int(x) + 2, self.height() - 8, _fmt_tick(t))
 
-            v = (view_start // interval) * interval
-            while v <= view_end:
-                if v >= view_start:
-                    x = self._x_at_time_v(v)
-                    painter.drawLine(int(x), self.height() - 6, int(x), self.height())
-                    painter.drawText(int(x) + 2, self.height() - 8, _fmt_tick(t_start + v / 1000.0))
-                v += interval
+            if self._tracked_spans is not None:
+                paint_tracked_spans(painter, self._tracked_spans, self._x_at_time_v,
+                                    LABEL_W, self.width() - self._right_margin)
 
             marker_v = self._canvas.marker_v()
             if marker_v is not None and view_start <= marker_v <= view_end:
@@ -989,6 +993,19 @@ class _RulerWidget(QWidget):
                 painter.drawLine(int(px), 0, int(px), self.height())
         finally:
             painter.end()
+
+
+def paint_tracked_spans(painter: QPainter, spans_v, x_of_v, left: float, right: float) -> None:
+    """Bar along the top of a time axis: a dark track, filled where a tracking
+    run has results. *spans_v* are (start, end) axis values, *x_of_v* maps one
+    to a pixel, and the bar is clipped to *left*..*right*."""
+    painter.fillRect(QRectF(left, 0, right - left, _SPAN_BAR_H), _SPAN_BG_COLOR)
+    for a, b in spans_v:
+        x0, x1 = x_of_v(a), x_of_v(b)
+        if x1 < left or x0 > right:
+            continue
+        x0, x1 = max(x0, left), min(x1, right)
+        painter.fillRect(QRectF(x0, 0, max(2.0, x1 - x0), _SPAN_BAR_H), TRACKED_COLOR)
 
 
 class KeypointTimelineWidget(QWidget):
@@ -1044,8 +1061,8 @@ class KeypointTimelineWidget(QWidget):
         zoom_out_btn.setToolTip("Zoom out around the playhead (Ctrl+scroll)")
         zoom_in_btn.setToolTip("Zoom in around the playhead (Ctrl+scroll)")
         self._fit_btn.setToolTip("Reset zoom to the full trial")
-        zoom_out_btn.clicked.connect(lambda: self._canvas.zoom(1.25))
-        zoom_in_btn.clicked.connect(lambda: self._canvas.zoom(0.8))
+        zoom_out_btn.clicked.connect(lambda: self._canvas.zoom(ZOOM_OUT))
+        zoom_in_btn.clicked.connect(lambda: self._canvas.zoom(ZOOM_IN))
         self._fit_btn.clicked.connect(self._on_fit_clicked)
         tab_row.addWidget(zoom_out_btn)
         tab_row.addWidget(zoom_in_btn)
@@ -1194,6 +1211,11 @@ class KeypointTimelineWidget(QWidget):
     def set_current_time_v(self, v: int) -> None:
         self._canvas.set_current_time_v(v)
         self._ruler.update()
+
+    def set_tracked_spans(self, spans_v: "list[tuple[int, int]] | None") -> None:
+        """Time tracked by the selected run, as (start, end) ms from t_start;
+        None when no run is shown."""
+        self._ruler.set_tracked_spans(spans_v)
 
     def set_hidden(self, hidden: frozenset[int]) -> None:
         self._canvas.set_hidden(hidden)

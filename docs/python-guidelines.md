@@ -6,7 +6,7 @@ The Python codebase lives under `python/` and is installed as a single package
 from the root `pyproject.toml`:
 
 - `python/posetrak/db/` — SQLite DB layer (`posetrak-db` CLI + import helpers)
-- `python/app/setup/` — Session setup wizard (PySide6, `posetrak-setup` CLI)
+- `python/app/setup/` — Capture setup widgets, dialogs and wizard pages (PySide6)
 - `python/app/pose/` — Pose extraction app (PySide6 + YOLO/RTMPose, `posetrak-pose` CLI)
 - `python/app/analysis/` — Marimo analysis scripts
 - `python/pipeline/` — Standalone calibration and pose-extraction tools
@@ -26,8 +26,8 @@ uv run pytest
 # Run a specific test file
 uv run pytest python/tests/db/test_db.py -v
 
-# Run the setup wizard
-uv run posetrak-setup
+# Run the main application
+uv run posetrak-ui
 
 # Run the DB CLI
 uv run posetrak-db --help
@@ -191,8 +191,8 @@ Use `pytest-qt` and `QApplication` fixtures.  Test widget state, signal
 emissions, and DB side-effects — not pixel-level rendering.
 
 ```python
-def test_session_page_rejects_missing_path(qtbot):
-    page = SessionPage()
+def test_shots_page_needs_a_capture(qtbot):
+    page = ShotsPage()
     qtbot.addWidget(page)
     assert not page.validatePage()
 ```
@@ -208,6 +208,17 @@ uv run pytest python/tests/app/ -v         # app tests
 uv run pytest -k test_open_session         # by name
 uv run pytest --tb=short -q                # compact output
 ```
+
+**Full suite of a worktree.** Some tests run the optimized tracker and the
+native readers (marker-pipeline reader, transfer reader, time-map conformance
+and consumer, wand stored query) and fail with "Built ... is required" when the
+environment variables naming them are missing. `scripts/worktree_suite.sh
+[BUILD_DIR]` finds them in a release meson build directory (default
+`$POSETRAK_BUILD`, else `optbuild/`), sets the registry and verified-file stores
+to scratch files, puts the sync-device package on `PYTHONPATH` and runs
+`scripts/run_python_tests.py`; with `HEAVY_LOG` set it waits for the shared
+heavy-job slot and writes the start and end lines. Build the directory from the
+same worktree, since stale readers fail tests for the current sources.
 
 ### Writing tests
 

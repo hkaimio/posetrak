@@ -48,24 +48,107 @@ CREATE TABLE IF NOT EXISTS session_cameras (
     PRIMARY KEY (session_id, camera_instance_id)
 );
 
--- Extrinsic calibration sets (one per calibration event in the session)
+-- A camera calibration of the session: one set of camera positions (extrinsic_entries) in one
+-- world frame. Written once by a calibration method (posetrak.db.calibrations.insert_calibration);
+-- only the name changes afterwards. Any capture of the session may use it
+-- (captures.extrinsic_calibration_id), whichever capture it was calculated from.
 CREATE TABLE IF NOT EXISTS extrinsic_calibrations (
+    -- uuid of the calibration
     id            TEXT PRIMARY KEY,
+    -- the session it belongs to: mocap_sessions.id
     session_id    TEXT NOT NULL REFERENCES mocap_sessions(id),
+    -- when it was calculated or imported: UTC timestamp, ISO 8601; older rows may hold a date only
     calibrated_at TEXT NOT NULL,
+    -- how it was made: 'wand-video-candidate', 'moving-box-anchor', 'rig-anchor', 'reanchor',
+    -- 'pose2sim' (imported file), 'auto-sift' (control points and markers) or a name given on
+    -- the command line; NULL when not recorded
     method        TEXT,
-    rms_error     REAL
+    -- legacy: no current writer fills it; the fit is stored per camera, in fit_px of the entries
+    rms_error     REAL,
+    -- name given by the user; NULL shows the method with the local date and time
+    name          TEXT,
+    -- the capture whose footage the positions were calculated from: captures.id. Provenance only,
+    -- without a foreign key: that capture may since have been deleted, or have stayed behind in a
+    -- transfer. NULL for an imported file and where it was not recorded
+    source_capture_id    TEXT,
+    -- that capture's label when the calibration was made, which names it when the capture is not
+    -- in this database; NULL when source_capture_id is NULL
+    source_capture_label TEXT,
+    -- start of the footage used, seconds on the shared time of the source capture; NULL when the
+    -- whole take or single frames were used, or it was not recorded
+    source_start_s       REAL,
+    -- end of that footage, seconds, exclusive; NULL exactly when source_start_s is NULL
+    source_end_s         REAL,
+    -- 1: the world frame has a floor (Z up, Z = 0 on the floor); 0: it has none (the frame of one
+    -- camera); NULL: not recorded
+    floor                INTEGER CHECK (floor IN (0, 1)),
+    -- 1: calculated with a lens calibration that is not verified for the camera unit, so using it
+    -- needs consent; 0: verified; NULL: not recorded
+    provisional          INTEGER CHECK (provisional IN (0, 1))
 );
 
--- Per-camera extrinsic entries belonging to an extrinsic_calibration
--- R and t are little-endian float64 blobs (R: 9 elements row-major, t: 3 elements)
--- camera_instance_id -- references registry: camera_instances(id)
+-- The position of one camera in an extrinsic calibration; written with the calibration.
 CREATE TABLE IF NOT EXISTS extrinsic_entries (
+    -- the calibration: extrinsic_calibrations.id
     extrinsic_calibration_id  TEXT NOT NULL REFERENCES extrinsic_calibrations(id),
+    -- the camera placed: camera_instances.id
     camera_instance_id        TEXT NOT NULL, -- references registry: camera_instances(id)
+    -- world to camera rotation, 9 little-endian float64, row-major
     R                         BLOB NOT NULL,
+    -- world to camera translation in metres, 3 little-endian float64
     t                         BLOB NOT NULL,
+    -- reprojection error of this camera in pixels, as its method measures it: wand video, 95th
+    -- percentile of held-out observations; box video, median over the box corners; control points,
+    -- rig and stage markers, mean over the points. NULL: not recorded
+    fit_px                    REAL,
     PRIMARY KEY (extrinsic_calibration_id, camera_instance_id)
+);
+
+-- A wand calibration is retained as an unapplied candidate until an explicit CLI apply action.
+CREATE TABLE IF NOT EXISTS wand_extrinsic_candidates (
+    -- Owning camera-pose set in extrinsic_calibrations.id; this is also the candidate ID.
+    extrinsic_calibration_id TEXT PRIMARY KEY REFERENCES extrinsic_calibrations(id) ON DELETE CASCADE,
+    -- Capture whose frames were used; references captures.id.
+    capture_id TEXT NOT NULL REFERENCES captures(id),
+    -- Pinned clock used to select and time native frames; references sync_configs.id.
+    sync_config_id TEXT NOT NULL REFERENCES sync_configs(id),
+    -- Immutable wand target geometry revision; references marker_body_definitions.id.
+    marker_body_definition_id TEXT NOT NULL REFERENCES marker_body_definitions(id),
+    -- Canonical JSON with selected stops, support mix, guard provenance, intrinsics, gauge and checks.
+    -- A transfer carries the rows named by the ids in it that no column repeats (transfer_plan.py,
+    -- JSON_PARENTS): add new ones there. Key intrinsics lists per solved camera camera_label,
+    -- intrinsics_id (intrinsics_calibrations.id used by the solve) and provisional.
+    -- Key floor_observations.periods lists the stationary wand periods of the take. Per period: id
+    -- (1-based, time order), start_s and end_s (seconds on sync_config_id), usable and, when false,
+    -- reason; and per label of each camera in one of the period's intervals: frames (ledger frame ordinal and native pts of the scanned frame
+    -- nearest the middle), corners (per marker id four [x, y] distorted pixels of the oriented
+    -- frame, averaged over the period, null for a corner that was not still, no entry for a marker
+    -- without a still corner) and samples (per marker id, scanned frames showing it). A candidate
+    -- without floor_observations cannot have its floor chosen; its analysis has to be run again.
+    -- Key ground_frame with schema posetrak.wand-ground-frame.v2 (candidates made by choosing the
+    -- floor of a stored one): status "ready"; derived_from (parent candidate id);
+    -- operator_confirmed_flat; primary_period and secondary_periods (period ids); floor_reference
+    -- (the offset record and body_revision_id, the marker_body_definitions.id it came from);
+    -- plane (unit normal n and offset d in metres in the parent frame, height_sigma_m,
+    -- direction_sigma_deg); T_ground_from_parent (R, t in metres); stops (per selected period:
+    -- period_id, role, kind, height_residual_m, direction_difference_deg, rigid_fit_rms_m, flagged,
+    -- leave_one_out with up_change_deg and largest_camera_height_change_m, null for a single stop);
+    -- stop_spread_m (null for a single stop); warnings; floor_check (over the usable periods:
+    -- margin_m, poses_checked, below, warning, not_checked, scope); cameras (heights in metres and
+    -- optical-axis tilts in the ground frame).
+    diagnostics_json TEXT NOT NULL,
+    -- True when one or more camera intrinsics lack per-unit calibration.
+    provisional INTEGER NOT NULL CHECK (provisional IN (0, 1)),
+    -- UTC time it was applied to the capture above; NULL while that capture has never used it
+    -- (another capture using it does not set this).
+    applied_at TEXT,
+    -- True only when the explicit --allow-provisional option was supplied at application.
+    provisional_confirmation INTEGER NOT NULL DEFAULT 0 CHECK (provisional_confirmation IN (0, 1)),
+    -- Inclusive shared-time start in seconds on sync_config_id; NULL for a whole-take solve.
+    start_s REAL,
+    -- Exclusive shared-time end in seconds on sync_config_id; NULL for a whole-take solve.
+    end_s REAL CHECK ((start_s IS NULL AND end_s IS NULL)
+                      OR (start_s IS NOT NULL AND end_s IS NOT NULL AND start_s < end_s))
 );
 
 -- Solved marker-body poses for this session: the portable calibration
@@ -173,14 +256,14 @@ CREATE TABLE IF NOT EXISTS capture_persons (
 -- geometry itself -- that lives in marker_body_definition_id's row; a
 -- tracking skeleton is generated from it (posetrak.skeleton.
 -- marker_body_to_skeleton), not authored here.
--- marker_body_definition_id -- references marker_body_definitions(id) (this table).
 CREATE TABLE IF NOT EXISTS capture_objects (
-    id                         TEXT PRIMARY KEY,
-    capture_id                 TEXT NOT NULL REFERENCES captures(id),
-    name                       TEXT NOT NULL,
-    marker_body_definition_id  TEXT NOT NULL REFERENCES marker_body_definitions(id),
-    notes                      TEXT,
-    created_at                 TEXT NOT NULL
+    id                         TEXT PRIMARY KEY, -- unique id of the object; its subject has the same id
+    capture_id                 TEXT NOT NULL REFERENCES captures(id), -- the capture it takes part in
+    name                       TEXT NOT NULL,    -- display name
+    marker_body_definition_id  TEXT NOT NULL REFERENCES marker_body_definitions(id), -- its geometry
+    notes                      TEXT,             -- free text, or NULL
+    created_at                 TEXT NOT NULL,    -- UTC time the object was added
+    default_skeleton_id        TEXT              -- registry skeletons.id to track it with; NULL: generated from the geometry
 );
 
 -- A video file of a capture, one or more per camera (a long recording may be split into chapters).
@@ -199,17 +282,21 @@ CREATE TABLE IF NOT EXISTS capture_videos (
     intrinsics_calibration_id TEXT,          -- references registry: intrinsics_calibrations(id); calibration used for this video; NULL if none chosen
     collected_at              TEXT,          -- ISO 8601 UTC time the file was copied from the camera; NULL for files added by hand
     source_path               TEXT,          -- where the file was on the camera ('100GOPRO/GX010038.MP4'); NULL if it was not copied from a camera
-    sha256                    TEXT,          -- SHA-256 of the copied file as received from the camera; NULL if not computed
+    sha256                    TEXT,          -- SHA-256 (lowercase hex) of the file: of the bytes received from the camera, or computed from the file on disk after it was added; NULL if not computed yet
     verify_status             TEXT,          -- what the check of the file against the capture found: 'ok', 'mode_mismatch', 'mode_assumed', 'mode_unknown' or 'unreadable'; NULL if not checked
     verify_notes              TEXT           -- explanation of verify_status for a person; NULL if none
 );
 
 -- Synchronisation configuration: maps each camera to a common time axis
 CREATE TABLE IF NOT EXISTS sync_configs (
-    id         TEXT PRIMARY KEY,
-    shot_id    TEXT NOT NULL REFERENCES captures(id),
-    created_by TEXT,
-    notes      TEXT
+    id         TEXT PRIMARY KEY, -- synchronization configuration identity
+    shot_id    TEXT NOT NULL REFERENCES captures(id), -- owning captures.id (historical column name)
+    created_by TEXT, -- producing tool/method; NULL for unknown legacy provenance
+    notes      TEXT, -- human notes; NULL when absent
+    format     TEXT NOT NULL DEFAULT 'legacy-anchors', -- legacy-anchors, policy-time-map-v2 or policy-recording-map-v1; mandatory reader policy
+    -- readable name, "Wand sync 2": "<kind> <n>" numbered per capture and kind, set when a time map is imported,
+    -- renamable; NULL for configurations made by other tools (shown as created_by)
+    name       TEXT
 );
 
 -- Per-camera sync points within a sync configuration.
@@ -367,9 +454,11 @@ CREATE TABLE IF NOT EXISTS tracking_runs (
     sync_config_id           TEXT NOT NULL REFERENCES sync_configs(id),
     -- when the run was made: UTC timestamp, ISO 8601 with a trailing Z
     ran_at                   TEXT NOT NULL,
-    -- version and build time of the tracker binary that produced the run
+    -- version (git commit), build time and path of the tracker binary that produced the run; for a binary
+    -- without --version the Python runner adds its path and file time; older rows hold no path
     posetrak_version         TEXT NOT NULL,
-    -- JSON array of the camera labels that took part in the run (the order is the camera index in the result blobs)
+    -- JSON array of the run's camera labels, sorted: the cameras with observations for any subject tracked
+    -- together (the order is the camera index in the result blobs and in the tracker config's camera lists)
     active_camera_ids        TEXT NOT NULL,
     -- JSON array of the marker names of the skeleton (the column order of the marker-indexed blobs)
     marker_names             TEXT NOT NULL,
@@ -404,8 +493,81 @@ CREATE TABLE IF NOT EXISTS tracking_run_persons (
     seg_quality_run_id TEXT REFERENCES seg_quality_runs(id), -- segmentation run whose masks gated this subject's candidates; NULL without a mask gate
     seg_mask_label INTEGER,        -- the subject's label (1-255) in those masks; NULL when seg_quality_run_id is NULL
     seg_revision INTEGER,          -- mask revision read; NULL when the masks are unversioned or there is no gate
+    dot_rules_recorded INTEGER,    -- 1: tracking_dot_rules holds every dot rule the run was given for this subject, possibly none; NULL: not recorded (older runs, a tracker started outside the Python runner)
+    dot_detection_run_id TEXT,     -- detection_runs.id whose tracklet ids the rules refer to; NULL without rules, or once that run is deleted
+    dot_edits_trial_id TEXT,       -- trials.id whose review decisions the run was given; NULL without decisions, or once the trial is deleted
+    placement_set_id TEXT,         -- marker_placement_sets.id the run was asked to track with (its composed skeleton is skeleton_id); NULL when the run was given a skeleton, or once that set is gone
     PRIMARY KEY (run_id, person_id)
 );
+
+-- The dot-tracklet rules a tracking run was given, one row per rule, copied by the Python
+-- runner so that later edits and proposal passes do not change what the run is known to
+-- have used. A subject with tracking_run_persons.dot_rules_recorded = 1 and no row here
+-- was given none.
+CREATE TABLE IF NOT EXISTS tracking_dot_rules (
+    -- the tracking run
+    run_id             TEXT    NOT NULL REFERENCES tracking_runs(id),
+    -- subject index within the run (as in tracking_run_persons)
+    person_id          INTEGER NOT NULL,
+    -- position of the rule in what the tracker read; a later rule overrides an earlier one
+    row_idx            INTEGER NOT NULL,
+    -- the camera of the tracklet; references registry: camera_instances(id)
+    camera_instance_id TEXT    NOT NULL,
+    -- detector tracklet id in tracking_run_persons.dot_detection_run_id
+    tracklet_id        INTEGER NOT NULL,
+    -- first video frame the rule covers; NULL with last_frame: the whole tracklet
+    first_frame        INTEGER,
+    -- last video frame the rule covers; NULL with first_frame
+    last_frame         INTEGER,
+    -- 'assign' (the tracklet is the slot), 'suggest' (the slot only gets cheaper), 'forbid' (it is
+    -- not the slot), 'reject' (not a marker) or 'other' (a marker of something else)
+    kind               TEXT    NOT NULL CHECK (kind IN ('assign', 'suggest', 'forbid', 'reject', 'other')),
+    -- marker name of the slot; NULL for 'reject' and 'other'
+    slot_name          TEXT,
+    -- 'proposal' (an automatic proposal) or 'edit' (a decision of a person)
+    origin             TEXT    NOT NULL CHECK (origin IN ('proposal', 'edit')),
+    -- dot_assignment_proposals.proposal_set the rule came from; NULL for an 'edit'
+    proposal_set       TEXT,
+    PRIMARY KEY (run_id, person_id, row_idx)
+);
+
+-- One execution of the proposal pass (`posetrak markers propose`): what its rows of
+-- dot_assignment_proposals were computed from. A proposal set that was extended over
+-- further time ranges has one row per pass. Sets saved from a review have none.
+CREATE TABLE IF NOT EXISTS dot_proposal_passes (
+    -- unique id of the pass (generate_id)
+    id                 TEXT    PRIMARY KEY,
+    -- dot_assignment_proposals.proposal_set the pass wrote its rows to
+    proposal_set       TEXT    NOT NULL,
+    -- detection_runs.id of the dot candidates assigned
+    detection_run_id   TEXT    NOT NULL REFERENCES detection_runs(id),
+    -- capture_subjects.id of the person or object whose slots were assigned
+    subject_id         TEXT    NOT NULL,
+    -- marker_placement_sets.id that predicted the slots; NULL once that set is gone
+    placement_set_id   TEXT,
+    -- tracking_runs.id of the pose run that predicted the bones; NULL once that run is deleted
+    pose_run_id        TEXT,
+    -- start of the range, seconds on the detection run's timing
+    time_start_s       REAL    NOT NULL,
+    -- end of the range, same time scale
+    time_end_s         REAL    NOT NULL,
+    -- seg_quality_runs.id of the mask tracklets had to lie on; NULL without a mask, or once deleted
+    seg_quality_run_id TEXT,
+    -- revision of that mask that was read; NULL without a mask or when it is unversioned
+    seg_revision       INTEGER,
+    -- the subject's label (1-255) in that mask; NULL without a mask, and for a subject of a masked
+    -- pass over several that has no label and whose tracklets were taken by nearness to its slots
+    mask_label         INTEGER,
+    -- JSON array of camera labels left out of the pass; '[]' for none
+    skipped_cameras    TEXT    NOT NULL,
+    -- furthest a tracklet could be from a slot it was proposed as, distorted pixels
+    max_cost_px        REAL    NOT NULL,
+    -- furthest a proposal tagged high could be from its slot, distorted pixels
+    sure_limit_px      REAL    NOT NULL,
+    -- UTC time the pass was stored
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dot_proposal_passes_set ON dot_proposal_passes (proposal_set);
 
 -- When a running job (a tracking_runs or detection_runs row) last made progress, so
 -- a job whose process died can be told from one that is still working: a 'running'
@@ -512,6 +674,34 @@ CREATE TABLE IF NOT EXISTS tracking_assignment_trace (
 CREATE INDEX IF NOT EXISTS idx_tracking_assignment_trace_lookup
     ON tracking_assignment_trace (run_id, person_id, tracker_step);
 
+-- What the dot assignment did with each dot candidate of a tracking run: one row per candidate, camera and
+-- tracker step, written by posetrak-tracker for a run whose explain topics (tracker_configs.explain) include
+-- 'dots' and that has dot slots. It is the per-candidate summary of what tracking_assignment_trace holds per
+-- (candidate, slot) pair; it is large (about 100 MB per minute of tracking), hence opt-in. Keypoint candidates
+-- are not recorded. Written once per run and subject:
+-- a candidate that two subjects of a joint run may claim is recorded with the subject it was assigned to, else
+-- with the subject of its cheapest slot.
+CREATE TABLE IF NOT EXISTS tracking_dot_outcomes (
+    run_id        TEXT    NOT NULL REFERENCES tracking_runs(id), -- the tracking run
+    tracker_step  INTEGER NOT NULL,  -- tracker step the assignment was solved for
+    camera_idx    INTEGER NOT NULL,  -- index into the run's active_camera_ids
+    candidate_row INTEGER NOT NULL,  -- index into that camera/step's raw candidate list (as in tracking_assignment_trace)
+    tracklet_id   INTEGER NOT NULL,  -- detector tracklet id of the candidate; -1 if it has none
+    video_frame   INTEGER NOT NULL,  -- video frame of the camera the candidate was detected in
+    x             REAL    NOT NULL,  -- candidate position x, undistorted pixels
+    y             REAL    NOT NULL,  -- candidate position y, undistorted pixels
+    -- assigned: won a slot; slot_taken: within the gate of a slot but that slot or the candidate went to
+    -- another pairing; outside_gate: no slot within its gate; excluded: every slot was excluded by a cost
+    -- modifier (excluded_by names the one that excluded the cheapest); no_slot: the camera had no slot to
+    -- compare against
+    outcome       TEXT    NOT NULL CHECK (outcome IN ('assigned', 'slot_taken', 'outside_gate', 'excluded', 'no_slot')),
+    person_id     INTEGER NOT NULL,  -- subject index within the run (as in tracking_results) whose slot marker_idx is
+    marker_idx    INTEGER,           -- index into the run's marker_names: the assigned slot, else the cheapest one; NULL for no_slot
+    mahal_cost    REAL,              -- squared Mahalanobis distance to marker_idx after cost modifiers (raw when excluded); NULL for no_slot
+    excluded_by   TEXT    NOT NULL DEFAULT '',  -- name of the cost modifier that excluded the pair (e.g. segmentation_mask) when outcome is excluded, else ''
+    PRIMARY KEY (run_id, tracker_step, camera_idx, candidate_row)
+);
+
 -- The heatmap maximum a tracking run took for each keypoint of each frame when it chose keypoint candidates
 -- over a time window (tracker_configs.kp_candidate_choice = 'window'): the picks the run's filter used as its
 -- fixed observations, so an editor shows them without recomputing the choice. One row per (run, person,
@@ -582,7 +772,26 @@ CREATE TABLE IF NOT EXISTS dot_assignment_proposals (
     -- groups the rows of one execution of the proposal pass
     proposal_set       TEXT    NOT NULL,
     -- UTC time the row was written
-    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    -- why a proposal with a slot is not 'high': 'may_switch' (part of the tracklet sits on another slot),
+    -- 'conflict' (another camera's tracklet of the slot does not meet it), 'slot_taken' (a nearer slot was
+    -- held by another tracklet), 'far' (cost_px over the sure limit) or 'small_margin'; the first that
+    -- applies in this order. NULL for a 'high' row, a row without a slot and rows written before this column
+    check_reason       TEXT,
+    -- first video frame of the longest stretch in which another slot is clearly nearer than slot_name;
+    -- NULL if there is no such stretch or the row predates the test
+    switch_first_frame INTEGER,
+    -- last video frame of that stretch; NULL as above
+    switch_last_frame  INTEGER,
+    -- the nearer slot in that stretch, a Marker name of the skeleton, or '<subject name>/<marker>'
+    -- where subjects of a joint pass share the marker name; NULL as above
+    switch_slot        TEXT,
+    -- for a proposal that a refit had changed and nobody had decided when the set was saved from a
+    -- review: the slot proposed before the change, '' if it had none. NULL: no unsettled change
+    unsettled_previous_slot TEXT,
+    -- marker_placement_sets.id whose placements predicted the slots of this proposal set; NULL if not
+    -- recorded (the proposals were made from a file) or once that set is gone
+    placement_set_id   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_dot_assignment_proposals_lookup
     ON dot_assignment_proposals (detection_run_id, camera_instance_id, tracklet_id);
@@ -594,6 +803,9 @@ CREATE INDEX IF NOT EXISTS idx_dot_assignment_proposals_lookup
 -- (a prop, another person) and so belongs to no slot of this one; both have slot_name NULL. The frame range limits an edit to part of a
 -- tracklet, whose identity can jump between dots; NULL range means the whole tracklet.
 -- A later row overrides an earlier one for the same tracklet, slot and frames.
+-- 'split' is not a decision about identity: it says that a further part of the tracklet begins at
+-- first_frame, so that the parts are shown and decided separately (by ranged edits). It is not
+-- passed to the tracker, and deleting it joins the parts.
 CREATE TABLE IF NOT EXISTS dot_assignment_edits (
     -- unique id of the edit (generate_id)
     id                 TEXT    PRIMARY KEY,
@@ -607,19 +819,332 @@ CREATE TABLE IF NOT EXISTS dot_assignment_edits (
     camera_instance_id TEXT    NOT NULL,
     -- detector tracklet id, unique per detection run and camera
     tracklet_id        INTEGER NOT NULL,
-    -- video frame range the edit covers, inclusive; both NULL for the whole tracklet
+    -- video frame range the edit covers, inclusive; both NULL for the whole tracklet.
+    -- For 'split', the first frame of the part that begins there
     first_frame        INTEGER,
-    -- last frame of the range, inclusive; NULL with first_frame
+    -- last frame of the range, inclusive; NULL with first_frame, and for 'split'
     last_frame         INTEGER,
-    -- 'assign', 'forbid', 'reject' or 'other'
-    kind               TEXT    NOT NULL CHECK (kind IN ('assign', 'forbid', 'reject', 'other')),
-    -- Marker name the edit is about; NULL for 'reject' and 'other'
+    -- 'assign', 'forbid', 'reject', 'other' or 'split'
+    kind               TEXT    NOT NULL CHECK (kind IN ('assign', 'forbid', 'reject', 'other', 'split')),
+    -- Marker name the edit is about; NULL for 'reject', 'other' and 'split'
     slot_name          TEXT,
     -- UTC time the edit was made; the latest edit wins
-    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    -- how the decision was made: 'one' (decided on this tracklet or part), 'bulk' (set on many at
+    -- once without opening each) or 'carried' (copied from another detection run).
+    -- NULL for 'split' and for edits stored before the method was recorded
+    method             TEXT    CHECK (method IN ('one', 'bulk', 'carried')),
+    -- dot_assignment_edits.id of the decision of another detection run that a 'carried' edit was
+    -- copied from; that row may have been removed since. NULL for every other edit
+    carried_from_id    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_dot_assignment_edits_lookup
     ON dot_assignment_edits (trial_id, detection_run_id, camera_instance_id, tracklet_id);
+
+-- Time ranges of a dot-assignment review, per trial and detection run, made in the review or by
+-- 'posetrak markers range'. A 'learn' range is footage whose decisions may be used to fit and
+-- propose; a 'score' range is held out to score against. Time outside every range counts as
+-- learning footage. A score range overlaps no other range of its trial and detection run.
+CREATE TABLE IF NOT EXISTS dot_review_ranges (
+    -- unique id of the range (generate_id)
+    id                 TEXT    PRIMARY KEY,
+    -- the trial the range belongs to
+    trial_id           TEXT    NOT NULL REFERENCES trials(id),
+    -- the detection run whose timing and tracklets the review is about
+    detection_run_id   TEXT    NOT NULL REFERENCES detection_runs(id),
+    -- display name, unique per trial and detection run, e.g. A
+    name               TEXT    NOT NULL,
+    -- start of the range, seconds on the detection run's timing
+    time_start_s       REAL    NOT NULL,
+    -- end of the range (excluded), same time scale
+    time_end_s         REAL    NOT NULL,
+    -- 'learn' or 'score'
+    role               TEXT    NOT NULL CHECK (role IN ('learn', 'score')),
+    -- score range: dot_assignment_proposals.proposal_set shown inside it during the review; set when
+    -- the range is first shown and a set covers it. NULL before that, and for a learn range
+    shown_proposal_set TEXT,
+    -- UTC time the range was made
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dot_review_ranges_lookup
+    ON dot_review_ranges (trial_id, detection_run_id);
+
+-- Flags of a dot review that a person has cleared: a row says that what the review flagged about a
+-- decision (geometry disagreeing with it) is no cause for concern. Written by the review
+-- ('Clear flag'), removed by 'Restore' or undo; the decision itself is not touched. The rows of a
+-- decision count together: its flag stays hidden while it says nothing that none of them records.
+CREATE TABLE IF NOT EXISTS dot_flag_dismissals (
+    -- unique id of the dismissal (generate_id)
+    id                 TEXT    PRIMARY KEY,
+    -- the trial of the review
+    trial_id           TEXT    NOT NULL REFERENCES trials(id),
+    -- the detection run whose tracklet ids the row refers to
+    detection_run_id   TEXT    NOT NULL REFERENCES detection_runs(id),
+    -- the camera that saw the tracklet; references registry: camera_instances(id)
+    camera_instance_id TEXT    NOT NULL,
+    -- detector tracklet id, unique per detection run and camera
+    tracklet_id        INTEGER NOT NULL,
+    -- first video frame of the decided stretch of the tracklet that was flagged
+    first_frame        INTEGER NOT NULL,
+    -- marker name decided on that stretch; a stretch decided differently is flagged anew
+    slot_name          TEXT    NOT NULL,
+    -- what the flag said when cleared, a JSON list of ["twice" | "rays", "camera id#tracklet id" of
+    -- the other dot], ["far", nearer marker name] and ["switch", nearer marker name, first frame,
+    -- last frame]
+    reasons_json       TEXT    NOT NULL,
+    -- UTC time the flag was cleared
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dot_flag_dismissals_lookup
+    ON dot_flag_dismissals (trial_id, detection_run_id);
+
+-- One immutable version of one subject's marker placements: where the dot slots of a person or a
+-- rigid object sit in the bone frames of a base skeleton. Written by 'posetrak markers import' and
+-- by 'Save placements' in the dot review. A set is never updated; every change writes a new set.
+-- Rows lose a reference below when the row referred to is deleted.
+CREATE TABLE IF NOT EXISTS marker_placement_sets (
+    -- unique id of the set (generate_id)
+    id                 TEXT    PRIMARY KEY,
+    -- capture_subjects.id of the person or object the markers are on
+    subject_id         TEXT    NOT NULL,
+    -- marker_placement_sets.id this version was made from; NULL for a first version or once that set is gone
+    parent_id          TEXT,
+    -- what made it: 'calibrate', 'refit', 'review' (saved from the refit of a dot review), 'edit'
+    -- (a change by hand) or 'import' (read from an attachment set file)
+    origin             TEXT    NOT NULL CHECK (origin IN ('calibrate', 'refit', 'review', 'edit', 'import')),
+    -- display name
+    name               TEXT    NOT NULL,
+    -- free text, or NULL
+    note               TEXT,
+    -- skeletons.id whose bone frames the offsets are expressed in
+    base_skeleton_id   TEXT    NOT NULL,
+    -- skeletons.id composed from the base and the usable rows of this set, the one the tracker is
+    -- given; NULL if no row is usable
+    skeleton_id        TEXT,
+    -- tracking_runs.id of the pose run the fit used; NULL for 'import' and 'edit', or once deleted
+    pose_run_id        TEXT,
+    -- detection_runs.id of the dot detection run the fit used; NULL as above
+    detection_run_id   TEXT,
+    -- seg_quality_runs.id of the mask the fit used; NULL without a mask, or once deleted
+    seg_quality_run_id TEXT,
+    -- revision of that mask that was read; NULL without a mask or when it is unversioned
+    seg_revision       INTEGER,
+    -- dot_truth_sets.id a refit used; NULL otherwise, for a refit from several truth sets (its fit
+    -- inputs say what it used) and once that truth set is gone
+    truth_id           TEXT,
+    -- start of the calibrated range, seconds on the detection run's timing; NULL if not a calibration
+    time_start_s       REAL,
+    -- end of that range (excluded), same time scale; NULL with time_start_s
+    time_end_s         REAL,
+    -- UTC time the set was written
+    created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_marker_placement_sets_subject
+    ON marker_placement_sets (subject_id);
+
+-- One dot slot of a placement set.
+CREATE TABLE IF NOT EXISTS marker_placements (
+    -- marker_placement_sets.id of the set
+    set_id             TEXT    NOT NULL REFERENCES marker_placement_sets(id),
+    -- slot name, a Marker name of the composed skeleton
+    marker_name        TEXT    NOT NULL,
+    -- position of the row in the set, from 0; the order of the markers in the composed skeleton
+    row_idx            INTEGER NOT NULL,
+    -- joint of the base skeleton the marker rides on
+    parent_joint       TEXT    NOT NULL,
+    -- centre of the observed dot in that bone's frame, metres
+    offset_x           REAL    NOT NULL,
+    offset_y           REAL    NOT NULL, -- second coordinate of that position, metres
+    offset_z           REAL    NOT NULL, -- third coordinate of that position, metres
+    -- outward direction in the bone's frame, a unit vector; all three NULL: visible from any side
+    normal_x           REAL,
+    normal_y           REAL,             -- second component of the normal, or NULL
+    normal_z           REAL,             -- third component of the normal, or NULL
+    -- the physical marker, free text such as 'flat' or 'ball'; NULL if not recorded; informative only
+    marker_type        TEXT,
+    -- 'fitted' (from footage), 'manual' (set by hand), 'nominal' (a catalog or body-model position,
+    -- not measured) or 'imported' (read from a file)
+    source             TEXT    NOT NULL CHECK (source IN ('fitted', 'manual', 'nominal', 'imported')),
+    -- 'window', 'median' (of triangulated dots) or 'rays' (least squares on camera rays); NULL unless fitted
+    fit_method         TEXT    CHECK (fit_method IN ('window', 'median', 'rays')),
+    -- 1: calibration and refit copy the row unchanged
+    locked             INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
+    -- NULL (not judged), 'accepted' or 'rejected'; a rejected row is not in the composed skeleton,
+    -- a nominal one only if accepted
+    review             TEXT    CHECK (review IN ('accepted', 'rejected')),
+    -- samples behind the fit (two-camera moments, or ray observations for 'rays'); NULL if not recorded
+    n_samples          INTEGER,
+    -- calibration windows behind the fit; NULL if not recorded
+    n_windows          INTEGER,
+    -- cameras that saw the labelled dots; 1 means the position is unverified; NULL if not recorded
+    n_cameras          INTEGER,
+    -- scatter of the samples in the bone frame, metres; NULL if not computed
+    spread_m           REAL,
+    -- reprojection error of the fit, pixels; NULL if not computed
+    rms_px             REAL,
+    -- the next best slot for the same dots, a marker name; NULL if none
+    runner_up          TEXT,
+    -- its extra cost over this slot, in the units of the calibration's cost; NULL if none
+    runner_up_margin   REAL,
+    -- 'high', 'medium' or 'low'; NULL if not rated
+    confidence         TEXT    CHECK (confidence IN ('high', 'medium', 'low')),
+    -- distance of the latest fit from a locked row's offset, metres; NULL if the row is not locked or
+    -- no fit was made
+    locked_disagreement_m REAL,
+    PRIMARY KEY (set_id, marker_name)
+);
+
+-- The labelled dots a fit used, one row per tracklet and slot: with the rows of the parent sets this
+-- says which footage a placement has seen. A set made by calibration records its range in the header
+-- and no rows; an imported set records neither.
+CREATE TABLE IF NOT EXISTS marker_fit_inputs (
+    -- marker_placement_sets.id of the fitted set
+    set_id             TEXT    NOT NULL REFERENCES marker_placement_sets(id),
+    -- detection_runs.id whose tracklet ids and frames the row refers to
+    detection_run_id   TEXT    NOT NULL,
+    -- the camera that saw the tracklet; references registry: camera_instances(id)
+    camera_instance_id TEXT    NOT NULL,
+    -- detector tracklet id, unique per detection run and camera
+    tracklet_id        INTEGER NOT NULL,
+    -- first video frame used
+    first_frame        INTEGER NOT NULL,
+    -- last video frame used, inclusive; frames between that fall in a score range were not used
+    last_frame         INTEGER NOT NULL,
+    -- slot the dots were labelled as, a marker name of the set
+    marker_name        TEXT    NOT NULL,
+    PRIMARY KEY (set_id, detection_run_id, camera_instance_id, tracklet_id, first_frame)
+);
+
+-- A frozen copy of human decisions about the dot tracklets of a stretch of footage: what proposals
+-- and tracking runs are scored against. Written by "posetrak markers freeze" from a review range or
+-- from a truth file, and never changed.
+CREATE TABLE IF NOT EXISTS dot_truth_sets (
+    -- unique id of the truth set (generate_id)
+    id               TEXT    PRIMARY KEY,
+    -- the trial whose review was frozen: trials.id
+    trial_id         TEXT    NOT NULL REFERENCES trials(id),
+    -- detection_runs.id whose tracklet ids and frames the segments refer to
+    detection_run_id TEXT    NOT NULL REFERENCES detection_runs(id),
+    -- dot_review_ranges.id that was frozen; NULL for truth imported from a file. The range may have
+    -- been removed since; the span below is what counts
+    range_id         TEXT,
+    -- display name, unique per trial and detection run
+    name             TEXT    NOT NULL,
+    -- free text, or NULL
+    description      TEXT,
+    -- start of the frozen span, seconds on the detection run's timing
+    time_start_s     REAL    NOT NULL,
+    -- end of the span (excluded), same time scale
+    time_end_s       REAL    NOT NULL,
+    -- dot_assignment_proposals.proposal_set pinned on a score range, on screen while it was reviewed;
+    -- NULL for a learn range (what was on screen is not recorded) and for imported truth
+    proposal_set     TEXT,
+    -- UTC time the set was frozen
+    created_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    UNIQUE (trial_id, detection_run_id, name)
+);
+
+-- The decided stretches of a truth set, one row per tracklet and run of frames with one label.
+-- Frames nobody had decided about have no row and are not scored.
+CREATE TABLE IF NOT EXISTS dot_truth_segments (
+    -- dot_truth_sets.id of the set
+    truth_id           TEXT    NOT NULL REFERENCES dot_truth_sets(id),
+    -- the camera that saw the tracklet; references registry: camera_instances(id)
+    camera_instance_id TEXT    NOT NULL,
+    -- detector tracklet id, unique per detection run and camera
+    tracklet_id        INTEGER NOT NULL,
+    -- first video frame (of that camera's video) of the stretch
+    first_frame        INTEGER NOT NULL,
+    -- last video frame of the stretch, inclusive
+    last_frame         INTEGER NOT NULL,
+    -- what the person said the dot is: 'slot' (a marker slot), 'not_a_marker' (clutter) or 'other'
+    -- (a marker of something that is not a subject of the capture)
+    label_kind         TEXT    NOT NULL CHECK (label_kind IN ('slot', 'not_a_marker', 'other')),
+    -- capture_subjects.id of the subject whose slot it is; NULL unless label_kind is 'slot'
+    subject_id         TEXT,
+    -- the marker slot, a Marker name of that subject's skeleton; NULL unless label_kind is 'slot'
+    slot_name          TEXT,
+    -- how it was decided: 'one', 'bulk' or 'carried', as for a review decision; NULL if the
+    -- decision did not record it or came from a truth file
+    method             TEXT    CHECK (method IN ('one', 'bulk', 'carried')),
+    PRIMARY KEY (truth_id, camera_instance_id, tracklet_id, first_frame)
+);
+
+-- One result of scoring proposals or a tracking run against a truth set, for one subject. Written by
+-- "posetrak markers score" and never changed; the figures are queries on dot_score_counts.
+CREATE TABLE IF NOT EXISTS dot_scores (
+    -- unique id of the score (generate_id)
+    id                  TEXT    PRIMARY KEY,
+    -- dot_truth_sets.id scored against
+    truth_id            TEXT    NOT NULL REFERENCES dot_truth_sets(id),
+    -- capture_subjects.id of the scored person or object
+    subject_id          TEXT    NOT NULL,
+    -- what was scored: 'tracking' (run_id) or 'proposals' (proposal_set)
+    kind                TEXT    NOT NULL CHECK (kind IN ('tracking', 'proposals')),
+    -- tracking_runs.id scored; NULL for 'proposals' and once that run is deleted
+    run_id              TEXT,
+    -- dot_assignment_proposals.proposal_set scored; NULL for 'tracking'
+    proposal_set        TEXT,
+    -- marker_placement_sets.id behind what was scored; NULL if the records name none or several,
+    -- and once that set is gone
+    placement_set_id    TEXT,
+    -- whether anything that produced what is scored had seen the truth's span: 'independent',
+    -- 'not_independent' or 'unknown' (the records do not say)
+    independence        TEXT    NOT NULL CHECK (independence IN ('independent', 'not_independent', 'unknown')),
+    -- why it is not independent or not known; NULL if independent
+    independence_reason TEXT,
+    -- 1 if the scored proposals were the ones on screen while the score range was reviewed, else 0
+    shown_in_review     INTEGER NOT NULL CHECK (shown_in_review IN (0, 1)),
+    -- UTC time the score was computed
+    created_at          TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_dot_scores_truth ON dot_scores (truth_id);
+
+-- Frame counts of a score by what the truth says and what was given. Truth tracklets with frames
+-- used in a fit behind the scored placements are left out.
+CREATE TABLE IF NOT EXISTS dot_score_counts (
+    -- dot_scores.id of the score
+    score_id   TEXT    NOT NULL REFERENCES dot_scores(id),
+    -- the truth label: 'slot' (a slot of the scored subject), 'not_a_marker', or 'other' (a marker
+    -- that is not the scored subject's, another subject's slot included)
+    truth_kind TEXT    NOT NULL CHECK (truth_kind IN ('slot', 'not_a_marker', 'other')),
+    -- the slot of the truth, a Marker name; for truth_kind 'other' that is another subject's slot,
+    -- '<subject name>:<marker>'; '' otherwise
+    truth_slot TEXT    NOT NULL,
+    -- the slot of the scored subject that was proposed or took the dot, a Marker name; '<subject
+    -- name>:<marker>' for a proposal of another subject's slot (not a slot given by the scored
+    -- subject); '' for none
+    got_slot   TEXT    NOT NULL,
+    -- proposal scores: the confidence tag of the scored proposal, 'none' for a tracklet without
+    -- one; '' for tracking scores
+    confidence TEXT    NOT NULL,
+    -- how the truth was decided ('one', 'bulk' or 'carried'), '' where the truth does not say
+    method     TEXT    NOT NULL,
+    -- frames: tracklet-frames of the truth for 'proposals', every third labelled frame the tracker
+    -- stepped at for 'tracking'
+    n          INTEGER NOT NULL,
+    PRIMARY KEY (score_id, truth_kind, truth_slot, got_slot, confidence, method)
+);
+
+-- Rigid dot clusters a calibration found that no slot took: where missing slots, and markers worn but
+-- not in the catalog, show up.
+CREATE TABLE IF NOT EXISTS marker_unplaced_clusters (
+    -- marker_placement_sets.id of the calibration
+    set_id             TEXT    NOT NULL REFERENCES marker_placement_sets(id),
+    -- number of the cluster within the set, from 0
+    cluster_idx        INTEGER NOT NULL,
+    -- joint of the base skeleton the cluster moves with
+    parent_joint       TEXT    NOT NULL,
+    -- position in that bone's frame, metres
+    offset_x           REAL    NOT NULL,
+    offset_y           REAL    NOT NULL, -- second coordinate of that position, metres
+    offset_z           REAL    NOT NULL, -- third coordinate of that position, metres
+    -- samples behind the position
+    n_samples          INTEGER NOT NULL,
+    -- calibration windows the cluster was seen in
+    n_windows          INTEGER NOT NULL,
+    PRIMARY KEY (set_id, cluster_idx)
+);
 
 -- Hierarchical body/hand solver: one row per (run, person, skeleton group)
 -- the solver treats as its own filter pass (e.g. "main", "HandL", "HandR").
@@ -650,7 +1175,10 @@ CREATE TABLE IF NOT EXISTS detection_runs (
     id                  TEXT PRIMARY KEY,
     -- captures.id (historical column name)
     shot_id             TEXT NOT NULL REFERENCES captures(id),
-    -- sync_configs.id that maps video frames to capture time
+    -- sync_configs.id the run's range (time_start_s, time_end_s) and the seconds of its results are on, and that
+    -- maps its frames to capture time. Stored frame numbers (detection_keypoints.video_frame and what refers to them)
+    -- are the video file's own: on a time map the position in the file's frame list, whatever timing, so runs
+    -- reading the same files can share decisions across timings. Steps that combine cameras need the timing.
     sync_config_id      TEXT NOT NULL REFERENCES sync_configs(id),
     -- trials.id the run belongs to; NULL when the run is not tied to a trial
     trial_id            TEXT REFERENCES trials(id),
@@ -689,13 +1217,17 @@ CREATE TABLE IF NOT EXISTS detection_runs (
     config_json         TEXT,
     -- capture_objects.id of the object a marker run tracks; NULL for person (pose) runs
     capture_object_id   TEXT REFERENCES capture_objects(id),
-    -- seg_quality_runs.id whose masks gave the boxes or gated the heatmaps; NULL when no mask was used
+    -- seg_quality_runs.id whose masks gave the boxes or gated the heatmaps of a pose run, or kept the
+    -- subject out of the dot detector's background in a marker run; NULL when no mask was used
     -- (and for every run made before this column existed)
     seg_quality_run_id  TEXT REFERENCES seg_quality_runs(id),
     -- mask revision of that segmentation run that was read; NULL while masks are not versioned
     seg_revision        INTEGER,
     -- detection_runs.id whose person boxes this run copied instead of detecting them; NULL otherwise
-    source_detection_run_id TEXT REFERENCES detection_runs(id)
+    source_detection_run_id TEXT REFERENCES detection_runs(id),
+    -- readable name, "<kind> <n>" ("Dots 4", "Markers 1", "Pose 2"), numbered per trial (per capture for a run
+    -- outside a trial) and kind and never reused; set when the run is created, renamable; NULL = not named
+    name                TEXT
 );
 
 -- Raw keypoints produced by pose estimation, keyed by detection run.
@@ -778,7 +1310,13 @@ CREATE TABLE IF NOT EXISTS seg_quality_runs (
     mask_dir       TEXT,                                  -- optional NPZ debug directory
     notes          TEXT,                                  -- free-text notes
     persons_json   TEXT,                                  -- LEGACY, unused (see above)
-    name           TEXT                                   -- optional display name
+    name           TEXT,                                  -- optional display name
+    -- What the frame_idx of this run's masks counts: 'video-index' (the frame index of the video file as
+    -- OpenCV numbers it) or 'native-ordinal' (the frame ordinal of the video's ledger in a policy time
+    -- map). Readers refuse a run whose identity is not the one of their frames
+    -- (posetrak.db.seg_revisions.FrameIdentity).
+    frame_identity TEXT NOT NULL DEFAULT 'video-index'
+        CHECK (frame_identity IN ('video-index', 'native-ordinal'))
 );
 
 -- User-marked "split points": frames where a single Cutie tracking pass
@@ -904,7 +1442,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_seg_mask_revisions_open
 -- Columns:
 --   seg_quality_run_id -- seg_quality_runs.id the mask belongs to.
 --   shot_video_id      -- capture_videos.id: the camera view the mask is for.
---   frame_idx          -- video frame number of the mask, 0-based.
+--   frame_idx          -- frame of the video the mask is for, 0-based. On a capture timed by a
+--                         policy time map it is the native ordinal of the video (the frame ledger
+--                         row, as in pose observations on that timing). On other captures it is
+--                         the OpenCV file frame index.
 --   revision           -- seg_mask_revisions.revision that wrote the row.
 --   mask_blob          -- indexed (greyscale) PNG at reduced resolution, label 0 = background,
 --                         1..255 = the subject's mask label. NULL records that the frame has
@@ -914,7 +1455,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_seg_mask_revisions_open
 CREATE TABLE IF NOT EXISTS seg_masks (
     seg_quality_run_id TEXT    NOT NULL REFERENCES seg_quality_runs(id), -- the segmentation run
     shot_video_id      TEXT    NOT NULL REFERENCES capture_videos(id),   -- camera view
-    frame_idx          INTEGER NOT NULL,  -- video frame number, 0-based
+    frame_idx          INTEGER NOT NULL,  -- 0-based frame number of the kind the run's frame_identity names
     revision           INTEGER NOT NULL DEFAULT 0, -- seg_mask_revisions.revision that wrote the row
     mask_blob          BLOB,              -- indexed PNG, 0 = background, 1..255 = subject label; NULL = no mask from this revision on
     PRIMARY KEY (seg_quality_run_id, shot_video_id, frame_idx, revision)
@@ -1030,4 +1571,362 @@ CREATE TABLE IF NOT EXISTS capture_events (
     camera_mode_id     TEXT,  -- registry camera_modes.id the camera was armed with; NULL if it was not armed with a registry mode
     settings_json      TEXT,  -- JSON object of the settings the camera ended up with (read back), or was asked to have for a camera whose settings are set by hand; NULL if none were applied
     PRIMARY KEY (capture_id, camera_instance_id)
+);
+
+-- Policy-bearing configurations are deliberately distinct from legacy anchor configs.
+CREATE TABLE IF NOT EXISTS sync_map_policies (
+    sync_config_id TEXT PRIMARY KEY REFERENCES sync_configs(id), -- owning sync_configs.id
+    schema_id TEXT NOT NULL, -- versioned time-map JSON schema identifier
+    policy_json TEXT NOT NULL, -- lookup policy and required-capability JSON object
+    metadata_json TEXT NOT NULL -- top-level source/analysis provenance JSON object
+);
+-- Immutable encoded-frame ledgers; IDs include source and decoder-index provenance.
+CREATE TABLE IF NOT EXISTS sync_frame_ledgers (
+    id TEXT PRIMARY KEY, -- canonical frame-index-space identity
+    source_sha256 TEXT NOT NULL, -- SHA-256 of the encoded source file
+    payload_json TEXT NOT NULL -- native integer PTS/time bases, ordinals, decoder policy and qualified translations
+);
+-- A video outcome in one configuration, including cameras with no usable model.
+CREATE TABLE IF NOT EXISTS sync_map_videos (
+    sync_config_id TEXT NOT NULL REFERENCES sync_configs(id), -- owning sync configuration
+    shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- source capture_videos.id, chapter-specific
+    ledger_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id), -- immutable native frame index
+    metadata_json TEXT NOT NULL, -- camera/mode/transform/source-outcome JSON; excludes models and intervals
+    PRIMARY KEY (sync_config_id, shot_video_id)
+);
+-- Clock/reference candidates exist independently of their qualified support intervals.
+CREATE TABLE IF NOT EXISTS sync_clock_models (
+    sync_config_id TEXT NOT NULL REFERENCES sync_configs(id), -- owning sync configuration
+    shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- native video domain
+    model_id TEXT NOT NULL, -- model identity local to this video and configuration
+    pts_segment INTEGER NOT NULL, -- zero-based native PTS continuity domain
+    payload_json TEXT NOT NULL, -- posetrak.sync-model-body.v1 envelope; body excludes SQL id/pts_segment; null uncertainty stays unknown
+    PRIMARY KEY (sync_config_id, shot_video_id, model_id)
+);
+-- Half-open canonical frame intervals with a candidate clock and observed, predicted or unqualified support.
+CREATE TABLE IF NOT EXISTS sync_time_intervals (
+    sync_config_id TEXT NOT NULL REFERENCES sync_configs(id), -- owning sync configuration
+    shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- native video domain
+    ordinal INTEGER NOT NULL, -- stable interval ordering inside this video
+    first_frame INTEGER NOT NULL, -- inclusive canonical native ordinal
+    end_frame INTEGER NOT NULL, -- exclusive canonical native ordinal
+    model_id TEXT, -- sync_clock_models.model_id; NULL for an interval with no candidate model
+    support TEXT NOT NULL, -- observed, predicted or unqualified support kind
+    payload_json TEXT NOT NULL, -- interval distances, tested limits, anchors, evidence and reason; SQL columns hold bounds/model/support kind
+    PRIMARY KEY (sync_config_id, shot_video_id, ordinal)
+);
+-- Explicit producer-index identity for an observation sequence and source video.
+CREATE TABLE IF NOT EXISTS sync_observation_spaces (
+    sequence_id TEXT NOT NULL REFERENCES pose_observation_sequences(id), -- owning immutable observation sequence
+    shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- encoded source video
+    ledger_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id), -- canonical ledger validated against this source
+    index_space_id TEXT NOT NULL, -- canonical ledger ID or a validated translation ID
+    verification_json TEXT NOT NULL, -- source hash, producer/validation provenance; never inferred from FPS
+    PRIMARY KEY (sequence_id, shot_video_id)
+);
+
+-- Qualified foreign decoder translations are separate from the immutable canonical ledger.
+CREATE TABLE IF NOT EXISTS sync_index_translations (
+    id TEXT PRIMARY KEY, -- content-qualified translation identity
+    payload_json TEXT NOT NULL -- source hash, decoder policy and explicit foreign-to-canonical rows
+);
+
+-- The content of one video file, whatever its name or place. Written by `posetrak video index`;
+-- never changed.
+CREATE TABLE IF NOT EXISTS video_source_assets (
+    id         TEXT PRIMARY KEY, -- UUID of this asset
+    sha256     TEXT NOT NULL UNIQUE, -- SHA-256 (lowercase hex) of every byte of the file
+    byte_size  INTEGER NOT NULL CHECK (byte_size > 0), -- file length in bytes
+    created_at TEXT NOT NULL -- ISO 8601 UTC time an index of this content was first stored
+);
+
+-- A path at which an asset was read completely, with the file as it then was. Building the index
+-- again for the same asset and path refreshes the row.
+CREATE TABLE IF NOT EXISTS video_source_locations (
+    id            TEXT PRIMARY KEY, -- UUID of this location
+    asset_id      TEXT NOT NULL REFERENCES video_source_assets(id), -- content found at the path
+    path          TEXT NOT NULL, -- absolute file path as verified; specific to the computer
+    file_identity TEXT, -- "device:file number" from the file system; NULL where it reports none
+    mtime_ns      INTEGER NOT NULL, -- modification time, nanoseconds since the Unix epoch
+    byte_size     INTEGER NOT NULL CHECK (byte_size > 0), -- file length in bytes
+    verified_at   TEXT NOT NULL, -- ISO 8601 UTC time the path was last stored after a complete hash
+    UNIQUE (asset_id, path)
+);
+
+-- The complete list of presentation frames of one video stream of an asset, proved by decoding
+-- the whole stream. Immutable: a different result is a new row.
+CREATE TABLE IF NOT EXISTS video_stream_indexes (
+    id                   TEXT PRIMARY KEY, -- SHA-256 over the asset hash and every column below up to payload_digest
+    asset_id             TEXT NOT NULL REFERENCES video_source_assets(id), -- indexed content
+    stream_index         INTEGER NOT NULL CHECK (stream_index >= 0), -- zero-based stream number in the container
+    container_format     TEXT NOT NULL, -- FFmpeg demuxer name
+    codec                TEXT NOT NULL, -- FFmpeg decoder name
+    stream_time_base_num INTEGER NOT NULL CHECK (stream_time_base_num > 0), -- container stream clock tick in seconds, numerator
+    stream_time_base_den INTEGER NOT NULL CHECK (stream_time_base_den > 0), -- container stream clock tick in seconds, denominator
+    decoded_pixel_format TEXT NOT NULL, -- FFmpeg pixel format of the decoded pictures
+    decoder_profile      TEXT NOT NULL, -- frame-order algorithm and PyAV version that decoded the stream
+    -- Image view of the frames: 'native-v1' is the decoded picture as stored in the file;
+    -- 'native-rot90-v1', 'native-rot180-v1' and 'native-rot270-v1' are that picture turned
+    -- clockwise by the degrees named, the rotation the file states.
+    transform_id         TEXT NOT NULL,
+    pixel_width          INTEGER NOT NULL CHECK (pixel_width > 0), -- picture width in pixels in the transform_id view, the same for every frame
+    pixel_height         INTEGER NOT NULL CHECK (pixel_height > 0), -- picture height in pixels in the transform_id view, the same for every frame
+    format_version       INTEGER NOT NULL, -- version of the meaning and digest encoding of this row and its frames
+    verification_kind    TEXT NOT NULL CHECK (verification_kind IN ('sequential-decode')), -- proof class: every frame decoded in order and matched with the demuxed packet times
+    -- Edit lists of the MP4/MOV video tracks: 'absent' (none, or another container), 'identity' (one
+    -- edit from media time zero at normal rate) or 'non-identity' (anything else). A record only:
+    -- the frames are what the complete decode gave, and no value permits seeking.
+    edit_list            TEXT NOT NULL CHECK (edit_list IN ('absent', 'identity', 'non-identity')),
+    frame_count          INTEGER NOT NULL CHECK (frame_count > 0), -- number of presentation frames
+    -- Identity of the frame ledger the native source producer builds from these frames, as in
+    -- detection_video_spaces.source_index_digest; such a ledger need not be stored. A ledger of the
+    -- same frames written under another decoder name has another identity.
+    ledger_id            TEXT NOT NULL,
+    payload_digest       TEXT NOT NULL, -- SHA-256 over the ordered frame rows
+    created_at           TEXT NOT NULL -- ISO 8601 UTC time the index was stored
+);
+
+-- One presentation frame of a stream index.
+CREATE TABLE IF NOT EXISTS video_index_frames (
+    index_id      TEXT NOT NULL REFERENCES video_stream_indexes(id), -- owning index
+    ordinal       INTEGER NOT NULL CHECK (ordinal >= 0), -- zero-based position in decoded presentation order, counted from the start of this file
+    pts           INTEGER NOT NULL, -- raw presentation timestamp in units of the time base
+    time_base_num INTEGER NOT NULL CHECK (time_base_num > 0), -- seconds per pts unit, numerator
+    time_base_den INTEGER NOT NULL CHECK (time_base_den > 0), -- seconds per pts unit, denominator
+    is_keyframe   INTEGER NOT NULL CHECK (is_keyframe IN (0, 1)), -- 1 if the decoder reports a key frame; no proof that decoding can start here
+    packet_offset INTEGER, -- byte position in the file of the packet with this pts; NULL if the demuxer gives none
+    PRIMARY KEY (index_id, ordinal)
+);
+
+-- The index of a capture video's file, as last built. One row per capture video.
+CREATE TABLE IF NOT EXISTS capture_video_indexes (
+    capture_video_id TEXT PRIMARY KEY REFERENCES capture_videos(id) ON DELETE CASCADE, -- the video (one chapter file)
+    index_id         TEXT NOT NULL REFERENCES video_stream_indexes(id), -- frames of its file
+    location_id      TEXT NOT NULL REFERENCES video_source_locations(id) -- where the file was verified
+);
+
+-- Immutable native producer association, admitted before a new marker run writes corners.
+CREATE TABLE IF NOT EXISTS detection_video_spaces (
+    detection_run_id TEXT NOT NULL REFERENCES detection_runs(id), -- owning append-only detection_runs.id
+    shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- encoded chapter-specific capture_videos.id; a recording parent composes sibling files
+    ledger_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id), -- verified policy canonical ledger
+    index_space_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id), -- canonical frame index; translated producer spaces are not admitted here
+    -- Image view of the corners, as video_stream_indexes.transform_id; not a database row key.
+    image_transform_id TEXT NOT NULL,
+    coordinate_domain TEXT NOT NULL, -- native-distorted-pixels; marker blobs retain raw pixel coordinates
+    width INTEGER NOT NULL CHECK(width > 0), -- image width in pixels in the image_transform_id view
+    height INTEGER NOT NULL CHECK(height > 0), -- image height in pixels in the image_transform_id view
+    decoder_version TEXT NOT NULL, -- native presentation-order algorithm version
+    producer_version TEXT NOT NULL, -- implementation/runtime version that verified every frame
+    source_index_digest TEXT NOT NULL, -- content digest of the complete decoded producer index, distinct from policy decoder identity
+    PRIMARY KEY (detection_run_id, shot_video_id)
+);
+
+-- SPDX-FileCopyrightText: 2026 Harri Kaimio
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Immutable recording repository rows; writers validate scope before publication.
+CREATE TABLE IF NOT EXISTS camera_recordings (
+    -- Content-qualified immutable recording manifest identity.
+    id TEXT PRIMARY KEY,
+    -- Owning captures.id.
+    capture_id TEXT NOT NULL REFERENCES captures(id),
+    -- Owning camera_instances.id in the registry.
+    camera_instance_id TEXT NOT NULL,
+    -- Versioned canonical recording identity contract.
+    identity_version TEXT NOT NULL,
+    -- Content digest identifying this recording complete-file segment map; not a ledger ID.
+    index_space_id TEXT NOT NULL UNIQUE,
+    -- Number of retained decoded frames, not elapsed time.
+    frame_count INTEGER NOT NULL CHECK(frame_count > 0) ,
+    UNIQUE(id,index_space_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS immutable_camera_recordings_update BEFORE UPDATE ON camera_recordings
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+CREATE TRIGGER IF NOT EXISTS immutable_camera_recordings_delete BEFORE DELETE ON camera_recordings
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+-- Immutable recording repository rows; writers validate scope before publication.
+CREATE TABLE IF NOT EXISTS recording_chapters (
+    -- Owning camera_recordings.id.
+    recording_id TEXT NOT NULL REFERENCES camera_recordings(id),
+    -- Zero-based immutable source order within the recording.
+    position INTEGER NOT NULL CHECK(position >= 0),
+    -- Actual chapter capture_videos.id; its locator is not identity.
+    source_video_id TEXT NOT NULL REFERENCES capture_videos(id),
+    -- Complete native sync_frame_ledgers.id; authoritative source hash, transform and PTS domains.
+    ledger_id TEXT NOT NULL REFERENCES sync_frame_ledgers(id),
+    -- Decoded native image width in pixels.
+    width INTEGER NOT NULL CHECK(width > 0),
+    -- Decoded native image height in pixels; coordinates are native-distorted-pixels.
+    height INTEGER NOT NULL CHECK(height > 0),
+    -- Inclusive camera-wide ordinal; local ordinal is global minus this value.
+    global_first INTEGER NOT NULL CHECK(global_first >= 0),
+    -- Exclusive camera-wide ordinal; chapter is the complete local range [0,end-first).
+    global_end INTEGER NOT NULL CHECK(global_end > global_first) ,
+    PRIMARY KEY(recording_id,position),
+    UNIQUE(recording_id,source_video_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS immutable_recording_chapters_update BEFORE UPDATE ON recording_chapters
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+CREATE TRIGGER IF NOT EXISTS immutable_recording_chapters_delete BEFORE DELETE ON recording_chapters
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+-- Immutable recording repository rows; writers validate scope before publication.
+CREATE TABLE IF NOT EXISTS recording_boundary_verifications (
+    -- Digest of immutable compiled boundary proof and producer evidence fingerprint.
+    id TEXT PRIMARY KEY,
+    -- Owning camera_recordings.id.
+    recording_id TEXT NOT NULL REFERENCES camera_recordings(id),
+    -- Left recording_chapters.position scoped by recording_id.
+    left_position INTEGER NOT NULL,
+    -- Adjacent right recording_chapters.position scoped by recording_id.
+    right_position INTEGER NOT NULL CHECK(right_position = left_position + 1),
+    -- Producer evidence category; optical is required for support.
+    evidence_kind TEXT NOT NULL,
+    -- Compiled conservative bridge qualification, not producer authority.
+    status TEXT NOT NULL CHECK(status IN ('supported','unsupported')),
+    -- Stable reason for support or refusal.
+    reason_code TEXT NOT NULL,
+    -- Version of producer empirical verifier.
+    verifier_version TEXT NOT NULL,
+    -- Validated optical/cadence profile version.
+    profile_version TEXT NOT NULL,
+    -- Common temporal reference; NULL means unknown.
+    reference_key TEXT,
+    -- Common emission epoch; NULL means unknown.
+    emission_epoch_key TEXT,
+    -- Conservative lower endpoint gap in seconds; NULL means unknown.
+    delta_lower REAL,
+    -- Conservative upper endpoint gap in seconds; NULL means unknown.
+    delta_upper REAL,
+    -- Conservative minimum missing sample count; NULL means unknown.
+    missing_min INTEGER,
+    -- Conservative maximum missing sample count; NULL means unknown.
+    missing_max INTEGER,
+    -- Known conservative bounds or unknown, including systematic terms.
+    uncertainty_kind TEXT NOT NULL,
+    -- Canonical SHA-256 of validated producer input, excluding compiled decisions.
+    evidence_sha256 TEXT NOT NULL ,
+    FOREIGN KEY(recording_id,left_position) REFERENCES recording_chapters(recording_id,position),
+    FOREIGN KEY(recording_id,right_position) REFERENCES recording_chapters(recording_id,position),
+    UNIQUE(id,recording_id,left_position,right_position),
+    CHECK((delta_lower IS NULL AND delta_upper IS NULL) OR (delta_lower IS NOT NULL AND delta_upper IS NOT NULL AND delta_lower <= delta_upper)),
+    CHECK((missing_min IS NULL AND missing_max IS NULL) OR (missing_min >= 0 AND missing_max >= missing_min))
+);
+
+CREATE TRIGGER IF NOT EXISTS immutable_recording_boundary_verifications_update BEFORE UPDATE ON recording_boundary_verifications
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+CREATE TRIGGER IF NOT EXISTS immutable_recording_boundary_verifications_delete BEFORE DELETE ON recording_boundary_verifications
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+-- Immutable recording repository rows; writers validate scope before publication.
+CREATE TABLE IF NOT EXISTS recording_boundary_evidence (
+    -- Owning immutable recording_boundary_verifications.id.
+    verification_id TEXT PRIMARY KEY REFERENCES recording_boundary_verifications(id),
+    -- Versioned canonical producer inputs only; normalized decision columns are excluded.
+    payload_json TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS immutable_recording_boundary_evidence_update BEFORE UPDATE ON recording_boundary_evidence
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+CREATE TRIGGER IF NOT EXISTS immutable_recording_boundary_evidence_delete BEFORE DELETE ON recording_boundary_evidence
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+-- Immutable recording repository rows; writers validate scope before publication.
+CREATE TABLE IF NOT EXISTS sync_recording_policies (
+    -- Selecting sync_configs.id.
+    sync_config_id TEXT NOT NULL REFERENCES sync_configs(id),
+    -- Selected camera_recordings.id, deriving camera ownership.
+    recording_id TEXT NOT NULL REFERENCES camera_recordings(id),
+    -- Left chapter position selected by this policy.
+    left_position INTEGER NOT NULL,
+    -- Adjacent right chapter position selected by this policy.
+    right_position INTEGER NOT NULL,
+    -- Selected proof with matching recording and edge.
+    verification_id TEXT NOT NULL REFERENCES recording_boundary_verifications(id) ,
+    PRIMARY KEY(sync_config_id,recording_id,left_position),
+    FOREIGN KEY(verification_id,recording_id,left_position,right_position) REFERENCES recording_boundary_verifications(id,recording_id,left_position,right_position)
+);
+
+CREATE TRIGGER IF NOT EXISTS immutable_sync_recording_policies_update BEFORE UPDATE ON sync_recording_policies
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+CREATE TRIGGER IF NOT EXISTS immutable_sync_recording_policies_delete BEFORE DELETE ON sync_recording_policies
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+-- Immutable recording repository rows; writers validate scope before publication.
+CREATE TABLE IF NOT EXISTS detection_recording_spaces (
+    -- Owning detection_runs.id; child raw detections stay chapter-local.
+    detection_run_id TEXT NOT NULL REFERENCES detection_runs(id),
+    -- Recording whose camera owns this run binding.
+    recording_id TEXT NOT NULL REFERENCES camera_recordings(id),
+    -- camera_recordings.index_space_id scoped to the same recording.
+    index_space_id TEXT NOT NULL ,
+    PRIMARY KEY(detection_run_id,recording_id),
+    FOREIGN KEY(recording_id,index_space_id) REFERENCES camera_recordings(id,index_space_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS immutable_detection_recording_spaces_update BEFORE UPDATE ON detection_recording_spaces
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+CREATE TRIGGER IF NOT EXISTS immutable_detection_recording_spaces_delete BEFORE DELETE ON detection_recording_spaces
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+-- Immutable recording repository rows; writers validate scope before publication.
+CREATE TABLE IF NOT EXISTS sync_recording_spaces (
+    -- Owning pose_observation_sequences.id.
+    sequence_id TEXT NOT NULL REFERENCES pose_observation_sequences(id),
+    -- Recording whose global ordinals identify observations.
+    recording_id TEXT NOT NULL REFERENCES camera_recordings(id),
+    -- camera_recordings.index_space_id scoped to the same recording.
+    index_space_id TEXT NOT NULL ,
+    PRIMARY KEY(sequence_id,recording_id),
+    FOREIGN KEY(recording_id,index_space_id) REFERENCES camera_recordings(id,index_space_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS immutable_sync_recording_spaces_update BEFORE UPDATE ON sync_recording_spaces
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+CREATE TRIGGER IF NOT EXISTS immutable_sync_recording_spaces_delete BEFORE DELETE ON sync_recording_spaces
+BEGIN SELECT RAISE(ABORT, 'Immutable recording storage'); END;
+
+-- Completed immutable analysis manifests and qualification, alongside normalized maps.
+-- External artifact paths are relative names/content hashes in the manifest, not DB owners.
+CREATE TABLE IF NOT EXISTS sync_wand_analyses (
+    sync_config_id TEXT PRIMARY KEY REFERENCES sync_configs(id) ON DELETE CASCADE, -- owning sync_configs.id
+    manifest_json TEXT NOT NULL, -- versioned artifact hashes, candidate identity and host binding snapshot; no media bytes
+    manifest_sha256 TEXT NOT NULL, -- SHA256 of canonical manifest_json; detects changed immutable contents
+    qualification_json TEXT NOT NULL, -- versioned qualification referencing the unmodified diagnostic candidate; unknown covariance/systematic uncertainty
+    qualification_sha256 TEXT NOT NULL -- SHA256 of canonical qualification_json; detects changed qualification contents
+);
+
+-- Explicit capture-level wand selection; import never writes this table.
+-- Existing automatic legacy selection/readers do not consult this opt-in pointer.
+CREATE TABLE IF NOT EXISTS capture_sync_selections (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE, -- owning captures.id
+    sync_config_id TEXT NOT NULL REFERENCES sync_wand_analyses(sync_config_id) ON DELETE CASCADE -- chosen qualified analysis/configuration; group admission is rechecked before writing
+);
+
+-- Immutable changes to the effective synchronization configuration of a trial.
+CREATE TABLE IF NOT EXISTS trial_sync_config_history (
+    id TEXT PRIMARY KEY, -- unique history entry
+    trial_id TEXT NOT NULL REFERENCES trials(id) ON DELETE CASCADE, -- owning trial
+    sync_config_id TEXT NOT NULL REFERENCES sync_configs(id), -- configuration made effective
+    set_at TEXT NOT NULL, -- UTC time of the change
+    reason TEXT, -- optional operator explanation
+    UNIQUE (trial_id, id)
+);
+
+-- Current trial selection. Transfer copies history without moving this pointer.
+CREATE TABLE IF NOT EXISTS trial_sync_config_pointers (
+    trial_id TEXT PRIMARY KEY REFERENCES trials(id) ON DELETE CASCADE, -- owning trial
+    history_id TEXT NOT NULL, -- effective entry for this trial
+    FOREIGN KEY (trial_id, history_id) REFERENCES trial_sync_config_history(trial_id, id) ON DELETE CASCADE
 );

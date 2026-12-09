@@ -101,6 +101,25 @@ markers:
     center: [0.05, 0.4, 0.01]
 ```
 
+**Which way a dot faces.** A camera cannot see a dot on the far side of the prop, and the
+tracker uses the dot's facing direction to leave such dots out. A dot **on a marker's card**
+(within 10 mm of the marker's plane, and no farther from the marker's centre than 1.25 times
+its side) takes that marker's direction. Any other dot, for instance one on a blade or a
+shaft, gets none and is never left out. To give one, add to the dot either
+`same_face_as: <marker name>` or `normal: [x, y, z]`, a direction in the prop's frame,
+pointing away from the surface the dot is glued on. These always win. A wrong direction hides
+the dot from most of the cameras that see it, so leave it out if you are unsure.
+
+```yaml
+  - name: tip_dot
+    type: reflective_dot
+    center: [0.47, -0.02, 0.46]
+    normal: [-0.707, 0.0, 0.707]
+```
+
+A skeleton keeps the directions it was generated with: after changing the body, import it
+again and generate a new skeleton.
+
 **Solve it from several fixed cameras** when the prop is in your normal capture:
 
 ```bash
@@ -136,6 +155,27 @@ same body and name give the same skeleton back.
 
 `--marker-body` on `capture object add` also finds a body that is in the registry but not
 yet in the session, and copies it in.
+
+### Choosing the prop's axes: `marker-body reframe`
+
+The body's frame decides what the exported animation's bone axes mean. To re-express a body
+(and its skeleton and placement sets) without changing anything physical:
+
+```bash
+posetrak -s session.db marker-body reframe <body> --name bokken-frame     --planes aruco_12,aruco_13 --axis dot5,dot4 --origin-behind dot6:0.010     --skeleton <skeleton> --placement-set <set> --object <object>
+```
+
+With `--origin-behind` the frame is blade-first:
+
+- **Y** is exactly the straight line through the two `--axis` dots, pointing from the first to
+  the second (toward the tip). A blade fitted this way lies on the Y axis.
+- **Origin** is on that line, the given distance behind the named dot along Y (here 1 cm behind
+  `dot6`, the blade-hilt junction).
+- **Z** is the direction where the two `--planes` markers' planes meet, made perpendicular to Y.
+- **X** = Y x Z.
+
+Without `--origin-behind` the origin is on the planes' intersection line (Z) and Y is only
+in the Y-Z plane of `--axis`, so the blade can be a few centimetres off the Y axis.
 
 ### A3. Create the trial
 
@@ -396,7 +436,35 @@ posetrak -s session.db track run-persons --trial <trial> \
 - All subjects are stepped together over one time range. The default is where every
   subject's sequence overlaps; `--start-time` and `--end-time` set it explicitly.
 - `--config` gives one tracker configuration to every subject, which is what subjects that
-  share dot detections need: they must agree on the dot settings.
+  share dot detections need: they must agree on the dot settings. To give props settings of
+  their own in such a run, use the settings of each kind, below.
+
+## Tracker settings for marked props
+
+The factory default is loose enough to let a prop with reflective dots take unrelated dots, in
+the room or on a person, as its own, and then to reject its own marker corners. For a run that
+tracks only such props, choose **(factory defaults, rigid objects with dots)**: measurement
+noise 5 px, dot assignment gate 1 and outlier threshold 20. It is never chosen for you: select
+it in the application, pass `--config factory-defaults-dot-objects`, or make it the default of
+a trial or capture.
+
+Those are general settings, so they hold for every subject of a run. In a run with persons,
+set them for objects only, in a configuration derived from the one the run would use:
+
+```bash
+posetrak --session session.db config edit --id factory-defaults     --object-dot-noise-std 5 --object-dot-gate-mahalanobis 1 --object-dot-outlier-threshold 20     --object-corner-noise-std 5 --object-corner-outlier-threshold 20
+# new tracker_config_id: <config>
+```
+
+A setting you leave out takes the general one.
+
+| Setting | Replaces |
+|---|---|
+| `person_dot_noise_std`, `object_dot_noise_std` | `measurement_noise_std` (pixels), for that kind's reflective dots |
+| `person_dot_gate_mahalanobis`, `object_dot_gate_mahalanobis` | `dot_assignment_gate_mahalanobis` |
+| `person_dot_outlier_threshold`, `object_dot_outlier_threshold` | `outlier_threshold`, for that kind's reflective dots |
+| `object_corner_noise_std` | `measurement_noise_std`, for an object's marker corners |
+| `object_corner_outlier_threshold` | `outlier_threshold`, for an object's marker corners |
 
 ## Solving a marker body from video
 

@@ -63,6 +63,28 @@ def test_default_skeleton_carries_both_marker_sets_by_landmark():
     assert by_landmark["hand21:right_pinky_4"]["openpose_keypoint"] == 132
 
 
+def test_the_soma_finger_set_puts_each_finger_keypoint_where_the_hand21_marker_sits():
+    sets = [c.bundled_marker_set(m) for m in ("coco133", "soma77", "soma77-fingers")]
+    doc = c.compose_skeleton(c.bundled_hierarchy(), c.bundled_joint_limits(), sets, c.bundled_dimensions("male"))
+    by_name = {m["name"]: m for m in doc["markers"]}
+    groups = {g["name"]: set(g["markers"]) for g in doc["groups"]}
+    default = {m["landmark"]: m for m in yaml.safe_load(c.compose_default("male"))["markers"]}
+    for side, prefix, group in (("left", "Left", "HandL"), ("right", "Right", "HandR")):
+        pairs = [(f"Thumb{s}", f"thumb_{i}") for i, s in enumerate(("1", "2", "3", "End"), 1)]
+        pairs += [(f"{f.capitalize()}{s}", f"{f}_{i}") for f in ("index", "middle", "ring", "pinky")
+                  for i, s in enumerate(("2", "3", "4", "End"), 1)]
+        for soma, hand in pairs:
+            marker, source = by_name[f"{prefix}Hand{soma}"], default[f"hand21:{side}_{hand}"]
+            assert marker["landmark"] == f"soma77:{prefix}Hand{soma}"
+            assert (marker["parent"], marker["offset"]) == (source["parent"], source["offset"])
+            assert marker["name"] in groups[group]
+        assert len([n for n in groups[group] if n.startswith(f"{prefix}Hand")]) == 20
+    assert "hand21" not in {m["landmark"].split(":")[0] for m in doc["markers"]}
+    assert "LeftHandThumb1" not in {m["name"] for m in yaml.safe_load(c.compose_default("male"))["markers"]}
+    added, skipped = c.add_pose_model(c.compose_default("male"), "soma77-fingers")
+    assert not skipped and len(yaml.safe_load(added)["markers"]) == len(default) + 40
+
+
 def test_every_marker_sits_on_an_existing_joint_and_group_lists_name_existing_markers():
     doc = yaml.safe_load(c.compose_default("female"))
     joints = {j["name"] for j in doc["joints"]}
@@ -100,3 +122,12 @@ def test_compose_rejects_limits_and_dimensions_that_do_not_match_the_hierarchy()
     short = {"joints": {k: v for k, v in dims["joints"].items() if k != "head"}}
     with pytest.raises(c.SkeletonLayerError, match="head"):
         c.compose_skeleton(hierarchy, {}, [], short)
+
+
+def test_soma77_arm_and_hand_offsets_are_mirror_images():
+    """The two arms and hands carry the same anatomy: right = left with x negated (the default skeletons are mirror images)."""
+    path = c.catalog_pose_models_dir() / "soma77.marker-offsets.yaml"
+    offsets = {m["name"]: m["offset"] for m in yaml.safe_load(path.read_text())["markers"]}
+    for part in ("Shoulder", "Arm", "ForeArm", "Hand", "HandIndex1", "HandPinky1"):
+        left, right = offsets["Left" + part], offsets["Right" + part]
+        assert right == pytest.approx([-left[0], left[1], left[2]], abs=1e-4), part

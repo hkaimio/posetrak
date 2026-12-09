@@ -45,6 +45,71 @@ _SOURCE_PLACEMENT = {
     "hand_r": (112, 21),
 }
 _COCO133_WIDTH = 133
+_SOMA77_WIDTH = 77
+# A SOMA-77 body row and the two hand rows appended to it.
+_SOMA77_FULL_WIDTH = _SOMA77_WIDTH + 2 * 21
+
+
+def full_width(body_width: int, primary_source: str = BODY_SOURCE) -> int:
+    """Width of the merged array that keypoint edits are written in, for a primary row *body_width* wide.
+
+    A SOMA-77 person has the two appended hands whether or not a frame has them, so that every frame
+    and every edit of a sequence share one layout; other rows are already complete.
+    """
+    if primary_source == BODY_SOURCE and body_width == _SOMA77_WIDTH:
+        return _SOMA77_FULL_WIDTH
+    return body_width
+
+
+def widen(kp: np.ndarray, width: int) -> np.ndarray:
+    """*kp* zero-padded to *width* keypoints (itself if it is already that wide)."""
+    if kp.shape[0] >= width:
+        return kp
+    return np.concatenate([kp, np.zeros((width - kp.shape[0], 3), dtype=kp.dtype)])
+
+
+def edit_fits(edit_width: int, width: int) -> bool:
+    """Whether an edit row *edit_width* wide belongs to a merged array *width* wide.
+
+    An edit is as wide as the merged array. A SOMA-77 sequence also holds edits that cover only the
+    body, or the body and one hand: they are prefixes of the same layout.
+    """
+    soma = (_SOMA77_WIDTH, _SOMA77_WIDTH + 21, _SOMA77_FULL_WIDTH)
+    return edit_width == width or (edit_width in soma and width in soma)
+
+
+def appended_hand_slots(session, sequence_id: str) -> dict[str, int]:
+    """{landmark: merged slot} of a sequence whose body row is SOMA-77; {} for any other sequence.
+
+    Read from the sequence's keypoint manifest; the hand rows follow the body, left then right.
+    """
+    rows = session.execute(
+        "SELECT obs_source, keypoint_idx, name FROM pose_sequence_keypoints WHERE sequence_id = ?",
+        (sequence_id,),
+    ).fetchall()
+    base = {BODY_SOURCE: 0, "hand_l": _SOMA77_WIDTH, "hand_r": _SOMA77_WIDTH + 21}
+    if sum(1 for r in rows if r[0] == BODY_SOURCE) != _SOMA77_WIDTH:
+        return {}
+    return {r[2]: base[r[0]] + r[1] for r in rows if r[0] in base}
+
+
+def apply_edit(kp: np.ndarray, edit_kp: np.ndarray, mask: bytes) -> np.ndarray:
+    """*kp* with one pose_observation_edits row applied (modified in place unless it has to grow).
+
+    An edit whose width does not fit the array (`edit_fits`) belongs to a different layout and is
+    ignored.
+    """
+    n = edit_kp.shape[0]
+    if not edit_fits(n, kp.shape[0]):
+        return kp
+    kp = widen(kp, n)
+    for i in range(n):
+        byte_idx, bit_idx = divmod(i, 8)
+        if byte_idx < len(mask) and (mask[byte_idx] >> bit_idx) & 1:
+            kp[i, 0] = edit_kp[i, 0]
+            kp[i, 1] = edit_kp[i, 1]
+            kp[i, 2] = 0.0 if edit_kp[i, 2] != 0.0 else 1.0  # rejected, or placed by hand
+    return kp
 
 
 def _placement(base: str, body_width: int, primary_source: str) -> tuple[int, int] | None:

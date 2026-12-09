@@ -8,15 +8,16 @@ about whole tracklets reach the tracker, where they come from, and what they wer
 
 ## Where the decisions come from
 
-- **Review decisions.** The dot-assignment review (`app/ui/dot_review.py`) stores, per trial,
+- **Review decisions.** The dot-assignment review (`app/ui/dot_view.py`) stores, per trial,
   rules for a tracklet over a range of its video frames: `assign` (the tracklet is this marker),
   `forbid` (it is not this marker), `reject` (it is not a marker) and `other` (it is a marker of
   another subject). A later rule overrides an earlier one. Table `dot_assignment_edits`.
 - **Automatic proposals.** `posetrak.markers.proposals` assigns each tracklet to the slot whose
   predicted path, from the stored poses of an earlier tracking run, is closest to it, and tags
-  the assignment `high`, `medium` or `review` from the distance, the margin to the next slot and
-  whether a second camera's tracklet of the same slot triangulates with it. Table
-  `dot_assignment_proposals`.
+  the assignment `high`, `medium` or `review`; a tag below `high` stores its reason. The rules
+  are in [main-app-marker-workflow-design.md](main-app-marker-workflow-design.md) §2.4. Table
+  `dot_assignment_proposals`. An object without segmentation masks is given as segmentation run
+  `-`: the tracklets near a slot are listed in place of those on a mask.
 
 ## How the tracker uses them
 

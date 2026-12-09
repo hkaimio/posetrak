@@ -26,6 +26,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <map>
 #include <random>
 
 using namespace posetrak;
@@ -235,6 +236,20 @@ TEST_CASE("predict_step()+update_step() matches track_frame() frame-for-frame",
     // stale UKF/FK state that a subsequent frame's predict_step() would consume.
     require_states_match(via_track_frame.state(), via_split.state(), tol);
     REQUIRE(via_track_frame.covariance().isApprox(via_split.covariance(), tol));
+}
+
+TEST_CASE("enable_smoothing() rejects an unknown smoother_limits before tracking",
+          "[tracker][predict_update_split]") {
+    auto fx = make_articulated_fixture(2);
+    auto config = make_fixture_config();
+    config.smoother_limits = "soft";
+    Tracker tracker(std::make_shared<const Skeleton>(fx.skeleton), fx.camera_map, config);
+    REQUIRE_THROWS_AS(tracker.enable_smoothing(true), std::runtime_error);
+    for (char const* ok : {"off", "clamp", "project"}) {
+        config.smoother_limits = ok;
+        Tracker valid(std::make_shared<const Skeleton>(fx.skeleton), fx.camera_map, config);
+        REQUIRE_NOTHROW(valid.enable_smoothing(true));
+    }
 }
 
 TEST_CASE("update_step() throws when called without a preceding predict_step()",
@@ -510,4 +525,68 @@ TEST_CASE("predict_dot_slot_predictions() throws for an unknown camera id",
     tracker.predict_step(1.0 / 30.0);
 
     REQUIRE_THROWS_AS(tracker.predict_dot_slot_predictions(99), std::runtime_error);
+}
+
+TEST_CASE("An object's corner settings apply to its labelled markers, not to its dots or a person",
+          "[tracker][object_corner]") {
+    Skeleton skeleton;
+    skeleton.add_joint("root", std::nullopt, JointType::FIXED, Eigen::Vector3d::Zero());
+    skeleton.add_input_track("dots", "unlabeled_points");
+    skeleton.add_marker("corner", 0, Eigen::Vector3d(0.1, 0.0, 0.0));
+    skeleton.add_marker("dot0", 0, Eigen::Vector3d(0.0, 0.1, 0.0), std::nullopt, "dots", "dot0");
+    auto const skeleton_ptr = std::make_shared<const Skeleton>(skeleton);
+
+    auto const cameras = make_semicircle_cameras(3, 4.0, 0.0);
+    std::unordered_map<int, Camera> camera_map;
+    for (auto const& camera : cameras)
+        camera_map.emplace(camera.id(), camera);
+
+    // Every observation is a few pixels off its prediction.
+    std::vector<Observation> observations;
+    for (auto const& camera : cameras) {
+        for (int marker = 0; marker < 2; ++marker) {
+            Observation obs;
+            obs.camera_id = camera.id();
+            obs.marker_id = marker;
+            obs.frame_idx = 1;
+            obs.timestamp = 1.0 / 30.0;
+            obs.position = *camera.project_undistorted(
+                               skeleton.markers()[static_cast<size_t>(marker)].local_pos, false) +
+                           Eigen::Vector2d(4.0, 3.0);
+            obs.position_distorted = obs.position;
+            obs.confidence = 1.0;
+            observations.push_back(obs);
+        }
+    }
+
+    auto run = [&](TrackerConfig const& config) {
+        Tracker tracker(skeleton_ptr, camera_map, config);
+        tracker.initialize_from_state(State(Eigen::Vector3d::Zero(), Eigen::Quaterniond::Identity(),
+                                            Eigen::VectorXd(0), Eigen::Vector3d::Zero(),
+                                            Eigen::Vector3d::Zero(), Eigen::VectorXd(0)),
+                                      0.0);
+        tracker.predict_step(1.0 / 30.0);
+        std::map<std::string, std::pair<int, double>> by_marker;  // outliers, summed distance
+        for (auto const& r :
+             tracker.update_step(observations, 1.0 / 30.0).update_info.observations) {
+            by_marker[r.marker_name].first += r.is_outlier ? 1 : 0;
+            by_marker[r.marker_name].second += r.mahalanobis_distance;
+        }
+        return by_marker;
+    };
+
+    TrackerConfig config = make_fixture_config();
+    config.outlier_threshold = 1000.0;
+    config.object_corner_outlier_threshold = 1e-6;
+    auto const person = run(config);
+    REQUIRE(person.at("corner").first == 0);
+    config.subject_is_object = true;
+    auto const object = run(config);
+    REQUIRE(object.at("corner").first == 3);
+    REQUIRE(object.at("dot0").first == 0);
+
+    config.object_corner_noise_std = 200.0;
+    auto const loose = run(config);
+    REQUIRE(loose.at("corner").second < 0.5 * object.at("corner").second);
+    REQUIRE(loose.at("dot0").second == Catch::Approx(object.at("dot0").second).epsilon(0.05));
 }

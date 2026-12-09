@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.pose.db_cache import read_observations_with_edits, update_single_keypoint_edit
+from posetrak.db.observation_merge import full_width
 
 # Crop cell dimensions
 _CELL_W = 320
@@ -798,7 +799,7 @@ class PersonCropGridWidget(QWidget):
         if len(mask_bytes) < n_bytes:
             return None
 
-        result = np.zeros(n_kp, dtype=bool)
+        result = np.zeros(full_width(n_kp), dtype=bool)  # as wide as the merged observations
         for i in range(n_kp):
             if (mask_bytes[i // 8] >> (i % 8)) & 1:
                 result[i] = True

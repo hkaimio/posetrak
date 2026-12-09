@@ -20,6 +20,8 @@ from ipycanvas import Canvas, hold_canvas
 import ipywidgets as widgets
 from IPython.display import display
 
+from posetrak.ffmpeg_log import silent_ffmpeg_log
+
 # RTMLib imports
 from rtmlib.tools.pose_estimation import RTMPose
 from rtmlib.tools.object_detection import YOLOX
@@ -54,7 +56,7 @@ def _av_read_single_frame(video_path: str, frame_num_0based: int) -> Optional[np
         cap.release()
         return frame if ret else None
 
-    with av.open(video_path) as container:
+    with av.open(video_path) as container, silent_ffmpeg_log():
         stream = container.streams.video[0]
         fps = float(stream.average_rate)
         seek_ts = int(frame_num_0based / fps / float(stream.time_base))
@@ -318,7 +320,7 @@ def analyze_video_with_yolo_tracker(
         """Background thread: push decoded BGR arrays into _q."""
         try:
             if AV_AVAILABLE:
-                with av.open(video_path) as ctx:
+                with av.open(video_path) as ctx, silent_ffmpeg_log():
                     stream = ctx.streams.video[0]
                     stream.thread_type = 'AUTO'  # multi-threaded SW decode
                     for av_frame in ctx.decode(stream):
@@ -876,7 +878,7 @@ class VideoData:
             cap.release()
             return
 
-        with av.open(str(self.video_path)) as container:
+        with av.open(str(self.video_path)) as container, silent_ffmpeg_log():
             stream = container.streams.video[0]
             stream.thread_type = 'AUTO'  # multi-threaded software decode
             fps = float(stream.average_rate)

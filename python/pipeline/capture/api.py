@@ -262,6 +262,18 @@ def create_app(
         controller_of(request).cancel_offload()
         return {"ok": True}
 
+    @commands.post("/wand/{capture_id}/cancel")
+    @_guard
+    async def cancel_wand(capture_id: str, request: Request) -> dict[str, Any]:
+        controller_of(request).cancel_wand(capture_id)
+        return {"ok": True}
+
+    @commands.post("/wand/{capture_id}/retry")
+    @_guard
+    async def retry_wand(capture_id: str, request: Request) -> dict[str, Any]:
+        controller_of(request).retry_wand(capture_id)
+        return {"ok": True}
+
     @commands.post("/offload/auto")
     @_guard
     async def auto_offload(body: AutoOffloadRequest, request: Request) -> dict[str, Any]:

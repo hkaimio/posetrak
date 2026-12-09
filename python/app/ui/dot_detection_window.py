@@ -210,20 +210,13 @@ class DotDetectionWindow(ToolWindow):
         self.time.set_bands([Band(n, coverage.merge(sp), BAND_COLOURS[n]) for n, sp in bands if sp])
 
     def _show_trials(self) -> None:
-        """The Range choice: the capture's trials as they are. A time map holds only inside its trial, so the
-        window on one lists that trial alone."""
+        """The marks and the Range choice: the capture's trials as they are."""
         rows = self._conn.execute("SELECT id, name, time_start_s, time_end_s FROM trials WHERE capture_id=?"
                                   " ORDER BY time_start_s", (self._capture_id,)).fetchall()
         rows = [r for r in rows if r["time_start_s"] is not None and r["time_end_s"] is not None]
         self.time.set_marks([(r["name"] or "trial", r["time_start_s"], r["time_end_s"]) for r in rows])
         self.time.set_choices([(f"{r['name'] or 'trial'} {r['time_start_s']:g}–{r['time_end_s']:g} s",
-                                (r["time_start_s"], r["time_end_s"]), True) for r in rows
-                               if not self._policy() or r["id"] == self._trial_id])
-
-    def _policy(self) -> bool:
-        """Whether the trial's timing is a time map, which holds only inside the trial's range."""
-        row = self._conn.execute("SELECT format FROM sync_configs WHERE id = ?", (self._sync_id,)).fetchone()
-        return bool(row and (row[0] or "").startswith("policy-"))
+                                (r["time_start_s"], r["time_end_s"]), True) for r in rows])
 
     def _timing(self) -> tuple[str | None, str]:
         """(the timing the run uses, why there is none): the trial's timing, see ``trial_timing``."""
@@ -596,8 +589,6 @@ class DotDetectionWindow(ToolWindow):
             return "No camera is selected."
         if end <= start:
             return "The range ends before it starts. Drag its handles or type the times."
-        if self._policy() and not (self._trial_range[0] <= start and end <= self._trial_range[1]):
-            return "The range is outside the trial. Choose the trial, or a range inside it."
         return ""
 
     def _show_ready(self, busy: str = "") -> None:

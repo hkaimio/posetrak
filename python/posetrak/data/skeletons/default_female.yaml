@@ -1022,15 +1022,15 @@ markers:
   landmark: soma77:LeftHandPinky1
 - name: RightShoulder
   parent: shoulder.R
-  offset: [-0.0159, 0.0285, 0.0118]
+  offset: [-0.0087, -0.0229, 0.0277]
   landmark: soma77:RightShoulder
 - name: RightArm
   parent: upper_arm.R
-  offset: [0.0106, 0.0066, 0.0074]
+  offset: [0.0039, -0.0412, 0.0123]
   landmark: soma77:RightArm
 - name: RightForeArm
   parent: forearm.R
-  offset: [0.0066, 0.0287, -0.0279]
+  offset: [-0.006, -0.0229, -0.0052]
   landmark: soma77:RightForeArm
 - name: RightHand
   parent: hand.R

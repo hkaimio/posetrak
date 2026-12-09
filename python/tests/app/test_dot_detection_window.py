@@ -385,9 +385,9 @@ def test_estimate_uses_measured_speeds_after_the_first_run(capture_db):
 
 
 def test_window_shows_the_estimate_only(window):
-    assert window.status.text() == "Ready: Run detects dots in 2 cameras over 0–10 s · about 30 s"          # 10 s of two 120 fps cameras at the constants
+    assert window.status.text() == "Ready · about 30 s"          # 10 s of two 120 fps cameras at the constants
     window.background.setCurrentIndex(window.background.findData("none"))
-    assert window.status.text().startswith("Ready: Run detects dots") and ("about" in window.status.text() or "under" in window.status.text())
+    assert window.status.text().startswith("Ready") and ("about" in window.status.text() or "under" in window.status.text())
     assert "frame" not in window.status.text() and "ms" not in window.status.text()
 
 
@@ -461,7 +461,7 @@ def test_run_shows_elapsed_and_left_and_ends_with_one_line(window, monkeypatch):
     window._on_busy("")                                   # the check after the run does not overwrite how it ended
     assert window.status.text() == "Done · dots added to Alice"
     window.fields["dot_threshold"].box.setValue(220)      # a change makes the status the estimate again
-    assert window.status.text().startswith("Ready: Run detects dots") and ("about" in window.status.text() or "under" in window.status.text())
+    assert window.status.text().startswith("Ready") and ("about" in window.status.text() or "under" in window.status.text())
     window.fields["dot_threshold"].box.setValue(235)
     assert window.side.isEnabled() and window.stage.views["cam_A"].progress is None
     speeds = dw.stored_speeds()
@@ -490,7 +490,7 @@ def test_a_range_outside_a_time_map_trial_is_refused(window, monkeypatch):
     window.time.set_range(0.0, 12.0)
     FakeJob.last = None
     window.run_button.click()
-    assert FakeJob.last is None and window.status.text() == "The range is outside the trial"
+    assert FakeJob.last is None and window.status.text().startswith("Run is off: the range is outside the trial") and window.status.error
 
 
 # --- the run job ------------------------------------------------------------------------------------------------
@@ -638,8 +638,10 @@ def test_carry_panel_lists_checks_as_links_and_stores_only_on_keep(qapp, monkeyp
     assert shown == [("c1", 7, 12)]
     panel.keep_btn.click()
     assert jobs[-1].args == ("a", "new", True) and said == ["Kept 6 of 9 decisions from Dots 1"]
+    assert not panel.keep_btn.isEnabled() and not panel.skip_btn.isEnabled() and not panel.source.isEnabled()
+    assert not panel.show_btn.isEnabled()        # nothing can be changed once the work has started
     panel.skip_btn.click()
-    assert said[-1] == ""
+    assert said == ["Kept 6 of 9 decisions from Dots 1"]
 
 
 def test_carry_dialog_opens_only_where_an_earlier_review_overlaps(window, monkeypatch):
@@ -648,6 +650,8 @@ def test_carry_dialog_opens_only_where_an_earlier_review_overlaps(window, monkey
 
     class Panel(QWidget):
         finished = Signal(str)
+        working = Signal(str)
+        store_failed = Signal(str)
         show_tracklet = Signal(str, int, int)
 
         def __init__(self, *args):
@@ -666,7 +670,12 @@ def test_carry_dialog_opens_only_where_an_earlier_review_overlaps(window, monkey
     window._offer_carry("new")
     assert not window.run_bar.isHidden() and window._carry_panel is not None and window._carry_dialog.isVisible()
     assert [b.text() for b in (window._carry_panel.show_btn, window._carry_panel.skip_btn, window._carry_panel.keep_btn)] == ["Show", "Skip", "Keep"]
-    window._carry_panel.finished.emit("Kept 2 of 2 decisions from Dots 1")
+    panel, dialog = window._carry_panel, window._carry_dialog
+    panel.working.emit("Keeping your review from Dots 1…")           # Keep: the dialog goes, the window shows the work
+    assert not dialog.isVisible() and window.status.text() == "Keeping your review from Dots 1…"
+    panel.store_failed.emit("Not kept: boom")
+    assert dialog.isVisible() and window.status.error and window.status.text() == "Not kept: boom"
+    panel.finished.emit("Kept 2 of 2 decisions from Dots 1")
     assert window._carry_panel is None and window._carry_dialog is None
     assert window.status.text() == "Kept 2 of 2 decisions from Dots 1"
 
@@ -785,3 +794,30 @@ def test_worker_reports_each_cameras_background_progress_on_its_own(qapp):
     worker._check_all(checker, 1.0, ["a", "b"], 1)
     assert [x for x in seen if x[2] == 0.5] == [("a", "background", 0.5), ("b", "background", 0.5)]
     assert checker.calls.count("background") == 1                 # one build for both cameras
+
+
+def test_range_choice_lists_the_trial_and_custom_and_a_typed_range_is_custom(window):
+    choice = window.time.choice
+    assert [choice.itemText(i) for i in range(choice.count())] == ["T", "Custom"] and choice.currentText() == "T"
+    window.time.set_range(1.0, 5.0, emit=True)
+    assert choice.currentText() == "Custom"
+    choice.activated.emit(0)
+    assert window.time.range == (0, 10) and choice.currentText() == "T"
+
+
+def test_run_is_off_in_red_when_no_camera_is_ticked(window):
+    for box in window.use.values():
+        box.setChecked(False)
+    assert not window.run_button.isEnabled() and window.status.error
+    assert window.status.text() == "Run is off: no camera is ticked. Tick at least one camera."
+    window.use["cam_A"].setChecked(True)
+    assert window.run_button.isEnabled() and not window.status.error and window.status.text().startswith("Ready")
+
+
+def test_arrow_keys_step_the_playhead_by_a_frame(window):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    before = window.time.playhead
+    window.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Right, Qt.NoModifier))
+    assert window.time.playhead == pytest.approx(before + 1 / 120.0)

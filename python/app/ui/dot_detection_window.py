@@ -165,8 +165,9 @@ class DotDetectionWindow(ToolWindow):
         self.stage.focus_changed.connect(self._focus_changed_here)
         self.run_requested.connect(self._run_or_stop)
         self.run_button.setText("Run")
+        self.fps = self._fps
         if self._blocked:
-            self._status(self._blocked)
+            self._status(self._blocked, error=True)
             self.run_button.setEnabled(False)
             self._add_timing_choice()
 
@@ -184,6 +185,7 @@ class DotDetectionWindow(ToolWindow):
                           limits or ((t0, t1) if self._policy() else (0.0, max(end, t1))))
         self._start_worker()
         self._show_bands()
+        self._show_trials()
         self._changed(False)
         self._refresh_attach()
         self._show_estimate()
@@ -202,6 +204,15 @@ class DotDetectionWindow(ToolWindow):
             return
         bands = [("dots", [sp for c in dots for sp in c.spans]), ("pose", [sp for c in poses for sp in c.spans])]
         self.time.set_bands([Band(n, coverage.merge(sp), BAND_COLOURS[n]) for n, sp in bands if sp])
+
+    def _show_trials(self) -> None:
+        """The Range choice: the capture's trials as they are. A time map holds only inside its trial, so the
+        window on one lists that trial alone."""
+        rows = self._conn.execute("SELECT id, name, time_start_s, time_end_s FROM trials WHERE capture_id=?"
+                                  " ORDER BY time_start_s", (self._capture_id,)).fetchall()
+        self.time.set_choices([(r["name"] or "trial", (r["time_start_s"], r["time_end_s"]), True) for r in rows
+                               if r["time_start_s"] is not None and r["time_end_s"] is not None
+                               and (not self._policy() or r["id"] == self._trial_id)])
 
     def _policy(self) -> bool:
         """Whether the trial's timing is a time map, which holds only inside the trial's range."""
@@ -242,8 +253,8 @@ class DotDetectionWindow(ToolWindow):
         self.run_button.setEnabled(not self._blocked)
         self._check_timer.start()
 
-    def _status(self, text: str) -> None:
-        self.status.setText(text)
+    def _status(self, text: str, error: bool = False) -> None:
+        self.set_status(text, error)
         self.status.setToolTip("")
 
     def _timer(self, slot: Callable, delay: int = CHECK_DELAY_MS) -> QTimer:
@@ -493,10 +504,10 @@ class DotDetectionWindow(ToolWindow):
 
     def _on_busy(self, text: str) -> None:
         if not self._running() and not self._ended_line:
-            self._status(text or self._estimate_text())
+            self._show_ready(text)
 
     def _on_failed(self, message: str) -> None:
-        self._status(f"Cannot check: {message.splitlines()[0][:50]}")
+        self._status(f"Cannot check: {message.splitlines()[0][:50]}", error=True)
         self.status.setToolTip(message)
 
     # --- why not detected ----------------------------------------------------------------------
@@ -543,17 +554,6 @@ class DotDetectionWindow(ToolWindow):
         if self._hover_asked == self._hover_seq and self.stage.underMouse():
             QToolTip.showText(QCursor.pos(), line, self.stage)
 
-    # --- timing of the playhead ----------------------------------------------------------------
-
-    def keyPressEvent(self, e) -> None:
-        if e.key() in (Qt.Key_Left, Qt.Key_Right) and self.stage.focus:
-            step = (1 if e.key() == Qt.Key_Right else -1) / self._fps.get(self.stage.focus, 30.0)
-            lo, hi = self.time.limits
-            self.time.set_playhead(min(max(self.time.playhead + step, lo), hi))
-            self._changed(False)
-            return
-        super().keyPressEvent(e)
-
     # --- estimate and where the dots go --------------------------------------------------------
 
     def _estimate_text(self) -> str:
@@ -565,12 +565,31 @@ class DotDetectionWindow(ToolWindow):
                                     self.background.currentData() != "none", stored_speeds())
         return estimate_text(seconds)
 
+    def _why_not(self) -> str:
+        """Why Run is off and what to do, or an empty text."""
+        start, end = self.time.range
+        if not self.cameras():
+            return "Run is off: no camera is ticked. Tick at least one camera."
+        if end <= start:
+            return "Run is off: the range ends before it starts. Drag its handles or type the times."
+        if self._policy() and not (self._trial_range[0] <= start and end <= self._trial_range[1]):
+            return "Run is off: the range is outside the trial. Choose the trial, or a range inside it."
+        return ""
+
+    def _show_ready(self, busy: str = "") -> None:
+        """The status line of an idle window: what the checker is doing, else why Run is off (red), else Ready
+        with the time the run takes."""
+        reason = self._why_not()
+        self.run_button.setEnabled(not reason and not self._blocked)
+        if reason:
+            self._status(reason, error=True)
+            return
+        estimate = self._estimate_text()
+        self._status(busy or (f"Ready · {estimate}" if estimate else "Ready"))
+
     def _show_estimate(self) -> None:
         if not self._running() and not self._blocked and not self._ended_line:
-            estimate = self._estimate_text()
-            start, end = self.time.range
-            self._status(f"Ready: Run detects dots in {len(self.cameras())} cameras over {start:g}–{end:g} s"
-                         f" · {estimate}" if estimate else "")
+            self._show_ready()
 
     def _refresh_attach(self) -> None:
         """The line before Run that says where the dots go, for the range and the timing."""
@@ -612,14 +631,8 @@ class DotDetectionWindow(ToolWindow):
             self._status("Stopping…")
             return
         cameras, (start, end) = self.cameras(), self.time.range
-        if not cameras:
-            self._status("Tick at least one camera")
-            return
-        if end <= start:
-            self._status("The range ends before it starts")
-            return
-        if self._policy() and not (self._trial_range[0] <= start and end <= self._trial_range[1]):
-            self._status("The range is outside the trial")
+        if self._why_not():
+            self._show_ready()
             return
         self._check_timer.stop()
         self._t0, self._first_frame, self._frames = time.monotonic(), None, {}
@@ -699,6 +712,8 @@ class DotDetectionWindow(ToolWindow):
             return
         panel = self._carry_panel = CarryPanel(self._session_path, self._trial_id, run_id, earlier)
         panel.finished.connect(self._end_carry)
+        panel.working.connect(self._carry_working)
+        panel.store_failed.connect(self._carry_failed)
         panel.show_tracklet.connect(lambda cam, tid, frame: self._show_tracklet(run_id, cam, tid, frame))
         dialog = self._carry_dialog = QDialog(self)
         dialog.setWindowTitle("Keep your review?")
@@ -707,7 +722,21 @@ class DotDetectionWindow(ToolWindow):
         dialog.rejected.connect(lambda: self._end_carry(""))      # closing the dialog is Skip
         dialog.show()
 
+    def _carry_working(self, text: str) -> None:
+        """Keep was pressed: the dialog goes away and the main window shows the work."""
+        if self._carry_dialog is not None:
+            self._carry_dialog.hide()
+        self._status(text)
+        self.progress.start()
+
+    def _carry_failed(self, text: str) -> None:
+        self.progress.stop()
+        self._status(text, error=True)
+        if self._carry_dialog is not None:
+            self._carry_dialog.show()
+
     def _end_carry(self, text: str) -> None:
+        self.progress.stop()
         dialog, self._carry_dialog = self._carry_dialog, None
         if dialog is not None:
             dialog.hide()
@@ -751,7 +780,7 @@ class DotDetectionWindow(ToolWindow):
 
     def _on_error(self, message: str) -> None:
         self._after_run()
-        self._status(f"Failed: {message.splitlines()[0][:50]}")
+        self._status(f"Failed: {message.splitlines()[0][:50]}", error=True)
         self.status.setToolTip(message)
 
     def closeEvent(self, e) -> None:

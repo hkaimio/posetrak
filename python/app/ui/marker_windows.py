@@ -13,14 +13,15 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
     QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
-from app.ui.tool_shell import BAND_COLOURS, Band, ElidedLabel, ToolWindow
+from app.pose.dot_detection import DotCheckWorker
+from app.ui.tool_shell import BAND_COLOURS, ERROR_COLOUR, Band, ElidedLabel, ToolWindow
 from posetrak.markers import coverage
 from posetrak.markers.calibrate import Cancelled, windows
 from posetrak.markers.coverage import Candidate
@@ -30,8 +31,6 @@ RESULT_COLUMNS = (
     ("windows", "Windows"), ("cameras", "Cameras"), ("rms_px", "RMS (px)"), ("spread_mm", "Spread (mm)"),
     ("move_mm", "Moved (mm)"), ("confidence", "Confidence"),
 )
-PLAN_STYLE = ("<style>td { padding: 3px 14px 3px 0; } td.k { color: #606060; } h3 { margin: 0 0 8px 0; }"
-              " p.note { color: #606060; margin-top: 12px; }</style>")
 NONE_TEXT = "none"
 WINDOW_S, STRIDE_S = 6.0, 3.0      # the window and stride calibrate_set uses by default
 
@@ -207,8 +206,9 @@ class RunLine(QWidget):
 # --- the base of both windows -----------------------------------------------------------------
 
 class _JobWindow(ToolWindow):
-    """A shell window without pictures: settings, the time strip with bands, a status line, Run and Stop, and a
-    table for the result."""
+    """A shell window for a job: settings, the cameras at the playhead, the time strip with the Range choice and
+    the bands, a status line, Run and Stop. The result table of a finished job takes the place of the pictures
+    until a setting changes or the Pictures button is pressed."""
 
     job_finished = Signal(object)
 
@@ -217,30 +217,44 @@ class _JobWindow(ToolWindow):
         super().__init__(title, parent)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self._conn, self._session_path, self._capture_id, self._trial_id = conn, session_path, capture_id, trial_id
-        for w in (self.stage, self.legend, self.why, self.camera_label, *self.layout_buttons.values()):
-            w.hide()
+        self.legend.hide()                       # there is nothing drawn over the pictures
+        self.stage.circle = False
+        self.why.setStyleSheet(f"color: {ERROR_COLOUR};")
         self.table = QTableWidget()
         self.table.hide()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
-        self.plan = QLabel()
-        self.plan.setTextFormat(Qt.RichText)
-        self.plan.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        self.plan.setWordWrap(True)
-        self.plan.setMargin(12)
-        self.plan.setStyleSheet("background: #fafafa; border: 1px solid #d8d8d8; font-size: 11pt;")
-        self._result_shown = self._finishing = False
-        self.centre.insertWidget(0, self.table, 1)
-        self.centre.insertWidget(0, self.plan, 1)
+        self._has_result = self._finishing = False
+        self.centre.insertWidget(1, self.table, 1)       # under the row of layout buttons
+        self.result_button = QPushButton("Result")
+        self.result_button.setToolTip("Switch between the pictures and the result of the last run")
+        self.result_button.hide()
+        self.result_button.clicked.connect(lambda: self._centre(not self.table.isVisible()))
+        self.top_row.insertWidget(self.top_row.count() - 1, self.result_button)
         self.use_button = QPushButton()
         self.use_button.hide()
         self.use_button.clicked.connect(self._use_covered)
         self.run_bar.layout().insertWidget(1, self.use_button)
         self.thread_: JobThread | None = None
         self._covered: tuple[float, float] | None = None
+        self._trial_entries: list[tuple[str, tuple[float, float], bool]] = []
+        self._frames: DotCheckWorker | None = None        # the frame source: the detect window's, without detection
+        self._frames_key: tuple | None = None
+        self._frames_range: tuple[float, float] | None = None
+        self._generation = 0
+        self._frames_pending, self._closed = False, False
+        self._wanted: tuple[str | None, list[str]] = (None, [])
+        self._trial_sync = self._timing_of(trial_id)
+        labels = self._camera_labels()
+        self.fps = {r[0]: r[1] or 30.0 for r in conn.execute(
+            "SELECT COALESCE(ci.label, cv.id), cv.actual_fps FROM capture_videos cv LEFT JOIN camera_instances ci"
+            " ON ci.id=cv.camera_instance_id WHERE cv.shot_id=?", (capture_id,))}
+        self.set_cameras(labels)
         self.run_requested.connect(self._run_or_stop)
-        self.time.range_changed.connect(lambda *_: self.refresh())
+        self.time.range_changed.connect(self._range_changed)
+        self.time.playhead_moved.connect(lambda _t: self._ask_frame())
+        self.stage.focus_changed.connect(lambda _n: self._ask_frame())
 
     # to fill in
     def refresh(self) -> None:
@@ -254,34 +268,164 @@ class _JobWindow(ToolWindow):
         raise NotImplementedError
 
     # --- helpers
+    def _timing_of(self, trial_id: str | None) -> str | None:
+        """The resolved timing of a trial, None where it has none or the choice is open."""
+        if not trial_id:
+            return None
+        from posetrak.db.sync_repository import resolve_config_id
+        from posetrak.db.trial_sync import TimingChoiceRequired, trial_timing
+        try:
+            config = trial_timing(self._conn, trial_id)
+        except TimingChoiceRequired:
+            return None
+        return resolve_config_id(self._conn, config) if config else None
+
+    def _camera_labels(self) -> list[str]:
+        return [r[0] for r in self._conn.execute(
+            "SELECT COALESCE(ci.label, cv.id) FROM capture_videos cv LEFT JOIN camera_instances ci"
+            " ON ci.id=cv.camera_instance_id WHERE cv.shot_id=? ORDER BY 1", (self._capture_id,))]
+
     def capture_end(self) -> float:
         rows = self._conn.execute("SELECT last_video_frame, actual_fps FROM capture_videos WHERE shot_id=?",
                                   (self._capture_id,)).fetchall()
         return max(((r[0] or 0) / (r[1] or 30.0) for r in rows), default=0.0)
 
     def open_range(self, time_range: tuple[float, float] | None) -> None:
-        """Show the window on *time_range* (default the trial's, else the capture's length)."""
+        """Show the window on *time_range*, else on the trial it was opened from (clipped to what the chosen runs
+        cover), else on the whole capture."""
         trial = self._conn.execute("SELECT time_start_s, time_end_s FROM trials WHERE id=?",
                                    (self._trial_id,)).fetchone() if self._trial_id else None
         end = max(self.capture_end(), trial[1] if trial else 0.0, time_range[1] if time_range else 0.0)
         t0, t1 = time_range or (tuple(trial) if trial else (0.0, end))
         self.open_with(t0, t1, t0, None, (0.0, end))
         self.refresh()
+        if time_range is None and self._trial_id:
+            self.pick_trial(self._trial_id)
 
     def set_bands(self, bands: list[tuple[str, list]]) -> None:
         self.time.set_bands([Band(n, s, BAND_COLOURS.get(n.split()[0], "#5090d0")) for n, s in bands])
 
-    def show_plan(self, title: str, rows: list[tuple[str, str]], note: str = "") -> None:
-        """The centre before a run: what Run will do, as *title* and a table of (what, value) rows. After a run the
-        result table takes the place until a setting changes."""
-        from html import escape
-        body = "".join(f"<tr><td class='k'>{escape(k)}</td><td>{escape(v)}</td></tr>" for k, v in rows)
-        self.plan.setText(f"{PLAN_STYLE}<h3>{escape(title)}</h3><table>{body}</table>"
-                          + (f"<p class='note'>{escape(note)}</p>" if note else ""))
+    def show_trials(self, needs_for) -> None:
+        """The Range choice: each trial of the capture, clipped to where the runs the window would use for it have
+        data. *needs_for(start, end)* gives those as a list of (what, spans). The clipping is said in the item; a trial
+        with none of it covered is listed but cannot be chosen."""
+        rows = self._conn.execute("SELECT id, name, time_start_s, time_end_s FROM trials WHERE capture_id=?"
+                                  " ORDER BY time_start_s", (self._capture_id,)).fetchall()
+        tol = coverage.TOLERANCE_S
+        self._trial_entries = []
+        for r in rows:
+            a, b = r["time_start_s"], r["time_end_s"]
+            if a is None or b is None:
+                continue
+            needs = needs_for(a, b)
+            name, rng, enabled = r["name"] or "trial", (a, b), True
+            if needs:
+                both = needs[0][1]
+                for _what, spans in needs[1:]:
+                    both = _intersect(both, spans)
+                part = coverage.covered_part(both, a, b, minimum_s=0.0)
+                parts = [(what, coverage.covered_part(spans, a, b, minimum_s=0.0)) for what, spans in needs]
+                if part is None:
+                    missing = [what for what, p in parts if p is None]
+                    name = f"{name} ({'no ' + ' or '.join(missing) + ' data' if missing else 'runs do not overlap'})"
+                    enabled = False
+                elif part[0] - a > tol or b - part[1] > tol:
+                    limits = [what for what, p in parts if p is None or p[0] - a > tol or b - p[1] > tol]
+                    start, end = (part[0] if part[0] - a > tol else a), (part[1] if b - part[1] > tol else b)
+                    cut = (f"{start:g}–{end:g} s" if start > a and end < b else
+                           f"from {start:g} s" if start > a else f"to {end:g} s")
+                    name, rng = f"{name} ({' and '.join(limits)} {cut})", (start, end)
+            self._trial_entries.append((r["id"], name, rng, enabled))
+        self.time.set_choices([(n, rng, ok) for _i, n, rng, ok in self._trial_entries])
+
+    def pick_trial(self, trial_id: str) -> None:
+        """Put the range on a trial (as the Range choice lists it)."""
+        for tid, _name, rng, ok in self._trial_entries:
+            if tid == trial_id and ok:
+                if max(abs(rng[0] - self.time.range[0]), abs(rng[1] - self.time.range[1])) > 5e-4:
+                    self.time.set_range(*rng, emit=True)
+                self._show_frame_at(rng[0])
+
+    # --- the pictures
+    def use_frames(self, sync_id: str | None, cameras: list[str]) -> None:
+        """Show the cameras of the timing *sync_id* at the playhead: a frame worker of the detect window (decoding
+        that follows keyframes, files verified once, decoders kept when only the range changes)."""
+        self._wanted = (sync_id or self._trial_sync, list(cameras))
+        if not self._frames_pending:                # several changes in one user action become one request
+            self._frames_pending = True
+            QTimer.singleShot(0, self._apply_frames)
+
+    def _apply_frames(self) -> None:
+        self._frames_pending = False
+        if self._closed:
+            return
+        sync_id, cameras = self._wanted
+        t0, t1 = self.time.range
+        key = (sync_id, tuple(cameras))
+        if self._frames is not None and key != self._frames_key:
+            self._stop_frames()
+        if sync_id is None or not cameras or not t1 > t0:
+            return
+        if self._frames is None:
+            self._frames = DotCheckWorker(str(self._session_path), self._capture_id, sync_id, t0, t1, cameras,
+                                          None, detect=False)
+            self._frames.picture.connect(self._on_picture)
+            self._frames.failed.connect(self._on_frame_failed)
+            self._frames_key, self._frames_range = key, (t0, t1)
+            self._frames.start()
+            self._ask_frame()
+        elif (t0, t1) != self._frames_range:
+            self._frames_range = (t0, t1)
+            self._frames.configure(t0, t1, cameras, {})
+            self._ask_frame()
+
+    def _stop_frames(self) -> None:
+        if self._frames is not None:
+            self._frames.stop()
+        self._frames, self._frames_key, self._frames_range = None, None, None
+
+    def _ask_frame(self) -> None:
+        if self._frames is None:
+            return
+        self._generation += 1
+        cameras = [n for n in self.stage.views if n in self._frames_key[1]]
+        for name in cameras:
+            view = self.stage.views[name]
+            if view.image is None:
+                view.set_busy("Loading frame…")
+        self._frames.check(self.time.playhead, sorted(cameras, key=lambda c: c != self.stage.focus), self._generation)
+
+    def _on_picture(self, result: dict) -> None:
+        view = self.stage.views.get(result["label"])
+        if view is None or result["generation"] < self._generation:
+            return
+        view.set_busy("")
+        self.stage.set_image(result["label"], result["image"], False)
+        self.why.setText("")
+
+    def _on_frame_failed(self, message: str) -> None:
+        self.why.setText(f"No picture: {message.splitlines()[0][:120]}" if message else "")
+        for view in self.stage.views.values():
+            view.set_busy("")
+
+    def _range_changed(self, t0: float, t1: float) -> None:
+        if not t0 <= self.time.playhead <= t1:         # the picture shows a frame of the range
+            self._show_frame_at(t0)
+        self.refresh()
+
+    def _centre(self, result: bool) -> None:
+        """The result table (*result*) or the pictures in the centre."""
+        result = result and self._has_result
+        self.table.setVisible(result)
+        for w in (self.stage, self.camera_label, *self.layout_buttons.values()):
+            w.setVisible(not result)
+        self.result_button.setVisible(self._has_result)
+        self.result_button.setText("Pictures" if result else "Result")
+
+    def leave_result(self) -> None:
+        """A setting changed: the pictures come back (the Result button keeps the last result)."""
         if not self._finishing:
-            self._result_shown = False
-        self.table.setVisible(self._result_shown)
-        self.plan.setVisible(not self._result_shown)
+            self._centre(False)
 
     def show_table(self, rows: list[dict], columns=RESULT_COLUMNS) -> None:
         """The result: one row per dict, without the columns that are empty in every row."""
@@ -298,22 +442,21 @@ class _JobWindow(ToolWindow):
                 self.table.setItem(i, j, item)
         self.table.resizeColumnsToContents()
         self.table.horizontalHeader().setStretchLastSection(True)
-        self._result_shown = True
-        self.table.show()
-        self.plan.hide()
+        self._has_result = True
+        self._centre(True)
 
     def block(self, text: str, covered: tuple[float, float] | None = None) -> None:
         """Stop Run with one line saying why, and a button for the covered part where there is one."""
-        self.status.setText(text)
+        self.set_status(text, error=True)
         self.run_button.setEnabled(False)
         self._covered = covered
         self.use_button.setVisible(covered is not None)
         if covered:
             self.use_button.setText(f"Use {covered[0]:g}–{covered[1]:g} s")
 
-    def allow(self, text: str = "") -> None:
-        """Let Run start; *text* says what it will do."""
-        self.status.setText(text)
+    def allow(self, text: str = "Ready") -> None:
+        """Let Run start."""
+        self.set_status(text)
         self.run_button.setEnabled(True)
         self.use_button.hide()
         self._covered = None
@@ -330,19 +473,17 @@ class _JobWindow(ToolWindow):
         if self.running():
             self.thread_.cancel()
             self.run_button.setEnabled(False)
-            self.status.setText("Stopping after this window…")
+            self.set_status("Stopping after this window…")
             return
         job, why = self.job()
         if job is None:
-            self.status.setText(why)
+            self.set_status(why, error=True)
             return
         self.side.setEnabled(False)
         self.use_button.hide()
-        self._result_shown = False
-        self.table.hide()
-        self.plan.show()
+        self._centre(False)
         self.run_button.setText("Stop")
-        self.status.setText("")
+        self.set_status("")
         self.progress.start()
         t = self.thread_ = JobThread(self._session_path, job, self)
         t.progress.connect(self._progress)
@@ -354,7 +495,7 @@ class _JobWindow(ToolWindow):
     def _progress(self, done: int, total: int) -> None:
         self.progress.set_done(done / max(total, 1))
         if done >= total:
-            self.status.setText("Finishing…")
+            self.set_status("Finishing…")
 
     def _after(self) -> None:
         self.progress.stop()
@@ -364,15 +505,15 @@ class _JobWindow(ToolWindow):
 
     def _ended(self, text: str) -> None:
         self._after()
-        self.status.setText(text)
+        self.set_status(text, error=text.startswith("Failed"))
         self.refresh_after_stop()
 
     def refresh_after_stop(self) -> None:
         """Say again what blocks Run, if anything, after a stopped or failed job without losing its message."""
-        text = self.status.text()
+        text, error = self.status.text(), self.status.error
         self.refresh()
         if self.run_button.isEnabled():
-            self.status.setText(text)
+            self.set_status(text, error)
 
     def _done(self, result) -> None:
         self._after()
@@ -389,6 +530,8 @@ class _JobWindow(ToolWindow):
             self.thread_.wait()
 
     def closeEvent(self, event) -> None:
+        self._closed = True
+        self._stop_frames()
         if self.running():
             self.thread_.cancel()
             self.thread_.wait()
@@ -512,6 +655,17 @@ class CalibrateWindow(_JobWindow):
         self.mask_line.set_candidates(self._masks, t0, t1, self._manual.get("mask"), only_covering=True)
         self._fill_parts()
 
+    def _needs(self, a: float, b: float) -> list[tuple[str, list]]:
+        """The runs of a trial [a, b]: the ones chosen by hand, else those covering most of it."""
+        def pick(key: str, candidates: list[Candidate]) -> Candidate | None:
+            by_id = {c.id: c for c in candidates}
+            return by_id.get(self._manual.get(key)) or next(iter(coverage.choose(candidates, a, b)), None)
+
+        dots = pick("dots", self._dots)
+        sync = dots.sync_id if dots else None
+        pose = pick("pose", [c for c in self._pose_all if sync is None or c.sync_id in (None, sync)])
+        return [("dots", dots.spans if dots else []), ("pose", pose.spans if pose else [])]
+
     def _fill_parts(self) -> None:
         """The parts of the subject's model: the catalog modules that fit the skeleton of the chosen pose run."""
         pose = self.pose_line.current
@@ -553,8 +707,10 @@ class CalibrateWindow(_JobWindow):
         if mask is not None:
             bands.append(("mask", mask.spans))
         self.set_bands(bands)
+        self.show_trials(self._needs)
+        self.use_frames((dots.sync_id if dots else None) or (pose.sync_id if pose else None), self._camera_labels())
+        self.leave_result()
         name = self.subject_box.currentText()
-        self._show_plan(name, t0, t1)
         if self._subject() is None:
             return self.block("Run is off: the capture has no person or object to calibrate.")
         if not t1 > t0:
@@ -572,24 +728,10 @@ class CalibrateWindow(_JobWindow):
             if not coverage.covers(run.spans, t0, t1):
                 return self.block(f"Run is off: {what.lower()} cover {_short(run.spans, t0, t1)} of this range. "
                                   "Use the covered part, or pick another run.", coverage.covered_part(both, t0, t1))
-        n = len(windows(t0, t1, WINDOW_S, STRIDE_S))
-        self.allow(f"Ready: Run fits {', '.join(self.chosen_modules())} of {name} over {t0:g}–{t1:g} s "
-                   f"({n} windows) and saves “{self._set_name()}”.")
+        self.allow()
 
     def _set_name(self) -> str:
         return self.name_edit.text().strip() or self.name_edit.placeholderText()
-
-    def _show_plan(self, name: str, t0: float, t1: float) -> None:
-        """What Run will do with the current settings, in the centre."""
-        n = len(windows(t0, t1, WINDOW_S, STRIDE_S)) if t1 > t0 else 0
-        rows = [("Subject", name or "none"), ("Parts", ", ".join(self.chosen_modules()) or "none"),
-                ("Range", f"{t0:g}–{t1:g} s ({t1 - t0:g} s, {n} windows of {WINDOW_S:g} s)"),
-                ("Based on", self.based_box.currentText()), ("Dots", self.dots_line.label.text()),
-                ("Pose", self.pose_line.label.text()), ("Mask", self.mask_line.label.text()),
-                ("Result", f"a new placement set “{self._set_name()}”, put in use when it is saved")]
-        self.show_plan(f"Calibrate the marker placements of {name or 'a subject'}", rows,
-                       "Each window of the range is fitted from the dots and the pose, then every slot is tested "
-                       "against the fitted tracks. The time left is shown once 5 % of the work is done.")
 
     # --- the run
     def job(self):
@@ -620,9 +762,9 @@ class CalibrateWindow(_JobWindow):
         try:
             placements.use_set(self._conn, set_id)
         except ValueError as error:
-            self.status.setText(f"Saved as {name} · not in use: {error}")
+            self.set_status(f"Saved as {name} · not in use: {error}", error=True)
         else:
-            self.status.setText(f"Saved as {name} · now in use")
+            self.set_status(f"Saved as {name} · now in use")
         self.show_table(result_rows(self._conn, set_id))
         self._load_subject()
         self.refresh_after_stop()
@@ -645,6 +787,7 @@ class MaskWindow(_JobWindow):
             except TimingChoiceRequired:
                 timing = None
         self.rows: list[tuple[str, str, QCheckBox, RunLine, list[Candidate]]] = []
+        self._manual: dict[str, str | None] = {}           # subject -> the pose run chosen by hand
         subjects, grid = QWidget(), QGridLayout()          # one row each: tick and name, the pose run it uses
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(8)
@@ -656,7 +799,7 @@ class MaskWindow(_JobWindow):
             check.setChecked(bool(candidates) and sid == subject_id)
             check.setEnabled(bool(candidates))
             check.toggled.connect(lambda _c: self.refresh())
-            line.changed.connect(self.refresh)
+            line.changed.connect(lambda sid=sid, line=line: self._chosen_by_hand(sid, line))
             self.rows.append((sid, name, check, line, candidates))
             grid.addWidget(check, len(self.rows) - 1, 0)
             grid.addWidget(line, len(self.rows) - 1, 1)
@@ -693,34 +836,38 @@ class MaskWindow(_JobWindow):
                 check.setChecked(bool(best) and coverage.covers(best[0].spans, t0, t1))
             self.refresh()
 
-    def _camera_labels(self) -> list[str]:
-        return [r[0] for r in self._conn.execute(
-            "SELECT COALESCE(ci.label, cv.id) FROM capture_videos cv LEFT JOIN camera_instances ci"
-            " ON ci.id=cv.camera_instance_id WHERE cv.shot_id=? ORDER BY 1", (self._capture_id,))]
+    def _chosen_by_hand(self, sid: str, line: RunLine) -> None:
+        self._manual[sid] = line.value
+        self.refresh()
+
+    def _needs(self, a: float, b: float) -> list[tuple[str, list]]:
+        """The pose of each ticked subject over a trial [a, b]: the run chosen by hand, else the one covering most."""
+        ticked = [(n, sid, c) for sid, n, check, _l, c in self.rows if check.isChecked() and c]
+        out = []
+        for name, sid, candidates in ticked:
+            by_id = {c.id: c for c in candidates}
+            run = by_id.get(self._manual.get(sid)) or coverage.choose(candidates, a, b)[0]
+            out.append(("pose" if len(ticked) == 1 else f"pose {name}", run.spans))
+        return out
 
     def refresh(self) -> None:
         if self.running():
             return
         t0, t1 = self.time.range
-        bands, blocked = [], None
-        for _sid, name, check, line, candidates in self.rows:
-            line.set_candidates(candidates, t0, t1, line.value)
+        bands, blocked, syncs = [], None, []
+        for sid, name, check, line, candidates in self.rows:
+            line.set_candidates(candidates, t0, t1, self._manual.get(sid))
             if check.isChecked() and line.current:
                 bands.append((f"pose {name}", line.current.spans))
+                syncs.append(line.current.sync_id)
                 if blocked is None and not coverage.covers(line.current.spans, t0, t1, self.seed_window(), self.seed_window()):
                     blocked = (f"Pose of {name} covers {_short(line.current.spans, t0, t1)} of this range",
                                coverage.covered_part(line.current.spans, t0, t1))
         self.set_bands(bands)
-        ticked = [(n, line) for _s, n, check, line, _c in self.rows if check.isChecked() and line.current]
+        self.show_trials(self._needs)
         cams = [label for label, box in self.cameras.items() if box.isChecked()]
-        self.show_plan("Make masks from the tracked pose", [
-            ("Subjects", ", ".join(n for n, _l in ticked) or "none ticked"),
-            *[(f"Pose of {n}", line.label.text()) for n, line in ticked],
-            ("Range", f"{t0:g}–{t1:g} s ({t1 - t0:g} s)"),
-            ("Seed", f"afresh every {self.seed_box.value():g} s" if self.seed_box.value() else "once"),
-            ("Cameras", f"{len(cams)} of {len(self.cameras)}"),
-            ("Result", f"a new mask run “{self.name_edit.text().strip() or self.name_edit.placeholderText()}”")],
-            "Each camera is seeded from the projected pose; the mask follows the subject between the seeds.")
+        self.use_frames(next((x for x in syncs if x), None), cams)
+        self.leave_result()
         if not bands:
             return self.block("Run is off: no subject is ticked. Tick a subject that has a pose run.")
         if not t1 > t0:
@@ -730,8 +877,7 @@ class MaskWindow(_JobWindow):
         if blocked:
             return self.block(f"Run is off: {blocked[0][0].lower()}{blocked[0][1:]}. Use the covered part, or pick "
                               "another run.", blocked[1])
-        self.allow(f"Ready: Run makes masks for {', '.join(n for n, _l in ticked)} over {t0:g}–{t1:g} s "
-                   f"on {len(cams)} cameras.")
+        self.allow()
 
     def seed_window(self) -> float:
         return max(self.seed_box.value(), 1.0)
@@ -756,7 +902,7 @@ class MaskWindow(_JobWindow):
     def finished_ok(self, run_id: str) -> None:
         self.seg_run = run_id
         name = self._conn.execute("SELECT name FROM seg_quality_runs WHERE id=?", (run_id,)).fetchone()
-        self.status.setText(f"Saved as {name[0] if name and name[0] else 'Mask from pose'}")
+        self.set_status(f"Saved as {name[0] if name and name[0] else 'Mask from pose'}")
 
 
 # --- entry points -----------------------------------------------------------------------------

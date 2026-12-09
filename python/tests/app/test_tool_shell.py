@@ -258,3 +258,30 @@ def test_a_field_left_unchanged_keeps_the_exact_range(qapp):
     strip.range_changed.connect(lambda a, b: got.append((a, b)))
     strip.start_box.editingFinished.emit()
     assert got == [(252.9083, 305.8831)] and strip.start_box.decimals() == 3
+
+
+def test_range_choice_follows_the_range_and_a_pick_sets_it(qapp):
+    from app.ui.tool_shell import TimeStrip
+
+    strip = TimeStrip()
+    strip.set_limits(0, 100)
+    strip.set_range(10, 20)
+    seen = []
+    strip.range_changed.connect(lambda a, b: seen.append((a, b)))
+    strip.set_choices([("one", (10.0, 20.0), True), ("two", (30.0, 40.0), True), ("none", (50.0, 60.0), False)])
+    assert [strip.choice.itemText(i) for i in range(strip.choice.count())] == ["one", "two", "none", "Custom"]
+    assert strip.choice.currentText() == "one"
+    strip.choice.activated.emit(1)
+    assert strip.range == (30.0, 40.0) and seen == [(30.0, 40.0)] and strip.choice.currentText() == "two"
+    strip.set_range(31, 40)
+    assert strip.choice.currentText() == "Custom"
+    strip.set_range(10, 20)
+    assert strip.choice.currentText() == "one"
+
+
+def test_status_error_is_red_and_cleared_by_the_next_text(qapp):
+    w = make_demo(qapp)
+    w.set_status("Run is off: tick a camera.", error=True)
+    assert w.status.error and w.status.text() == "Run is off: tick a camera."
+    w.set_status("Ready")
+    assert not w.status.error

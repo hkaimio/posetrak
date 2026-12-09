@@ -208,8 +208,12 @@ class DotCheckWorker(QThread):
     working = Signal(str, str, float)   # camera, what ("frame", "check", "background"), share done or -1; what "" ends
 
     def __init__(self, session_path: str, capture_id: str, sync_id: str, start: float, end: float,
-                 cameras: list[str], options: dict | None = None, run_id: str | None = None) -> None:
+                 cameras: list[str], options: dict | None = None, run_id: str | None = None,
+                 detect: bool = True) -> None:
+        """With *detect* False the worker only supplies frames (a picture without blobs, no background): the frame
+        source of the windows that show cameras but detect nothing."""
         super().__init__()
+        self._detect = detect
         self._args = (session_path, capture_id, sync_id, start, end, cameras, options, run_id)
         self._requests: queue.Queue = queue.Queue()
         self._frames: dict[str, tuple[int, np.ndarray]] = {}
@@ -299,7 +303,7 @@ class DotCheckWorker(QThread):
             if self._superseded():
                 return
             self._check(checker, label, time_s, generation, wait_for_background=False)
-        missing = [label for label in cameras if checker.needs_background(label)]
+        missing = [label for label in cameras if self._detect and checker.needs_background(label)]
         if missing and not self._superseded():
             for label in missing:
                 self.working.emit(label, "background", 0.0)
@@ -313,7 +317,7 @@ class DotCheckWorker(QThread):
                wait_for_background: bool = True) -> None:
         self.working.emit(label, "frame", -1.0)
         frame = checker.frame_number(label, time_s)
-        has_background = not checker.needs_background(label)
+        has_background = not self._detect or not checker.needs_background(label)
         key = (frame, self._version, has_background)
         held = self._results.get(label)
         if held is not None and held[0] == key:                  # the same frame under the same values
@@ -322,7 +326,10 @@ class DotCheckWorker(QThread):
         self.working.emit(label, "check", -1.0)
         held_frame = self._frames.get(label)
         img = held_frame[1] if held_frame and held_frame[0] == frame else None
-        img, accepted, rejected = checker.detect(label, frame, img, wait_for_background)
+        if self._detect:
+            img, accepted, rejected = checker.detect(label, frame, img, wait_for_background)
+        else:
+            img, accepted, rejected = (checker.read(label, frame) if img is None else img), [], []
         self._frames[label] = (frame, img)
         height, width = img.shape[:2]
         with step_log.step(label, "picture"):
@@ -331,7 +338,8 @@ class DotCheckWorker(QThread):
                 shown = shown.scaledToWidth(PICTURE_WIDTH, Qt.SmoothTransformation)
         picture = {
             "label": label, "frame": frame, "time": time_s, "size": (width, height), "image": shown.copy(),
-            "generation": generation, "background": has_background or not checker.config.uses_background(),
+            "generation": generation,
+            "background": has_background or not self._detect or not checker.config.uses_background(),
             "accepted": [(b.cx, b.cy, b.area) for b in accepted],
             "rejected": [(b.cx, b.cy, b.reason, b.value) for b in rejected]}
         self._results[label] = ((frame, self._version, picture["background"]), picture)
@@ -385,6 +393,8 @@ class CarryPanel(QWidget):
     stored before Keep."""
 
     finished = Signal(str)                      # the status line to leave behind
+    working = Signal(str)                       # Keep was pressed: what is being stored; the host closes the dialog
+    store_failed = Signal(str)                  # storing failed (the controls are enabled again); why
     show_tracklet = Signal(str, int, int)       # camera id, tracklet id of the new run, video frame
 
     def __init__(self, session_path: str, trial_id: str, new_run: str, runs: list, parent: QWidget | None = None) -> None:
@@ -432,7 +442,7 @@ class CarryPanel(QWidget):
         self.source.currentIndexChanged.connect(lambda _i: self._plan())
         self.show_btn.clicked.connect(lambda: self.scroll.setVisible(not self.scroll.isVisible()))
         self.keep_btn.clicked.connect(lambda: self._start(True))
-        self.skip_btn.clicked.connect(lambda: self.finished.emit(""))
+        self.skip_btn.clicked.connect(self._skip)
         self._plan()
 
     def _start(self, store: bool) -> None:
@@ -440,11 +450,20 @@ class CarryPanel(QWidget):
             return
         for b in (self.show_btn, self.keep_btn):
             b.setEnabled(False)
+        if store:               # nothing may change once the work has started
+            self.skip_btn.setEnabled(False)
+            self.source.setEnabled(False)
+            self.working.emit(f"Keeping your review from {self.source.currentText()}…")
         session_path, trial_id, new_run = self._args
         self._job = CarryJob(session_path, trial_id, self.source.currentData(), new_run, store)
         self._job.done.connect(self._on_stored if store else self._on_planned)
         self._job.failed.connect(self._on_failed)
         self._job.start()
+
+    def _skip(self) -> None:
+        for w in (self.show_btn, self.keep_btn, self.skip_btn, self.source):
+            w.setEnabled(False)
+        self.finished.emit("")
 
     def _plan(self) -> None:
         run = self._runs[self.source.currentData()]
@@ -470,6 +489,9 @@ class CarryPanel(QWidget):
 
     def _on_failed(self, message: str) -> None:
         self.counts.setText(f"Not kept: {message}")
+        self.skip_btn.setEnabled(True)
+        self.source.setEnabled(True)
+        self.store_failed.emit(f"Not kept: {message}")
 
     def _open_row(self, index: str) -> None:
         c = self._checks[int(index)]

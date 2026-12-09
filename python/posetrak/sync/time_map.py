@@ -4,7 +4,6 @@
 
 from bisect import bisect_left, bisect_right
 from dataclasses import replace
-from fractions import Fraction
 import json
 from types import MappingProxyType
 from threading import get_ident
@@ -16,6 +15,7 @@ from .values import (
     SupportKind,
     TimeEstimate,
     TimingReason,
+    time_base_fraction,
 )
 from .parser import parse, policy_value
 from .wire import (
@@ -121,7 +121,7 @@ class TimeMap:
             return None
         if address.pts is not None and (
             address.time_base is None
-            or address.pts * Fraction(address.time_base) != row.exact_seconds
+            or address.pts * time_base_fraction(address.time_base) != row.exact_seconds
         ):
             return None
         return self.address(address.video_id, ordinal)
@@ -289,6 +289,69 @@ class TimeMap:
             integration_interval_s=integration,
         )
 
+    def _frame_table(self, video_id, policy):
+        """``(times, index -> estimate)`` of each monotonic run of frame times, without an image location.
+
+        A frame has a time exactly when it is in a support interval, which names its clock model, so only the
+        chosen frame's estimate is built.
+        """
+        video = self._videos[video_id]
+        models = {m.id: m for m in video.models}
+        frames = video.ledger.frames
+        runs = []  # [first ordinal, times, reference of the last frame, its pts domain]
+        for interval in video.intervals:
+            model = models[interval.model_id]
+            first = interval.first_frame
+            times = [model.time(row) for row in frames[first:interval.end_frame]]
+            ref = model.reference
+            reference = ref.id, ref.kind, ref.location, ref.calibration_status
+            domain = frames[first].pts_segment
+            if runs:
+                start, joined, previous_reference, previous_domain = runs[-1]
+                if (start + len(joined) == first and previous_domain == domain
+                        and previous_reference == reference and times[0] > joined[-1]):
+                    joined.extend(times)
+                    continue
+            runs.append([first, times, reference, domain])
+        return tuple(
+            (times, lambda i, first=first: self.time_for_frame(self.address(video_id, first + i), policy=policy))
+            for first, times, _, _ in runs
+        )
+
+    def _observation_table(self, video_id, reference, policy):
+        """As :meth:`_frame_table` for the times at an image location, which readout calibration can refuse."""
+        tables = []
+        for interval in self._videos[video_id].intervals:
+            estimates = []
+            for ordinal in range(interval.first_frame, interval.end_frame):
+                estimate = self.time_for_observation(self.address(video_id, ordinal), reference, policy=policy)
+                if estimate.usable:
+                    estimates.append(estimate)
+            times = [e.time_s for e in estimates]
+            if estimates and tables and tables[-1][1]:
+                previous = tables[-1][1][-1]
+                current = estimates[0]
+                same_reference = all(
+                    getattr(previous, key) == getattr(current, key)
+                    for key in (
+                        "reference_id",
+                        "reference_kind",
+                        "reference_location",
+                        "calibration_status",
+                    )
+                )
+                if (
+                    previous.frame_address.ordinal + 1 == current.frame_address.ordinal
+                    and previous.frame_address.pts_segment == current.frame_address.pts_segment
+                    and same_reference
+                    and current.time_s > previous.time_s
+                ):
+                    tables[-1][0].extend(times)
+                    tables[-1][1].extend(estimates)
+                    continue
+            tables.append((times, estimates))
+        return tuple((times, estimates.__getitem__) for times, estimates in tables)
+
     def frame_at_time(
         self, video_id, shared_time, *, selection=SelectionMode.NEAREST, reference=None, policy=None
     ):
@@ -306,48 +369,14 @@ class TimeMap:
         if key not in self._inverse_cache:
             if len(self._inverse_cache) >= 8:
                 self._inverse_cache.pop(next(iter(self._inverse_cache)))
-            tables = []
-            for interval in video.intervals:
-                estimates = []
-                for ordinal in range(interval.first_frame, interval.end_frame):
-                    address = self.address(video_id, ordinal)
-                    estimate = (
-                        self.time_for_observation(address, reference, policy=policy)
-                        if reference
-                        else self.time_for_frame(address, policy=policy)
-                    )
-                    if estimate.usable:
-                        estimates.append(estimate)
-                times = [e.time_s for e in estimates]
-                if estimates and tables and tables[-1][1]:
-                    previous = tables[-1][1][-1]
-                    current = estimates[0]
-                    same_reference = all(
-                        getattr(previous, key) == getattr(current, key)
-                        for key in (
-                            "reference_id",
-                            "reference_kind",
-                            "reference_location",
-                            "calibration_status",
-                        )
-                    )
-                    if (
-                        previous.frame_address.ordinal + 1 == current.frame_address.ordinal
-                        and previous.frame_address.pts_segment == current.frame_address.pts_segment
-                        and same_reference
-                        and current.time_s > previous.time_s
-                    ):
-                        tables[-1][0].extend(times)
-                        tables[-1][1].extend(estimates)
-                        continue
-                tables.append((times, estimates))
-            self._inverse_cache[key] = tuple(
-                (tuple(times), tuple(estimates)) for times, estimates in tables
+            self._inverse_cache[key] = (
+                self._frame_table(video_id, policy) if reference is None
+                else self._observation_table(video_id, reference, policy)
             )
         tables = self._inverse_cache[key]
         candidates = []
-        for times, estimates in tables:
-            if not estimates or not times[0] - 1e-12 <= shared_time <= times[-1] + 1e-12:
+        for times, estimate_at in tables:
+            if not times or not times[0] - 1e-12 <= shared_time <= times[-1] + 1e-12:
                 continue
             before = max(0, bisect_right(times, shared_time + 1e-12) - 1)
             chosen = before
@@ -357,7 +386,7 @@ class TimeMap:
                 and times[before + 1] - shared_time < shared_time - times[before] - 1e-12
             ):
                 chosen += 1
-            candidates.append(estimates[chosen])
+            candidates.append(estimate_at(chosen))
         if len(candidates) != 1:
             return TimeEstimate(
                 False,

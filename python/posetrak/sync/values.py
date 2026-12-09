@@ -5,6 +5,7 @@
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
+from functools import lru_cache
 import json
 import math
 
@@ -95,6 +96,14 @@ class Fields:
         return getattr(self, key, default)
 
 
+_parse_time_base = lru_cache(maxsize=64)(Fraction)
+
+
+def time_base_fraction(value):
+    """``Fraction(value)``; a video has one time base on hundreds of thousands of rows and parsing it is slow."""
+    return _parse_time_base(value) if type(value) is str else Fraction(value)
+
+
 @dataclass(frozen=True, slots=True)
 class NativeFrame(Fields):
     ordinal: int
@@ -104,11 +113,13 @@ class NativeFrame(Fields):
 
     @property
     def exact_seconds(self):
-        return self.pts * Fraction(self.time_base)
+        return self.pts * time_base_fraction(self.time_base)
 
     @property
     def seconds(self):
-        return float(self.exact_seconds)
+        # Integer true division is correctly rounded: the same float as float(exact_seconds).
+        base = time_base_fraction(self.time_base)
+        return self.pts * base.numerator / base.denominator
 
     def to_dict(self):
         return dict(

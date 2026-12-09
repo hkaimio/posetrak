@@ -380,8 +380,9 @@ def counts_text(preview) -> str:
 
 
 class CarryPanel(QWidget):
-    """Replaces the run bar after a run that overlaps an earlier reviewed one: keep that review on the new run's
-    dots? Nothing is stored before Keep."""
+    """The question after a run that overlaps an earlier reviewed one, shown in a small dialog: keep that review on
+    the new run's dots (Keep), start without it (Skip), or list the decisions that need a check (Show)? Nothing is
+    stored before Keep."""
 
     finished = Signal(str)                      # the status line to leave behind
     show_tracklet = Signal(str, int, int)       # camera id, tracklet id of the new run, video frame
@@ -400,7 +401,7 @@ class CarryPanel(QWidget):
         self.source.setVisible(len(runs) > 1)
         self.source.setToolTip("The earlier review to keep")
         self.show_btn, self.keep_btn, self.skip_btn = QPushButton("Show"), QPushButton("Keep"), QPushButton("Skip")
-        self.show_btn.setToolTip("List the decisions to check")
+        self.show_btn.setToolTip("List the decisions that need a check; a click opens the dot view there")
         self.keep_btn.setToolTip("Store the kept decisions on this run")
         self.skip_btn.setToolTip("Leave this run undecided")
         self.counts = QLabel()
@@ -413,15 +414,21 @@ class CarryPanel(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setMaximumHeight(130)
         self.scroll.hide()
-        top = QHBoxLayout()
-        top.addWidget(self.title, 1)
-        for w in (self.source, self.show_btn, self.keep_btn, self.skip_btn):
-            top.addWidget(w)
+        self.title.setWordWrap(True)
+        self.title.setStyleSheet("font-weight: bold;")
+        self.counts.setWordWrap(True)
+        self.counts.setStyleSheet("color: #505050;")
+        self.keep_btn.setDefault(True)
+        buttons = QHBoxLayout()                      # Keep is the default answer, last as in a dialog
+        buttons.addStretch(1)
+        for w in (self.show_btn, self.skip_btn, self.keep_btn):
+            buttons.addWidget(w)
         column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.addLayout(top)
+        column.addWidget(self.title)
+        column.addWidget(self.source)
         column.addWidget(self.counts)
         column.addWidget(self.scroll)
+        column.addLayout(buttons)
         self.source.currentIndexChanged.connect(lambda _i: self._plan())
         self.show_btn.clicked.connect(lambda: self.scroll.setVisible(not self.scroll.isVisible()))
         self.keep_btn.clicked.connect(lambda: self._start(True))

@@ -21,14 +21,14 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QToolButton, QToolTip, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from app.pose.dot_detection import (
     AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan,
 )
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
-from app.ui.tool_shell import ToolWindow
+from app.ui.tool_shell import BAND_COLOURS, Band, ToolWindow
 from posetrak.markers.carry import earlier_runs, uncarried_review
 from posetrak.db.seg_revisions import FrameIdentity, capture_segmentations
 from posetrak.db.sync_repository import resolve_config_id
@@ -149,6 +149,7 @@ class DotDetectionWindow(ToolWindow):
         self._job: DotRunJob | None = None
         self._worker: DotCheckWorker | None = None
         self._carry_panel: CarryPanel | None = None
+        self._carry_dialog: QDialog | None = None
         self._dot_view = None
         self._reconfigure = False
         self._ended_line = False             # the status line still says how the last run ended
@@ -182,9 +183,25 @@ class DotDetectionWindow(ToolWindow):
         super().open_with(t0, t1, t0 if playhead is None else playhead, camera,
                           limits or ((t0, t1) if self._policy() else (0.0, max(end, t1))))
         self._start_worker()
+        self._show_bands()
         self._changed(False)
         self._refresh_attach()
         self._show_estimate()
+
+    def _show_bands(self) -> None:
+        """Name what the capture already has under the time strip: the dots of its complete dot runs and the pose
+        of its tracking runs, so the range can be chosen against them."""
+        from posetrak.markers import coverage
+
+        try:
+            dots = coverage.dot_candidates(self._conn, self._capture_id, self._sync_id)
+            subjects = [r[0] for r in self._conn.execute(
+                "SELECT id FROM capture_subjects WHERE capture_id=? AND deleted=0", (self._capture_id,))]
+            poses = [c for sid in subjects for c in coverage.pose_candidates(self._conn, self._capture_id, sid)]
+        except sqlite3.Error:
+            return
+        bands = [("dots", [sp for c in dots for sp in c.spans]), ("pose", [sp for c in poses for sp in c.spans])]
+        self.time.set_bands([Band(n, coverage.merge(sp), BAND_COLOURS[n]) for n, sp in bands if sp])
 
     def _policy(self) -> bool:
         """Whether the trial's timing is a time map, which holds only inside the trial's range."""
@@ -239,6 +256,7 @@ class DotDetectionWindow(ToolWindow):
     # --- the settings column -------------------------------------------------------------------
 
     def _build_settings(self, conn: sqlite3.Connection) -> None:
+        self.add_group("Detection")
         self.edit = QComboBox()
         self.edit.addItem("All cameras", None)
         for label in self._cameras:
@@ -248,6 +266,7 @@ class DotDetectionWindow(ToolWindow):
         self.fields: dict[str, _Field] = {}
         for spec in FIELDS[:4]:
             self._add_field(spec)
+        self.add_group("Background")
         self.background = QComboBox()
         for key, text, tip in BACKGROUNDS:
             self.background.addItem(text, key)
@@ -266,6 +285,7 @@ class DotDetectionWindow(ToolWindow):
         self.mask.currentIndexChanged.connect(self._background_changed)
         self.settings.addRow("Mask", self.mask)
         self._add_field(FIELDS[6])
+        self.add_group("Cameras")
         self.use = {}
         holder = QWidget()
         column = QVBoxLayout(holder)
@@ -547,7 +567,10 @@ class DotDetectionWindow(ToolWindow):
 
     def _show_estimate(self) -> None:
         if not self._running() and not self._blocked and not self._ended_line:
-            self._status(self._estimate_text())
+            estimate = self._estimate_text()
+            start, end = self.time.range
+            self._status(f"Ready: Run detects dots in {len(self.cameras())} cameras over {start:g}–{end:g} s"
+                         f" · {estimate}" if estimate else "")
 
     def _refresh_attach(self) -> None:
         """The line before Run that says where the dots go, for the range and the timing."""
@@ -677,14 +700,19 @@ class DotDetectionWindow(ToolWindow):
         panel = self._carry_panel = CarryPanel(self._session_path, self._trial_id, run_id, earlier)
         panel.finished.connect(self._end_carry)
         panel.show_tracklet.connect(lambda cam, tid, frame: self._show_tracklet(run_id, cam, tid, frame))
-        self.layout().insertWidget(1, panel)
-        self.run_bar.hide()
+        dialog = self._carry_dialog = QDialog(self)
+        dialog.setWindowTitle("Keep your review?")
+        dialog.setMinimumWidth(480)
+        QVBoxLayout(dialog).addWidget(panel)
+        dialog.rejected.connect(lambda: self._end_carry(""))      # closing the dialog is Skip
+        dialog.show()
 
     def _end_carry(self, text: str) -> None:
-        if self._carry_panel is not None:
-            self._carry_panel.deleteLater()
-            self._carry_panel = None
-        self.run_bar.show()
+        dialog, self._carry_dialog = self._carry_dialog, None
+        if dialog is not None:
+            dialog.hide()
+            dialog.deleteLater()
+        self._carry_panel = None
         if text:
             self._status(text)
 

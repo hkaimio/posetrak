@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSizePolicy,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -38,6 +39,8 @@ from app.ui.timeline_nav import ruler_ticks
 
 LAYOUTS = ("one", "one + thumbnails", "grid")
 THUMB_HEIGHT_FRACTION = 0.2         # the thumbnail row's share of the pane height
+BAND_COLOURS = {"dots": "#40b070", "pose": "#5090d0", "mask": "#c08040"}     # by what the band shows
+SIDE_WIDTH = 340                    # the settings column
 PROGRESS_MIN_SHARE = 0.05           # "left" is shown once this share of the work is done
 
 
@@ -130,6 +133,35 @@ class Band:
     colour: str = "#5090d0"
 
 
+class ElidedLabel(QLabel):
+    """A one-line label that shortens its text with an ellipsis to the width it is given instead of widening the
+    window. :meth:`text` is the whole text; the tooltip is the one set, else the whole text where it is cut."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__(text)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(24, super().sizeHint().height())
+
+    def sizeHint(self) -> QSize:
+        return QSize(120, super().sizeHint().height())
+
+    def _shown(self) -> str:
+        return QFontMetrics(self.font()).elidedText(self.text(), Qt.ElideRight, max(self.width() - 2 * self.margin(), 1))
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setPen(self.palette().windowText().color())
+        p.drawText(self.contentsRect(), int(self.alignment()) | Qt.AlignVCenter, self._shown())
+
+    def event(self, e) -> bool:
+        if e.type() == QEvent.ToolTip and not self.toolTip() and self._shown() != self.text():
+            QToolTip.showText(e.globalPos(), self.text(), self)
+            return True
+        return super().event(e)
+
+
 class ProgressLine(QLabel):
     """``1:42 elapsed · about 1:10 left``, ticking every second while running."""
 
@@ -215,7 +247,7 @@ class TimeStrip(QWidget):
 
     range_changed = Signal(float, float)
     playhead_moved = Signal(float)
-    ROW_H = 8
+    ROW_H = 14
     RULER_H = 16
 
     def __init__(self) -> None:
@@ -226,7 +258,7 @@ class TimeStrip(QWidget):
         self.bands: list[Band] = []
         self.start_box, self.end_box = QDoubleSpinBox(), QDoubleSpinBox()
         for box in (self.start_box, self.end_box):
-            box.setDecimals(6)
+            box.setDecimals(3)
             box.setSuffix(" s")
             box.setMaximum(1e9)
             box.editingFinished.connect(self._typed)
@@ -258,11 +290,14 @@ class TimeStrip(QWidget):
 
     def set_bands(self, bands: list[Band]) -> None:
         self.bands = list(bands)
-        self.canvas.setFixedHeight(self.RULER_H + self.ROW_H * max(len(bands), 1) + 4)
+        self.canvas.setFixedHeight(self.RULER_H + self.ROW_H * max(len(bands), 1) + 2)
         self.canvas.update()
 
     def _typed(self) -> None:
-        a, b = sorted((self.start_box.value(), self.end_box.value()))
+        # a box still showing the rounded current value keeps the exact one (focus leaving a field must not round it)
+        a, b = (old if abs(box.value() - old) < 0.0005 else box.value()
+                for box, old in ((self.start_box, self.range[0]), (self.end_box, self.range[1])))
+        a, b = sorted((a, b))
         self.set_range(a, b, emit=True)
 
 
@@ -273,7 +308,7 @@ class _StripCanvas(QWidget):
         self._drag: int | None = None            # the range line being dragged: 0 start, 1 end
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setFixedHeight(TimeStrip.RULER_H + TimeStrip.ROW_H + 4)
+        self.setFixedHeight(TimeStrip.RULER_H + TimeStrip.ROW_H + 2)
 
     def _t(self, x: float) -> float:
         t0, t1 = self.strip.limits
@@ -321,9 +356,24 @@ class _StripCanvas(QWidget):
                 x = (t - t0) * px
                 p.drawLine(int(x), 0, int(x), 6)
                 p.drawText(int(x) + 3, 13, f"{t:g}")
+        for row in range(len(s.bands)):         # a faint track under every band, so a gap reads as a gap
+            p.fillRect(QRectF(0, s.RULER_H + row * s.ROW_H, self.width(), s.ROW_H - 1), QColor("#262626"))
         for rect, band in band_rects(s.bands, t0, t1, self.width(), s.ROW_H):
-            p.fillRect(rect.translated(0, s.RULER_H), QColor(band.colour))
+            p.fillRect(rect.translated(0, s.RULER_H).adjusted(0, 0, 0, -1), QColor(band.colour))
         a, b = ((s.range[0] - t0) * px, (s.range[1] - t0) * px)
+        shade = QColor(0, 0, 0, 140)             # outside the chosen range is dimmed, the range itself stays bright
+        p.fillRect(QRectF(0, 0, max(a, 0), self.height()), shade)
+        p.fillRect(QRectF(b, 0, max(self.width() - b, 0), self.height()), shade)
+        font = p.font()
+        font.setPointSizeF(max(font.pointSizeF() - 1, 7))
+        p.setFont(font)
+        for row, band in enumerate(s.bands):     # the band's name on it, on a dark chip, in the band's colour
+            text = f"{band.name}  "
+            w = p.fontMetrics().horizontalAdvance(text) + 8
+            chip = QRectF(2, s.RULER_H + row * s.ROW_H, w, s.ROW_H - 1)
+            p.fillRect(chip, QColor(0, 0, 0, 200))
+            p.setPen(QColor(band.colour).lighter(150))
+            p.drawText(chip.adjusted(4, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, band.name)
         p.setPen(QPen(QColor("#ffe040"), 2))
         p.drawLine(int(a), 0, int(a), self.height())
         p.drawLine(int(b), 0, int(b), self.height())
@@ -580,9 +630,15 @@ class ToolWindow(QWidget):
         super().__init__(parent, Qt.Window)
         self.setWindowTitle(title)
         self.settings = QFormLayout()
+        self.settings.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.settings.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        self.settings.setRowWrapPolicy(QFormLayout.DontWrapRows)
+        self.settings.setHorizontalSpacing(10)
+        self.settings.setVerticalSpacing(6)
+        self.settings.setContentsMargins(0, 0, 8, 0)
         side = QWidget()
         side.setLayout(self.settings)
-        side.setFixedWidth(300)
+        side.setFixedWidth(SIDE_WIDTH)
         self.side = side
         self.layout_buttons = {m: QPushButton(m) for m in LAYOUTS}
         self.camera_label = QLabel()
@@ -597,7 +653,9 @@ class ToolWindow(QWidget):
         self.stage = CameraStage()
         self.why = QLabel()
         self.time = TimeStrip()
-        self.status = QLabel()
+        self.status = ElidedLabel()
+        self.status.setMinimumHeight(24)
+        self.status.setStyleSheet("padding: 2px 6px; background: #f4f4f4; border: 1px solid #d8d8d8; border-radius: 3px;")
         self.progress = ProgressLine()
         self.run_button, self.close_button = QPushButton("Run"), QPushButton("Close")
         self.run_button.clicked.connect(self.run_requested)
@@ -624,6 +682,14 @@ class ToolWindow(QWidget):
         root.addWidget(self.run_bar)
         self.set_layout(LAYOUTS[1])
         self.resize(1200, 760)
+
+    def add_group(self, title: str) -> None:
+        """A heading row in the settings column: a bold title over a thin rule, with room above (not the first)."""
+        head = QLabel(title)
+        head.setStyleSheet("font-weight: bold; color: #404040; border-bottom: 1px solid #c8c8c8; padding-bottom: 1px;")
+        if self.settings.rowCount():
+            head.setContentsMargins(0, 8, 0, 0)
+        self.settings.addRow(head)
 
     def _leave_fields(self) -> None:
         """Watch the fields: Enter and Escape in one, and a click on the time strip, give the keyboard back to the

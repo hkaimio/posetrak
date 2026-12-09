@@ -53,7 +53,7 @@ def world(session):  # noqa: F811
 
 
 def _rows(base_offset):
-    return [placements.Row("p", "bone", base_offset, source="fitted", n_samples=10, n_windows=2),
+    return [placements.Row("p", "bone", base_offset, source="fitted", n_samples=10, n_windows=2, spread_m=0.004),
             placements.Row("q", "bone", (0.0, 0.0, 0.1), source="fitted", locked=True)]
 
 
@@ -66,18 +66,19 @@ def test_window_chooses_what_covers_the_range_and_offers_no_change_for_one_run(w
     assert "dots-full" in w.dots_line.label.toolTip() and "dots-full" not in w.dots_line.label.text()
     assert w.mask_line.value == "seg1" and not w.mask_line.button.isHidden()
     assert [c.property("module") for c in w.parts] == ["arm", "head", "leg", "torso"]
-    assert w.run_button.isEnabled() and w.status.text() == ""
-    assert [b.name for b in w.time.bands] == ["dots", "pose"]
+    assert w.run_button.isEnabled() and w.status.text().startswith("Ready: Run fits arm, head, leg, torso of Ann")
+    assert [b.name for b in w.time.bands] == ["dots", "pose", "mask"]
+    assert not w.plan.isHidden()      # the centre says what Run will do before a run
+    assert "Dots 2" in w.plan.text() and "111–219 s" in w.plan.text()
 
 
 def test_a_range_not_covered_blocks_run_and_offers_the_covered_part(world, qapp):
     conn, _, path = world
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(90, 120), dot_run="dots-part")
-    assert not w.run_button.isEnabled() and w.status.text() == "Dots cover none of it of this range" \
-        or w.status.text().startswith("Dots cover")
+    assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: dots cover")
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(95, 230))
     assert w.dots_line.value == "dots-full"
-    assert not w.run_button.isEnabled() and w.status.text() == "Dots cover 100–220 s of this range"
+    assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: dots cover 100–220 s of this range.")
     assert w.use_button.text() == "Use 100–220 s"
     w.use_button.click()
     assert w.time.range == (100, 220) and w.run_button.isEnabled() and w.use_button.isHidden()
@@ -86,7 +87,7 @@ def test_a_range_not_covered_blocks_run_and_offers_the_covered_part(world, qapp)
 def test_a_subject_without_parts_or_poses_says_so(world, qapp):
     conn, _, path = world
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="thing", time_range=(111, 219))
-    assert not w.run_button.isEnabled() and w.status.text() == "stick has no tracking run"
+    assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: stick has no tracking run")
     row(conn, "capture_subjects", id="thing", capture_id="capture", kind="object", label=2, name="stick", deleted=0) \
         if False else None
     assert not w.parts
@@ -112,6 +113,9 @@ def test_window_runs_the_command_function_and_names_the_set(world, qapp, monkeyp
     assert seen["kw"]["parent_set"] is None and seen["kw"]["include_locked"] is False
     assert w.status.text() == "Saved as Ann placements 1 · now in use"
     assert w.table.rowCount() == 2 and w.table.horizontalHeaderItem(0).text() == "Slot"
+    headers = [w.table.horizontalHeaderItem(i).text() for i in range(w.table.columnCount())]
+    assert "Cameras" not in headers and "RMS (px)" not in headers      # the window calibration never fills them
+    assert "Spread (mm)" in headers and w.table.item(0, headers.index("Spread (mm)")).text() == "4.0" and not w.table.isHidden() and w.plan.isHidden()
     assert w.run_button.text() == "Run" and w.run_button.isEnabled()
     assert conn.execute("SELECT default_skeleton_id FROM capture_persons WHERE id='person'").fetchone()[0] \
         == placements.load_set(conn, w.set_id)[0].skeleton_id
@@ -184,6 +188,6 @@ def test_mask_window_hands_pairs_to_seg_from_pose(world, qapp, monkeypatch):
 def test_mask_window_blocks_a_range_the_pose_does_not_cover(world, qapp):
     conn, _, path = world
     w = windows.MaskWindow(conn, path, "capture", subject_id="person", time_range=(90, 230))
-    assert not w.run_button.isEnabled() and w.status.text() == "Pose of Ann covers 100–220 s of this range"
+    assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: pose of Ann covers 100–220 s of this range.")
     w.use_button.click()
     assert w.run_button.isEnabled()

@@ -607,7 +607,9 @@ def result_rows(conn: sqlite3.Connection, set_id: str) -> list[dict]:
 
     Keys: ``slot``, ``bone``, ``source``, ``state`` (``locked``, ``rejected``, ``accepted``, ``new`` for a
     fitted row not in the parent, else ``""``), ``samples``, ``windows``, ``cameras``, ``rms_px``
-    (None where the row does not record them), ``move_mm`` (None without a parent row of that slot on the
+    (None where the row does not record them), ``spread_mm`` (the window calibration's quality measure: RMS
+    distance of the marker's track from its mean in the bone's frame; None for rows not fitted that way),
+    ``move_mm`` (None without a parent row of that slot on the
     same bone; ``"bone"`` when the slot changed bone) and ``confidence``.
     """
     from posetrak.markers import placements
@@ -624,5 +626,5 @@ def result_rows(conn: sqlite3.Connection, set_id: str) -> list[dict]:
         state = "locked" if r.locked else r.review or ("new" if head.parent_id and old is None else "")
         out.append({"slot": r.marker_name, "bone": r.parent_joint, "source": r.source, "state": state,
                     "samples": r.n_samples, "windows": r.n_windows, "cameras": r.n_cameras, "rms_px": r.rms_px,
-                    "move_mm": move, "confidence": r.confidence})
+                    "spread_mm": None if r.spread_m is None else round(1000 * r.spread_m, 1), "move_mm": move, "confidence": r.confidence})
     return out

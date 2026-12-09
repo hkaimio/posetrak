@@ -158,10 +158,10 @@ def test_time_strip_range_fields_are_exact(qapp):
     strip = ts.TimeStrip()
     got = []
     strip.range_changed.connect(lambda a, b: got.append((a, b)))
-    strip.start_box.setValue(262.123456)
+    strip.start_box.setValue(262.123)
     strip.end_box.setValue(272.5)
     strip.end_box.editingFinished.emit()
-    assert got == [(262.123456, 272.5)]
+    assert got == [(262.123, 272.5)]
 
 
 def _strip_with_range(qapp):
@@ -249,3 +249,12 @@ def test_demo_screens_render_offscreen(qapp, tmp_path):
         qapp.processEvents()
         assert w.grab().save(str(tmp_path / f"{mode.replace(' + ', '-')}.png"))
     w.close()
+
+
+def test_a_field_left_unchanged_keeps_the_exact_range(qapp):
+    strip = ts.TimeStrip()
+    strip.set_range(252.9083, 305.8831)
+    got = []
+    strip.range_changed.connect(lambda a, b: got.append((a, b)))
+    strip.start_box.editingFinished.emit()
+    assert got == [(252.9083, 305.8831)] and strip.start_box.decimals() == 3

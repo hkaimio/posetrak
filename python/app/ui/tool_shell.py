@@ -258,7 +258,7 @@ class TimeStrip(QWidget):
         self.bands: list[Band] = []
         self.start_box, self.end_box = QDoubleSpinBox(), QDoubleSpinBox()
         for box in (self.start_box, self.end_box):
-            box.setDecimals(6)
+            box.setDecimals(3)
             box.setSuffix(" s")
             box.setMaximum(1e9)
             box.editingFinished.connect(self._typed)
@@ -294,7 +294,10 @@ class TimeStrip(QWidget):
         self.canvas.update()
 
     def _typed(self) -> None:
-        a, b = sorted((self.start_box.value(), self.end_box.value()))
+        # a box still showing the rounded current value keeps the exact one (focus leaving a field must not round it)
+        a, b = (old if abs(box.value() - old) < 0.0005 else box.value()
+                for box, old in ((self.start_box, self.range[0]), (self.end_box, self.range[1])))
+        a, b = sorted((a, b))
         self.set_range(a, b, emit=True)
 
 

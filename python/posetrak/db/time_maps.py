@@ -91,6 +91,12 @@ def import_time_map_result(session, capture_id, document, *, video_assignments=N
                 return old_id, True
     config_id = generate_id()
     # A savepoint composes with caller transactions and rolls back every row on failure.
+    # Outside a caller transaction the write lock is taken first: in WAL mode a reader that
+    # tries to write after another connection (the video hash job, the CLI) has committed
+    # fails at once with "database is locked", whatever the busy timeout.
+    own_transaction = not session.in_transaction
+    if own_transaction:
+        session.execute("BEGIN IMMEDIATE")
     session.execute("SAVEPOINT import_time_map")
     try:
         session.execute("INSERT INTO sync_configs(id,shot_id,created_by,notes,format,name) VALUES (?,?,?,?,?,?)",
@@ -115,9 +121,13 @@ def import_time_map_result(session, capture_id, document, *, video_assignments=N
                 session.execute("INSERT INTO sync_time_intervals VALUES (?,?,?,?,?,?,?,?)", (config_id, video_id, ordinal,
                     interval["first_frame"], interval["end_frame"], interval.get("model_id"), interval["support_kind"], encoded(encode_interval(interval))))
         session.execute("RELEASE import_time_map")
+        if own_transaction:
+            session.commit()
     except BaseException:
         session.execute("ROLLBACK TO import_time_map")
         session.execute("RELEASE import_time_map")
+        if own_transaction:
+            session.rollback()
         raise
     return config_id, False
 

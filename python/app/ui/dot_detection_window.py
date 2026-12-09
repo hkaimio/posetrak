@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from app.pose.dot_detection import (
     AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan,
 )
+from app.ui.tool_frames import ToolFrames
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
 from app.ui.tool_shell import BAND_COLOURS, Band, ToolWindow
 from posetrak.markers.carry import earlier_runs, uncarried_review
@@ -148,6 +149,9 @@ class DotDetectionWindow(ToolWindow):
         self._hover_asked = 0
         self._job: DotRunJob | None = None
         self._worker: DotCheckWorker | None = None
+        self.frames = ToolFrames(session_path, self._capture_id, self)      # the plain pictures: the dot view's service
+        self.frames.picture.connect(self._on_plain)
+        self.frames.failed.connect(self._on_plain_failed)
         self._carry_panel: CarryPanel | None = None
         self._carry_dialog: QDialog | None = None
         self._dot_view = None
@@ -181,8 +185,8 @@ class DotDetectionWindow(ToolWindow):
         end = max((r[0] or 0.0) / (r[1] or 30.0) for r in self._conn.execute(
             "SELECT last_video_frame, actual_fps FROM capture_videos WHERE shot_id = ?", (self._capture_id,))) \
             if self._cameras else t1
-        super().open_with(t0, t1, t0 if playhead is None else playhead, camera,
-                          limits or ((t0, t1) if self._policy() else (0.0, max(end, t1))))
+        super().open_with(t0, t1, t0 if playhead is None else playhead, camera, limits or (0.0, max(end, t1)))
+        self.frames.use(self._sync_id)
         self._start_worker()
         self._show_bands()
         self._show_trials()
@@ -210,9 +214,11 @@ class DotDetectionWindow(ToolWindow):
         window on one lists that trial alone."""
         rows = self._conn.execute("SELECT id, name, time_start_s, time_end_s FROM trials WHERE capture_id=?"
                                   " ORDER BY time_start_s", (self._capture_id,)).fetchall()
-        self.time.set_choices([(r["name"] or "trial", (r["time_start_s"], r["time_end_s"]), True) for r in rows
-                               if r["time_start_s"] is not None and r["time_end_s"] is not None
-                               and (not self._policy() or r["id"] == self._trial_id)])
+        rows = [r for r in rows if r["time_start_s"] is not None and r["time_end_s"] is not None]
+        self.time.set_marks([(r["name"] or "trial", r["time_start_s"], r["time_end_s"]) for r in rows])
+        self.time.set_choices([(f"{r['name'] or 'trial'} {r['time_start_s']:g}–{r['time_end_s']:g} s",
+                                (r["time_start_s"], r["time_end_s"]), True) for r in rows
+                               if not self._policy() or r["id"] == self._trial_id])
 
     def _policy(self) -> bool:
         """Whether the trial's timing is a time map, which holds only inside the trial's range."""
@@ -251,6 +257,7 @@ class DotDetectionWindow(ToolWindow):
         self.timing_button.hide()
         self._status("")
         self.run_button.setEnabled(not self._blocked)
+        self.frames.use(self._sync_id)
         self._check_timer.start()
 
     def _status(self, text: str, error: bool = False) -> None:
@@ -430,6 +437,7 @@ class DotDetectionWindow(ToolWindow):
             view.dimmed = view.image is not None
             view.set_busy("Checking…" if view.image is not None else "Loading frame…")
         self._check_timer.start()
+        self.frames.show(self.time.playhead, self._order())
         if settings:
             self._show_estimate()
             self._refresh_attach()
@@ -450,6 +458,22 @@ class DotDetectionWindow(ToolWindow):
             self._worker.configure(start, end, self.cameras(), self.options())
         self._generation += 1
         self._worker.check(self.time.playhead, self._order(), self._generation)
+
+    def _on_plain(self, label: str, frame: int, image) -> None:
+        """The plain picture of a frame, from the frame service, until the check of that frame arrives. A check
+        already shown for the same frame stays."""
+        view = self.stage.views.get(label)
+        held = self._pictures.get(label)
+        if view is None or (held is not None and held["frame"] == frame):
+            return
+        self._pictures.pop(label, None)
+        view.overlay = None
+        view.dimmed = True
+        view.set_busy("Checking…")
+        self.stage.set_image(label, image, False)
+
+    def _on_plain_failed(self, _label: str, message: str) -> None:
+        self.say(message.splitlines()[0][:120])
 
     def _on_picture(self, result: dict) -> None:
         if result["generation"] < self._generation:
@@ -569,11 +593,11 @@ class DotDetectionWindow(ToolWindow):
         """Why Run is off and what to do, or an empty text."""
         start, end = self.time.range
         if not self.cameras():
-            return "Run is off: no camera is ticked. Tick at least one camera."
+            return "No camera is selected."
         if end <= start:
-            return "Run is off: the range ends before it starts. Drag its handles or type the times."
+            return "The range ends before it starts. Drag its handles or type the times."
         if self._policy() and not (self._trial_range[0] <= start and end <= self._trial_range[1]):
-            return "Run is off: the range is outside the trial. Choose the trial, or a range inside it."
+            return "The range is outside the trial. Choose the trial, or a range inside it."
         return ""
 
     def _show_ready(self, busy: str = "") -> None:
@@ -788,6 +812,7 @@ class DotDetectionWindow(ToolWindow):
             self._job.cancel()          # the thread must finish before the window goes
             e.ignore()
             return
+        self.frames.close()
         if self._worker is not None:
             self._worker.stop()
             self._worker = None

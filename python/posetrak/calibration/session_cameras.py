@@ -178,15 +178,19 @@ def load_run_timing(conn: sqlite3.Connection, detection_run_id: str):
     ValueError
         If the run does not exist.
     """
-    from posetrak.db.sync_repository import POLICY, SyncConfigRepository
-    from posetrak.sync.policy_frames import PolicyFrames
-
     row = conn.execute(
         "SELECT shot_id, sync_config_id FROM detection_runs WHERE id = ?", (detection_run_id,)
     ).fetchone()
     if row is None:
         raise ValueError(f"no detection_runs row with id {detection_run_id!r}")
-    shot_id, sync_id = row[0], row[1]
+    return load_timing(conn, row[0], row[1])
+
+
+def load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
+    """The timing of a capture's configuration *sync_id*, as :func:`load_run_timing` returns it for a run made on it."""
+    from posetrak.db.sync_repository import POLICY, SyncConfigRepository
+    from posetrak.sync.policy_frames import PolicyFrames
+
     repository = SyncConfigRepository(conn)
     if repository._header(sync_id)[1] != POLICY:
         return load_sync_table(conn, shot_id, sync_id)

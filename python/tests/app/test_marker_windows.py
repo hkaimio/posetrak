@@ -28,6 +28,26 @@ def _pose(conn, run, first_s, last_s, **fields):
             tracking_lost=0)
 
 
+class NoFrames:
+    """``ToolFrames`` that shows nothing: the windows' own tests need no decoding."""
+
+    def __new__(cls, *args):
+        from PySide6.QtCore import QObject, Signal
+
+        class Quiet(QObject):
+            picture, failed = Signal(str, int, object), Signal(str, str)
+
+            def use(self, sync_id): pass
+            def show(self, t, labels): pass
+            def close(self): pass
+        return Quiet()
+
+
+@pytest.fixture(autouse=True)
+def no_decoding(monkeypatch):
+    monkeypatch.setattr(windows, "ToolFrames", NoFrames)
+
+
 @pytest.fixture
 def world(session):  # noqa: F811
     conn, base, path = session
@@ -75,10 +95,10 @@ def test_window_chooses_what_covers_the_range_and_offers_no_change_for_one_run(w
 def test_a_range_not_covered_blocks_run_and_offers_the_covered_part(world, qapp):
     conn, _, path = world
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(90, 120), dot_run="dots-part")
-    assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: dots cover")
+    assert not w.run_button.isEnabled() and w.status.text() == "Dots data is not available for the selected time range."
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(95, 230))
     assert w.dots_line.value == "dots-full"
-    assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: dots cover 100–220 s of this range.")
+    assert not w.run_button.isEnabled() and w.status.text() == "Dots and pose data cover only part of the selected time range."
     assert w.use_button.text() == "Use 100–220 s"
     w.use_button.click()
     assert w.time.range == (100, 220) and w.run_button.isEnabled() and w.use_button.isHidden()
@@ -87,7 +107,7 @@ def test_a_range_not_covered_blocks_run_and_offers_the_covered_part(world, qapp)
 def test_a_subject_without_parts_or_poses_says_so(world, qapp):
     conn, _, path = world
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="thing", time_range=(111, 219))
-    assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: stick has no tracking run")
+    assert not w.run_button.isEnabled() and w.status.text().startswith("stick has no pose data")
     row(conn, "capture_subjects", id="thing", capture_id="capture", kind="object", label=2, name="stick", deleted=0) \
         if False else None
     assert not w.parts
@@ -188,7 +208,7 @@ def test_mask_window_hands_pairs_to_seg_from_pose(world, qapp, monkeypatch):
 def test_mask_window_blocks_a_range_the_pose_does_not_cover(world, qapp):
     conn, _, path = world
     w = windows.MaskWindow(conn, path, "capture", subject_id="person", time_range=(90, 230))
-    assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: pose of Ann covers 100–220 s of this range.")
+    assert not w.run_button.isEnabled() and w.status.text() == "Pose data covers only part of the selected time range."
     w.use_button.click()
     assert w.run_button.isEnabled()
 
@@ -204,8 +224,8 @@ def test_range_choice_lists_trials_clipped_to_what_the_runs_cover(world, qapp):
     _trials(conn)
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
     items = [(w.time.choice.itemText(i), w.time.choice.model().item(i).isEnabled()) for i in range(w.time.choice.count())]
-    assert items == [("trial1 (dots and pose 100–220 s)", True), ("trial2", True),
-                     ("trial3 (no dots or pose data)", False), ("Custom", True)]
+    assert items == [("trial1 90–230 s (dots and pose cover only 100–220 s)", True), ("trial2 120–160 s", True),
+                     ("trial3 300–310 s (no dots or pose data)", False), ("Custom", True)]
     assert w.time.choice.currentText() == "Custom"
     w.time.choice.setCurrentIndex(0)
     w.time.choice.activated.emit(0)
@@ -224,7 +244,7 @@ def test_window_opens_on_the_trial_it_was_opened_from_clipped(world, qapp):
     conn, _, path = world
     _trials(conn)
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", trial_id="t1")
-    assert w.time.range == (100.0, 220.0) and w.time.choice.currentText().startswith("trial1 (")
+    assert w.time.range == (100.0, 220.0) and w.time.choice.currentText().startswith("trial1 90")
     assert w.run_button.isEnabled() and w.status.text() == "Ready"
     w2 = windows.CalibrateWindow(conn, path, "capture", subject_id="person", trial_id="t2", time_range=(125, 130))
     assert w2.time.range == (125.0, 130.0) and w2.time.choice.currentText() == "Custom"      # the dot view's range wins
@@ -233,64 +253,55 @@ def test_window_opens_on_the_trial_it_was_opened_from_clipped(world, qapp):
 def test_errors_are_red_and_the_status_says_it_once(world, qapp):
     conn, _, path = world
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(50, 219))
-    assert not w.run_button.isEnabled() and w.status.error and w.status.text().startswith("Run is off:")
+    assert not w.run_button.isEnabled() and w.status.error and w.status.text() == "Dots and pose data cover only part of the selected time range."
     w.time.set_range(111, 219, emit=True)
     assert w.run_button.isEnabled() and not w.status.error and w.status.text() == "Ready"
 
 
-def test_pictures_follow_the_playhead_and_the_range(world, qapp, monkeypatch):
+def test_pictures_follow_the_playhead_and_the_timing(world, qapp, monkeypatch):
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtGui import QColor, QImage
 
     made = []
 
     class Frames(QObject):
-        picture, failed = Signal(object), Signal(str)
+        picture, failed = Signal(str, int, object), Signal(str, str)
 
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args):
             super().__init__()
-            self.args, self.kwargs, self.checks, self.configured, self.stopped = args, kwargs, [], [], False
+            self.args, self.timings, self.shown, self.closed = args, [], [], False
             made.append(self)
 
-        def start(self):
-            pass
+        def use(self, sync_id):
+            self.timings.append(sync_id)
 
-        def check(self, t, cameras, generation):
-            self.checks.append((t, cameras, generation))
+        def show(self, t, labels):
+            self.shown.append((t, labels))
 
-        def configure(self, *a):
-            self.configured.append(a)
+        def close(self):
+            self.closed = True
 
-        def stop(self):
-            self.stopped = True
-
-    monkeypatch.setattr(windows, "DotCheckWorker", Frames)
+    monkeypatch.setattr(windows, "ToolFrames", Frames)
     conn, _, path = world
     conn.execute("UPDATE detection_runs SET sync_config_id='sync1' WHERE id LIKE 'dots%'")
     conn.commit()
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
-    assert made == []                                   # asked for after the user's action is done
-    qapp.processEvents()
     frames = made[0]
-    assert frames.kwargs["detect"] is False and frames.args[3:6] == (111, 219, ["v1", "v2"])
-    assert frames.checks[-1][0] == 111
+    assert frames.args[1] == "capture" and frames.timings[-1] == "sync1"
+    assert frames.shown[-1] == (111, ["v1", "v2"])
     image = QImage(64, 36, QImage.Format_RGB32)
     image.fill(QColor("#304050"))
-    generation = frames.checks[-1][2]
-    frames.picture.emit({"label": "v1", "image": image, "generation": generation})
-    assert w.stage.views["v1"].image is not None
-    frames.picture.emit({"label": "v2", "image": image, "generation": generation - 1})      # a stale answer
-    assert w.stage.views["v2"].image is None
+    frames.picture.emit("v1", 3, image)
+    assert w.stage.views["v1"].image is not None and w.stage.views["v2"].image is None
     w.time.set_playhead(150.0)
     w.time.playhead_moved.emit(150.0)
-    assert frames.checks[-1][0] == 150.0
+    assert frames.shown[-1][0] == 150.0
     w.time.set_range(120, 200, emit=True)
-    qapp.processEvents()
-    assert frames.configured[-1][:2] == (120, 200) and len(made) == 1       # same worker, decoders kept
-    frames.failed.emit("v1: no frame at 5 s\nmore")
-    assert w.why.text() == "No picture: v1: no frame at 5 s"
+    assert len(made) == 1                                # the same pictures, whatever the range
+    frames.failed.emit("v1", "v1: no frame at 5 s\nmore")
+    assert w.why.text() == "v1: no frame at 5 s"
     w.close()
-    assert frames.stopped
+    assert frames.closed
 
 
 def test_result_table_replaces_the_pictures_and_has_a_way_back(world, qapp):
@@ -313,6 +324,40 @@ def test_mask_window_lists_trials_clipped_to_the_pose_of_the_ticked_subjects(wor
     w = windows.MaskWindow(conn, path, "capture", subject_id="person", trial_id="t1")
     assert w.time.range == (100.0, 220.0) and w.status.text() == "Ready"            # opened on its trial, clipped to the pose
     texts = [w.time.choice.itemText(i) for i in range(w.time.choice.count())]
-    assert texts == ["trial1 (pose 100–220 s)", "trial2", "trial3 (no pose data)", "Custom"]
+    assert texts == ["trial1 90–230 s (pose cover only 100–220 s)", "trial2 120–160 s",
+                     "trial3 300–310 s (no pose data)", "Custom"]
+    assert w.time.marks == [("trial1", 90.0, 230.0), ("trial2", 120.0, 160.0), ("trial3", 300.0, 310.0)]
     next(r for r in w.rows if r[0] == "person")[2].setChecked(False)                                                   # nothing ticked: trials as they are
-    assert w.time.choice.itemText(0) == "trial1"
+    assert w.time.choice.itemText(0) == "trial1 90–230 s"
+
+
+def test_messages_name_only_what_is_missing_and_say_no_run():
+    assert windows.availability(["dots", "pose"]) == "Dots and pose data are not available for the selected time range."
+    assert windows.availability(["pose"], partial=True) == "Pose data covers only part of the selected time range."
+    assert windows.availability(["dots", "pose"], partial=True) == \
+        "Dots and pose data cover only part of the selected time range."
+    assert windows.availability(["pose"], subject="Ann") == "Pose data of Ann is not available for the selected time range."
+
+
+def test_the_strip_holds_the_whole_capture_with_the_trials_marked_and_other_runs_faint(world, qapp):
+    conn, _, path = world
+    _trials(conn)
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    assert w.time.limits[0] <= 90.0 and w.time.limits[1] >= 310.0           # the last trial is on the strip
+    dots = next(b for b in w.time.bands if b.name == "dots")
+    assert dots.spans == [(100.0, 220.0)] and dots.others == [(150.0, 160.0)]   # the run not used, faintly
+    assert w.time.canvas.height() > w.time.RULER_H + 3 * w.time.ROW_H           # the row of trials is there
+    box = w.time.start_box
+    assert box.width() == w.time.end_box.width() == box.fontMetrics().horizontalAdvance("9999,999 s") + 20   # narrow
+
+
+def test_a_range_with_neither_dots_nor_pose_says_both_are_not_available(world, qapp):
+    conn, _, path = world
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(300, 310))
+    assert w.status.error and w.status.text() == "Dots and pose data are not available for the selected time range."
+    assert w.use_button.isHidden() and not w.run_button.isEnabled()
+    m = windows.MaskWindow(conn, path, "capture", subject_id="person", time_range=(300, 310))
+    assert m.status.text() == "Pose data is not available for the selected time range."
+    m.cameras["v1"].setChecked(False)
+    m.cameras["v2"].setChecked(False)
+    assert m.status.text() == "No camera is selected." and m.status.error

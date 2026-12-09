@@ -74,6 +74,28 @@ class FakeWorker(QObject):
         self.calls.append(("why", *a, k))
 
 
+class FakeFrames(QObject):
+    """``ToolFrames`` without the decoding: records what the window asks for."""
+
+    picture = Signal(str, int, object)
+    failed = Signal(str, str)
+    made: list = []
+
+    def __init__(self, *args):
+        super().__init__()
+        self.args, self.timings, self.shown, self.closed = args, [], [], False
+        FakeFrames.made.append(self)
+
+    def use(self, sync_id):
+        self.timings.append(sync_id)
+
+    def show(self, t, labels):
+        self.shown.append((t, labels))
+
+    def close(self):
+        self.closed = True
+
+
 class FakeJob(QObject):
     camera_frames = Signal(str, int, int)
     preparing = Signal(str, str)
@@ -103,8 +125,9 @@ class FakeJob(QObject):
 def window(qapp, capture_db, tmp_path, monkeypatch):
     from app.ui import dot_detection_window as dw
 
-    FakeWorker.made = []
+    FakeWorker.made, FakeFrames.made = [], []
     monkeypatch.setattr(dw, "DotCheckWorker", FakeWorker)
+    monkeypatch.setattr(dw, "ToolFrames", FakeFrames)
     monkeypatch.setattr(dw, "DotRunJob", FakeJob)
     win = dw.open_dot_detection(capture_db, tmp_path / "dots.db", "trial1")
     yield win
@@ -490,7 +513,7 @@ def test_a_range_outside_a_time_map_trial_is_refused(window, monkeypatch):
     window.time.set_range(0.0, 12.0)
     FakeJob.last = None
     window.run_button.click()
-    assert FakeJob.last is None and window.status.text().startswith("Run is off: the range is outside the trial") and window.status.error
+    assert FakeJob.last is None and window.status.text().startswith("The range is outside the trial") and window.status.error
 
 
 # --- the run job ------------------------------------------------------------------------------------------------
@@ -798,18 +821,18 @@ def test_worker_reports_each_cameras_background_progress_on_its_own(qapp):
 
 def test_range_choice_lists_the_trial_and_custom_and_a_typed_range_is_custom(window):
     choice = window.time.choice
-    assert [choice.itemText(i) for i in range(choice.count())] == ["T", "Custom"] and choice.currentText() == "T"
+    assert [choice.itemText(i) for i in range(choice.count())] == ["T 0–10 s", "Custom"] and choice.currentText() == "T 0–10 s"
     window.time.set_range(1.0, 5.0, emit=True)
     assert choice.currentText() == "Custom"
     choice.activated.emit(0)
-    assert window.time.range == (0, 10) and choice.currentText() == "T"
+    assert window.time.range == (0, 10) and choice.currentText() == "T 0–10 s"
 
 
 def test_run_is_off_in_red_when_no_camera_is_ticked(window):
     for box in window.use.values():
         box.setChecked(False)
     assert not window.run_button.isEnabled() and window.status.error
-    assert window.status.text() == "Run is off: no camera is ticked. Tick at least one camera."
+    assert window.status.text() == "No camera is selected."
     window.use["cam_A"].setChecked(True)
     assert window.run_button.isEnabled() and not window.status.error and window.status.text().startswith("Ready")
 
@@ -821,3 +844,25 @@ def test_arrow_keys_step_the_playhead_by_a_frame(window):
     before = window.time.playhead
     window.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Right, Qt.NoModifier))
     assert window.time.playhead == pytest.approx(before + 1 / 120.0)
+
+
+def test_plain_pictures_come_from_the_frame_service_until_the_check_of_that_frame_arrives(window):
+    frames = FakeFrames.made[-1]
+    assert frames.timings[-1] == "sync1" and frames.shown[-1][1] == ["cam_A", "cam_B"]
+    window.time.set_playhead(2.0)
+    window.time.playhead_moved.emit(2.0)
+    assert frames.shown[-1][0] == 2.0                       # at once, not after the check delay
+    image = QImage(64, 36, QImage.Format_RGB32)
+    image.fill(QColor("#102030"))
+    worker = FakeWorker.made[-1]
+    worker.picture.emit(picture(generation=window._generation))      # a check of frame 12
+    assert window._pictures["cam_A"]["frame"] == 12
+    frames.picture.emit("cam_A", 12, image)                  # the same frame: the check stays
+    assert window._pictures["cam_A"]["frame"] == 12 and window.stage.views["cam_A"].overlay is not None
+    frames.picture.emit("cam_A", 13, image)                  # another frame: plain, no stale blobs
+    assert "cam_A" not in window._pictures and window.stage.views["cam_A"].overlay is None
+    assert window.stage.views["cam_A"].busy_text == "Checking…"
+    frames.failed.emit("", "No picture: x\nmore")
+    assert window.why.text() == "No picture: x"
+    window.close()
+    assert frames.closed

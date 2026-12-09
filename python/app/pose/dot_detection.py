@@ -208,12 +208,8 @@ class DotCheckWorker(QThread):
     working = Signal(str, str, float)   # camera, what ("frame", "check", "background"), share done or -1; what "" ends
 
     def __init__(self, session_path: str, capture_id: str, sync_id: str, start: float, end: float,
-                 cameras: list[str], options: dict | None = None, run_id: str | None = None,
-                 detect: bool = True) -> None:
-        """With *detect* False the worker only supplies frames (a picture without blobs, no background): the frame
-        source of the windows that show cameras but detect nothing."""
+                 cameras: list[str], options: dict | None = None, run_id: str | None = None) -> None:
         super().__init__()
-        self._detect = detect
         self._args = (session_path, capture_id, sync_id, start, end, cameras, options, run_id)
         self._requests: queue.Queue = queue.Queue()
         self._frames: dict[str, tuple[int, np.ndarray]] = {}
@@ -303,7 +299,7 @@ class DotCheckWorker(QThread):
             if self._superseded():
                 return
             self._check(checker, label, time_s, generation, wait_for_background=False)
-        missing = [label for label in cameras if self._detect and checker.needs_background(label)]
+        missing = [label for label in cameras if checker.needs_background(label)]
         if missing and not self._superseded():
             for label in missing:
                 self.working.emit(label, "background", 0.0)
@@ -317,7 +313,7 @@ class DotCheckWorker(QThread):
                wait_for_background: bool = True) -> None:
         self.working.emit(label, "frame", -1.0)
         frame = checker.frame_number(label, time_s)
-        has_background = not self._detect or not checker.needs_background(label)
+        has_background = not checker.needs_background(label)
         key = (frame, self._version, has_background)
         held = self._results.get(label)
         if held is not None and held[0] == key:                  # the same frame under the same values
@@ -326,10 +322,7 @@ class DotCheckWorker(QThread):
         self.working.emit(label, "check", -1.0)
         held_frame = self._frames.get(label)
         img = held_frame[1] if held_frame and held_frame[0] == frame else None
-        if self._detect:
-            img, accepted, rejected = checker.detect(label, frame, img, wait_for_background)
-        else:
-            img, accepted, rejected = (checker.read(label, frame) if img is None else img), [], []
+        img, accepted, rejected = checker.detect(label, frame, img, wait_for_background)
         self._frames[label] = (frame, img)
         height, width = img.shape[:2]
         with step_log.step(label, "picture"):
@@ -339,7 +332,7 @@ class DotCheckWorker(QThread):
         picture = {
             "label": label, "frame": frame, "time": time_s, "size": (width, height), "image": shown.copy(),
             "generation": generation,
-            "background": has_background or not self._detect or not checker.config.uses_background(),
+            "background": has_background or not checker.config.uses_background(),
             "accepted": [(b.cx, b.cy, b.area) for b in accepted],
             "rejected": [(b.cx, b.cy, b.reason, b.value) for b in rejected]}
         self._results[label] = ((frame, self._version, picture["background"]), picture)

@@ -41,6 +41,8 @@ LAYOUTS = ("one", "one + thumbnails", "grid")
 THUMB_HEIGHT_FRACTION = 0.2         # the thumbnail row's share of the pane height
 BAND_COLOURS = {"dots": "#40b070", "pose": "#5090d0", "mask": "#c08040"}     # by what the band shows
 SIDE_WIDTH = 340                    # the settings column
+ERROR_COLOUR = "#c00000"            # text that says what blocks Run
+CUSTOM_RANGE = "Custom"
 PROGRESS_MIN_SHARE = 0.05           # "left" is shown once this share of the work is done
 
 
@@ -139,6 +141,7 @@ class ElidedLabel(QLabel):
 
     def __init__(self, text: str = "") -> None:
         super().__init__(text)
+        self.error = False                  # drawn in red: something the user has to put right
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
     def minimumSizeHint(self) -> QSize:
@@ -152,7 +155,7 @@ class ElidedLabel(QLabel):
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
-        p.setPen(self.palette().windowText().color())
+        p.setPen(QColor(ERROR_COLOUR) if self.error else self.palette().windowText().color())
         p.drawText(self.contentsRect(), int(self.alignment()) | Qt.AlignVCenter, self._shown())
 
     def event(self, e) -> bool:
@@ -247,6 +250,7 @@ class TimeStrip(QWidget):
 
     range_changed = Signal(float, float)
     playhead_moved = Signal(float)
+    handle_dragged = Signal(float)          # time of the range line being dragged
     ROW_H = 14
     RULER_H = 16
 
@@ -263,9 +267,16 @@ class TimeStrip(QWidget):
             box.setMaximum(1e9)
             box.editingFinished.connect(self._typed)
         self.canvas = _StripCanvas(self)
+        self.choice = QComboBox()           # the ranges worth choosing (the trials), then Custom
+        self.choice.setToolTip("Range: a trial, or Custom for the times typed or dragged")
+        self.choice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.choice.setMinimumContentsLength(30)
+        self.choice.addItem(CUSTOM_RANGE, None)
+        self.choice.activated.connect(self._picked)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.canvas, 1)
+        row.addWidget(self.choice)
         row.addWidget(self.start_box)
         row.addWidget(QLabel("–"))
         row.addWidget(self.end_box)
@@ -281,8 +292,43 @@ class TimeStrip(QWidget):
             box.setValue(v)
             box.blockSignals(False)
         self.canvas.update()
+        self._show_choice()
         if emit:
             self.range_changed.emit(t0, t1)
+
+    def set_choices(self, entries: list[tuple[str, tuple[float, float], bool]]) -> None:
+        """The ranges to choose from as (text, (start, end), enabled); Custom is always the last. The entry that
+        is the current range is shown as chosen."""
+        self.choice.blockSignals(True)
+        self.choice.clear()
+        for text, rng, enabled in entries:
+            self.choice.addItem(text, rng)
+            if not enabled:
+                self.choice.model().item(self.choice.count() - 1).setEnabled(False)
+        self.choice.addItem(CUSTOM_RANGE, None)
+        widest = max((self.choice.fontMetrics().horizontalAdvance(t) for t, _r, _e in entries), default=0)
+        self.choice.view().setMinimumWidth(widest + 40)
+        self.choice.blockSignals(False)
+        self._show_choice()
+
+    def _show_choice(self) -> None:
+        """Select the entry whose range is the current one, else Custom."""
+        self.choice.blockSignals(True)
+        self.choice.setCurrentIndex(self.choice.count() - 1)
+        for i in range(self.choice.count() - 1):
+            rng = self.choice.itemData(i)
+            if rng is not None and abs(rng[0] - self.range[0]) < 5e-4 and abs(rng[1] - self.range[1]) < 5e-4:
+                self.choice.setCurrentIndex(i)
+                break
+        self.choice.blockSignals(False)
+
+    def _picked(self, index: int) -> None:
+        rng = self.choice.itemData(index)
+        if rng is None:
+            return
+        self.set_range(*rng, emit=True)
+        self.set_playhead(rng[0])
+        self.playhead_moved.emit(rng[0])
 
     def set_playhead(self, t: float) -> None:
         self.playhead = t
@@ -338,6 +384,7 @@ class _StripCanvas(QWidget):
             return
         a, b = self.strip.range
         self.strip.set_range(*sorted((t, b) if self._drag == 0 else (a, t)))
+        self.strip.handle_dragged.emit(t)
         self._drag = 0 if self.strip.range[0] == t else 1       # a handle dragged past the other becomes it
 
     def mouseReleaseEvent(self, _e) -> None:
@@ -408,6 +455,7 @@ class ImageView(QWidget):
         self._spinner.timeout.connect(self._spun)
         self.setFocusPolicy(Qt.ClickFocus)
         self.overlay: Callable[[QPainter, Callable[[float, float], QPointF]], None] | None = None
+        self.circle = True                          # the area query circle follows the pointer
         self._cursor: QPointF | None = None
         self._press: QPointF | None = None
         self._moved = False
@@ -528,7 +576,7 @@ class ImageView(QWidget):
         p.drawText(6, 14, self.name + (" *" if self.override else ""))
         if self.progress is not None:
             p.fillRect(QRectF(0, self.height() - 3, self.width() * self.progress, 3), QColor("#40c060"))
-        if self._cursor is not None and not self.thumbnail:
+        if self._cursor is not None and not self.thumbnail and self.circle:
             r = QUERY_DRAW_RADIUS
             p.setPen(QPen(QColor("#ffffff"), 1))
             p.setBrush(Qt.NoBrush)
@@ -567,6 +615,7 @@ class CameraStage(QWidget):
         super().__init__()
         self.views: dict[str, ImageView] = {}
         self.mode, self.focus = LAYOUTS[1], ""
+        self.circle = True                          # the views show the area query circle
         self.setMinimumSize(320, 240)
 
     def set_cameras(self, names: list[str]) -> None:
@@ -575,6 +624,7 @@ class CameraStage(QWidget):
         self.views = {}
         for n in names:
             v = ImageView(n)
+            v.circle = self.circle
             v.setParent(self)
             v.hovered.connect(lambda x, y, r, n=n: self.query.emit(n, x, y, r))
             v.picked.connect(lambda n=n: self.set_focus(n))
@@ -642,7 +692,7 @@ class ToolWindow(QWidget):
         self.side = side
         self.layout_buttons = {m: QPushButton(m) for m in LAYOUTS}
         self.camera_label = QLabel()
-        top = QHBoxLayout()
+        top = self.top_row = QHBoxLayout()
         for m, b in self.layout_buttons.items():
             b.setCheckable(True)
             b.clicked.connect(lambda _=False, m=m: self.set_layout(m))
@@ -663,6 +713,8 @@ class ToolWindow(QWidget):
         self.stage.setFocusPolicy(Qt.ClickFocus)
         self.stage.query.connect(self.query)
         self.stage.focus_changed.connect(self._focus_changed)
+        self.fps: dict[str, float] = {}          # frames per second of each camera, for the arrow keys
+        self.time.handle_dragged.connect(self._show_frame_at)
         centre = self.centre = QVBoxLayout()
         for item in (top, self.legend, self.stage, self.why, self.time):
             centre.addLayout(item) if hasattr(item, "addWidget") else centre.addWidget(item)
@@ -718,11 +770,31 @@ class ToolWindow(QWidget):
     def _focus_changed(self, name: str) -> None:
         self.camera_label.setText(name)
 
+    def _show_frame_at(self, t: float) -> None:
+        """The playhead goes to *t* (a dragged range line shows its frame)."""
+        self.time.set_playhead(t)
+        self.time.playhead_moved.emit(t)
+
+    def keyPressEvent(self, e) -> None:
+        """Left and right step the playhead by a frame of the large camera."""
+        if e.key() in (Qt.Key_Left, Qt.Key_Right) and self.stage.focus:
+            step = (1 if e.key() == Qt.Key_Right else -1) / self.fps.get(self.stage.focus, 30.0)
+            lo, hi = self.time.limits
+            self._show_frame_at(min(max(self.time.playhead + step, lo), hi))
+            return
+        super().keyPressEvent(e)
+
+    def set_status(self, text: str, error: bool = False) -> None:
+        """The status line: red when *error* (what blocks Run and what to do about it)."""
+        self.status.error = error
+        self.status.setText(text)
+        self.status.update()
+
     def say(self, why: str = "", status: str | None = None) -> None:
         """The one-line answer under the pictures and, when given, the status line."""
         self.why.setText(why)
         if status is not None:
-            self.status.setText(status)
+            self.set_status(status)
 
     def open_with(self, t0: float, t1: float, playhead: float, camera: str | None = None,
                   limits: tuple[float, float] | None = None) -> None:

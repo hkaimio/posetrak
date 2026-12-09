@@ -66,10 +66,10 @@ def test_window_chooses_what_covers_the_range_and_offers_no_change_for_one_run(w
     assert "dots-full" in w.dots_line.label.toolTip() and "dots-full" not in w.dots_line.label.text()
     assert w.mask_line.value == "seg1" and not w.mask_line.button.isHidden()
     assert [c.property("module") for c in w.parts] == ["arm", "head", "leg", "torso"]
-    assert w.run_button.isEnabled() and w.status.text().startswith("Ready: Run fits arm, head, leg, torso of Ann")
+    assert w.run_button.isEnabled() and w.status.text() == "Ready" and not w.status.error
     assert [b.name for b in w.time.bands] == ["dots", "pose", "mask"]
-    assert not w.plan.isHidden()      # the centre says what Run will do before a run
-    assert "Dots 2" in w.plan.text() and "111–219 s" in w.plan.text()
+    assert not w.stage.isHidden() and w.table.isHidden()      # the cameras are in the centre; no plan text
+    assert w.why.text() == "" and set(w.stage.views) == {"v1", "v2"}
 
 
 def test_a_range_not_covered_blocks_run_and_offers_the_covered_part(world, qapp):
@@ -115,7 +115,7 @@ def test_window_runs_the_command_function_and_names_the_set(world, qapp, monkeyp
     assert w.table.rowCount() == 2 and w.table.horizontalHeaderItem(0).text() == "Slot"
     headers = [w.table.horizontalHeaderItem(i).text() for i in range(w.table.columnCount())]
     assert "Cameras" not in headers and "RMS (px)" not in headers      # the window calibration never fills them
-    assert "Spread (mm)" in headers and w.table.item(0, headers.index("Spread (mm)")).text() == "4.0" and not w.table.isHidden() and w.plan.isHidden()
+    assert "Spread (mm)" in headers and w.table.item(0, headers.index("Spread (mm)")).text() == "4.0" and not w.table.isHidden() and w.stage.isHidden()
     assert w.run_button.text() == "Run" and w.run_button.isEnabled()
     assert conn.execute("SELECT default_skeleton_id FROM capture_persons WHERE id='person'").fetchone()[0] \
         == placements.load_set(conn, w.set_id)[0].skeleton_id
@@ -191,3 +191,128 @@ def test_mask_window_blocks_a_range_the_pose_does_not_cover(world, qapp):
     assert not w.run_button.isEnabled() and w.status.text().startswith("Run is off: pose of Ann covers 100–220 s of this range.")
     w.use_button.click()
     assert w.run_button.isEnabled()
+
+
+def _trials(conn):
+    for tid, name, a, b in (("t1", "trial1", 90.0, 230.0), ("t2", "trial2", 120.0, 160.0), ("t3", "trial3", 300.0, 310.0)):
+        row(conn, "trials", id=tid, capture_id="capture", name=name, time_start_s=a, time_end_s=b)
+    conn.commit()
+
+
+def test_range_choice_lists_trials_clipped_to_what_the_runs_cover(world, qapp):
+    conn, _, path = world
+    _trials(conn)
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    items = [(w.time.choice.itemText(i), w.time.choice.model().item(i).isEnabled()) for i in range(w.time.choice.count())]
+    assert items == [("trial1 (dots and pose 100–220 s)", True), ("trial2", True),
+                     ("trial3 (no dots or pose data)", False), ("Custom", True)]
+    assert w.time.choice.currentText() == "Custom"
+    w.time.choice.setCurrentIndex(0)
+    w.time.choice.activated.emit(0)
+    assert w.time.range == (100.0, 220.0) and w.time.choice.currentText().startswith("trial1")
+    assert w.time.playhead == 100.0 and w.run_button.isEnabled()
+    w.time.start_box.setValue(105.0)
+    w.time.start_box.editingFinished.emit()
+    assert w.time.choice.currentText() == "Custom" and w.time.range == (105.0, 220.0)
+    moved = []
+    w.time.playhead_moved.connect(moved.append)
+    w.time.handle_dragged.emit(130.0)              # a dragged range line shows its frame
+    assert moved == [130.0] and w.time.playhead == 130.0
+
+
+def test_window_opens_on_the_trial_it_was_opened_from_clipped(world, qapp):
+    conn, _, path = world
+    _trials(conn)
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", trial_id="t1")
+    assert w.time.range == (100.0, 220.0) and w.time.choice.currentText().startswith("trial1 (")
+    assert w.run_button.isEnabled() and w.status.text() == "Ready"
+    w2 = windows.CalibrateWindow(conn, path, "capture", subject_id="person", trial_id="t2", time_range=(125, 130))
+    assert w2.time.range == (125.0, 130.0) and w2.time.choice.currentText() == "Custom"      # the dot view's range wins
+
+
+def test_errors_are_red_and_the_status_says_it_once(world, qapp):
+    conn, _, path = world
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(50, 219))
+    assert not w.run_button.isEnabled() and w.status.error and w.status.text().startswith("Run is off:")
+    w.time.set_range(111, 219, emit=True)
+    assert w.run_button.isEnabled() and not w.status.error and w.status.text() == "Ready"
+
+
+def test_pictures_follow_the_playhead_and_the_range(world, qapp, monkeypatch):
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtGui import QColor, QImage
+
+    made = []
+
+    class Frames(QObject):
+        picture, failed = Signal(object), Signal(str)
+
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            self.args, self.kwargs, self.checks, self.configured, self.stopped = args, kwargs, [], [], False
+            made.append(self)
+
+        def start(self):
+            pass
+
+        def check(self, t, cameras, generation):
+            self.checks.append((t, cameras, generation))
+
+        def configure(self, *a):
+            self.configured.append(a)
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(windows, "DotCheckWorker", Frames)
+    conn, _, path = world
+    conn.execute("UPDATE detection_runs SET sync_config_id='sync1' WHERE id LIKE 'dots%'")
+    conn.commit()
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    assert made == []                                   # asked for after the user's action is done
+    qapp.processEvents()
+    frames = made[0]
+    assert frames.kwargs["detect"] is False and frames.args[3:6] == (111, 219, ["v1", "v2"])
+    assert frames.checks[-1][0] == 111
+    image = QImage(64, 36, QImage.Format_RGB32)
+    image.fill(QColor("#304050"))
+    generation = frames.checks[-1][2]
+    frames.picture.emit({"label": "v1", "image": image, "generation": generation})
+    assert w.stage.views["v1"].image is not None
+    frames.picture.emit({"label": "v2", "image": image, "generation": generation - 1})      # a stale answer
+    assert w.stage.views["v2"].image is None
+    w.time.set_playhead(150.0)
+    w.time.playhead_moved.emit(150.0)
+    assert frames.checks[-1][0] == 150.0
+    w.time.set_range(120, 200, emit=True)
+    qapp.processEvents()
+    assert frames.configured[-1][:2] == (120, 200) and len(made) == 1       # same worker, decoders kept
+    frames.failed.emit("v1: no frame at 5 s\nmore")
+    assert w.why.text() == "No picture: v1: no frame at 5 s"
+    w.close()
+    assert frames.stopped
+
+
+def test_result_table_replaces_the_pictures_and_has_a_way_back(world, qapp):
+    conn, _, path = world
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    assert w.result_button.isHidden()
+    w.show_table([{"slot": "p", "bone": "b"}])
+    assert not w.table.isHidden() and w.stage.isHidden() and w.result_button.text() == "Pictures"
+    w.result_button.click()
+    assert w.table.isHidden() and not w.stage.isHidden() and w.result_button.text() == "Result"
+    w.result_button.click()
+    assert not w.table.isHidden()
+    w.time.set_range(112, 219, emit=True)               # a changed setting brings the pictures back
+    assert w.table.isHidden() and not w.stage.isHidden() and not w.result_button.isHidden()
+
+
+def test_mask_window_lists_trials_clipped_to_the_pose_of_the_ticked_subjects(world, qapp):
+    conn, _, path = world
+    _trials(conn)
+    w = windows.MaskWindow(conn, path, "capture", subject_id="person", trial_id="t1")
+    assert w.time.range == (100.0, 220.0) and w.status.text() == "Ready"            # opened on its trial, clipped to the pose
+    texts = [w.time.choice.itemText(i) for i in range(w.time.choice.count())]
+    assert texts == ["trial1 (pose 100–220 s)", "trial2", "trial3 (no pose data)", "Custom"]
+    next(r for r in w.rows if r[0] == "person")[2].setChecked(False)                                                   # nothing ticked: trials as they are
+    assert w.time.choice.itemText(0) == "trial1"

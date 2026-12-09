@@ -61,13 +61,14 @@ class CheckVideo:
         *times*: a dict shared by a checker's cameras, which holds each file's frame times (the same for every
         range of one timing) once they are worked out."""
         self.session, self.cam, self.config, self.cache = session, cam, config, cache
+        self._ordinal_cache, self._ordinal_source = None, None
         self.pipeline = pipeline
         job = pipeline._policy_job
         self._keyframes = None
         if job is None:
             self._decoder = None
             first, last = pipeline._frame_range(cam)
-            self._ordinals = range(first, last)
+            self._ordinal_cache = range(first, last)
         else:
             from app.setup.review_frame_reader import ReviewDecoder
             from posetrak.db.seg_revisions import native_mask_frames
@@ -84,15 +85,31 @@ class CheckVideo:
             else:
                 self._decoder = ReviewDecoder(cam.file_path, ledger)
             self._decoder.label = cam.label
-            timeline = TimeMap.from_snapshot(job.policy.configuration)
             shared = {} if times is None else times
-            if cam.shot_video_id not in shared:
-                with step_log.step(cam.label, "frame times"):
-                    shared[cam.shot_video_id] = camera_timing(timeline, cam.shot_video_id).times_s
-            self._ordinals = _frames_in_range(timeline, cam.shot_video_id, pipeline._time_start_s,
-                                              pipeline._time_end_s, shared[cam.shot_video_id])
+
+            def ordinals() -> range:
+                # Only the background and a run read the range's frame list; showing a frame does not, so the
+                # frame times (seconds on a long time map) are worked out when one of those asks.
+                timeline = TimeMap.from_snapshot(job.policy.configuration)
+                if cam.shot_video_id not in shared:
+                    with step_log.step(cam.label, "frame times"):
+                        shared[cam.shot_video_id] = camera_timing(timeline, cam.shot_video_id).times_s
+                return _frames_in_range(timeline, cam.shot_video_id, pipeline._time_start_s, pipeline._time_end_s,
+                                        shared[cam.shot_video_id])
+            self._ordinal_source = ordinals
             self._timing = native.timing
             self._keyframes = stored_keyframes(session, cam.shot_video_id, len(native.ledgers[cam.shot_video_id].frames))
+
+    @property
+    def _ordinals(self) -> range:
+        """The frame ordinals of the pipeline's range in this file."""
+        if self._ordinal_cache is None:
+            self._ordinal_cache = self._ordinal_source()
+        return self._ordinal_cache
+
+    @_ordinals.setter
+    def _ordinals(self, value) -> None:
+        self._ordinal_cache = value
 
     def verify_file(self, cancelled=lambda: False) -> None:
         """Check the video file against the timing's ledger now (once; reading a frame does not repeat it)."""

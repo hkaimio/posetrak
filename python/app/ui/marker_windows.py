@@ -13,14 +13,14 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
     QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
-from app.pose.dot_detection import DotCheckWorker
+from app.ui.tool_frames import ToolFrames
 from app.ui.tool_shell import BAND_COLOURS, ERROR_COLOUR, Band, ElidedLabel, ToolWindow
 from posetrak.markers import coverage
 from posetrak.markers.calibrate import Cancelled, windows
@@ -239,12 +239,10 @@ class _JobWindow(ToolWindow):
         self.thread_: JobThread | None = None
         self._covered: tuple[float, float] | None = None
         self._trial_entries: list[tuple[str, tuple[float, float], bool]] = []
-        self._frames: DotCheckWorker | None = None        # the frame source: the detect window's, without detection
-        self._frames_key: tuple | None = None
-        self._frames_range: tuple[float, float] | None = None
-        self._generation = 0
-        self._frames_pending, self._closed = False, False
-        self._wanted: tuple[str | None, list[str]] = (None, [])
+        self.frames = ToolFrames(session_path, capture_id, self)        # the pictures: the dot view's frame service
+        self.frames.picture.connect(self._on_picture)
+        self.frames.failed.connect(self._on_frame_failed)
+        self._cameras_shown: list[str] = []
         self._trial_sync = self._timing_of(trial_id)
         labels = self._camera_labels()
         self.fps = {r[0]: r[1] or 30.0 for r in conn.execute(
@@ -302,8 +300,10 @@ class _JobWindow(ToolWindow):
         if time_range is None and self._trial_id:
             self.pick_trial(self._trial_id)
 
-    def set_bands(self, bands: list[tuple[str, list]]) -> None:
-        self.time.set_bands([Band(n, s, BAND_COLOURS.get(n.split()[0], "#5090d0")) for n, s in bands])
+    def set_bands(self, bands: list[tuple]) -> None:
+        """Bands as (name, spans) or (name, spans, the spans of the other runs, drawn faintly)."""
+        self.time.set_bands([Band(b[0], b[1], BAND_COLOURS.get(b[0].split()[0], "#5090d0"),
+                                  coverage.merge(b[2]) if len(b) > 2 else []) for b in bands])
 
     def show_trials(self, needs_for) -> None:
         """The Range choice: each trial of the capture, clipped to where the runs the window would use for it have
@@ -312,13 +312,14 @@ class _JobWindow(ToolWindow):
         rows = self._conn.execute("SELECT id, name, time_start_s, time_end_s FROM trials WHERE capture_id=?"
                                   " ORDER BY time_start_s", (self._capture_id,)).fetchall()
         tol = coverage.TOLERANCE_S
-        self._trial_entries = []
+        self._trial_entries, marks = [], []
         for r in rows:
             a, b = r["time_start_s"], r["time_end_s"]
             if a is None or b is None:
                 continue
             needs = needs_for(a, b)
-            name, rng, enabled = r["name"] or "trial", (a, b), True
+            name, rng, enabled = f"{r['name'] or 'trial'} {a:g}–{b:g} s", (a, b), True
+            marks.append((r["name"] or "trial", a, b))
             if needs:
                 both = needs[0][1]
                 for _what, spans in needs[1:]:
@@ -327,15 +328,14 @@ class _JobWindow(ToolWindow):
                 parts = [(what, coverage.covered_part(spans, a, b, minimum_s=0.0)) for what, spans in needs]
                 if part is None:
                     missing = [what for what, p in parts if p is None]
-                    name = f"{name} ({'no ' + ' or '.join(missing) + ' data' if missing else 'runs do not overlap'})"
+                    name = f"{name} ({'no ' + ' or '.join(missing) + ' data' if missing else 'no overlap'})"
                     enabled = False
                 elif part[0] - a > tol or b - part[1] > tol:
                     limits = [what for what, p in parts if p is None or p[0] - a > tol or b - p[1] > tol]
                     start, end = (part[0] if part[0] - a > tol else a), (part[1] if b - part[1] > tol else b)
-                    cut = (f"{start:g}–{end:g} s" if start > a and end < b else
-                           f"from {start:g} s" if start > a else f"to {end:g} s")
-                    name, rng = f"{name} ({' and '.join(limits)} {cut})", (start, end)
+                    name, rng = f"{name} ({' and '.join(limits)} cover only {start:g}–{end:g} s)", (start, end)
             self._trial_entries.append((r["id"], name, rng, enabled))
+        self.time.set_marks(marks)
         self.time.set_choices([(n, rng, ok) for _i, n, rng, ok in self._trial_entries])
 
     def pick_trial(self, trial_id: str) -> None:
@@ -348,65 +348,31 @@ class _JobWindow(ToolWindow):
 
     # --- the pictures
     def use_frames(self, sync_id: str | None, cameras: list[str]) -> None:
-        """Show the cameras of the timing *sync_id* at the playhead: a frame worker of the detect window (decoding
-        that follows keyframes, files verified once, decoders kept when only the range changes)."""
-        self._wanted = (sync_id or self._trial_sync, list(cameras))
-        if not self._frames_pending:                # several changes in one user action become one request
-            self._frames_pending = True
-            QTimer.singleShot(0, self._apply_frames)
-
-    def _apply_frames(self) -> None:
-        self._frames_pending = False
-        if self._closed:
-            return
-        sync_id, cameras = self._wanted
-        t0, t1 = self.time.range
-        key = (sync_id, tuple(cameras))
-        if self._frames is not None and key != self._frames_key:
-            self._stop_frames()
-        if sync_id is None or not cameras or not t1 > t0:
-            return
-        if self._frames is None:
-            self._frames = DotCheckWorker(str(self._session_path), self._capture_id, sync_id, t0, t1, cameras,
-                                          None, detect=False)
-            self._frames.picture.connect(self._on_picture)
-            self._frames.failed.connect(self._on_frame_failed)
-            self._frames_key, self._frames_range = key, (t0, t1)
-            self._frames.start()
-            self._ask_frame()
-        elif (t0, t1) != self._frames_range:
-            self._frames_range = (t0, t1)
-            self._frames.configure(t0, t1, cameras, {})
-            self._ask_frame()
-
-    def _stop_frames(self) -> None:
-        if self._frames is not None:
-            self._frames.stop()
-        self._frames, self._frames_key, self._frames_range = None, None, None
+        """Show the cameras of the timing *sync_id* at the playhead (the trial's timing where the runs name none)."""
+        self.frames.use(sync_id or self._trial_sync)
+        self._cameras_shown = list(cameras)
+        self._ask_frame()
 
     def _ask_frame(self) -> None:
-        if self._frames is None:
-            return
-        self._generation += 1
-        cameras = [n for n in self.stage.views if n in self._frames_key[1]]
+        cameras = [n for n in self._cameras_shown if n in self.stage.views]
         for name in cameras:
-            view = self.stage.views[name]
-            if view.image is None:
-                view.set_busy("Loading frame…")
-        self._frames.check(self.time.playhead, sorted(cameras, key=lambda c: c != self.stage.focus), self._generation)
+            if self.stage.views[name].image is None:
+                self.stage.views[name].set_busy("Loading frame…")
+        self.frames.show(self.time.playhead, sorted(cameras, key=lambda c: c != self.stage.focus))
 
-    def _on_picture(self, result: dict) -> None:
-        view = self.stage.views.get(result["label"])
-        if view is None or result["generation"] < self._generation:
+    def _on_picture(self, label: str, _frame: int, image) -> None:
+        view = self.stage.views.get(label)
+        if view is None:
             return
         view.set_busy("")
-        self.stage.set_image(result["label"], result["image"], False)
+        self.stage.set_image(label, image, False)
         self.why.setText("")
 
-    def _on_frame_failed(self, message: str) -> None:
-        self.why.setText(f"No picture: {message.splitlines()[0][:120]}" if message else "")
-        for view in self.stage.views.values():
-            view.set_busy("")
+    def _on_frame_failed(self, label: str, message: str) -> None:
+        self.why.setText(message.splitlines()[0][:120] if message else "")
+        for name in [label] if label else list(self.stage.views):
+            if name in self.stage.views:
+                self.stage.views[name].set_busy("")
 
     def _range_changed(self, t0: float, t1: float) -> None:
         if not t0 <= self.time.playhead <= t1:         # the picture shows a frame of the range
@@ -530,12 +496,16 @@ class _JobWindow(ToolWindow):
             self.thread_.wait()
 
     def closeEvent(self, event) -> None:
-        self._closed = True
-        self._stop_frames()
+        self.frames.close()
         if self.running():
             self.thread_.cancel()
             self.thread_.wait()
         super().closeEvent(event)
+
+
+def _others(candidates: list[Candidate], chosen: Candidate | None) -> list[tuple[float, float]]:
+    """The spans of the runs other than *chosen*, drawn faintly under its band."""
+    return [sp for c in candidates if chosen is None or c.id != chosen.id for sp in c.spans]
 
 
 def _intersect(a, b) -> list[tuple[float, float]]:
@@ -552,10 +522,35 @@ def _intersect(a, b) -> list[tuple[float, float]]:
     return out
 
 
-def _short(spans, t0: float, t1: float) -> str:
-    """``262–272 s`` of the covered stretch inside the range, for a one-line message."""
-    part = coverage.covered_part(spans, t0, t1, minimum_s=0.0)
-    return f"{part[0]:g}–{part[1]:g} s" if part else "none of it"
+def availability(what: list[str], partial: bool = False, subject: str = "") -> str:
+    """The red line for data that does not cover the range: ``Dots and pose data are not available for the selected
+    time range.``, or with *partial* ``... cover only part of ...``. *what* names only what is missing; *subject*
+    adds whose data it is where several are asked for."""
+    names = " and ".join(what)
+    text = f"{names[0].upper()}{names[1:]} data" + (f" of {subject}" if subject else "")
+    many = len(what) > 1
+    if partial:
+        return f"{text} {'cover' if many else 'covers'} only part of the selected time range."
+    return f"{text} {'are' if many else 'is'} not available for the selected time range."
+
+
+def _others(candidates: list[Candidate], chosen: Candidate | None) -> list[tuple[float, float]]:
+    """The spans of the runs other than *chosen*, drawn faintly under its band."""
+    return [sp for c in candidates if chosen is None or c.id != chosen.id for sp in c.spans]
+
+
+def _intersect(a, b) -> list[tuple[float, float]]:
+    out, i, j = [], 0, 0
+    a, b = coverage.merge(a), coverage.merge(b)
+    while i < len(a) and j < len(b):
+        lo, hi = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
+        if hi > lo:
+            out.append((lo, hi))
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
 
 
 # --- calibrate --------------------------------------------------------------------------------
@@ -703,7 +698,8 @@ class CalibrateWindow(_JobWindow):
         self._choose_runs()
         t0, t1 = self.time.range
         dots, pose, mask = self.dots_line.current, self.pose_line.current, self.mask_line.current
-        bands = [("dots", dots.spans if dots else []), ("pose", pose.spans if pose else [])]
+        bands = [("dots", dots.spans if dots else [], _others(self._dots, dots)),
+                 ("pose", pose.spans if pose else [], _others(self._pose_all, pose))]
         if mask is not None:
             bands.append(("mask", mask.spans))
         self.set_bands(bands)
@@ -712,22 +708,25 @@ class CalibrateWindow(_JobWindow):
         self.leave_result()
         name = self.subject_box.currentText()
         if self._subject() is None:
-            return self.block("Run is off: the capture has no person or object to calibrate.")
+            return self.block("This capture has no person or object to calibrate.")
         if not t1 > t0:
-            return self.block("Run is off: the range ends before it starts. Drag its handles or type the times.")
+            return self.block("The range ends before it starts. Drag its handles or type the times.")
         if dots is None:
-            return self.block("Run is off: this capture has no dot run. Detect dots first (Detect dots window).")
+            return self.block("This capture has no dots data. Detect dots first (Detect dots window).")
         if pose is None:
-            return self.block(f"Run is off: {name} has no tracking run. Track {name} first.")
+            return self.block(f"{name} has no pose data. Track {name} first.")
         if not self.parts:
-            return self.block(f"Run is off: {name} has no marker parts to calibrate.")
+            return self.block(f"{name} has no marker parts to calibrate.")
         if not self.chosen_modules():
-            return self.block("Run is off: no part is ticked. Tick at least one part.")
-        both = _intersect(dots.spans, pose.spans)
-        for what, run in (("Dots", dots), ("Pose", pose)):
-            if not coverage.covers(run.spans, t0, t1):
-                return self.block(f"Run is off: {what.lower()} cover {_short(run.spans, t0, t1)} of this range. "
-                                  "Use the covered part, or pick another run.", coverage.covered_part(both, t0, t1))
+            return self.block("No marker part is selected.")
+        uses = [(what, run.spans) for what, run in (("dots", dots), ("pose", pose))]
+        none = [what for what, spans in uses if coverage.covered_part(spans, t0, t1, minimum_s=0.0) is None]
+        if none:
+            return self.block(availability(none))
+        part = [what for what, spans in uses if not coverage.covers(spans, t0, t1)]
+        if part:
+            return self.block(availability(part, partial=True),
+                              coverage.covered_part(_intersect(dots.spans, pose.spans), t0, t1))
         self.allow()
 
     def _set_name(self) -> str:
@@ -855,13 +854,15 @@ class MaskWindow(_JobWindow):
             return
         t0, t1 = self.time.range
         bands, blocked, syncs = [], None, []
+        several = sum(1 for _s, _n, check, _l, c in self.rows if check.isChecked() and c) > 1
         for sid, name, check, line, candidates in self.rows:
             line.set_candidates(candidates, t0, t1, self._manual.get(sid))
             if check.isChecked() and line.current:
-                bands.append((f"pose {name}", line.current.spans))
+                bands.append((f"pose {name}", line.current.spans, _others(candidates, line.current)))
                 syncs.append(line.current.sync_id)
                 if blocked is None and not coverage.covers(line.current.spans, t0, t1, self.seed_window(), self.seed_window()):
-                    blocked = (f"Pose of {name} covers {_short(line.current.spans, t0, t1)} of this range",
+                    none = coverage.covered_part(line.current.spans, t0, t1, minimum_s=0.0) is None
+                    blocked = (availability(["pose"], partial=not none, subject=name if several else ""),
                                coverage.covered_part(line.current.spans, t0, t1))
         self.set_bands(bands)
         self.show_trials(self._needs)
@@ -869,14 +870,13 @@ class MaskWindow(_JobWindow):
         self.use_frames(next((x for x in syncs if x), None), cams)
         self.leave_result()
         if not bands:
-            return self.block("Run is off: no subject is ticked. Tick a subject that has a pose run.")
+            return self.block("No subject is selected. Tick a subject that has pose data.")
         if not t1 > t0:
-            return self.block("Run is off: the range ends before it starts. Drag its handles or type the times.")
+            return self.block("The range ends before it starts. Drag its handles or type the times.")
         if not cams:
-            return self.block("Run is off: no camera is ticked. Tick at least one camera.")
+            return self.block("No camera is selected.")
         if blocked:
-            return self.block(f"Run is off: {blocked[0][0].lower()}{blocked[0][1:]}. Use the covered part, or pick "
-                              "another run.", blocked[1])
+            return self.block(*blocked)
         self.allow()
 
     def seed_window(self) -> float:

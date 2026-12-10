@@ -99,6 +99,7 @@ def test_bundle_adjustment_recovers_dimensions_from_bent_poses():
 def test_keypoint_model_bins_by_view_and_writes_skeleton():
     skel, model, kp, cams, _ = _synthetic(np.ones(12), T=240, bend=0.2, noise_px=1.0)
     cal = bc.calibrate(skel, kp, cams)
+    assert np.degrees(np.arccos(cal.up[2])) < 10  # up from the person: the synthetic world is z up
     assert len(cal.keypoints) == len(model.names)
     hips = cal.keypoints[model.names.index("LeftLeg")]
     assert hips.parent_joint == "thigh.L"

@@ -85,8 +85,9 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
     try:
         trial_id = resolve_id_prefix(session, "trials", trial)
         tr = session.execute(
-            "SELECT t.name, t.capture_id, t.time_start_s, t.time_end_s, c.extrinsic_calibration_id, c.session_id "
-            "FROM trials t JOIN captures c ON c.id = t.capture_id WHERE t.id = ?", (trial_id,)).fetchone()
+            "SELECT t.name, t.capture_id, t.time_start_s, t.time_end_s, c.extrinsic_calibration_id, c.session_id, "
+            "e.floor FROM trials t JOIN captures c ON c.id = t.capture_id "
+            "LEFT JOIN extrinsic_calibrations e ON e.id = c.extrinsic_calibration_id WHERE t.id = ?", (trial_id,)).fetchone()
         t0, t1 = tr["time_start_s"], tr["time_end_s"]
         candidates = session.execute(
             "SELECT s.id, s.time_start_s, s.time_end_s, sp.person_id, sp.capture_person_id "
@@ -119,19 +120,21 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
             model = bc.BodyModel(yaml.safe_load(syaml), "soma77", set(kp.names))
             X = bc.triangulate_keypoints(kp, cams, model.names, model.min_conf)
             stats = bc.median_dimensions(model, X, kp.times)
-            rest = model.rest_keypoint_lengths(np.ones(len(model.dims)))
+            root, local = bc.initial_poses(model, X[::4], model.offset, model.moffset)
+            rest = model.posed_keypoint_lengths(np.ones(len(model.dims)), root, local)
             rows = [{"dimension": d.name, "trial_mm": round(stats[d.name].keypoint_median * 1000, 1),
                      "skeleton_mm": round(rest[d.name] * 1000, 1),
                      "difference_mm": round((stats[d.name].keypoint_median - rest[d.name]) * 1000, 1),
                      "chunk_spread_mm": round(stats[d.name].chunk_spread * 1000, 1)} for d in model.dims]
-            click.echo(f"keypoint distances: this trial's medians against {sname} in its rest pose", err=True)
+            click.echo(f"keypoint distances: this trial's medians against {sname} in the trial's poses", err=True)
             print_table(rows, list(rows[0]), json_mode=obj.get("json_mode", False))
             return
 
         base_ref = base or person["default_skeleton_id"] or "Default male"
         base_id, base_name, base_yaml = _find_skeleton(session, registry, base_ref)
         skeleton = yaml.safe_load(base_yaml)
-        cal = bc.calibrate(skeleton, kp, cams, bundle=(method == "bundle"))
+        cal = bc.calibrate(skeleton, kp, cams, bundle=(method == "bundle"),
+                           up=np.array([0.0, 0.0, 1.0]) if tr["floor"] == 1 else None)
         defaults = cal.model.joint_lengths(np.ones(len(cal.model.dims)))
         dims = bc.dimension_rows(cal, defaults)
         kps = bc.keypoint_rows(cal)
@@ -159,6 +162,8 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
             registry.commit()
         result = {"skeleton_id": new_id, "base_skeleton_id": base_id, "method": method, "trial_id": trial_id,
                   "sequence_id": seq["id"], "subject_id": subject_id, "cameras": cams.labels,
+                  "up": [round(float(v), 3) for v in cal.up],
+                  "up_from": "floor" if tr["floor"] == 1 else "person",
                   "seconds": round(time.perf_counter() - t_start, 1)}
         if cal.bundle:
             result["bundle"] = {"frames": cal.bundle.frames, "observations": cal.bundle.observations,

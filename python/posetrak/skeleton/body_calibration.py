@@ -12,7 +12,8 @@ Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). No tracki
 2. **Medians.** Per dimension, the median over the trial of a distance between keypoints, and the range
    of the medians of 5 s chunks as its spread. A dimension is a scale of some joint offsets of the base
    skeleton (:data:`DIMENSIONS`); the median keypoint distance is turned into that scale by solving for
-   the scale at which the base skeleton's rest pose, with its nominal keypoint offsets, has that distance.
+   the scale at which the base skeleton, with its nominal keypoint offsets, in the trial's poses (fitted
+   to the triangulated keypoints) has that median distance.
 3. **Bundle adjustment** (optional, :func:`bundle_adjust`). On a subsample of frames: per-frame poses
    (every joint a ball joint), the dimension scales and every keypoint's offset in its joint's frame, on
    the 2D keypoints, with a Cauchy loss. Offsets have a prior at the base skeleton's nominal offsets; the
@@ -21,7 +22,8 @@ Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). No tracki
 4. **Keypoint model.** Each keypoint's offset in its joint's frame, and per azimuth bin of the camera
    around the person (8 bins of 45 degrees, bin 0 the person facing the camera) the median offset
    (shift) of that camera's ray from the point the other cameras triangulate, and its spread, in a body
-   frame (x to the person's left, y forward, z up; world z is up).
+   frame (x to the person's left, y forward, z up: world z when the world frame has a floor, else the
+   person's median trunk direction).
 
 Units are metres and undistorted pixels.
 """
@@ -318,12 +320,11 @@ class BodyModel:
     def end(self, points: np.ndarray, names: tuple[str, ...], lookup: dict[str, int]) -> np.ndarray:
         return np.mean([points[..., lookup[n], :] for n in names], axis=0)
 
-    def rest_keypoint_lengths(self, scales: np.ndarray, moff: np.ndarray | None = None) -> dict[str, float]:
-        """Per dimension, the distance between its keypoints in the rest pose."""
-        _, m = self.rest(scales, moff)
-        lookup = {n: i for i, n in enumerate(self.names)}
-        return {d.name: float(np.linalg.norm(self.end(m, d.keypoints[0], lookup) - self.end(m, d.keypoints[1], lookup)))
-                for d in self.dims}
+    def posed_keypoint_lengths(self, scales: np.ndarray, root: np.ndarray, local: np.ndarray) -> dict[str, float]:
+        """Per dimension, the median over the given poses of the distance between its keypoints."""
+        x, R = self.fk(root, local, self.scaled_offsets(scales))
+        return {k: float(np.nanmedian(v))
+                for k, v in keypoint_distances(self, self.marker_positions(x, R, self.moffset)).items()}
 
     def joint_lengths(self, scales: np.ndarray) -> dict[str, float]:
         x, _ = self.rest(scales)
@@ -361,24 +362,35 @@ def median_dimensions(model: BodyModel, X: np.ndarray, times: np.ndarray, chunk_
     return out
 
 
-def scales_from_medians(model: BodyModel, stats: dict[str, DimensionStat]) -> np.ndarray:
-    """The scale of each dimension at which the rest pose has the measured median keypoint distance."""
+def scales_from_medians(model: BodyModel, stats: dict[str, DimensionStat], X: np.ndarray, passes: int = 2,
+                        step: int = 4) -> np.ndarray:
+    """The scale of each dimension at which the trial's poses have the measured median keypoint distance.
+
+    The poses are fitted to the triangulated keypoints X (every ``step``-th frame), then refitted with the
+    scales found. The trial's poses and not the rest pose are needed because a keypoint offset along its
+    bone changes the distance between two keypoints with the pose: the arm keypoints sit 4 cm up the
+    upper arm from the shoulder joints, which in the rest pose (arms out) shortens the keypoint shoulder
+    width by 8 cm and with the arms down by about 5 cm.
+    """
     scales = np.ones(len(model.dims))
-    for i, d in enumerate(model.dims):
-        target = stats[d.name].keypoint_median
-        if not np.isfinite(target):
-            continue
+    Xs = X[::step]
+    for _ in range(passes):
+        root, local = initial_poses(model, Xs, model.scaled_offsets(scales), model.moffset)
+        for i, d in enumerate(model.dims):
+            target = stats[d.name].keypoint_median
+            if not np.isfinite(target):
+                continue
 
-        def gap(s, i=i, d=d):
-            trial = scales.copy()
-            trial[i] = s
-            return model.rest_keypoint_lengths(trial)[d.name] - target
+            def gap(s, i=i, d=d):
+                trial = scales.copy()
+                trial[i] = s
+                return model.posed_keypoint_lengths(trial, root, local)[d.name] - target
 
-        lo, hi = 0.5, 1.8
-        if gap(lo) * gap(hi) < 0:
-            scales[i] = brentq(gap, lo, hi, xtol=1e-6)
-        else:
-            scales[i] = lo if abs(gap(lo)) < abs(gap(hi)) else hi
+            lo, hi = 0.5, 1.8
+            if gap(lo) * gap(hi) < 0:
+                scales[i] = brentq(gap, lo, hi, xtol=1e-5)
+            else:
+                scales[i] = lo if abs(gap(lo)) < abs(gap(hi)) else hi
     return scales
 
 
@@ -598,17 +610,31 @@ class KeypointModel:
     count: np.ndarray  # (8,) samples
 
 
-def body_frames(model: BodyModel, X: np.ndarray) -> np.ndarray:
-    """(T, 3, 3) rows: the person's left, forward and up axes, from the hip keypoints and world z."""
+def person_up(model: BodyModel, X: np.ndarray) -> np.ndarray:
+    """World up estimated from the person: the median direction from the hip to the shoulder keypoints.
+
+    For a world frame without a floor. The trunk leans a few degrees on average, which is small against
+    the 45 degree view bins it is used for.
+    """
+    lk = {n: i for i, n in enumerate(model.names)}
+    trunk = (X[:, lk["LeftShoulder"]] + X[:, lk["RightShoulder"]] - X[:, lk["LeftLeg"]] - X[:, lk["RightLeg"]]) / 2
+    trunk = trunk[np.isfinite(trunk).all(1)]
+    up = np.median(trunk / np.linalg.norm(trunk, axis=1, keepdims=True), axis=0)
+    return up / np.linalg.norm(up)
+
+
+def body_frames(model: BodyModel, X: np.ndarray, up: np.ndarray) -> np.ndarray:
+    """(T, 3, 3) rows: the person's left, forward and up axes, from the hip keypoints and world up."""
     lk = {n: i for i, n in enumerate(model.names)}
     left = X[:, lk["LeftLeg"]] - X[:, lk["RightLeg"]]
-    left[:, 2] = 0
+    left -= np.outer(left @ up, up)
     left /= np.linalg.norm(left, axis=1, keepdims=True)
-    up = np.broadcast_to([0.0, 0.0, 1.0], left.shape)
-    return np.stack([left, np.cross(left, up), up], axis=1)
+    ups = np.broadcast_to(up, left.shape)
+    return np.stack([left, np.cross(left, ups), ups], axis=1)
 
 
-def view_residuals(model: BodyModel, kp: TrialKeypoints, cams: Cameras, step: int = 4, gate_px: float = 30.0):
+def view_residuals(model: BodyModel, kp: TrialKeypoints, cams: Cameras, up: np.ndarray, step: int = 4,
+                   gate_px: float = 30.0):
     """Leave-one-camera-out offsets of each camera's ray from the other cameras' point.
 
     Returns per keypoint the offsets (n, 3) in the body frame and the camera azimuths (n,) in degrees
@@ -618,7 +644,7 @@ def view_residuals(model: BodyModel, kp: TrialKeypoints, cams: Cameras, step: in
     ki = [sub.names.index(n) for n in model.names]
     T, C, M = len(sub.times), len(cams.ids), len(model.names)
     X = triangulate_keypoints(sub, cams, model.names, model.min_conf)
-    B = body_frames(model, X)
+    B = body_frames(model, X, up)
     thr = np.array([model.min_conf.get(n, 0.1) for n in model.names])
     xy = sub.xy[:, :, ki]
     seen = (sub.conf[:, :, ki] > thr) & np.isfinite(xy[..., 0])
@@ -648,9 +674,9 @@ def view_residuals(model: BodyModel, kp: TrialKeypoints, cams: Cameras, step: in
     return [np.concatenate(o) for o in offs], [np.concatenate(a) for a in azs]
 
 
-def keypoint_models(model: BodyModel, moffset: np.ndarray, kp: TrialKeypoints, cams: Cameras,
+def keypoint_models(model: BodyModel, moffset: np.ndarray, kp: TrialKeypoints, cams: Cameras, up: np.ndarray,
                     min_count: int = 50) -> list[KeypointModel]:
-    offs, azs = view_residuals(model, kp, cams)
+    offs, azs = view_residuals(model, kp, cams, up)
     out = []
     for m, name in enumerate(model.names):
         b = (((azs[m] + 180.0 / N_BINS) % 360) // (360.0 / N_BINS)).astype(int)
@@ -695,6 +721,7 @@ class BodyCalibration:
     moffset: np.ndarray
     bundle: BundleResult | None
     keypoints: list[KeypointModel] = field(default_factory=list)
+    up: np.ndarray | None = None  # world up used for the body frame of the keypoint model
 
     def lengths(self, scales: np.ndarray | None = None) -> dict[str, float]:
         return self.model.joint_lengths(self.scales if scales is None else scales)
@@ -702,18 +729,23 @@ class BodyCalibration:
 
 def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str = "soma77",
               bundle: bool = False, settings: BundleSettings = BundleSettings(),
-              with_keypoint_model: bool = True, gate_px: float = 50.0) -> BodyCalibration:
+              with_keypoint_model: bool = True, gate_px: float = 50.0,
+              up: np.ndarray | None = None) -> BodyCalibration:
+    """``up``: the world's up axis (z when the extrinsic calibration has a floor); None estimates it from
+    the person (:func:`person_up`)."""
     model = BodyModel(skeleton, model_name, set(kp.names))
     if not model.dims:
         raise ValueError(f"the skeleton has no {model_name} keypoints for any body dimension")
     X = triangulate_keypoints(kp, cams, model.names, model.min_conf, gate_px)
     stats = median_dimensions(model, X, kp.times)
-    s_med = scales_from_medians(model, stats)
+    s_med = scales_from_medians(model, stats, X)
     ba = bundle_adjust(model, kp, cams, X, s_med, settings) if bundle else None
     scales = ba.scales if ba else s_med
     moff = ba.moffset if ba else model.moffset
-    kms = keypoint_models(model, moff, kp, cams) if with_keypoint_model else []
-    return BodyCalibration(model, stats, s_med, scales, moff, ba, kms)
+    if up is None:
+        up = person_up(model, X)
+    kms = keypoint_models(model, moff, kp, cams, up) if with_keypoint_model else []
+    return BodyCalibration(model, stats, s_med, scales, moff, ba, kms, up)
 
 
 def dimension_rows(cal: BodyCalibration, default_lengths: dict[str, float]) -> list[dict]:

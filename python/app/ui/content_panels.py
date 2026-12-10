@@ -41,6 +41,7 @@ from posetrak.db.trial_sync import (
     timing_name,
     trial_effective_config,
 )
+from posetrak.subject.calibrations import CALIBRATION_ROLE, set_trial_role
 import sys
 import threading
 from dataclasses import replace
@@ -1741,6 +1742,11 @@ class _NewTrialDialog(QDialog):
         self._end.setValue(time_end_s if time_end_s is not None else 0.0)
         form.addRow("End time:", self._end)
 
+        self._role = QComboBox()
+        self._role.addItem("Ordinary trial", None)
+        self._role.addItem("Subject calibration", CALIBRATION_ROLE)
+        form.addRow("Role:", self._role)
+
         layout.addLayout(form)
 
         btns = QHBoxLayout()
@@ -1818,6 +1824,7 @@ class _NewTrialDialog(QDialog):
         except (ValueError, sqlite3.Error) as error:
             self._status.setText(str(error))
             return
+        set_trial_role(self._conn, trial_id, self._role.currentData())
         self.trial_created.emit(trial_id)
         self.accept()
 
@@ -1831,9 +1838,9 @@ class _NewTrialDialog(QDialog):
         start = self._start.value() if self._start.value() > 0 else None
         end = self._end.value() if self._end.value() > 0 else None
         self._conn.execute(
-            "INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (trial_id, self._capture_id, name, start, end),
+            "INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s, role) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (trial_id, self._capture_id, name, start, end, self._role.currentData()),
         )
         self._conn.commit()
         self.trial_created.emit(trial_id)

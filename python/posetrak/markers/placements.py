@@ -357,7 +357,7 @@ def use_set(conn: sqlite3.Connection, set_id: str) -> str | None:
     table = "capture_persons" if _subject_kind(conn, head.subject_id) == "person" else "capture_objects"
     previous = conn.execute(f"SELECT default_skeleton_id FROM {table} WHERE id=?", (head.subject_id,)).fetchone()[0]
     with conn:
-        conn.execute(f"UPDATE {table} SET default_skeleton_id=? WHERE id=?", (head.skeleton_id, head.subject_id))
+        conn.execute(f"UPDATE {table} SET default_skeleton_id=?, default_calibration_id=NULL WHERE id=?", (head.skeleton_id, head.subject_id))
     return previous
 
 
@@ -372,4 +372,4 @@ def set_default_skeleton(conn: sqlite3.Connection, subject_id: str, skeleton_id:
     """Put back the skeleton tracking uses for the subject, as :func:`use_set` returned it."""
     table = "capture_persons" if _subject_kind(conn, subject_id) == "person" else "capture_objects"
     with conn:
-        conn.execute(f"UPDATE {table} SET default_skeleton_id=? WHERE id=?", (skeleton_id, subject_id))
+        conn.execute(f"UPDATE {table} SET default_skeleton_id=?, default_calibration_id=NULL WHERE id=?", (skeleton_id, subject_id))

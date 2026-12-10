@@ -109,6 +109,13 @@ def _capture(conn, p, number):
         row(conn, "dot_assignment_edits", id=f"{p}-dot{suffix}", trial_id=trial, detection_run_id=detection,
             subject_id=person, kind="reject")
         row(conn, "dot_flag_dismissals", id=f"{p}-flag{suffix}", trial_id=trial, detection_run_id=detection)
+        calibration = f"{p}-calibration{suffix}"
+        row(conn, "subject_calibrations", id=calibration, subject_id=person, trial_id=trial, kind="body",
+            pose_detection_run_id=detection, dot_detection_run_id=detection,
+            parent_id=f"{p}-calibration" if suffix else None, source_calibration_id=f"{p}-calibration" if suffix else None,
+            placement_set_id=f"{p}-places{suffix}")
+        row(conn, "subject_keypoint_models", calibration_id=calibration, landmark="soma77:Head", parent_joint="head")
+        conn.execute("UPDATE capture_persons SET default_calibration_id = ? WHERE id = ?", (calibration, person))
         placed = f"{p}-places{suffix}"
         row(conn, "marker_placement_sets", id=placed, subject_id=person, origin="review", detection_run_id=detection,
             pose_run_id=run, seg_quality_run_id=seg, seg_revision=0, parent_id=f"{p}-places" if suffix else None)

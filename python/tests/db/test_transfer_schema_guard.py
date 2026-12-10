@@ -39,6 +39,10 @@ TABLE_EXCEPTIONS = {
 OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections"})
 
 COLUMN_EXCEPTIONS = {
+    ("capture_persons", "default_calibration_id"): "Back-reference to a result that travels with its trial.",
+    ("capture_objects", "default_calibration_id"): "Back-reference to a result that travels with its trial.",
+    ("subject_calibrations", "parent_id"): "A result of the same trial, copied with it.",
+    ("subject_calibrations", "source_calibration_id"): "Provenance, possibly of another session; not followed.",
     ("camera_recordings", "index_space_id"): "Immutable complete-file recording map digest validated by RecordingRepository, not a separate relational owner.",
     ("detection_video_spaces", "image_transform_id"): "Native image-view transform fingerprint, validated by the producer repository, not a relational row key.",
     ("video_stream_indexes", "ledger_id"): "Content identity of the equivalent time map ledger, which need not exist.",

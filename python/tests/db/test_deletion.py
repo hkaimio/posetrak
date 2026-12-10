@@ -155,8 +155,9 @@ def test_a_tracking_run_takes_its_results_and_leaves_the_proposals(conn):
 def test_a_trial_leaves_its_runs_outside_a_trial(conn):
     done = delete(conn, Kind.TRIAL, "A-trial")
 
-    assert done.unlinked == {"detection_runs": 2, "tracking_runs": 2, "seg_quality_runs": 1}
+    assert done.unlinked == {"detection_runs": 2, "tracking_runs": 2, "seg_quality_runs": 1, "capture_persons": 1}
     assert done.deleted["dot_assignment_edits"] == 2
+    assert done.deleted["subject_calibrations"] == 2
     assert _column(conn, "SELECT trial_id FROM tracking_runs WHERE id LIKE 'A-%'") == [None, None]
 
 

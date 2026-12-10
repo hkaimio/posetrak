@@ -26,6 +26,7 @@ from posetrak.db.deletion import DeletionRefused, Kind, delete
 from posetrak.db.run_names import rename, tracking_run_names
 from posetrak.db.run_status import INTERRUPTED, display_status
 from posetrak.db.seg_revisions import rename_segmentation
+from posetrak.subject.calibrations import CALIBRATION_ROLE, set_trial_role
 
 _KIND = Qt.ItemDataRole.UserRole
 _ID   = Qt.ItemDataRole.UserRole + 1
@@ -185,7 +186,7 @@ class SessionTreeWidget(QTreeWidget):
 
         # Trials first
         trials = conn.execute(
-            "SELECT id, name, time_start_s, time_end_s "
+            "SELECT id, name, time_start_s, time_end_s, role "
             "FROM trials WHERE capture_id = ? ORDER BY time_start_s",
             (capture_id,),
         ).fetchall()
@@ -193,6 +194,8 @@ class SessionTreeWidget(QTreeWidget):
             name = tr["name"] or "Unnamed trial"
             if tr["time_start_s"] is not None and tr["time_end_s"] is not None:
                 name += f"  ({tr['time_start_s']:.1f}s – {tr['time_end_s']:.1f}s)"
+            if tr["role"] == CALIBRATION_ROLE:
+                name += "  [calibration]"
             tr_item = _make_item(ItemKind.TRIAL, tr["id"], name)
             tr_item.setExpanded(True)
             for dr in self._load_detection_runs(capture_id, trial_id=tr["id"]):
@@ -425,6 +428,11 @@ class SessionTreeWidget(QTreeWidget):
         menu.addAction("Rename…").triggered.connect(
             lambda: self._rename_trial(trial_id)
         )
+        calibration = menu.addAction("Subject calibration trial")
+        calibration.setCheckable(True)
+        row = self._conn and self._conn.execute("SELECT role FROM trials WHERE id = ?", (trial_id,)).fetchone()
+        calibration.setChecked(bool(row) and row[0] == CALIBRATION_ROLE)
+        calibration.triggered.connect(lambda checked: self._set_trial_role(trial_id, checked))
         menu.addSeparator()
         menu.addAction("Delete trial").triggered.connect(
             lambda: self._delete(Kind.TRIAL, trial_id)
@@ -514,6 +522,10 @@ class SessionTreeWidget(QTreeWidget):
             return
         self._conn.execute("UPDATE trials SET name = ? WHERE id = ?", (name.strip(), trial_id))
         self._conn.commit()
+        self.reload()
+
+    def _set_trial_role(self, trial_id: str, calibration: bool) -> None:
+        set_trial_role(self._conn, trial_id, CALIBRATION_ROLE if calibration else None)
         self.reload()
 
     def _rename_person(self, seq_id: str) -> None:

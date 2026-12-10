@@ -19,6 +19,8 @@ dependencies = [
     "numpy>=1.26",
     "opencv-python>=4.13.0.92",
     "pandas>=3.0.0",
+    # Free memory, for sizing heavy jobs before they start.
+    "psutil>=5.9",
     "PySide6>=6.7",
     "pyyaml>=6.0",
     "rtmlib>=0.0.15",

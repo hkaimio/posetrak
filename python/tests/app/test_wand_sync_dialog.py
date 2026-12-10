@@ -285,3 +285,48 @@ def test_check_windows_follow_the_files_unless_the_request_sets_them(stored_fixt
     request, _ = wand_demonstrator.capture_inputs(
         "capture", videos, _TARGET, {"validation_windows": 3})
     assert request["options"] == {"validation_windows": 3}
+
+
+def test_worker_count_follows_the_free_memory():
+    four_k = [(3840, 2160)] * 6
+    one = wand_capture.worker_memory_bytes(3840, 2160)
+    assert 0.6 * 2**30 < one < 1 * 2**30
+    assert wand_capture.workers_for_memory(four_k, 32 * 2**30) == 3
+    assert wand_capture.workers_for_memory(four_k, 2 * one / wand_capture.MEMORY_SHARE) == 2
+    assert wand_capture.workers_for_memory(four_k, one) == 0
+    assert wand_capture.workers_for_memory(four_k[:1], 32 * 2**30) == 1
+
+
+def test_short_memory_runs_fewer_files_at_once(qapp, wand, monkeypatch):
+    dialog, _, _ = wand
+    sizes = [(v.camera_model["width"], v.camera_model["height"]) for v in dialog.chosen_videos()]
+    one = max(wand_capture.worker_memory_bytes(*size) for size in sizes)
+    monkeypatch.setattr("app.setup.wand_sync_dialog._available_memory",
+                        lambda: 2 * one / wand_capture.MEMORY_SHARE)
+    seen = {}
+
+    def run(request, *, workers, **_):
+        seen["workers"] = workers
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(wand_demonstrator, "_decoder_required", lambda: None)
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", run)
+    dialog._update()
+    assert "Only 2 file(s) at once fit in the free memory" in dialog.notice_label.text()
+
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+    assert seen["workers"] == 2
+
+
+def test_no_start_without_memory_for_one_file(qapp, wand, monkeypatch):
+    dialog, conn, _ = wand
+    monkeypatch.setattr("app.setup.wand_sync_dialog._available_memory", lambda: 2**20)
+    dialog._update()
+    assert "Not enough free memory" in dialog.notice_label.text()
+    assert not dialog.start_button.isEnabled()
+
+    before = _configs(conn)
+    dialog._start()  # memory may run short between the last look and the click
+    assert dialog._job is None and "Not enough free memory" in dialog.status.text()
+    assert _configs(conn) == before

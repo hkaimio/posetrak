@@ -117,7 +117,7 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
     Stores a registry skeleton named for the subject (person_label set), copied into the session.
     """
     from posetrak.db.manage_skeleton import copy_skeleton, import_skeleton_str
-    from posetrak.skeleton import body_calibration as bc
+    from posetrak.subject import body as bc
 
     if not obj.get("session"):
         fail("--session / POSETRAK_SESSION_DB is required.")

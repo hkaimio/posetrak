@@ -4,7 +4,7 @@
 
 """Experiment (e): robustness of the body calibration library's medians and bundle adjustment.
 
-Runs ``posetrak.skeleton.body_calibration`` on one pose sequence of a session copy under injected errors
+Runs ``posetrak.subject.body`` on one pose sequence of a session copy under injected errors
 and reduced data, and prints, per condition and method, every joint length and the largest change against
 the method's own clean result:
 
@@ -28,7 +28,7 @@ import numpy as np
 import psutil
 import yaml
 
-from posetrak.skeleton import body_calibration as bc
+from posetrak.subject import body as bc
 
 
 def connect(db):

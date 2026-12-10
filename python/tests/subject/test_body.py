@@ -11,7 +11,8 @@ import pytest
 import yaml
 from scipy.spatial.transform import Rotation
 
-from posetrak.skeleton import body_calibration as bc
+from posetrak.subject import body as bc
+from posetrak.subject.triangulate import robust_triangulate
 
 
 def _default_skeleton() -> dict:
@@ -62,9 +63,8 @@ def test_triangulate_drops_a_wrong_camera():
     h = np.einsum("cij,nj->nci", cams.P, np.concatenate([X, np.ones((2, 1))], 1))
     xy = h[..., :2] / h[..., 2:3]
     xy[0, 2] += 200.0  # a detection 200 px off
-    Xt, used = bc.triangulate(xy, np.ones((2, 6), bool), cams.P, gate_px=50.0)
-    np.testing.assert_allclose(Xt, X, atol=1e-6)
-    assert not used[0, 2] and used[1].all()
+    np.testing.assert_allclose(robust_triangulate(xy, np.ones((2, 6), bool), cams.P, 50.0), X, atol=1e-6)
+    assert np.isnan(robust_triangulate(xy[:, :2], np.ones((2, 2), bool), cams.P[:2], 50.0, min_cameras=3)).all()
 
 
 def test_initial_poses_follow_the_keypoints():

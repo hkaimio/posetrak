@@ -16,8 +16,8 @@ from posetrak.cli.main import main
 from posetrak.db.db import create_session, generate_id, open_registry
 from posetrak.db.manage_skeleton import seed_default_skeletons
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skeleton"))
-from test_body_calibration import _synthetic  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "subject"))
+from test_body import _synthetic  # noqa: E402
 
 
 def _session(path: Path, kp, cams) -> str:

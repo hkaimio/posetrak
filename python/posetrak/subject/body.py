@@ -6,9 +6,8 @@
 
 Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). No tracking run is needed:
 
-1. **Triangulation.** Per grid frame and keypoint, DLT over the cameras whose detection passes the
-   confidence threshold, then the worst camera dropped while any camera reprojects worse than a gate
-   and more than two remain. Vectorised over every frame and keypoint.
+1. **Triangulation.** Per grid frame and keypoint, :func:`posetrak.subject.triangulate.robust_triangulate`
+   over the cameras whose detection passes the confidence threshold.
 2. **Medians.** Per dimension, the median over the trial of a distance between keypoints, and the range
    of the medians of 5 s chunks as its spread. A dimension is a scale of some joint offsets of the base
    skeleton (:data:`DIMENSIONS`); the median keypoint distance is turned into that scale by solving for
@@ -40,6 +39,7 @@ from scipy.sparse import coo_matrix
 from scipy.spatial.transform import Rotation
 
 from posetrak.db.scale_skeleton import _dump_yaml
+from posetrak.subject.triangulate import robust_triangulate
 
 N_BINS = 8
 
@@ -200,44 +200,6 @@ def load_keypoints(conn: sqlite3.Connection, sequence_id: str, person_id: int, c
 # Triangulation
 # ---------------------------------------------------------------------------
 
-def _dlt(xy: np.ndarray, use: np.ndarray, P: np.ndarray) -> np.ndarray:
-    """xy (N, C, 2), use (N, C) bool, P (C, 3, 4) -> X (N, 3); NaN with fewer than two cameras."""
-    A = np.concatenate([xy[..., 0:1] * P[None, :, 2] - P[None, :, 0],
-                        xy[..., 1:2] * P[None, :, 2] - P[None, :, 1]], axis=1)
-    A = np.nan_to_num(A) * np.concatenate([use, use], axis=1)[..., None]
-    _, vec = np.linalg.eigh(np.einsum("nji,njk->nik", A, A))
-    X = vec[:, :, 0]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        X = X[:, :3] / X[:, 3:4]
-    X[use.sum(1) < 2] = np.nan
-    return X
-
-
-def _reproj_err(X: np.ndarray, xy: np.ndarray, P: np.ndarray) -> np.ndarray:
-    h = np.einsum("cij,nj->nci", P, np.concatenate([np.nan_to_num(X), np.ones((len(X), 1))], 1))
-    return np.linalg.norm(h[..., :2] / h[..., 2:3] - np.nan_to_num(xy), axis=2)
-
-
-def triangulate(xy: np.ndarray, use: np.ndarray, P: np.ndarray, gate_px: float = 50.0,
-                min_cameras: int = 2) -> tuple[np.ndarray, np.ndarray]:
-    """Robust DLT of N points: drop the worst camera while one reprojects worse than ``gate_px`` and more
-    than two remain. Returns X (N, 3), NaN where it fails, and the cameras used (N, C)."""
-    use = use.copy()
-    X = _dlt(xy, use, P)
-    todo = np.arange(len(X))
-    for _ in range(P.shape[0]):
-        err = np.where(use[todo], _reproj_err(X[todo], xy[todo], P), -1.0)
-        bad = (err.max(1) > gate_px) & (use[todo].sum(1) > 2)
-        if not bad.any():
-            break
-        todo = todo[bad]
-        use[todo, err[bad].argmax(1)] = False
-        X[todo] = _dlt(xy[todo], use[todo], P)
-    err = np.where(use, _reproj_err(X, xy, P), 0.0)
-    X[(err.max(1) > gate_px) | (use.sum(1) < min_cameras)] = np.nan
-    return X, use
-
-
 def triangulate_keypoints(kp: TrialKeypoints, cams: Cameras, names: list[str], min_conf=None,
                           gate_px: float = 50.0) -> np.ndarray:
     """(T, len(names), 3) triangulated positions of the named keypoints."""
@@ -245,7 +207,7 @@ def triangulate_keypoints(kp: TrialKeypoints, cams: Cameras, names: list[str], m
     xy = kp.xy[:, :, ki].transpose(0, 2, 1, 3).reshape(-1, len(cams.ids), 2)
     thr = np.array([(min_conf or {}).get(n, 0.1) for n in names])
     use = (kp.conf[:, :, ki] > thr).transpose(0, 2, 1).reshape(-1, len(cams.ids)) & np.isfinite(xy[..., 0])
-    X, _ = triangulate(xy, use, cams.P, gate_px)
+    X = robust_triangulate(xy, use, cams.P, gate_px)
     return X.reshape(len(kp.times), len(names), 3)
 
 
@@ -656,7 +618,7 @@ def view_residuals(model: BodyModel, kp: TrialKeypoints, cams: Cameras, up: np.n
         use = seen.copy()
         use[:, c] = False
         flat_xy = xy.transpose(0, 2, 1, 3).reshape(-1, C, 2)
-        Xo, u2 = triangulate(flat_xy, use.transpose(0, 2, 1).reshape(-1, C), cams.P, gate_px, min_cameras=3)
+        Xo = robust_triangulate(flat_xy, use.transpose(0, 2, 1).reshape(-1, C), cams.P, gate_px, min_cameras=3)
         Xo = Xo.reshape(T, M, 3)
         okm = seen[:, c] & np.isfinite(Xo[..., 0]) & np.isfinite(B[:, None, 0, 0])
         t_i, m_i = np.nonzero(okm)

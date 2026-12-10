@@ -29,11 +29,10 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation
 
 from posetrak.db.db import generate_id
+from posetrak.db.run_names import CALIBRATION_POSE_VERSION as VERSION
 from posetrak.db.skeleton_layout import SkeletonLayout
 from posetrak.subject import body as bc
 
-# What `tracking_runs.posetrak_version` starts with for a calibration pose: no tracker binary made it.
-VERSION = "calibration pose"
 # A frame has a pose only when all of these are triangulated: with a limb end missing, the limb's pose
 # would be the prior's, not the person's.
 REQUIRED = tuple(f"{side}{part}" for side in ("Left", "Right")

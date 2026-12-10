@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from app.ui.tool_frames import ToolFrames
 from app.ui.tool_shell import BAND_COLOURS, ERROR_COLOUR, Band, ElidedLabel, ToolWindow
+from posetrak.db.run_names import CALIBRATION_POSE_VERSION
 from posetrak.markers import coverage
 from posetrak.markers.calibrate import Cancelled, windows
 from posetrak.markers.coverage import Candidate
@@ -53,7 +54,8 @@ def sequence_context(conn: sqlite3.Connection, sequence_id: str) -> tuple[str, s
     if row is None:
         return None
     trial = conn.execute("SELECT trial_id FROM tracking_runs WHERE observation_sequence_id=? AND trial_id IS NOT NULL"
-                         " ORDER BY ran_at DESC LIMIT 1", (sequence_id,)).fetchone()
+                         " ORDER BY posetrak_version IS ?, ran_at DESC LIMIT 1",
+                         (sequence_id, CALIBRATION_POSE_VERSION)).fetchone()
     return row[0], subject_id_for_sequence(conn, sequence_id), trial[0] if trial else None
 
 

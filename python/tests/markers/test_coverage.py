@@ -100,3 +100,23 @@ def test_sets_are_named_and_twins_told_apart_by_date(session):  # noqa: F811
         row(conn, "marker_placement_sets", id=f"s{i}", subject_id="person", name=name, created_at=date, origin="calibrate")
     names = [n for _, n in coverage.set_names(conn, "person")]
     assert names == ["Ann placements 3", "calibration · 2026-02-01", "calibration · 2026-01-01"]
+
+
+def test_a_calibration_pose_is_offered_after_the_tracking_runs_and_never_taken_by_itself(session):  # noqa: F811
+    from posetrak.db.run_names import CALIBRATION_POSE_VERSION
+    from posetrak.db.trial_sync import last_tracked_skeleton
+
+    conn, base, _ = session
+    row(conn, "detection_runs", id="pose-detection", shot_id="capture")
+    row(conn, "pose_observation_sequences", id="seq", shot_id="capture", detection_run_id="pose-detection")
+    for run, ran_at, version in (("tracked", "2026-01-01", "1.0"), ("fitted", "2026-01-02", CALIBRATION_POSE_VERSION)):
+        row(conn, "tracking_runs", id=run, observation_sequence_id="seq", status="complete", ran_at=ran_at,
+            posetrak_version=version, skeleton_id=base)
+        row(conn, "tracking_run_persons", run_id=run, person_id=0, subject_id="person", skeleton_id=base)
+    found = coverage.pose_candidates(conn, "capture", "person")
+    assert [c.id for c in found] == ["tracked", "fitted"]
+    found[0].spans, found[1].spans = [(0, 2)], [(0, 10)]
+    assert [c.id for c in coverage.choose(found, 0, 10)] == ["tracked", "fitted"]
+    found[0].spans = []                       # nothing else covers the range
+    assert coverage.choose(found, 0, 10)[0].id == "fitted"
+    assert last_tracked_skeleton(conn, "capture", "person", None)[1] == "2026-01-01"

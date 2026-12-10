@@ -327,6 +327,22 @@ session has stored — imported rig configs, and saved scene markers
 respectively — with a Delete button for pruning stale entries (a rig
 that's been physically moved, a tag that's no longer where it was saved).
 
+### 9. One camera was turned
+
+If one camera was turned on its mount after the calibration (someone touched
+it), the others need nothing. Pick a frame of that camera's video from the time
+of the calibration and one from after the touch, and run
+`posetrak extrinsics turned-camera --capture ID --camera LABEL
+--reference-frame N --frame M`. It reads the turn from the static things in the
+two frames and prints it; `--write` stores a calibration with that camera
+turned and makes the capture use it. It refuses when no single rotation
+explains the two frames, which is what a moved camera gives.
+
+A capture uses one calibration for all its trials: the new one is wrong for
+footage from before the turn. A calibration solved from footage after the touch,
+or one that was already corrected for it, needs no re-anchoring; check how far
+off the camera is before and after.
+
 ## Calibrating from a box video
 
 A calibration box (a [rig definition](#calibration-rig-definition-format)
@@ -442,6 +458,8 @@ processing:
   cameras/frames, anchor, solve, and write the result.
 - `posetrak extrinsics reanchor` — re-anchor from previously-saved scene
   markers, no physical rig needed.
+- `posetrak extrinsics turned-camera` — re-anchor one camera that was turned
+  after the calibration (see "One camera was turned").
 - `posetrak extrinsics box-video` — calibrate all cameras from a video of a
   handheld calibration box; fails with an error table when a camera does not
   fit (see above).

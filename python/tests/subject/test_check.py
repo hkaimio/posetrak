@@ -138,6 +138,19 @@ def test_check_stores_a_row_per_person(tmp_path):
         assert parts["t-pose"] and not parts["turn"]
 
 
+def test_a_camera_that_disagrees_is_named_and_fails_nothing(tmp_path):
+    conn, insert, projections = _session(tmp_path)
+    shifted = list(projections)
+    shifted[1] = np.array([[1.0, 0, 0], [0, 1, 80], [0, 0, 1]]) @ shifted[1]  # its keypoints 80 px lower
+    person = _add_person(conn, insert, shifted, "A")
+    result = check_trial(conn, "trial", person)
+    assert len(result.warnings) == 1 and "check this camera's calibration" in result.warnings[0]
+    assert result.warnings[0].startswith(max(result.reprojection_px, key=result.reprojection_px.get) + ":")
+    metrics = json.loads(calibrations.latest_results(conn, "trial", person)["check"]["metrics_json"])
+    assert metrics["warnings"] == result.warnings and metrics["reprojection_px"] == result.reprojection_px
+    assert result.failed == ["turn", "knee bend", "arm movement", "trunk bend"]
+
+
 def test_a_person_without_pose_detection_is_refused(tmp_path):
     conn, insert, projections = _session(tmp_path)
     nobody = create_person(conn, "capture", "C")

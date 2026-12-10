@@ -207,7 +207,7 @@ class SubjectCalibrationWindow(QDialog):
         self._parts_table.setWordWrap(True)
         v.addWidget(self._parts_table, stretch=3)
         v.addWidget(QLabel("Cameras (an unticked camera is not used to measure the body):"))
-        self._camera_table = _table(["Use", "Camera", "Whole person detected"])
+        self._camera_table = _table(["Use", "Camera", "Whole person detected", "Keypoint error"])
         self._camera_table.itemChanged.connect(self._camera_ticked)
         v.addWidget(self._camera_table, stretch=2)
         self._keypoint_label = QLabel()
@@ -392,17 +392,23 @@ class SubjectCalibrationWindow(QDialog):
 
         cameras = metrics["cameras"]
         self._camera_table.blockSignals(True)
-        _fill(self._camera_table, [["", label, f"{share:.0%}"] for label, share in cameras.items()],
-              [_WARN if share < _FEW_FRAMES else None for share in cameras.values()])
+        # checks stored without the camera errors have neither key
+        errors, warnings = metrics.get("reprojection_px", {}), metrics.get("warnings", [])
+        flagged = {label for label in cameras if any(w.startswith(f"{label}:") for w in warnings)}
+        _fill(self._camera_table,
+              [["", label, f"{share:.0%}", f"{errors[label]:.0f} px" if label in errors else ""]
+               for label, share in cameras.items()],
+              [_WARN if share < _FEW_FRAMES or label in flagged else None for label, share in cameras.items()])
         for r, label in enumerate(cameras):
             item = self._camera_table.item(r, 0)
             item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
             item.setCheckState(Qt.CheckState.Unchecked if label in self._excluded else Qt.CheckState.Checked)
         self._camera_table.blockSignals(False)
         poor = {k: v for k, v in metrics["keypoints"].items() if v < _FEW_FRAMES}
-        self._keypoint_label.setText(
-            ("Seen by fewer than three cameras in over half of the frames: "
-             + ", ".join(f"{k} ({v:.0%})" for k, v in poor.items())) if poor else "")
+        if poor:
+            warnings = warnings + ["Seen by fewer than three cameras in over half of the frames: "
+                                   + ", ".join(f"{k} ({v:.0%})" for k, v in poor.items())]
+        self._keypoint_label.setText("\n".join(warnings))
 
     def _camera_ticked(self, item: QTableWidgetItem) -> None:
         if item.column() != 0:

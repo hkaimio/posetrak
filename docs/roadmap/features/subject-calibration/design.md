@@ -165,6 +165,11 @@ The check also counts, per camera, the share of trial frames where the whole per
 per keypoint the share of frames with three cameras or more. Thresholds are shown with the values, so
 a user can judge a near miss.
 
+It also reports, per camera, the median distance of the limb keypoints from where the triangulated
+points project, and warns "check this camera's calibration" when a camera's median is more than twice
+the median of the other cameras. A wrong focal length or a camera turned after the calibration shows
+here (on capture-025, 88 px against 10 px). The warning fails nothing.
+
 Evidence (A.1, A.2): trial 1 of capture-025, used as the calibration trial so far, has the person
 facing one sector for 77 % of the time and the knee between 167° and 174° throughout. With it, the
 view dependence of a keypoint cannot be told from a camera's own error, and a dot offset along the

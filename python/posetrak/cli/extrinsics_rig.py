@@ -71,6 +71,8 @@ from posetrak.calibration.wand_extrinsics import (
     recompose_floor,
 )
 from posetrak.calibration.wand_ground_frame import GroundFrameRefusal, floor_check_coverage
+from posetrak.calibration.session_cameras import load_camera_states
+from posetrak.calibration.turned_camera import estimate_turn, store_turned
 from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
 
 
@@ -612,6 +614,59 @@ def extrinsics_reanchor(
             click.echo(f"  {s.label:20s}  ({C[0]:+.3f}, {C[1]:+.3f}, {C[2]:+.3f})")
         if capture_id:
             give_capture(conn, capture_id, calib_id, stored=True, **consent)
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# turned-camera
+# ---------------------------------------------------------------------------
+
+
+@extrinsics_group.command("turned-camera")
+@click.option("--capture", required=True, metavar="UUID", help="captures.id")
+@click.option("--camera", required=True, metavar="LABEL", help="The camera that was turned.")
+@click.option("--reference-frame", required=True, type=int,
+              help="Frame of this camera's video from when the calibration was made.")
+@click.option("--frame", required=True, type=int, help="Frame of the same video after the turn.")
+@click.option("--write", is_flag=True,
+              help="Store the calibration and make the capture use it. Without it only the turn is shown.")
+@consent_options
+@click.pass_obj
+def extrinsics_turned_camera(obj: dict, capture: str, camera: str, reference_frame: int, frame: int,
+                             write: bool, **consent: bool) -> None:
+    """Re-anchor one camera that was turned after the calibration.
+
+    The turn is read from the static things the camera sees in two frames of its own video. The other
+    cameras keep their positions, and the camera its place. The capture's calibration is the one for
+    --reference-frame; the new one is right from the turn on.
+    """
+    conn = _open_session_required(obj)
+    try:
+        capture_id = _resolve(conn, "captures", capture)
+        conn.row_factory = sqlite3.Row
+        instance_id = _label_to_instance_id(conn).get(camera)
+        if instance_id is None:
+            raise click.ClickException(f"no camera {camera!r}")
+        state = load_camera_states(conn, capture_id).get(instance_id)
+        if state is None:
+            raise click.ClickException(f"the capture's calibration does not place {camera}")
+        turn = estimate_turn(_read_one_frame(state.file_path, reference_frame),
+                             _read_one_frame(state.file_path, frame), state)
+        click.echo(f"{camera}: turned {turn.degrees:.3f} deg ({turn.matches} features, "
+                   f"median residual {turn.residual_px:.1f} px)")
+        if not write:
+            click.echo("(dry run -- pass --write to store the calibration)")
+            return
+        current = conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id = ?",
+                               (capture_id,)).fetchone()[0]
+        with conn:
+            calib_id = store_turned(conn, current, instance_id, turn, capture_id)
+        click.echo(f"extrinsic_calibration_id: {calib_id}")
+        give_capture(conn, capture_id, calib_id, stored=True, **consent)
+        click.echo(f"linked to capture {capture_id}")
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     finally:
         conn.close()
 

@@ -78,6 +78,7 @@ def test_measure_accept_and_reuse_in_a_second_session(app, tmp_path, monkeypatch
     # The check ran at once; the synthetic person never turns.
     assert "missing" in window._steps.item(0).text() and "not done" in window._steps.item(1).text()
     assert window._continue_btn.text() == "Go on with a warning"
+    assert window._camera_table.item(0, 3).text().endswith(" px") and "calibration" not in window._keypoint_label.text()
     assert not window._accept_btn.isEnabled() and window._use_box.count() == 0
 
     window._measure_btn.click()

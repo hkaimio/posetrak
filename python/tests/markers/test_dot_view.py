@@ -775,6 +775,17 @@ def test_a_tracking_run_shows_what_it_assigned_and_where_a_decision_differs(view
     assert "R: q · H: p" in said and "R: assigned 100 %" in said and "H: decided p" in said and "P: p (high)" in said
     assert not view.empties_box.isEnabled() and _drawn(view, "a", 250)[1] == set()
 
+    # assigned on 9 of 100 steps: no slot, with the share in the box; on 10 of 100 it has the run's slot
+    for assigned, slot in ((9, "D no slot"), (10, "R p")):
+        rows[label, 2] = [("assigned", 0, 1.0, "", f, 0) for f in range(assigned)]
+        rows[label, 2] += [("outside_gate", 0, 20.0, "", f, 0) for f in range(assigned, 100)]
+        view.run_outcomes = RunOutcomes(["p", "q"], rows, {0: None}, {0: 9.21}, True)
+        view._show_source()
+        view.go_to(unnamed, (100, 199), at_frame=105)
+        _drawn(view, cam, 5)
+        assert view.frame.panes[cam].drawn[2][0] == slot
+        assert f"assigned {assigned} %" in "\n".join(view.sheet.model.facts(unnamed, 5))
+
     view.run_outcomes = RunOutcomes(["p", "q"], {}, {}, {}, False)
     view._show_source()
     _drawn(view, cam, 5)

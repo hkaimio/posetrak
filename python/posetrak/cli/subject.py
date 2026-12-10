@@ -63,6 +63,10 @@ def cmd_check_trial(ctx: click.Context, trial: str, subject: str | None, no_save
     for p in result.parts:
         if p.missing:
             click.echo(p.missing)
+    click.echo("median reprojection of the limb keypoints: "
+               + ", ".join(f"{c} {v:.0f} px" for c, v in result.reprojection_px.items()))
+    for warning in result.warnings:
+        click.echo(f"warning: {warning}")
     click.echo(f"{result.frames} frames in {result.seconds:.1f} s" + ("" if no_save else f"; stored as {result.id}"))
 
 

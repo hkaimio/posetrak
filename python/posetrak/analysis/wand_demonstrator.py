@@ -407,6 +407,8 @@ def analyze(
         bindings = _bindings(session, capture_id, sources)
     except (ValueError, OSError) as error:
         raise StaleInputs(str(error)) from error
+    # Not the worker count or resource cap: they change how fast the analysis runs, never its
+    # result, so an analysis run with fewer workers for lack of memory is still reused.
     input_id = fingerprint(
         dict(
             capture_id=capture_id,
@@ -414,8 +416,6 @@ def analyze(
             sources=sources,
             bindings=bindings,
             artifacts=files,
-            workers=workers,
-            resource_cap=resource_cap,
         )
     )
     times["authenticate"] = time.monotonic() - started

@@ -735,7 +735,9 @@ class MaskWindow(_JobWindow):
     """Make a mask run from the tracked poses of one or more subjects (``seg from-pose``)."""
 
     def __init__(self, conn, session_path, capture_id, *, subject_id=None, time_range=None, trial_id=None,
-                 parent=None):
+                 pose_run=None, parent=None):
+        """*pose_run* (with *subject_id*) is the subject's pose run to start from, such as the calibration pose,
+        which is otherwise offered after the tracking runs."""
         super().__init__("Mask from the tracked pose", conn, session_path, capture_id, trial_id, parent)
         self.seg_run: str | None = None
         timing = None
@@ -747,6 +749,8 @@ class MaskWindow(_JobWindow):
                 timing = None
         self.rows: list[tuple[str, str, QCheckBox, RunLine, list[Candidate]]] = []
         self._manual: dict[str, str | None] = {}           # subject -> the pose run chosen by hand
+        if subject_id is not None and pose_run is not None:
+            self._manual[subject_id] = pose_run
         subjects, grid = QWidget(), QGridLayout()          # one row each: tick and name, the pose run it uses
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(8)
@@ -873,6 +877,6 @@ def open_calibrate(conn, capture_id, parent=None, **preset) -> CalibrateWindow |
 
 
 def open_mask_from_pose(conn, capture_id, parent=None, **preset) -> MaskWindow | None:
-    """Show the mask window; *preset* is ``subject_id``, ``time_range``, ``trial_id``."""
+    """Show the mask window; *preset* is ``subject_id``, ``time_range``, ``trial_id``, ``pose_run``."""
     path = session_path_of(conn)
     return None if path is None else MaskWindow(conn, path, capture_id, parent=parent, **preset)

@@ -204,6 +204,19 @@ def test_mask_window_hands_pairs_to_seg_from_pose(world, qapp, monkeypatch):
     assert w.seg_run == "newrun"
 
 
+def test_mask_window_starts_from_the_pose_run_it_is_given(world, qapp):
+    conn, _, path = world
+    from posetrak.db.run_names import CALIBRATION_POSE_VERSION
+    _pose(conn, "calib", 100, 220, ran_at="2026-01-03T00:00:00Z", posetrak_version=CALIBRATION_POSE_VERSION)
+    conn.commit()
+
+    def chosen(**preset):
+        w = windows.MaskWindow(conn, path, "capture", subject_id="person", time_range=(111, 219), **preset)
+        return [line.value for sid, _n, _c, line, _k in w.rows if sid == "person"]
+
+    assert chosen() == ["run1"] and chosen(pose_run="calib") == ["calib"]
+
+
 def test_mask_window_blocks_a_range_the_pose_does_not_cover(world, qapp):
     conn, _, path = world
     w = windows.MaskWindow(conn, path, "capture", subject_id="person", time_range=(90, 230))

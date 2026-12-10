@@ -267,7 +267,8 @@ class MarkerSteps(QObject):
         if inp is None:
             return
         window = open_mask_from_pose(self.w._conn, inp.capture_id, self.w, subject_id=inp.person_id,
-                                     time_range=(inp.t0, inp.t1), trial_id=inp.trial_id)
+                                     time_range=(inp.t0, inp.t1), trial_id=inp.trial_id,
+                                     pose_run=inp.pose_run)
         if window is not None:
             window.job_finished.connect(lambda _r: self.after_tool())
             self._keep(window)

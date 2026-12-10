@@ -14,15 +14,18 @@ from pathlib import Path
 from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
-    QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget,
+    QScrollArea, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from app.setup.job_runner import BackgroundJob, confirm_stop_and_close
-from app.setup.solutions_dialog import SupportView, _button, _label, _table
+from app.setup.solutions_dialog import SupportView, _button, _label, _table, camera_names
 from app.setup.video_hash import HashStatus, VideoHashRow, hash_text, video_hasher
 from posetrak.analysis import wand_demonstrator
+from posetrak.analysis.wand_demonstrator import check_windows
 from posetrak.analysis.wand_first_pass import first_pass_dir
+from posetrak.data.wand import TARGET_PATH
 from posetrak.db.wand_analysis import list_wand_videos
+from posetrak.sync.qualification_text import explain
 
 _WORKERS = 3  # camera files decoded at once; the service default
 # Analysis time of one camera file as a multiple of its duration.
@@ -105,6 +108,19 @@ class CreateWandSyncDialog(QDialog):
         self.target_label = _label()
         layout.addWidget(self.target_label)
 
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Check windows per camera"))
+        self.windows_spin = QSpinBox()
+        self.windows_spin.setRange(0, 200)
+        self.windows_spin.setToolTip(
+            "Stretches of 6 s held out to compare the cameras' clocks. Automatic follows the "
+            "length of the videos. Raise it when the result says the cameras do not share "
+            "enough check footage; more windows take more time and memory.")
+        self.windows_spin.valueChanged.connect(lambda _: self._update())
+        row.addWidget(self.windows_spin)
+        row.addStretch()
+        layout.addLayout(row)
+
         layout.addWidget(QLabel(
             "Cameras to analyze. Each file is read completely; a time range cannot be chosen."))
         self.video_table = _table(list(_COLUMNS))
@@ -157,7 +173,8 @@ class CreateWandSyncDialog(QDialog):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._show_elapsed)
         video_hasher().changed.connect(self._refresh_videos)
-        self._update()
+        self.target_edit.setText(str(TARGET_PATH))
+        self._load_target()
 
     # -- inputs ----------------------------------------------------------
 
@@ -258,6 +275,7 @@ class CreateWandSyncDialog(QDialog):
         idle = self._job is None
         chosen = self.chosen_videos()
         durations = [v.duration_s for v in chosen]
+        self.windows_spin.setSpecialValueText(f"automatic ({check_windows(durations)})")
         if not chosen:
             text = "No camera chosen."
         else:
@@ -281,7 +299,8 @@ class CreateWandSyncDialog(QDialog):
         self.notice_label.setText(text)
         self.start_button.setEnabled(bool(idle and chosen and self._target))
         self.cancel_button.setEnabled(not idle)
-        for widget in (self.target_edit, self.browse_button, self.output_edit, self.video_table):
+        for widget in (self.target_edit, self.browse_button, self.output_edit, self.video_table,
+                       self.windows_spin):
             widget.setEnabled(idle)
 
     # -- job -------------------------------------------------------------
@@ -295,8 +314,11 @@ class CreateWandSyncDialog(QDialog):
             self.status.setText("Give a new analysis directory.")
             return
         chosen = self.chosen_videos()
+        target, options = self._target
+        if self.windows_spin.value():
+            options = {**options, "validation_windows": self.windows_spin.value()}
         try:
-            inputs = wand_demonstrator.capture_inputs(self._capture_id, chosen, *self._target)
+            inputs = wand_demonstrator.capture_inputs(self._capture_id, chosen, target, options)
         except ValueError as error:
             self.status.setText(str(error))
             return
@@ -372,8 +394,8 @@ class CreateWandSyncDialog(QDialog):
         lines = [
             f"An identical analysis is already stored as {key}; nothing new was added."
             if result["reused"] else f"Stored timing configuration {key}.",
-            f"Qualification: {qualification['status']}; reasons: "
-            f"{', '.join(qualification['reasons']) or 'none recorded'}.",
+            f"Qualification: {qualification['status']}.",
+            *explain(qualification["reasons"], camera_names(self._conn)),
         ]
         if self._reused_analysis:
             lines.append("The stored analysis of the same inputs was used; "

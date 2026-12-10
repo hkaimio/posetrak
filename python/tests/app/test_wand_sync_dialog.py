@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QMessageBox
 from app.setup.wand_sync_dialog import CreateWandSyncDialog, estimated_minutes
 from app.ui.content_panels import CapturePanel
 from posetrak.analysis import wand_capture, wand_demonstrator
+from posetrak.data.wand import TARGET_PATH
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.wand_analysis import (
     _bindings,
@@ -91,7 +92,11 @@ def test_shows_what_will_be_read_and_excludes_incomplete_videos(
     assert not table.item(1, 0).flags() & Qt.ItemFlag.ItemIsEnabled
     assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v2"]
     assert "decodes 2 file(s)" in dialog.notice_label.text()
-    assert not dialog.start_button.isEnabled()  # no target yet
+    assert dialog.target_edit.text() == str(TARGET_PATH)  # the standard wand is filled in
+    assert "t-wand-six-marker" in dialog.target_label.text()
+    dialog.target_edit.setText("")
+    dialog.target_edit.editingFinished.emit()
+    assert not dialog.start_button.isEnabled()  # no target
 
     dialog.target_edit.setText(str(_target_file(tmp_path)))
     dialog.target_edit.editingFinished.emit()
@@ -267,3 +272,16 @@ def test_progress_says_whether_the_stored_first_pass_is_used(qapp, wand, monkeyp
         "using stored first-pass result; tracking, 600 frames")
     assert dialog.video_table.item(1, column).text() == "analysing video (first time only)"
     assert dialog._reused_analysis
+
+
+def test_check_windows_follow_the_files_unless_the_request_sets_them(stored_fixture):  # noqa: F811
+    assert wand_demonstrator.check_windows([4.0, None]) == 8
+    assert wand_demonstrator.check_windows([408.0, 471.0]) == 8
+    assert wand_demonstrator.check_windows([1200.0]) == 20
+    videos = list_wand_videos(stored_fixture[0], "capture")
+
+    request, _ = wand_demonstrator.capture_inputs("capture", videos, _TARGET, {})
+    assert request["options"] == {"validation_windows": 8}
+    request, _ = wand_demonstrator.capture_inputs(
+        "capture", videos, _TARGET, {"validation_windows": 3})
+    assert request["options"] == {"validation_windows": 3}

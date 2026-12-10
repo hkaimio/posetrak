@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS extrinsic_calibrations (
     session_id    TEXT NOT NULL REFERENCES mocap_sessions(id),
     -- when it was calculated or imported: UTC timestamp, ISO 8601; older rows may hold a date only
     calibrated_at TEXT NOT NULL,
-    -- how it was made: 'wand-video-candidate', 'moving-box-anchor', 'rig-anchor', 'reanchor',
+    -- how it was made: 'wand-video-candidate', 'wand-positions' (a few resting positions of the
+    -- wand and the scene markers), 'moving-box-anchor', 'rig-anchor', 'reanchor',
     -- 'pose2sim' (imported file), 'auto-sift' (control points and markers) or a name given on
     -- the command line; NULL when not recorded
     method        TEXT,

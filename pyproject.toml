@@ -52,6 +52,7 @@ where = ["python"]
 "posetrak.db.sql" = ["*.sql", "migrations/*.sql"]
 "pipeline.capture" = ["web/*", "web/vendor/*"]
 "posetrak.data.licences" = ["*.txt"]
+"posetrak.data.wand" = ["*.json", "*.yaml"]
 
 [dependency-groups]
 dev = [

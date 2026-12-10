@@ -443,7 +443,7 @@ class SubjectCalibrationWindow(QDialog):
                     path = candidate
                     break
             where = "session not found" if where is None else "this session" if path is None else where
-            found.append((skeleton_id, f"Use {skeleton_name}  ({where}, {created_at[:10]})", path))
+            found.append((skeleton_id, f"Use {skeleton_name}  ({where}, calibrated {created_at[:10]})", path))
         return found
 
     def _calibrated_in(self, session_path: str | None, skeleton_id: str) -> str | None:
@@ -457,7 +457,7 @@ class SubjectCalibrationWindow(QDialog):
             row = conn.execute("SELECT location, recorded_at FROM mocap_sessions LIMIT 1").fetchone()
             if row is None:
                 return Path(session_path or self._session_path).stem
-            return " ".join(filter(None, (row[0], str(row[1])[:10])))
+            return "session " + " ".join(filter(None, (row[0], str(row[1])[:10])))
         except sqlite3.Error:
             return None  # an older or unreadable database
         finally:
@@ -543,8 +543,10 @@ class SubjectCalibrationWindow(QDialog):
         table = self._dim_table
         table.blockSignals(True)
         if dimensions is not None:
-            headers = ["Dimension", "Length mm", "Spread mm", "Left − right", "Default mm", "Change mm", "Flags"]
-            rows = [[d["dimension"], _mm(d["length_mm"]), _mm(d["chunk_spread_mm"]), _mm(d["left_right_mm"], True),
+            headers = ["Dimension", "Length mm", "Spread mm", "Uncertain mm", "Left − right", "Default mm",
+                       "Change mm", "Flags"]
+            rows = [[d["dimension"], _mm(d["length_mm"]), _mm(d["chunk_spread_mm"]), _mm(d.get("uncertainty_mm")),
+                     _mm(d["left_right_mm"], True),
                      _mm(d["default_mm"]), _mm(d["change_mm"], True), "unstable" if d["unstable"] else ""]
                     for d in dimensions]
             colours = [_WARN if d["unstable"] else None for d in dimensions]

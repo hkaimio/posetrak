@@ -145,8 +145,7 @@ def accept_measurement(session: sqlite3.Connection, registry: sqlite3.Connection
     """Save the measured skeleton and its result; return (skeleton id, calibration id)."""
     subject = m.subject
     label = name or f"{subject.person_name} body {subject.trial_name}"
-    out_yaml = bc.calibrated_skeleton(m.skeleton, m.calibration.model, m.calibration.scales,
-                                      m.calibration.moffset, label)
+    out_yaml = bc.calibrated_skeleton(m.skeleton, m.calibration.model, m.calibration.scales, label)
     # The new skeleton's parent is the base, in both databases.
     copy_skeleton_chain(session, registry, m.base_id)
     copy_skeleton_chain(registry, session, m.base_id)

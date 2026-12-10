@@ -28,8 +28,13 @@ def sure(rows=SCENE):
             for (key, (p, _)), (_, _, true, *_) in zip(listed(rows).items(), rows)}
 
 
+def test_each_fold_is_one_contiguous_fifth_of_the_trial_by_default():
+    folds = markers.fold_ranges(10.0, 60.0)
+    assert [[(r.time_start_s, r.time_end_s) for r in f] for f in folds] == [[(10.0 + 10 * i, 20.0 + 10 * i)] for i in range(5)]
+
+
 def test_folds_deal_two_second_blocks_round_robin_over_the_trial():
-    folds = markers.fold_ranges(0.0, 21.0)
+    folds = markers.fold_ranges(0.0, 21.0, block_s=2.0)
     assert len(folds) == 5
     starts = sorted(r.time_start_s for f in folds for r in f)
     assert starts == [2.0 * i for i in range(11)] and folds[0][-1].time_end_s == 21.0

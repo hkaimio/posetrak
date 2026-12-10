@@ -52,7 +52,7 @@ from posetrak.markers.tracklets import collect_tracklets
 from posetrak.subject.calibrations import add_result, latest_results
 
 FOLDS = 5
-BLOCK_S = 2.0
+BLOCK_S = None                # fold block length (s); None: each fold is one contiguous fifth of the trial
 SURE = "high"                 # proposals of this confidence are labels where nobody has decided
 MIN_SCORED_FRAMES = 5         # frames of a labelled tracklet inside a fold's blocks for it to be scored
 MIN_FOLD_TRACKLETS = 3        # scored tracklets of a slot in a fold for the fold to give the slot a score
@@ -188,10 +188,18 @@ def labels(trial: Trial, edits: list[Edit]) -> tuple[dict[tuple[str, int], list[
 
 # --- scores ---------------------------------------------------------------------------------------
 
-def fold_ranges(t0: float, t1: float, folds: int = FOLDS, block_s: float = BLOCK_S) -> list[list[Range]]:
-    """The time blocks of each fold as score ranges: blocks of *block_s* dealt round-robin to the folds."""
+def fold_ranges(t0: float, t1: float, folds: int = FOLDS, block_s: float | None = BLOCK_S) -> list[list[Range]]:
+    """The time blocks of each fold as score ranges: blocks of *block_s* dealt round-robin to the folds.
+
+    Short interleaved blocks are optimistic: the poses just before and after a block are in the learning
+    data. On a 53 s trial with frozen truth over 10 s, 5 folds of 1, 2, 5 and 10 s blocks scored 12.4, 12.7,
+    13.6 and 14.7 px, and the truth stretch held out whole scored 16.2 px. The default is therefore one
+    contiguous block per fold, which is what a take the calibration has not seen looks like.
+    """
     out: list[list[Range]] = [[] for _ in range(folds)]
-    edges = np.arange(t0, t1, block_s)
+    if block_s is None:
+        block_s = (t1 - t0) / folds
+    edges = t0 + block_s * np.arange(int(np.ceil((t1 - t0) / block_s - 1e-9)))
     for i, a in enumerate(edges):
         out[i % folds].append(Range("", f"fold {i % folds + 1}", float(a), float(min(a + block_s, t1)), "score"))
     return out
@@ -249,7 +257,7 @@ def _spread(values: list[float | None]) -> dict:
             "n": int(len(v))}
 
 
-def fold_scores(trial: Trial, labelled: dict, *, folds: int = FOLDS, block_s: float = BLOCK_S,
+def fold_scores(trial: Trial, labelled: dict, *, folds: int = FOLDS, block_s: float | None = BLOCK_S,
                 cancelled=None) -> dict:
     """Cross-validated scores: overall and per slot, the median and p10-p90 over folds of the fold scores.
 

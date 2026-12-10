@@ -12,9 +12,12 @@ bone lengths enter: this is what tells a joint centre apart from where a keypoin
 
 Segments and dots (by catalog slot):
 
-* shoulder: the thorax (``chest_L``, ``chest_R``, ``spine2_back``, ``neck_back``) and the dots rigid with the
-  humerus: the humeral head (``shoulder_X``) and the two epicondyles (``elbow_lat_X``, ``elbow_med_X``, on the
-  elbow's flexion axis, so the forearm's bending does not move them);
+* shoulder: the thorax (``chest_L``, ``chest_R``, ``spine1_back``, ``spine2_back``, ``neck_back``) with the
+  clavicles (``clavicle_L``, ``clavicle_R``), and the dots rigid with the humerus: the humeral head
+  (``shoulder_X``) and the two epicondyles (``elbow_lat_X``, ``elbow_med_X``, on the
+  elbow's flexion axis, so the forearm's bending does not move them). The clavicle dots are not rigid with
+  the thorax (they rise with the arm), but the chest dots alone are too few for a frame on most moments; the
+  rigid fit's residual limit leaves out the moments where they move most;
 * hip: the pelvis (``asis_L``, ``asis_R``, ``sacrum``) and the dots rigid with the femur: the greater trochanter
   (``hip_X``) and the femoral epicondyles (``knee_lat_X``, ``knee_med_X``).
 
@@ -36,7 +39,7 @@ from app.setup.extrinsics_solver import _proj_matrix
 from posetrak.markers.bones import TIME_BUCKETS_PER_SECOND, triangulate_many
 
 SEGMENTS = {
-    "shoulder": (("chest_L", "chest_R", "spine2_back", "neck_back"),
+    "shoulder": (("chest_L", "chest_R", "clavicle_L", "clavicle_R", "spine1_back", "spine2_back", "neck_back"),
                  {"L": ("shoulder_L", "elbow_lat_L", "elbow_med_L"), "R": ("shoulder_R", "elbow_lat_R", "elbow_med_R")}),
     "hip": (("asis_L", "asis_R", "sacrum"),
             {"L": ("hip_L", "knee_lat_L", "knee_med_L"), "R": ("hip_R", "knee_lat_R", "knee_med_R")}),
@@ -45,6 +48,7 @@ MIN_MOMENTS = 60              # moments with the proximal frame and a distal dot
 MAX_RIGID_RESIDUAL_M = 0.015  # a moment whose proximal dots fit their layout worse than this is left out
 MIN_ARC_DEG = 40.0            # cone the distal dots must sweep about the centre for it to be fixed
 MAX_FOLD_SPREAD_M = 0.010     # p10-p90 of the width over the folds left out
+PROXIMAL_GAP_S = 0.25         # a proximal dot's track is filled in linearly over gaps up to this long
 
 
 def world_points(refitter, units: list[tuple[tuple[str, int], list[int]]]) -> dict[int, np.ndarray]:
@@ -66,6 +70,21 @@ def world_points(refitter, units: list[tuple[tuple[str, int], list[int]]]) -> di
         X = triangulate_many(np.array([list(seen[b].values()) for b in buckets]),
                              np.array([[projections[c] for c in seen[b]] for b in buckets]))
         out.update({b: x for b, x in zip(buckets, X) if np.isfinite(x).all()})
+    return out
+
+
+def fill_gaps(track: dict[int, np.ndarray], gap_s: float = PROXIMAL_GAP_S) -> dict[int, np.ndarray]:
+    """*track* (bucket -> point) with the buckets of its gaps up to *gap_s* filled in linearly.
+
+    The proximal frame needs three of its dots at the same moment, and each is seen only on part of the
+    moments; the trunk moves slowly enough for a quarter second to be bridged."""
+    out = dict(track)
+    buckets = sorted(track)
+    for a, b in zip(buckets, buckets[1:]):
+        if 1 < b - a <= gap_s * TIME_BUCKETS_PER_SECOND:
+            for k in range(a + 1, b):
+                w = (k - a) / (b - a)
+                out[k] = (1 - w) * track[a] + w * track[b]
     return out
 
 
@@ -156,6 +175,7 @@ def fit_joint(refitter, labelled_units: dict[str, list], joint: str, folds: list
     proximal, distal = SEGMENTS[joint]
     wanted = set(proximal) | {n for side in distal.values() for n in side}
     points = {n: world_points(refitter, labelled_units[n]) for n in wanted if labelled_units.get(n)}
+    points.update({n: fill_gaps(points[n]) for n in proximal if n in points})
     frames = segment_frames(points, proximal)
 
     def centres(keep) -> tuple[dict, dict]:

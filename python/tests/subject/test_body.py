@@ -91,3 +91,23 @@ def test_keypoint_model_bins_by_view_and_writes_skeleton():
     assert out["name"] == "test"
     rows = bc.dimension_rows(cal, cal.model.joint_lengths(np.ones(len(cal.model.dims))))
     assert rows[0]["dimension"] == "femur.L" and abs(rows[0]["change_mm"]) < 5
+
+
+def test_unstable_follows_the_uncertainty_of_the_median_not_the_chunk_range():
+    skel, model, kp, cams, X = _synthetic(np.ones(12), T=1800, bend=0.05)  # 60 s
+    cal = bc.calibrate(skel, kp, cams, with_keypoint_model=False)
+    lk = {n: i for i, n in enumerate(model.names)}
+    t = kp.times
+    # One 5 s chunk 40 mm off: a wide range, but the trial's median stays certain.
+    off = X.copy()
+    c = (t >= 10) & (t < 15)
+    off[c, lk["LeftHand"]] += (off[c, lk["LeftHand"]] - off[c, lk["LeftForeArm"]]) * 0.15
+    st = bc.median_dimensions(model, off, t)["forearm.L"]
+    assert st.chunk_spread > 0.015 and st.uncertainty < 0.015
+    # Half the trial 60 mm off: the median could be either value.
+    off = X.copy()
+    off[t >= 30, lk["LeftHand"]] += (off[t >= 30, lk["LeftHand"]] - off[t >= 30, lk["LeftForeArm"]]) * 0.25
+    assert bc.median_dimensions(model, off, t)["forearm.L"].uncertainty > 0.015
+    assert not any(r["unstable"] for r in bc.dimension_rows(cal, cal.lengths()))
+    short = bc.calibrate(skel, kp.subset(frames=slice(0, 450)), cams, with_keypoint_model=False)  # 15 s
+    assert all(r["unstable"] and r["uncertainty_mm"] is None for r in bc.dimension_rows(short, short.lengths()))

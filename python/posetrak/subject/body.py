@@ -8,8 +8,9 @@ Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). No tracki
 
 1. **Triangulation.** Per grid frame and keypoint, :func:`posetrak.subject.triangulate.robust_triangulate`
    over the cameras whose detection passes the confidence threshold.
-2. **Medians.** Per dimension, the median over the trial of a distance between keypoints, and the range
-   of the medians of 5 s chunks as its spread. A dimension is a scale of some joint offsets of the base
+2. **Medians.** Per dimension, the median over the trial of a distance between keypoints, the range
+   of the medians of 5 s chunks as its spread, and from their standard deviation the uncertainty of the
+   trial's median. A dimension is a scale of some joint offsets of the base
    skeleton (:data:`DIMENSIONS`); the median keypoint distance is turned into that scale by solving for
    the scale at which the base skeleton's rest pose, with its nominal keypoint offsets, has that distance.
 3. **Keypoint model.** Each keypoint's offset in its joint's frame, and per azimuth bin of the camera
@@ -299,6 +300,7 @@ class BodyModel:
 class DimensionStat:
     keypoint_median: float  # m, median keypoint distance over the trial
     chunk_spread: float  # m, max - min of the medians of 5 s chunks
+    uncertainty: float  # m, 95 % half-width of keypoint_median (see :func:`median_dimensions`)
     frames: int
 
 
@@ -310,14 +312,25 @@ def keypoint_distances(model: BodyModel, X: np.ndarray) -> dict[str, np.ndarray]
 
 
 def median_dimensions(model: BodyModel, X: np.ndarray, times: np.ndarray, chunk_s: float = 5.0):
+    """Per dimension the trial's median keypoint distance and how far it can be trusted.
+
+    The uncertainty is 2 x 1.25 x sd / sqrt(n) over the n chunk medians (1.25: standard error of a median
+    against a mean), NaN with fewer than 4 chunks. The range of the chunk medians is no measure of it: the
+    extreme of a dozen chunks of ordinary pose and view noise is 10-50 mm on real trials, while the trial
+    median is good to a few millimetres. Neither sees an error that is constant over the trial, such as a
+    keypoint offset that depends on the poses recorded (trials of one person differ by up to 25 mm).
+    """
     out = {}
     for name, dist in keypoint_distances(model, X).items():
         ok = np.isfinite(dist)
         chunks = [np.median(dist[ok & (times >= c) & (times < c + chunk_s)])
                   for c in np.arange(times[0], times[-1] - chunk_s / 2, chunk_s)
                   if (ok & (times >= c) & (times < c + chunk_s)).sum() >= 10]
+        n = len(chunks)
         out[name] = DimensionStat(float(np.median(dist[ok])) if ok.any() else float("nan"),
-                                  float(np.ptp(chunks)) if chunks else float("nan"), int(ok.sum()))
+                                  float(np.ptp(chunks)) if chunks else float("nan"),
+                                  float(2 * 1.25 * np.std(chunks, ddof=1) / np.sqrt(n)) if n >= 4 else float("nan"),
+                                  int(ok.sum()))
     return out
 
 
@@ -494,9 +507,10 @@ def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str
 
 
 def dimension_rows(cal: BodyCalibration, default_lengths: dict[str, float]) -> list[dict]:
-    """Per dimension: joint length, its spread, the left/right difference, the default and the change, in mm.
+    """Per dimension: joint length, spread and uncertainty, left/right difference, default and change, in mm.
 
-    ``unstable`` is set when the 5 s chunk medians spread over 15 mm or the two sides differ by over 3 %.
+    ``unstable`` is set when the median's uncertainty is over 15 mm or cannot be told (under 20 s of data),
+    or the two sides differ by over 3 %.
     """
     L = cal.lengths()
     rows = []
@@ -509,11 +523,12 @@ def dimension_rows(cal: BodyCalibration, default_lengths: dict[str, float]) -> l
             "length_mm": round(L[d.name] * 1000, 1),
             "keypoint_median_mm": round(st.keypoint_median * 1000, 1),
             "chunk_spread_mm": round(st.chunk_spread * 1000, 1),
+            "uncertainty_mm": None if np.isnan(st.uncertainty) else round(st.uncertainty * 1000, 1),
             "left_right_mm": None if lr is None else round(lr * 1000, 1),
             "default_mm": round(default_lengths[d.name] * 1000, 1),
             "change_mm": round((L[d.name] - default_lengths[d.name]) * 1000, 1),
             "frames": st.frames,
-            "unstable": bool(st.chunk_spread > 0.015 or (lr is not None and abs(lr) > 0.03 * L[d.name])),
+            "unstable": bool(not st.uncertainty <= 0.015 or (lr is not None and abs(lr) > 0.03 * L[d.name])),
         })
     return rows
 

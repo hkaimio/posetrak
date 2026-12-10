@@ -114,8 +114,40 @@ def describe_version(binary: Path) -> str:
     return f"reports no version, file time {modified}"
 
 
-def binary_problem(binary: Path, session_path: Path, sequence_ids: Sequence[str]) -> str | None:
-    """Why *binary* cannot read the observations of *sequence_ids*, or None.
+def newest_binary(candidates: Sequence[Path | str | None]) -> Path:
+    """The binary to offer among *candidates*, those known on this machine.
+
+    ``$POSETRAK_TRACKER`` where set. Else the one built last of those that report their version;
+    where none does, the first that exists; with none existing, :func:`default_binary_path`.
+    """
+    if os.environ.get(TRACKER_ENV):
+        return default_binary_path()
+    found = list(dict.fromkeys(Path(c) for c in candidates if c and Path(c).is_file()))
+    built = {}
+    for binary in found:
+        if when := re.search(r"built (\S+)", binary_version(binary) or ""):
+            built[binary] = when.group(1)          # ISO 8601 UTC: sorts as text
+    if built:
+        return max(built, key=built.get)
+    return found[0] if found else default_binary_path()
+
+
+def known_binaries(session_path: Path | None) -> list[Path]:
+    """The repository build, the installed copy, and the binaries the session's runs name."""
+    out = [_DEVBUILD_BINARY, _installed_binary()]
+    if session_path is not None and session_path.is_file():
+        with closing(sqlite3.connect(session_path)) as conn:
+            try:
+                versions = [r[0] or "" for r in conn.execute("SELECT DISTINCT posetrak_version FROM tracking_runs")]
+            except sqlite3.Error:
+                versions = []
+        out += [Path(m.group(1)) for v in versions if (m := re.search(r" from (.+?)(?: \(|$)", v))]
+    return out
+
+
+def binary_problem(binary: Path, session_path: Path, sequence_ids: Sequence[str],
+                   options: Sequence[str] = ()) -> str | None:
+    """Why *binary* cannot do a run on *sequence_ids* that passes *options* to ``track``, or None.
 
     A binary whose help cannot be obtained passes: launching it reports its own error.
     """
@@ -135,11 +167,16 @@ def binary_problem(binary: Path, session_path: Path, sequence_ids: Sequence[str]
                 if found:
                     present.append(source)
                     break
-    if not present:
+    if not present and not options:
         return None
     usage = _output_of(binary, "track", "--help")
     if usage is None:
         return None
+    if lacking := [option for option in options if option not in usage]:
+        return (
+            f"Tracker binary {binary} ({describe_version(binary)}) is too old for this run: "
+            f"it has no {', '.join(lacking)}. Choose a current tracker build."
+        )
     unread = [source for source in present if _SOURCE_NEEDS_OPTION[source] not in usage]
     if not unread:
         return None
@@ -151,11 +188,11 @@ def binary_problem(binary: Path, session_path: Path, sequence_ids: Sequence[str]
 
 
 def _check_binary(binary: Path, session_path: Path, sequence_ids: Sequence[str],
-                  on_progress: Callable[[str], None] | None) -> bool:
-    """Report which binary is about to run; False (reported too) when it cannot read the data."""
+                  on_progress: Callable[[str], None] | None, options: Sequence[str] = ()) -> bool:
+    """Report which binary is about to run; False (reported too) when it cannot do the run."""
     if not binary.is_file():
         return True
-    if problem := binary_problem(binary, session_path, sequence_ids):
+    if problem := binary_problem(binary, session_path, sequence_ids, options):
         if on_progress is None:
             print(f"Error: {problem}", file=sys.stderr)
         else:
@@ -364,7 +401,8 @@ def run_tracker(
         it).
     """
     binary = binary_path or default_binary_path()
-    if not _check_binary(binary, session_path, [sequence_id], on_progress):
+    options = [flag for flag, value in (("--sync-config", sync_config_id), ("--seg-run-id", seg_run_id)) if value]
+    if not _check_binary(binary, session_path, [sequence_id], on_progress, options):
         return TrackerResult(exit_code=2, run_id=None)
 
     args = [
@@ -565,7 +603,8 @@ def run_multi_person_tracker(
         Exit code and each person's parsed run_id (in *persons* order).
     """
     binary = binary_path or default_binary_path()
-    if not _check_binary(binary, session_path, [p.sequence_id for p in persons], on_progress):
+    options = [flag for flag, value in (("--sync-config", sync_config_id), ("--seg-run-id", seg_run_id)) if value]
+    if not _check_binary(binary, session_path, [p.sequence_id for p in persons], on_progress, options):
         return MultiPersonResult(exit_code=2, run_ids=[None] * len(persons))
     per_subject = seg_run_id is not None or trace_assignment_steps is not None or any(p.dot.rules for p in persons)
     # A binary without the per-subject options ignores a trace range given with --person.

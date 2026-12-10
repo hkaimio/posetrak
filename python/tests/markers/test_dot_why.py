@@ -47,6 +47,22 @@ def test_hover_names_the_place_in_picture_pixels(app, monkeypatch):  # noqa: F81
     window.close()
 
 
+def test_over_a_dot_there_is_no_question_and_in_empty_space_there_is(app, monkeypatch):  # noqa: F811
+    window = _window(monkeypatch, Data())
+    monkeypatch.setattr(window, "ask_why", lambda *a: None)
+    pane = _asked_by_pane(window, monkeypatch)
+    pane._rings = [(QPointF(150, 50), object())]
+    _move(pane, 50, 25)
+    assert window.why_timer.isActive() and window._why_next[:3] == ("a", 100.0, 50.0)
+    _move(pane, 155, 52)                                    # onto the dot before the pointer had rested
+    assert not window.why_timer.isActive() and window._why_next is None
+    window._why_asked = ("a", None, window._why_seq - 1)    # an answer to a place the pointer has left
+    window._show_why({"why": ("no dot: nothing above 235", "details")})
+    assert window.why_line.text() == ""
+    window.unsaved = False
+    window.close()
+
+
 def test_the_answer_is_one_line_with_the_details_in_its_tooltip(app, monkeypatch):  # noqa: F811
     window = _window(monkeypatch, Data())
     monkeypatch.setattr(window, "ask_why", lambda *a: None)

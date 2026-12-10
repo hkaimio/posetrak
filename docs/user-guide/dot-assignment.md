@@ -91,7 +91,8 @@ on the dragged range (else the run's), the playhead and the large camera; from a
   names the test that rejected the nearest blob, or says that no pixel there is above the threshold, and names the one
   setting that lets the dot pass, if any. Moving the pointer removes it. The dot view answers the same way, with the
   settings its run recorded; the answer then also says what the run has at the place: its tracklet, how long it is,
-  and whether it is on the mask.
+  and whether it is on the mask. In the dot view the question is only for places without a dot: over a dot's ring
+  there is no circle and no answer.
 * **Busy pictures.** A picture that is being redone is dimmed and says what is awaited: *Loading frame…*,
   *Checking…* or *Background 40 %*. A picture shown before its background is ready says *No background yet*; the
   dots it shows are those of a detection without the background veto, and it is replaced when the background is made

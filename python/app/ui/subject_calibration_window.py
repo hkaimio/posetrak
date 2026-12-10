@@ -2,11 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The Subject calibration window: check a calibration trial, then measure a body or reuse one.
+"""The Subject calibration window: check a calibration trial, measure a body or reuse one, then fit its markers.
 
 Design: ``docs/roadmap/features/subject-calibration/design.md``. The window is a stepper per
 (trial, person). Each step's state is read from ``subject_calibrations``; nothing is kept in the window
-except a result that has not been accepted yet.
+except a result that has not been accepted yet. Steps 3-5 (dots, markers, use) are in
+:mod:`app.ui.subject_calibration_markers`.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.subject_calibration_markers import MarkerSteps
 from posetrak.db.db import open_registry, open_session
 from posetrak.subject import body as bc
 from posetrak.subject import measure
@@ -107,7 +109,7 @@ def _mm(value: float | None, signed: bool = False) -> str:
 
 
 class SubjectCalibrationWindow(QDialog):
-    """Steps 1 (check) and 2 (body) of the calibration of one person on one calibration trial."""
+    """The steps of the calibration of one person on one calibration trial: check, body, dots, markers, use."""
 
     data_changed = Signal()  # a result was stored
 
@@ -163,7 +165,11 @@ class SubjectCalibrationWindow(QDialog):
         self._stack = QStackedWidget()
         self._stack.addWidget(self._build_check_page())
         self._stack.addWidget(self._build_body_page())
+        self._markers = MarkerSteps(self)
+        for page in self._markers.pages():
+            self._stack.addWidget(page)
         self._steps.currentRowChanged.connect(self._stack.setCurrentIndex)
+        self._steps.currentRowChanged.connect(self._markers.page_shown)
 
         self._status = QLabel()
         self._status.setWordWrap(True)
@@ -344,6 +350,7 @@ class SubjectCalibrationWindow(QDialog):
         self._show_check(results.get("check"))
         self._show_use_buttons()
         self._show_body(results.get("body"))
+        self._markers.refresh()
 
     def _show_steps(self, results: dict) -> None:
         check, body = results.get("check"), results.get("body")
@@ -364,7 +371,8 @@ class SubjectCalibrationWindow(QDialog):
         current = self._steps.currentRow()
         self._steps.blockSignals(True)
         self._steps.clear()
-        for title, state in zip(("1  Check", "2  Body"), states):
+        states += self._markers.states()
+        for title, state in zip(("1  Check", "2  Body", "3  Dots", "4  Markers", "5  Use"), states):
             self._steps.addItem(QListWidgetItem(f"{title}\n{state}"))
         self._steps.setCurrentRow(max(current, 0))
         self._steps.blockSignals(False)
@@ -793,6 +801,7 @@ class SubjectCalibrationWindow(QDialog):
         if self._video is not None:
             self._pose_btn.setEnabled(not busy and accepted_calibration(self._conn, self._ids()[1], "body") is not None)
         self._accept_btn.setEnabled(not busy and self._pending is not None)
+        self._markers.set_busy(busy)
 
     def done(self, result: int) -> None:  # every way a dialog closes
         if self._worker is not None:
@@ -801,6 +810,7 @@ class SubjectCalibrationWindow(QDialog):
             self._worker = None
         if self._video is not None:
             self._video.shutdown()
+        self._markers.shutdown()
         super().done(result)
 
 

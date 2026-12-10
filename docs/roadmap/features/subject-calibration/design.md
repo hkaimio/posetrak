@@ -309,10 +309,16 @@ What this says:
 Recommendation:
 
 - **Calibration:** all of the calibration trial is learning data for the placements in use. Its score
-  is a k-fold cross-validation over time blocks (5 folds of 2 s blocks, interleaved so each fold has
-  every pose part): each fold is fitted without its blocks and scored on them. Shown: median and
-  p10-p90 over folds, per slot and overall. No ranges to make. With human decisions in the trial,
-  each fold's fit uses only decisions outside its blocks, so independence holds by construction.
+  is a k-fold cross-validation over time blocks (5 folds, each one contiguous fifth of the trial):
+  each fold is fitted without its block and scored on it. Shown: median and p10-p90 over folds, per
+  slot and overall. No ranges to make. With human decisions in the trial, each fold's fit uses only
+  decisions outside its block, so independence holds by construction.
+- Short interleaved blocks are optimistic, because the poses just before and after a block are learnt.
+  On a 53 s trial with frozen truth over 10 s of it, 5 folds of 1, 2, 5 and 10 s blocks scored 12.4,
+  12.7, 13.6 and 14.7 px (p10-p90 of the 10 s folds 11.7-16.6 px), and the frozen truth held out whole
+  scored 16.2 px. Only the contiguous folds agree with the held-out score within their spread; they
+  are also what a take the calibration has not seen looks like. A fold may then miss a pose part
+  entirely: a slot seen only there is scored from a fit without it, which is the honest answer.
 - **Tracking on a take:** the existing learn/score ranges, frozen truth and scores stay as the
   advanced tool for measuring a tracking run on footage that is not the calibration trial ("Check a
   take…"), with the independence rules as they are.

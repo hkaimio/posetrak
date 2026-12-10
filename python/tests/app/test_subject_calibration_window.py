@@ -138,3 +138,88 @@ def test_measure_accept_and_reuse_in_a_second_session(app, tmp_path, monkeypatch
     assert tuple(row) == (cal["id"], cal["skeleton_id"])
     assert other.execute("SELECT default_skeleton_id FROM capture_persons").fetchone()[0] == cal["skeleton_id"]
     window.close()
+
+
+def test_markers_fit_list_the_unsure_refit_after_a_decision_and_use(app, tmp_path, monkeypatch):
+    """Steps 3-5 with the dot detection and the fit stood in for: the synthetic session has no dots."""
+    from posetrak.markers import coverage
+    from posetrak.markers.review import Edit, add_edit
+    from posetrak.subject import markers
+    from posetrak.subject.calibrations import add_result
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    true = np.ones(12)
+    _, _, kp, cams, _ = _synthetic(true, T=60, bend=0.05)
+    create_registry(tmp_path / "registry.db").close()
+    registry = open_registry(tmp_path / "registry.db")
+    seed_default_skeletons(registry)
+    _, conn, window = _open(app, tmp_path, "s.db", registry, kp, cams)
+    assert window._steps.count() == 5 and "needs an accepted body" in window._steps.item(3).text()
+
+    window._measure_btn.click()
+    _wait(app, window)
+    window._accept_btn.click()
+    window._steps.setCurrentRow(2)
+    assert "no dot detection" in window._markers._dots_text.text()
+    assert not window._markers._fit_btn.isEnabled()
+
+    trial = conn.execute("SELECT * FROM trials").fetchone()
+    monkeypatch.setattr(coverage, "dot_candidates", lambda conn, capture, sync=None: [coverage.Candidate(
+        "dots", "Dots 1", "2026-01-01T00:00:00", [(trial["time_start_s"], trial["time_end_s"])])])
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("INSERT INTO detection_runs (id, shot_id, sync_config_id, trial_id, time_start_s, time_end_s, "
+                 "detector_model, pose_model, status, created_at, detector_type) SELECT 'dots', capture_id, '', id, "
+                 "time_start_s, time_end_s, '', '', 'complete', '2026-01-01T00:00:00', 'aruco' FROM trials")
+    conn.commit()
+    monkeypatch.setattr(content_panels, "PersonCropGridWidget", _Views)
+    window._views_btn.setChecked(True)
+    window._pose_btn.click()
+    _wait(app, window)
+    window._show_all()
+    assert "found" in window._steps.item(2).text() and window._markers._fit_btn.isEnabled()
+
+    fits = []
+
+    def fake_fit(session, registry, inputs, *, again=False, progress=None, cancelled=None):
+        fits.append(again)
+        slots = [{"slot": "knee_lat_L", "bone": "shin.L", "method": "median", "cameras": 1, "tracklets": 3,
+                  "px": {"median": 30.0, "p10": 25.0, "p90": 40.0, "n": 5},
+                  "nearest": {"median": 0.5, "p10": 0.4, "p90": 0.7, "n": 5}, "scored": 9, "unsure": ["one_camera"]},
+                 {"slot": "knee_lat_R", "bone": "shin.R", "method": "median", "cameras": 4, "tracklets": 20,
+                  "px": {"median": 6.0, "p10": 5.0, "p90": 7.0, "n": 5},
+                  "nearest": {"median": 1.0, "p10": 1.0, "p90": 1.0, "n": 5}, "scored": 40, "unsure": []}]
+        metrics = {"overall": {"px": {"median": 7.0, "p10": 6.0, "p90": 9.0, "n": 5},
+                               "nearest": {"median": 0.9, "p10": 0.85, "p90": 0.95, "n": 5}},
+                   "folds": [], "slots": slots, "unsure": {"knee_lat_L": ["one_camera"]},
+                   "labels": {"human": len(fits) - 1, "sure": 30}}
+        body = session.execute("SELECT skeleton_id FROM subject_calibrations WHERE id = ?", (inputs.body_id,)).fetchone()
+        cid = add_result(session, inputs.person_id, inputs.trial_id, "markers",
+                         method={"pose_run_id": inputs.pose_run, "proposal_set": "p"}, metrics=metrics,
+                         parent_id=inputs.body_id, dot_detection_run_id=inputs.dot_run, skeleton_id=body[0])
+        return markers.MarkerFit(cid, "set", body[0], metrics, 0.1)
+
+    monkeypatch.setattr(markers, "fit_markers", fake_fit)
+    window._steps.setCurrentRow(3)
+    window._markers._fit_btn.click()
+    _wait(app, window)
+    table = window._markers._slot_table
+    assert fits == [False] and table.rowCount() == 1 and table.item(0, 2).text() == "one camera only"
+    assert "1 unsure" in window._steps.item(3).text() and "7.0 px" in window._markers._score.text()
+    window._markers._all_box.setChecked(True)
+    assert table.rowCount() == 2
+
+    # a decision in the dot view: the page sees it and refits in the background
+    window._markers._look_for_decisions()
+    assert len(fits) == 1
+    person = conn.execute("SELECT id FROM capture_persons").fetchone()[0]
+    add_edit(conn, trial["id"], "dots", Edit("cam", 1, "assign", "knee_lat_L", method="one", subject_id=person))
+    window._markers._look_for_decisions()
+    _wait(app, window)
+    assert fits == [False, False] and "1 decided" in window._markers._markers_title.text()
+
+    window._markers._accept_btn.click()
+    row = conn.execute("SELECT id, skeleton_id FROM subject_calibrations WHERE kind = 'markers' "
+                       "ORDER BY created_at DESC, rowid DESC").fetchone()
+    assert conn.execute("SELECT default_calibration_id FROM capture_persons").fetchone()[0] == row["id"]
+    assert "in use" in window._steps.item(4).text() and window._steps.currentRow() == 4
+    window.close()

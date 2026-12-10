@@ -109,9 +109,10 @@ from app.ui.dot_timeline import (
     RUN_COLOUR, SECTION_OF, TRUTH_COLOUR, UNSEEN,
     DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, TimeStrip, Tracklet,
 )
-from app.ui.dot_model import NOT_RECORDED, REVIEW_NAME
+from app.ui.dot_model import CALIBRATION_NAME, NOT_RECORDED, REVIEW_NAME
 from posetrak.markers import dot_outcomes, dotview, fit
-from posetrak.markers.review import Edit
+from posetrak.markers.review import Edit, load_proposals
+from posetrak.subject.markers import calibration_proposal_sets
 from posetrak.markers.ranges import Range
 from posetrak.markers.tracklets import SubjectMasks
 
@@ -768,7 +769,7 @@ class CameraPane(QWidget):
             if not self._slot_shown(seg.slot):
                 continue
             colour = QColor({"H": EDIT_COLOUR, "R": RUN_COLOUR, "T": TRUTH_COLOUR}.get(
-                seg.mark, PROPOSAL_COLOURS[tr.proposal.confidence if seg.mark == "P" else "none"]))
+                seg.mark, PROPOSAL_COLOURS[self.sheet.model.confidence(tr) if seg.mark in "PC" else "none"]))
             chosen = tr is self.selection
             agree = self.meeting.get((tr.camera_id, tr.tracklet_id), 0)
             met, weak = agree >= 3, agree == 2
@@ -1265,8 +1266,21 @@ class DotView(QWidget):
                                      " ORDER BY created_at DESC", (data.trial_id, data.detection_run_id)).fetchall()
         except (AttributeError, sqlite3.Error):       # no session behind the data, or one without the columns
             return found
+        found += [(CALIBRATION_NAME, ("calibration", proposal_set))
+                  for proposal_set in calibration_proposal_sets(data.conn, data.trial_id, data.detection_run_id)[:1]]
         found += [(f"Tracking run {name}", ("run", run_id)) for run_id, name in runs]
         return found + [(f"Truth set {name}", ("truth", truth_id)) for truth_id, name in sets]
+
+    def show_source(self, kind: str) -> bool:
+        """Choose the first source of *kind* (``calibration``, ``run``, ``truth``) under "Showing"; False if
+        there is none."""
+        box = self.showing_box
+        box.fill()
+        for i in range(box.count()):
+            if box.itemData(i) is not None and box.itemData(i)[0] == kind:
+                box.setCurrentIndex(i)
+                return True
+        return False
 
     def _showing_changed(self) -> None:
         source = self.showing_box.currentData()
@@ -1292,6 +1306,8 @@ class DotView(QWidget):
             model.show_review()
         elif source[0] == "run":
             model.show_run(name, self.run_outcomes)
+        elif source[0] == "calibration":
+            model.show_calibration(name, load_proposals(self.data.conn, self.data.detection_run_id, source[1]))
         else:
             try:
                 model.show_truth(name, source[1])

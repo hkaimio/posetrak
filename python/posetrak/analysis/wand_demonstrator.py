@@ -4,6 +4,7 @@
 
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -98,8 +99,33 @@ def _check_orientation(video):
     return note
 
 
+# The decoder's defaults, on which the rule below depends.
+_WINDOW_S = 6.0
+_HELD_OUT_FRACTION = 0.4
+_MINIMUM_CHECK_WINDOWS = 8
+
+
+def check_windows(durations_s):
+    """Held-out windows per camera for files of these durations (None where unknown).
+
+    Each camera takes its windows from its own file, so two cameras are compared only
+    where the windows of both fall on the same stretch of the take. They need enough of
+    them to cover the cameras' different start times and the stretches where one of them
+    loses sight of the wand: at least 48 s, and a quarter of the held-out part of a long
+    file. Time and memory grow with the number of windows; on six 4K files of seven to
+    eight minutes, eight instead of the decoder's two added about a fifth of the time.
+    """
+    longest = max((d for d in durations_s if d), default=0.0)
+    return max(_MINIMUM_CHECK_WINDOWS,
+               math.ceil(longest * _HELD_OUT_FRACTION / _WINDOW_S / 4))
+
+
 def capture_inputs(capture_id, videos, target, options):
-    """``analyze``'s request and sources for ``WandVideo`` objects, one per camera."""
+    """``analyze``'s request and sources for ``WandVideo`` objects, one per camera.
+
+    Options that do not set ``validation_windows`` get ``check_windows`` of the files.
+    """
+    options = {"validation_windows": check_windows([v.duration_s for v in videos]), **options}
     cameras = [v.camera_id for v in videos]
     if len(set(cameras)) != len(cameras):
         raise ValueError("One video file per camera; chaptered cameras are not supported")

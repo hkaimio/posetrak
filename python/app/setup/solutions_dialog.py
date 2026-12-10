@@ -28,6 +28,7 @@ from posetrak.analysis import wand_demonstrator, wand_refinement
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
+from posetrak.sync.qualification_text import explain
 from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
 from posetrak.sync.policy_frames import camera_timing, shared_range
@@ -54,6 +55,10 @@ def config_title(config):
     if config.parent_config_id:
         text += f" of {config.parent_config_id[:8]}"
     return f"{text} · selected" if config.selected else text
+
+
+def camera_names(conn) -> dict:
+    return dict(conn.execute("SELECT id,label FROM camera_instances"))
 
 
 def _number(value, scale=1.0, digits=2):
@@ -461,9 +466,11 @@ class SolutionsDialog(QDialog):
         else:
             excluded = ("unknown" if record.excluded_intervals is None
                         else record.excluded_intervals)
-            text = (f"Qualification: {record.status}; excluded intervals: {excluded}; "
-                    f"reasons: {', '.join(record.reasons) or 'none recorded'}")
+            text = "\n".join([
+                f"Qualification: {record.status}; excluded intervals: {excluded}",
+                *explain(record.reasons, camera_names(self._conn))])
         self.qualification_label.setText(text)
+        self.qualification_label.setToolTip(", ".join(record.reasons) if record else "")
         bundle = record.bundle if record and record.bundle else ""
         self.bundle_edit.setText(bundle)
         self.request_edit.setText(str(Path(bundle) / "request.json") if bundle else "")
@@ -587,7 +594,9 @@ class SolutionsDialog(QDialog):
         config = self.current_config()
         acknowledged = self.accept_uncertainty.isChecked() and (
             self.accept_excluded.isHidden() or self.accept_excluded.isChecked())
-        self.select_button.setEnabled(bool(idle and config and acknowledged))
+        record = self._qualification(config.config_id)[0] if config else None
+        usable = not (record and record.status == "needs-attention")
+        self.select_button.setEnabled(bool(idle and config and acknowledged and usable))
         self.refine_button.setEnabled(bool(idle and config))
         self.cancel_button.setEnabled(not idle and self._cancellable)
         self.config_table.setEnabled(idle)

@@ -1184,7 +1184,7 @@ class DopeSheet(QWidget):
                 # a decision, a run and a truth set are filled; what a program only proposes is an outline
                 solid = seg.mark in "HRT"
                 colour = {"H": EDIT_COLOUR, "R": RUN_COLOUR, "T": TRUTH_COLOUR}.get(
-                    seg.mark, PROPOSAL_COLOURS[t.proposal.confidence if seg.mark == "P" else "none"])
+                    seg.mark, PROPOSAL_COLOURS[self.model.confidence(t) if seg.mark in "PC" else "none"])
                 picked = part == chosen or (t.tracklet_id, part) in self.marked
                 fill = QColor(colour)
                 if not solid:

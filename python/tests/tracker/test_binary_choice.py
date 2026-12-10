@@ -110,3 +110,33 @@ def test_the_run_names_its_binary_and_an_unversioned_one_is_recorded(monkeypatch
         assert recorded == "abc built T"  # such a binary writes its own path
     else:
         assert str(binary) in recorded and "file time" in recorded
+
+
+def test_a_binary_without_an_option_of_the_run_is_refused(monkeypatch, tmp_path):
+    session = _session_with_rows(tmp_path, "body")
+    binary = _fake_binary(monkeypatch, tmp_path, usage="--session-db --person", version=None)
+    assert runner.binary_problem(binary, session, ["sequence"]) is None
+    problem = runner.binary_problem(binary, session, ["sequence"], ("--sync-config",))
+    assert "no --sync-config" in problem and str(binary) in problem
+
+
+def test_the_offered_binary_is_the_one_built_last(monkeypatch, tmp_path):
+    monkeypatch.delenv(runner.TRACKER_ENV, raising=False)
+    old, new, silent = (tmp_path / name for name in ("old", "new", "silent"))
+    for binary in (old, new, silent):
+        binary.touch()
+    built = {str(old): "a built 2026-01-01T00:00:00Z", str(new): "b built 2026-02-01T00:00:00Z"}
+    monkeypatch.setattr(runner, "binary_version", lambda b: built.get(str(b)))
+    assert runner.newest_binary([silent, old, "", tmp_path / "gone", new]) == new
+    assert runner.newest_binary([silent]) == silent
+    monkeypatch.setenv(runner.TRACKER_ENV, str(old))
+    assert runner.newest_binary([new]) == old
+
+
+def test_the_sessions_runs_name_known_binaries(tmp_path):
+    session = _session_with_rows(tmp_path)
+    conn = sqlite3.connect(session)
+    with conn:
+        conn.execute("UPDATE tracking_runs SET posetrak_version = 'abc built T from D:\\b\\tracker.exe'")
+    conn.close()
+    assert Path("D:\\b\\tracker.exe") in runner.known_binaries(session)

@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QPoint, QProcess, QRect, QThread, Qt, Signal
+from PySide6.QtCore import QPoint, QProcess, QRect, QSettings, QThread, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -78,6 +78,7 @@ from posetrak.db.trial_sync import (
 from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
 from posetrak.tracker.runner import MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
 from posetrak.tracker.runner import binary_build_type, binary_problem, describe_version, is_debug_build
+from posetrak.tracker.runner import known_binaries, newest_binary
 from posetrak.tracker.runner import run_multi_person_tracker as _run_multi_person_tracker
 from posetrak.tracker.runner import run_tracker as _run_tracker
 
@@ -1393,6 +1394,21 @@ def _binary_info_text(binary: Path) -> str:
     return f"{kind} · {describe_version(binary)}"
 
 
+_BINARY_KEY = "tracker/binary"          # the tracker the last run was started with
+
+
+def _settings() -> QSettings:
+    from app.ui.main_window import _SETTINGS_APP, _SETTINGS_ORG
+    return QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+
+
+def _offered_binary(session_path: str) -> Path:
+    """The tracker to put in the binary field: the newest of those known here."""
+    remembered = _settings().value(_BINARY_KEY, "")
+    found = newest_binary([remembered, _DEFAULT_BINARY, *known_binaries(Path(session_path))])
+    return found if found.is_file() else _DEFAULT_BINARY
+
+
 # ---------------------------------------------------------------------------
 # Background thread
 # ---------------------------------------------------------------------------
@@ -1730,6 +1746,7 @@ class RunTrackerWidget(QWidget):
         """Supply open session connection and the path to its .db file."""
         self._conn = conn
         self._session_path = session_path
+        self._binary_edit.setText(str(_offered_binary(session_path)))
         self._config_widget.set_connection(conn)
         self._refresh_skeletons()
         self._refresh_trials()
@@ -2047,19 +2064,24 @@ class RunTrackerWidget(QWidget):
         self, combo: QComboBox, capture_id: str, person_id: str | None, name: str,
         default_id: str | None,
     ) -> None:
-        """Select the skeleton of the person's newest tracking run, else their default,
+        """Select the person's default skeleton, else that of their newest tracking run,
         else a "(choose)" entry without a skeleton: never merely the first one listed."""
         if combo.itemText(0) != _CHOOSE_SKELETON:
             combo.insertItem(0, _CHOOSE_SKELETON, None)
         index, source = 0, ""
         last = last_tracked_skeleton(self._conn, capture_id, person_id, name)
+        ran_at = None
         if last is not None:
             ran_at = datetime.fromisoformat(last["ran_at"].replace("Z", "+00:00")).astimezone()
-            index = combo.findData(last["skeleton_id"])
-            source = f"skeleton of the last tracking run, {ran_at:%Y-%m-%d %H:%M}"
-        elif default_id is not None and combo.findData(default_id) > 0:
+        if default_id is not None and combo.findData(default_id) > 0:
             index = combo.findData(default_id)
             source = "the person's default skeleton"
+            if last is not None and last["skeleton_id"] != default_id:
+                used = dict(self._all_skeletons).get(last["skeleton_id"], "another one")
+                source += f"; the last tracking run, {ran_at:%Y-%m-%d %H:%M}, used {used}"
+        elif last is not None:
+            index = combo.findData(last["skeleton_id"])
+            source = f"skeleton of the last tracking run, {ran_at:%Y-%m-%d %H:%M}"
         combo.setProperty("preselected", (combo.itemData(index), source))
         combo.setCurrentIndex(index)
 
@@ -2363,11 +2385,6 @@ class RunTrackerWidget(QWidget):
             )
             return
 
-        problem = binary_problem(binary, Path(self._session_path), [p[0] for p in people])
-        if problem:
-            QMessageBox.critical(self, "Cannot run tracker", problem)
-            return
-
         primary_seq_id, primary_skel_id, time_start_s, time_end_s, _ = people[0]
 
         self._refresh_plan()
@@ -2382,6 +2399,11 @@ class RunTrackerWidget(QWidget):
             time_start_s, time_end_s = plan.timing.start_s, plan.timing.end_s
         sync_config_id = sync_config_argument(
             self._conn, plan.timing.sync_config_id, [p[0] for p in people]) if plan else None
+        problem = binary_problem(binary, Path(self._session_path), [p[0] for p in people],
+                                 ("--sync-config",) if sync_config_id else ())
+        if problem:
+            QMessageBox.critical(self, "Cannot run tracker", problem)
+            return
 
         err = self._check_sequence_ready(primary_seq_id)
         if err:
@@ -2413,6 +2435,7 @@ class RunTrackerWidget(QWidget):
                     self._conn, primary_seq_id, out_dir)
 
         self._maybe_set_trial_default(config_id)
+        _settings().setValue(_BINARY_KEY, str(binary))
         self._runs_before = [(p[0], tracking_run_ids(self._conn, p[0])) for p in people]
         self._run_id = None
         self._multi_run_labels = None
@@ -2958,6 +2981,7 @@ class ObjectRunTrackerDialog(QDialog):
         if problem:
             QMessageBox.critical(self, "Cannot run tracker", problem)
             return
+        _settings().setValue(_BINARY_KEY, str(binary))
 
         config_err = self._config_widget.validation_error()
         if config_err:

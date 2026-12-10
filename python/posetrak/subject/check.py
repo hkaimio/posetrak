@@ -21,13 +21,15 @@ from app.setup.extrinsics_solver import _proj_matrix, _undistort_pts
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.db.observation_merge import apply_edit
 from posetrak.subject.calibrations import add_result
-from posetrak.subject.triangulate import robust_triangulate
+from posetrak.subject.triangulate import reprojection_errors, robust_triangulate
 
 RATE_HZ = 30.0          # moments per second the keypoints are sampled at
 GATE_PX = 50.0          # reprojection gate of the triangulation, undistorted pixels
 MAX_GAP_S = 0.2         # a held pose may drop out for this long
 KEYPOINT_CAMERAS = 3    # cameras a keypoint should be seen by
 HANDS_SHARE = 0.5       # share of frames with both hands seen for the hands to count as found
+# a camera is flagged when its median reprojection error is over this many times the median of the others
+CAMERA_ERROR_RATIO = 2.0
 
 # joint: name in the SOMA-77 and in the COCO-133 manifest
 JOINTS = {
@@ -62,6 +64,8 @@ class Check:
     keypoints: dict[str, float]  # joint -> share of frames seen by KEYPOINT_CAMERAS or more
     frames: int
     seconds: float               # wall time of the check
+    reprojection_px: dict[str, float]  # camera label -> median error of its limb keypoints
+    warnings: list[str]          # things to look at, in words; they fail nothing
     id: str | None = None        # subject_calibrations.id once stored
 
     @property
@@ -283,6 +287,17 @@ def measure_parts(points: dict[str, np.ndarray], hands_share: float | None = Non
     return parts
 
 
+def camera_warnings(errors: dict[str, float]) -> list[str]:
+    """Cameras whose median reprojection error stands out from the others': a wrong camera calibration."""
+    found = []
+    for camera, error in errors.items():
+        others = [e for other, e in errors.items() if other != camera]
+        if len(others) >= 2 and error > CAMERA_ERROR_RATIO * np.median(others):
+            found.append(f"{camera}: keypoints reproject at {error:.0f} px, the other cameras at "
+                         f"{np.median(others):.0f} px (median); check this camera's calibration")
+    return found
+
+
 # ---------------------------------------------------------------------------
 # The check
 # ---------------------------------------------------------------------------
@@ -310,11 +325,16 @@ def check_trial(conn: sqlite3.Connection, trial_id: str, subject_id: str, *, sto
 
     P = np.stack([_proj_matrix(states[c]) for c in camera_ids])
     joints = list(JOINTS)
-    points = {name: _smooth(robust_triangulate(xy[:, :, j], seen[:, :, j], P, GATE_PX))
-              for j, name in enumerate(joints)}
+    raw = {name: robust_triangulate(xy[:, :, j], seen[:, :, j], P, GATE_PX) for j, name in enumerate(joints)}
+    points = {name: _smooth(x) for name, x in raw.items()}
 
     body = [joints.index(j) for j in BODY]
     labels = dict(conn.execute("SELECT id, label FROM camera_instances").fetchall())
+    # (T x joints, C): each camera's distance from the point, also where the triangulation dropped it
+    error = np.concatenate([np.where(seen[:, :, j] & np.isfinite(raw[joints[j]][:, :1]),
+                                     reprojection_errors(raw[joints[j]], xy[:, :, j], P), np.nan) for j in body])
+    reprojection = {labels.get(c, c): float(np.median(e[np.isfinite(e)]))
+                    for c, e in zip(camera_ids, error.T) if np.isfinite(e).any()}
     cameras = {labels.get(c, c): float(seen[:, i, body].all(1).mean()) for i, c in enumerate(camera_ids)}
     keypoints = {j: float((seen[:, :, joints.index(j)].sum(1) >= KEYPOINT_CAMERAS).mean())
                  for j in JOINTS if j in names}
@@ -324,12 +344,13 @@ def check_trial(conn: sqlite3.Connection, trial_id: str, subject_id: str, *, sto
         hands = float((counts >= KEYPOINT_CAMERAS).all(1).mean())
 
     result = Check(trial_id, subject_id, measure_parts(points, hands), cameras, keypoints, len(times),
-                   time.perf_counter() - started)
+                   time.perf_counter() - started, reprojection, camera_warnings(reprojection))
     if store:
         method = {"sequence_id": sequence["id"], "rate_hz": RATE_HZ, "gate_px": GATE_PX,
                   "confidence_threshold": threshold, "start_s": float(t0), "end_s": float(t1)}
         metrics = {"parts": [asdict(p) for p in result.parts], "cameras": cameras, "keypoints": keypoints,
-                   "frames": result.frames, "seconds": result.seconds}
+                   "frames": result.frames, "seconds": result.seconds,
+                   "reprojection_px": reprojection, "warnings": result.warnings}
         result.id = add_result(conn, subject_id, trial_id, "check", method=method,
                                metrics=metrics,
                                pose_detection_run_id=sequence["detection_run_id"])

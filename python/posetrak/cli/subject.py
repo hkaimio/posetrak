@@ -120,13 +120,12 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
             model = bc.BodyModel(yaml.safe_load(syaml), "soma77", set(kp.names))
             X = bc.triangulate_keypoints(kp, cams, model.names, model.min_conf)
             stats = bc.median_dimensions(model, X, kp.times)
-            root, local = bc.initial_poses(model, X[::4], model.offset, model.moffset)
-            rest = model.posed_keypoint_lengths(np.ones(len(model.dims)), root, local)
+            rest = model.rest_keypoint_lengths(np.ones(len(model.dims)))
             rows = [{"dimension": d.name, "trial_mm": round(stats[d.name].keypoint_median * 1000, 1),
                      "skeleton_mm": round(rest[d.name] * 1000, 1),
                      "difference_mm": round((stats[d.name].keypoint_median - rest[d.name]) * 1000, 1),
                      "chunk_spread_mm": round(stats[d.name].chunk_spread * 1000, 1)} for d in model.dims]
-            click.echo(f"keypoint distances: this trial's medians against {sname} in the trial's poses", err=True)
+            click.echo(f"keypoint distances: this trial's medians against {sname} in its rest pose", err=True)
             print_table(rows, list(rows[0]), json_mode=obj.get("json_mode", False))
             return
 

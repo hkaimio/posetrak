@@ -12,8 +12,7 @@ Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). No tracki
 2. **Medians.** Per dimension, the median over the trial of a distance between keypoints, and the range
    of the medians of 5 s chunks as its spread. A dimension is a scale of some joint offsets of the base
    skeleton (:data:`DIMENSIONS`); the median keypoint distance is turned into that scale by solving for
-   the scale at which the base skeleton, with its nominal keypoint offsets, in the trial's poses (fitted
-   to the triangulated keypoints) has that median distance.
+   the scale at which the base skeleton's rest pose, with its nominal keypoint offsets, has that distance.
 3. **Bundle adjustment** (optional, :func:`bundle_adjust`). On a subsample of frames: per-frame poses
    (every joint a ball joint), the dimension scales and every keypoint's offset in its joint's frame, on
    the 2D keypoints, with a Cauchy loss. Offsets have a prior at the base skeleton's nominal offsets; the
@@ -320,11 +319,12 @@ class BodyModel:
     def end(self, points: np.ndarray, names: tuple[str, ...], lookup: dict[str, int]) -> np.ndarray:
         return np.mean([points[..., lookup[n], :] for n in names], axis=0)
 
-    def posed_keypoint_lengths(self, scales: np.ndarray, root: np.ndarray, local: np.ndarray) -> dict[str, float]:
-        """Per dimension, the median over the given poses of the distance between its keypoints."""
-        x, R = self.fk(root, local, self.scaled_offsets(scales))
-        return {k: float(np.nanmedian(v))
-                for k, v in keypoint_distances(self, self.marker_positions(x, R, self.moffset)).items()}
+    def rest_keypoint_lengths(self, scales: np.ndarray) -> dict[str, float]:
+        """Per dimension, the distance between its keypoints in the rest pose."""
+        _, m = self.rest(scales)
+        lookup = {n: i for i, n in enumerate(self.names)}
+        return {d.name: float(np.linalg.norm(self.end(m, d.keypoints[0], lookup) - self.end(m, d.keypoints[1], lookup)))
+                for d in self.dims}
 
     def joint_lengths(self, scales: np.ndarray) -> dict[str, float]:
         x, _ = self.rest(scales)
@@ -362,35 +362,36 @@ def median_dimensions(model: BodyModel, X: np.ndarray, times: np.ndarray, chunk_
     return out
 
 
-def scales_from_medians(model: BodyModel, stats: dict[str, DimensionStat], X: np.ndarray, passes: int = 2,
-                        step: int = 4) -> np.ndarray:
-    """The scale of each dimension at which the trial's poses have the measured median keypoint distance.
+def scales_from_medians(model: BodyModel, stats: dict[str, DimensionStat]) -> np.ndarray:
+    """The scale of each dimension at which the rest pose has the measured median keypoint distance.
 
-    The poses are fitted to the triangulated keypoints X (every ``step``-th frame), then refitted with the
-    scales found. The trial's poses and not the rest pose are needed because a keypoint offset along its
-    bone changes the distance between two keypoints with the pose: the arm keypoints sit 4 cm up the
-    upper arm from the shoulder joints, which in the rest pose (arms out) shortens the keypoint shoulder
-    width by 8 cm and with the arms down by about 5 cm.
+    A keypoint offset along its bone makes the distance between two keypoints depend on the pose: the
+    nominal arm keypoints sit 4 cm up the upper arm from the shoulder joint, which shortens the keypoint
+    shoulder width by 8 cm with the arms out (rest pose) and by about 5 cm with the arms down, so a trial
+    spent mostly with the arms down gives a joint shoulder width some 3 cm wider in this conversion than
+    the trial's poses would. Converting in the trial's own poses (fitted to the keypoints with the nominal
+    offsets) instead was tried on two trials of one person: it moved the joint lengths of the two trials
+    up to 46 mm apart (shin 30 mm for a 4 mm difference of the keypoint medians, from knee bends in one
+    trial), against at most 23 mm, and mostly under 8, in the rest pose. The rest pose is used because it
+    is as repeatable as the keypoint medians; how far a nominal offset holds over poses is the keypoint
+    model's open question (design 7, question 1).
     """
     scales = np.ones(len(model.dims))
-    Xs = X[::step]
-    for _ in range(passes):
-        root, local = initial_poses(model, Xs, model.scaled_offsets(scales), model.moffset)
-        for i, d in enumerate(model.dims):
-            target = stats[d.name].keypoint_median
-            if not np.isfinite(target):
-                continue
+    for i, d in enumerate(model.dims):
+        target = stats[d.name].keypoint_median
+        if not np.isfinite(target):
+            continue
 
-            def gap(s, i=i, d=d):
-                trial = scales.copy()
-                trial[i] = s
-                return model.posed_keypoint_lengths(trial, root, local)[d.name] - target
+        def gap(s, i=i, d=d):
+            trial = scales.copy()
+            trial[i] = s
+            return model.rest_keypoint_lengths(trial)[d.name] - target
 
-            lo, hi = 0.5, 1.8
-            if gap(lo) * gap(hi) < 0:
-                scales[i] = brentq(gap, lo, hi, xtol=1e-5)
-            else:
-                scales[i] = lo if abs(gap(lo)) < abs(gap(hi)) else hi
+        lo, hi = 0.5, 1.8
+        if gap(lo) * gap(hi) < 0:
+            scales[i] = brentq(gap, lo, hi, xtol=1e-6)
+        else:
+            scales[i] = lo if abs(gap(lo)) < abs(gap(hi)) else hi
     return scales
 
 
@@ -738,7 +739,7 @@ def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str
         raise ValueError(f"the skeleton has no {model_name} keypoints for any body dimension")
     X = triangulate_keypoints(kp, cams, model.names, model.min_conf, gate_px)
     stats = median_dimensions(model, X, kp.times)
-    s_med = scales_from_medians(model, stats, X)
+    s_med = scales_from_medians(model, stats)
     ba = bundle_adjust(model, kp, cams, X, s_med, settings) if bundle else None
     scales = ba.scales if ba else s_med
     moff = ba.moffset if ba else model.moffset

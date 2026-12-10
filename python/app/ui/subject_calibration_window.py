@@ -126,6 +126,8 @@ class SubjectCalibrationWindow(QDialog):
         self._pending: measure.Measurement | measure.Comparison | None = None
         self._excluded: set[str] = set()
         self._video = None
+        self._views_time: float | None = None  # s, the time the camera views show
+        self._time_line = None  # its mark on the chart
         self._started = 0.0
 
         self.setWindowTitle("Subject calibration")
@@ -206,7 +208,7 @@ class SubjectCalibrationWindow(QDialog):
         self._parts_table = _table(["Part", "Needed", "Result", "Measured", "What is missing"])
         self._parts_table.setWordWrap(True)
         v.addWidget(self._parts_table, stretch=3)
-        v.addWidget(QLabel("Cameras (an unticked camera is not used to measure the body):"))
+        v.addWidget(QLabel("Cameras used to calibrate the person:"))
         self._camera_table = _table(["Use", "Camera", "Whole person detected", "Keypoint error"])
         self._camera_table.itemChanged.connect(self._camera_ticked)
         v.addWidget(self._camera_table, stretch=2)
@@ -250,6 +252,8 @@ class SubjectCalibrationWindow(QDialog):
         self._figure.set_layout_engine("tight")
         self._canvas = FigureCanvasQTAgg(self._figure)
         self._canvas.setMinimumHeight(220)
+        self._canvas.setToolTip("Click to show the camera views at that time")
+        self._canvas.mpl_connect("button_press_event", self._chart_clicked)
         v.addWidget(self._canvas)
 
         scroll = QScrollArea()
@@ -530,6 +534,7 @@ class SubjectCalibrationWindow(QDialog):
         pending = self._pending
         self._accept_btn.setEnabled(pending is not None)
         self._figure.clear()
+        self._time_line = None
         dimensions, comparison, keypoints, title = None, None, [], "No body result yet."
         if isinstance(pending, measure.Measurement):
             dimensions, keypoints = pending.dimensions, pending.keypoints
@@ -608,6 +613,26 @@ class SubjectCalibrationWindow(QDialog):
         ax.set_ylabel("mm", fontsize=8)
         ax.tick_params(labelsize=8)
         ax.legend(fontsize=7, loc="upper right")
+        self._time_line = ax.axvline(0, color="black", lw=1, visible=False)
+        self._mark_time(self._views_time)
+        self._canvas.draw_idle()
+
+    def _chart_clicked(self, event) -> None:
+        if event.inaxes is None or not isinstance(self._pending, measure.Measurement):
+            return
+        t = float(self._pending.times[0] + event.xdata)
+        self._views_btn.setChecked(True)
+        if self._video is not None:
+            self._video.seek(t)  # emits no time_changed
+            self._mark_time(t)
+
+    def _mark_time(self, t: float | None) -> None:
+        """Move the chart's mark of the time the camera views show."""
+        self._views_time = t
+        if t is None or self._time_line is None or not isinstance(self._pending, measure.Measurement):
+            return
+        self._time_line.set_xdata([t - self._pending.times[0]] * 2)
+        self._time_line.set_visible(True)
         self._canvas.draw_idle()
 
     def _accept(self) -> None:
@@ -633,6 +658,7 @@ class SubjectCalibrationWindow(QDialog):
         else:
             self._status.setText(f"Saved. {person}'s default skeleton is unchanged.")
         self._show_all()
+        self._set_busy(self.busy)  # the pose button of open views needs the accepted result
         self.data_changed.emit()
 
     # ------------------------------------------------------------------
@@ -669,6 +695,8 @@ class SubjectCalibrationWindow(QDialog):
         row.addWidget(self._pose_btn)
         self._video = PersonCropGridWidget(self._conn, sequence_id)
         self._video.seek(trial["time_start_s"])
+        self._video.time_changed.connect(self._mark_time)
+        self._mark_time(trial["time_start_s"])
         self._overlay_combo.currentIndexChanged.connect(
             lambda _: self._video.set_tracking_run(self._overlay_combo.currentData()))
         self._views_layout.addWidget(bar)
@@ -719,6 +747,7 @@ class SubjectCalibrationWindow(QDialog):
         if self._video is not None:
             self._video.shutdown()
             self._video = None
+        self._views_time = None
         while self._views_layout.count():
             self._views_layout.takeAt(0).widget().deleteLater()
         self._views_btn.setChecked(False)

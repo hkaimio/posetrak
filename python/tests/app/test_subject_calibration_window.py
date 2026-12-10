@@ -7,9 +7,11 @@
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from app.ui import content_panels
@@ -28,11 +30,13 @@ from test_subject_calibrate_body import _session  # noqa: E402
 class _Views(QWidget):
     """Stands for the camera grid: the synthetic session has no videos."""
 
+    time_changed = Signal(float)
+
     def __init__(self, conn, sequence_id):
         super().__init__()
 
     def seek(self, t):
-        pass
+        self.t = t
 
     def set_tracking_run(self, run_id):
         self.run_id = run_id
@@ -85,6 +89,16 @@ def test_measure_accept_and_reuse_in_a_second_session(app, tmp_path, monkeypatch
     _wait(app, window)
     assert window._dim_table.rowCount() == 12 and window._accept_btn.isEnabled()
     window._dim_table.setCurrentCell(4, 0)
+
+    # A click on the chart opens the camera views at that time, and the chart marks the views' time.
+    monkeypatch.setattr(content_panels, "PersonCropGridWidget", _Views)
+    start = window._pending.times[0]
+    window._chart_clicked(SimpleNamespace(inaxes=window._figure.axes[0], xdata=0.5))
+    assert window._views_btn.isChecked() and window._video.t == pytest.approx(start + 0.5)
+    assert window._time_line.get_visible() and window._time_line.get_xdata()[0] == pytest.approx(0.5)
+    window._video.time_changed.emit(float(start) + 0.25)
+    assert window._time_line.get_xdata()[0] == pytest.approx(0.25)
+    window._views_btn.setChecked(False)
     window._accept_btn.click()
     person = conn.execute("SELECT * FROM capture_persons").fetchone()
     cal = accepted_calibration(conn, person["id"])
@@ -99,7 +113,6 @@ def test_measure_accept_and_reuse_in_a_second_session(app, tmp_path, monkeypatch
     conn.commit()
 
     # The calibration pose is the overlay shown, and no tracking run to take a skeleton from.
-    monkeypatch.setattr(content_panels, "PersonCropGridWidget", _Views)
     window._views_btn.setChecked(True)
     assert window._overlay_combo.count() == 1 and window._pose_btn.isEnabled()
     window._pose_btn.click()

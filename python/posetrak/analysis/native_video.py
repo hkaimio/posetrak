@@ -17,6 +17,7 @@ from pathlib import Path
 import struct
 
 import av
+from av.sidedata.sidedata import SideDataContainer
 
 from posetrak.ffmpeg_log import silent_ffmpeg_log
 from posetrak.sync.values import NATIVE_VIEWS
@@ -74,7 +75,11 @@ def frame_rotation(container, stream, frame, name):
     """
     try:
         rotation = 0
-        for data in frame.side_data:
+        # Not frame.side_data: PyAV caches that container on the frame, and the container refers
+        # back to it. The cycle keeps every decoded picture (12 MB at 4K) until the cyclic
+        # collector runs, some hundred frames later, and the decoder's buffer pool keeps the
+        # peak: 1.5 GiB more per reader at 4K.
+        for data in SideDataContainer(frame):
             if "DISPLAYMATRIX" in str(data.type).upper():
                 rotation = _matrix_rotation(bytes(data))
         tag = next((value for key, value in (stream.metadata or {}).items()

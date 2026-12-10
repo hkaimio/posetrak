@@ -65,3 +65,31 @@ def accepted_calibration(conn: sqlite3.Connection, subject_id: str) -> sqlite3.R
         "WHERE me.id = ? AND c.accepted_at IS NOT NULL AND c.skeleton_id IS NOT NULL "
         "ORDER BY c.accepted_at DESC, c.rowid DESC LIMIT 1",
         (CALIBRATION_ROLE, subject_id)).fetchone()
+
+
+def use_in_session(conn: sqlite3.Connection, calibration_id: str) -> int:
+    """Make the result's skeleton the default of its person in every capture of the session.
+
+    Returns the number of ``capture_persons`` rows changed. A person has one row per capture, so rows
+    are matched by name.
+    """
+    row = conn.execute(
+        "SELECT c.skeleton_id, p.name, mine.session_id FROM subject_calibrations c "
+        "JOIN capture_persons p ON p.id = c.subject_id JOIN captures mine ON mine.id = p.capture_id "
+        "WHERE c.id = ?", (calibration_id,)).fetchone()
+    if row is None or row[0] is None:
+        raise ValueError(f"calibration {calibration_id!r} has no skeleton")
+    with conn:
+        return conn.execute(
+            "UPDATE capture_persons SET default_skeleton_id = ?, default_calibration_id = ? WHERE name = ? "
+            "AND capture_id IN (SELECT id FROM captures WHERE session_id = ?)",
+            (row[0], calibration_id, row[1], row[2])).rowcount
+
+
+def calibration_in_use(conn: sqlite3.Connection, subject_id: str) -> sqlite3.Row | None:
+    """:func:`accepted_calibration`, if the user chose to use it for the person in some capture."""
+    row = accepted_calibration(conn, subject_id)
+    if row is None or conn.execute("SELECT 1 FROM capture_persons WHERE default_calibration_id = ?",
+                                   (row["id"],)).fetchone() is None:
+        return None
+    return row

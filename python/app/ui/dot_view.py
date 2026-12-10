@@ -42,8 +42,13 @@ The view is in the person and object views, behind the switch "Person tracks | D
   the focused one first, and the previous ones stay until the new are ready. The mask filter shows only the dots on, or off, the subject's mask. Selecting a bar centres
   the zoomed camera crops on the dot (on the dots that meet it in the other cameras) unless it is in them
   already; panning a crop stops at the image edge with a black margin;
-* the line under the view says what is known of the selected tracklet: proposal, distance, margin,
-  check reason, mask, flags, the changes the refit made.
+* the line under the view says what can be done with the selected tracklet: its likely slots,
+  flags, the changes the refit made;
+* the box above that line says why the tracklet is what it is: the mask screen, the proposal with distance,
+  margin, support and check reason (or the nearest slot), and with a tracking run chosen under "Source" the
+  share of its steps per outcome (:mod:`posetrak.markers.dot_outcomes`). The sheet then draws a tracklet
+  that only the run gave a slot in purple on that slot's row, and a magenta stripe where the run gave another
+  slot than the decision or proposal.
 
 Edits are stored per trial (:mod:`posetrak.markers.review`). "Assign to" begins with the numbered
 likely slots (:func:`app.ui.dot_timeline.likely_slots`), followed by every slot under its bone.
@@ -103,7 +108,8 @@ from app.ui.dot_timeline import (
     CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
     DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, TimeStrip, Tracklet,
 )
-from posetrak.markers import dotview, fit
+from posetrak.markers import dot_outcomes, dotview, fit
+from posetrak.markers.review import Edit
 from posetrak.markers.ranges import Range
 from posetrak.markers.tracklets import SubjectMasks
 
@@ -442,6 +448,33 @@ class MaskFlagThread(QThread):
         except Exception:               # the filter then shows everything, as without a mask
             traceback.print_exc()
             self.done.emit(False)
+
+
+class RunLoadThread(QThread):
+    """Reads a tracking run's outcome rows off the GUI thread."""
+
+    done = Signal(str, object)          # run id, RunOutcomes or the exception
+
+    def __init__(self, path: str, run_id: str, subjects: set, parent=None) -> None:
+        super().__init__(parent)
+        self.path, self.run_id, self.subjects = path, run_id, subjects
+
+    def run(self) -> None:
+        try:
+            conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
+            try:
+                found = dot_outcomes.load_run(conn, self.run_id, self.subjects)
+            finally:
+                conn.close()
+        except Exception as error:      # said in the box; the review goes on without the run
+            traceback.print_exc()
+            found = error
+        self.done.emit(self.run_id, found)
+
+
+PROPOSALS_SOURCE = "Proposals and decisions"
+SUPPORT_TEXT = {"corroborated": "another camera agrees", "conflict": "another camera disagrees",
+                "alone": "no other camera to compare"}
 
 
 class CameraPane(QWidget):
@@ -956,7 +989,24 @@ class DotView(QWidget):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
         self.mask_status = QLabel()
+        self.source_box = QComboBox()
+        self.source_box.addItem(PROPOSALS_SOURCE, None)
+        subjects = self.subject_ids()
+        try:
+            runs = dot_outcomes.runs_of(data.conn, data.detection_run_id, data.trial_id, subjects)
+        except (AttributeError, sqlite3.Error):       # no session behind the data, or one without the columns
+            runs = []
+        for run_id, name in runs:
+            self.source_box.addItem(f"Tracking run {name}", run_id)
+        self.source_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.source_box.setMinimumContentsLength(24)
+        self.source_box.setFocusPolicy(Qt.NoFocus)
+        self.source_box.setToolTip("Also show what a tracking run did with these dots" if runs else
+                                   "No tracking run was given these dots")
+        self.source_box.currentIndexChanged.connect(self._source_changed)
         view_bar.addWidget(QLabel("<b>View</b>"))
+        view_bar.addWidget(QLabel("Source:"))
+        view_bar.addWidget(self.source_box)
         view_bar.addWidget(QLabel("Camera:"))
         for w in (self.camera_box, none_box, self.empties_box, self.follow_box, reset_btn, self.mask_box,
                   self.share_box):
@@ -1004,6 +1054,12 @@ class DotView(QWidget):
                 box.toggled.connect(lambda on, subject=subject: self._show_subject(subject, on))
                 view_bar.insertWidget(view_bar.count() - 3, box)
         self.hint, self.status, self.why_line = QLabel(), QLabel(), QLabel()
+        self.selected_box = QLabel()                  # why the selected tracklet is what it is
+        self.selected_box.setWordWrap(True)
+        self.selected_box.setStyleSheet("QLabel { border: 1px solid palette(mid); padding: 3px 6px; }")
+        self.selected_box.hide()
+        self.run_outcomes: dot_outcomes.RunOutcomes | Exception | None = None
+        self.run_threads: dict[str, RunLoadThread] = {}
         self.notice = ""                              # what the last action on several parts did
         self.hint.setWordWrap(True)
         self.table = QTableWidget()
@@ -1021,6 +1077,7 @@ class DotView(QWidget):
         lay.addLayout(self.body, 1)
         lay.addWidget(self.found)
         lay.addWidget(self.table)
+        lay.addWidget(self.selected_box)
         lay.addWidget(self.hint)
         lay.addWidget(self.why_line)
         lay.addWidget(self.status)
@@ -1114,6 +1171,96 @@ class DotView(QWidget):
     @property
     def camera(self) -> str:
         return self.camera_box.currentData()
+
+    def subject_ids(self) -> set:
+        """capture_subjects.id of whose dots are reviewed."""
+        return set(self.data.subject_names) or {self.data.subject_id}
+
+    # --- the tracking run shown -------------------------------------------------------------
+
+    def _source_changed(self) -> None:
+        run_id = self.source_box.currentData()
+        self.run_outcomes = None
+        self._show_run()
+        if run_id is not None and run_id not in self.run_threads:
+            path = self.data.conn.execute("PRAGMA database_list").fetchone()[2]
+            thread = self.run_threads[run_id] = RunLoadThread(path, run_id, self.subject_ids(), self)
+            thread.done.connect(self._run_loaded)
+            thread.start()
+
+    def _run_loaded(self, run_id: str, found) -> None:
+        self.run_threads.pop(run_id).wait()
+        if run_id == self.source_box.currentData():
+            self.run_outcomes = found
+            self._show_run()
+
+    def _show_run(self) -> None:
+        """Give the sheet the slots the run shown assigned, and say its part in the box."""
+        run = {}
+        if isinstance(self.run_outcomes, dot_outcomes.RunOutcomes):
+            camera_of = {self.data.labels.get(c, c): c for c in self.data.tracklets}
+            keys: dict = {}  # a run names few markers many thousand times
+
+            def key(cam, tracklet, marker, subject):
+                if (subject, marker) not in keys:
+                    keys[subject, marker] = self.data._edit_in(
+                        Edit(cam, tracklet, "assign", marker, subject_id=subject)).slot
+                return keys[subject, marker]
+
+            for (label, tracklet), found in self.run_outcomes.assigned().items():
+                if (cam := camera_of.get(label)) is not None:
+                    run[cam, tracklet] = [(frame, key(cam, tracklet, marker, subject))
+                                          for frame, marker, subject in found]
+        self.sheet.run = run
+        self.sheet.refresh()
+        self._refresh_selected_box()
+
+    def _refresh_selected_box(self) -> None:
+        t = self.sheet.selection
+        self.selected_box.setVisible(t is not None)
+        self.selected_box.setToolTip("")
+        if t is None:
+            return
+        lines = [self._screen_text(t), self._proposal_text(t)]
+        if self.source_box.currentData() is not None:
+            name, found = self.source_box.currentText(), self.run_outcomes
+            if found is None:
+                said = "reading…"
+            elif isinstance(found, Exception):
+                said = f"cannot be read: {found}"
+            else:
+                said = found.line(self.data.labels.get(t.camera_id, t.camera_id), t.tracklet_id)
+                if said == dot_outcomes.NOT_RECORDED:
+                    said = "did not record what it did with each dot."
+                    self.selected_box.setToolTip("Track again with dot explanations on to see it")
+            lines.append(f"{name}: {said}")
+        self.selected_box.setText("\n".join(lines))
+
+    def _screen_text(self, t: Tracklet) -> str:
+        if not self.aids.has_mask:
+            return "Screen: listed as a dot near the subject; no mask was used"
+        if not self.aids.flags_ready:
+            return "Screen: checking the mask…"
+        hits, seen = self.aids._flags.get((t.camera_id, t.tracklet_id)) or (0, 0)
+        if not seen:
+            return "Screen: no mask on its frames"
+        where = "on" if self.aids.on_mask(t) else "off"
+        return f"Screen: {where} the subject's mask ({round(100 * hits / seen)} % of its frames on it)"
+
+    def _proposal_text(self, t: Tracklet) -> str:
+        p = t.proposal
+        if p.slot is None:
+            g = self.data.group_for(t)
+            near = "" if g is None or g.slot is None else f"; nearest slot {g.slot}" + (
+                "" if g.cost_px is None else f", {g.cost_px:.0f} px away")
+            return f"No proposal{near}"
+        text = (f"Proposal: {p.slot} ({p.confidence}), {p.cost_px:.0f} px away, margin {p.margin_px:.0f} px, "
+                f"{SUPPORT_TEXT.get(p.support, p.support)}")
+        part = self.sheet.chosen_part()
+        reason = self.data.check_reason(t, *part)
+        if reason and not self.data.decided(t, part):
+            text += "\ncheck: " + CHECK_REASONS[reason][1].format(cost=p.cost_px, margin=p.margin_px)
+        return text
 
     def _start_empties(self) -> None:
         """Find the empty outlines of the cameras whose are out of date in a worker, the focused camera
@@ -1255,6 +1402,10 @@ class DotView(QWidget):
         self._stop_play()
         if self.sheet_window is not None:
             self.sheet_window.hide()
+        for thread in self.run_threads.values():
+            thread.done.disconnect()
+            thread.wait()
+        self.run_threads = {}
         if self.mask_thread is not None:
             self.mask_thread.done.disconnect()
             self.mask_thread.progress.disconnect()
@@ -1314,6 +1465,7 @@ class DotView(QWidget):
         self.mask_status.setText("" if ok else "mask flags could not be computed")
         if ok:
             self._apply_mask_filter()
+            self._refresh_selected_box()
 
     def _apply_mask_filter(self) -> None:
         keep = self.aids.keep(self.mask_box.currentIndex())
@@ -1375,6 +1527,8 @@ class DotView(QWidget):
         self._refresh_refit()
 
     def _selected(self, t: Tracklet | None) -> None:
+        if t is not None and self.aids.has_mask and not self.aids.flags_ready:
+            self._start_mask_flags()
         self._stop_play()
         self.notice = ""
         self._hold(t)
@@ -1510,6 +1664,7 @@ class DotView(QWidget):
         self._refresh_refit()
 
     def _refresh_hint(self) -> None:
+        self._refresh_selected_box()
         target = self._target()
         if target is None:
             marked = self.sheet.marked
@@ -1525,10 +1680,6 @@ class DotView(QWidget):
         name = f"#{t.tracklet_id}" + (f" part {found.index(part) + 1} of {len(found)}" if len(found) > 1 else "")
         slots = "   ".join(f"{i}: {s}" for i, s in enumerate(self.likely(), 1))
         text = f"{name}, proposed {t.proposal.slot or 'nothing'} ({t.proposal.confidence})     {slots}"
-        reason = self.data.check_reason(t, *part)
-        if reason and not self.data.decided(t, part):
-            why = CHECK_REASONS[reason][1].format(cost=t.proposal.cost_px, margin=t.proposal.margin_px)
-            text += f"\ncheck: {why}"
         if self._slot_in(t, part) is None and not self.data.decided(t, part):
             text += self._group_text(t) + "\nDelete: not a marker     U: next without a slot"
         stretch = self.data.suspect_stretch(t)
@@ -1557,9 +1708,6 @@ class DotView(QWidget):
             text += "".join(f"\nflag: {evidence}" for _, evidence in flag.reasons)
         if found:
             text += "\nF: clear the flag; the assignment stays"
-        on_mask = self.aids.on_mask(t)
-        if on_mask is not None:
-            text += "\nmask: " + ("the dot lies on the subject's mask" if on_mask else "the dot lies off the subject's mask")
         if self.walk and self.walk[2]:
             text += f"\nN goes on along {self.walk[2]}"
         self.hint.setText(text)

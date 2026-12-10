@@ -93,7 +93,7 @@ from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Sign
 from PySide6.QtGui import QColor, QCursor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QScrollBar, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QToolTip,
+    QMenu, QMessageBox, QProgressBar, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QToolTip,
     QVBoxLayout, QWidget,
 )
 
@@ -167,6 +167,38 @@ def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, 
         if trial is not None:
             out.append((trial, r[0], r[2]))
     return out
+
+
+def proposal_inputs(conn: sqlite3.Connection, capture_id: str) -> tuple[dict | None, str]:
+    """What proposals for the newest dot run of a capture would be made from: the arguments of
+    ``propose_from_sets``, or None with the reason. Both are empty where there is nothing to make."""
+    from app.ui.marker_windows import _intersect, subjects_of
+    from posetrak.markers import coverage, placements
+
+    dots = next(iter(coverage.dot_candidates(conn, capture_id)), None)
+    if dots is None or not dots.spans or conn.execute(
+            "SELECT 1 FROM dot_assignment_proposals WHERE detection_run_id=? LIMIT 1", (dots.id,)).fetchone():
+        return None, ""
+    spans, sets, poses = dots.spans, [], []
+    for subject, _name, _kind in subjects_of(conn, capture_id):
+        set_id = placements.newest_set(conn, subject)
+        candidates = coverage.pose_candidates(conn, capture_id, subject, dots.sync_id) if set_id else []
+        if not candidates:
+            continue
+        pose = coverage.choose(candidates, dots.spans[0][0], dots.spans[-1][1])[0]
+        both = _intersect(spans, pose.spans)
+        if both:
+            spans = both
+            sets.append(set_id)
+            poses.append(pose.id)
+    if not sets:
+        return None, ("proposals need calibrated markers (Calibrate markers…) and a tracking run over the "
+                      "time of the dots")
+    t0, t1 = coverage.covered_part(spans, spans[0][0], spans[-1][1], minimum_s=0.0)
+    return {"set_ids": sets, "detection_run": dots.id, "pose_runs": poses, "t0": t0, "t1": t1}, ""
+
+
+_proposal_jobs: set = set()         # keeps a job's thread alive when its panel is closed
 
 
 def nearest_position(tr: Tracklet, frame: int, extend: bool = False):
@@ -2348,27 +2380,29 @@ class DotSwitch(QWidget):
     def __init__(self, conn: sqlite3.Connection, capture_id: str, own: QWidget, own_title: str,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.conn, self.own = conn, own
+        self.conn, self.own, self.capture_id = conn, own, capture_id
         self.view: DotView | None = None
-        self.runs = dot_runs(conn, capture_id)
+        self.runs: list[tuple[str, str, int]] = []
+        self._inputs: dict | None = None
+        self._job = None
         self.own_button, self.dots_button = QPushButton(own_title), QPushButton("Dots")
         for b in (self.own_button, self.dots_button):
             b.setCheckable(True)
             b.setFocusPolicy(Qt.NoFocus)
         self.own_button.setChecked(True)
         self.run_box = QComboBox()
-        for trial, run, n in self.runs:
-            self.run_box.addItem(f"detection run {run[:8]} · {n} proposals", (trial, run))
-        self.run_box.setVisible(len(self.runs) > 1)
+        self.make_button = QPushButton("Make dot proposals")
+        self.make_button.setFocusPolicy(Qt.NoFocus)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)            # the pass reports no steps
+        self.progress.setMaximumWidth(120)
+        self.progress.hide()
         self.notice = QLabel()
         self.notice.setWordWrap(True)
         self.notice.hide()
-        if not self.runs:
-            self.dots_button.setEnabled(False)
-            self.dots_button.setToolTip("This capture has no dot proposals: 'posetrak markers propose' makes them")
         bar = QHBoxLayout()
         bar.setContentsMargins(4, 2, 4, 2)
-        for w in (self.own_button, self.dots_button, self.run_box):
+        for w in (self.own_button, self.dots_button, self.run_box, self.make_button, self.progress):
             bar.addWidget(w)
         bar.addWidget(self.notice, 1)
         bar.addStretch()
@@ -2382,6 +2416,73 @@ class DotSwitch(QWidget):
         self.own_button.clicked.connect(lambda: self.show_dots(False))
         self.dots_button.clicked.connect(lambda: self.show_dots(True))
         self.run_box.currentIndexChanged.connect(self._run_changed)
+        self.make_button.clicked.connect(self.make_proposals)
+        self.refresh_runs()
+
+    def refresh_runs(self) -> None:
+        """Read which runs have proposals, and whether the newest dot run can be given some."""
+        runs = dot_runs(self.conn, self.capture_id)
+        if runs != self.runs:
+            current = self.run_box.currentData()
+            self.runs = runs
+            self.run_box.blockSignals(True)
+            self.run_box.clear()
+            for trial, run, n in runs:
+                self.run_box.addItem(f"detection run {run[:8]} · {n} proposals", (trial, run))
+            if current is not None:
+                self.run_box.setCurrentIndex(max(0, self.run_box.findData(current)))
+            self.run_box.blockSignals(False)
+        self.run_box.setVisible(len(runs) > 1)
+        busy = self._job is not None
+        self._inputs, why = (None, "") if self.conn is None else proposal_inputs(self.conn, self.capture_id)
+        self.make_button.setVisible(self._inputs is not None)
+        self.make_button.setEnabled(not busy)
+        self.dots_button.setEnabled(bool(runs))
+        self.dots_button.setToolTip("" if runs else "This capture has no dot proposals"
+                                    + (f": {why}" if why else ""))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.refresh_runs()             # proposals or a calibration may have been made meanwhile
+
+    def make_proposals(self) -> None:
+        """Propose the slots of the newest dot run on a worker thread, then open the dot view on it."""
+        from app.ui.marker_windows import JobThread, session_path_of
+        from posetrak.markers.proposals import propose_from_sets
+
+        if self._inputs is None or self._job is not None:
+            return
+        args = dict(self._inputs)
+
+        def job(conn, _progress, _cancelled):
+            propose_from_sets(conn, args.pop("set_ids"), args.pop("detection_run"), args.pop("pose_runs"),
+                              args.pop("t0"), args.pop("t1"))
+
+        self._job = thread = JobThread(session_path_of(self.conn), job)
+        _proposal_jobs.add(thread)
+        thread.finished.connect(lambda: _proposal_jobs.discard(thread))
+        thread.done.connect(self._proposals_made)
+        thread.failed.connect(self._proposals_failed)
+        self.make_button.setEnabled(False)
+        self.progress.show()
+        self.notice.setText("Making dot proposals…")
+        self.notice.show()
+        thread.start()
+
+    def _proposals_made(self, _result) -> None:
+        self._job = None
+        self.progress.hide()
+        self.notice.hide()
+        self.refresh_runs()
+        self.run_box.setCurrentIndex(0)             # the newest proposals
+        self.show_dots(True)
+
+    def _proposals_failed(self, message: str) -> None:
+        self._job = None
+        self.progress.hide()
+        self.refresh_runs()
+        self.notice.setText(f"No proposals were made: {message}")
+        self.notice.show()
 
     def show_dots(self, on: bool) -> bool:
         """Switch to the dot view (made on first use) or back; False if the dot view could not be made."""

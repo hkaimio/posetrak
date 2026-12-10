@@ -19,7 +19,7 @@ from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
 from posetrak.db.deletion import Kind
-from posetrak.db.run_names import detection_run_kind
+from posetrak.db.run_names import CALIBRATION_POSE_VERSION, detection_run_kind
 from posetrak.db.run_status import display_status
 from posetrak.db.seg_revisions import (
     FrameIdentity,
@@ -299,6 +299,9 @@ def _db_path_of(conn: sqlite3.Connection) -> "str | None":
     row = conn.execute("PRAGMA database_list").fetchone()
     return row[2] if row else None
 
+
+# item data of a run list: the run is a calibration pose
+_CALIBRATION_POSE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 _RUN_INFO_SQL = (
     "SELECT tr.id AS run_id, tr.ran_at, tr.posetrak_version, tr.status, tr.failure, "
@@ -9534,10 +9537,11 @@ class PersonPanel(QWidget):
         root.addWidget(self._splitter)
 
         # Auto-select the most recent tracking run so the overlay loads immediately
-        if self._run_list.count() > 0 and self._run_list.item(0).data(
-            Qt.ItemDataRole.UserRole
-        ):
-            self._run_list.setCurrentRow(0)
+        for row in range(self._run_list.count()):
+            item = self._run_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) and not item.data(_CALIBRATION_POSE_ROLE):
+                self._run_list.setCurrentRow(row)
+                break
 
     def shutdown(self) -> None:
         _shutdown_crop_grids(self)
@@ -9561,7 +9565,7 @@ class PersonPanel(QWidget):
         self._scale_btn.setEnabled(False)
 
         runs = self._conn.execute(
-            "SELECT tr.id, tr.ran_at, s.name AS skel_name "
+            "SELECT tr.id, tr.ran_at, tr.posetrak_version, s.name AS skel_name "
             "FROM tracking_runs tr "
             "LEFT JOIN skeletons s ON s.id = tr.skeleton_id "
             "WHERE tr.observation_sequence_id = ? ORDER BY tr.ran_at DESC",
@@ -9584,6 +9588,7 @@ class PersonPanel(QWidget):
                 label += f"  —  {stats['tracked']}/{stats['total']} frames ({pct:.0f}%)"
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, r["id"])
+            item.setData(_CALIBRATION_POSE_ROLE, r["posetrak_version"] == CALIBRATION_POSE_VERSION)
             self._run_list.addItem(item)
 
     def _on_run_selected(self, current: QListWidgetItem, _prev) -> None:

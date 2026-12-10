@@ -6,6 +6,9 @@ import re
 
 WAND_SYNC = "Wand sync"
 PERSON_TRACKING = "Person tracking"
+# `tracking_runs.posetrak_version` of a calibration pose: poses fitted without the tracker, with no observation
+# results. Whatever picks the newest tracking run by itself passes over these.
+CALIBRATION_POSE_VERSION = "calibration pose"
 
 
 def detection_run_kind(detector_type, config_json):

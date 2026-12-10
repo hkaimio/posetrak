@@ -28,7 +28,7 @@ from posetrak.calibration.session_cameras import frame_range, load_camera_states
 from posetrak.db.db import generate_id
 from posetrak.markers import fit, placements
 from posetrak.markers.bones import BodyPose
-from posetrak.markers.calibrate import slots_of
+from posetrak.markers.calibrate import Cancelled, slots_of
 from posetrak.markers.catalog import catalog_dir, load_marker_module
 from posetrak.markers.evaluate import FORMAT
 from posetrak.markers.ranges import RunClock, load_ranges, shown_proposals
@@ -138,6 +138,20 @@ def _by_decision(first: int, last: int, edits: list[Edit]) -> list[tuple[int, in
     return out
 
 
+@dataclass(frozen=True)
+class RangeDecisions:
+    """What freezing a review range would store, and how far it is decided."""
+
+    trial_id: str
+    detection_run_id: str
+    time_start_s: float
+    time_end_s: float
+    proposal_set: str | None
+    segments: list[Segment]
+    counts: list[dict]             # per camera and subject: camera, subject_id (None: none), decided, bulk, undecided
+    undecided: list[dict]          # camera_id, camera, tracklet_id, first_frame, last_frame, time_s of each part
+
+
 def freeze_range(conn: sqlite3.Connection, range_id: str, name: str, *, description: str | None = None,
                  subject_id: str | None = None) -> tuple[str, list[dict]]:
     """Freeze the decisions inside a review range; returns the truth set's id and, per camera, the
@@ -154,6 +168,20 @@ def freeze_range(conn: sqlite3.Connection, range_id: str, name: str, *, descript
         For an unknown range, a name in use, no decision in the range, or a slot decision whose
         subject cannot be told.
     """
+    found = range_decisions(conn, range_id, subject_id=subject_id)
+    truth_id = _store(conn, found.trial_id, found.detection_run_id, range_id, name, description, found.time_start_s,
+                      found.time_end_s, found.proposal_set, found.segments)
+    per_camera: dict[str, Counter] = defaultdict(Counter)
+    for r in found.counts:
+        per_camera[r["camera"]].update({k: r[k] for k in ("decided", "bulk", "undecided")})
+    return truth_id, [{"camera": cam, **{k: c[k] for k in ("decided", "bulk", "undecided")}}
+                      for cam, c in sorted(per_camera.items())]
+
+
+def range_decisions(conn: sqlite3.Connection, range_id: str, *, subject_id: str | None = None) -> RangeDecisions:
+    """The decisions inside a review range as :func:`freeze_range` would store them, with the counts of
+    decided, bulk and undecided tracklet parts; nothing is written. An undecided part counts for the
+    subject of its proposal. *conn* must return rows by name."""
     row = conn.execute("SELECT trial_id, detection_run_id FROM dot_review_ranges WHERE id=?", (range_id,)).fetchone()
     if row is None:
         raise ValueError(f"the session has no review range {range_id}")
@@ -179,15 +207,14 @@ def freeze_range(conn: sqlite3.Connection, range_id: str, name: str, *, descript
                 tracklets[cam, tid] = min(inside), max(inside)
 
     segments: list[Segment] = []
-    listed = {(p.camera_id, p.tracklet_id) for p in shown_proposals(conn, run, ranges, clock)}
-    counts: dict[str, Counter] = defaultdict(Counter)
+    listed = {(p.camera_id, p.tracklet_id): p.subject_id for p in shown_proposals(conn, run, ranges, clock)}
+    counts: dict[tuple[str, str | None], Counter] = defaultdict(Counter)
+    undecided: list[dict] = []
     for key, (first, last) in sorted(tracklets.items()):
         own = edits.get(key, [])
         if key not in listed and not own:
             continue
-        for part in parts(first, last, own):
-            counts[key[0]]["undecided" if not is_decided(part, own)
-                           else "bulk" if decisions(part, own)[-1].method == "bulk" else "decided"] += 1
+        mine = len(segments)
         for a, b, label, origin in tracklet_segments(first, last, None, own):
             if origin != "edit":
                 continue
@@ -199,11 +226,23 @@ def freeze_range(conn: sqlite3.Connection, range_id: str, name: str, *, descript
                         raise ValueError(f"the decision on tracklet {key[1]} names no subject: give one")
                 segments.append(Segment(*key, f0, f1, kind, subject if kind == "slot" else None,
                                         label if kind == "slot" else None, method))
+        for part in parts(first, last, own):
+            subjects = [s.subject_id for s in segments[mine:]
+                        if s.subject_id and s.first_frame <= part[1] and s.last_frame >= part[0]]
+            who = subjects[0] if subjects else listed.get(key)
+            kind = ("undecided" if not is_decided(part, own)
+                    else "bulk" if decisions(part, own)[-1].method == "bulk" else "decided")
+            counts[key[0], who][kind] += 1
+            if kind == "undecided":
+                undecided.append({"camera_id": key[0], "camera": clock.labels.get(key[0], key[0]),
+                                  "tracklet_id": key[1], "first_frame": part[0], "last_frame": part[1],
+                                  "time_s": clock.time_of(key[0], part[0])})
     shown = frozen.shown_proposal_set if frozen.role == "score" else None
-    truth_id = _store(conn, trial_id, run, range_id, name, description, t0, t1, shown, segments)
-    rows = [{"camera": clock.labels.get(cam, cam), **{k: c[k] for k in ("decided", "bulk", "undecided")}}
-            for cam, c in sorted(counts.items(), key=lambda kv: clock.labels.get(kv[0], kv[0]))]
-    return truth_id, rows
+    rows = [{"camera": clock.labels.get(cam, cam), "subject_id": who,
+             **{k: c[k] for k in ("decided", "bulk", "undecided")}}
+            for (cam, who), c in sorted(counts.items(), key=lambda kv: (clock.labels.get(kv[0][0], kv[0][0]),
+                                                                        kv[0][1] or ""))]
+    return RangeDecisions(trial_id, run, t0, t1, shown, segments, rows, undecided)
 
 
 def freeze_file(conn: sqlite3.Connection, path: Path, name: str, subject_id: str, *,
@@ -248,12 +287,14 @@ def _catalog_joints() -> dict[str, str]:
 
 def refit_from_truth(conn: sqlite3.Connection, set_id: str, truth_ids: list[str], pose_run_id: str, *,
                      add_slots: bool = True, include_locked: bool = False,
-                     name: str | None = None) -> tuple[str, list[dict]]:
+                     name: str | None = None, progress=None, cancelled=None) -> tuple[str, list[dict]]:
     """Fit a new placement set from the slot decisions of truth sets, on top of *set_id*; returns
     its id and a report row per slot. Bulk decisions feed nothing.
 
     With *add_slots* a slot that only the truth has is added, on the bone the marker catalog gives
-    it. Locked slots do not move unless *include_locked*; they stay locked either way.
+    it. Locked slots do not move unless *include_locked*; they stay locked either way. *progress*
+    (done, total) is called before each slot is fitted; *cancelled*, asked then and before the set is
+    written, ends the refit with :class:`posetrak.markers.calibrate.Cancelled` and nothing stored.
 
     *conn* must return rows by name.
 
@@ -317,7 +358,14 @@ def refit_from_truth(conn: sqlite3.Connection, set_id: str, truth_ids: list[str]
     pose = BodyPose(conn, pose_run_id)
     refitter = fit.Refitter(clock, load_camera_states(conn, capture), pose, tracklets, slots, saved,
                             fit.catalog_priors(pose, slots), locked=frozenset() if include_locked else locked)
-    fitted_places, _, _, fitted = refitter.fit(edits)
+    def step(done: int, total: int) -> None:
+        if cancelled is not None and cancelled():
+            raise Cancelled()
+        if progress is not None:
+            progress(done, total)
+
+    fitted_places, _, _, fitted = refitter.fit(edits, progress=step)
+    step(1, 1)
     before = {r.marker_name: r for r in rows}
     new_rows = []
     for row in fit.rows_after(SimpleNamespace(placements=fitted_places), before, refitter.names):

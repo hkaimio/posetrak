@@ -88,7 +88,7 @@ def test_window_chooses_what_covers_the_range_and_offers_no_change_for_one_run(w
     assert [c.property("module") for c in w.parts] == ["arm", "head", "leg", "torso"]
     assert w.run_button.isEnabled() and w.status.text() == "Ready" and not w.status.error
     assert [b.name for b in w.time.bands] == ["dots", "pose", "mask"]
-    assert not w.stage.isHidden() and w.table.isHidden()      # the cameras are in the centre; no plan text
+    assert not w.stage.isHidden()      # the cameras are in the centre; no plan text
     assert w.why.text() == "" and set(w.stage.views) == {"v1", "v2"}
 
 
@@ -131,15 +131,11 @@ def test_window_runs_the_command_function_and_names_the_set(world, qapp, monkeyp
     assert seen["span"] == (111, 219) and (seen["subject"], seen["dot"], seen["pose"]) == ("person", "dots-full", "run1")
     assert seen["modules"] == ["head", "leg", "torso"] and seen["kw"]["seg_run"] == "seg1"
     assert seen["kw"]["parent_set"] is None and seen["kw"]["include_locked"] is False
-    assert w.status.text() == "Saved as Ann placements 1 · now in use"
-    assert w.table.rowCount() == 2 and w.table.horizontalHeaderItem(0).text() == "Slot"
-    headers = [w.table.horizontalHeaderItem(i).text() for i in range(w.table.columnCount())]
-    assert "Cameras" not in headers and "RMS (px)" not in headers      # the window calibration never fills them
-    assert "Spread (mm)" in headers and w.table.item(0, headers.index("Spread (mm)")).text() == "4.0" and not w.table.isHidden() and w.stage.isHidden()
-    assert w.run_button.text() == "Run" and w.run_button.isEnabled()
+    screen = w.placements_window                     # the calibrate window ends on the placements screen
+    assert screen.set_id == w.set_id and screen.status.text() == "Saved as Ann placements 1 · now in use"
+    assert screen.use_label.text() == "This set is in use." and screen.table.rowCount() >= 2
     assert conn.execute("SELECT default_skeleton_id FROM capture_persons WHERE id='person'").fetchone()[0] \
         == placements.load_set(conn, w.set_id)[0].skeleton_id
-    assert "Ann placements 2" == w.name_edit.placeholderText()
 
 
 def test_stop_ends_the_worker_and_stores_nothing(world, qapp, monkeypatch):
@@ -302,20 +298,6 @@ def test_pictures_follow_the_playhead_and_the_timing(world, qapp, monkeypatch):
     assert w.why.text() == "v1: no frame at 5 s"
     w.close()
     assert frames.closed
-
-
-def test_result_table_replaces_the_pictures_and_has_a_way_back(world, qapp):
-    conn, _, path = world
-    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
-    assert w.result_button.isHidden()
-    w.show_table([{"slot": "p", "bone": "b"}])
-    assert not w.table.isHidden() and w.stage.isHidden() and w.result_button.text() == "Pictures"
-    w.result_button.click()
-    assert w.table.isHidden() and not w.stage.isHidden() and w.result_button.text() == "Result"
-    w.result_button.click()
-    assert not w.table.isHidden()
-    w.time.set_range(112, 219, emit=True)               # a changed setting brings the pictures back
-    assert w.table.isHidden() and not w.stage.isHidden() and not w.result_button.isHidden()
 
 
 def test_mask_window_lists_trials_clipped_to_the_pose_of_the_ticked_subjects(world, qapp):

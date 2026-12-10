@@ -16,8 +16,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
-    QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
+    QSizePolicy, QToolButton, QWidget,
 )
 
 from app.ui.tool_frames import ToolFrames
@@ -26,11 +26,6 @@ from posetrak.markers import coverage
 from posetrak.markers.calibrate import Cancelled, windows
 from posetrak.markers.coverage import Candidate
 
-RESULT_COLUMNS = (
-    ("slot", "Slot"), ("bone", "Bone"), ("source", "Source"), ("state", "State"), ("samples", "Samples"),
-    ("windows", "Windows"), ("cameras", "Cameras"), ("rms_px", "RMS (px)"), ("spread_mm", "Spread (mm)"),
-    ("move_mm", "Moved (mm)"), ("confidence", "Confidence"),
-)
 NONE_TEXT = "none"
 WINDOW_S, STRIDE_S = 6.0, 3.0      # the window and stride calibrate_set uses by default
 
@@ -207,8 +202,7 @@ class RunLine(QWidget):
 
 class _JobWindow(ToolWindow):
     """A shell window for a job: settings, the cameras at the playhead, the time strip with the Range choice and
-    the bands, a status line, Run and Stop. The result table of a finished job takes the place of the pictures
-    until a setting changes or the Pictures button is pressed."""
+    the bands, a status line, Run and Stop."""
 
     job_finished = Signal(object)
 
@@ -220,18 +214,6 @@ class _JobWindow(ToolWindow):
         self.legend.hide()                       # there is nothing drawn over the pictures
         self.stage.circle = False
         self.why.setStyleSheet(f"color: {ERROR_COLOUR};")
-        self.table = QTableWidget()
-        self.table.hide()
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        self.table.verticalHeader().hide()
-        self._has_result = self._finishing = False
-        self.centre.insertWidget(1, self.table, 1)       # under the row of layout buttons
-        self.result_button = QPushButton("Result")
-        self.result_button.setToolTip("Switch between the pictures and the result of the last run")
-        self.result_button.hide()
-        self.result_button.clicked.connect(lambda: self._centre(not self.table.isVisible()))
-        self.top_row.insertWidget(self.top_row.count() - 1, self.result_button)
         self.use_button = QPushButton()
         self.use_button.hide()
         self.use_button.clicked.connect(self._use_covered)
@@ -379,38 +361,6 @@ class _JobWindow(ToolWindow):
             self._show_frame_at(t0)
         self.refresh()
 
-    def _centre(self, result: bool) -> None:
-        """The result table (*result*) or the pictures in the centre."""
-        result = result and self._has_result
-        self.table.setVisible(result)
-        for w in (self.stage, self.camera_label, *self.layout_buttons.values()):
-            w.setVisible(not result)
-        self.result_button.setVisible(self._has_result)
-        self.result_button.setText("Pictures" if result else "Result")
-
-    def leave_result(self) -> None:
-        """A setting changed: the pictures come back (the Result button keeps the last result)."""
-        if not self._finishing:
-            self._centre(False)
-
-    def show_table(self, rows: list[dict], columns=RESULT_COLUMNS) -> None:
-        """The result: one row per dict, without the columns that are empty in every row."""
-        shown = [(k, h) for k, h in columns if any(r.get(k) is not None for r in rows)]
-        self.table.setColumnCount(len(shown))
-        self.table.setHorizontalHeaderLabels([h for _k, h in shown])
-        self.table.setRowCount(len(rows))
-        for i, row in enumerate(rows):
-            for j, (key, _h) in enumerate(shown):
-                v = row.get(key)
-                item = QTableWidgetItem("-" if v is None else str(v))
-                if isinstance(v, (int, float)):
-                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                self.table.setItem(i, j, item)
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self._has_result = True
-        self._centre(True)
-
     def block(self, text: str, covered: tuple[float, float] | None = None) -> None:
         """Stop Run with one line saying why, and a button for the covered part where there is one."""
         self.set_status(text, error=True)
@@ -447,7 +397,6 @@ class _JobWindow(ToolWindow):
             return
         self.side.setEnabled(False)
         self.use_button.hide()
-        self._centre(False)
         self.run_button.setText("Stop")
         self.set_status("")
         self.progress.start()
@@ -483,11 +432,7 @@ class _JobWindow(ToolWindow):
 
     def _done(self, result) -> None:
         self._after()
-        self._finishing = True
-        try:
-            self.finished_ok(result)
-        finally:
-            self._finishing = False
+        self.finished_ok(result)
         self.job_finished.emit(result)
 
     def wait(self) -> None:
@@ -568,6 +513,7 @@ class CalibrateWindow(_JobWindow):
         self._manual: dict[str, str | None] = {}
         self._prefer_dots = dot_run
         self.set_id: str | None = None
+        self.placements_window = None
         self.subject_box, self.based_box = QComboBox(), QComboBox()
         for sid, name, _kind in subjects_of(conn, capture_id):
             self.subject_box.addItem(name, sid)
@@ -705,7 +651,6 @@ class CalibrateWindow(_JobWindow):
         self.set_bands(bands)
         self.show_trials(self._needs)
         self.use_frames((dots.sync_id if dots else None) or (pose.sync_id if pose else None), self._camera_labels())
-        self.leave_result()
         name = self.subject_box.currentText()
         if self._subject() is None:
             return self.block("This capture has no person or object to calibrate.")
@@ -753,20 +698,21 @@ class CalibrateWindow(_JobWindow):
         return run, ""
 
     def finished_ok(self, set_id: str) -> None:
+        """The new set is put in use and shown on the placements screen, which replaces this window."""
+        from app.ui.placements_window import open_placements
         from posetrak.markers import placements
-        from posetrak.markers.calibrate import result_rows
 
         self.set_id = set_id
-        name = self._conn.execute("SELECT name FROM marker_placement_sets WHERE id=?", (set_id,)).fetchone()[0]
         try:
             placements.use_set(self._conn, set_id)
         except ValueError as error:
-            self.set_status(f"Saved as {name} · not in use: {error}", error=True)
+            used = f"not in use: {error}"
         else:
-            self.set_status(f"Saved as {name} · now in use")
-        self.show_table(result_rows(self._conn, set_id))
-        self._load_subject()
-        self.refresh_after_stop()
+            used = "now in use"
+        parent = self.parentWidget() and self.parentWidget().window()      # the panel may go, the screen stays
+        screen = self.placements_window = open_placements(self._conn, self._capture_id, parent, set_id=set_id)
+        screen.set_status(f"Saved as {screen.set_box.currentText()} · {used}", error=used.startswith("not"))
+        self.close()
 
 
 # --- mask from pose ---------------------------------------------------------------------------
@@ -868,7 +814,6 @@ class MaskWindow(_JobWindow):
         self.show_trials(self._needs)
         cams = [label for label, box in self.cameras.items() if box.isChecked()]
         self.use_frames(next((x for x in syncs if x), None), cams)
-        self.leave_result()
         if not bands:
             return self.block("No subject is selected. Tick a subject that has pose data.")
         if not t1 > t0:

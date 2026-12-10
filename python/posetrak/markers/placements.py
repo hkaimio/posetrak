@@ -293,11 +293,14 @@ def export_attachment(conn: sqlite3.Connection, set_id: str) -> str:
 def edit_set(conn: sqlite3.Connection, set_id: str, *, accept: tuple[str, ...] = (), reject: tuple[str, ...] = (),
              lock: tuple[str, ...] = (), unlock: tuple[str, ...] = (),
              offsets: dict[str, Vector] | None = None, add: dict[str, int] | None = None,
+             normals: dict[str, Vector | None] | None = None, types: dict[str, str | None] | None = None,
              name: str | None = None) -> str:
     """Write a new set (origin ``edit``) with the changes applied to the rows of *set_id*; returns its id.
 
-    A hand-set offset or a slot added from an unplaced cluster of *set_id* (*add*: slot -> cluster
-    number) is ``manual`` and locked. Accepting does not lock.
+    A hand-set offset or normal, or a slot added from an unplaced cluster of *set_id* (*add*: slot ->
+    cluster number), is ``manual`` and locked, and a hand-set one is not judged any more; *lock* and
+    *unlock* given in the same call apply after. Accepting does not lock. *types* (the physical marker, free
+    text) changes nothing else.
 
     Raises
     ------
@@ -306,8 +309,8 @@ def edit_set(conn: sqlite3.Connection, set_id: str, *, accept: tuple[str, ...] =
     """
     head, rows = load_set(conn, set_id)
     by_name = {r.marker_name: r for r in rows}
-    offsets, add = offsets or {}, add or {}
-    for slot in (*accept, *reject, *lock, *unlock, *offsets):
+    offsets, add, normals, types = offsets or {}, add or {}, normals or {}, types or {}
+    for slot in (*accept, *reject, *lock, *unlock, *offsets, *normals, *types):
         if slot not in by_name:
             raise ValueError(f"the set has no slot {slot}")
     for slot, cluster in add.items():
@@ -320,13 +323,22 @@ def edit_set(conn: sqlite3.Connection, set_id: str, *, accept: tuple[str, ...] =
         rows.append(Row(marker_name=slot, parent_joint=found[0], offset=tuple(found[1:]), source="manual",
                         locked=True))
     changed = {r.marker_name: r for r in rows}
-    for names, change in ((accept, {"review": "accepted"}), (reject, {"review": "rejected"}),
-                          (lock, {"locked": True}), (unlock, {"locked": False})):
-        for slot in names:
+    def judge(slots, change) -> None:
+        for slot in slots:
             changed[slot] = replace(changed[slot], **change)
+
+    judge(accept, {"review": "accepted"})
+    judge(reject, {"review": "rejected"})
+    by_hand = {"source": "manual", "locked": True, "review": None, "fit_method": None}
     for slot, offset in offsets.items():
-        changed[slot] = replace(changed[slot], offset=tuple(float(v) for v in offset), source="manual", locked=True,
-                                review=None, fit_method=None)
+        changed[slot] = replace(changed[slot], offset=tuple(float(v) for v in offset), **by_hand)
+    for slot, normal in normals.items():
+        changed[slot] = replace(changed[slot], normal=None if normal is None else tuple(float(v) for v in normal),
+                                **by_hand)
+    for slot, kind in types.items():
+        changed[slot] = replace(changed[slot], marker_type=kind or None)
+    judge(lock, {"locked": True})
+    judge(unlock, {"locked": False})
     return write_set(conn, head.subject_id, "edit", head.base_skeleton_id, [changed[r.marker_name] for r in rows],
                      name=name or head.name, parent_id=set_id)
 
@@ -347,3 +359,17 @@ def use_set(conn: sqlite3.Connection, set_id: str) -> str | None:
     with conn:
         conn.execute(f"UPDATE {table} SET default_skeleton_id=? WHERE id=?", (head.skeleton_id, head.subject_id))
     return previous
+
+
+def default_skeleton(conn: sqlite3.Connection, subject_id: str) -> str | None:
+    """The skeleton tracking uses for the subject."""
+    table = "capture_persons" if _subject_kind(conn, subject_id) == "person" else "capture_objects"
+    row = conn.execute(f"SELECT default_skeleton_id FROM {table} WHERE id=?", (subject_id,)).fetchone()
+    return row[0] if row else None
+
+
+def set_default_skeleton(conn: sqlite3.Connection, subject_id: str, skeleton_id: str | None) -> None:
+    """Put back the skeleton tracking uses for the subject, as :func:`use_set` returned it."""
+    table = "capture_persons" if _subject_kind(conn, subject_id) == "person" else "capture_objects"
+    with conn:
+        conn.execute(f"UPDATE {table} SET default_skeleton_id=? WHERE id=?", (skeleton_id, subject_id))

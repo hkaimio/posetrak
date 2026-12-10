@@ -2029,6 +2029,12 @@ class TrialPanel(QWidget):
             btn.setEnabled(self._session_path is not None)
             btn.clicked.connect(lambda _=False, which=which: self._on_marker_job(which))
             det_box.inner_layout().addWidget(btn)
+        from app.ui.truth_windows import SCREENS
+        for which, text in SCREENS:
+            btn = QPushButton(text)
+            btn.setEnabled(self._session_path is not None)
+            btn.clicked.connect(lambda _=False, which=which: self._on_marker_screen(which))
+            det_box.inner_layout().addWidget(btn)
         vbox.addWidget(det_box)
 
         # Tracking runs section
@@ -2106,6 +2112,10 @@ class TrialPanel(QWidget):
         dlg = opener(self._conn, self._capture_id, self, trial_id=self._trial_id)
         if dlg is not None:
             dlg.job_finished.connect(lambda _result: self.data_changed.emit())
+
+    def _on_marker_screen(self, which: str) -> None:
+        from app.ui.truth_windows import marker_screen
+        marker_screen(which, self._conn, self._capture_id, self._trial_id, self.window())     # outlives the panel
 
     def _on_detect_dots(self) -> None:
         if self._session_path is None:

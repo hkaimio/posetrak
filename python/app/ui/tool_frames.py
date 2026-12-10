@@ -198,7 +198,9 @@ class ToolFrames(QObject):
     def _emit(self, svid: str, ordinal: int) -> None:
         held = self._service.get(svid, ordinal)
         if held is not None:
-            self.picture.emit(self._labels[svid], ordinal, QImage.fromData(held[0]))
+            image = QImage.fromData(held[0])
+            image.setText("full_width", str(held[5]))      # the picture may be narrower than the video
+            self.picture.emit(self._labels[svid], ordinal, image)
 
     # --- ending
     def _drop(self) -> None:

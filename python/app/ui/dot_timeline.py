@@ -161,8 +161,9 @@ PROPOSAL_COLOURS = {"high": "#46a05a", "medium": "#c8aa32", "review": "#d25a3c",
 EDIT_COLOUR = "#2f6fe0"
 EMPTY_COLOUR = "#f0b030"
 SELECTION_COLOUR = "#d070ff"        # border of the selected parts; no bar state or other mark uses it
-RUN_COLOUR = "#8a4fd0"              # slot given by the selected tracking run only
-DISAGREE_COLOUR = DUPLICATE_COLOUR  # thin stripe: the tracking run gave another slot there
+RUN_COLOUR = "#8a4fd0"              # a slot given by the tracking run shown
+TRUTH_COLOUR = "#c2508c"            # a slot of the frozen truth set shown
+DISAGREE_COLOUR = DUPLICATE_COLOUR  # thin stripe: the human decision says otherwise there
 RANGE_COLOURS = {"learn": "#3c8cd2", "score": "#e07a1f"}
 #: proposal check reason -> (letter on the bar, text under the view); see posetrak.markers.autolabel
 CHECK_REASONS = {
@@ -1000,8 +1001,11 @@ class DopeSheet(QWidget):
         self._empty_hits: list[tuple[QRectF, object]] = []
         #: which tracklets are drawn (the mask filter); None: all
         self.keep = None
-        #: (camera, tracklet id) -> [(video frame, slot)] the selected tracking run assigned, in frame order
-        self.run: dict = {}
+        from app.ui.dot_model import TrackletView
+        #: what the chosen source says about each tracklet; the camera views and the box read it too
+        self.model = TrackletView(data)
+        #: (tracklet id, first frame of segment) -> the text drawn on its bar
+        self.drawn: dict[tuple[int, int], str] = {}
         # (tracklet id, first frame of segment) -> (section or slot, lane)
         self._lane_of: dict[tuple[int, int], tuple[str, int]] = {}
         self._section_count: dict[str, int] = {}
@@ -1017,30 +1021,9 @@ class DopeSheet(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.set_camera(next(iter(data.tracklets)))
 
-    def run_frames(self, t: Tracklet, first: int, last: int) -> list[tuple[int, str]]:
-        """(frame, slot) the tracking run assigned on the frames *first* to *last* of the tracklet."""
-        return [(f, s) for f, s in self.run.get((t.camera_id, t.tracklet_id), ()) if first <= f <= last]
-
     @property
     def source_label(self) -> str:
-        """What the bars and rings show: the review alone, or with the tracking run chosen."""
-        return "Source: proposals + tracking run" if self.run else "Source: proposals"
-
-    def run_only(self, t: Tracklet, first: int, last: int, slot: str | None) -> str | None:
-        """The slot a segment without one has from the tracking run alone (the most frequent), else None."""
-        if slot is not None or not (found := self.run_frames(t, first, last)):
-            return None
-        return Counter(s for _, s in found).most_common(1)[0][0]
-
-    def run_at(self, t: Tracklet, frame: int) -> tuple[str | None, str | None]:
-        """For the dot of *t* on *frame*: (the slot it has from the tracking run alone, as :meth:`run_only` gives
-        it for the bar; the other slot the run gave on this frame, where the review has one), each else None."""
-        for f0, f1, slot, origin in self.data.segments_of(t):
-            if f0 <= frame <= f1:
-                given = self.run_only(t, f0, f1, slot) if origin != "edit" else None
-                other = next((s for _, s in self.run_frames(t, frame, frame) if slot is not None and s != slot), None)
-                return given, other
-        return None, None
+        return f"Showing: {self.model.name}"
 
     def set_camera(self, cam: str) -> None:
         self.camera = cam
@@ -1056,7 +1039,7 @@ class DopeSheet(QWidget):
     def _build_rows(self) -> None:
         self._rows = []
         lanes = self._pack_segments()
-        self._dups = self.data.duplicates(self.camera)
+        self._dups = self.model.overlaps(self.camera)
         self._dup_groups = {self.data.group_of.get(slot) for slot, _, _ in self._dups}
         for group, slots in self.data.groups.items():
             if not self.data.group_visible(group):
@@ -1083,9 +1066,12 @@ class DopeSheet(QWidget):
         Returns the lanes per slot or section."""
         found: dict[str, list] = {title: [] for title in SECTIONS}
         for t in self.data.tracklets[self.camera].values():
-            for f0, f1, slot, _ in self.data.segments_of(t):
-                name = (self.run_only(t, f0, f1, slot)
-                        or (self.data.section_for(t) if slot is None else SECTION_OF.get(slot, slot)))
+            for seg in self.model.segments(t):
+                f0, f1, slot = seg.first, seg.last, seg.slot
+                if slot is not None:
+                    name = SECTION_OF.get(slot, slot)
+                else:           # the sections of the unassigned come from the review; another source has one
+                    name = self.data.section_for(t) if self.model.is_review else UNASSIGNED
                 cluster = self.data.group_for(t).cluster if name == CLUSTERS else 0
                 found.setdefault(name, []).append(
                     (cluster, self.data.time_of(self.camera, f0), self.data.time_of(self.camera, f1 + 1),
@@ -1120,8 +1106,6 @@ class DopeSheet(QWidget):
     def _row_of(self, slot: str | None, t: Tracklet | None = None, f0: int = 0) -> int | None:
         """The row of the segment of *t* beginning at *f0*; without *t*, the first row of *slot*."""
         name, lane = self._lane_of.get((t.tracklet_id, f0), (None, 0)) if t is not None else (None, 0)
-        if slot is None and name is not None and name not in SECTIONS:
-            slot = name                                       # on the row of the tracking run's slot
         if slot is None or slot in SECTION_OF:
             key = ("lane", f"{name or SECTION_OF[slot]}|{lane}")
         else:
@@ -1141,7 +1125,7 @@ class DopeSheet(QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#1e1f22"))
         font = QFont(self.font()); font.setPointSize(8); p.setFont(font)
-        self._hits, self._empty_hits = [], []
+        self._hits, self._empty_hits, self.drawn = [], [], {}
         top = RULER_H
         for i, (kind, name) in enumerate(self._rows):
             y = top + i * ROW_H - self.y_off
@@ -1166,7 +1150,8 @@ class DopeSheet(QWidget):
             else:
                 p.setPen(QColor("#2f3136")); p.drawLine(LABEL_W, y + ROW_H, self.width(), y + ROW_H)
                 p.setPen(QColor("#a0a0a0")); p.drawText(18, y, LABEL_W - 18, ROW_H, Qt.AlignVCenter, name)
-        for span in (self.empties if self.show_empties else ()):
+        # the predicted places follow the decisions, so they belong to the review alone
+        for span in (self.empties if self.show_empties and self.model.is_review else ()):
             row = self._row_of(span.slot)
             if row is None:
                 continue
@@ -1183,7 +1168,8 @@ class DopeSheet(QWidget):
             if self.keep is not None and not self.keep(t):
                 continue
             chosen = self.chosen_part() if t is self.selection else None
-            for f0, f1, slot, origin in self.data.segments_of(t):
+            for seg in self.model.segments(t):
+                f0, f1, slot = seg.first, seg.last, seg.slot
                 part = self.data.part_at(t, f0)
                 row = self._row_of(slot, t, f0)
                 if row is None:
@@ -1195,44 +1181,45 @@ class DopeSheet(QWidget):
                 if f0 == part[0] != t.first_frame:                    # a split shows as a gap
                     x0 += 2
                 rect = QRectF(max(x0, LABEL_W), y + 2, max(x1 - max(x0, LABEL_W), 3.0), ROW_H - 4)
-                given = self.run_only(t, f0, f1, slot) if origin != "edit" else None
-                colour = (EDIT_COLOUR if origin == "edit" else RUN_COLOUR if given
-                          else PROPOSAL_COLOURS[t.proposal.confidence])
+                # a decision, a run and a truth set are filled; what a program only proposes is an outline
+                solid = seg.mark in "HRT"
+                colour = {"H": EDIT_COLOUR, "R": RUN_COLOUR, "T": TRUTH_COLOUR}.get(
+                    seg.mark, PROPOSAL_COLOURS[t.proposal.confidence if seg.mark == "P" else "none"])
                 picked = part == chosen or (t.tracklet_id, part) in self.marked
                 fill = QColor(colour)
+                if not solid:
+                    fill.setAlpha(60)
                 if picked:                                   # lighter fill, dark halo, thick border
-                    fill = QColor.fromRgbF(*(0.55 * c + 0.45 for c in fill.getRgbF()[:3]))
+                    fill = QColor.fromRgbF(*(0.55 * c + 0.45 for c in QColor(colour).getRgbF()[:3]))
                     p.setPen(QPen(QColor("#000000"), 6)); p.setBrush(Qt.NoBrush)
                     p.drawRect(rect)
                 p.setBrush(QBrush(fill))
                 if picked:
                     p.setPen(QPen(QColor(SELECTION_COLOUR), 3))
-                elif self.data.decisions(t, part):
+                elif solid and self.data.decisions(t, part):
                     p.setPen(QPen(QColor("#ffffff"), 2))
                 else:
-                    p.setPen(QPen(QColor("#101010"), 1))
+                    p.setPen(QPen(QColor("#101010" if solid else colour), 1 if solid else 2))
                 p.drawRect(rect)
-                if slot is not None:                             # where the tracking run gave another slot
-                    for f, other in self.run_frames(t, f0, f1):
-                        if other == slot:
-                            continue
-                        xa = max(self.x_of(self.data.time_of(self.camera, f)), rect.left())
-                        xb = min(self.x_of(self.data.time_of(self.camera, f + 1)), rect.right())
-                        if xb > xa:
-                            # on white edges: magenta alone does not show on a red bar
-                            for half, stripe in ((3.0, "#ffffff"), (1.5, DISAGREE_COLOUR)):
-                                p.fillRect(QRectF(xa, rect.center().y() - half, max(xb - xa, 1.0), 2 * half),
-                                           QColor(stripe))
+                if seg.human is not None:                        # the decision says otherwise
+                    # on white edges: magenta alone does not show on a red bar
+                    for half, stripe in ((3.0, "#ffffff"), (1.5, DISAGREE_COLOUR)):
+                        p.fillRect(QRectF(rect.left(), rect.center().y() - half, rect.width(), 2 * half),
+                                   QColor(stripe))
+                review = self.model.is_review and seg.mark != "H"
+                reason = self.data.check_reason(t, f0, f1) if review else None
+                text = seg.mark
                 if rect.width() > 36:
-                    p.setPen(QColor("#ffffff")); p.drawText(rect, Qt.AlignCenter, str(t.tracklet_id))
-                if origin != "edit" and self.data.open_change(t, part) is not None:
+                    text += f" {t.tracklet_id}"
+                if reason:
+                    text += f" {CHECK_REASONS[reason][0]}"
+                if rect.width() >= 10:
+                    p.setPen(QColor("#ffffff")); p.drawText(rect, Qt.AlignCenter, text)
+                    self.drawn[t.tracklet_id, f0] = text
+                if review and self.data.open_change(t, part) is not None:
                     p.setPen(QPen(QColor("#101010"), 1)); p.setBrush(QBrush(QColor("#ffffff")))
                     p.drawEllipse(QPointF(rect.right() - 1, rect.top() + 1), 3.5, 3.5)
-                reason = None if origin == "edit" else self.data.check_reason(t, f0, f1)
-                if reason and rect.width() >= 10:
-                    p.setPen(QColor("#ffffff"))
-                    p.drawText(rect.adjusted(2, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, CHECK_REASONS[reason][0])
-                stretch = self.data.suspect_stretch(t)
+                stretch = self.data.suspect_stretch(t) if self.model.is_review else None
                 if stretch and stretch[0] <= f1 and f0 <= stretch[1]:
                     xa = max(self.x_of(self.data.time_of(self.camera, max(stretch[0], f0))), rect.left())
                     xb = min(self.x_of(self.data.time_of(self.camera, min(stretch[1], f1) + 1)), rect.right())
@@ -1274,7 +1261,11 @@ class DopeSheet(QWidget):
             for x in (x0, x1):
                 p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
         p.setPen(QColor("#c0c0c0"))
-        p.drawText(6, 0, LABEL_W - 6, RULER_H, Qt.AlignVCenter, self.source_label)
+        p.drawText(6, 0, LABEL_W - 6, RULER_H, Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(self.source_label, Qt.ElideRight, LABEL_W - 8))
+        if self.model.unavailable:
+            p.setPen(QColor("#a0a0a0"))
+            p.drawText(QRectF(LABEL_W, RULER_H, self.width() - LABEL_W, ROW_H), Qt.AlignCenter, self.model.unavailable)
         cam = self.camera
         frames = None if cam is None else (lambda a, b: frames_between(
             lambda t: self.data.frame_at(cam, t), lambda f: self.data.time_of(cam, f), a, b))
@@ -1300,29 +1291,22 @@ class DopeSheet(QWidget):
             if empty is not None:
                 QToolTip.showText(e.globalPos(), f"{empty.slot} should be seen here and no tracklet is on it; "
                                                  "click to look for the dot where it is expected", self)
-            elif key in self.data.changed and self.data.settled_as(key) is None:
-                QToolTip.showText(e.globalPos(), f"#{t.tracklet_id}: the refit changed the proposal, "
-                                                 f"it was {self.data.changed[key].previous or 'nothing'}", self)
-            elif t is not None and (given := self._run_tip(t, e.pos())):
-                QToolTip.showText(e.globalPos(), given, self)
+            elif t is not None:
+                QToolTip.showText(e.globalPos(), "\n".join(self.tip(t, e.pos())), self)
             else:
                 QToolTip.hideText()
             return True
         return super().event(e)
 
-    def _run_tip(self, t: Tracklet, pos) -> str | None:
-        """What the tracking run's colour or stripe on the bar at *pos* means; None where it has neither."""
-        if not self.run:
-            return None
-        part = self._hit_at(pos)[1]
-        for f0, f1, slot, origin in self.data.segments_of(t):
-            if part[0] <= f0 <= part[1]:
-                if origin != "edit" and (given := self.run_only(t, f0, f1, slot)):
-                    return f"#{t.tracklet_id}: {given}, given by the tracking run only"
-                others = sorted({s for _, s in self.run_frames(t, f0, f1) if slot is not None and s != slot})
-                if others:
-                    return f"#{t.tracklet_id}: the tracking run gave {', '.join(others)}"
-        return None
+    def tip(self, t: Tracklet, pos) -> list[str]:
+        """The hover text of the bar at *pos*."""
+        first, last = self._hit_at(pos)[1]
+        frame = min(max(self.data.frame_at(self.camera, self.t_of(pos.x())), first), last)
+        lines = self.model.facts(t, frame)
+        key = (t.camera_id, t.tracklet_id)
+        if self.model.is_review and key in self.data.changed and self.data.settled_as(key) is None:
+            lines.append(f"the refit changed the proposal, it was {self.data.changed[key].previous or 'nothing'}")
+        return lines
 
     def chosen_part(self) -> tuple[int, int] | None:
         """The selected tracklet's part under the playhead."""

@@ -51,7 +51,7 @@ def test_over_a_dot_there_is_no_question_and_in_empty_space_there_is(app, monkey
     window = _window(monkeypatch, Data())
     monkeypatch.setattr(window, "ask_why", lambda *a: None)
     pane = _asked_by_pane(window, monkeypatch)
-    pane._rings = [(QPointF(150, 50), object())]
+    pane._rings = [(QPointF(150, 50), window.data.tracklets["a"][1])]
     _move(pane, 50, 25)
     assert window.why_timer.isActive() and window._why_next[:3] == ("a", 100.0, 50.0)
     _move(pane, 155, 52)                                    # onto the dot before the pointer had rested

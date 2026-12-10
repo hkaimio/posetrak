@@ -386,11 +386,11 @@ selector, whose job splitting does visibly.
 |---|---|
 | solid, white border | your decision on this tracklet |
 | solid, dashed border | decided in bulk or carried from another detection run |
-| hatched, green | proposal, `high`: not verified |
-| hatched, amber with a letter | proposal to check; the letter is the reason |
+| outline, green | proposal, `high`: not verified |
+| outline, amber with a letter | proposal to check; the letter is the reason |
 | dot in a corner | proposal changed by the refit and not yet settled; the tooltip gives the old slot |
-| purple | slot given by the selected tracking run only |
-| thin magenta stripe | the tracking run disagrees with the decision or proposal |
+| solid purple, solid pink | slot of the tracking run, or of the truth set, chosen under "Showing" |
+| thin magenta stripe | the chosen run or truth set and your decision differ |
 | tick inside a bar | the tracklet may change dots here |
 | empty outline on a slot row | the slot should be visible in this camera and no tracklet is there |
 
@@ -499,8 +499,9 @@ A tracklet left alone stays undecided and is not scored; all that is lost is kno
 detections. Screened-out tracklets (too short, off mask) are not listed: no pass records them yet
 (`dot_tracklet_screens`, section 4).
 
-**Source, mask, why** [1.11]: a selector chooses "Proposals and decisions" or "Tracking run <name>";
-a mask filter shows all, on mask or off mask. One box explains the selected tracklet: screen outcome;
+**Source, mask, why** [1.11]: the "Showing" selector chooses "Proposals and decisions", "Tracking run <name>"
+or "Truth set <name>", for every view at once, and each slot is marked with its origin (see
+`docs/roadmap/features/subject-calibration/design.md` section 4); a mask filter shows all, on mask or off mask. One box explains the selected tracklet: screen outcome;
 proposal with distance, margin, support and check reason, or the nearest slot and its distance; with
 a run, the share of steps per outcome ("outside gate 64 %, nearest forehead, cost 31 against gate
 9.2; excluded by mask 12 %"). Runs without outcome rows say they did not record them.

@@ -1,0 +1,92 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""``posetrak subject calibrate-body`` on a session of synthetic keypoints."""
+
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+from posetrak.cli.main import main
+from posetrak.db.db import create_session, generate_id, open_registry
+from posetrak.db.manage_skeleton import seed_default_skeletons
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skeleton"))
+from test_body_calibration import _synthetic  # noqa: E402
+
+
+def _session(path: Path, kp, cams) -> str:
+    conn = create_session(path)
+    sid, cap, ext, sync, seq, person, trial = (generate_id() for _ in range(7))
+    conn.execute("INSERT INTO mocap_sessions (id, recorded_at) VALUES (?, '2026-01-01')", (sid,))
+    conn.execute("INSERT INTO extrinsic_calibrations (id, session_id, calibrated_at) VALUES (?, ?, 'now')", (ext, sid))
+    conn.execute("INSERT INTO captures (id, session_id, extrinsic_calibration_id, capture_number) VALUES (?, ?, ?, 1)",
+                 (cap, sid, ext))
+    conn.execute("INSERT INTO sync_configs (id, shot_id, created_by) VALUES (?, ?, 'test')", (sync, cap))
+    conn.execute("INSERT INTO camera_models (id, manufacturer, model_name) VALUES ('m', 'T', 'T')")
+    conn.execute("INSERT INTO camera_modes (id, camera_model_id) VALUES ('mode', 'm')")
+    for c, cam_id in enumerate(cams.ids):
+        K = cams.K[c]
+        conn.execute("INSERT INTO camera_instances (id, camera_model_id, label) VALUES (?, 'm', ?)", (cam_id, cams.labels[c]))
+        conn.execute("INSERT INTO session_cameras (session_id, camera_instance_id, label) VALUES (?, ?, ?)",
+                     (sid, cam_id, cams.labels[c]))
+        conn.execute("INSERT INTO intrinsics_calibrations (id, camera_mode_id, calibrated_at, fx, fy, cx, cy, dist_coeffs) "
+                     "VALUES (?, 'mode', 'now', ?, ?, ?, ?, ?)",
+                     (f"i{c}", K[0, 0], K[1, 1], K[0, 2], K[1, 2], np.zeros(5).tobytes()))
+        conn.execute("INSERT INTO capture_videos (id, shot_id, camera_instance_id, file_path, first_video_frame, "
+                     "last_video_frame, actual_fps, intrinsics_calibration_id) VALUES (?, ?, ?, 'v.mp4', 0, 999, 30, ?)",
+                     (generate_id(), cap, cam_id, f"i{c}"))
+        conn.execute("INSERT INTO extrinsic_entries (extrinsic_calibration_id, camera_instance_id, R, t) VALUES (?, ?, ?, ?)",
+                     (ext, cam_id, cams.R[c].astype("<f8").tobytes(), cams.t[c].astype("<f8").tobytes()))
+    conn.execute("INSERT INTO capture_persons (id, capture_id, name, created_at) VALUES (?, ?, 'Ann', 'now')", (person, cap))
+    conn.execute("INSERT INTO trials (id, capture_id, name, time_start_s, time_end_s) VALUES (?, ?, 'calib', 0, ?)",
+                 (trial, cap, float(kp.times[-1]) + 0.01))
+    conn.execute("INSERT INTO pose_observation_sequences (id, shot_id, sync_config_id, time_start_s, time_end_s, "
+                 "pose_model, pixels_are_undistorted) VALUES (?, ?, ?, 0, ?, 'soma77-vitpose-h', 1)",
+                 (seq, cap, sync, float(kp.times[-1]) + 0.01))
+    conn.execute("INSERT INTO sequence_persons (sequence_id, person_id, person_name, capture_person_id) "
+                 "VALUES (?, 0, 'Ann', ?)", (seq, person))
+    for k, name in enumerate(kp.names):
+        conn.execute("INSERT INTO pose_sequence_keypoints (sequence_id, obs_source, keypoint_idx, name, source) "
+                     "VALUES (?, 'body', ?, ?, 'soma77')", (seq, k, f"soma77:{name}"))
+    for c, cam_id in enumerate(cams.ids):
+        for f, t in enumerate(kp.times):
+            blob = np.concatenate([kp.xy[f, c], kp.conf[f, c, :, None]], 1).astype("<f4").tobytes()
+            conn.execute("INSERT INTO pose_observations (sequence_id, camera_instance_id, video_frame, timestamp_s, "
+                         "person_id, source, kp_blob) VALUES (?, ?, ?, ?, 0, 'body', ?)", (seq, cam_id, f, float(t), blob))
+    conn.commit()
+    conn.close()
+    return trial
+
+
+def test_calibrate_body_stores_a_skeleton_of_the_subject(tmp_path, cli_runner, registry_db_path):
+    true = np.array([1.05, 0.95, 1.0, 1.1, 0.97, 1.0, 1.04, 1.0, 1.0, 1.0, 1.0, 1.0])
+    _, model, kp, cams, _ = _synthetic(true, T=90, bend=0.05)
+    session = tmp_path / "s.db"
+    _session(session, kp, cams)
+    reg = open_registry(registry_db_path)
+    seed_default_skeletons(reg)
+    reg.commit()
+    reg.close()
+    args = ["--session", str(session), "--registry", str(registry_db_path), "--json", "subject", "calibrate-body", "calib"]
+    res = cli_runner.invoke(main, args)
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.output.strip().splitlines()[-1])
+    femur = next(d for d in out["dimensions"] if d["dimension"] == "femur.L")
+    assert abs(femur["length_mm"] - model.joint_lengths(true)["femur.L"] * 1000) < 4
+    reg = sqlite3.connect(registry_db_path)
+    label, src, content = reg.execute("SELECT person_label, source, yaml_content FROM skeletons WHERE id = ?",
+                                      (out["skeleton_id"],)).fetchone()
+    assert (label, src) == ("Ann", "subject calibration")
+    assert yaml.safe_load(content)["name"] == "Ann body calib"
+    assert sqlite3.connect(session).execute("SELECT 1 FROM skeletons WHERE id = ?", (out["skeleton_id"],)).fetchone()
+
+    res = cli_runner.invoke(main, args[:-2] + ["calibrate-body", "calib", "--use", out["skeleton_id"]])
+    assert res.exit_code == 0, res.output
+    rows = [json.loads(line) for line in res.output.strip().splitlines() if line.startswith("{")]
+    assert max(abs(r["difference_mm"]) for r in rows if r["dimension"].startswith(("femur", "shin"))) < 4

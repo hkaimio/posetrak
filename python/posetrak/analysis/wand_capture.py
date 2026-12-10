@@ -20,6 +20,27 @@ from .reusable_wand import NativeWandFrames, NativeWandMarkers, analyze_reusable
 
 PRODUCER = 'posetrak.pyav-native-order.v1'
 
+# Memory of one worker: an interpreter with NumPy, OpenCV and PyAV, plus the pictures the decoder
+# and the analysis hold at once. Six 7-8 min 4K HEVC files measured 0.55-0.65 GiB a worker, the
+# same for a 60 s and a 7 min file: nothing grows with the length. The picture count is about
+# twice what that measurement implies, for codecs that keep more reference pictures.
+WORKER_BASE_BYTES = 400 * 2**20
+PICTURES_IN_FLIGHT = 16
+# Share of the free memory an analysis may plan to use; the rest is for the other programs.
+MEMORY_SHARE = 0.8
+
+
+def worker_memory_bytes(width, height):
+    """Planned peak memory of one worker decoding a *width* x *height* video."""
+    return WORKER_BASE_BYTES + PICTURES_IN_FLIGHT * width * height * 3
+
+
+def workers_for_memory(sizes, available, wanted=3):
+    """How many workers, up to *wanted*, fit in *available* bytes for videos of these
+    ``(width, height)`` sizes; 0 when not even one does. Any worker may get the largest."""
+    need = max(worker_memory_bytes(w, h) for w, h in sizes)
+    return max(0, min(wanted, len(sizes), int(available * MEMORY_SHARE // need)))
+
 
 def authenticate(path, expected, cancelled=lambda: False):
     before = Path(path).stat()

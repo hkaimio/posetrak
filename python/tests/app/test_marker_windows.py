@@ -123,6 +123,9 @@ def test_window_runs_the_command_function_and_names_the_set(world, qapp, monkeyp
         return placements.write_set(conn_, subject, "calibrate", base, _rows((0.1, 0.0, 0.0)), name=kw["name"]), []
 
     monkeypatch.setattr(calibrate, "calibrate_set", fake)
+    asked = []
+    monkeypatch.setattr(windows.QMessageBox, "question",
+                        lambda *a: asked.append(a) or windows.QMessageBox.Yes)
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
     w.parts[0].setChecked(False)
     w.run_button.click()
@@ -343,3 +346,46 @@ def test_a_range_with_neither_dots_nor_pose_says_both_are_not_available(world, q
     m.cameras["v1"].setChecked(False)
     m.cameras["v2"].setChecked(False)
     assert m.status.text() == "No camera is selected." and m.status.error
+
+
+def test_declining_the_question_keeps_the_subjects_skeleton(world, qapp, monkeypatch):
+    conn, base, path = world
+    set_id = placements.write_set(conn, "person", "calibrate", base, _rows((0.1, 0.0, 0.0)), name="new")
+    before = placements.default_skeleton(conn, "person")
+    monkeypatch.setattr(windows.QMessageBox, "question", lambda *a: windows.QMessageBox.No)
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    w.finished_ok(set_id)
+    assert placements.default_skeleton(conn, "person") == before
+    assert w.placements_window.status.text().endswith("· not in use")
+
+
+def test_without_a_subject_given_the_tracked_one_is_selected(world, qapp):
+    conn, _, path = world
+    row(conn, "capture_subjects", id="a-thing", capture_id="capture", kind="object", label=3, name="bokken")
+    conn.commit()
+    assert [s[0] for s in windows.subjects_of(conn, "capture")][0] != "person"
+    w = windows.CalibrateWindow(conn, path, "capture", time_range=(111, 219))
+    assert w.subject_box.currentData() == "person"
+
+
+def test_the_dot_switch_makes_proposals_for_the_newest_dot_run(world, qapp, monkeypatch):
+    from PySide6.QtWidgets import QWidget
+
+    from app.ui.dot_view import DotSwitch
+    from posetrak.markers import proposals
+
+    conn, base, _ = world
+    switch = DotSwitch(conn, "capture", QWidget(), "Person tracks")
+    assert switch.make_button.isHidden() and not switch.dots_button.isEnabled()
+    assert "calibrated markers" in switch.dots_button.toolTip()
+    placements.write_set(conn, "person", "calibrate", base, _rows((0.1, 0.0, 0.0)), name="set")
+    switch.refresh_runs()
+    assert not switch.make_button.isHidden()
+    seen = []
+    monkeypatch.setattr(proposals, "propose_from_sets", lambda conn_, *a, **k: seen.append(a))
+    switch.make_button.click()
+    thread = switch._job
+    assert thread.wait(10000)
+    qapp.processEvents()
+    (sets, run, poses, t0, t1), = seen
+    assert len(sets) == 1 and run == "dots-part" and poses == ["run1"] and 150 <= t0 < t1 <= 160

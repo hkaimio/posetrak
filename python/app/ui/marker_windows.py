@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
-    QSizePolicy, QToolButton, QWidget,
+    QMessageBox, QSizePolicy, QToolButton, QWidget,
 )
 
 from app.ui.tool_frames import ToolFrames
@@ -513,10 +513,15 @@ class CalibrateWindow(_JobWindow):
         self._manual: dict[str, str | None] = {}
         self._prefer_dots = dot_run
         self.set_id: str | None = None
+        self.not_placed: list[str] = []
         self.placements_window = None
         self.subject_box, self.based_box = QComboBox(), QComboBox()
         for sid, name, _kind in subjects_of(conn, capture_id):
             self.subject_box.addItem(name, sid)
+        if subject_id is None:          # the tracked subject, a person before an object
+            subject_id = next((sid for sid, _name, kind in sorted(
+                subjects_of(conn, capture_id), key=lambda s: s[2] != "person")
+                if coverage.pose_candidates(conn, capture_id, sid)), None)
         if subject_id is not None:
             self.subject_box.setCurrentIndex(max(0, self.subject_box.findData(subject_id)))
         self.parts_holder, self.parts_row = QWidget(), QHBoxLayout()
@@ -690,10 +695,11 @@ class CalibrateWindow(_JobWindow):
                     name=self.name_edit.text().strip() or self.name_edit.placeholderText())
 
         def run(conn, progress, cancelled):
-            set_id, _ = calibrate_set(conn, args["subject"], args["dot"], args["pose"], t0, t1,
+            set_id, report = calibrate_set(conn, args["subject"], args["dot"], args["pose"], t0, t1,
                                       [catalog_module(m) for m in modules], seg_run=args["seg"],
                                       parent_set=args["parent"], include_locked=args["include"], name=args["name"],
                                       progress=progress, cancelled=cancelled)
+            self.not_placed = [row["slot"] for row in report if row["note"].startswith("not placed")]
             return set_id
         return run, ""
 
@@ -703,15 +709,21 @@ class CalibrateWindow(_JobWindow):
         from posetrak.markers import placements
 
         self.set_id = set_id
-        try:
-            placements.use_set(self._conn, set_id)
-        except ValueError as error:
-            used = f"not in use: {error}"
-        else:
-            used = "now in use"
+        used = "not in use"
+        name = self.subject_box.currentText()
+        if QMessageBox.question(
+                self, "Calibrate markers", f"Use the calibrated skeleton for tracking {name} from now on?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+            try:
+                placements.use_set(self._conn, set_id)
+            except ValueError as error:
+                used = f"not in use: {error}"
+            else:
+                used = "now in use"
         parent = self.parentWidget() and self.parentWidget().window()      # the panel may go, the screen stays
         screen = self.placements_window = open_placements(self._conn, self._capture_id, parent, set_id=set_id)
-        screen.set_status(f"Saved as {screen.set_box.currentText()} · {used}", error=used.startswith("not"))
+        lost = f" · not placed, the pose run lost their bone: {', '.join(self.not_placed)}" if self.not_placed else ""
+        screen.set_status(f"Saved as {screen.set_box.currentText()} · {used}{lost}", error=used.startswith("not"))
         self.close()
 
 

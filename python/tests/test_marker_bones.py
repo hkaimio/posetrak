@@ -539,3 +539,16 @@ def test_calibration_windows_overlap_and_a_short_range_is_one_window():
 
     assert windows(0, 12) == [(0, 6), (3, 9), (6, 12)]
     assert windows(10, 14) == [(10, 14)]
+
+
+def test_a_bone_with_a_pose_in_only_a_few_moments_takes_no_marker():
+    class Pose:
+        def joint_frames(self, t):
+            frames = {"good": np.eye(4)}
+            if t < 3:                       # as a pose whose filter diverged and lost the bone
+                frames["lost"] = np.eye(4)
+            return frames
+
+    times = np.arange(20.0)
+    points = np.tile([0.1, 0.2, 0.3], (20, 1))
+    assert [f.joint for f in fit_bones(times, points, Pose(), ["good", "lost"])] == ["good"]

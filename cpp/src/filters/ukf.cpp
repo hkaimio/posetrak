@@ -896,7 +896,16 @@ PredictResult UnscentedKalmanFilter::predict(double dt) {
     // This resets locked DOFs to their fixed values, ensuring error vectors are near-zero
     // for those dimensions. Without this, locked DOF errors can be huge (~157) and corrupt
     // covariance when weighted by large negative weight wc[0].
+    Eigen::VectorXd const mean_velocities = state_.joint_velocities();
     enforce_joint_limits();
+
+    // The covariance is the spread of the sigma points, so its velocity reference is their
+    // mean, not the velocity that enforce_joint_limits() zeroes for a joint at a limit. About
+    // zero, each such step adds the square of the whole mean velocity to the velocity
+    // variance; the next update turns that variance into a larger velocity, and a joint
+    // pressed against a limit diverges exponentially until the numbers overflow.
+    State spread_reference = state_;
+    spread_reference.set_joint_velocities(mean_velocities);
 
     // Debug: Export predicted mean state (frame 0 - JSON format)
     if (debug_enabled_ && frame_number_ == 0) {
@@ -964,8 +973,8 @@ PredictResult UnscentedKalmanFilter::predict(double dt) {
     }
 
     // Compute predicted covariance
-    covariance_ =
-        compute_state_covariance(propagated_points, state_, sigma_gen_.get_covariance_weights());
+    covariance_ = compute_state_covariance(propagated_points, spread_reference,
+                                           sigma_gen_.get_covariance_weights());
 
     // Debug: Export covariance before process noise (frame 0 - Python matching format)
     if (debug_enabled_ && frame_number_ == 0) {

@@ -6,9 +6,10 @@
 
 Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). Keypoints are triangulated frame
 by frame and the calibrated skeleton is fitted to them by inverse kinematics: :func:`body.initial_poses`
-starts, damped least squares over all frames at once refines, with each joint restricted to its degrees
-of freedom and softly to its limits. The tracker's own initialiser does the same in C++ but is only
-reachable through the tracker binary. Rotations are then smoothed over time.
+starts the first frame of a stretch, each later frame starts from the one before and is held near it, and
+damped least squares refines, with each joint restricted to its degrees of freedom and softly to its
+limits. The tracker's own initialiser does inverse kinematics in C++ but is only reachable through the
+tracker binary. Rotations are then smoothed over time.
 
 The result is stored as a ``tracking_runs`` row with its ``tracking_results``, so everything that reads a
 tracking run's poses (marker calibration, proposals, masks from pose) reads it unchanged. Frames without
@@ -40,8 +41,10 @@ REQUIRED = tuple(f"{side}{part}" for side in ("Left", "Right")
 SIGMA_M = 0.02  # keypoint noise; beyond 2.5 sigma an observation is down-weighted (Cauchy)
 SIGMA_LIMIT_RAD = 0.05
 SIGMA_REST_RAD = 2.0  # only holds a twist that no keypoint fixes
+# How far a joint turns from the previous frame, per 1/60 s. Without it a twist that the keypoints fix
+# only through a few centimetres (hand, a straight leg, foot) flips by up to 180 degrees between frames.
+SIGMA_STEP_RAD = 0.15
 SMOOTH_S = 0.05  # Gaussian sigma of the smoothing over time
-CHUNK = 1000  # frames solved together, to bound memory
 
 
 @dataclass
@@ -109,8 +112,13 @@ def _project(model: bc.BodyModel, dofs: _Dofs, local: np.ndarray) -> None:
 
 
 def _fit(model: bc.BodyModel, dofs: _Dofs, X: np.ndarray, root: np.ndarray, local: np.ndarray,
-         iterations: int = 15):
-    """Damped least squares of every frame's root position and joint rotations on the keypoints X (T, M, 3)."""
+         iterations: int = 15, previous: np.ndarray | None = None, step_sigma: float = SIGMA_STEP_RAD):
+    """Damped least squares of every frame's root position and joint rotations on the keypoints X (T, M, 3).
+
+    With *previous* (the joint rotations of the frame before), the rotations are also held near it, and
+    the first half of the iterations does not down-weight far keypoints, so a limb that moved fast is
+    still followed.
+    """
     T, M, D = len(X), len(model.markers), len(dofs.joint)
     ancestors = np.zeros((len(model.joints), len(model.joints)), bool)
     for j, p in enumerate(model.parent):
@@ -122,11 +130,13 @@ def _fit(model: bc.BodyModel, dofs: _Dofs, X: np.ndarray, root: np.ndarray, loca
     Xz = np.nan_to_num(X)
     off = model.offset
     cols = {j: np.flatnonzero(dofs.joint == j) for j in set(dofs.joint)}
-    for _ in range(iterations):
+    for it in range(iterations):
         x, R = model.fk(root, local, off)
         p = model.marker_positions(x, R, model.moffset)
         r = (p - Xz) / SIGMA_M * ok[..., None]
         w = 1.0 / (1.0 + (r ** 2).sum(-1) / 2.5 ** 2)
+        if previous is not None and it < iterations // 2:
+            w = np.ones_like(w)
         omega = np.einsum("tdij,dj->tdi", R[:, dofs.joint], dofs.axis)  # (T, D, 3) world rotation axes
         arm = p[:, :, None] - x[:, None, dofs.joint]  # (T, M, D, 3)
         jac = np.cross(omega[:, None], arm) * moves[None, :, :, None]
@@ -149,6 +159,11 @@ def _fit(model: bc.BodyModel, dofs: _Dofs, X: np.ndarray, root: np.ndarray, loca
             excess = angle - np.clip(angle, lo, hi)
             H[:, c, c] += 1 / SIGMA_REST_RAD ** 2 + (excess != 0) / SIGMA_LIMIT_RAD ** 2
             g[:, c] += angle / SIGMA_REST_RAD ** 2 + excess / SIGMA_LIMIT_RAD ** 2
+        if previous is not None:
+            turned = Rotation.from_matrix((np.swapaxes(previous, 2, 3) @ local).reshape(-1, 3, 3)).as_rotvec()
+            turned = turned.reshape(T, -1, 3)[:, dofs.joint]  # (T, D, 3)
+            H[:, np.arange(3, 3 + D), np.arange(3, 3 + D)] += 1 / step_sigma ** 2
+            g[:, 3:] += np.einsum("tdi,di->td", turned, dofs.axis) / step_sigma ** 2
         H[:, np.arange(3 + D), np.arange(3 + D)] += 1e-2 * np.einsum("tii->ti", H) + 1e-6
         step = -np.linalg.solve(H, g[..., None])[..., 0]
         root = root + step[:, :3]
@@ -167,6 +182,7 @@ def _smooth(valid: np.ndarray, root: np.ndarray, local: np.ndarray, sigma: float
     for a, b in zip(edges[::2], edges[1::2]):
         root[a:b] = gaussian_filter1d(root[a:b], sigma, axis=0, mode="nearest")
         U, _, Vt = np.linalg.svd(gaussian_filter1d(local[a:b], sigma, axis=0, mode="nearest"))
+        U[..., 2] *= np.sign(np.linalg.det(U @ Vt))[..., None]  # the nearest rotation, not a reflection
         local[a:b] = U @ Vt
     return root, local
 
@@ -210,15 +226,21 @@ def fit_pose(skeleton_yaml: str, kp: bc.TrialKeypoints, cams: bc.Cameras, model_
     index = np.flatnonzero(valid)
     root = np.zeros((len(kp.times), 3))
     local = np.broadcast_to(model.orient, (len(kp.times), len(model.joints), 3, 3)).copy()
+    fps = 1.0 / (kp.times[1] - kp.times[0]) if len(kp.times) > 1 else 1.0
+    step_sigma = SIGMA_STEP_RAD * np.sqrt(60.0 / fps)
     errors = []
-    for a in range(0, len(index), CHUNK):
-        f = index[a:a + CHUNK]
-        r0, l0 = bc.initial_poses(model, X[f], model.offset, model.moffset)
-        _project(model, dofs, l0)
-        root[f], local[f], p = _fit(model, dofs, X[f], r0, l0)
+    for i in index:
+        f = slice(i, i + 1)
+        if i and valid[i - 1]:  # continue from the frame before
+            shift = np.nanmean(X[i] - X[i - 1], axis=0)
+            root[f], local[f], p = _fit(model, dofs, X[f], root[i - 1:i] + shift, local[i - 1:i].copy(), 4,
+                                        local[i - 1:i], step_sigma)
+        else:
+            r0, l0 = bc.initial_poses(model, X[f], model.offset, model.moffset)
+            _project(model, dofs, l0)
+            root[f], local[f], p = _fit(model, dofs, X[f], r0, l0)
         d = np.linalg.norm(p - X[f], axis=-1)
         errors.append(d[np.isfinite(d)])
-    fps = 1.0 / (kp.times[1] - kp.times[0]) if len(kp.times) > 1 else 1.0
     sroot, slocal = _smooth(valid, root, local, smooth_s * fps)
     active = sum(sum(j.active_mask) if j.joint_type == "spherical" else 1
                  for j in layout.joints if j.state_index >= 0 and not j.is_scale_follower)

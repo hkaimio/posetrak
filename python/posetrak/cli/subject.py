@@ -129,7 +129,7 @@ def _trial_subject_sequence(session, trial: str, subject: str | None, sequence_r
 @click.option("--sequence", "sequence_ref", default=None, help="Pose sequence (id or prefix). Default: the one the "
               "trial check uses: detected for the trial, else the newest covering it.")
 @click.option("--base", default=None, help="Skeleton whose dimensions and keypoint offsets are calibrated. Default: "
-              "the subject's default skeleton, else 'Default male'.")
+              "the subject's default skeleton without its dot slots, else 'Default male'.")
 @click.option("--use", "use_ref", default=None, help="Use this calibrated skeleton instead of measuring: its "
               "keypoint model is copied from the body result that made it, and its keypoint distances are compared "
               "with this trial's medians.")
@@ -153,6 +153,7 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
     from datetime import datetime, timezone
 
     from posetrak.db.manage_skeleton import import_skeleton_str
+    from posetrak.markers.placements import base_of
     from posetrak.subject import body as bc
     from posetrak.subject.calibrations import add_result
 
@@ -211,7 +212,11 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
                        f"{source_id})", err=True)
             return
 
-        base_ref = base or person["default_skeleton_id"] or "Default male"
+        base_ref = base
+        if base_ref is None and person["default_skeleton_id"]:
+            # Without the default's dot slots: marker calibration needs a slot-free skeleton of these bones.
+            base_ref = base_of(session, person["default_skeleton_id"], person["id"])
+        base_ref = base_ref or "Default male"
         base_id, base_name, base_yaml = _find_skeleton(session, registry, base_ref)
         skeleton = yaml.safe_load(base_yaml)
         cal = bc.calibrate(skeleton, kp, cams, bundle=(method == "bundle"),

@@ -9,9 +9,12 @@ numbers are in the appendix.
 
 ## 0. In short
 
-- A session gets a **calibration trial** per subject: T-pose, a slow full turn, knee bends, arm and
-  elbow movement, 30-40 s, every camera seeing the whole body. The application checks the trial before
-  anything is fitted and says what is missing.
+- A session gets a **calibration trial** per subject (or one shared by several): T-pose, a slow full
+  turn, knee bends, arm and elbow movement, 30-40 s, every camera seeing the whole body; roll-down,
+  head and trunk turns and kicks are optional parts that refine the spine, neck and hip. The
+  application checks the trial before anything is fitted and says what is missing.
+- A subject who already has a calibrated skeleton (from this or an earlier session) can **use it
+  instead of measuring**; the trial is still checked, and the markers are fitted on that skeleton.
 - **Body first, markerless.** Keypoints are triangulated frame by frame (no tracking run): 60 s of six
   cameras take about 2 s instead of 11-14 min for a UKF run, and give the same bone lengths (the UKF's
   Mahalanobis gate removed 0.7 % of the observations and moved no length by more than 0.5 mm). Medians
@@ -57,7 +60,8 @@ new session ─► capture: videos, timing, camera positions
                  ├─► calibration trial (one per subject, or shared)          [1]
                  │      │
                  │      ├─► 1 Check trial       coverage, poses, cameras      [2]
-                 │      ├─► 2 Body              dimensions + keypoint model   [3]   ◄── markerless ends here
+                 │      ├─► 2 Body              measure, or use an existing   [3]   ◄── markerless ends here
+                 │      │                       calibrated skeleton
                  │      ├─► 3 Dots              detect dots, mask             [4]
                  │      ├─► 4 Markers           fit, check unsure, refit      [5]
                  │      └─► 5 Use               default skeleton of subject   [6]
@@ -70,19 +74,46 @@ viewer. It is a stepper, not a wizard: each step shows its result and state, any
 and a redone step marks the later ones as out of date. Markerless users stop after step 2 (step 5's
 question is asked there). With markers, steps 3-5 follow on the same trial.
 
+**The calibration role.** A trial with the role `calibration` is more than a tag. The application:
+
+- lists it in Subject calibration and offers "Calibrate subject…" on it in the capture page;
+- keeps each step's state and result per **(trial, subject)**: a session can have several calibration
+  trials, one per performer or one shared by several, and each subject's steps on a shared trial run
+  and are accepted separately;
+- when Run tracker is opened on another trial of the session, preselects for each subject the skeleton
+  accepted from that subject's calibration trial (step 5);
+- otherwise treats it as any trial: it can be tracked and scored.
+
+A subject with more than one calibration trial in a session gets the skeleton of the last accepted
+one by default; the capture page names which trial it came from.
+
 What the user does, markerless:
 
 1. Records the calibration trial as the capture protocol says (3.1) and makes it a trial with the
-   role "calibration" (New trial… has a role choice; a trial can also be marked afterwards).
+   role "calibration" (New trial… has a role choice; a trial can also be marked afterwards), for the
+   subjects it shows.
 2. Runs pose detection on it as on any trial (an existing pose run is reused).
 3. Opens Subject calibration. Step 1 runs at once (seconds): the coverage and poses the trial
    contains, with a verdict. A failing check names what is missing ("no turn: the person faced one way
    for 77 % of the trial") and lets the user go on with a warning, since recording again is not always
-   possible.
-4. Step 2, "Measure": about 10 s for 40 s of trial. The table lists each dimension with its value, its
-   spread, the default and the change; the keypoint model is summarised (largest offsets, view
-   spread). Charts per bone over time stay available (the existing skeleton scaling dialog's useful
-   part). Accept saves a new subject skeleton.
+   possible. Optional parts found in the trial (3.1) are listed as found, with what they add.
+4. Step 2 offers two actions:
+   - "Measure": about 10 s for 40 s of trial. The table lists each dimension with its value, its
+     spread, the default and the change; the keypoint model is summarised (largest offsets, view
+     spread). Charts per bone over time stay available (the existing skeleton scaling dialog's useful
+     part). Accept saves a new subject skeleton.
+   - "Use <skeleton>", shown when the subject already has a calibrated skeleton, from this session or
+     an earlier one (most recent first, with the session and date it was calibrated). It is taken as
+     it is, including its keypoint model; the table shows its values against what this trial
+     measures in a quick median pass, so a changed person or a wrong choice stands out. Steps 3-5 then
+     start from that skeleton.
+
+   For review, the result can be shown as an **overlay on the camera views**: the fitted skeleton
+   projected into every camera over the trial, with the same projection overlays the viewer draws for
+   a tracking run, driven by the calibration pose (3.2). A bone that is too long or short, or a
+   keypoint offset in the wrong direction, shows as a skeleton that slips off the body at some
+   poses. A body surface scaled from the dimensions can later replace the stick figure; no new 3D
+   renderer is part of this design.
 5. "Use this skeleton for <subject> in this session?" Yes by default. Run tracker then preselects it.
 
 With markers, after step 2:
@@ -94,7 +125,8 @@ With markers, after step 2:
    ("two slots fit", "one camera only", "disagrees with its neighbours"). The user decides those in the
    dot view (opened with the source "Calibration" selected), and each decision refits in the background.
    The cross-validated score is shown live. A robust joint refinement can be run at the end; it shows
-   how much each dimension would change and is accepted separately.
+   how much each dimension would change and is accepted separately. The camera overlay of step 2 also
+   draws the fitted dot slots, so a slot off its dot is seen in the picture.
 8. Step 5: "Use this skeleton with its dot slots for <subject> in this session?" Yes by default.
 
 A subject without a calibration trial keeps the current path: the default skeleton, or a skeleton
@@ -114,6 +146,17 @@ Contents, extending the routine of `capture-protocol.md` (T-pose, slow turn) wit
 | Arm circles, elbow bends | 6 s | shoulder and elbow centres, forearm twist | elbow angle range over 60°, shoulder elevation range over 90° |
 | Trunk bend and twist | 4 s | spine and pelvis keypoints | trunk flexion over 30° |
 | (Hands: fists, spread fingers) | 4 s | finger lengths, when hands are tracked | hand keypoints seen by 3 cameras |
+
+Optional parts, for a more detailed calibration. The check does not require them and never fails
+for their absence; it lists those it finds ("found: roll-down, kicks"). When present, step 2's fit
+and the keypoint model use their frames like any other; when absent, what they would fit keeps the
+base skeleton's value and the result says so.
+
+| Optional part | Time | Improves | Found when |
+|---|---|---|---|
+| Roll down and up, vertebra by vertebra | 6 s | spine segment lengths and the spine keypoints' offsets along and across the back, which a trunk bend of 30° leaves to their priors; the pelvis tilt range | trunk flexion over 70° with the knees straight |
+| Head and upper-body turns, left and right | 4 s | neck length and the head and neck keypoints' offsets (nose, ears, eyes against the head joint); the shoulder keypoints' offsets across the trunk, which a turn of the whole body does not separate from the view | neck rotation over 60° and trunk-to-pelvis rotation over 30° each way |
+| Kicks forward, back and to the side, each leg | 6 s | the hip joint centres in all three directions (knee bends move the femur in one plane only), so the hip keypoints' lateral and forward offsets and the pelvis width; the femur's along-bone offset at large hip angles | hip flexion over 60°, extension over 15° and abduction over 30° |
 
 The check also counts, per camera, the share of trial frames where the whole person is detected, and
 per keypoint the share of frames with three cameras or more. Thresholds are shown with the values, so
@@ -157,8 +200,8 @@ person faces it to +35 mm when the person faces away, and its median offset from
 point is 24-51 mm depending on the bin (A.2). The tracker gets these as a noise model: the measurement
 noise of a keypoint in a camera is the bin's spread for the current azimuth (a later step may also
 subtract the bin's shift). Pose dependence (A.2: upper arm 268-296 mm across elbow angles, femur
-384-402 mm across knee angles) is kept as spread in the first version; a pose-dependent offset is an
-open question (7).
+384-402 mm across knee angles) is kept as spread in the first version; a pose-dependent offset, and
+how markers give the ground truth to learn it, is open question 1 (7).
 
 **Result.** A subject skeleton: the base skeleton with the fitted dimensions (the dimensions layer of
 the composed skeleton) and the fitted keypoint offsets (the pose model's marker set layer), plus the
@@ -277,7 +320,7 @@ Design:
 | Learn/score ranges in the dot timeline | Same: only under "Check a take…". The calibration trial needs none |
 | Dot view source selector | Replaced by the view-wide Showing selector (4) |
 | "Accept all high confidence" | In step 4: "Accept all sure" acts on every sure tracklet of the trial and says how many |
-| Use calibrated skeleton | Asked after step 2 and after step 4, default yes; Run tracker preselects the subject's default |
+| Use calibrated skeleton | Asked after step 2 and after step 4, default yes; Run tracker preselects the subject's default. A skeleton calibrated earlier is offered in step 2 as "Use <skeleton>" |
 | Commands | `posetrak subject check-trial`, `subject calibrate-body`, `subject calibrate-markers`, `subject refine`, `subject calibration show/use` on the library the window uses; `markers calibrate/propose/refit/freeze/score` stay |
 
 ## 6. When it goes wrong
@@ -293,53 +336,79 @@ Design:
 | A fit fails numerically (as calibrate's NaN costs for hand slots) | The slot or part named with the reason; the rest of the result kept | Untick the part, or decide its tracklets by hand |
 | Joint refinement makes the score worse | Refinement not applied; both scores shown | Keep the staged result |
 
-## 7. Open questions
+## 7. Open questions and decisions
+
+Open:
 
 1. **Pose-dependent keypoint offsets.** Upper-arm keypoint distance varies by 28 mm with the elbow
-   angle. A fixed offset plus spread is the first version. Worth a pose-dependent offset (a few
-   parameters per keypoint, keyed on the joint angle)? Recommended: measure the gain in tracking
-   residuals first, after the noise model is in.
+   angle. A fixed offset plus spread is the first version; a pose-dependent offset (a few parameters
+   per keypoint, keyed on the joint angle) comes after the noise model, once its gain in tracking
+   residuals is measured. Learning it needs joint centres that do not come from the pose detector,
+   and markers give them: in a marker session the fitted dot placements fix each bone's frame per
+   frame, so the joint centres follow from the dots alone, and the keypoint's offset from its joint
+   centre can be collected against the joint angle over the whole session, not only the calibration
+   trial. One subject in one session gives that subject's curve; learnt over several marker sessions
+   and subjects it becomes a property of the detector, stored with the pose model (beside its
+   nominal offsets) and used in markerless sessions too, with the per-subject fit adjusting only its
+   constant part. The same data measures the view-bin shift of question 2.
 2. **Using the view bin's shift, not only its spread.** Subtracting the systematic shift corrects the
-   detector, but it is learnt on one subject in one session. Recommended: spread only at first.
-3. **One calibration trial for several subjects.** Recommended: allowed, each subject's steps run
-   separately on the same trial.
-4. **Calibration trial from an earlier session of the same person** (same marker suit). Recommended:
-   dimensions and keypoint model can be reused; dot placements cannot (markers are re-attached).
-5. **Should step 2 refuse a trial that fails the check?** Recommended: no, warn and fall back to
-   defaults for what cannot be fitted.
-6. **Objects.** A rigid object's calibration is its marker body (`marker-body calibrate`). Should
-   the same window host it? Recommended: yes, later, steps 1, 3, 4 only.
+   detector, but it is learnt on one subject in one session. Recommended: spread only at first; the
+   shift, like the pose-dependent offset, once it is learnt over several marker sessions.
+
+Decided:
+
+3. **One calibration trial for several subjects** is allowed; each subject's steps run separately on
+   the same trial (2, the calibration role).
+4. **A calibrated skeleton from an earlier session of the same person** can be used in step 2
+   instead of measuring (2): dimensions and keypoint model are reused; dot placements are not
+   (markers are re-attached), so steps 3-4 run on the trial.
+5. **Step 2 does not refuse a trial that fails the check:** it warns and falls back to defaults for
+   what cannot be fitted.
+6. **Objects:** the same window hosts a rigid object's calibration (its marker body, `marker-body
+   calibrate`) later, with steps 1, 3 and 4 only.
 
 ## 8. Proposed schema (not part of this design's changes)
 
 - `trials.role` (`NULL` or `calibration`).
-- `subject_calibrations`: one row per calibration result: `id`, `subject_id` (`capture_subjects`),
-  `trial_id`, `kind` (`body` or `markers`), `parent_id` (the body calibration a markers one builds on;
-  a refinement's predecessor), `pose_detection_run_id`, `dot_detection_run_id` (markers), `skeleton_id`
-  (the resulting skeleton), `placement_set_id` (markers), `method_json` (gates, loss, folds, frames
-  used), `metrics_json` (per dimension value and spread; per slot fold scores), `created_at`,
-  `accepted_at`.
+- `subject_calibrations`: one row per step result of one subject on one calibration trial, so every
+  result belongs to a (trial, subject) pair and a shared trial holds separate rows per subject: `id`,
+  `subject_id` (`capture_subjects`), `trial_id`, `kind` (`check`, `body` or `markers`), `parent_id`
+  (the body result a markers one builds on; a refinement's predecessor), `source_calibration_id` (for
+  a body result that uses an existing skeleton instead of measuring: the calibration it was taken
+  from, possibly of another session; `NULL` when measured), `pose_detection_run_id`,
+  `dot_detection_run_id` (markers), `skeleton_id` (the resulting skeleton), `placement_set_id`
+  (markers), `method_json` (gates, loss, folds, frames used, optional parts found), `metrics_json`
+  (check: per part measured value and verdict; body: per dimension value and spread; markers: per
+  slot fold scores), `created_at`, `accepted_at`. The window's step state for a (trial, subject) is
+  read from these rows: the newest row of each kind, out of date when an earlier kind has a newer
+  accepted row.
 - `subject_keypoint_models`: per body calibration and landmark: `parent_joint`, offset (3), and per
   azimuth bin (8) shift and spread. The tracker reads it through the skeleton's markers (offset) and a
   new noise table (spread).
-- The subject's default skeleton per session (`placements.default_skeleton` already keeps one per
-  subject) records which calibration made it.
+- The subject's default skeleton (`capture_persons.default_skeleton_id`, already one per person)
+  records which calibration made it; Run tracker reads it to preselect the skeleton.
+- Calibrated skeletons are registry `skeletons` rows with `person_label` set to the person's name,
+  so a skeleton of an earlier session is found by that label (the user can also pick any registry
+  skeleton). The keypoint model travels with it: `subject_keypoint_models` rows are copied to the
+  new body result, so a session stays readable on its own.
 
 ## 9. Implementation cards
 
 | # | Card | Content | Size | Test on a real capture |
 |---|---|---|---|---|
-| 1 | Calibration trial | `trials.role`, New trial role choice, `subject check-trial` and step 1 table | S | capture-025: trial 1 fails "turn" and "knee bend", trial 2 passes them |
-| 2 | Body calibration library | triangulation and gate (vectorised), medians, markerless bundle adjustment with priors and Cauchy loss, keypoint spread by azimuth, `subject calibrate-body`, `subject_calibrations` and `subject_keypoint_models` | L | trial 2: lengths within 3 mm of the median method; 15 % injected L/R swaps move no length more than 3 mm; a 60 s trial in under 30 s |
+| 1 | Calibration trial | `trials.role` and what it drives (listing in Subject calibration, per (trial, subject) state, Run tracker preselection), New trial role choice, `subject check-trial` and step 1 table with the optional parts listed as found, check results stored per (trial, subject) | S | capture-025: trial 1 fails "turn" and "knee bend", trial 2 passes them; two subjects on one trial keep separate check results |
+| 2 | Body calibration library | triangulation and gate (vectorised), medians, markerless bundle adjustment with priors and Cauchy loss using the optional parts when present, keypoint spread by azimuth, `subject calibrate-body` (measure, or `--use <skeleton>` with the quick comparison), `subject_calibrations` and `subject_keypoint_models` | L | trial 2: lengths within 3 mm of the median method; 15 % injected L/R swaps move no length more than 3 mm; a 60 s trial in under 30 s; a skeleton used from another session reproduces its keypoint model |
 | 3 | Calibration pose | per-frame IK on triangulated keypoints with the calibrated skeleton, smoothed; usable wherever a pose run is asked for (calibrate, propose, mask from pose) | M | trial 1: calibrate markers on it gives the slots of the tracking-run route within 2 cm |
-| 4 | Subject calibration window, markerless | stepper, steps 1-2 and the use question; scaling dialog charts moved in | L | user test: from a new trial to a tracking run with the subject's skeleton without the scaling dialog |
+| 4 | Subject calibration window, markerless | stepper per (trial, subject), steps 1-2 with "Measure" and "Use <skeleton>", the use question; scaling dialog charts moved in; skeleton overlay on the camera views from the calibration pose, with the viewer's existing projection overlays | L | user test: from a new trial to a tracking run with the subject's skeleton without the scaling dialog; a second session uses the first session's skeleton in one click |
 | 5 | Tracker noise model | per-keypoint, per-azimuth-bin noise from `subject_keypoint_models` (C++) | M | trial 2 tracked with and without: outlier share and residuals compared |
-| 6 | Markers in the window | steps 3-5: dots preset to the trial, fit on the calibration pose, unsure list with reasons, background refit, cross-validated score per slot | L | trial 2 with frozen truth A: the fold score agrees with a held-out score within its spread |
+| 6 | Markers in the window | steps 3-5 on the skeleton from step 2 (measured or used): dots preset to the trial, fit on the calibration pose, unsure list with reasons, background refit, cross-validated score per slot, dot slots in the camera overlay | L | trial 2 with frozen truth A: the fold score agrees with a held-out score within its spread |
 | 7 | Robust joint refinement | `subject refine`, change table, accept rules | M | A.3 reproduced through the library: Cauchy joint no worse than staged with 15 % swapped labels |
 | 8 | One source of truth | Showing selector, per-tracklet view model, origin marks, hover text from the view model, leak fixed | M | every view agrees on 20 sampled tracklets for each source; a run's slot and a decision differing are shown in ring, lane and panel |
-| 9 | Clean-up and guide | "Check a take…" grouping of ranges, freeze, refit and scores; renames; user guide page "Calibrating a subject" | S | guide followed by a user on a new session |
+| 9 | Clean-up and guide | "Check a take…" grouping of ranges, freeze, refit and scores; renames; user guide page "Calibrating a subject" with the protocol's required and optional parts | S | guide followed by a user on a new session |
 
 Order: 1, 2, 3, 4 give the markerless flow; 8 can go in parallel; 6, 7 the marker flow; 5 and 9 last.
+Learning pose-dependent offsets from marker sessions (open question 1) follows card 5 and is not
+carded yet.
 
 ## Appendix A. Experiments
 

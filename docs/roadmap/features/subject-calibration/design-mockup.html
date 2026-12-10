@@ -55,6 +55,7 @@ numbers are examples; where they come from the design's experiments, the design 
  <div class="box"><b class="h">Trials</b>
  <table><tr><th>trial</th><th>range</th><th>role</th><th>pose</th><th>dots</th><th></th></tr>
  <tr><td>calib</td><td>93.9–133.9 s</td><td><span class="o oC">calibration</span> Person</td><td class="ok">Pose 1</td><td class="ok">Dots 1</td><td><span class="btn pri">Calibrate subject…</span></td></tr>
+ <tr><td>calib uke</td><td>236.0–270.0 s</td><td><span class="o oC">calibration</span> Uke, Person</td><td class="ok">Pose 4</td><td class="dim">—</td><td><span class="btn">Calibrate subject…</span></td></tr>
  <tr><td>trial1 person</td><td>93.9–231.9 s</td><td class="dim">take</td><td class="ok">Pose 2</td><td class="dim">—</td><td><span class="btn">Run tracker…</span></td></tr>
  <tr><td>trial2 bokken</td><td>252.9–305.9 s</td><td class="dim">take</td><td class="ok">Pose 3</td><td class="ok">Dots 2</td><td><span class="btn">Run tracker…</span></td></tr>
  </table>
@@ -65,9 +66,13 @@ numbers are examples; where they come from the design's experiments, the design 
  <div class="box"><b class="h">Subjects</b>
   <div class="row" style="justify-content:space-between"><span>Person</span><span class="ok">body ✓ · markers 23 of 44</span></div>
   <div class="dim">skeleton in use: Person, calibrated on "calib" (body + dots)</div>
+  <div class="row" style="justify-content:space-between"><span>Uke</span><span class="ok">body ✓ (used from capture-021)</span></div>
+  <div class="dim">skeleton in use: Uke, calibrated in capture-021; checked on "calib uke"</div>
   <div class="row" style="justify-content:space-between"><span>Bokken</span><span class="warn">marker body only</span></div>
  </div>
- <p class="dim">A subject without a calibration trial says "default skeleton" and offers "Calibrate subject…" once a
+ <p class="dim">Each calibration trial lists its subjects; every step result belongs to one trial and one subject, so a
+ shared trial ("calib uke") keeps Uke's and Person's results apart. Run tracker on a take preselects each subject's
+ skeleton in use. A subject without a calibration trial says "default skeleton" and offers "Calibrate subject…" once a
  trial has the calibration role. <span class="n">2</span></p>
 </div></div></div>
 
@@ -90,6 +95,10 @@ against what. The verdict never blocks; it says what the later steps will not be
  <tr><td>Knee bends</td><td>knee/hip centres, leg offsets</td><td>knee 167–174°</td><td>below 120°, twice</td><td class="bad">✗</td></tr>
  <tr><td>Arms, elbows</td><td>shoulder/elbow centres</td><td>elbow range 38–180°, shoulder 5–166°</td><td>60°, 90°</td><td class="ok">✓</td></tr>
  <tr><td>Trunk</td><td>spine, pelvis</td><td>flexion 12°</td><td>30°</td><td class="warn">~</td></tr>
+ <tr><th colspan="5">optional parts: not required; used when found</th></tr>
+ <tr><td>Roll-down</td><td>spine lengths, spine keypoints</td><td>not found (flexion 12°)</td><td class="dim">flexion 70°</td><td class="dim">—</td></tr>
+ <tr><td>Head, trunk turns</td><td>neck, head and shoulder keypoints</td><td>found: neck ±72°, trunk ±38°</td><td class="dim">60°, 30°</td><td class="ok">found</td></tr>
+ <tr><td>Kicks</td><td>hip centres in 3 directions</td><td>not found</td><td class="dim">flex 60°, ext 15°, abd 30°</td><td class="dim">—</td></tr>
  </table>
  <div class="box" style="margin-top:8px"><b class="h">Cameras</b>
  <table><tr><th>camera</th><th>whole person detected</th><th>keypoints with ≥ 3 cameras</th><th>use</th></tr>
@@ -107,12 +116,13 @@ against what. The verdict never blocks; it says what the later steps will not be
  defaults and the leg lengths are keypoint distances.</div>
  <div class="row"><span class="btn">Use another trial…</span><span class="btn pri">Continue to Body</span></div>
  <p class="dim">The capture protocol for the trial: T-pose 3 s, slow turn 10 s, three knee bends, arm circles and elbow
- bends, trunk bend and twist.</p>
+ bends, trunk bend and twist. Optional: roll-down, head and trunk turns, kicks forward, back and sideways.</p>
 </div></div></div>
 
 <h2 id="s3">3 Step 2: body dimensions and keypoint model</h2>
 <p>"Measure" takes about 10 s for 40 s of trial: triangulation, medians, then the markerless fit of lengths and keypoint
-offsets with a robust loss. No tracking run. <span class="n">3.2</span></p>
+offsets with a robust loss. No tracking run. When the subject already has a calibrated skeleton, "Use" takes it instead
+and the table compares it with a quick median pass on this trial. <span class="n">2</span> <span class="n">3.2</span></p>
 <div class="win"><div class="title">Subject calibration — Person · 2 Body</div><div class="cols">
 <div class="steps">
  <div class="st"><span>1 Check trial</span><span class="warn">!</span></div>
@@ -122,6 +132,9 @@ offsets with a robust loss. No tracking run. <span class="n">3.2</span></p>
  <div class="st"><span>5 Use</span><span class="dim">—</span></div>
 </div>
 <div class="main">
+ <div class="box"><div class="row"><span class="btn pri">Measure</span><span class="dim">or</span>
+ <span class="btn">Use</span><span class="sel">Person, calibrated in capture-021 ▾</span>
+ <span class="dim">(femur 410, shin 415 mm; this trial's medians differ by 2 and 3 mm)</span></div></div>
  <table><tr><th>dimension</th><th>value</th><th>spread (5 s)</th><th>left − right</th><th>default</th><th>change</th><th>fitted from</th></tr>
  <tr><td>femur</td><td>412 mm</td><td>11 mm</td><td>−3 mm</td><td>436</td><td>−5.5 %</td><td><span class="o oC">C</span>fit · offsets default <span class="warn">(no knee bend)</span></td></tr>
  <tr><td>shin</td><td>417 mm</td><td>19 mm</td><td>−8 mm</td><td>438</td><td>−4.8 %</td><td><span class="o oC">C</span>fit · offsets default</td></tr>
@@ -135,6 +148,18 @@ offsets with a robust loss. No tracking run. <span class="n">3.2</span></p>
   <line x1="10" x2="710" y1="59" y2="59" stroke="#ffcf40" stroke-dasharray="4 3"/><text x="14" y="16">upper arm over the trial (median of each 0.5 s); dashed: fitted value. Click: picture at that time.</text>
   <rect x="300" y="22" width="80" height="100" fill="#ff704022"/><text x="304" y="118" style="fill:#ff7060">elbow straight: +28 mm</text></svg>
  <p class="dim">Pose dependence is shown, not fitted: the upper-arm keypoints move apart when the elbow straightens.</p>
+ <div class="box"><b class="h">Overlay on the cameras (suggestion)</b>
+ <svg width="720" height="120"><rect x="0" y="0" width="720" height="120" fill="#1c1d20"/>
+  <g stroke="#555" fill="none"><rect x="10" y="8" width="160" height="104"/><rect x="190" y="8" width="160" height="104"/><rect x="370" y="8" width="160" height="104"/><rect x="550" y="8" width="160" height="104"/></g>
+  <g stroke="#ffcf40" stroke-width="2" fill="none">
+   <polyline points="75,30 90,30 105,30"/><line x1="90" y1="30" x2="90" y2="62"/><polyline points="82,95 85,62 95,62 98,95"/><polyline points="75,30 65,50 60,64"/><polyline points="105,30 115,50 120,64"/>
+   <polyline points="255,30 270,30 285,30"/><line x1="270" y1="30" x2="270" y2="62"/><polyline points="262,95 265,62 275,62 278,95"/>
+   <polyline points="435,30 450,30 465,30"/><line x1="450" y1="30" x2="450" y2="62"/><polyline points="442,95 445,62 455,62 458,104" stroke="#ff7060"/>
+   <polyline points="615,30 630,30 645,30"/><line x1="630" y1="30" x2="630" y2="62"/><polyline points="622,95 625,62 635,62 638,95"/></g>
+  <text x="374" y="118" style="fill:#ff7060">shin slips off at knee bend</text></svg>
+ <div class="dim">The fitted skeleton projected into each camera over the trial, from the calibration pose, with the viewer's
+ existing projection overlays; scrub the time to see where it slips. A body surface scaled from the dimensions can
+ replace the stick figure later.</div></div>
 </div>
 <div class="side">
  <div class="box"><b class="h">Keypoint model</b>

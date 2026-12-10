@@ -8,20 +8,19 @@ Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). No tracki
 
 1. **Triangulation.** Per grid frame and keypoint, :func:`posetrak.subject.triangulate.robust_triangulate`
    over the cameras whose detection passes the confidence threshold.
-2. **Medians.** Per dimension, the median over the trial of a distance between keypoints, and the range
-   of the medians of 5 s chunks as its spread. A dimension is a scale of some joint offsets of the base
+2. **Medians.** Per dimension, the median over the trial of a distance between keypoints, the range
+   of the medians of 5 s chunks as its spread, and from their standard deviation the uncertainty of the
+   trial's median. A dimension is a scale of some joint offsets of the base
    skeleton (:data:`DIMENSIONS`); the median keypoint distance is turned into that scale by solving for
    the scale at which the base skeleton's rest pose, with its nominal keypoint offsets, has that distance.
-3. **Bundle adjustment** (optional, :func:`bundle_adjust`). On a subsample of frames: per-frame poses
-   (every joint a ball joint), the dimension scales and every keypoint's offset in its joint's frame, on
-   the 2D keypoints, with a Cauchy loss. Offsets have a prior at the base skeleton's nominal offsets; the
-   component along the bone keeps a tight prior unless the trial bends that joint, since without bending
-   it cannot be told from the parent bone's length. Starts from the medians.
-4. **Keypoint model.** Each keypoint's offset in its joint's frame, and per azimuth bin of the camera
+3. **Keypoint model.** Each keypoint's offset in its joint's frame, and per azimuth bin of the camera
    around the person (8 bins of 45 degrees, bin 0 the person facing the camera) the median offset
    (shift) of that camera's ray from the point the other cameras triangulate, and its spread, in a body
    frame (x to the person's left, y forward, z up: world z when the world frame has a floor, else the
    person's median trunk direction).
+
+The keypoints alone do not determine a joint refinement of dimensions and offsets (each keypoint moves
+20-70 mm with the view, so the split between bone length and offset follows the noise), so there is none.
 
 Units are metres and undistorted pixels.
 """
@@ -34,8 +33,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 import yaml
-from scipy.optimize import brentq, least_squares
-from scipy.sparse import coo_matrix
+from scipy.optimize import brentq
 from scipy.spatial.transform import Rotation
 
 from posetrak.db.scale_skeleton import _dump_yaml
@@ -274,9 +272,9 @@ class BodyModel:
     def marker_positions(self, x, R, moff) -> np.ndarray:
         return x[:, self.mparent] + np.einsum("tmij,mj->tmi", R[:, self.mparent], moff)
 
-    def rest(self, scales: np.ndarray, moff: np.ndarray | None = None):
+    def rest(self, scales: np.ndarray):
         x, R = self.fk(np.zeros((1, 3)), self.orient[None], self.scaled_offsets(scales))
-        return x[0], self.marker_positions(x, R, self.moffset if moff is None else moff)[0]
+        return x[0], self.marker_positions(x, R, self.moffset)[0]
 
     def end(self, points: np.ndarray, names: tuple[str, ...], lookup: dict[str, int]) -> np.ndarray:
         return np.mean([points[..., lookup[n], :] for n in names], axis=0)
@@ -302,6 +300,7 @@ class BodyModel:
 class DimensionStat:
     keypoint_median: float  # m, median keypoint distance over the trial
     chunk_spread: float  # m, max - min of the medians of 5 s chunks
+    uncertainty: float  # m, 95 % half-width of keypoint_median (see :func:`median_dimensions`)
     frames: int
 
 
@@ -313,14 +312,25 @@ def keypoint_distances(model: BodyModel, X: np.ndarray) -> dict[str, np.ndarray]
 
 
 def median_dimensions(model: BodyModel, X: np.ndarray, times: np.ndarray, chunk_s: float = 5.0):
+    """Per dimension the trial's median keypoint distance and how far it can be trusted.
+
+    The uncertainty is 2 x 1.25 x sd / sqrt(n) over the n chunk medians (1.25: standard error of a median
+    against a mean), NaN with fewer than 4 chunks. The range of the chunk medians is no measure of it: the
+    extreme of a dozen chunks of ordinary pose and view noise is 10-50 mm on real trials, while the trial
+    median is good to a few millimetres. Neither sees an error that is constant over the trial, such as a
+    keypoint offset that depends on the poses recorded (trials of one person differ by up to 25 mm).
+    """
     out = {}
     for name, dist in keypoint_distances(model, X).items():
         ok = np.isfinite(dist)
         chunks = [np.median(dist[ok & (times >= c) & (times < c + chunk_s)])
                   for c in np.arange(times[0], times[-1] - chunk_s / 2, chunk_s)
                   if (ok & (times >= c) & (times < c + chunk_s)).sum() >= 10]
+        n = len(chunks)
         out[name] = DimensionStat(float(np.median(dist[ok])) if ok.any() else float("nan"),
-                                  float(np.ptp(chunks)) if chunks else float("nan"), int(ok.sum()))
+                                  float(np.ptp(chunks)) if chunks else float("nan"),
+                                  float(2 * 1.25 * np.std(chunks, ddof=1) / np.sqrt(n)) if n >= 4 else float("nan"),
+                                  int(ok.sum()))
     return out
 
 
@@ -355,208 +365,6 @@ def scales_from_medians(model: BodyModel, stats: dict[str, DimensionStat]) -> np
         else:
             scales[i] = lo if abs(gap(lo)) < abs(gap(hi)) else hi
     return scales
-
-
-# ---------------------------------------------------------------------------
-# Poses from triangulated keypoints
-# ---------------------------------------------------------------------------
-
-def _wahba(a: np.ndarray, b: np.ndarray, w: np.ndarray) -> np.ndarray:
-    """Rotations R (T, 3, 3) minimising sum w |R a - b|^2; a, b (T, N, 3), w (T, N)."""
-    H = np.einsum("tn,tni,tnj->tij", w, b, a)
-    U, _, Vt = np.linalg.svd(H)
-    D = np.ones((len(H), 3))
-    D[:, 2] = np.sign(np.linalg.det(U @ Vt))
-    return np.einsum("tij,tj,tjk->tik", U, D, Vt)
-
-
-def initial_poses(model: BodyModel, X: np.ndarray, off: np.ndarray, moff: np.ndarray):
-    """Per-frame root position and local rotations fitted top-down to the triangulated keypoints.
-
-    Each joint's rotation aligns its own keypoints and those of its child joints (at their rest pose
-    relative to it) with their triangulated positions; a small weight on the parent's frame keeps the
-    twist of a joint that its keypoints do not fix.
-    """
-    T, J = len(X), len(model.joints)
-    ok = np.isfinite(X).all(-1)
-    Xz = np.nan_to_num(X)
-    children = [np.flatnonzero(model.parent == j) for j in range(J)]
-    x = np.zeros((T, J, 3))
-    R = np.zeros((T, J, 3, 3))
-    local = np.zeros((T, J, 3, 3))
-    reg = 0.05
-    for j in range(J):
-        p = model.parent[j]
-        # Rest positions, in j's frame, of the keypoints of j and of its children.
-        pts, idx = [], []
-        for m in np.flatnonzero(model.mparent == j):
-            pts.append(moff[m])
-            idx.append(m)
-        for c in children[j]:
-            for m in np.flatnonzero(model.mparent == c):
-                pts.append(off[c] + model.orient[c] @ moff[m])
-                idx.append(m)
-        Rp = np.broadcast_to(np.eye(3), (T, 3, 3)) if p < 0 else R[:, p]
-        base = Rp @ model.orient[j]
-        a = np.array(pts).reshape(-1, 3)
-        w = ok[:, idx].astype(float) if idx else np.zeros((T, 0))
-        if p < 0:
-            cen = (w[..., None] * Xz[:, idx]).sum(1) / np.maximum(w.sum(1, keepdims=True), 1e-9)
-            a_mean = (w[..., None] * a[None]).sum(1) / np.maximum(w.sum(1, keepdims=True), 1e-9)
-            b = Xz[:, idx] - cen[:, None]
-            aa = np.broadcast_to(a, (T,) + a.shape) - a_mean[:, None]
-        else:
-            x[:, j] = x[:, p] + Rp @ off[j]
-            b = Xz[:, idx] - x[:, j, None]
-            aa = np.broadcast_to(a, (T,) + a.shape)
-        scale = np.sqrt(max((a ** 2).sum(1).mean(), 1e-4)) if len(a) else 0.1
-        aa = np.concatenate([aa, np.broadcast_to(np.eye(3) * scale, (T, 3, 3))], 1)
-        b = np.concatenate([b, base.transpose(0, 2, 1) * scale], 1)
-        w = np.concatenate([w, np.full((T, 3), reg)], 1)
-        R[:, j] = _wahba(aa, b, w)
-        if p < 0:
-            x[:, j] = cen - np.einsum("tij,tj->ti", R[:, j], a_mean)
-        local[:, j] = Rp.transpose(0, 2, 1) @ R[:, j]
-    return x[:, 0], local
-
-
-def bend_ranges(model: BodyModel, local: np.ndarray) -> np.ndarray:
-    """Per joint, the p5-p95 range (degrees) of the angle between its bone and its parent's bone."""
-    out = np.zeros(len(model.joints))
-    for j, p in enumerate(model.parent):
-        if p < 0:
-            continue
-        d = np.einsum("tij,j->ti", local[:, j], model.bone_axis[j]) @ model.bone_axis[p]
-        ang = np.degrees(np.arccos(np.clip(d, -1, 1)))
-        out[j] = np.ptp(np.nanpercentile(ang, [5, 95]))
-    return out
-
-
-# ---------------------------------------------------------------------------
-# Bundle adjustment
-# ---------------------------------------------------------------------------
-
-@dataclass
-class BundleSettings:
-    sigma_px: float = 10.0  # keypoint detection noise; the Cauchy loss scale is one sigma
-    sigma_offset: float = 0.03  # prior of an offset across its bone, m
-    sigma_along_fixed: float = 0.002  # prior of an offset along its bone when the joint is not bent, m
-    # Prior of a joint rotation against its initial pose, rad: only bounds a twist no keypoint fixes. A tight
-    # prior (0.5 rad) pulls every frame towards the initial pose and biased lengths by 20 mm on exact data.
-    sigma_rotation: float = 3.0
-    min_bend_deg: float = 30.0  # bend range (p5-p95) above which the along-bone offset is fitted
-    # 200 frames spread over the trial; the lengths change by less than 3 mm after 20 evaluations.
-    max_frames: int = 200
-    max_nfev: int = 25
-    loss: str = "cauchy"  # "cauchy" or "linear" (least squares, for comparison only)
-
-
-@dataclass
-class BundleResult:
-    scales: np.ndarray
-    moffset: np.ndarray
-    along_fitted: np.ndarray  # (M,) bool
-    frames: int
-    observations: int
-    nfev: int
-    status: int  # scipy.optimize.least_squares status: 0 when it stopped at max_nfev
-    cost: float
-    keypoints: np.ndarray  # (frames, M, 3) the fitted model's keypoint positions
-
-
-def bundle_adjust(model: BodyModel, kp: TrialKeypoints, cams: Cameras, X: np.ndarray, scales0: np.ndarray,
-                  settings: BundleSettings = BundleSettings()) -> BundleResult:
-    off0 = model.scaled_offsets(scales0)
-    root0, local0 = initial_poses(model, X, off0, model.moffset)
-    bends = bend_ranges(model, local0)
-    good = np.flatnonzero(np.isfinite(X).all(-1).mean(1) >= 0.8)
-    frames = good[np.unique(np.linspace(0, len(good) - 1, min(settings.max_frames, len(good))).astype(int))]
-    T, J, M, D = len(frames), len(model.joints), len(model.markers), len(model.dims)
-    ki = [kp.names.index(n) for n in model.names]
-    thr = np.array([model.min_conf.get(n, 0.1) for n in model.names])
-    xy = kp.xy[frames][:, :, ki]
-    ok = (kp.conf[frames][:, :, ki] > thr) & np.isfinite(xy[..., 0])
-    ti, ci, mi = np.nonzero(ok)
-    uv = xy[ti, ci, mi]
-    root_init, local_init = root0[frames], local0[frames]
-
-    # Offset prior frame per keypoint: along its joint's bone, then two directions across it.
-    Q = np.zeros((M, 3, 3))
-    for m in range(M):
-        a = model.bone_axis[model.mparent[m]]
-        b = np.cross(a, [1.0, 0, 0] if abs(a[0]) < 0.9 else [0, 1.0, 0])
-        b /= np.linalg.norm(b)
-        Q[m] = [a, b, np.cross(a, b)]
-    along_fitted = bends[model.mparent] >= settings.min_bend_deg
-    sig = np.full((M, 3), settings.sigma_offset)
-    sig[~along_fitted, 0] = settings.sigma_along_fixed
-
-    nf = 3 + 3 * J
-    G = T * nf
-
-    def unpack(p):
-        F = p[:G].reshape(T, nf)
-        return F[:, :3], F[:, 3:].reshape(T, J, 3), p[G:G + D], p[G + D:].reshape(M, 3)
-
-    def residuals(p):
-        root, delta, s, moff = unpack(p)
-        local = local_init @ Rotation.from_rotvec(delta.reshape(-1, 3)).as_matrix().reshape(T, J, 3, 3)
-        x, R = model.fk(root, local, model.scaled_offsets(s))
-        Xm = model.marker_positions(x, R, moff)[ti, mi]
-        h = np.einsum("nij,nj->ni", cams.P[ci], np.concatenate([Xm, np.ones((len(Xm), 1))], 1))
-        rk = (h[:, :2] / h[:, 2:3] - uv) / settings.sigma_px
-        if settings.loss == "cauchy":
-            # Cauchy loss on each observation's pixel distance only (the priors stay quadratic): a residual
-            # r becomes r sqrt(log(1 + |r|^2)) / |r|, whose square is the Cauchy cost of r.
-            n2 = (rk ** 2).sum(1, keepdims=True)
-            rk = rk * np.sqrt(np.log1p(n2) / np.maximum(n2, 1e-12))
-        rk = rk.ravel()
-        ro = (np.einsum("mij,mj->mi", Q, moff - model.moffset) / sig).ravel()
-        return np.concatenate([rk, ro, delta.ravel() / settings.sigma_rotation])
-
-    # Sparsity: a keypoint's residual depends on its frame's root, the joints on its chain, the dimensions
-    # scaling those joints and its own offset.
-    chain_cols, dim_cols = [], []
-    for m in range(M):
-        chain, j = [], model.mparent[m]
-        while j >= 0:
-            chain.append(j)
-            j = model.parent[j]
-        chain_cols.append(np.concatenate([[0, 1, 2]] + [3 + 3 * j + np.arange(3) for j in chain]))
-        names = {model.joints[j] for j in chain}
-        dim_cols.append(np.array([G + i for i, d in enumerate(model.dims) if names & set(d.joints)], int))
-    rows, cols = [], []
-    for m in range(M):
-        n = np.flatnonzero(mi == m)
-        local_c = ti[n, None] * nf + chain_cols[m][None]
-        glob = np.concatenate([dim_cols[m], G + D + 3 * m + np.arange(3)])
-        c = np.concatenate([local_c, np.broadcast_to(glob, (len(n), len(glob)))], 1)
-        for k in (0, 1):
-            rows.append(np.repeat(2 * n + k, c.shape[1]))
-            cols.append(c.ravel())
-    r0 = 2 * len(ti)
-    rows += [r0 + np.arange(3 * M).repeat(3)]
-    cols += [(G + D + np.arange(3 * M).reshape(M, 3).repeat(3, 0)).ravel()]
-    r1 = r0 + 3 * M
-    nrot = T * J * 3
-    rows.append(r1 + np.arange(nrot))
-    cols.append((np.arange(T)[:, None] * nf + 3 + np.arange(J * 3)[None]).ravel())
-    n_res = r1 + nrot
-    S = coo_matrix((np.ones(sum(len(r) for r in rows), np.int8), (np.concatenate(rows), np.concatenate(cols))),
-                   shape=(n_res, G + D + 3 * M)).tocsr()
-    S.data[:] = 1
-
-    p0 = np.zeros(G + D + 3 * M)
-    p0[:G].reshape(T, nf)[:, :3] = root_init
-    p0[G:G + D] = scales0
-    p0[G + D:] = model.moffset.ravel()
-    res = least_squares(residuals, p0, jac_sparsity=S, method="trf", x_scale="jac", max_nfev=settings.max_nfev,
-                        tr_solver="lsmr")
-    root, delta, s, moff = unpack(res.x)
-    local = local_init @ Rotation.from_rotvec(delta.reshape(-1, 3)).as_matrix().reshape(T, J, 3, 3)
-    x, R = model.fk(root, local, model.scaled_offsets(s))
-    return BundleResult(s.copy(), moff.copy(), along_fitted, T, len(ti), res.nfev, res.status, float(res.cost),
-                        model.marker_positions(x, R, moff))
 
 
 # ---------------------------------------------------------------------------
@@ -637,7 +445,7 @@ def view_residuals(model: BodyModel, kp: TrialKeypoints, cams: Cameras, up: np.n
     return [np.concatenate(o) for o in offs], [np.concatenate(a) for a in azs]
 
 
-def keypoint_models(model: BodyModel, moffset: np.ndarray, kp: TrialKeypoints, cams: Cameras, up: np.ndarray,
+def keypoint_models(model: BodyModel, kp: TrialKeypoints, cams: Cameras, up: np.ndarray,
                     min_count: int = 50) -> list[KeypointModel]:
     offs, azs = view_residuals(model, kp, cams, up)
     out = []
@@ -650,7 +458,7 @@ def keypoint_models(model: BodyModel, moffset: np.ndarray, kp: TrialKeypoints, c
             if count[i] >= min_count:
                 shift[i] = np.median(offs[m][b == i], axis=0)
                 spread[i] = np.median(np.linalg.norm(offs[m][b == i] - shift[i], axis=1))
-        out.append(KeypointModel(name, model.joints[model.mparent[m]], moffset[m].copy(), shift, spread, count))
+        out.append(KeypointModel(name, model.joints[model.mparent[m]], model.moffset[m].copy(), shift, spread, count))
     return out
 
 
@@ -658,20 +466,14 @@ def keypoint_models(model: BodyModel, moffset: np.ndarray, kp: TrialKeypoints, c
 # Result
 # ---------------------------------------------------------------------------
 
-def calibrated_skeleton(skeleton: dict, model: BodyModel, scales: np.ndarray, moffset: np.ndarray,
-                        name: str) -> str:
-    """The base skeleton with the dimensions scaled and the pose model's keypoint offsets replaced."""
+def calibrated_skeleton(skeleton: dict, model: BodyModel, scales: np.ndarray, name: str) -> str:
+    """The base skeleton with the dimensions scaled; its keypoint offsets are unchanged."""
     out = yaml.safe_load(yaml.safe_dump(skeleton))
     out["name"] = name
     off = model.scaled_offsets(scales)
     for j in out["joints"]:
         if j["name"] in model.index:
             j["offset"] = [float(v) for v in off[model.index[j["name"]]]]
-    by_landmark = {m["landmark"]: i for i, m in enumerate(model.markers)}
-    for mk in out["markers"]:
-        i = by_landmark.get(mk.get("landmark"))
-        if i is not None:
-            mk["offset"] = [round(float(v), 5) for v in moffset[i]]
     return _dump_yaml(out)
 
 
@@ -679,10 +481,7 @@ def calibrated_skeleton(skeleton: dict, model: BodyModel, scales: np.ndarray, mo
 class BodyCalibration:
     model: BodyModel
     stats: dict[str, DimensionStat]
-    median_scales: np.ndarray
-    scales: np.ndarray  # the result: median_scales, or the bundle adjustment's
-    moffset: np.ndarray
-    bundle: BundleResult | None
+    scales: np.ndarray
     keypoints: list[KeypointModel] = field(default_factory=list)
     up: np.ndarray | None = None  # world up used for the body frame of the keypoint model
 
@@ -691,7 +490,6 @@ class BodyCalibration:
 
 
 def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str = "soma77",
-              bundle: bool = False, settings: BundleSettings = BundleSettings(),
               with_keypoint_model: bool = True, gate_px: float = 50.0,
               up: np.ndarray | None = None) -> BodyCalibration:
     """``up``: the world's up axis (z when the extrinsic calibration has a floor); None estimates it from
@@ -701,20 +499,18 @@ def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str
         raise ValueError(f"the skeleton has no {model_name} keypoints for any body dimension")
     X = triangulate_keypoints(kp, cams, model.names, model.min_conf, gate_px)
     stats = median_dimensions(model, X, kp.times)
-    s_med = scales_from_medians(model, stats)
-    ba = bundle_adjust(model, kp, cams, X, s_med, settings) if bundle else None
-    scales = ba.scales if ba else s_med
-    moff = ba.moffset if ba else model.moffset
+    scales = scales_from_medians(model, stats)
     if up is None:
         up = person_up(model, X)
-    kms = keypoint_models(model, moff, kp, cams, up) if with_keypoint_model else []
-    return BodyCalibration(model, stats, s_med, scales, moff, ba, kms, up)
+    kms = keypoint_models(model, kp, cams, up) if with_keypoint_model else []
+    return BodyCalibration(model, stats, scales, kms, up)
 
 
 def dimension_rows(cal: BodyCalibration, default_lengths: dict[str, float]) -> list[dict]:
-    """Per dimension: joint length, its spread, the left/right difference, the default and the change, in mm.
+    """Per dimension: joint length, spread and uncertainty, left/right difference, default and change, in mm.
 
-    ``unstable`` is set when the 5 s chunk medians spread over 15 mm or the two sides differ by over 3 %.
+    ``unstable`` is set when the median's uncertainty is over 15 mm or cannot be told (under 20 s of data),
+    or the two sides differ by over 3 %.
     """
     L = cal.lengths()
     rows = []
@@ -727,26 +523,25 @@ def dimension_rows(cal: BodyCalibration, default_lengths: dict[str, float]) -> l
             "length_mm": round(L[d.name] * 1000, 1),
             "keypoint_median_mm": round(st.keypoint_median * 1000, 1),
             "chunk_spread_mm": round(st.chunk_spread * 1000, 1),
+            "uncertainty_mm": None if np.isnan(st.uncertainty) else round(st.uncertainty * 1000, 1),
             "left_right_mm": None if lr is None else round(lr * 1000, 1),
             "default_mm": round(default_lengths[d.name] * 1000, 1),
             "change_mm": round((L[d.name] - default_lengths[d.name]) * 1000, 1),
             "frames": st.frames,
-            "unstable": bool(st.chunk_spread > 0.015 or (lr is not None and abs(lr) > 0.03 * L[d.name])),
+            "unstable": bool(not st.uncertainty <= 0.015 or (lr is not None and abs(lr) > 0.03 * L[d.name])),
         })
     return rows
 
 
 def keypoint_rows(cal: BodyCalibration) -> list[dict]:
-    """Per keypoint: its offset and the change from the base skeleton's (mm), and its worst view bin."""
+    """Per keypoint: its offset (mm) and its worst view bin."""
     rows = []
-    for m, k in enumerate(cal.keypoints):
+    for k in cal.keypoints:
         worst = int(np.nanargmax(k.spread)) if np.isfinite(k.spread).any() else None
         rows.append({
             "keypoint": k.name,
             "parent_joint": k.parent_joint,
             "offset_mm": [round(float(v) * 1000, 1) for v in k.offset],
-            "offset_change_mm": round(float(np.linalg.norm(k.offset - cal.model.moffset[m])) * 1000, 1),
-            "along_bone_fitted": bool(cal.bundle.along_fitted[m]) if cal.bundle else False,
             "worst_bin": worst,
             "worst_bin_spread_mm": None if worst is None else round(float(k.spread[worst]) * 1000, 1),
             "worst_bin_shift_mm": None if worst is None else [round(float(v) * 1000, 1) for v in k.shift[worst]],

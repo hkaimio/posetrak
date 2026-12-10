@@ -102,15 +102,12 @@ def _copy_skeleton_chain(src, dst, skeleton_id: str) -> None:
               "with this trial's medians.")
 @click.option("--use-session", default=None, type=click.Path(exists=True, dir_okay=False),
               help="With --use: the session database the skeleton was calibrated in, when not this one.")
-@click.option("--method", type=click.Choice(["median", "bundle"]), default="median", show_default=True,
-              help="median: median keypoint distances with the base skeleton's keypoint offsets. bundle: then a "
-              "bundle adjustment of poses, dimensions and keypoint offsets with a Cauchy loss.")
 @click.option("--exclude-camera", "exclude", multiple=True, help="Camera label to leave out (repeatable).")
 @click.option("--name", default=None, help="Name of the new skeleton. Default: '<subject> body <trial>'.")
 @click.option("--accept", is_flag=True, help="Store the result as accepted (as the window's Accept does).")
 @click.option("--dry-run", is_flag=True, help="Measure and print; store nothing.")
 @click.pass_obj
-def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_session, method, exclude, name, accept,
+def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_session, exclude, name, accept,
                        dry_run):
     """Measure body dimensions and the keypoint model of a subject on a calibration trial.
 
@@ -207,7 +204,7 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
         base_ref = base or person["default_skeleton_id"] or "Default male"
         base_id, base_name, base_yaml = _find_skeleton(session, registry, base_ref)
         skeleton = yaml.safe_load(base_yaml)
-        cal = bc.calibrate(skeleton, kp, cams, bundle=(method == "bundle"),
+        cal = bc.calibrate(skeleton, kp, cams,
                            up=np.array([0.0, 0.0, 1.0]) if tr["floor"] == 1 else None)
         defaults = cal.model.joint_lengths(np.ones(len(cal.model.dims)))
         dims = bc.dimension_rows(cal, defaults)
@@ -216,24 +213,21 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
             print_table(dims, list(dims[0]), json_mode=False)
             worst = sorted(kps, key=lambda r: -(r["worst_bin_spread_mm"] or 0))[:5]
             click.echo("\nkeypoints with the largest view spread:")
-            print_table(worst, ["keypoint", "parent_joint", "offset_change_mm", "worst_bin", "worst_bin_spread_mm",
+            print_table(worst, ["keypoint", "parent_joint", "worst_bin", "worst_bin_spread_mm",
                                 "worst_bin_shift_mm"], json_mode=False)
-        result = {"skeleton_id": None, "calibration_id": None, "base_skeleton_id": base_id, "method": method,
+        result = {"skeleton_id": None, "calibration_id": None, "base_skeleton_id": base_id, "method": "median",
                   "trial_id": trial_id, "subject_id": person["id"], **common,
                   "up": [round(float(v), 3) for v in cal.up], "up_from": "floor" if tr["floor"] == 1 else "person"}
-        if cal.bundle:
-            result["bundle"] = {"frames": cal.bundle.frames, "observations": cal.bundle.observations,
-                                "evaluations": cal.bundle.nfev, "status": cal.bundle.status}
         if not dry_run:
             label = name or f"{person['name']} body {tr['name']}"
-            out_yaml = bc.calibrated_skeleton(skeleton, cal.model, cal.scales, cal.moffset, label)
+            out_yaml = bc.calibrated_skeleton(skeleton, cal.model, cal.scales, label)
             # The new skeleton's parent is the base, in both databases.
             _copy_skeleton_chain(session, registry, base_id)
             _copy_skeleton_chain(registry, session, base_id)
             new_id = import_skeleton_str(
                 registry, out_yaml, name=label, parent_id=base_id, person_label=person["name"],
                 source="subject calibration",
-                notes=f"{method} on trial {trial_id} ({t0:.1f}-{t1:.1f} s), sequence {seq['id']}")
+                notes=f"median on trial {trial_id} ({t0:.1f}-{t1:.1f} s), sequence {seq['id']}")
             registry.commit()
             _copy_skeleton_chain(registry, session, new_id)
             session.commit()

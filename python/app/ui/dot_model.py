@@ -30,6 +30,9 @@ REVIEW, RUN, TRUTH = "review", "run", "truth"
 REVIEW_NAME = "Proposals and decisions"
 NOT_RECORDED = "not recorded by this run"
 NOT_IN_TRUTH = "not in this truth set"
+# A run's slot for a tracklet counts from this share of the tracklet's recorded steps: a slot given on a few
+# steps is a passing match, not what the run takes the dot to be.
+MIN_ASSIGNED_SHARE = 0.10
 SUPPORT_TEXT = {"corroborated": "another camera agrees", "conflict": "another camera disagrees",
                 "alone": "no other camera to compare"}
 
@@ -94,6 +97,9 @@ class TrackletView:
             keys: dict = {}                                      # a run names few markers many thousand times
             for (label, tracklet), rows in found.assigned().items():
                 if (cam := camera_of.get(label)) is None:
+                    continue
+                steps = len({r[4] for r in found.rows[label, tracklet]})          # one step may serve two subjects
+                if len(rows) < MIN_ASSIGNED_SHARE * steps:
                     continue
                 out = self._run[cam, tracklet] = []
                 for frame, marker, subject in rows:

@@ -120,7 +120,8 @@ the hover texts say. It is the only such choice:
 
 * **Proposals and decisions** (the default): your decisions, and the proposals where you have made none.
 * **Tracking run …**: what that run did with each dot. A tracklet the run never assigned has no slot here, even where
-  there is a proposal for it. A run made without dot explanations is *not recorded by this run*.
+  there is a proposal for it, and so has one the run assigned on fewer than 10 % of its steps (the box and the hover
+  text give the share). A run made without dot explanations is *not recorded by this run*.
 * **Truth set …**: the labels frozen in that set. Outside what it covers a tracklet is *not in this truth set*.
 
 Every slot is written with a letter saying where it comes from: **D** detection only (no slot), **P** proposal,

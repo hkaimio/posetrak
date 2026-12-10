@@ -186,6 +186,7 @@ class MainWindow(QMainWindow):
         self._tree.tracking_run_selected.connect(self._show_tracking_run)
         self._tree.calibrate_requested.connect(lambda seq: self._marker_job(seq, "calibrate"))
         self._tree.mask_from_pose_requested.connect(lambda seq: self._marker_job(seq, "mask"))
+        self._tree.subject_calibration_requested.connect(self._calibrate_subject)
         self._tree.selection_changed.connect(self._save_tree_selection)
         self._tree.selection_lost.connect(self._close_content)
         self._tree_search = QLineEdit()
@@ -581,6 +582,22 @@ class MainWindow(QMainWindow):
         dlg = opener(self._session_conn, capture_id, self, subject_id=subject_id, trial_id=trial_id)
         if dlg is not None:
             dlg.job_finished.connect(lambda _result: self.reload_tree())
+
+    def _calibrate_subject(self, trial_id: str, sequence_id: str):
+        """Open the Subject calibration window for a calibration trial or for the person of a sequence."""
+        from app.ui.subject_calibration_window import SubjectCalibrationWindow
+        person_id = None
+        if sequence_id:
+            row = self._session_conn.execute(
+                "SELECT capture_person_id FROM sequence_persons WHERE sequence_id = ? "
+                "AND capture_person_id IS NOT NULL ORDER BY person_id LIMIT 1", (sequence_id,)).fetchone()
+            person_id = row and row[0]
+        window = SubjectCalibrationWindow(
+            self._session_conn, str(self._session_path), self._registry_conn, trial_id=trial_id or None,
+            person_id=person_id, other_sessions=tuple(self._recent), parent=self)
+        window.data_changed.connect(self.reload_tree)
+        window.show()
+        return window
 
     def _show_detection_run(self, run_id: str) -> None:
         from app.ui.content_panels import StandaloneRunPanel

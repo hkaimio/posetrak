@@ -76,6 +76,7 @@ from posetrak.db.trial_sync import (
     sequence_run_info,
 )
 from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
+from posetrak.subject.calibrations import calibration_in_use
 from posetrak.tracker.runner import MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
 from posetrak.tracker.runner import binary_build_type, binary_problem, describe_version, is_debug_build
 from posetrak.tracker.runner import known_binaries, newest_binary
@@ -2073,9 +2074,15 @@ class RunTrackerWidget(QWidget):
         ran_at = None
         if last is not None:
             ran_at = datetime.fromisoformat(last["ran_at"].replace("Z", "+00:00")).astimezone()
+        # A person of a capture added after the calibration has no default yet.
+        calibration = None
+        if default_id is None and person_id is not None:
+            calibration = calibration_in_use(self._conn, person_id)
+            default_id = calibration and calibration["skeleton_id"]
         if default_id is not None and combo.findData(default_id) > 0:
             index = combo.findData(default_id)
-            source = "the person's default skeleton"
+            source = (f"the skeleton calibrated on trial {calibration['trial_name']}" if calibration
+                      else "the person's default skeleton")
             if last is not None and last["skeleton_id"] != default_id:
                 used = dict(self._all_skeletons).get(last["skeleton_id"], "another one")
                 source += f"; the last tracking run, {ran_at:%Y-%m-%d %H:%M}, used {used}"

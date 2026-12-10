@@ -23,7 +23,9 @@ from posetrak.tracker.explain import not_recorded
 NOT_RECORDED = not_recorded("dots")
 NEVER_OFFERED = "the run never offered this tracklet to its dot assignment"
 DEFAULT_GATE = 9.21                    # the tracker's assignment gate where a configuration names none
-MODIFIER_TEXT = {"segmentation_mask": "mask"}
+MODIFIER_TEXT = {"segmentation_mask": "mask", "tracklet_assignment": "its decision or proposal",
+                 "candidate_ownership": "dot ownership", "keypoint_class": "keypoint type",
+                 "reacquisition_gate": "reacquisition check", "cross_view_corroboration": "other cameras"}
 
 OUTCOME_TEXT = {
     "assigned": "assigned",
@@ -122,7 +124,9 @@ def runs_of(conn: sqlite3.Connection, detection_run_id: str, trial_id: str,
             " ORDER BY r.ran_at DESC", (detection_run_id,)):
         if (trial is None or trial == trial_id) and (subject is None or subject in subjects):
             out[run_id] = name or f"of {_local(ran_at)}"
-    return list(out.items())
+    names = list(out.values())
+    return [(run_id, name if names.count(name) == 1 else f"{name} ({run_id[:4]})")
+            for run_id, name in out.items()]
 
 
 def _local(utc: str) -> str:

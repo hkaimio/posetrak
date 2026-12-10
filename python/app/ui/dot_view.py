@@ -1199,11 +1199,18 @@ class DotView(QWidget):
         run = {}
         if isinstance(self.run_outcomes, dot_outcomes.RunOutcomes):
             camera_of = {self.data.labels.get(c, c): c for c in self.data.tracklets}
+            keys: dict = {}  # a run names few markers many thousand times
+
+            def key(cam, tracklet, marker, subject):
+                if (subject, marker) not in keys:
+                    keys[subject, marker] = self.data._edit_in(
+                        Edit(cam, tracklet, "assign", marker, subject_id=subject)).slot
+                return keys[subject, marker]
+
             for (label, tracklet), found in self.run_outcomes.assigned().items():
                 if (cam := camera_of.get(label)) is not None:
-                    run[cam, tracklet] = [
-                        (frame, self.data._edit_in(Edit(cam, tracklet, "assign", marker, subject_id=subject)).slot)
-                        for frame, marker, subject in found]
+                    run[cam, tracklet] = [(frame, key(cam, tracklet, marker, subject))
+                                          for frame, marker, subject in found]
         self.sheet.run = run
         self.sheet.refresh()
         self._refresh_selected_box()

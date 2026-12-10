@@ -477,9 +477,11 @@ def test_the_host_follows_the_dot_view_playhead_and_the_dot_view_starts_where_th
     try:
         assert switch.show_dots(True)
         assert abs(switch.view.sheet.playhead - 1.5) < 1e-9          # starts where the host's frame was
+        assert switch.view.showing.parentWidget() is switch          # "Showing" is in the bar above the view
         switch.view.step(5)
         assert heard and heard[-1] == switch.view.sheet.playhead      # the host's panels follow the playhead
         switch.show_dots(False)
+        assert switch.view.showing.isHidden()
         assert own.sought == switch.view.sheet.playhead and heard[-1] == own.sought
     finally:
         switch.view.confirm_close = lambda: True
@@ -733,7 +735,15 @@ def test_predicted_places_can_be_hidden_and_the_choice_is_remembered(view):
     assert _drawn(view, "a", 250)[1] == {"p"}
 
 
-def test_a_tracking_run_shows_what_it_assigned_and_the_box_says_why(view):
+def _choose(view, name, source):
+    """Pick a source in "Showing" without the thread that reads a run."""
+    view.showing_box.blockSignals(True)
+    view.showing_box.addItem(name, source)
+    view.showing_box.setCurrentIndex(view.showing_box.count() - 1)
+    view.showing_box.blockSignals(False)
+
+
+def test_a_tracking_run_shows_what_it_assigned_and_where_a_decision_differs(view):
     from app.ui.dot_timeline import DISAGREE_COLOUR, RUN_COLOUR
     from posetrak.markers.dot_outcomes import RunOutcomes
 
@@ -741,34 +751,119 @@ def test_a_tracking_run_shows_what_it_assigned_and_the_box_says_why(view):
     cam = view.camera
     agreed, unnamed = view.data.tracklets[cam][1], view.data.tracklets[cam][2]
     unnamed.proposal = dataclasses.replace(unnamed.proposal, slot=None, confidence="none")
+    view.data.decide(agreed, (0, 99), "assign", "p")                 # the person says p, the run says q
     label = view.data.labels.get(cam, cam)
-    rows = {(label, 1): [("assigned", 1, 1.0, "", f, 0) for f in range(100)],       # 1 is q; proposed p
-            (label, 2): [("assigned", 0, 1.0, "", f, 0) for f in range(100)]}       # p; no proposal
+    rows = {(label, 1): [("assigned", 1, 1.0, "", f, 0) for f in range(100)],
+            (label, 2): [("assigned", 0, 1.0, "", f, 0) for f in range(10, 100)]}
     view.sheet.collapsed.clear()
-    view.source_box.addItem("Tracking run mine", "r")
-    view.source_box.blockSignals(True)
-    view.source_box.setCurrentIndex(1)
-    view.source_box.blockSignals(False)
+    _choose(view, "Tracking run mine", ("run", "r"))
     view.run_outcomes = RunOutcomes(["p", "q"], rows, {0: None}, {0: 9.21}, True)
-    view._show_run()
+    view._show_source()
 
-    assert view.sheet.run_only(unnamed, 0, 99, None) == "p"
-    assert view.sheet._lane_of[2, 0][0] == "p"                      # on the row of the run's slot
+    assert view.sheet._lane_of[2, 0][0] == "p" and view.sheet._lane_of[1, 0][0] == "q"
+    view.go_to(agreed, (0, 99), at_frame=5)
     view.sheet.resize(900, 600)
     image = view.sheet.grab().toImage()
     seen = {image.pixelColor(x, y).name() for x in range(image.width()) for y in range(image.height())}
     assert RUN_COLOUR in seen and DISAGREE_COLOUR in seen
-    # the cameras show what the sheet shows: the run's slot where the review has none, and where it differs
-    assert view.sheet.run_at(unnamed, 5) == ("p", None) and view.sheet.run_at(agreed, 5) == (None, "q")
-    assert view.sheet.source_label == "Source: proposals + tracking run"
-    view.go_to(agreed, (0, 99))
+    _drawn(view, cam, 5)
+    assert view.frame.panes[cam].drawn[1] == ("R q", "H p") and view.frame.panes[cam].drawn[2] == ("R p", None)
+    assert view.sheet.drawn[1, 0].startswith("R")
+    assert view.sheet.source_label == "Showing: Tracking run mine"
+    view.go_to(agreed, (0, 99), at_frame=5)
     said = view.selected_box.text()
-    assert "Proposal: p (high)" in said and "Tracking run mine: assigned 100 %" in said
+    assert "R: q · H: p" in said and "R: assigned 100 %" in said and "H: decided p" in said and "P: p (high)" in said
+    assert not view.empties_box.isEnabled() and _drawn(view, "a", 250)[1] == set()
 
     view.run_outcomes = RunOutcomes(["p", "q"], {}, {}, {}, False)
-    view._show_run()
-    assert "did not record" in view.selected_box.text() and "--" not in view.selected_box.text()
-    view.source_box.setCurrentIndex(0)
-    assert view.sheet.run == {} and "Tracking run" not in view.selected_box.text()
-    assert view.sheet.run_at(unnamed, 5) == (None, None)
-    assert view.selected_box.text().startswith("Source: proposals\n")
+    view._show_source()
+    _drawn(view, cam, 5)
+    assert view.frame.panes[cam].drawn[1] == ("D no slot", None)      # never the proposal in its place
+    assert "not recorded by this run" in view.selected_box.text() and view.sheet.model.unavailable
+    view.showing_box.setCurrentIndex(0)
+    _drawn(view, cam, 5)
+    assert view.frame.panes[cam].drawn[1] == ("H p", None) and view.frame.panes[cam].drawn[2] == ("D no slot", None)
+    assert view.selected_box.text().startswith("Showing: Proposals and decisions\n")
+    assert view.empties_box.isEnabled()
+
+
+class Many(Data):
+    """Eight tracklets per camera, so that twenty can be sampled."""
+
+    def __init__(self):
+        super().__init__()
+        self.tracklets = {c: {i: Tracklet(c, i, 100 * (i - 1), 100 * i - 1,
+                                          dots(c, TRUE["p" if i % 2 else "q"], 100 * (i - 1), 100 * i - 1),
+                                          Proposal(c, i, 100 * (i - 1), 100 * i - 1, "p" if i % 2 else "q", 1.0, 5.0,
+                                                   "corroborated", "high")) for i in range(1, 9)} for c in STATES}
+
+
+def test_every_view_says_the_same_of_twenty_tracklets_for_every_source(app, monkeypatch):  # noqa: F811
+    from posetrak.markers.dot_outcomes import RunOutcomes
+
+    monkeypatch.setattr(dot_view, "FrameService", Frames)
+    data = Many()
+    view = dot_view.DotView(data)
+    view.resize(1500, 900)
+    view.show()
+    _wait_refit(view)
+    sample = [(c, i) for c in STATES for i in range(1, 9)][:20]
+    assert len(sample) == 20
+    rows = {}
+    for n, (cam, i) in enumerate(sample):
+        t = data.tracklets[cam][i]
+        if n % 3 == 0:                                    # decided; the run and the truth set may say otherwise
+            data.decide(t, (t.first_frame, t.last_frame), "assign", "q")
+        if n % 4:                                          # the run: p or q, or nothing for every fourth
+            rows[cam, i] = [("assigned", n % 2, 1.0, "", f, 0) for f in range(t.first_frame, t.last_frame + 1)]
+    conn = data.conn
+    conn.execute("INSERT INTO dot_truth_sets (id, trial_id, detection_run_id, name, time_start_s, time_end_s)"
+                 " VALUES ('s', 't', 'd', 'mine', 0, 99)")
+    for n, (cam, i) in enumerate(sample):
+        if n % 5:
+            t = data.tracklets[cam][i]
+            conn.execute("INSERT INTO dot_truth_segments (truth_id, camera_instance_id, tracklet_id, first_frame,"
+                         " last_frame, label_kind, subject_id, slot_name, method) VALUES ('s', ?, ?, ?, ?, ?, ?, ?, 'one')",
+                         (cam, i, t.first_frame, t.last_frame, "slot" if n % 7 else "not_a_marker",
+                          None, "p" if n % 7 else None))
+    view.sheet.collapsed.clear()
+    view.sheet.resize(1500, 900)
+
+    def run():
+        _choose(view, "Tracking run mine", ("run", "r"))
+        view.run_outcomes = RunOutcomes(["p", "q"], rows, {0: None}, {0: 9.21}, True)
+        view._show_source()
+
+    def truth_set():
+        view.showing_box.fill()
+        view.showing_box.setCurrentIndex(view.showing_box.findText("Truth set mine"))
+
+    def review():
+        view.showing_box.setCurrentIndex(0)
+
+    for choose, marks in ((review, "HPD"), (run, "RD"), (truth_set, "TD")):
+        choose()
+        seen = set()
+        for cam, i in sample:
+            t = data.tracklets[cam][i]
+            frame = t.first_frame + 40
+            view.camera_box.setCurrentIndex(view.camera_box.findData(cam))
+            view.go_to(t, (t.first_frame, t.last_frame), at_frame=frame)
+            view.sheet.repaint()
+            _drawn_pane = view.frame.panes[cam]
+            _drawn_pane.repaint()
+            model = view.sheet.model
+            seg = model.at(t, frame)
+            seen.add(seg.mark)
+            assert _drawn_pane.drawn[i] == (seg.label, seg.human_label)                       # ring
+            row = view.sheet._lane_of[i, seg.first][0]                                          # lane
+            assert row == (seg.slot if seg.slot in ("p", "q") else row)
+            assert seg.slot in ("p", "q") or row not in ("p", "q")
+            assert view.sheet.drawn[i, seg.first].startswith(seg.mark)
+            headline = model.headline(t, frame)
+            assert headline in view.selected_box.text().splitlines()                            # panel
+            rect = next(r for r, x, _ in view.sheet._hits if x is t)
+            assert headline == view.sheet.tip(t, rect.center().toPoint())[0]                    # hover
+        assert seen <= set(marks) and len(seen) > 1
+    view.confirm_close = lambda: True
+    view.close()

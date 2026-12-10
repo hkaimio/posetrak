@@ -113,6 +113,25 @@ on the dragged range (else the run's), the playhead and the large camera; from a
   carried, joined, divided or lost, and the decisions that are lost or joined; **Carry decisions** stores them. Nothing is
   stored before that. The new run's candidates are matched to the decided ones by position (within 3 px, same camera and frame).
 
+## Showing: one source for every view
+
+**Showing**, in the bar above the dot view, chooses what the camera views, the dope sheet, the box under the view and
+the hover texts say. It is the only such choice:
+
+* **Proposals and decisions** (the default): your decisions, and the proposals where you have made none.
+* **Tracking run …**: what that run did with each dot. A tracklet the run never assigned has no slot here, even where
+  there is a proposal for it. A run made without dot explanations is *not recorded by this run*.
+* **Truth set …**: the labels frozen in that set. Outside what it covers a tracklet is *not in this truth set*.
+
+Every slot is written with a letter saying where it comes from: **D** detection only (no slot), **P** proposal,
+**H** your decision, **R** tracking run, **T** frozen truth. Bars of **H**, **R** and **T** are filled (blue, purple,
+pink); a **P** or **D** bar is an outline in the colour of its confidence. Where the chosen run or truth set and your
+decision differ, the bar has a magenta stripe, the dot has a second, dashed ring labelled **H** with your slot, and
+the box names both, for example `R: elbow_med_L · H: shoulder_L`. Hovering a dot or a bar shows the lines of the box.
+
+With a run or truth set chosen you can still decide; the predicted places and the marks of the review (check letters,
+changed proposals, duplicate slots on a run) are shown for proposals and decisions only.
+
 ## The View row of the dot view
 
 * **Layout** puts the dope sheet to the left of the cameras (the default), below them, or in a window of its

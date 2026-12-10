@@ -46,6 +46,8 @@ def rig(tmp_path, monkeypatch):
         request = prepared["request"]
         result["request_sha256"] = fingerprint(request)
         result["emission_group_id"] = request["emission_group_id"]
+        # A decoder reports the options it ran with.
+        result["options"].update(request["options"])
         result["videos"] = [
             dict(v, camera_model=camera_model(rv["camera_model"]))
             for v, rv in zip(result["videos"], request["videos"])
@@ -70,6 +72,7 @@ def rig(tmp_path, monkeypatch):
         )
         proof["refit_result"]["request_sha256"] = result["request_sha256"]
         proof["refit_result"]["emission_group_id"] = result["emission_group_id"]
+        proof["refit_result"]["options"].update(request["options"])
         for v, rv in zip(proof["refit_result"]["videos"], request["videos"]):
             v["camera_model"] = camera_model(rv["camera_model"])
         output = folder / "bundle"

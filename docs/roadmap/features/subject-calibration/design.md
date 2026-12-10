@@ -10,7 +10,7 @@ numbers are in the appendix.
 ## 0. In short
 
 - A session gets a **calibration trial** per subject (or one shared by several): T-pose, a slow full
-  turn, knee bends, arm and elbow movement, 30-40 s, every camera seeing the whole body; roll-down,
+  turn, full squats, arm and elbow movement, 30-40 s, every camera seeing the whole body; roll-down,
   head and trunk turns and kicks are optional parts that refine the spine, neck and hip. The
   application checks the trial before anything is fitted and says what is missing.
 - A subject who already has a calibrated skeleton (from this or an earlier session) can **use it
@@ -22,13 +22,16 @@ numbers are in the appendix.
 - **A keypoint is an observation of a point near a joint, not the joint.** Even the SOMA-77
   joint-centre model moves 20-70 mm with the view direction (within one camera, so not a calibration
   error) and the distance between two keypoints changes 10-30 mm with the joint angle. Each keypoint
-  therefore gets an offset in its bone's frame, fitted with the dimensions, and a spread by view
-  direction, measured on the trial and given to the tracker as its noise.
+  therefore keeps the pose model's offset in its bone's frame and gets a shift and a spread by view
+  direction, measured on the trial; the spread is given to the tracker as its noise.
 - **Markers second, on the calibrated body.** Dot placements are fitted on a pose computed from the
   trial's triangulated keypoints with the calibrated dimensions (again no UKF run), reviewed only
   where the fit is unsure, and refitted.
-- **Joint fit (bundle adjustment): only with a robust loss, and as a refinement after the staged fit.**
-  On real data a least-squares joint fit diverged even without injected errors (held-out error 42 px
+- **No markerless bundle adjustment of the body.** Keypoints alone do not determine how a length is
+  split between a bone and the offsets of its keypoints: on real data 5 % swapped left/right labels, or
+  one camera fewer, move joint lengths by 50 mm or more, while the medians move a few mm (3.2).
+- **Joint fit with markers only, with a robust loss, as a refinement after the staged fit.** Dots fix
+  the segment frames, which is what makes the split determined. On real data a least-squares joint fit diverged even without injected errors (held-out error 42 px
   against 8-9 px staged). With a Cauchy loss it is as robust as the staged fit against 5-15 %
   swapped or shifted dots and left/right keypoint swaps, and about 15-20 % better on clean data
   (7.0 against 8.4 px), but wrong dot labels move its bone lengths by up to 11 mm, which the staged fit
@@ -142,7 +145,7 @@ Contents, extending the routine of `capture-protocol.md` (T-pose, slow turn) wit
 |---|---|---|---|
 | T-pose | 3 s | start pose, arm lengths, a frame where every marker is seen | arms above 70° from hanging for 2 s or more |
 | Slow full turn, arms a little out | 10 s | every keypoint and marker seen from every side: separates view-dependent keypoint offsets from camera error (A.2) | the body's heading covers all eight 45° sectors, at least 0.5 s each |
-| Three slow knee bends | 6 s | knee and hip joint centres and the along-bone keypoint offsets of the leg; without bending these cannot be separated from the bone lengths | knee angle below 120° in at least two bends |
+| Three slow full squats | 6 s | the view and pose dependence of the knee and hip keypoints; for the markers, knee and hip joint centres and the along-bone dot offsets, which cannot be separated from the bone lengths without bending | both knees below 120° in at least two bends |
 | Arm circles, elbow bends | 6 s | shoulder and elbow centres, forearm twist | elbow angle range over 60°, shoulder elevation range over 90° |
 | Trunk bend and twist | 4 s | spine and pelvis keypoints | trunk flexion over 30° |
 | (Hands: fists, spread fingers) | 4 s | finger lengths, when hands are tracked | hand keypoints seen by 3 cameras |
@@ -154,9 +157,9 @@ base skeleton's value and the result says so.
 
 | Optional part | Time | Improves | Found when |
 |---|---|---|---|
-| Roll down and up, vertebra by vertebra | 6 s | spine segment lengths and the spine keypoints' offsets along and across the back, which a trunk bend of 30° leaves to their priors; the pelvis tilt range | trunk flexion over 70° with the knees straight |
-| Head and upper-body turns, left and right | 4 s | neck length and the head and neck keypoints' offsets (nose, ears, eyes against the head joint); the shoulder keypoints' offsets across the trunk, which a turn of the whole body does not separate from the view | neck rotation over 60° and trunk-to-pelvis rotation over 30° each way |
-| Kicks forward, back and to the side, each leg | 6 s | the hip joint centres in all three directions (knee bends move the femur in one plane only), so the hip keypoints' lateral and forward offsets and the pelvis width; the femur's along-bone offset at large hip angles | hip flexion over 60°, extension over 15° and abduction over 30° |
+| Roll down and up, vertebra by vertebra | 6 s | the spine keypoints' pose dependence and the pelvis tilt range; with markers, the spine segment lengths, which a trunk bend of 30° barely fixes | trunk flexion over 70° with the knees straight |
+| Head and upper-body turns, left and right | 4 s | the view and pose dependence of the head, neck and shoulder keypoints, which a turn of the whole body does not separate from the view | neck rotation over 60° and trunk-to-pelvis rotation over 30° each way |
+| Kicks forward, back and to the side, each leg | 6 s | the hip keypoints' view and pose dependence in all three directions (knee bends move the femur in one plane only); with markers, the hip joint centres and the pelvis width | hip flexion over 60°, extension over 15° and abduction over 30° |
 
 The check also counts, per camera, the share of trial frames where the whole person is detected, and
 per keypoint the share of frames with three cameras or more. Thresholds are shown with the values, so
@@ -164,8 +167,8 @@ a user can judge a near miss.
 
 Evidence (A.1, A.2): trial 1 of capture-025, used as the calibration trial so far, has the person
 facing one sector for 77 % of the time and the knee between 167° and 174° throughout. With it, the
-view dependence of a keypoint cannot be told from a camera's own error, and the along-bone offsets of
-the knee keypoint cannot be told from the femur length. Trial 2 of the same capture (turns, knee bends
+view dependence of a keypoint cannot be told from a camera's own error, and a dot offset along the
+thigh cannot be told from the femur length. Trial 2 of the same capture (turns, knee bends
 to 122°) separates both.
 
 ### 3.2 Body: dimensions and keypoint model (markerless)
@@ -182,16 +185,22 @@ given swapped left/right leg keypoints, the median lengths moved at most 3 mm, t
 48 mm (A.3). Where a tracking run of the trial exists, its inlier flags can still be used as an extra
 filter (the scaling dialog's method), but the flow does not wait for one.
 
-**Dimensions and keypoint offsets.** First the median distance between keypoint pairs (femur, shin,
-upper arm, forearm, shoulder and hip width), which is what the scaling dialog shows today. These are
-distances between keypoints, not between joints: on trial 1 the SOMA-77 femur is 396 mm and shin
-398 mm against the skeleton's joint-to-joint 436/438 mm, partly because the skeleton's nominal SOMA
-offsets put the ankle keypoint 10 cm from the ankle joint. Then a markerless bundle adjustment over a
-subsample of frames (every 4th frame): per-frame poses, bone lengths and per-keypoint offsets in their
-bones' frames, on the 2D keypoints, with a Cauchy loss and priors on the offsets from the pose model's
-nominal offsets (`catalog/pose-models/soma77.marker-offsets.yaml`). The along-bone component of an
-offset is only fitted where the trial bends the joint (3.1); elsewhere it keeps its prior and the
-result says so. The staged medians start it, which is what made the joint fits in A.3 converge.
+**Dimensions.** The median distance between keypoint pairs (femur, shin, upper arm, forearm, shoulder
+and hip width, torso, neck and head), which is what the scaling dialog shows today. These are distances
+between keypoints, not between joints: on trial 1 the SOMA-77 femur is 396 mm and shin 398 mm against the
+skeleton's joint-to-joint 436/438 mm, partly because the skeleton's nominal SOMA offsets put the ankle
+keypoint 10 cm from the ankle joint. Each median is turned into a joint length by scaling the base
+skeleton until its rest pose, with the pose model's nominal keypoint offsets
+(`catalog/pose-models/soma77.marker-offsets.yaml`), has that keypoint distance.
+
+**No markerless bundle adjustment.** A fit of per-frame poses, bone lengths and per-keypoint offsets to the
+2D keypoints, with a Cauchy loss and priors on the offsets, recovers a synthetic skeleton within 2.3 mm,
+but not a real one. On a 53 s trial its joint lengths differ from the medians' by -14 to +57 mm, and
+against its own clean result they move 58 mm with 5 % of camera frames given swapped left/right keypoints,
+7-43 mm with one camera left out and up to 86 mm on 10 s of the trial (medians: 1.3 mm, 2-7 mm and 8 mm).
+The keypoints move 20-70 mm with the view, so the split between a bone length and the offsets of its
+keypoints follows the noise. A joint refinement is only used with markers (3.3), where dots fix the
+segment frames.
 
 **Keypoint spread.** Leave-one-camera-out residuals of each keypoint, written in the body frame and
 binned by the camera's azimuth around the person (8 bins), give a per-keypoint, per-bin systematic
@@ -204,10 +213,17 @@ subtract the bin's shift). Pose dependence (A.2: upper arm 268-296 mm across elb
 how markers give the ground truth to learn it, is open question 1 (7).
 
 **Result.** A subject skeleton: the base skeleton with the fitted dimensions (the dimensions layer of
-the composed skeleton) and the fitted keypoint offsets (the pose model's marker set layer), plus the
-noise model, stored with what it was fitted on (proposed schema, 6). Shown: per dimension the value,
-the spread over 5 s chunks, left/right difference, default and change; per keypoint the offset and
-the worst view bin.
+the composed skeleton), its keypoint offsets unchanged, plus the noise model, stored with what it was
+fitted on (proposed schema, 8). Shown: per dimension the value, the spread over 5 s chunks, the
+uncertainty of the median, left/right difference, default and change; per keypoint the offset and the
+worst view bin.
+
+**Which dimensions are unstable.** The uncertainty of a dimension is the 95 % half-width of its median,
+2 x 1.25 x sd / sqrt(n) over the medians of the n 5 s chunks. It is flagged above 15 mm, or when fewer
+than 4 chunks (20 s) exist, or when the two sides differ by more than 3 %. The range of the chunk medians
+is not used: it is the extreme of a dozen values of ordinary pose and view noise, 10-51 mm on two 53-60 s
+trials where the half-width is 2-10 mm. Neither sees an error that is constant over a trial; two trials of
+one person differ by up to 23 mm in a keypoint distance.
 
 **Calibration pose.** For steps 3 and 4, a pose per frame of the trial with the calibrated skeleton:
 per-frame inverse kinematics on the triangulated keypoints (the tracker's initialiser already does
@@ -215,6 +231,9 @@ triangulation and IK), smoothed. This replaces the markerless tracking run that 
 masks from pose and proposals need today. A tracking run can still be chosen instead.
 
 ### 3.3 Markers: staged fit, then a robust joint refinement
+
+The joint refinement exists for markers only: dots fix the segment frames, so lengths and offsets are
+determined, which keypoints alone do not do (3.2).
 
 A.3 compares, on 10 s of trial 2 with frozen human dot labels (18 leg and pelvis slots, 167 tracklets,
 a third held out):
@@ -329,7 +348,7 @@ Design:
 |---|---|---|
 | Trial lacks a part (no turn, no knee bend) | Step 1: the part in red with the measured value ("heading: 3 of 8 sectors") | Mark another trial, record again, or go on: step 2 keeps the affected offsets at their defaults and says so |
 | A camera sees the person in few frames | Step 1: camera row in amber with the share | Exclude the camera for calibration (a tick box), or go on |
-| A dimension is unstable | Step 2: spread over 5 s chunks above 15 mm, or left/right differing over 3 %, marked; chart opens on that bone | Accept, use the left/right mean, or type a value |
+| A dimension is unstable | Step 2: median uncertain by more than 15 mm (3.2), or left/right differing over 3 %, marked; chart opens on that bone | Accept, use the left/right mean, or type a value |
 | Keypoints of one view are off (a camera's calibration) | Step 2: one camera's residual in every azimuth bin over twice the others' | Recalibrate extrinsics; the keypoint model would otherwise learn the camera's error |
 | A slot seen by fewer than two cameras | Step 4: slot marked "unverified", kept at its catalog place | Add a decision in another camera, or leave it |
 | A slot's held-out error out of line | Step 4: per-slot score in red, with its folds | Open its tracklets in the dot view (Showing: Calibration), look for a swapped label |
@@ -350,21 +369,29 @@ Open:
    trial. One subject in one session gives that subject's curve; learnt over several marker sessions
    and subjects it becomes a property of the detector, stored with the pose model (beside its
    nominal offsets) and used in markerless sessions too, with the per-subject fit adjusting only its
-   constant part. The same data measures the view-bin shift of question 2.
-2. **Using the view bin's shift, not only its spread.** Subtracting the systematic shift corrects the
+   constant part. The same data measures the view-bin shift of question 3.
+2. **Shoulder width and upper arm from keypoints.** The median is turned into a joint length in the base
+   skeleton's rest pose (arms out), where the nominal arm keypoint (`LeftArm` on `upper_arm.L`, 41 mm
+   along the upper arm from the shoulder joint) shortens the keypoint shoulder width by 82 mm; with the
+   arms down by about 50 mm. A trial spent mostly with the arms down therefore gives a shoulder joint
+   width some 3 cm too wide (446 mm against about 414) and an upper arm about 2 cm off. Converting in the
+   trial's own poses was tried and moved two trials of one person up to 46 mm apart, so the rest pose is
+   kept. The shoulder joint centre comes from a functional fit (arm circles, dots) in card 6; a tape
+   measure of biacromial width would check it.
+3. **Using the view bin's shift, not only its spread.** Subtracting the systematic shift corrects the
    detector, but it is learnt on one subject in one session. Recommended: spread only at first; the
    shift, like the pose-dependent offset, once it is learnt over several marker sessions.
 
 Decided:
 
-3. **One calibration trial for several subjects** is allowed; each subject's steps run separately on
+4. **One calibration trial for several subjects** is allowed; each subject's steps run separately on
    the same trial (2, the calibration role).
-4. **A calibrated skeleton from an earlier session of the same person** can be used in step 2
+5. **A calibrated skeleton from an earlier session of the same person** can be used in step 2
    instead of measuring (2): dimensions and keypoint model are reused; dot placements are not
    (markers are re-attached), so steps 3-4 run on the trial.
-5. **Step 2 does not refuse a trial that fails the check:** it warns and falls back to defaults for
+6. **Step 2 does not refuse a trial that fails the check:** it warns and falls back to defaults for
    what cannot be fitted.
-6. **Objects:** the same window hosts a rigid object's calibration (its marker body, `marker-body
+7. **Objects:** the same window hosts a rigid object's calibration (its marker body, `marker-body
    calibrate`) later, with steps 1, 3 and 4 only.
 
 ## 8. Proposed schema (not part of this design's changes)
@@ -397,12 +424,12 @@ Decided:
 | # | Card | Content | Size | Test on a real capture |
 |---|---|---|---|---|
 | 1 | Calibration trial | `trials.role` and what it drives (listing in Subject calibration, per (trial, subject) state, Run tracker preselection), New trial role choice, `subject check-trial` and step 1 table with the optional parts listed as found, check results stored per (trial, subject) | S | capture-025: trial 1 fails "turn" and "knee bend", trial 2 passes them; two subjects on one trial keep separate check results |
-| 2 | Body calibration library | triangulation and gate (vectorised), medians, markerless bundle adjustment with priors and Cauchy loss using the optional parts when present, keypoint spread by azimuth, `subject calibrate-body` (measure, or `--use <skeleton>` with the quick comparison), `subject_calibrations` and `subject_keypoint_models` | L | trial 2: lengths within 3 mm of the median method; 15 % injected L/R swaps move no length more than 3 mm; a 60 s trial in under 30 s; a skeleton used from another session reproduces its keypoint model |
+| 2 | Body calibration library | triangulation and gate (vectorised), medians, keypoint spread by azimuth, `subject calibrate-body` (measure, or `--use <skeleton>` with the quick comparison), `subject_calibrations` and `subject_keypoint_models` | L | 15 % injected L/R swaps move no length more than 3 mm; a 60 s trial in under 30 s; a skeleton used from another session reproduces its keypoint model |
 | 3 | Calibration pose | per-frame IK on triangulated keypoints with the calibrated skeleton, smoothed; usable wherever a pose run is asked for (calibrate, propose, mask from pose) | M | trial 1: calibrate markers on it gives the slots of the tracking-run route within 2 cm |
 | 4 | Subject calibration window, markerless | stepper per (trial, subject), steps 1-2 with "Measure" and "Use <skeleton>", the use question; scaling dialog charts moved in; skeleton overlay on the camera views from the calibration pose, with the viewer's existing projection overlays | L | user test: from a new trial to a tracking run with the subject's skeleton without the scaling dialog; a second session uses the first session's skeleton in one click |
 | 5 | Tracker noise model | per-keypoint, per-azimuth-bin noise from `subject_keypoint_models` (C++) | M | trial 2 tracked with and without: outlier share and residuals compared |
 | 6 | Markers in the window | steps 3-5 on the skeleton from step 2 (measured or used): dots preset to the trial, fit on the calibration pose, unsure list with reasons, background refit, cross-validated score per slot, dot slots in the camera overlay | L | trial 2 with frozen truth A: the fold score agrees with a held-out score within its spread |
-| 7 | Robust joint refinement | `subject refine`, change table, accept rules | M | A.3 reproduced through the library: Cauchy joint no worse than staged with 15 % swapped labels |
+| 7 | Robust joint refinement (markers only; the markerless body has none, 3.2) | `subject refine`, change table, accept rules | M | A.3 reproduced through the library: Cauchy joint no worse than staged with 15 % swapped labels |
 | 8 | One source of truth | Showing selector, per-tracklet view model, origin marks, hover text from the view model, leak fixed | M | every view agrees on 20 sampled tracklets for each source; a run's slot and a decision differing are shown in ring, lane and panel |
 | 9 | Clean-up and guide | "Check a take…" grouping of ranges, freeze, refit and scores; renames; user guide page "Calibrating a subject" with the protocol's required and optional parts | S | guide followed by a user on a new session |
 

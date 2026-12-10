@@ -67,14 +67,6 @@ def test_triangulate_drops_a_wrong_camera():
     assert np.isnan(robust_triangulate(xy[:, :2], np.ones((2, 2), bool), cams.P[:2], 50.0, min_cameras=3)).all()
 
 
-def test_initial_poses_follow_the_keypoints():
-    skel, model, kp, cams, X = _synthetic(np.ones(12), T=20, bend=0.3)
-    root, local = bc.initial_poses(model, X, model.offset, model.moffset)
-    x, R = model.fk(root, local, model.offset)
-    err = np.linalg.norm(model.marker_positions(x, R, model.moffset) - X, axis=-1)
-    assert np.median(err) < 0.03
-
-
 def test_medians_recover_limb_lengths_in_near_rest_poses():
     true = np.array([1.05, 0.95, 1.0, 1.1, 0.97, 1.0, 1.04, 1.0, 1.0, 1.0, 1.0, 1.0])
     skel, model, kp, cams, _ = _synthetic(true, bend=0.05)
@@ -82,18 +74,6 @@ def test_medians_recover_limb_lengths_in_near_rest_poses():
     got, want = cal.lengths(), model.joint_lengths(true)
     for d in model.dims[:8]:  # the limbs
         assert got[d.name] == pytest.approx(want[d.name], abs=0.004), d.name
-
-
-@pytest.mark.slow
-def test_bundle_adjustment_recovers_dimensions_from_bent_poses():
-    true = np.array([1.05, 0.95, 1.0, 1.1, 0.97, 1.0, 1.04, 1.0, 1.08, 0.95, 1.02, 1.0])
-    skel, model, kp, cams, _ = _synthetic(true, T=150, bend=0.6, noise_px=0.5)
-    cal = bc.calibrate(skel, kp, cams, bundle=True, with_keypoint_model=False,
-                       settings=bc.BundleSettings(max_frames=150, max_nfev=25))
-    got, want = cal.lengths(), model.joint_lengths(true)
-    for d in model.dims:
-        assert got[d.name] == pytest.approx(want[d.name], abs=0.005), d.name
-    assert np.abs(cal.moffset - model.moffset).max() < 0.01
 
 
 def test_keypoint_model_bins_by_view_and_writes_skeleton():
@@ -104,10 +84,30 @@ def test_keypoint_model_bins_by_view_and_writes_skeleton():
     hips = cal.keypoints[model.names.index("LeftLeg")]
     assert hips.parent_joint == "thigh.L"
     assert hips.count.sum() > 0 and np.nanmax(hips.spread) < 0.01  # noise of 1 px is a few mm
-    out = yaml.safe_load(bc.calibrated_skeleton(skel, cal.model, cal.scales * 1.1, cal.moffset, "test"))
+    out = yaml.safe_load(bc.calibrated_skeleton(skel, cal.model, cal.scales * 1.1, "test"))
     by = {j["name"]: j for j in out["joints"]}
     base = {j["name"]: j for j in skel["joints"]}
     assert np.allclose(np.array(by["shin.L"]["offset"]), 1.1 * cal.scales[0] * np.array(base["shin.L"]["offset"]))
     assert out["name"] == "test"
     rows = bc.dimension_rows(cal, cal.model.joint_lengths(np.ones(len(cal.model.dims))))
     assert rows[0]["dimension"] == "femur.L" and abs(rows[0]["change_mm"]) < 5
+
+
+def test_unstable_follows_the_uncertainty_of_the_median_not_the_chunk_range():
+    skel, model, kp, cams, X = _synthetic(np.ones(12), T=1800, bend=0.05)  # 60 s
+    cal = bc.calibrate(skel, kp, cams, with_keypoint_model=False)
+    lk = {n: i for i, n in enumerate(model.names)}
+    t = kp.times
+    # One 5 s chunk 40 mm off: a wide range, but the trial's median stays certain.
+    off = X.copy()
+    c = (t >= 10) & (t < 15)
+    off[c, lk["LeftHand"]] += (off[c, lk["LeftHand"]] - off[c, lk["LeftForeArm"]]) * 0.15
+    st = bc.median_dimensions(model, off, t)["forearm.L"]
+    assert st.chunk_spread > 0.015 and st.uncertainty < 0.015
+    # Half the trial 60 mm off: the median could be either value.
+    off = X.copy()
+    off[t >= 30, lk["LeftHand"]] += (off[t >= 30, lk["LeftHand"]] - off[t >= 30, lk["LeftForeArm"]]) * 0.25
+    assert bc.median_dimensions(model, off, t)["forearm.L"].uncertainty > 0.015
+    assert not any(r["unstable"] for r in bc.dimension_rows(cal, cal.lengths()))
+    short = bc.calibrate(skel, kp.subset(frames=slice(0, 450)), cams, with_keypoint_model=False)  # 15 s
+    assert all(r["unstable"] and r["uncertainty_mm"] is None for r in bc.dimension_rows(short, short.lengths()))

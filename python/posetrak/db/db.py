@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 28
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 100
+SESSION_SCHEMA_VERSION: Final[int] = 101
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1238,6 +1238,18 @@ def _migrate_session_v99_to_v100(conn: sqlite3.Connection) -> None:
     pin_trials_to_their_work(conn)
     _set_schema_version(conn, 100)
     conn.commit()
+
+
+def _migrate_session_v100_to_v101(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 100 to 101.
+
+    v101 adds trials.role, default_calibration_id of persons and objects, subject_calibrations and
+    subject_keypoint_models. See 056_subject_calibration.sql.
+    """
+    _add_missing_columns(conn, "trials", [("role", "TEXT CHECK (role IN ('calibration'))")])
+    for table in ("capture_persons", "capture_objects"):
+        _add_missing_columns(conn, table, [("default_calibration_id", "TEXT")])
+    conn.executescript((_DB_DIR / "migrations" / "056_subject_calibration.sql").read_text(encoding="utf-8"))
 
 
 def _migrate_session_v97_to_v98(conn: sqlite3.Connection) -> None:
@@ -3520,6 +3532,9 @@ def open_session(
         actual = 99
     if actual == 99:
         _migrate_session_v99_to_v100(conn)
+        actual = 100
+    if actual == 100:
+        _migrate_session_v100_to_v101(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

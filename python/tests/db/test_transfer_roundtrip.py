@@ -24,6 +24,8 @@ NOT_COMPARED = OMITTED_TABLES | INDEX_TABLES
 # Values that a column's constraints or readers require.
 VALUES = {
     "sync_configs": {"format": "legacy-anchors"},
+    "trials": {"role": "calibration"},
+    "subject_calibrations": {"kind": "check"},
     "capture_objects": {"name": "prop"},  # live subject names are unique in a capture
     "seg_quality_runs": {"frame_identity": "video-index"},
     "wand_extrinsic_candidates": {"start_s": 0.0, "end_s": 1.0},

@@ -457,6 +457,10 @@ def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: 
                       "tracklets": None if placed is None else placed.tracklets,
                       "px": s.get("px"), "nearest": s.get("nearest"), "scored": s.get("tracklets", 0),
                       "unsure": unsure.get(row.marker_name, [])})
+    listed = {s["slot"] for s in slots}
+    slots += [{"slot": name, "bone": trial.refitter.slots.get(name), "method": None, "cameras": None,
+               "tracklets": None, "px": None, "nearest": None, "scored": 0, "unsure": reasons}
+              for name, reasons in unsure.items() if name not in listed]
     metrics = {"overall": scores["overall"], "folds": scores["folds"], "slots": slots,
                "unsure": {k: v for k, v in unsure.items()}, "labels": counts, "flags": len(result.flags),
                "timings": timings, "joint_centres": centres}

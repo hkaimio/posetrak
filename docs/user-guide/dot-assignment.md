@@ -119,14 +119,18 @@ on the dragged range (else the run's), the playhead and the large camera; from a
 the hover texts say. It is the only such choice:
 
 * **Proposals and decisions** (the default): your decisions, and the proposals where you have made none.
+* **Calibration** (on a calibration trial whose markers have been fitted in the Subject calibration window): the
+  slots the newest marker calibration proposes, fitted on the calibration pose, with your decisions over them. Opened
+  from the window's Markers step, the view starts on it; each decision you make there is picked up by the window,
+  which refits the markers in the background and shows the new score and unsure slots.
 * **Tracking run …**: what that run did with each dot. A tracklet the run never assigned has no slot here, even where
   there is a proposal for it, and so has one the run assigned on fewer than 10 % of its steps (the box and the hover
   text give the share). A run made without dot explanations is *not recorded by this run*.
 * **Truth set …**: the labels frozen in that set. Outside what it covers a tracklet is *not in this truth set*.
 
 Every slot is written with a letter saying where it comes from: **D** detection only (no slot), **P** proposal,
-**H** your decision, **R** tracking run, **T** frozen truth. Bars of **H**, **R** and **T** are filled (blue, purple,
-pink); a **P** or **D** bar is an outline in the colour of its confidence. Where the chosen run or truth set and your
+**C** calibration fit, **H** your decision, **R** tracking run, **T** frozen truth. Bars of **H**, **R** and **T** are filled (blue, purple,
+pink); a **P**, **C** or **D** bar is an outline in the colour of its confidence. Where the chosen run or truth set and your
 decision differ, the bar has a magenta stripe, the dot has a second, dashed ring labelled **H** with your slot, and
 the box names both, for example `R: elbow_med_L · H: shoulder_L`. Hovering a dot or a bar shows the lines of the box.
 

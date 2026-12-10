@@ -136,7 +136,15 @@ def test_refit_and_score_windows_store_what_the_commands_store(world, qapp, monk
     ids = dict(conn.execute("SELECT name, id FROM dot_truth_sets").fetchall())
     w = truth_windows.RefitWindow(conn, path, "capture", subject_id="person")
     w.pose_box.clear()
+    w.pose_box.addItem("elsewhere", "elsewhere")
     w.pose_box.addItem("pose", "pose")                # the synthetic run tracks no sequence
+    w.truth_list.item(0).setCheckState(truth_windows.Qt.Checked)
+    assert not w.run_button.isEnabled() and "has no data at" in w.status.text()
+    w.truth_list.item(0).setCheckState(truth_windows.Qt.Unchecked)
+    w._spans = {"pose": [(0.0, 1e9)]}
+    w.truth_list.item(0).setCheckState(truth_windows.Qt.Checked)
+    assert w.pose_box.currentData() == "pose" and w.run_button.isEnabled()  # the covering run is taken
+    w.truth_list.item(0).setCheckState(truth_windows.Qt.Unchecked)
     assert not w.run_button.isEnabled() and w.status.text() == "Tick the truth to fit from."
     w.truth_list.item(1).setCheckState(truth_windows.Qt.Checked)
     assert "not be independent" in w.status.text() and w.run_button.isEnabled()       # B is a score range

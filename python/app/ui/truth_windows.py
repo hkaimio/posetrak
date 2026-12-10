@@ -224,6 +224,8 @@ class FreezeWindow(_FormWindow):
 
 # --- refit ------------------------------------------------------------------------------------
 
+COVERED = 0.9  # share of the truth's time below which a pose run is passed over or warned about
+
 class RefitWindow(_FormWindow):
     """Fit a new placement set from frozen truth (``markers refit``); the result opens on the placements screen."""
 
@@ -245,7 +247,7 @@ class RefitWindow(_FormWindow):
         self.placements_window = None
         self.subject_box.currentIndexChanged.connect(lambda _i: self._load_subject())
         self.set_box.currentIndexChanged.connect(lambda _i: self._load_set())
-        self.truth_list.itemChanged.connect(lambda _item: self.refresh())
+        self.truth_list.itemChanged.connect(lambda _item: self._ticked())
         self.pose_box.currentIndexChanged.connect(lambda _i: self.refresh())
         self.resize(560, 420)
         self.show()
@@ -260,7 +262,9 @@ class RefitWindow(_FormWindow):
         self.set_box.blockSignals(False)
         self.pose_box.blockSignals(True)
         self.pose_box.clear()
+        self._spans: dict[str, list] = {}
         for c in coverage.pose_candidates(self._conn, self._capture_id, sid) if sid else []:
+            self._spans[c.id] = c.spans
             self.pose_box.addItem(f"{c.name} · {day(c.created)}", c.id)
         self.pose_box.blockSignals(False)
         self.truth_list.blockSignals(True)
@@ -291,6 +295,25 @@ class RefitWindow(_FormWindow):
         items = (self.truth_list.item(i) for i in range(self.truth_list.count()))
         return [i.data(Qt.UserRole) for i in items if i.checkState() == Qt.Checked]
 
+    def _truth_times(self) -> list[tuple[float, float]]:
+        heads = (truth.load_truth(self._conn, t[0])[0] for t in self.chosen())
+        return [(h.time_start_s, h.time_end_s) for h in heads]
+
+    def _pose_share(self, index: int, times: list[tuple[float, float]]) -> float:
+        """The part of the truth's time a pose run has data for, 0-1."""
+        spans = self._spans.get(self.pose_box.itemData(index), [])
+        total = sum(b - a for a, b in times)
+        return sum(coverage.share(spans, a, b) * (b - a) for a, b in times) / total if total else 0.0
+
+    def _ticked(self) -> None:
+        """A pose run elsewhere in the capture fits nothing: take one that covers the ticked truth."""
+        times = self._truth_times()
+        if times and self._pose_share(self.pose_box.currentIndex(), times) < COVERED:
+            best = max(range(self.pose_box.count()), key=lambda i: self._pose_share(i, times), default=-1)
+            if best >= 0 and self._pose_share(best, times) > self._pose_share(self.pose_box.currentIndex(), times):
+                self.pose_box.setCurrentIndex(best)
+        self.refresh()
+
     def refresh(self) -> None:
         if self.running():
             return
@@ -304,6 +327,14 @@ class RefitWindow(_FormWindow):
             return self.block("No frozen truth for this subject. Freeze a range first.")
         if not chosen:
             return self.block("Tick the truth to fit from.")
+        times = self._truth_times()
+        share = self._pose_share(self.pose_box.currentIndex(), times)
+        if share == 0:
+            at = ", ".join(f"{a:g}–{b:g} s" for a, b in times)
+            return self.block(f"This pose run has no data at {at}. Pick another.")
+        if share < COVERED:
+            self.allow()
+            return self.set_status(f"This pose run covers only {100 * share:.0f} % of the truth.", error=True)
         if any(role == "score" for _i, _n, role in chosen):
             self.allow()
             return self.set_status("A score range is ticked: scores on it will not be independent.", error=True)

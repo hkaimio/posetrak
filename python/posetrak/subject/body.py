@@ -752,3 +752,36 @@ def keypoint_rows(cal: BodyCalibration) -> list[dict]:
             "worst_bin_shift_mm": None if worst is None else [round(float(v) * 1000, 1) for v in k.shift[worst]],
         })
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Storage: subject_calibrations (kind 'body') and subject_keypoint_models
+# ---------------------------------------------------------------------------
+
+def store_keypoint_models(conn: sqlite3.Connection, calibration_id: str, models: list[KeypointModel],
+                          pose_model: str = "soma77") -> None:
+    """One ``subject_keypoint_models`` row per keypoint of a body result."""
+    with conn:
+        conn.executemany(
+            "INSERT INTO subject_keypoint_models (calibration_id, landmark, parent_joint, offset_x, offset_y, "
+            "offset_z, view_shift, view_spread) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(calibration_id, f"{pose_model}:{k.name}", k.parent_joint, *(float(v) for v in k.offset),
+              k.shift.astype("<f4").tobytes(), k.spread.astype("<f4").tobytes()) for k in models])
+
+
+def load_keypoint_models(conn: sqlite3.Connection, calibration_id: str) -> list[KeypointModel]:
+    rows = conn.execute("SELECT landmark, parent_joint, offset_x, offset_y, offset_z, view_shift, view_spread "
+                        "FROM subject_keypoint_models WHERE calibration_id = ? ORDER BY rowid",
+                        (calibration_id,)).fetchall()
+    nan = np.full(N_BINS, np.nan)
+    return [KeypointModel(r[0].split(":", 1)[-1], r[1], np.array(r[2:5], float),
+                          np.frombuffer(r[5], "<f4").reshape(N_BINS, 3).astype(float) if r[5] else np.full((N_BINS, 3), np.nan),
+                          np.frombuffer(r[6], "<f4").astype(float) if r[6] else nan.copy(), np.zeros(N_BINS, int))
+            for r in rows]
+
+
+def body_calibration_of_skeleton(conn: sqlite3.Connection, skeleton_id: str) -> str | None:
+    """The newest body result that produced *skeleton_id* (measured or used), or None."""
+    row = conn.execute("SELECT id FROM subject_calibrations WHERE kind = 'body' AND skeleton_id = ? "
+                       "ORDER BY created_at DESC, rowid DESC LIMIT 1", (skeleton_id,)).fetchone()
+    return row[0] if row else None

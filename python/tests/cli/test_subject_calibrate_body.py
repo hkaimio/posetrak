@@ -86,7 +86,29 @@ def test_calibrate_body_stores_a_skeleton_of_the_subject(tmp_path, cli_runner, r
     assert yaml.safe_load(content)["name"] == "Ann body calib"
     assert sqlite3.connect(session).execute("SELECT 1 FROM skeletons WHERE id = ?", (out["skeleton_id"],)).fetchone()
 
-    res = cli_runner.invoke(main, args[:-2] + ["calibrate-body", "calib", "--use", out["skeleton_id"]])
+    db = sqlite3.connect(session)
+    kind, skel_id, accepted = db.execute("SELECT kind, skeleton_id, accepted_at FROM subject_calibrations WHERE id = ?",
+                                         (out["calibration_id"],)).fetchone()
+    assert (kind, skel_id, accepted) == ("body", out["skeleton_id"], None)
+    stored = db.execute("SELECT landmark, parent_joint, offset_x, offset_y, offset_z, view_shift, view_spread "
+                        "FROM subject_keypoint_models WHERE calibration_id = ? ORDER BY landmark",
+                        (out["calibration_id"],)).fetchall()
+    assert len(stored) == len(model.names) and ("soma77:LeftLeg", "thigh.L") in {r[:2] for r in stored}
+    assert len(stored[0][5]) == 8 * 3 * 4 and len(stored[0][6]) == 8 * 4
+
+    # Another session of the same person uses the skeleton: the keypoint model is copied unchanged.
+    other = tmp_path / "other.db"
+    _session(other, kp, cams)
+    res = cli_runner.invoke(main, ["--session", str(other), "--registry", str(registry_db_path), "--json", "subject",
+                                   "calibrate-body", "calib", "--use", out["skeleton_id"], "--use-session", str(session),
+                                   "--accept"])
     assert res.exit_code == 0, res.output
     rows = [json.loads(line) for line in res.output.strip().splitlines() if line.startswith("{")]
     assert max(abs(r["difference_mm"]) for r in rows if r["dimension"].startswith(("femur", "shin"))) < 4
+    odb = sqlite3.connect(other)
+    cid, source, accepted = odb.execute("SELECT id, source_calibration_id, accepted_at FROM subject_calibrations "
+                                        "WHERE kind = 'body'").fetchone()
+    assert source == out["calibration_id"] and accepted is not None
+    copied = odb.execute("SELECT landmark, parent_joint, offset_x, offset_y, offset_z, view_shift, view_spread "
+                         "FROM subject_keypoint_models WHERE calibration_id = ? ORDER BY landmark", (cid,)).fetchall()
+    assert copied == stored

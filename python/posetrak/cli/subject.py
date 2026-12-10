@@ -68,20 +68,6 @@ def cmd_check_trial(ctx: click.Context, trial: str, subject: str | None, no_save
     click.echo(f"{result.frames} frames in {result.seconds:.1f} s" + ("" if no_save else f"; stored as {result.id}"))
 
 
-def _resolve_subject(conn, capture_id: str, subject: str | None, candidates: list[sqlite3.Row]) -> str:
-    persons = conn.execute("SELECT id, name FROM capture_persons WHERE capture_id = ?", (capture_id,)).fetchall()
-    if subject:
-        hit = [p["id"] for p in persons if subject in (p["id"], p["name"]) or p["id"].startswith(subject)]
-        if len(hit) != 1:
-            fail(f"subject {subject!r} matches {len(hit)} persons of the capture: "
-                 + ", ".join(p["name"] for p in persons))
-        return hit[0]
-    ids = {c["capture_person_id"] for c in candidates if c["capture_person_id"]}
-    if len(ids) != 1:
-        fail("give --subject: the trial's pose sequences show " + (", ".join(sorted(ids)) or "no named person"))
-    return ids.pop()
-
-
 def _find_skeleton(session, registry, ref: str) -> tuple[str, str, str]:
     """(id, name, yaml) of a skeleton given by id, name or id prefix, from the session or the registry."""
     for conn in (session, registry):
@@ -94,30 +80,49 @@ def _find_skeleton(session, registry, ref: str) -> tuple[str, str, str]:
     fail(f"skeleton {ref!r} is in neither the session nor the registry")
 
 
+def _copy_skeleton_chain(src, dst, skeleton_id: str) -> None:
+    """Copy a skeleton and its parents (``parent_id``) from *src* into *dst* where missing."""
+    from posetrak.db.manage_skeleton import copy_skeleton
+
+    if skeleton_id is None or dst.execute("SELECT 1 FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone():
+        return
+    _copy_skeleton_chain(src, dst, src.execute("SELECT parent_id FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone()[0])
+    copy_skeleton(src, dst, skeleton_id)
+
+
 @subject_group.command("calibrate-body")
 @click.argument("trial")
-@click.option("--subject", default=None, help="Person of the capture (name or id). Default: the one the trial's "
-              "pose sequence shows.")
-@click.option("--sequence", "sequence_ref", default=None, help="Pose sequence (id or prefix). Default: the SOMA-77 "
-              "sequence of the subject that covers most of the trial.")
+@click.option("--subject", default=None, help="Person of the capture (name or id). Default: the only one.")
+@click.option("--sequence", "sequence_ref", default=None, help="Pose sequence (id or prefix). Default: the one the "
+              "trial check uses: detected for the trial, else the newest covering it.")
 @click.option("--base", default=None, help="Skeleton whose dimensions and keypoint offsets are calibrated. Default: "
               "the subject's default skeleton, else 'Default male'.")
-@click.option("--use", "use_ref", default=None, help="Use this calibrated skeleton instead of measuring: only "
-              "compare its keypoint distances with this trial's medians.")
+@click.option("--use", "use_ref", default=None, help="Use this calibrated skeleton instead of measuring: its "
+              "keypoint model is copied from the body result that made it, and its keypoint distances are compared "
+              "with this trial's medians.")
+@click.option("--use-session", default=None, type=click.Path(exists=True, dir_okay=False),
+              help="With --use: the session database the skeleton was calibrated in, when not this one.")
 @click.option("--method", type=click.Choice(["median", "bundle"]), default="median", show_default=True,
               help="median: median keypoint distances with the base skeleton's keypoint offsets. bundle: then a "
               "bundle adjustment of poses, dimensions and keypoint offsets with a Cauchy loss.")
 @click.option("--exclude-camera", "exclude", multiple=True, help="Camera label to leave out (repeatable).")
 @click.option("--name", default=None, help="Name of the new skeleton. Default: '<subject> body <trial>'.")
+@click.option("--accept", is_flag=True, help="Store the result as accepted (as the window's Accept does).")
 @click.option("--dry-run", is_flag=True, help="Measure and print; store nothing.")
 @click.pass_obj
-def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method, exclude, name, dry_run):
+def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_session, method, exclude, name, accept,
+                       dry_run):
     """Measure body dimensions and the keypoint model of a subject on a calibration trial.
 
-    Stores a registry skeleton named for the subject (person_label set), copied into the session.
+    Stores a registry skeleton named for the subject (person_label set), copied into the session, a
+    'body' row of subject_calibrations and its subject_keypoint_models rows.
     """
-    from posetrak.db.manage_skeleton import copy_skeleton, import_skeleton_str
+    from datetime import datetime, timezone
+
+    from posetrak.db.manage_skeleton import import_skeleton_str
     from posetrak.subject import body as bc
+    from posetrak.subject.calibrations import add_result
+    from posetrak.subject.check import pose_sequence
 
     if not obj.get("session"):
         fail("--session / POSETRAK_SESSION_DB is required.")
@@ -125,29 +130,34 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
     session = open_session(Path(obj["session"]))
     session.row_factory = sqlite3.Row
     registry = open_registry(Path(obj["registry"]))
+    json_mode = obj.get("json_mode", False)
     try:
         trial_id = resolve_id_prefix(session, "trials", trial)
         tr = session.execute(
-            "SELECT t.name, t.capture_id, t.time_start_s, t.time_end_s, c.extrinsic_calibration_id, c.session_id, "
-            "e.floor FROM trials t JOIN captures c ON c.id = t.capture_id "
-            "LEFT JOIN extrinsic_calibrations e ON e.id = c.extrinsic_calibration_id WHERE t.id = ?", (trial_id,)).fetchone()
-        t0, t1 = tr["time_start_s"], tr["time_end_s"]
-        candidates = session.execute(
-            "SELECT s.id, s.time_start_s, s.time_end_s, sp.person_id, sp.capture_person_id "
-            "FROM pose_observation_sequences s JOIN sequence_persons sp ON sp.sequence_id = s.id "
-            "WHERE s.shot_id = ? AND s.pose_model LIKE 'soma77%' AND s.time_start_s < ? AND s.time_end_s > ? "
-            "ORDER BY s.rowid DESC", (tr["capture_id"], t1, t0)).fetchall()
-        subject_id = _resolve_subject(session, tr["capture_id"], subject, candidates)
-        person = session.execute("SELECT name, default_skeleton_id FROM capture_persons WHERE id = ?",
-                                 (subject_id,)).fetchone()
+            "SELECT t.*, c.extrinsic_calibration_id, c.session_id, e.floor FROM trials t "
+            "JOIN captures c ON c.id = t.capture_id "
+            "LEFT JOIN extrinsic_calibrations e ON e.id = c.extrinsic_calibration_id WHERE t.id = ?",
+            (trial_id,)).fetchone()
+        people = session.execute("SELECT id, name, default_skeleton_id FROM capture_persons WHERE capture_id = ? "
+                                 "ORDER BY name", (tr["capture_id"],)).fetchall()
+        chosen = [p for p in people if subject is None or p["name"] == subject or p["id"].startswith(subject)]
+        if len(chosen) != 1:
+            fail(f"choose the person with --subject: {', '.join(p['name'] for p in people) or 'none in the capture'}")
+        person = chosen[0]
         if sequence_ref:
-            seq_id = resolve_id_prefix(session, "pose_observation_sequences", sequence_ref)
-            candidates = [c for c in candidates if c["id"] == seq_id]
-        candidates = [c for c in candidates if c["capture_person_id"] == subject_id]
-        if not candidates:
-            fail(f"no SOMA-77 pose sequence of {person['name']} overlaps trial {tr['name']!r}")
-        seq = max(candidates, key=lambda c: min(t1, c["time_end_s"]) - max(t0, c["time_start_s"]))
-        t0, t1 = max(t0, seq["time_start_s"]), min(t1, seq["time_end_s"])
+            seq = session.execute(
+                "SELECT s.id, s.time_start_s, s.time_end_s, s.detection_run_id, sp.person_id "
+                "FROM pose_observation_sequences s JOIN sequence_persons sp ON sp.sequence_id = s.id "
+                "AND ? IN (sp.subject_id, sp.capture_person_id) WHERE s.id = ?",
+                (person["id"], resolve_id_prefix(session, "pose_observation_sequences", sequence_ref))).fetchone()
+            if seq is None:
+                fail(f"the sequence does not show {person['name']}")
+        else:
+            try:
+                seq = pose_sequence(session, tr, person["id"])
+            except ValueError as exc:
+                fail(str(exc))
+        t0, t1 = max(tr["time_start_s"], seq["time_start_s"]), min(tr["time_end_s"], seq["time_end_s"])
 
         cams = bc.load_cameras(obj["session"], tr["extrinsic_calibration_id"], tr["session_id"])
         unknown = set(exclude) - set(cams.labels)
@@ -157,9 +167,20 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
         kp = bc.load_keypoints(session, seq["id"], seq["person_id"], cams, t0, t1)
         click.echo(f"trial {tr['name']} {t0:.1f}-{t1:.1f} s, sequence {seq['id'][:8]}, {person['name']}, "
                    f"cameras {', '.join(cams.labels)}", err=True)
+        accepted_at = datetime.now(timezone.utc).isoformat() if accept else None
+        common = {"trial_range_s": [t0, t1], "sequence_id": seq["id"], "cameras": cams.labels}
 
         if use_ref:
             sid, sname, syaml = _find_skeleton(session, registry, use_ref)
+            source_conn = session
+            source_id = bc.body_calibration_of_skeleton(session, sid)
+            if source_id is None and use_session:
+                source_conn = sqlite3.connect(f"file:{Path(use_session).as_posix()}?mode=ro", uri=True)
+                source_id = bc.body_calibration_of_skeleton(source_conn, sid)
+            if source_id is None:
+                fail(f"no body calibration made {sname} in this session"
+                     + (" or in --use-session" if use_session else "; give the session it was made in with --use-session"))
+            models = bc.load_keypoint_models(source_conn, source_id)
             model = bc.BodyModel(yaml.safe_load(syaml), "soma77", set(kp.names))
             X = bc.triangulate_keypoints(kp, cams, model.names, model.min_conf)
             stats = bc.median_dimensions(model, X, kp.times)
@@ -169,7 +190,18 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
                      "difference_mm": round((stats[d.name].keypoint_median - rest[d.name]) * 1000, 1),
                      "chunk_spread_mm": round(stats[d.name].chunk_spread * 1000, 1)} for d in model.dims]
             click.echo(f"keypoint distances: this trial's medians against {sname} in its rest pose", err=True)
-            print_table(rows, list(rows[0]), json_mode=obj.get("json_mode", False))
+            print_table(rows, list(rows[0]), json_mode=json_mode)
+            if dry_run:
+                return
+            _copy_skeleton_chain(registry, session, sid)
+            session.commit()
+            cid = add_result(session, person["id"], trial_id, "body",
+                             method={"used_skeleton": sid, "source_session": use_session, **common},
+                             metrics={"comparison": rows}, skeleton_id=sid, source_calibration_id=source_id,
+                             pose_detection_run_id=seq["detection_run_id"], accepted_at=accepted_at)
+            bc.store_keypoint_models(session, cid, models)
+            click.echo(f"calibration_id: {cid}  (keypoint model of {len(models)} keypoints copied from "
+                       f"{source_id})", err=True)
             return
 
         base_ref = base or person["default_skeleton_id"] or "Default male"
@@ -180,36 +212,39 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, method,
         defaults = cal.model.joint_lengths(np.ones(len(cal.model.dims)))
         dims = bc.dimension_rows(cal, defaults)
         kps = bc.keypoint_rows(cal)
-        json_mode = obj.get("json_mode", False)
         if not json_mode:
             print_table(dims, list(dims[0]), json_mode=False)
             worst = sorted(kps, key=lambda r: -(r["worst_bin_spread_mm"] or 0))[:5]
             click.echo("\nkeypoints with the largest view spread:")
             print_table(worst, ["keypoint", "parent_joint", "offset_change_mm", "worst_bin", "worst_bin_spread_mm",
                                 "worst_bin_shift_mm"], json_mode=False)
-        new_id = None
+        result = {"skeleton_id": None, "calibration_id": None, "base_skeleton_id": base_id, "method": method,
+                  "trial_id": trial_id, "subject_id": person["id"], **common,
+                  "up": [round(float(v), 3) for v in cal.up], "up_from": "floor" if tr["floor"] == 1 else "person"}
+        if cal.bundle:
+            result["bundle"] = {"frames": cal.bundle.frames, "observations": cal.bundle.observations,
+                                "evaluations": cal.bundle.nfev, "status": cal.bundle.status}
         if not dry_run:
             label = name or f"{person['name']} body {tr['name']}"
             out_yaml = bc.calibrated_skeleton(skeleton, cal.model, cal.scales, cal.moffset, label)
             # The new skeleton's parent is the base, in both databases.
-            if registry.execute("SELECT 1 FROM skeletons WHERE id = ?", (base_id,)).fetchone() is None:
-                copy_skeleton(session, registry, base_id)
-            copy_skeleton(registry, session, base_id)
+            _copy_skeleton_chain(session, registry, base_id)
+            _copy_skeleton_chain(registry, session, base_id)
             new_id = import_skeleton_str(
                 registry, out_yaml, name=label, parent_id=base_id, person_label=person["name"],
                 source="subject calibration",
                 notes=f"{method} on trial {trial_id} ({t0:.1f}-{t1:.1f} s), sequence {seq['id']}")
-            copy_skeleton(registry, session, new_id)
-            session.commit()
             registry.commit()
-        result = {"skeleton_id": new_id, "base_skeleton_id": base_id, "method": method, "trial_id": trial_id,
-                  "sequence_id": seq["id"], "subject_id": subject_id, "cameras": cams.labels,
-                  "up": [round(float(v), 3) for v in cal.up],
-                  "up_from": "floor" if tr["floor"] == 1 else "person",
-                  "seconds": round(time.perf_counter() - t_start, 1)}
-        if cal.bundle:
-            result["bundle"] = {"frames": cal.bundle.frames, "observations": cal.bundle.observations,
-                                "evaluations": cal.bundle.nfev, "status": cal.bundle.status}
+            _copy_skeleton_chain(registry, session, new_id)
+            session.commit()
+            method_json = {k: v for k, v in result.items() if k not in ("skeleton_id", "calibration_id", "trial_id",
+                                                                       "subject_id")}
+            cid = add_result(session, person["id"], trial_id, "body", method=method_json,
+                             metrics={"dimensions": dims}, skeleton_id=new_id,
+                             pose_detection_run_id=seq["detection_run_id"], accepted_at=accepted_at)
+            bc.store_keypoint_models(session, cid, cal.keypoints)
+            result.update(skeleton_id=new_id, calibration_id=cid)
+        result["seconds"] = round(time.perf_counter() - t_start, 1)
         if json_mode:
             sys.stdout.write(json.dumps({**result, "dimensions": dims, "keypoints": kps}) + "\n")
         else:

@@ -2,20 +2,17 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Experiment (e): robustness of the body calibration library's medians and bundle adjustment.
+"""Experiment (e): robustness of the body calibration library's medians.
 
 Runs ``posetrak.subject.body`` on one pose sequence of a session copy under injected errors
-and reduced data, and prints, per condition and method, every joint length and the largest change against
-the method's own clean result:
+and reduced data, and prints, per condition, every joint length and the largest change against the clean
+result:
 
   lr N%     the left and right keypoints of every pair exchanged in N % of the camera frames
   drop CAM  one camera left out
   first Ns  only the first N seconds of the range
 
-Methods: ``median`` (median keypoint distances turned into scales of the base skeleton with its nominal
-keypoint offsets) and ``bundle`` (Cauchy bundle adjustment from the medians). Also printed for the
-bundle adjustment: the median over its frames of the fitted model's keypoint distances, which is what the
-median method measures directly, and the wall time and peak working set of each run.
+Also printed: the wall time and peak working set of each run.
 
 usage: e_body_library_robustness.py DB SEQUENCE_ID T0 T1 [--quick]
 """
@@ -76,31 +73,23 @@ def main(db, seq, t0, t1, *flags):
                 conditions.append((f"first {secs}s", kp.subset(frames=slice(0, n)), cams))
 
     proc = psutil.Process()
-    base = {}
-    names = None
+    base = names = None
     for label, k, cs in conditions:
         w = time.perf_counter()
-        cal = bc.calibrate(skel, k, cs, bundle=True, with_keypoint_model=False)
+        cal = bc.calibrate(skel, k, cs, with_keypoint_model=False)
         secs = time.perf_counter() - w
-        names = [d.name for d in cal.model.dims]
-        res = {"median": cal.lengths(cal.median_scales), "bundle": cal.lengths(cal.scales)}
-        kpd = {n: float(np.nanmedian(v)) for n, v in bc.keypoint_distances(cal.model, cal.bundle.keypoints).items()}
+        L = cal.lengths()
         if label == "clean":
-            base = res
-            print("\nclean: keypoint medians (triangulated) and the bundle model's, mm")
+            base, names = L, [d.name for d in cal.model.dims]
+            print("\nclean: keypoint medians (triangulated) and chunk spread, mm")
             for n in names:
-                print(f"  {n:15s} {cal.stats[n].keypoint_median * 1000:6.1f} {kpd[n] * 1000:6.1f}"
+                print(f"  {n:15s} {cal.stats[n].keypoint_median * 1000:6.1f}"
                       f"  chunk spread {cal.stats[n].chunk_spread * 1000:5.1f}")
-            print(f"\n{'condition':24s} {'method':7s} " + " ".join(f"{n[:9]:>9s}" for n in names)
+            print(f"\n{'condition':24s} " + " ".join(f"{n[:9]:>9s}" for n in names)
                   + f" {'max d':>6s} {'s':>5s} {'GiB':>5s}")
-        for method in ("median", "bundle"):
-            L = res[method]
-            d = max(abs(L[n] - base[method][n]) for n in names) * 1000
-            extra = f" {secs:5.1f} {proc.memory_info().peak_wset / 2 ** 30:5.2f}" if method == "bundle" else ""
-            print(f"{label:24s} {method:7s} " + " ".join(f"{L[n] * 1000:9.1f}" for n in names) + f" {d:6.1f}" + extra)
-        print(f"{'':24s} {'b-m':7s} " + " ".join(f"{(res['bundle'][n] - res['median'][n]) * 1000:+9.1f}"
-                                                 for n in names)
-              + f"   nfev {cal.bundle.nfev} frames {cal.bundle.frames}")
+        d = max(abs(L[n] - base[n]) for n in names) * 1000
+        print(f"{label:24s} " + " ".join(f"{L[n] * 1000:9.1f}" for n in names)
+              + f" {d:6.1f} {secs:5.1f} {proc.memory_info().peak_wset / 2 ** 30:5.2f}")
         sys.stdout.flush()
 
 

@@ -209,6 +209,12 @@ class SlotTest:
         return self.spread_m / 0.01 + self.anchor_dist_m / 0.05
 
 
+def joints_without_pose(pose: BodyPose, joints: set[str], samples: int = 200) -> set[str]:
+    """Those of *joints* the pose run has no usable frame for in most of its time."""
+    seen = [f for t in pose.times[::max(1, len(pose.times) // samples)] if (f := pose.joint_frames(float(t))) is not None]
+    return {j for j in joints if sum(j in f for f in seen) < len(seen) / 2}
+
+
 def nominal_placement(ctx: CalibrationContext, slot: Slot) -> tuple[np.ndarray, np.ndarray | None]:
     """Where the slot is expected, and the way it faces, in its parent bone's frame.
 
@@ -231,7 +237,7 @@ def visibility_violations(ctx: CalibrationContext, track: GroupTrack, joint: str
     bad = total = 0
     for t, X, cams in zip(track.times, track.points, track.cameras):
         frames = ctx.pose.joint_frames(float(t))
-        if frames is None:
+        if frames is None or joint not in frames:
             continue
         n = frames[joint][:3, :3] @ normal_local
         for cam in cams:
@@ -452,7 +458,8 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     moves them only with *include_locked*. Clusters no slot took are stored beside the set.
 
     Returns the set's id and a report row per slot (``slot``, ``bone``, ``samples``, ``windows``,
-    ``spread_mm``, ``confidence``, ``note``) followed by one per unplaced cluster.
+    ``spread_mm``, ``confidence``, ``note``) followed by one per unplaced cluster. A slot on a bone
+    the pose run has no usable frames for gets a row whose note starts with ``not placed``.
 
     The windows are independent and take nearly all the time, so with a session file and
     *workers* > 1 they are worked on by that many processes (each with a connection of its own);
@@ -596,6 +603,10 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
             "INSERT INTO marker_unplaced_clusters (set_id, cluster_idx, parent_joint, offset_x, offset_y, offset_z,"
             " n_samples, n_windows) VALUES (?,?,?,?,?,?,?,?)",
             [(set_id, i, c.joint, *map(float, c.offset), c.samples, len(c.windows)) for i, c in enumerate(leftover)])
+    broken = joints_without_pose(ctx.pose, {s.parent_joint for s in ctx.slots})
+    report += [{"slot": s.name, "bone": s.parent_joint, "samples": 0, "windows": 0, "spread_mm": None,
+                "confidence": None, "note": f"not placed: the pose run has no valid {s.parent_joint}"}
+               for s in ctx.slots if s.parent_joint in broken and s.name not in placed]
     report += [{"slot": f"cluster:{i}", "bone": c.joint, "samples": c.samples, "windows": len(c.windows),
                 "spread_mm": None, "confidence": None, "note": "unplaced"} for i, c in enumerate(leftover)]
     return set_id, report

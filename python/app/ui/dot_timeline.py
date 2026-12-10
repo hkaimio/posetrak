@@ -1021,11 +1021,26 @@ class DopeSheet(QWidget):
         """(frame, slot) the tracking run assigned on the frames *first* to *last* of the tracklet."""
         return [(f, s) for f, s in self.run.get((t.camera_id, t.tracklet_id), ()) if first <= f <= last]
 
+    @property
+    def source_label(self) -> str:
+        """What the bars and rings show: the review alone, or with the tracking run chosen."""
+        return "Source: proposals + tracking run" if self.run else "Source: proposals"
+
     def run_only(self, t: Tracklet, first: int, last: int, slot: str | None) -> str | None:
         """The slot a segment without one has from the tracking run alone (the most frequent), else None."""
         if slot is not None or not (found := self.run_frames(t, first, last)):
             return None
         return Counter(s for _, s in found).most_common(1)[0][0]
+
+    def run_at(self, t: Tracklet, frame: int) -> tuple[str | None, str | None]:
+        """For the dot of *t* on *frame*: (the slot it has from the tracking run alone, as :meth:`run_only` gives
+        it for the bar; the other slot the run gave on this frame, where the review has one), each else None."""
+        for f0, f1, slot, origin in self.data.segments_of(t):
+            if f0 <= frame <= f1:
+                given = self.run_only(t, f0, f1, slot) if origin != "edit" else None
+                other = next((s for _, s in self.run_frames(t, frame, frame) if slot is not None and s != slot), None)
+                return given, other
+        return None, None
 
     def set_camera(self, cam: str) -> None:
         self.camera = cam
@@ -1204,8 +1219,10 @@ class DopeSheet(QWidget):
                         xa = max(self.x_of(self.data.time_of(self.camera, f)), rect.left())
                         xb = min(self.x_of(self.data.time_of(self.camera, f + 1)), rect.right())
                         if xb > xa:
-                            p.fillRect(QRectF(xa, rect.center().y() - 1.5, max(xb - xa, 1.0), 3.0),
-                                       QColor(DISAGREE_COLOUR))
+                            # on white edges: magenta alone does not show on a red bar
+                            for half, stripe in ((3.0, "#ffffff"), (1.5, DISAGREE_COLOUR)):
+                                p.fillRect(QRectF(xa, rect.center().y() - half, max(xb - xa, 1.0), 2 * half),
+                                           QColor(stripe))
                 if rect.width() > 36:
                     p.setPen(QColor("#ffffff")); p.drawText(rect, Qt.AlignCenter, str(t.tracklet_id))
                 if origin != "edit" and self.data.open_change(t, part) is not None:
@@ -1257,6 +1274,7 @@ class DopeSheet(QWidget):
             for x in (x0, x1):
                 p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
         p.setPen(QColor("#c0c0c0"))
+        p.drawText(6, 0, LABEL_W - 6, RULER_H, Qt.AlignVCenter, self.source_label)
         cam = self.camera
         frames = None if cam is None else (lambda a, b: frames_between(
             lambda t: self.data.frame_at(cam, t), lambda f: self.data.time_of(cam, f), a, b))

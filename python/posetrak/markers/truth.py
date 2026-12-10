@@ -149,7 +149,8 @@ class RangeDecisions:
     proposal_set: str | None
     segments: list[Segment]
     counts: list[dict]             # per camera and subject: camera, subject_id (None: none), decided, bulk, undecided
-    undecided: list[dict]          # camera_id, camera, tracklet_id, first_frame, last_frame, time_s of each part
+    undecided: list[dict]          # camera_id, camera, tracklet_id, first_frame, last_frame, time_s, duration_s
+    #                                and slot (the proposal's, None without one) of each part
 
 
 def freeze_range(conn: sqlite3.Connection, range_id: str, name: str, *, description: str | None = None,
@@ -207,7 +208,8 @@ def range_decisions(conn: sqlite3.Connection, range_id: str, *, subject_id: str 
                 tracklets[cam, tid] = min(inside), max(inside)
 
     segments: list[Segment] = []
-    listed = {(p.camera_id, p.tracklet_id): p.subject_id for p in shown_proposals(conn, run, ranges, clock)}
+    proposals = {(p.camera_id, p.tracklet_id): p for p in shown_proposals(conn, run, ranges, clock)}
+    listed = {key: p.subject_id for key, p in proposals.items()}
     counts: dict[tuple[str, str | None], Counter] = defaultdict(Counter)
     undecided: list[dict] = []
     for key, (first, last) in sorted(tracklets.items()):
@@ -236,7 +238,9 @@ def range_decisions(conn: sqlite3.Connection, range_id: str, *, subject_id: str 
             if kind == "undecided":
                 undecided.append({"camera_id": key[0], "camera": clock.labels.get(key[0], key[0]),
                                   "tracklet_id": key[1], "first_frame": part[0], "last_frame": part[1],
-                                  "time_s": clock.time_of(key[0], part[0])})
+                                  "time_s": clock.time_of(key[0], part[0]),
+                                  "duration_s": clock.time_of(key[0], part[1] + 1) - clock.time_of(key[0], part[0]),
+                                  "slot": proposals[key].slot if key in proposals else None})
     shown = frozen.shown_proposal_set if frozen.role == "score" else None
     rows = [{"camera": clock.labels.get(cam, cam), "subject_id": who,
              **{k: c[k] for k in ("decided", "bulk", "undecided")}}

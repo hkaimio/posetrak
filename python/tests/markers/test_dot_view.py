@@ -758,6 +758,9 @@ def test_a_tracking_run_shows_what_it_assigned_and_the_box_says_why(view):
     image = view.sheet.grab().toImage()
     seen = {image.pixelColor(x, y).name() for x in range(image.width()) for y in range(image.height())}
     assert RUN_COLOUR in seen and DISAGREE_COLOUR in seen
+    # the cameras show what the sheet shows: the run's slot where the review has none, and where it differs
+    assert view.sheet.run_at(unnamed, 5) == ("p", None) and view.sheet.run_at(agreed, 5) == (None, "q")
+    assert view.sheet.source_label == "Source: proposals + tracking run"
     view.go_to(agreed, (0, 99))
     said = view.selected_box.text()
     assert "Proposal: p (high)" in said and "Tracking run mine: assigned 100 %" in said
@@ -767,3 +770,5 @@ def test_a_tracking_run_shows_what_it_assigned_and_the_box_says_why(view):
     assert "did not record" in view.selected_box.text() and "--" not in view.selected_box.text()
     view.source_box.setCurrentIndex(0)
     assert view.sheet.run == {} and "Tracking run" not in view.selected_box.text()
+    assert view.sheet.run_at(unnamed, 5) == (None, None)
+    assert view.selected_box.text().startswith("Source: proposals\n")

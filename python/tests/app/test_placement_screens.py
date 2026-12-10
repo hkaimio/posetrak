@@ -85,8 +85,22 @@ def test_use_for_tracking_can_be_put_back(world, qapp):
     w.use()
     assert placements.default_skeleton(conn, "person") == placements.load_set(conn, parent)[0].skeleton_id
     assert w.use_label.text() == "This set is in use." and not w.back_button.isHidden()
+    assert w.back_button.text() == "Use previous set"
+    assert w.back_button.toolTip().endswith("nothing set")
     w.put_back()
     assert placements.default_skeleton(conn, "person") is None
+
+
+def test_a_reviewed_slot_has_its_own_mark_in_the_table(world, qapp):
+    conn, _, path, parent = world
+    w = placements_window.PlacementsWindow(conn, path, "capture", set_id=parent)
+    headers = lambda: [w.table.horizontalHeaderItem(i).text() for i in range(w.table.columnCount())]
+    for key, text, colour in (("accept", "✓ accepted", "#0072b2"), ("reject", "✗ rejected", "#d55e00")):
+        w._select(["p"])
+        w.act(key)
+        item = w.table.item(w._names.index("p"), headers().index("State"))
+        assert item.text() == text and item.background().color().name() == colour
+    w.pending = {}                                                          # nothing to ask about on close
 
 
 def test_selected_slot_is_projected_where_the_set_predicts_it(world, qapp):
@@ -116,8 +130,13 @@ def test_freeze_window_counts_first_and_stores_what_freeze_stores(world, qapp):
     headers = [w.table.horizontalHeaderItem(i).text() for i in range(w.table.columnCount())]
     assert headers == ["Camera", "Subject", "Decided", "In bulk", "Undecided"] and w.run_button.isEnabled()
     w.run_button.click()
+    assert not w.run_button.isEnabled() and not w.range_box.isEnabled()      # one freeze at a time
+    w.run_button.click()
     _run(w, qapp)
     assert w.status.text() == "Frozen as A"
+    assert not w.run_button.isEnabled() and w.range_box.isEnabled()          # not the same truth set twice
+    w.name_edit.textEdited.emit("B")
+    assert w.run_button.isEnabled()
     truth_id = conn.execute("SELECT id FROM dot_truth_sets").fetchone()[0]
     again, _ = truth.freeze_range(conn, conn.execute("SELECT id FROM dot_review_ranges WHERE name='A'").fetchone()[0],
                                   "A again", subject_id="person")

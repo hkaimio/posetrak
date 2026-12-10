@@ -165,6 +165,9 @@ class FreezeWindow(_FormWindow):
         self.undecided.itemDoubleClicked.connect(lambda item: self.show_tracklet.emit(*item.data(Qt.UserRole)))
         for w in (self.table, self.undecided_button, self.undecided):
             self.body.addWidget(w)
+        self._inputs = (self.range_box, self.subject_box, self.name_edit)
+        self.name_edit.textEdited.connect(lambda _t: self.run_button.setEnabled(
+            not self.running() and self.found is not None and bool(self.found.segments)))
         self.found: truth.RangeDecisions | None = None
         self.range_box.currentIndexChanged.connect(lambda _i: self.preview())
         self.subject_box.currentIndexChanged.connect(lambda _i: self.preview())
@@ -199,7 +202,10 @@ class FreezeWindow(_FormWindow):
                    [[r["camera"], names.get(r["subject_id"], "-"), r["decided"], r["bulk"], r["undecided"]]
                     for r in found.counts])
         for u in found.undecided:
-            item = QListWidgetItem(f"{u['camera']} · {u['time_s']:.2f} s · frames {u['first_frame']}–{u['last_frame']}")
+            item = QListWidgetItem(
+                f"{u['camera']} · {u['time_s']:.2f} s · proposed {u['slot'] or 'none'} · "
+                f"{u['last_frame'] - u['first_frame'] + 1} frames ({u['duration_s']:.2f} s) · "
+                f"frames {u['first_frame']}–{u['last_frame']}")
             item.setData(Qt.UserRole, (found.detection_run_id, u["camera_id"], u["tracklet_id"], u["first_frame"],
                                        u["last_frame"]))
             self.undecided.addItem(item)
@@ -215,9 +221,18 @@ class FreezeWindow(_FormWindow):
         subject = self.subject_box.currentData()
         self.start(lambda conn, _p, _c: truth.freeze_range(conn, range_id, name, subject_id=subject),
                    self._frozen)
+        # a freeze cannot be stopped and must not be started twice
+        for w in (self.run_button, *self._inputs):
+            w.setEnabled(False)
+
+    def _after(self) -> None:
+        super()._after()
+        for w in self._inputs:
+            w.setEnabled(True)
 
     def _frozen(self, result) -> None:
         truth_id, _counts = result
+        self.run_button.setEnabled(False)        # until the name or the range changes
         self.set_status(f"Frozen as {self.name_edit.text().strip() or self.range_box.currentData()[1]}")
         self.frozen.emit(truth_id)
 

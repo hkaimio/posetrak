@@ -13,7 +13,7 @@ import sqlite3
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
@@ -34,6 +34,8 @@ COLUMNS = (
     ("rms_px", "RMS (px)"), ("confidence", "Confidence"), ("move_mm", "Moved (mm)"),
     ("disagreement_mm", "Locked off by (mm)"), ("note", "Note"),
 )
+# A reviewed slot: symbol and colour (blue and vermilion stay apart for colour-blind users).
+REVIEW_MARKS = {"accepted": ("✓", "#0072b2"), "rejected": ("✗", "#d55e00")}
 CLUSTER_COLUMNS = ("Cluster", "Bone", "Offset (mm)", "Samples", "Windows")
 
 
@@ -143,7 +145,7 @@ class PlacementsWindow(ToolWindow):
         self.about_label, self.use_label = QLabel(), QLabel()
         self.about_label.setWordWrap(True)
         self.use_label.setWordWrap(True)
-        self.use_button, self.back_button = QPushButton("Use for tracking"), QPushButton("Put back")
+        self.use_button, self.back_button = QPushButton("Use for tracking"), QPushButton("Use previous set")
         self.back_button.hide()
         self.name_edit = QLineEdit()
         self.save_button, self.revert_button = QPushButton("Save as new version"), QPushButton("Drop changes")
@@ -354,6 +356,14 @@ class PlacementsWindow(ToolWindow):
         self.table.blockSignals(True)
         fill_table(self.table, [h for _k, h in shown],
                    [[r.get(k) if r.get(k) != "" else "" for k, _h in shown] for r in rows])
+        for i, r in enumerate(rows):
+            if r.get("state") in REVIEW_MARKS:
+                mark, colour = REVIEW_MARKS[r["state"]]
+                item = self.table.item(i, [k for k, _h in shown].index("state"))
+                item.setText(f"{mark} {r['state']}")
+                item.setBackground(QColor(colour))
+                item.setForeground(QColor("#ffffff"))
+        self.table.resizeColumnsToContents()
         self.table.blockSignals(False)
         self._select(selected)
         clusters = []
@@ -471,13 +481,16 @@ class PlacementsWindow(ToolWindow):
         self._refresh_header()
         row = self._conn.execute("SELECT name FROM skeletons WHERE id=?", (previous,)).fetchone()
         self.set_status(f"Now used for tracking · before: {row[0] if row else 'nothing set'}")
+        made = self._conn.execute("SELECT name FROM marker_placement_sets WHERE skeleton_id=?", (previous,)).fetchone()
+        before = f"the set {made[0]}" if made else f"the skeleton {row[0]}" if row else "nothing set"
+        self.back_button.setToolTip(f"Tracking goes back to what it used before: {before}")
         self.back_button.show()
 
     def put_back(self) -> None:
         placements.set_default_skeleton(self._conn, self.subject(), self._previous)
         self.back_button.hide()
         self._refresh_header()
-        self.set_status("Put back")
+        self.set_status(self.use_label.text())
 
     # --- files
     def _base_skeleton(self) -> str:
@@ -589,11 +602,19 @@ class PlacementsWindow(ToolWindow):
         view = self.stage.views[label]
         full = view.image.text("full_width")
         k = view.image.width() / float(full) if full else 1.0      # a picture may be narrower than the video
-        painter.setPen(QPen(QColor("#ffe040"), 2))
         painter.setBrush(Qt.NoBrush)
         for slot, x, y in self.predicted(self._cameras[label][0]):
             at: QPointF = to_widget(x * k, y * k)
+            review = self._view(slot).review
+            mark, colour = REVIEW_MARKS.get(review, ("", "#ffe040"))
+            painter.setPen(QPen(QColor(colour), 3 if mark else 2, Qt.DashLine if review == "rejected" else Qt.SolidLine))
             painter.drawEllipse(at, 9, 9)
+            if mark:                                # beside the circle, so that the dot under it stays visible
+                badge = QRectF(at.x() - 22, at.y() - 22, 14, 14)
+                painter.fillRect(badge, QColor(colour))
+                painter.setPen(QColor("#ffffff"))
+                painter.drawText(badge, Qt.AlignCenter, mark)
+                painter.setPen(QColor(colour))
             if not view.thumbnail:
                 painter.drawText(at + QPointF(11, 4), slot)
 

@@ -105,7 +105,8 @@ from posetrak.detection.dot_check import WHY_LINE_CHARS
 WHY_REST_MS = 400               # the pointer rests this long over a detail before the detector is asked
 from app.ui.timeline_nav import STEP_FRAMES, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
 from app.ui.dot_timeline import (
-    CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
+    CHECK_REASONS, DISAGREE_COLOUR, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS,
+    RUN_COLOUR, SECTION_OF, UNSEEN,
     DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, TimeStrip, Tracklet,
 )
 from posetrak.markers import dot_outcomes, dotview, fit
@@ -525,6 +526,7 @@ class CameraPane(QWidget):
         self.data, self.service, self.aids, self.camera = data, service, aids, camera
         self.t, self.selection, self.meeting = 0.0, None, {}
         self.focused, self.follow, self.keep, self.playing = False, False, None, False
+        self.sheet: DopeSheet | None = None                 # says what the tracking run shown gave each dot
         self.show_none, self.show_empties = True, True      # see DotView.none_box, DotView.empties_box
         self.view: list[float] | None = None        # [centre x, centre y, source pixels across]; None: whole frame
         self.looking: tuple[str, float, float] | None = None     # slot, x, y of a place to look at
@@ -730,9 +732,12 @@ class CameraPane(QWidget):
             if not (-radius <= pt.x() <= self.width() + radius and -radius <= pt.y() <= self.height() + radius):
                 continue
             slot, origin = self.data.slot_at(tr, frame)
-            if not self._slot_shown(slot):
+            given, other = (None, None) if self.sheet is None else self.sheet.run_at(tr, frame)
+            if not self._slot_shown(given or slot):
                 continue
-            colour = QColor(EDIT_COLOUR if origin == "edit" else PROPOSAL_COLOURS[tr.proposal.confidence])
+            colour = QColor(EDIT_COLOUR if origin == "edit" else RUN_COLOUR if given
+                            else PROPOSAL_COLOURS[tr.proposal.confidence])
+            name = given or (SECTION_OF[slot] if slot in SECTION_OF else slot)
             chosen = tr is self.selection
             agree = self.meeting.get((tr.camera_id, tr.tracklet_id), 0)
             met, weak = agree >= 3, agree == 2
@@ -745,7 +750,12 @@ class CameraPane(QWidget):
                 p.drawEllipse(pt, radius + 3, radius + 3)
             if not small or chosen or met:
                 p.setPen(QColor("#ffffff"))
-                p.drawText(int(pt.x()) + radius + 3, int(pt.y()) - 6, SECTION_OF[slot] if slot in SECTION_OF else slot)
+                p.drawText(int(pt.x()) + radius + 3, int(pt.y()) - 6, name)
+            if other:                                     # the run gave another slot on this frame
+                p.setPen(QPen(QColor(DISAGREE_COLOUR), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
+                p.drawEllipse(pt, radius - 3, radius - 3)
+                if not small or chosen:
+                    p.drawText(int(pt.x()) + radius + 3, int(pt.y()) + 8, f"run: {other}")
             self._rings.append((pt, tr))
         for slot, xy in (self.aids.empty_at(self.camera, frame) if self.show_empties else ()):
             if not self.data.visible(slot):
@@ -763,7 +773,7 @@ class CameraPane(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self._cursor, reach, reach)
         p.setPen(QColor("#ffffff" if self.focused else "#c0c0c0"))
-        p.drawText(6, 14, label)
+        p.drawText(6, 14, f"{label} · {self.sheet.source_label}" if self.focused and self.sheet else label)
         if self.focused:
             p.setPen(QPen(QColor("#ffe040"), 2)); p.setBrush(Qt.NoBrush)
             p.drawRect(self.rect().adjusted(1, 1, -1, -1))
@@ -918,6 +928,8 @@ class DotView(QWidget):
         self.empties_again = False                   # a decision was made while the outlines were being found
         self.mask_thread = None
         self.frame = CameraGrid(data, self.service, self.aids)
+        for pane in self.frame.panes.values():
+            pane.sheet = self.sheet
         self.transport = QWidget()
         transport = QHBoxLayout(self.transport)
         transport.setContentsMargins(0, 0, 0, 0)
@@ -1245,7 +1257,8 @@ class DotView(QWidget):
                                           for frame, marker, subject in found]
         self.sheet.run = run
         self.sheet.refresh()
-        self._refresh_selected_box()
+        self.frame.refresh()
+        self._refresh_hint()
 
     def _refresh_selected_box(self) -> None:
         t = self.sheet.selection
@@ -1253,7 +1266,7 @@ class DotView(QWidget):
         self.selected_box.setToolTip("")
         if t is None:
             return
-        lines = [self._screen_text(t), self._proposal_text(t)]
+        lines = [self.sheet.source_label, self._screen_text(t), self._proposal_text(t)]
         if self.source_box.currentData() is not None:
             name, found = self.source_box.currentText(), self.run_outcomes
             if found is None:
@@ -1711,7 +1724,10 @@ class DotView(QWidget):
         found = self.data.parts_of(t)
         name = f"#{t.tracklet_id}" + (f" part {found.index(part) + 1} of {len(found)}" if len(found) > 1 else "")
         slots = "   ".join(f"{i}: {s}" for i, s in enumerate(self.likely(), 1))
-        text = f"{name}, proposed {t.proposal.slot or 'nothing'} ({t.proposal.confidence})     {slots}"
+        given, other = self.sheet.run_at(t, min(max(self.data.frame_at(self.camera, self.sheet.playhead),
+                                                    part[0]), part[1]))
+        run = f", the tracking run gave {given or other}" if given or other else ""
+        text = f"{name}, proposed {t.proposal.slot or 'nothing'} ({t.proposal.confidence}){run}     {slots}"
         if self._slot_in(t, part) is None and not self.data.decided(t, part):
             text += self._group_text(t) + "\nDelete: not a marker     U: next without a slot"
         stretch = self.data.suspect_stretch(t)

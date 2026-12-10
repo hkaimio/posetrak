@@ -250,3 +250,13 @@ def test_limits_named_by_a_range_refusal_are_accepted(qapp, wand):
     _create(dialog)
 
     assert conn.execute("SELECT COUNT(*) FROM trials").fetchone()[0] == 1
+
+
+def test_the_chosen_role_is_stored(qapp, wand):
+    conn, _, _, _ = wand
+    dialog = _NewTrialDialog(conn, "capture", *_inner_range(_timing(conn, wand[1])))
+    dialog._role.setCurrentIndex(1)
+
+    _create(dialog)
+
+    assert [row[0] for row in conn.execute("SELECT role FROM trials")] == ["calibration"]

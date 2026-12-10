@@ -203,7 +203,7 @@ def test_the_migration_pins_trials_with_work_and_repairs_a_wrong_pin(tmp_path):
     conn.execute("INSERT INTO trial_sync_config_history VALUES ('bad','t2','cfg2','2026-02-01T00:00:00+00:00',"
                  "'Pinned at the trial''s first run')")
     conn.execute("INSERT INTO trial_sync_config_pointers VALUES ('t2','bad')")
-    conn.execute(f"PRAGMA user_version = {SESSION_SCHEMA_VERSION - 1}")
+    conn.execute("PRAGMA user_version = 99")  # before the pinning
     conn.commit()
     conn.close()
     migrated = open_session(path)

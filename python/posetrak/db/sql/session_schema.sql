@@ -226,13 +226,14 @@ CREATE TABLE IF NOT EXISTS captures (
 -- default_tracker_config_id -- see captures.default_tracker_config_id above;
 --   resolved before the capture-level default when starting a new run.
 CREATE TABLE IF NOT EXISTS trials (
-    id           TEXT PRIMARY KEY,
-    capture_id   TEXT NOT NULL REFERENCES captures(id),
-    name         TEXT,
-    time_start_s REAL,
-    time_end_s   REAL,
-    notes        TEXT,
-    default_tracker_config_id TEXT
+    id           TEXT PRIMARY KEY, -- unique id of the trial
+    capture_id   TEXT NOT NULL REFERENCES captures(id), -- the capture the trial is a time window of
+    name         TEXT,             -- display name, or NULL
+    time_start_s REAL,             -- start on the capture timeline, seconds; NULL: from the start of the capture
+    time_end_s   REAL,             -- end on the capture timeline, seconds; NULL: to the end of the capture
+    notes        TEXT,             -- free text, or NULL
+    default_tracker_config_id TEXT, -- registry tracker_configs.id to track the trial with; NULL: the capture's default
+    role         TEXT CHECK (role IN ('calibration')) -- 'calibration': a subject calibration trial; NULL: an ordinary trial
 );
 
 -- Named performers, defined once per capture rather than per detection run --
@@ -244,12 +245,13 @@ CREATE TABLE IF NOT EXISTS trials (
 -- not here.
 -- default_skeleton_id -- references registry: skeletons(id); nullable until assigned.
 CREATE TABLE IF NOT EXISTS capture_persons (
-    id                  TEXT PRIMARY KEY,
-    capture_id          TEXT NOT NULL REFERENCES captures(id),
-    name                TEXT NOT NULL,
-    default_skeleton_id TEXT,
-    notes               TEXT,
-    created_at          TEXT NOT NULL
+    id                  TEXT PRIMARY KEY, -- unique id of the person in this capture; its subject has the same id
+    capture_id          TEXT NOT NULL REFERENCES captures(id), -- the capture the person takes part in
+    name                TEXT NOT NULL,    -- display name
+    default_skeleton_id TEXT,             -- registry skeletons.id to track the person with; NULL until assigned
+    notes               TEXT,             -- free text, or NULL
+    created_at          TEXT NOT NULL,    -- UTC time the person was added
+    default_calibration_id TEXT           -- subject_calibrations.id that made default_skeleton_id; NULL: chosen by hand or by another step
 );
 
 -- The object analog of capture_persons (marker-based-mocap design doc
@@ -264,7 +266,8 @@ CREATE TABLE IF NOT EXISTS capture_objects (
     marker_body_definition_id  TEXT NOT NULL REFERENCES marker_body_definitions(id), -- its geometry
     notes                      TEXT,             -- free text, or NULL
     created_at                 TEXT NOT NULL,    -- UTC time the object was added
-    default_skeleton_id        TEXT              -- registry skeletons.id to track it with; NULL: generated from the geometry
+    default_skeleton_id        TEXT,             -- registry skeletons.id to track it with; NULL: generated from the geometry
+    default_calibration_id     TEXT              -- subject_calibrations.id that made default_skeleton_id; NULL: chosen by hand or by another step
 );
 
 -- A video file of a capture, one or more per camera (a long recording may be split into chapters).
@@ -1930,4 +1933,40 @@ CREATE TABLE IF NOT EXISTS trial_sync_config_pointers (
     trial_id TEXT PRIMARY KEY REFERENCES trials(id) ON DELETE CASCADE, -- owning trial
     history_id TEXT NOT NULL, -- effective entry for this trial
     FOREIGN KEY (trial_id, history_id) REFERENCES trial_sync_config_history(trial_id, id) ON DELETE CASCADE
+);
+
+-- One result of one calibration step of one subject on one calibration trial, so a trial shared by several
+-- subjects holds separate rows for each. Rows are only added: the newest of a kind is the step's state, and
+-- an earlier step with a newer accepted row makes the later ones out of date. kind 'check' is written by
+-- the trial check, 'body' by the body calibration and 'markers' by the marker calibration.
+CREATE TABLE IF NOT EXISTS subject_calibrations (
+    id                    TEXT PRIMARY KEY, -- unique id of the result
+    subject_id            TEXT NOT NULL,    -- capture_subjects.id of the person or object
+    trial_id              TEXT NOT NULL REFERENCES trials(id), -- the calibration trial it was made on
+    kind                  TEXT NOT NULL CHECK (kind IN ('check', 'body', 'markers')), -- which step
+    parent_id             TEXT,             -- subject_calibrations.id a markers result builds on (its body result) or a refinement started from; NULL otherwise
+    source_calibration_id TEXT,             -- body result taken from an existing skeleton: the subject_calibrations.id it came from, possibly of another session; NULL: measured, or that result was deleted
+    pose_detection_run_id TEXT,             -- detection_runs.id of the pose detection used; NULL without one, or once deleted
+    dot_detection_run_id  TEXT,             -- detection_runs.id of the dot detection used (markers); NULL otherwise
+    skeleton_id           TEXT,             -- registry skeletons.id the step produced; NULL for 'check'
+    placement_set_id      TEXT,             -- marker_placement_sets.id the step produced (markers); NULL otherwise
+    method_json           TEXT NOT NULL,    -- JSON: how it was made (thresholds, gates, loss, folds, frames used, optional parts used)
+    metrics_json          TEXT NOT NULL,    -- JSON: what it measured (check: value and verdict per part, coverage per camera and keypoint; body: value and spread per dimension; markers: fold scores per slot)
+    created_at            TEXT NOT NULL,    -- UTC time the row was written
+    accepted_at           TEXT              -- UTC time the user accepted the result; NULL: not accepted (always for 'check')
+);
+CREATE INDEX IF NOT EXISTS idx_subject_calibrations_trial ON subject_calibrations (trial_id, subject_id, kind);
+
+-- The pose model's keypoint offsets and their spread by view direction, measured by one body calibration.
+-- One row per body result and landmark.
+CREATE TABLE IF NOT EXISTS subject_keypoint_models (
+    calibration_id TEXT NOT NULL REFERENCES subject_calibrations(id), -- the body result
+    landmark       TEXT NOT NULL, -- model-qualified landmark, such as 'soma77:LeftLeg'
+    parent_joint   TEXT NOT NULL, -- joint of the skeleton whose bone frame the offset is in
+    offset_x       REAL NOT NULL, -- keypoint position in that bone frame, metres
+    offset_y       REAL NOT NULL, -- as offset_x
+    offset_z       REAL NOT NULL, -- as offset_x
+    view_shift     BLOB,          -- float32[8, 3]: median shift per camera azimuth bin around the person (45 degrees each, bin 0 centred on the camera in front, counterclockwise seen from above), metres in the body frame (left, forward, up); NaN for a bin without data; NULL: not measured
+    view_spread    BLOB,          -- float32[8]: spread of the keypoint about that shift per azimuth bin, metres; NaN for a bin without data; NULL: not measured
+    PRIMARY KEY (calibration_id, landmark)
 );

@@ -1,0 +1,257 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""The calibration pose: a pose per frame of a calibration trial, without a tracking run.
+
+Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). Keypoints are triangulated frame
+by frame and the calibrated skeleton is fitted to them by inverse kinematics: :func:`body.initial_poses`
+starts, damped least squares over all frames at once refines, with each joint restricted to its degrees
+of freedom and softly to its limits. The tracker's own initialiser does the same in C++ but is only
+reachable through the tracker binary. Rotations are then smoothed over time.
+
+The result is stored as a ``tracking_runs`` row with its ``tracking_results``, so everything that reads a
+tracking run's poses (marker calibration, proposals, masks from pose) reads it unchanged. Frames without
+the limb keypoints are stored as ``tracking_lost`` and carry no pose.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+import numpy as np
+import yaml
+from scipy.ndimage import gaussian_filter1d
+from scipy.spatial.transform import Rotation
+
+from posetrak.db.db import generate_id
+from posetrak.db.skeleton_layout import SkeletonLayout
+from posetrak.subject import body as bc
+
+# What `tracking_runs.posetrak_version` starts with for a calibration pose: no tracker binary made it.
+VERSION = "calibration pose"
+# A frame has a pose only when all of these are triangulated: with a limb end missing, the limb's pose
+# would be the prior's, not the person's.
+REQUIRED = tuple(f"{side}{part}" for side in ("Left", "Right")
+                 for part in ("Leg", "Shin", "Foot", "Arm", "ForeArm", "Hand"))
+SIGMA_M = 0.02  # keypoint noise; beyond 2.5 sigma an observation is down-weighted (Cauchy)
+SIGMA_LIMIT_RAD = 0.05
+SIGMA_REST_RAD = 2.0  # only holds a twist that no keypoint fixes
+SMOOTH_S = 0.05  # Gaussian sigma of the smoothing over time
+CHUNK = 1000  # frames solved together, to bound memory
+
+
+@dataclass
+class CalibrationPose:
+    times: np.ndarray  # (T,) global seconds
+    valid: np.ndarray  # (T,) bool
+    states: np.ndarray  # (T, 12 + 2n) storage-indexed state vectors, zero where not valid
+    states_raw: np.ndarray  # the same before smoothing
+    residual_mm: float  # median distance of the model's keypoints from the triangulated ones
+    marker_names: list[str]
+    cov_len: int  # length of the error-state covariance diagonal
+
+
+class _Dofs:
+    """The free degrees of freedom of a :class:`body.BodyModel`, from the skeleton layout and limits."""
+
+    def __init__(self, model: bc.BodyModel, layout: SkeletonLayout, skeleton: dict):
+        info = {j.name: j for j in layout.joints}
+        limits = {j["name"]: j.get("limits") for j in skeleton["joints"]}
+        self.joint, self.axis = [], []  # column -> joint index, unit axis in the joint's frame
+        self.spherical, self.revolute = [], []  # (joint, active mask, lo, hi); (joint, axis, lo, hi)
+        for j, name in enumerate(model.joints):
+            if model.parent[j] < 0:
+                self._add(j, np.eye(3))
+                continue
+            ji = info.get(name)
+            if ji is None:
+                continue
+            if ji.joint_type == "spherical":
+                lim = limits[name] or {}
+                lo, hi = (np.array([lim.get(k, (-np.pi, np.pi))[i] for k in "xyz"], float) for i in (0, 1))
+                active = np.array(ji.active_mask)
+                self._add(j, np.eye(3)[active])
+                self.spherical.append((j, active, lo, hi))
+            elif ji.joint_type == "revolute":
+                lim = limits[name]
+                lo, hi = lim if isinstance(lim, list) else (-np.pi, np.pi)
+                axis = ji.axis / np.linalg.norm(ji.axis)
+                self._add(j, axis[None])
+                self.revolute.append((j, axis, lo, hi))
+        self.joint = np.array(self.joint)
+        self.axis = np.array(self.axis)
+
+    def _add(self, j: int, axes: np.ndarray) -> None:
+        for a in axes:
+            self.joint.append(j)
+            self.axis.append(a)
+
+
+def _anim(model: bc.BodyModel, local: np.ndarray, j: int) -> np.ndarray:
+    """Rotation vectors (T, 3) of joint *j* from its rest orientation."""
+    return Rotation.from_matrix(model.orient[j].T @ local[:, j]).as_rotvec()
+
+
+def _project(model: bc.BodyModel, dofs: _Dofs, local: np.ndarray) -> None:
+    """Move *local* (T, J, 3, 3) onto the joints' degrees of freedom, in place."""
+    for j, axis, lo, hi in dofs.revolute:
+        angle = np.clip(_anim(model, local, j) @ axis, lo, hi)
+        local[:, j] = model.orient[j] @ Rotation.from_rotvec(angle[:, None] * axis).as_matrix()
+    for j, active, lo, hi in dofs.spherical:
+        if not active.all():
+            rv = _anim(model, local, j)
+            rv[:, ~active] = lo[~active]
+            local[:, j] = model.orient[j] @ Rotation.from_rotvec(rv).as_matrix()
+
+
+def _fit(model: bc.BodyModel, dofs: _Dofs, X: np.ndarray, root: np.ndarray, local: np.ndarray,
+         iterations: int = 15):
+    """Damped least squares of every frame's root position and joint rotations on the keypoints X (T, M, 3)."""
+    T, M, D = len(X), len(model.markers), len(dofs.joint)
+    ancestors = np.zeros((len(model.joints), len(model.joints)), bool)
+    for j, p in enumerate(model.parent):
+        if p >= 0:
+            ancestors[j] = ancestors[p]
+        ancestors[j, j] = True
+    moves = ancestors[model.mparent][:, dofs.joint]  # (M, D): does a column move a keypoint
+    ok = np.isfinite(X).all(-1)
+    Xz = np.nan_to_num(X)
+    off = model.offset
+    cols = {j: np.flatnonzero(dofs.joint == j) for j in set(dofs.joint)}
+    for _ in range(iterations):
+        x, R = model.fk(root, local, off)
+        p = model.marker_positions(x, R, model.moffset)
+        r = (p - Xz) / SIGMA_M * ok[..., None]
+        w = 1.0 / (1.0 + (r ** 2).sum(-1) / 2.5 ** 2)
+        omega = np.einsum("tdij,dj->tdi", R[:, dofs.joint], dofs.axis)  # (T, D, 3) world rotation axes
+        arm = p[:, :, None] - x[:, None, dofs.joint]  # (T, M, D, 3)
+        jac = np.cross(omega[:, None], arm) * moves[None, :, :, None]
+        jac = np.concatenate([np.broadcast_to(np.eye(3), (T, M, 3, 3)), np.swapaxes(jac, 2, 3)], 3)
+        jac = (jac * (np.sqrt(w) * ok / SIGMA_M)[..., None, None]).reshape(T, 3 * M, 3 + D)
+        r = (r * np.sqrt(w)[..., None]).reshape(T, 3 * M)
+        H = np.swapaxes(jac, 1, 2) @ jac
+        g = np.einsum("tri,tr->ti", jac, r)
+        # Priors: towards rest, and back into the limits. Their Jacobian is taken as the identity.
+        for j, active, lo, hi in dofs.spherical:
+            c = 3 + cols[j]
+            rv = _anim(model, local, j)[:, active]
+            excess = rv - np.clip(rv, lo[active], hi[active])
+            weight = 1 / SIGMA_REST_RAD ** 2 + (excess != 0) / SIGMA_LIMIT_RAD ** 2
+            H[:, c, c] += weight
+            g[:, c] += rv / SIGMA_REST_RAD ** 2 + excess / SIGMA_LIMIT_RAD ** 2
+        for j, axis, lo, hi in dofs.revolute:
+            c = 3 + cols[j][0]
+            angle = _anim(model, local, j) @ axis
+            excess = angle - np.clip(angle, lo, hi)
+            H[:, c, c] += 1 / SIGMA_REST_RAD ** 2 + (excess != 0) / SIGMA_LIMIT_RAD ** 2
+            g[:, c] += angle / SIGMA_REST_RAD ** 2 + excess / SIGMA_LIMIT_RAD ** 2
+        H[:, np.arange(3 + D), np.arange(3 + D)] += 1e-2 * np.einsum("tii->ti", H) + 1e-6
+        step = -np.linalg.solve(H, g[..., None])[..., 0]
+        root = root + step[:, :3]
+        for j, c in cols.items():
+            rv = step[:, 3 + c] @ dofs.axis[c]
+            local[:, j] = local[:, j] @ Rotation.from_rotvec(rv).as_matrix()
+    x, R = model.fk(root, local, off)
+    return root, local, model.marker_positions(x, R, model.moffset)
+
+
+def _smooth(valid: np.ndarray, root: np.ndarray, local: np.ndarray, sigma: float):
+    """Gaussian average over each run of valid frames; rotations are averaged as matrices and
+    projected back to rotations."""
+    root, local = root.copy(), local.copy()
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], valid, [False]]).astype(int)))
+    for a, b in zip(edges[::2], edges[1::2]):
+        root[a:b] = gaussian_filter1d(root[a:b], sigma, axis=0, mode="nearest")
+        U, _, Vt = np.linalg.svd(gaussian_filter1d(local[a:b], sigma, axis=0, mode="nearest"))
+        local[a:b] = U @ Vt
+    return root, local
+
+
+def _states(model: bc.BodyModel, layout: SkeletonLayout, valid, root, local) -> np.ndarray:
+    n = layout.n_dof
+    out = np.zeros((len(valid), 12 + 2 * n))
+    out[:, :3] = root
+    info = {j.name: j for j in layout.joints}
+    for j, name in enumerate(model.joints):
+        if model.parent[j] < 0:
+            out[:, 3:6] = Rotation.from_matrix(local[:, j] @ model.orient[j].T).as_rotvec()
+            continue
+        ji = info.get(name)
+        if ji is None:
+            continue
+        rv = _anim(model, local, j)
+        i = 6 + ji.state_index
+        if ji.joint_type == "spherical":
+            out[:, i:i + 3] = rv
+        elif ji.joint_type == "revolute":
+            out[:, i] = rv @ (ji.axis / np.linalg.norm(ji.axis))
+    out[~valid] = 0.0
+    return out
+
+
+def fit_pose(skeleton_yaml: str, kp: bc.TrialKeypoints, cams: bc.Cameras, model_name: str = "soma77",
+             smooth_s: float = SMOOTH_S) -> CalibrationPose:
+    """The pose of every grid time of *kp*. ``kp`` has a uniform grid."""
+    skeleton = yaml.safe_load(skeleton_yaml)
+    layout = SkeletonLayout(skeleton_yaml)
+    model = bc.BodyModel(skeleton, model_name, set(kp.names))
+    missing = [n for n in REQUIRED if n not in model.names]
+    if missing:
+        raise ValueError(f"the skeleton has no {model_name} keypoint {', '.join(missing)}")
+    dofs = _Dofs(model, layout, skeleton)
+    X = bc.triangulate_keypoints(kp, cams, model.names, model.min_conf)
+    valid = np.isfinite(X[:, [model.names.index(n) for n in REQUIRED]]).all((1, 2))
+    if not valid.any():
+        raise ValueError("no frame of the range has all limb keypoints triangulated")
+    index = np.flatnonzero(valid)
+    root = np.zeros((len(kp.times), 3))
+    local = np.broadcast_to(model.orient, (len(kp.times), len(model.joints), 3, 3)).copy()
+    errors = []
+    for a in range(0, len(index), CHUNK):
+        f = index[a:a + CHUNK]
+        r0, l0 = bc.initial_poses(model, X[f], model.offset, model.moffset)
+        _project(model, dofs, l0)
+        root[f], local[f], p = _fit(model, dofs, X[f], r0, l0)
+        d = np.linalg.norm(p - X[f], axis=-1)
+        errors.append(d[np.isfinite(d)])
+    fps = 1.0 / (kp.times[1] - kp.times[0]) if len(kp.times) > 1 else 1.0
+    sroot, slocal = _smooth(valid, root, local, smooth_s * fps)
+    active = sum(sum(j.active_mask) if j.joint_type == "spherical" else 1
+                 for j in layout.joints if j.state_index >= 0 and not j.is_scale_follower)
+    return CalibrationPose(kp.times, valid, _states(model, layout, valid, sroot, slocal),
+                           _states(model, layout, valid, root, local),
+                           float(np.median(np.concatenate(errors))) * 1000,
+                           [m["name"] for m in layout.markers], 12 + 2 * active)
+
+
+def store_pose_run(conn: sqlite3.Connection, pose: CalibrationPose, *, sequence_id: str, person_id: int,
+                   subject_id: str, skeleton_id: str, trial_id: str, extrinsic_calibration_id: str,
+                   camera_labels: list[str], name: str, notes: str) -> str:
+    """Store *pose* as a tracking run of one subject and return its id. The skeleton must be in the
+    session. ``is_smoothed`` 0 holds the per-frame fit, 1 the smoothed one."""
+    run_id = generate_id()
+    sync_id = conn.execute("SELECT sync_config_id FROM pose_observation_sequences WHERE id = ?",
+                           (sequence_id,)).fetchone()[0]
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cov = np.zeros(pose.cov_len, "<f8").tobytes()
+    with conn:
+        conn.execute(
+            "INSERT INTO tracking_runs (id, observation_sequence_id, tracker_config_id, skeleton_id, "
+            "extrinsic_calibration_id, sync_config_id, ran_at, posetrak_version, active_camera_ids, marker_names, "
+            "notes, trial_id, name, status, completed_at) "
+            "VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete', ?)",
+            (run_id, sequence_id, skeleton_id, extrinsic_calibration_id, sync_id, now, VERSION,
+             json.dumps(sorted(camera_labels)), json.dumps(pose.marker_names), notes, trial_id, name, now))
+        conn.execute("INSERT INTO tracking_run_persons (run_id, person_id, skeleton_id, subject_id) "
+                     "VALUES (?, ?, ?, ?)", (run_id, person_id, skeleton_id, subject_id))
+        conn.executemany(
+            "INSERT INTO tracking_results (run_id, person_id, tracker_step, is_smoothed, timestamp_s, "
+            "tracking_lost, state, cov_diag) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ((run_id, person_id, i, smoothed, float(t), int(not ok), states[i].astype("<f8").tobytes(), cov)
+             for smoothed, states in ((0, pose.states_raw), (1, pose.states))
+             for i, (t, ok) in enumerate(zip(pose.times, pose.valid))))
+    return run_id

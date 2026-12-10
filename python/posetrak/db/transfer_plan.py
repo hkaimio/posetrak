@@ -392,8 +392,9 @@ class _Closure:
                         self.refer(table, parent, targets, values)
         for child, field, parent in SOFT_PARENTS:
             values = self.values(child, field)
-            if (child, field) == ("frame_cache_entries", "detection_run_id"):
-                # Unlinked cache entries use an empty-string sentinel, not NULL.
+            if (child, field) in (("frame_cache_entries", "detection_run_id"),
+                                  ("tracking_runs", "tracker_config_id")):
+                # Unlinked cache entries and calibration poses use an empty-string sentinel, not NULL.
                 values.discard("")
             for value in sorted(values, key=repr):
                 self.refer(child, parent, ("id",), (value,))

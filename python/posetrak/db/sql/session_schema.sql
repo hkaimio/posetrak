@@ -448,7 +448,8 @@ CREATE TABLE IF NOT EXISTS tracking_runs (
     id                       TEXT PRIMARY KEY,
     -- the pose observations (one person or object) the run tracked: pose_observation_sequences.id
     observation_sequence_id  TEXT NOT NULL REFERENCES pose_observation_sequences(id),
-    -- the tracker configuration used, a copy kept in this database: registry tracker_configs.id
+    -- the tracker configuration used, a copy kept in this database: registry tracker_configs.id;
+    -- '' for a calibration pose, which no tracker configuration made
     tracker_config_id        TEXT NOT NULL, -- references registry: tracker_configs(id)
     -- the skeleton tracked, a copy kept in this database: registry skeletons.id (per-person overrides are in tracking_run_persons)
     skeleton_id              TEXT NOT NULL, -- references registry: skeletons(id)
@@ -460,6 +461,8 @@ CREATE TABLE IF NOT EXISTS tracking_runs (
     ran_at                   TEXT NOT NULL,
     -- version (git commit), build time and path of the tracker binary that produced the run; for a binary
     -- without --version the Python runner adds its path and file time; older rows hold no path
+    -- 'calibration pose' marks a run that no tracker made: per-frame inverse kinematics of a calibration
+    -- trial (posetrak.subject.pose), with no tracking_obs_results and zero cov_diag
     posetrak_version         TEXT NOT NULL,
     -- JSON array of the run's camera labels, sorted: the cameras with observations for any subject tracked
     -- together (the order is the camera index in the result blobs and in the tracker config's camera lists)

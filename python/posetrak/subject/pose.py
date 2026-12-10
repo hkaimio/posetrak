@@ -5,7 +5,7 @@
 """The calibration pose: a pose per frame of a calibration trial, without a tracking run.
 
 Design: ``docs/roadmap/features/subject-calibration/design.md`` (3.2). Keypoints are triangulated frame
-by frame and the calibrated skeleton is fitted to them by inverse kinematics: :func:`body.initial_poses`
+by frame and the calibrated skeleton is fitted to them by inverse kinematics: :func:`_initial_poses`
 starts the first frame of a stretch, each later frame starts from the one before and is held near it, and
 damped least squares refines, with each joint restricted to its degrees of freedom and softly to its
 limits. The tracker's own initialiser does inverse kinematics in C++ but is only reachable through the
@@ -92,6 +92,65 @@ class _Dofs:
         for a in axes:
             self.joint.append(j)
             self.axis.append(a)
+
+
+def _wahba(a: np.ndarray, b: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """Rotations R (T, 3, 3) minimising sum w |R a - b|^2; a, b (T, N, 3), w (T, N)."""
+    H = np.einsum("tn,tni,tnj->tij", w, b, a)
+    U, _, Vt = np.linalg.svd(H)
+    D = np.ones((len(H), 3))
+    D[:, 2] = np.sign(np.linalg.det(U @ Vt))
+    return np.einsum("tij,tj,tjk->tik", U, D, Vt)
+
+
+def _initial_poses(model: bc.BodyModel, X: np.ndarray, off: np.ndarray, moff: np.ndarray):
+    """Per-frame root position and local rotations fitted top-down to the triangulated keypoints.
+
+    Each joint's rotation aligns its own keypoints and those of its child joints (at their rest pose
+    relative to it) with their triangulated positions; a small weight on the parent's frame keeps the
+    twist of a joint that its keypoints do not fix.
+    """
+    T, J = len(X), len(model.joints)
+    ok = np.isfinite(X).all(-1)
+    Xz = np.nan_to_num(X)
+    children = [np.flatnonzero(model.parent == j) for j in range(J)]
+    x = np.zeros((T, J, 3))
+    R = np.zeros((T, J, 3, 3))
+    local = np.zeros((T, J, 3, 3))
+    reg = 0.05
+    for j in range(J):
+        p = model.parent[j]
+        # Rest positions, in j's frame, of the keypoints of j and of its children.
+        pts, idx = [], []
+        for m in np.flatnonzero(model.mparent == j):
+            pts.append(moff[m])
+            idx.append(m)
+        for c in children[j]:
+            for m in np.flatnonzero(model.mparent == c):
+                pts.append(off[c] + model.orient[c] @ moff[m])
+                idx.append(m)
+        Rp = np.broadcast_to(np.eye(3), (T, 3, 3)) if p < 0 else R[:, p]
+        base = Rp @ model.orient[j]
+        a = np.array(pts).reshape(-1, 3)
+        w = ok[:, idx].astype(float) if idx else np.zeros((T, 0))
+        if p < 0:
+            cen = (w[..., None] * Xz[:, idx]).sum(1) / np.maximum(w.sum(1, keepdims=True), 1e-9)
+            a_mean = (w[..., None] * a[None]).sum(1) / np.maximum(w.sum(1, keepdims=True), 1e-9)
+            b = Xz[:, idx] - cen[:, None]
+            aa = np.broadcast_to(a, (T,) + a.shape) - a_mean[:, None]
+        else:
+            x[:, j] = x[:, p] + Rp @ off[j]
+            b = Xz[:, idx] - x[:, j, None]
+            aa = np.broadcast_to(a, (T,) + a.shape)
+        scale = np.sqrt(max((a ** 2).sum(1).mean(), 1e-4)) if len(a) else 0.1
+        aa = np.concatenate([aa, np.broadcast_to(np.eye(3) * scale, (T, 3, 3))], 1)
+        b = np.concatenate([b, base.transpose(0, 2, 1) * scale], 1)
+        w = np.concatenate([w, np.full((T, 3), reg)], 1)
+        R[:, j] = _wahba(aa, b, w)
+        if p < 0:
+            x[:, j] = cen - np.einsum("tij,tj->ti", R[:, j], a_mean)
+        local[:, j] = Rp.transpose(0, 2, 1) @ R[:, j]
+    return x[:, 0], local
 
 
 def _anim(model: bc.BodyModel, local: np.ndarray, j: int) -> np.ndarray:
@@ -236,7 +295,7 @@ def fit_pose(skeleton_yaml: str, kp: bc.TrialKeypoints, cams: bc.Cameras, model_
             root[f], local[f], p = _fit(model, dofs, X[f], root[i - 1:i] + shift, local[i - 1:i].copy(), 4,
                                         local[i - 1:i], step_sigma)
         else:
-            r0, l0 = bc.initial_poses(model, X[f], model.offset, model.moffset)
+            r0, l0 = _initial_poses(model, X[f], model.offset, model.moffset)
             _project(model, dofs, l0)
             root[f], local[f], p = _fit(model, dofs, X[f], r0, l0)
         d = np.linalg.norm(p - X[f], axis=-1)

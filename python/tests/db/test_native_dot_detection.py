@@ -307,7 +307,7 @@ def test_review_data_maps_times_and_frames_on_either_timing(session, tmp_path, c
 
 
 def test_review_refuses_a_video_with_uneven_time_stamps():
-    frames = [SimpleNamespace(pts=pts, time_base="1/1000") for pts in (0, 40, 60, 120, 200)]
+    frames = [SimpleNamespace(pts=pts, time_base="1/1000", seconds=pts / 1000) for pts in (0, 40, 60, 120, 200)]
     video = SimpleNamespace(video_id="video0", camera_id="camera0", ledger=SimpleNamespace(frames=frames))
     timing = PolicyFrames.__new__(PolicyFrames)
     timing.policy = SimpleNamespace(configuration=SimpleNamespace(videos=[video]))

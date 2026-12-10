@@ -22,6 +22,7 @@ from .values import (
     interval_value,
     policy_value,
     opaque,
+    time_base_fraction,
 )
 
 SCHEMA = "posetrak.time-map.v2"
@@ -137,7 +138,7 @@ class _WireValidator:
                 )
             rows = ledger["frames"]
             typed_rows = []
-            previous, domain = None, -1
+            previous, domain = None, -1  # previous: (pts, time base) of the row before, in this domain
             for ordinal, row in enumerate(rows):
                 require(
                     type(row["ordinal"]) is int
@@ -148,15 +149,18 @@ class _WireValidator:
                 )
                 require(-(2**63) < row["pts"] < 2**63, "Native PTS outside signed integer range")
                 require(row["pts_segment"] >= 0, "Invalid native PTS domain")
-                require(Fraction(row["time_base"]) > 0, "Invalid native time base")
-                current = Fraction(row["pts"]) * Fraction(row["time_base"])
+                base = time_base_fraction(row["time_base"])
+                require(base > 0, "Invalid native time base")
                 if row["pts_segment"] != domain:
                     require(row["pts_segment"] == domain + 1, "Invalid PTS-domain sequence")
                     previous, domain = None, row["pts_segment"]
                 require(
-                    previous is None or current > previous, "Non-increasing PTS inside a domain"
+                    previous is None
+                    or (row["pts"] > previous[0] if base == previous[1]
+                        else row["pts"] * base > previous[0] * previous[1]),
+                    "Non-increasing PTS inside a domain",
                 )
-                previous = current
+                previous = row["pts"], base
                 typed_rows.append(NativeFrame(**row))
             require(len(rows) >= 2, "Ledger requires at least two native frames")
             translations = {}

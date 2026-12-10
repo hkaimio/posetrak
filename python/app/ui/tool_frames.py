@@ -6,8 +6,7 @@
 :class:`ToolFrames` shows the cameras of a capture at a shared time. The pictures come from the service the dot view
 uses (:func:`app.ui.dot_view.make_frame_service`: one reader thread per camera, whole frames kept, narrower while the
 time moves). The window's timing is loaded, and each camera's frame number worked out, off the GUI thread. A time map's
-inverse evaluator belongs to the thread that made it and its first lookup per video is a long pure-Python loop that
-the interpreter lock serialises anyway, so one thread does the lookups, the large camera first.
+inverse evaluator belongs to the thread that made it, so one thread does the lookups, the large camera first.
 """
 from __future__ import annotations
 
@@ -154,7 +153,7 @@ class ToolFrames(QObject):
                 self._pool.submit(self._find, self._generation, label, svid, t)
 
     def _find(self, generation: int, label: str, svid: str, t: float) -> None:
-        """On the camera's own thread: its frame at *t* (the first lookup of a time map makes its inverse table)."""
+        """On the camera's own thread: its frame at *t* (the first lookup of a video makes its inverse table)."""
         try:
             if generation != self._generation:
                 return          # a newer time was asked for meanwhile
@@ -199,7 +198,9 @@ class ToolFrames(QObject):
     def _emit(self, svid: str, ordinal: int) -> None:
         held = self._service.get(svid, ordinal)
         if held is not None:
-            self.picture.emit(self._labels[svid], ordinal, QImage.fromData(held[0]))
+            image = QImage.fromData(held[0])
+            image.setText("full_width", str(held[5]))      # the picture may be narrower than the video
+            self.picture.emit(self._labels[svid], ordinal, image)
 
     # --- ending
     def _drop(self) -> None:

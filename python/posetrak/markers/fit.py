@@ -443,14 +443,16 @@ class Refitter:
                 if any(r.meets(self.clock.time_of(key[0], p.first_frame), self.clock.time_of(key[0], p.last_frame + 1))
                        for r in score)}
 
-    def fit(self, edits: dict[Key, list[Edit]], ranges: list[Range] = ()):
+    def fit(self, edits: dict[Key, list[Edit]], ranges: list[Range] = (), progress=None):
         """The placements that follow from the decisions: ({slot: Placed}, decided stretches,
         undecided frames, {slot: (fit inputs, samples)})."""
         score = [r for r in ranges if r.role == "score"]
         units, undecided, feeding = self._decided(edits, score)
         placements = {n: Placed(p, "locked" if n in self.locked else "saved") for n, p in self.saved.items()}
         fitted = {}
-        for slot, used in feeding.items():
+        for done, (slot, used) in enumerate(feeding.items()):
+            if progress is not None:
+                progress(done, len(feeding))
             placed, samples = self._fit_slot(slot, used)
             fitted[slot] = used, samples
             if placed is not None:

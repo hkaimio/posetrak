@@ -137,7 +137,7 @@ def data_for(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -> 
 
 def warm_clock(data: ReviewData, progress=None) -> None:
     """Make every camera's clock answer ``frame_at`` quickly: the first one builds the camera's table of
-    frame times (about a second a camera on a time map). The table belongs to the thread that made the time
+    frame times. The table belongs to the thread that made the time
     map and cannot be built on another, so this runs on the calling thread; *progress(done, total)* is
     called between the cameras so that the caller can show it and keep the window alive."""
     cams = list(data.tracklets)
@@ -977,8 +977,15 @@ class DotView(QWidget):
         detect_btn.clicked.connect(self.detect_dots)
         mask_btn.clicked.connect(lambda: self.marker_job("mask"))
         bar.addWidget(QLabel("<b>Tools</b>"))
+        screens_btn = QPushButton("Placements ▾")
+        screens_btn.setToolTip("Placements, freeze a range, refit from truth, scores")
+        screens_menu = QMenu(screens_btn)
+        from app.ui.truth_windows import SCREENS
+        for which, text in SCREENS:
+            screens_menu.addAction(text).triggered.connect(lambda _=False, which=which: self.marker_screen(which))
+        screens_btn.setMenu(screens_menu)
         for w in (next_btn, row_btn, check_btn, unassigned_btn, self.by_time_box, accept_btn, reject_btn, accept_all,
-                  detect_btn, calibrate_btn, mask_btn):
+                  detect_btn, calibrate_btn, mask_btn, screens_btn):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
         self.mask_status = QLabel()
@@ -1992,6 +1999,22 @@ class DotView(QWidget):
             self.job_window = jobs.open_calibrate(conn, capture, self, dot_run=self.data.detection_run_id, **preset)
         else:
             self.job_window = jobs.open_mask_from_pose(conn, capture, self, **preset)
+
+    def marker_screen(self, which: str) -> None:
+        """Open the placements, freeze, refit or scores screen for this run's subject."""
+        from app.ui.truth_windows import marker_screen
+        conn = self.data.conn
+        capture = conn.execute("SELECT capture_id FROM trials WHERE id=?", (self.data.trial_id,)).fetchone()[0]
+        self.screen_window = marker_screen(which, conn, capture, self.data.trial_id, self.window(),
+                                           subject_id=self.data.subject_id, detection_run=self.data.detection_run_id)
+        if which == "freeze" and self.screen_window is not None:
+            self.screen_window.show_tracklet.connect(self.show_tracklet)
+
+    def show_tracklet(self, detection_run_id: str, camera_id: str, tracklet_id: int, first: int, last: int) -> None:
+        t = self.data.tracklets.get(camera_id, {}).get(tracklet_id)
+        if detection_run_id == self.data.detection_run_id and t is not None:
+            self.go_to(t, (first, last))
+            self.window().raise_()
 
     def detect_dots(self, time_range: tuple[float, float] | None = None) -> None:
         """Open the dot detection window on this run's trial, at the dragged range (else the run's own), the playhead

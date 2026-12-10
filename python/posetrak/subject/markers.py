@@ -375,15 +375,20 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def marker_modules(conn: sqlite3.Connection, skeleton_id: str) -> list:
+    """The catalog marker modules fitted on the skeleton."""
+    from posetrak.markers.catalog import catalog_dir, load_marker_module
+
+    return [load_marker_module((catalog_dir() / f"{m}.marker-module.yaml").read_text(encoding="utf-8"))
+            for m in coverage.fitting_modules(conn, skeleton_id)]
+
+
 def window_fit(conn: sqlite3.Connection, inputs: Inputs, *, progress=None, cancelled=None) -> tuple[str, str]:
     """Run the window fit over the trial and propose its slots: (placement set, proposal set)."""
     from posetrak.markers.calibrate import calibrate_set
-    from posetrak.markers.catalog import catalog_dir, load_marker_module
     from posetrak.markers.proposals import propose_from_set
 
-    names = coverage.fitting_modules(conn, inputs.skeleton_id)
-    modules = [load_marker_module((catalog_dir() / f"{m}.marker-module.yaml").read_text(encoding="utf-8"))
-               for m in names]
+    modules = marker_modules(conn, inputs.skeleton_id)
     set_id, _ = calibrate_set(conn, inputs.person_id, inputs.dot_run, inputs.pose_run, inputs.t0, inputs.t1,
                               modules, seg_run=inputs.seg_run, name=f"{inputs.person_name} markers, window fit",
                               progress=progress, cancelled=cancelled)
@@ -465,10 +470,13 @@ def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: 
                       "tracklets": None if placed is None else placed.tracklets,
                       "px": s.get("px"), "nearest": s.get("nearest"), "scored": s.get("tracklets", 0),
                       "unsure": unsure.get(row.marker_name, [])})
+    bones = {s.name: s.parent_joint for m in marker_modules(conn, inputs.skeleton_id) for s in m.slots}
+    for name in bones.keys() - {s["slot"] for s in slots} - unsure.keys():
+        unsure[name] = ["no_dots"]
     listed = {s["slot"] for s in slots}
-    slots += [{"slot": name, "bone": trial.refitter.slots.get(name), "method": None, "cameras": None,
+    slots += [{"slot": name, "bone": bones.get(name), "method": None, "cameras": None,
                "tracklets": None, "px": None, "nearest": None, "scored": 0, "unsure": reasons}
-              for name, reasons in unsure.items() if name not in listed]
+              for name, reasons in sorted(unsure.items()) if name not in listed]
     metrics = {"overall": scores["overall"], "folds": scores["folds"], "slots": slots,
                "unsure": {k: v for k, v in unsure.items()}, "labels": counts, "flags": len(result.flags),
                "timings": timings, "joint_centres": centres}

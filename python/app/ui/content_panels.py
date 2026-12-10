@@ -42,6 +42,7 @@ from posetrak.db.trial_sync import (
     trial_effective_config,
 )
 from posetrak.subject.calibrations import CALIBRATION_ROLE, set_trial_role
+from posetrak.subject.pose import VERSION as CALIBRATION_POSE_VERSION
 import sys
 import threading
 from dataclasses import replace
@@ -9322,6 +9323,10 @@ def _scaling_refusal(conn: sqlite3.Connection, run_id: str) -> str:
             "the one the sequence's observation times come from.")
 
 
+def _is_calibration_pose(version: str | None) -> bool:
+    return (version or "").startswith(CALIBRATION_POSE_VERSION)
+
+
 def _run_stats_text(stats) -> str:
     """Text of a ``RunStats``; a figure that cannot be computed reads "unknown"."""
     def known(value, fmt="{}"):
@@ -9536,7 +9541,7 @@ class PersonPanel(QWidget):
         # Auto-select the most recent tracking run so the overlay loads immediately
         if self._run_list.count() > 0 and self._run_list.item(0).data(
             Qt.ItemDataRole.UserRole
-        ):
+        ) and not self._run_list.item(0).text().startswith("Calibration pose"):
             self._run_list.setCurrentRow(0)
 
     def shutdown(self) -> None:
@@ -9561,12 +9566,14 @@ class PersonPanel(QWidget):
         self._scale_btn.setEnabled(False)
 
         runs = self._conn.execute(
-            "SELECT tr.id, tr.ran_at, s.name AS skel_name "
+            "SELECT tr.id, tr.ran_at, s.name AS skel_name, tr.posetrak_version "
             "FROM tracking_runs tr "
             "LEFT JOIN skeletons s ON s.id = tr.skeleton_id "
             "WHERE tr.observation_sequence_id = ? ORDER BY tr.ran_at DESC",
             (self._sequence_id,),
         ).fetchall()
+        # Calibration poses last: the list's first entry is the run that is shown at once.
+        runs.sort(key=lambda r: _is_calibration_pose(r["posetrak_version"]))
         self._run_box.setTitle(f"Tracking runs ({len(runs)})")
         if not runs:
             self._run_list.addItem("No tracking runs yet.")
@@ -9579,6 +9586,8 @@ class PersonPanel(QWidget):
                 (r["id"],),
             ).fetchone()
             label = f"[{r['skel_name'] or '?'}]  {_fmt_ts(r['ran_at'])}"
+            if _is_calibration_pose(r["posetrak_version"]):
+                label = "Calibration pose  " + label
             if stats and stats["total"]:
                 pct = 100.0 * (stats["tracked"] or 0) / stats["total"]
                 label += f"  —  {stats['tracked']}/{stats['total']} frames ({pct:.0f}%)"

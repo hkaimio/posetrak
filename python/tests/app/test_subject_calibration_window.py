@@ -10,17 +10,35 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
+from app.ui import content_panels
 from app.ui import subject_calibration_window as ui
 from posetrak.db.db import create_registry, open_registry, open_session
 from posetrak.db.manage_skeleton import seed_default_skeletons
+from posetrak.db.trial_sync import last_tracked_skeleton
 from posetrak.subject.calibrations import accepted_calibration, calibration_in_use, set_trial_role
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cli"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "subject"))
 from test_body import _synthetic  # noqa: E402
 from test_subject_calibrate_body import _session  # noqa: E402
+
+
+class _Views(QWidget):
+    """Stands for the camera grid: the synthetic session has no videos."""
+
+    def __init__(self, conn, sequence_id):
+        super().__init__()
+
+    def seek(self, t):
+        pass
+
+    def set_tracking_run(self, run_id):
+        self.run_id = run_id
+
+    def shutdown(self):
+        pass
 
 
 @pytest.fixture(scope="module")
@@ -78,6 +96,17 @@ def test_measure_accept_and_reuse_in_a_second_session(app, tmp_path, monkeypatch
     conn.execute("UPDATE capture_persons SET default_calibration_id = NULL")
     assert calibration_in_use(conn, person["id"]) is None
     conn.commit()
+
+    # The calibration pose is the overlay shown, and no tracking run to take a skeleton from.
+    monkeypatch.setattr(content_panels, "PersonCropGridWidget", _Views)
+    window._views_btn.setChecked(True)
+    assert window._overlay_combo.count() == 1 and window._pose_btn.isEnabled()
+    window._pose_btn.click()
+    _wait(app, window)
+    assert window._overlay_combo.currentText().startswith("Calibration pose: Ann body calib")
+    assert window._video.run_id == window._overlay_combo.currentData()
+    capture_id = conn.execute("SELECT capture_id FROM capture_persons").fetchone()[0]
+    assert last_tracked_skeleton(conn, capture_id, person["id"], "Ann") is None
 
     window._check_btn.click()
     _wait(app, window)

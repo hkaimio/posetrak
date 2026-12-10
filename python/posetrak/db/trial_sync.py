@@ -66,7 +66,7 @@ def last_tracked_skeleton(session, capture_id, person_id, person_name):
 
     The person is the capture person *person_id*; runs that record no subject, and persons
     that have no id (None), are matched by *person_name*. Runs whose skeleton is no longer
-    in the session are passed over.
+    in the session are passed over, and so are calibration poses, which no tracker made.
     """
     return session.execute(
         "SELECT trp.skeleton_id, tr.ran_at FROM tracking_run_persons trp"
@@ -76,6 +76,7 @@ def last_tracked_skeleton(session, capture_id, person_id, person_name):
         " LEFT JOIN sequence_persons sp"
         "        ON sp.sequence_id = pos.id AND sp.person_id = trp.person_id"
         " WHERE pos.shot_id = :capture AND trp.capture_object_id IS NULL"
+        "   AND IFNULL(tr.posetrak_version, '') NOT LIKE 'calibration pose%'"
         "   AND (trp.subject_id = :person"
         "        OR ((trp.subject_id IS NULL OR :person IS NULL) AND sp.person_name = :name))"
         " ORDER BY tr.ran_at DESC LIMIT 1",

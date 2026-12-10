@@ -15,7 +15,7 @@ from pathlib import Path
 
 import click
 
-from posetrak.cli._output import fail, print_table
+from posetrak.cli._output import fail, print_record, print_table
 from posetrak.db.db import open_registry, open_session, resolve_id_prefix
 
 
@@ -66,13 +66,29 @@ def cmd_check_trial(ctx: click.Context, trial: str, subject: str | None, no_save
     click.echo(f"{result.frames} frames in {result.seconds:.1f} s" + ("" if no_save else f"; stored as {result.id}"))
 
 
+def _trial_subject(conn, session_path: str, trial: str, subject: str | None, sequence_ref: str | None,
+                   exclude: tuple[str, ...]):
+    """The :class:`posetrak.subject.measure.Subject` the command's options name."""
+    from posetrak.subject import measure
+
+    trial_id = resolve_id_prefix(conn, "trials", trial)
+    capture_id = conn.execute("SELECT capture_id FROM trials WHERE id = ?", (trial_id,)).fetchone()[0]
+    people = conn.execute("SELECT id, name FROM capture_persons WHERE capture_id = ? ORDER BY name",
+                          (capture_id,)).fetchall()
+    chosen = [p for p in people if subject is None or p["name"] == subject or p["id"].startswith(subject)]
+    if len(chosen) != 1:
+        fail(f"choose the person with --subject: {', '.join(p['name'] for p in people) or 'none in the capture'}")
+    return measure.load_subject(conn, session_path, trial_id, chosen[0]["id"], exclude=exclude,
+                                sequence_ref=sequence_ref)
+
+
 @subject_group.command("calibrate-body")
 @click.argument("trial")
 @click.option("--subject", default=None, help="Person of the capture (name or id). Default: the only one.")
 @click.option("--sequence", "sequence_ref", default=None, help="Pose sequence (id or prefix). Default: the one the "
               "trial check uses: detected for the trial, else the newest covering it.")
 @click.option("--base", default=None, help="Skeleton whose dimensions and keypoint offsets are calibrated. Default: "
-              "the subject's default skeleton, else 'Default male'.")
+              "the subject's default skeleton without its dot slots, else 'Default male'.")
 @click.option("--use", "use_ref", default=None, help="Use this calibrated skeleton instead of measuring: its "
               "keypoint model is copied from the body result that made it, and its keypoint distances are compared "
               "with this trial's medians.")
@@ -101,16 +117,8 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
     registry = open_registry(Path(obj["registry"]))
     json_mode = obj.get("json_mode", False)
     try:
-        trial_id = resolve_id_prefix(session, "trials", trial)
-        capture_id = session.execute("SELECT capture_id FROM trials WHERE id = ?", (trial_id,)).fetchone()[0]
-        people = session.execute("SELECT id, name FROM capture_persons WHERE capture_id = ? ORDER BY name",
-                                 (capture_id,)).fetchall()
-        chosen = [p for p in people if subject is None or p["name"] == subject or p["id"].startswith(subject)]
-        if len(chosen) != 1:
-            fail(f"choose the person with --subject: {', '.join(p['name'] for p in people) or 'none in the capture'}")
         try:
-            who = measure.load_subject(session, obj["session"], trial_id, chosen[0]["id"], exclude=exclude,
-                                       sequence_ref=sequence_ref)
+            who = _trial_subject(session, obj["session"], trial, subject, sequence_ref, exclude)
             click.echo(f"trial {who.trial_name} {who.t0:.1f}-{who.t1:.1f} s, sequence {who.sequence_id[:8]}, "
                        f"{who.person_name}, cameras {', '.join(who.cameras.labels)}", err=True)
             if use_ref:
@@ -140,7 +148,7 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
             print_table(worst, ["keypoint", "parent_joint", "worst_bin", "worst_bin_spread_mm",
                                 "worst_bin_shift_mm"], json_mode=False)
         result = {"skeleton_id": None, "calibration_id": None, "base_skeleton_id": measured.base_id,
-                  "method": "median", "trial_id": trial_id, "subject_id": who.person_id, **who.method(),
+                  "method": "median", "trial_id": who.trial_id, "subject_id": who.person_id, **who.method(),
                   "up": [round(float(v), 3) for v in cal.up], "up_from": "floor" if who.floor_z else "person"}
         if not dry_run:
             result["skeleton_id"], result["calibration_id"] = measure.accept_measurement(
@@ -152,6 +160,49 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
             click.echo("")
             for k, v in result.items():
                 click.echo(f"{k}: {v}")
+    finally:
+        session.close()
+        registry.close()
+
+
+@subject_group.command("calibration-pose")
+@click.argument("trial")
+@click.option("--subject", default=None, help="Person of the capture (name or id). Default: the only one.")
+@click.option("--sequence", "sequence_ref", default=None, help="Pose sequence (id or prefix). Default: as calibrate-body.")
+@click.option("--skeleton", "skeleton_ref", default=None, help="Skeleton to pose. Default: that of the subject's "
+              "accepted body calibration.")
+@click.option("--exclude-camera", "exclude", multiple=True, help="Camera label to leave out (repeatable).")
+@click.option("--fps", default=60.0, show_default=True, help="Poses per second.")
+@click.option("--dry-run", is_flag=True, help="Fit and print; store nothing.")
+@click.pass_obj
+def cmd_calibration_pose(obj, trial, subject, sequence_ref, skeleton_ref, exclude, fps, dry_run):
+    """Pose a subject's skeleton on every frame of a calibration trial.
+
+    Stored as a tracking run named 'Calibration pose ...', usable wherever a tracking run is asked for
+    (markers calibrate and propose, masks from pose).
+    """
+    from posetrak.subject import measure
+
+    if not obj.get("session"):
+        fail("--session / POSETRAK_SESSION_DB is required.")
+    t_start = time.perf_counter()
+    session = open_session(Path(obj["session"]))
+    session.row_factory = sqlite3.Row
+    registry = open_registry(Path(obj["registry"]))
+    try:
+        try:
+            who = _trial_subject(session, obj["session"], trial, subject, sequence_ref, exclude)
+            skeleton_id, skeleton_name, posed = measure.make_pose(session, registry, who, skeleton_ref, fps)
+        except ValueError as exc:
+            fail(str(exc) + ("; run calibrate-body --accept or give --skeleton"
+                             if "accepted body calibration" in str(exc) else ""))
+        result = {"run_id": None, "trial": who.trial_name, "subject": who.person_name, "skeleton": skeleton_name,
+                  "range_s": [round(who.t0, 3), round(who.t1, 3)], "frames": len(posed.times),
+                  "posed_frames": int(posed.valid.sum()), "keypoint_residual_mm": round(posed.residual_mm, 1)}
+        if not dry_run:
+            result["run_id"] = measure.store_pose(session, registry, who, skeleton_id, posed, fps)
+        result["seconds"] = round(time.perf_counter() - t_start, 1)
+        print_record(result, json_mode=obj.get("json_mode", False))
     finally:
         session.close()
         registry.close()

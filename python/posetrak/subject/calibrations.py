@@ -48,10 +48,10 @@ def latest_results(conn: sqlite3.Connection, trial_id: str, subject_id: str) -> 
     return {r["kind"]: r for r in rows}
 
 
-def accepted_calibration(conn: sqlite3.Connection, subject_id: str) -> sqlite3.Row | None:
+def accepted_calibration(conn: sqlite3.Connection, subject_id: str, kind: str | None = None) -> sqlite3.Row | None:
     """The result whose skeleton Run tracker preselects for the person *subject_id*, or None.
 
-    That is the last accepted body or markers result made on a calibration trial of the person's
+    That is the last accepted body or markers result (of *kind* only, if given) made on a calibration trial of the person's
     session. A person has one ``capture_persons`` row per capture, so rows of other captures of the
     session are matched by name.
     """
@@ -62,9 +62,9 @@ def accepted_calibration(conn: sqlite3.Connection, subject_id: str) -> sqlite3.R
         "JOIN capture_persons p ON p.capture_id = other.id AND p.name = me.name "
         "JOIN subject_calibrations c ON c.subject_id = p.id "
         "JOIN trials t ON t.id = c.trial_id AND t.role = ? "
-        "WHERE me.id = ? AND c.accepted_at IS NOT NULL AND c.skeleton_id IS NOT NULL "
+        "WHERE me.id = ? AND c.accepted_at IS NOT NULL AND c.skeleton_id IS NOT NULL AND c.kind = IFNULL(?, c.kind) "
         "ORDER BY c.accepted_at DESC, c.rowid DESC LIMIT 1",
-        (CALIBRATION_ROLE, subject_id)).fetchone()
+        (CALIBRATION_ROLE, subject_id, kind)).fetchone()
 
 
 def use_in_session(conn: sqlite3.Connection, calibration_id: str) -> int:

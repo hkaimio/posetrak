@@ -47,8 +47,9 @@ from PySide6.QtWidgets import (
 from posetrak.db.db import open_registry, open_session
 from posetrak.subject import body as bc
 from posetrak.subject import measure
-from posetrak.subject.calibrations import CALIBRATION_ROLE, latest_results, use_in_session
+from posetrak.subject.calibrations import CALIBRATION_ROLE, accepted_calibration, latest_results, use_in_session
 from posetrak.subject.check import check_trial, pose_sequence
+from posetrak.subject.pose import VERSION as CALIBRATION_POSE_VERSION
 
 _FAIL = QColor("#ffd9d9")
 _WARN = QColor("#ffedc2")
@@ -650,21 +651,63 @@ class SubjectCalibrationWindow(QDialog):
         except ValueError as exc:
             self._status.setText(str(exc))
             return
+        self._sequence_id = sequence_id
         self._overlay_combo = QComboBox()
-        self._overlay_combo.addItem("No skeleton overlay", None)
-        for run in self._conn.execute(
-                "SELECT r.id, r.ran_at, s.name FROM tracking_runs r LEFT JOIN skeletons s ON s.id = r.skeleton_id "
-                "WHERE r.observation_sequence_id = ? ORDER BY r.ran_at DESC", (sequence_id,)):
-            self._overlay_combo.addItem(f"Tracking run: {run['name'] or '?'}, {str(run['ran_at'])[:16]}", run["id"])
-        self._overlay_combo.addItem("Calibration pose (needs the calibration pose)", None)
-        self._overlay_combo.model().item(self._overlay_combo.count() - 1).setEnabled(False)
+        self._pose_btn = QPushButton("Make the calibration pose")
+        self._pose_btn.setToolTip("Fit the accepted skeleton to every frame of this trial, to see it on the cameras")
+        self._pose_btn.clicked.connect(self._run_pose)
+        bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self._overlay_combo, stretch=1)
+        row.addWidget(self._pose_btn)
         self._video = PersonCropGridWidget(self._conn, sequence_id)
         self._video.seek(trial["time_start_s"])
         self._overlay_combo.currentIndexChanged.connect(
             lambda _: self._video.set_tracking_run(self._overlay_combo.currentData()))
-        self._views_layout.addWidget(self._overlay_combo)
+        self._views_layout.addWidget(bar)
         self._views_layout.addWidget(self._video, stretch=1)
         self._splitter.setSizes([self.width() // 2, self.width() // 2])
+        self._list_overlays()
+        self._set_busy(self.busy)
+
+    def _list_overlays(self) -> None:
+        """Offer the calibration poses and tracking runs of the sequence; show the newest calibration pose."""
+        runs = self._conn.execute(
+            "SELECT r.id, r.ran_at, r.posetrak_version, s.name FROM tracking_runs r "
+            "LEFT JOIN skeletons s ON s.id = r.skeleton_id "
+            "WHERE r.observation_sequence_id = ? ORDER BY r.ran_at DESC, r.rowid DESC",
+            (self._sequence_id,)).fetchall()
+        poses = [(f"Calibration pose: {r['name'] or '?'}", r) for r in runs
+                 if (r["posetrak_version"] or "").startswith(CALIBRATION_POSE_VERSION)]
+        tracked = [(f"Tracking run: {r['name'] or '?'}", r) for r in runs
+                   if not (r["posetrak_version"] or "").startswith(CALIBRATION_POSE_VERSION)]
+        combo = self._overlay_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("No skeleton overlay", None)
+        for text, r in poses + tracked:
+            combo.addItem(f"{text}, {str(r['ran_at'])[:16].replace('T', ' ')}", r["id"])
+        combo.blockSignals(False)
+        combo.setCurrentIndex(1 if poses else 0)
+
+    def _run_pose(self) -> None:
+        if not self._ids():
+            return
+        (trial_id, person_id), exclude, path = self._ids(), tuple(self._excluded), self._session_path
+
+        def job(session, registry):
+            subject = measure.load_subject(session, path, trial_id, person_id, exclude=exclude)
+            skeleton_id, _, pose = measure.make_pose(session, registry, subject)
+            return measure.store_pose(session, registry, subject, skeleton_id, pose)
+
+        self._start("Making the calibration pose", job, self._posed)
+
+    def _posed(self, run_id: str) -> None:
+        self._status.setText(f"Calibration pose made in {time.monotonic() - self._started:.1f} s.")
+        if self._video is not None:
+            self._list_overlays()
+        self.data_changed.emit()
 
     def _drop_views(self) -> None:
         if self._video is not None:
@@ -712,6 +755,8 @@ class SubjectCalibrationWindow(QDialog):
             self._use_box.itemAt(i).widget().setEnabled(not busy)
         for widget in (self._check_btn, self._measure_btn):
             widget.setEnabled(not busy and self._ids() is not None)
+        if self._video is not None:
+            self._pose_btn.setEnabled(not busy and accepted_calibration(self._conn, self._ids()[1], "body") is not None)
         self._accept_btn.setEnabled(not busy and self._pending is not None)
 
     def done(self, result: int) -> None:  # every way a dialog closes

@@ -22,9 +22,11 @@ import yaml
 
 from posetrak.db.db import resolve_id_prefix
 from posetrak.db.manage_skeleton import copy_skeleton, import_skeleton_str
+from posetrak.markers.placements import base_of
 from posetrak.subject import body as bc
-from posetrak.subject.calibrations import add_result
+from posetrak.subject.calibrations import accepted_calibration, add_result
 from posetrak.subject.check import pose_sequence
+from posetrak.subject.pose import CalibrationPose, fit_pose, store_pose_run
 
 SKELETON_SOURCE = "subject calibration"  # skeletons.source of a measured skeleton
 
@@ -67,9 +69,10 @@ class Subject:
     t1: float
     cameras: bc.Cameras
     floor_z: bool  # world z is up
+    extrinsic_calibration_id: str
 
-    def keypoints(self, conn: sqlite3.Connection) -> bc.TrialKeypoints:
-        return bc.load_keypoints(conn, self.sequence_id, self.sequence_person, self.cameras, self.t0, self.t1)
+    def keypoints(self, conn: sqlite3.Connection, fps: float = 120.0) -> bc.TrialKeypoints:
+        return bc.load_keypoints(conn, self.sequence_id, self.sequence_person, self.cameras, self.t0, self.t1, fps)
 
     def method(self) -> dict:
         return {"trial_range_s": [self.t0, self.t1], "sequence_id": self.sequence_id, "cameras": self.cameras.labels}
@@ -104,7 +107,7 @@ def load_subject(conn: sqlite3.Connection, session_path: str, trial_id: str, per
     return Subject(str(session_path), trial_id, tr["name"] or "trial", person["id"], person["name"],
                    person["default_skeleton_id"], seq["id"], seq["person_id"], seq["detection_run_id"],
                    max(tr["time_start_s"], seq["time_start_s"]), min(tr["time_end_s"], seq["time_end_s"]),
-                   cams, tr["floor"] == 1)
+                   cams, tr["floor"] == 1, tr["extrinsic_calibration_id"])
 
 
 @dataclass
@@ -124,10 +127,15 @@ class Measurement:
 
 def measure_body(conn: sqlite3.Connection, registry: sqlite3.Connection, subject: Subject,
                  base: str | None = None) -> Measurement:
-    """Median dimensions and keypoint model. *base*: default the person's skeleton, else 'Default male'."""
+    """Median dimensions and keypoint model.
+
+    *base*: default the person's skeleton without its dot slots (marker calibration needs a slot-free
+    skeleton of these bones), else 'Default male'.
+    """
     started = time.perf_counter()
-    base_id, base_name, base_yaml = find_skeleton(conn, registry, base or subject.default_skeleton_id
-                                                  or "Default male")
+    if base is None and subject.default_skeleton_id:
+        base = base_of(conn, subject.default_skeleton_id, subject.person_id)
+    base_id, base_name, base_yaml = find_skeleton(conn, registry, base or "Default male")
     skeleton = yaml.safe_load(base_yaml)
     kp = subject.keypoints(conn)
     cal = bc.calibrate(skeleton, kp, subject.cameras, up=np.array([0.0, 0.0, 1.0]) if subject.floor_z else None)
@@ -219,6 +227,31 @@ def accept_used(session: sqlite3.Connection, registry: sqlite3.Connection, c: Co
                      pose_detection_run_id=subject.detection_run_id, accepted_at=_now() if accept else None)
     bc.store_keypoint_models(session, cid, c.models)
     return cid
+
+
+def make_pose(conn: sqlite3.Connection, registry: sqlite3.Connection, subject: Subject,
+              skeleton: str | None = None, fps: float = 60.0) -> tuple[str, str, CalibrationPose]:
+    """(skeleton id, skeleton name, pose) of the trial. *skeleton*: default that of the accepted body result."""
+    if skeleton is None:
+        accepted = accepted_calibration(conn, subject.person_id, "body")
+        if accepted is None:
+            raise ValueError(f"{subject.person_name} has no accepted body calibration")
+        skeleton = accepted["skeleton_id"]
+    skeleton_id, name, text = find_skeleton(conn, registry, skeleton)
+    return skeleton_id, name, fit_pose(text, subject.keypoints(conn, fps), subject.cameras)
+
+
+def store_pose(session: sqlite3.Connection, registry: sqlite3.Connection, subject: Subject, skeleton_id: str,
+               pose: CalibrationPose, fps: float = 60.0) -> str:
+    """Store the pose as a run of the session and return its id."""
+    copy_skeleton_chain(registry, session, skeleton_id)
+    session.commit()
+    return store_pose_run(
+        session, pose, sequence_id=subject.sequence_id, person_id=subject.sequence_person,
+        subject_id=subject.person_id, skeleton_id=skeleton_id, trial_id=subject.trial_id,
+        extrinsic_calibration_id=subject.extrinsic_calibration_id, camera_labels=subject.cameras.labels,
+        name=f"Calibration pose {subject.person_name} {subject.trial_name}",
+        notes=f"{int(pose.valid.sum())} of {len(pose.times)} frames posed at {fps:g} per second")
 
 
 def _now() -> str:

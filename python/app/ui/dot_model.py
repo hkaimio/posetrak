@@ -6,11 +6,13 @@
 
 The camera views, the dope sheet, the box under the view and the hover texts all ask :class:`TrackletView`
 and draw nothing else about a slot, so they cannot disagree. A source is the review (proposals and
-decisions), a tracking run or a frozen truth set; a source that has nothing to say about a tracklet says so
+decisions), the calibration (the slots the newest marker calibration of the trial proposes, on the calibration
+pose, with the decisions), a tracking run or a frozen truth set; a source that has nothing to say about a tracklet says so
 and no other source fills in. Every fact carries its origin as one letter:
 
     D   detection only, no slot
     P   proposal
+    C   calibration fit
     H   human decision
     R   tracking run
     T   frozen truth
@@ -20,14 +22,15 @@ Where the source states something and the human decision says otherwise, the dec
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.ui.dot_timeline import CHECK_REASONS, SECTION_OF
 from posetrak.markers import dot_outcomes, truth
-from posetrak.markers.review import Edit
+from posetrak.markers.review import Edit, tracklet_segments
 
-REVIEW, RUN, TRUTH = "review", "run", "truth"
+REVIEW, CALIBRATION, RUN, TRUTH = "review", "calibration", "run", "truth"
 REVIEW_NAME = "Proposals and decisions"
+CALIBRATION_NAME = "Calibration"
 NOT_RECORDED = "not recorded by this run"
 NOT_IN_TRUTH = "not in this truth set"
 # A run's slot for a tracklet counts from this share of the tracklet's recorded steps: a slot given on a few
@@ -49,7 +52,7 @@ class Seg:
     first: int
     last: int
     slot: str | None
-    mark: str                         # D, P, H, R or T
+    mark: str                         # D, P, C, H, R or T
     human: str | None = None          # the human decision's slot, where it differs from ``slot``
 
     @property
@@ -69,6 +72,7 @@ class TrackletView:
         self.unavailable: str | None = None                      # why the source can say nothing at all
         self._run: dict = {}                                     # (camera, tracklet) -> [(frame, slot)]
         self._truth: dict = {}                                   # (camera, tracklet) -> [(first, last, slot)]
+        self._calibration: dict = {}                             # (camera, tracklet) -> Proposal
 
     # --- the source -----------------------------------------------------------------------------
 
@@ -78,7 +82,7 @@ class TrackletView:
 
     def show_review(self) -> None:
         self.kind, self.name, self.unavailable, self.outcomes = REVIEW, REVIEW_NAME, None, None
-        self._run, self._truth = {}, {}
+        self._run, self._truth, self._calibration = {}, {}, {}
 
     def show_run(self, name: str, found) -> None:
         """*found* is the run's :class:`~posetrak.markers.dot_outcomes.RunOutcomes`, None while it is read, or
@@ -107,6 +111,28 @@ class TrackletView:
                         keys[subject, marker] = self._key(cam, tracklet, marker, subject)
                     out.append((frame, keys[subject, marker]))
 
+    def show_calibration(self, name: str, proposals) -> None:
+        """*proposals* are those of the calibration's proposal pass."""
+        self.show_review()
+        self.kind, self.name = CALIBRATION, name
+        for p in proposals:
+            if p.slot is not None:
+                p = replace(p, slot=self._key(p.camera_id, p.tracklet_id, p.slot, p.subject_id))
+            self._calibration[p.camera_id, p.tracklet_id] = p
+        if not self._calibration:
+            self.unavailable = "the calibration proposed nothing"
+
+    def proposal(self, t):
+        """The proposal the source shows for *t*: the calibration's where it is shown, else the review's."""
+        if self.kind == CALIBRATION:
+            return self._calibration.get((t.camera_id, t.tracklet_id))
+        return t.proposal
+
+    def confidence(self, t) -> str:
+        """The confidence of :meth:`proposal`, for colouring what a program proposes."""
+        p = self.proposal(t)
+        return "none" if p is None else p.confidence
+
     def show_truth(self, name: str, truth_id: str) -> None:
         self.show_review()
         self.kind, self.name = TRUTH, name
@@ -130,6 +156,10 @@ class TrackletView:
                     for a, b, slot, origin in self.data.segments_of(t)]
         if self.unavailable:
             return [Seg(t.first_frame, t.last_frame, None, "D")]
+        if self.kind == CALIBRATION:
+            p = self.proposal(t)
+            return [Seg(a, b, slot, "H" if origin == "edit" else "C" if slot is not None else "D")
+                    for a, b, slot, origin in tracklet_segments(t.first_frame, t.last_frame, p, self.data.edits_of(t))]
         said = self._run_said(t) if self.kind == RUN else self._truth_said(t)
         decided = self._decisions(t)
         out = []
@@ -209,6 +239,12 @@ class TrackletView:
             else:
                 said = self.outcomes.line(self.data.labels.get(t.camera_id, t.camera_id), t.tracklet_id)
                 lines.append(f"R: {said}")
+        elif self.kind == CALIBRATION:
+            c = self.proposal(t)
+            lines.append(f"C: {self.unavailable}" if self.unavailable else
+                         "C: not proposed by the calibration" if c is None else
+                         f"C: {slot_name(c.slot)} ({c.confidence}), {c.cost_px:.0f} px away" if c.slot is not None
+                         else f"C: no slot, nearest {c.cost_px:.0f} px away")
         elif self.kind == TRUTH and s.mark != "T":                # where it says something, the headline has it
             lines.append(f"T: {self.unavailable or NOT_IN_TRUTH}")
         decided, origin = self.data.slot_at(t, min(max(frame, t.first_frame), t.last_frame))

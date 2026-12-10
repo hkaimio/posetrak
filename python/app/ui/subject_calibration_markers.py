@@ -54,7 +54,8 @@ def score_text(overall: dict) -> str:
     px, near = overall.get("px", {}), overall.get("nearest", {})
     if px.get("median") is None:
         return "No labelled dots to score yet."
-    return (f"Cross-validated over {px['n']} folds of 2 s blocks: {px['median']:.1f} px from the slot "
+    return (f"Cross-validated over {px['n']} folds, each a part of the trial left out: "
+            f"{px['median']:.1f} px from the slot "
             f"(folds {px['p10']:.1f}-{px['p90']:.1f}), nearest slot right for {near['median']:.0%} "
             f"of the tracklets (folds {near['p10']:.0%}-{near['p90']:.0%}).")
 
@@ -375,6 +376,8 @@ class MarkerSteps(QObject):
         holder.destroyed.connect(lambda *_: setattr(self, "_dot_window", None))
         self._dot_window = holder
         view.show_source("calibration")
+        view.refit_box.setChecked(False)     # this window refits and stores the markers after each decision
+        view.refit_box.hide()
         holder.show()
 
     def _accept(self) -> None:

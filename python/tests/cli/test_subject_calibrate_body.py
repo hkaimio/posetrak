@@ -112,3 +112,15 @@ def test_calibrate_body_stores_a_skeleton_of_the_subject(tmp_path, cli_runner, r
     copied = odb.execute("SELECT landmark, parent_joint, offset_x, offset_y, offset_z, view_shift, view_spread "
                          "FROM subject_keypoint_models WHERE calibration_id = ? ORDER BY landmark", (cid,)).fetchall()
     assert copied == stored
+
+    # The calibration pose uses the accepted body calibration and is stored as a tracking run.
+    odb.execute("UPDATE trials SET role = 'calibration'")
+    odb.commit()
+    res = cli_runner.invoke(main, ["--session", str(other), "--registry", str(registry_db_path), "--json", "subject",
+                                   "calibration-pose", "calib", "--fps", "30"])
+    assert res.exit_code == 0, res.output
+    posed = json.loads(res.output.strip().splitlines()[-1])
+    assert posed["posed_frames"] == posed["frames"] == 90
+    run = odb.execute("SELECT skeleton_id, posetrak_version, tracker_config_id, name FROM tracking_runs WHERE id = ?",
+                      (posed["run_id"],)).fetchone()
+    assert run == (out["skeleton_id"], "calibration pose", "", "Calibration pose Ann calib")

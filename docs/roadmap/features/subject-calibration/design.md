@@ -230,6 +230,14 @@ per-frame inverse kinematics on the triangulated keypoints (the tracker's initia
 triangulation and IK), smoothed. This replaces the markerless tracking run that marker calibration,
 masks from pose and proposals need today. A tracking run can still be chosen instead.
 
+It is made by `posetrak subject calibration-pose` and stored as a `tracking_runs` row (`posetrak_version`
+'calibration pose', no tracker configuration), so those readers need no second path. Each frame is fitted
+starting from the one before and held near it: fitted on their own, frames flip a twist that the keypoints
+fix through a few centimetres only (hand, straight leg, foot) by up to 180 degrees. Frames without all
+limb keypoints are `tracking_lost`. The reprojection gate matters: on one trial a camera about 100 px off
+moved an ungated triangulation by 38 mm, and a tracking run, whose outlier gate accepted that camera,
+by about 50 mm.
+
 ### 3.3 Markers: staged fit, then a robust joint refinement
 
 The joint refinement exists for markers only: dots fix the segment frames, so lengths and offsets are

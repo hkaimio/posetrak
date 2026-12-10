@@ -517,6 +517,7 @@ class CameraPane(QWidget):
     context_requested = Signal(object, object)
     hovered = Signal(str, float, float, object)                 # camera, x, y (picture pixels), slot of an outline or None
     clicked = Signal()                                          # a left click anywhere in the picture
+    dot_hovered = Signal()                                      # the pointer is on a dot's ring: no "why" question
     focus_requested = Signal(str)
     view_changed = Signal()
     FOLLOW_VIEW = 360.0          # source pixels across when following the selection with no zoom set
@@ -642,7 +643,9 @@ class CameraPane(QWidget):
         if self._press is None or not (e.buttons() & Qt.LeftButton):
             self._cursor = e.position()
             self.update()
-            if self._ring_at(e.position()) is None and (place := self._query_place(e.position())) is not None:
+            if self._ring_at(e.position()) is not None:
+                self.dot_hovered.emit()
+            elif (place := self._query_place(e.position())) is not None:
                 self.hovered.emit(self.camera, *place)
             return
         got = self._frame()
@@ -767,7 +770,7 @@ class CameraPane(QWidget):
             p.drawEllipse(pt, radius + 3, radius + 3)
             if not small or looked:
                 p.drawText(int(pt.x()) + radius + 6, int(pt.y()) + 14, f"{slot}?")
-        if self._cursor is not None and not self.playing:
+        if self._cursor is not None and not self.playing and self._ring_at(self._cursor) is None:
             reach = area_radius_img(scale) * scale
             p.setPen(QPen(QColor("#ffffff"), 1))
             p.setBrush(Qt.NoBrush)
@@ -786,6 +789,7 @@ class CameraGrid(QWidget):
     context_requested = Signal(object, object)
     hovered = Signal(str, float, float, object)
     clicked = Signal()
+    dot_hovered = Signal()
     camera_picked = Signal(str)
     view_changed = Signal()
 
@@ -802,6 +806,7 @@ class CameraGrid(QWidget):
             pane.context_requested.connect(self.context_requested)
             pane.hovered.connect(self.hovered)
             pane.clicked.connect(self.clicked)
+            pane.dot_hovered.connect(self.dot_hovered)
             pane.focus_requested.connect(self.camera_picked)
             pane.view_changed.connect(self.view_changed)
         self.big = QVBoxLayout()
@@ -1175,6 +1180,7 @@ class DotView(QWidget):
         self.frame.context_requested.connect(self.context_menu)
         self.frame.hovered.connect(self.why_hover)
         self.frame.clicked.connect(self._hide_why)
+        self.frame.dot_hovered.connect(self._hide_why)
         self.why_worker = None
         self._why_seq = 0                           # counts pointer moves; an answer shows only if none came since
         self._why_asked: tuple | None = None        # the question the worker is answering: camera, slot
@@ -2280,6 +2286,8 @@ class DotView(QWidget):
 
     def _hide_why(self) -> None:
         self._why_seq += 1
+        self.why_timer.stop()
+        self._why_next = None
         QToolTip.hideText()
         self.why_line.clear()
 
@@ -2320,11 +2328,13 @@ class DotView(QWidget):
     def _show_why(self, result: dict) -> None:
         line, details = result["why"]
         asked = self._why_answered()
+        if asked and asked[2] != self._why_seq:            # the pointer has moved on since the question
+            return
         slot = asked[1] if asked else None
         text = f"{slot}: {line}"[:WHY_LINE_CHARS] if slot else line
         self.why_line.setText(text)
         self.why_line.setToolTip(details)
-        if asked and asked[2] == self._why_seq and self.frame.underMouse():
+        if asked and self.frame.underMouse():
             QToolTip.showText(QCursor.pos(), text, self.frame)
 
     def _why_failed(self, message: str) -> None:

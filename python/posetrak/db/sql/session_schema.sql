@@ -462,7 +462,7 @@ CREATE TABLE IF NOT EXISTS tracking_runs (
     -- version (git commit), build time and path of the tracker binary that produced the run; for a binary
     -- without --version the Python runner adds its path and file time; older rows hold no path
     -- 'calibration pose' marks a run that no tracker made: per-frame inverse kinematics of a calibration
-    -- trial (posetrak.subject.pose), with no tracking_obs_results and zero cov_diag
+    -- trial (posetrak.subject.pose), with no per-camera observation results and zero cov_diag
     posetrak_version         TEXT NOT NULL,
     -- JSON array of the run's camera labels, sorted: the cameras with observations for any subject tracked
     -- together (the order is the camera index in the result blobs and in the tracker config's camera lists)

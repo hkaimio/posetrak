@@ -604,6 +604,11 @@ class Tracker {
 
     std::shared_ptr<const Skeleton> skeleton_;
     std::unordered_map<int, Camera> const& cameras_;
+    /// Drops from \p predictions the slots whose normal faces away from \p camera_id by more than
+    /// TrackerConfig::dot_backface_cull_deg; \p positions is fk_->compute() of the prior state.
+    void cull_backfacing(std::unordered_map<int, MarkerPrediction>& predictions, int camera_id,
+                         std::unordered_map<std::string, Eigen::Vector3d> const& positions) const;
+
     TrackerConfig config_;
 
     // Components

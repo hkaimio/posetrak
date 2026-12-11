@@ -194,6 +194,14 @@ struct TrackerConfig {
     /// dot_tracklet_gate_multiplier. 1.0 (default) is a no-op divide.
     double dot_corroboration_gate_multiplier = 1.0;
 
+    /// @brief Backface culling of an articulated subject's dot slots. A slot whose marker has an
+    /// outward normal (Marker::normal) is not predicted in a camera when the angle between that
+    /// normal and the direction from the marker to the camera exceeds this many degrees, so no dot
+    /// can be assigned to a slot whose side of the body the camera cannot see. 90 is the geometric
+    /// horizon; a larger value keeps slots that are nearly edge-on. 0 (default) = off. A rigid
+    /// body's slots are always culled at 90 (predict_rigid_marker()).
+    double dot_backface_cull_deg = 0.0;
+
     /// @brief Per-camera factor on the measurement noise of a resolved dot
     /// observation from that camera (applied to Observation::noise_std_override,
     /// not the assignment cost -- a camera's own trust is a reason to weigh its
@@ -504,6 +512,7 @@ struct TrackerAppConfig {
     double dot_reacquire_max_px = 30.0;              ///< See TrackerConfig's own field doc comment.
     double dot_cross_view_corroboration_px = 0.0;    ///< See TrackerConfig's own field doc comment.
     double dot_corroboration_gate_multiplier = 1.0;  ///< See TrackerConfig's own field doc comment.
+    double dot_backface_cull_deg = 0.0;              ///< See TrackerConfig's own field doc comment.
     std::unordered_map<int, double>
         dot_camera_noise_scale;  ///< See TrackerConfig's own field doc comment.
 
@@ -680,6 +689,7 @@ inline TrackerConfig TrackerAppConfig::to_tracker_config() const {
     tc.dot_reacquire_max_px = dot_reacquire_max_px;
     tc.dot_cross_view_corroboration_px = dot_cross_view_corroboration_px;
     tc.dot_corroboration_gate_multiplier = dot_corroboration_gate_multiplier;
+    tc.dot_backface_cull_deg = dot_backface_cull_deg;
     tc.dot_camera_noise_scale = dot_camera_noise_scale;
     tc.dot_seg_mask_enabled = dot_seg_mask_enabled;
     tc.dot_seg_mask_dilate_px = dot_seg_mask_dilate_px;

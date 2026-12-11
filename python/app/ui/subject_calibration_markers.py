@@ -330,7 +330,8 @@ class MarkerSteps(QObject):
         row = self._result()
         table = self._slot_table
         if row is None:
-            self._markers_title.setText(self._why or "Not fitted yet.")
+            missing = self._inputs.missing() if self._inputs is not None else None
+            self._markers_title.setText(self._why or (f"Not fitted yet: {missing}." if missing else "Not fitted yet."))
             self._score.setText("")
             table.setRowCount(0)
             self._live.setText("")

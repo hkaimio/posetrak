@@ -278,7 +278,7 @@ class Refitter:
         self._loo: dict[tuple, SlotPlacement | None] = {}
         self._pairs: dict = {}
         self._undistorted: dict[Key, dict[int, np.ndarray]] = {}
-        self._times: dict[Key, dict[int, float]] = {}
+        self._arrays: dict[Key, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         # what unassigned.py remembers between passes; none of it depends on the placements
         self._rigid_pairs: dict = {}
         self._tracks: dict = {}
@@ -291,62 +291,82 @@ class Refitter:
             self._table = _Table(self.pose, self.states, self.names, self.sync, self.clock.svid_by_cam, used)
         return self._table
 
+    def _frames(self, key: Key) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(frame numbers ascending, their global times (NaN: none), undistorted dots) of a tracklet."""
+        if key not in self._arrays:
+            frames, svid = self.tracklets[key][1], self.clock.svid_by_cam[key[0]]
+            order = sorted(frames)
+            times = [self.sync.frame_to_global_time(f, svid) for f in order]
+            xy = _undistort_pts(np.array([frames[f] for f in order], float), self.states[key[0]]) if order else \
+                np.zeros((0, 2))
+            self._arrays[key] = np.array(order, int), np.array(times, float), xy
+        return self._arrays[key]
+
     def _time(self, key: Key, frame: int) -> float | None:
-        times = self._times.get(key)
-        if times is None:
-            svid = self.clock.svid_by_cam[key[0]]
-            times = self._times[key] = {f: self.sync.frame_to_global_time(f, svid) for f in self.tracklets[key][1]}
-        return times.get(frame)
+        order, times, _ = self._frames(key)
+        i = int(order.searchsorted(frame))
+        return float(times[i]) if i < len(order) and order[i] == frame and not np.isnan(times[i]) else None
 
     def _points(self, key: Key) -> dict[int, np.ndarray]:
+        """{frame: undistorted dot} of a tracklet."""
         if key not in self._undistorted:
-            frames = self.tracklets[key][1]
-            order = sorted(frames)
-            xy = _undistort_pts(np.array([frames[f] for f in order], float), self.states[key[0]]) if order else []
-            self._undistorted[key] = dict(zip(order, xy))
+            order, _, xy = self._frames(key)
+            self._undistorted[key] = dict(zip(order.tolist(), xy))
         return self._undistorted[key]
 
     # --- the fit --------------------------------------------------------------------------
 
     def _samples(self, units: list[tuple[Key, list[int]]], joint: str) -> _Samples:
-        moments: dict[int, dict[str, tuple[Key, np.ndarray]]] = {}
+        keys = list(dict.fromkeys(key for key, _ in units))
+        cams = {cam: i for i, cam in enumerate(self.states)}
+        seen = [np.zeros((0, 3), int)]              # (moment, camera, tracklet) of every labelled dot with a time
+        dots = [np.zeros((0, 2))]
         for key, frames in units:
-            points = self._points(key)
-            for f in frames:
-                t = self._time(key, f)
-                if t is not None:
-                    moments.setdefault(round(t * TIME_BUCKETS_PER_SECOND), {}).setdefault(key[0], (key, points[f]))
-        jobs: dict[int, list] = defaultdict(list)       # cameras -> (moment, tracklet left out, views)
-        for bucket, seen in moments.items():
-            views = list(seen.items())
-            if len(views) < 2:
-                continue
-            jobs[len(views)].append((bucket, None, views))
-            if len(views) > 2:
-                for i, (_, (key, _)) in enumerate(views):
-                    jobs[len(views) - 1].append((bucket, key, views[:i] + views[i + 1:]))
-        projections = {cam: _proj_matrix(s) for cam, s in self.states.items()}
-        local: dict[tuple, np.ndarray] = {}
-        for group in jobs.values():
-            X = triangulate_many(np.array([[v[1] for _, v in views] for _, _, views in group]),
-                             np.array([[projections[cam] for cam, _ in views] for _, _, views in group]))
-            for (bucket, left_out, _), x in zip(group, X):
-                F = self.pose.joint_frames(bucket / TIME_BUCKETS_PER_SECOND)
-                if F is not None and joint in F and np.isfinite(x).all() and np.isfinite(F[joint]).all():
-                    local[bucket, left_out] = F[joint][:3, :3].T @ (x - F[joint][:3, 3])
-        buckets = sorted(b for b, left_out in local if left_out is None)
+            order, times, xy = self._frames(key)
+            at = order.searchsorted(frames)
+            at = at[~np.isnan(times[at])]
+            moment = np.rint(times[at] * TIME_BUCKETS_PER_SECOND).astype(int)
+            seen.append(np.column_stack([moment, np.full(len(at), cams[key[0]]), np.full(len(at), keys.index(key))]))
+            dots.append(xy[at])
+        seen, dots = np.concatenate(seen), np.concatenate(dots)
+        # one dot of a camera at a moment, the first one; those of a moment together, cameras as they came
+        first = np.sort(np.unique(seen[:, :2], axis=0, return_index=True)[1])
+        first = first[np.argsort(seen[first, 0], kind="stable")]
+        seen, dots = seen[first], dots[first]
+        moments, start, count = np.unique(seen[:, 0], return_index=True, return_counts=True)
+        posed, frames_at = np.zeros(len(moments), bool), np.zeros((len(moments), 4, 4))
+        for i in np.flatnonzero(count >= 2):
+            F = self.pose.joint_frames(moments[i] / TIME_BUCKETS_PER_SECOND)
+            if F is not None and joint in F and np.isfinite(F[joint]).all():
+                posed[i], frames_at[i] = True, F[joint]
+        projections = np.array([_proj_matrix(s) for s in self.states.values()])
+
+        def local(rows: np.ndarray, at: np.ndarray) -> np.ndarray:
+            """The points of the dots *rows* (n, cameras) in the bone's frame at moments *at*; NaN: none."""
+            X = triangulate_many(dots[rows], projections[seen[rows, 1]])
+            return np.einsum("nij,ni->nj", frames_at[at, :3, :3], X - frames_at[at, :3, 3])
+
+        everyone = np.full((len(moments), 3), np.nan)
+        left: dict[int, list] = defaultdict(list)       # tracklet -> (moments it is left out of, points)
+        for m in np.unique(count[posed]):
+            at = np.flatnonzero(posed & (count == m))
+            rows = start[at, None] + np.arange(m)
+            everyone[at] = local(rows, at)
+            if m > 2:
+                for i in range(m):
+                    points = local(np.delete(rows, i, axis=1), at)
+                    holder = seen[rows[:, i], 2]
+                    for k in np.unique(holder):
+                        left[int(k)].append((at[holder == k], points[holder == k]))
+        whole = np.isfinite(everyone).all(axis=1)
         without = {}
-        for key, _ in units:
-            kept = []
-            for b in buckets:
-                holds = any(k == key for k, _ in moments[b].values())
-                if not holds:
-                    kept.append(local[b, None])
-                elif (b, key) in local:
-                    kept.append(local[b, key])
-            without[key] = np.array(kept).reshape(-1, 3)
-        return _Samples(np.array([local[b, None] for b in buckets]).reshape(-1, 3), without,
-                        len({k[0] for k, _ in units}))
+        for k, key in enumerate(keys):
+            kept = everyone.copy()
+            kept[np.searchsorted(moments, seen[seen[:, 2] == k, 0])] = np.nan       # moments it holds a dot of
+            for at, points in left.get(k, ()):
+                kept[at] = points
+            without[key] = kept[whole & np.isfinite(kept).all(axis=1)]
+        return _Samples(everyone[whole], without, len({k[0] for k, _ in units}))
 
     def _observations(self, units: list[tuple[Key, list[int]]]) -> list[tuple[float, str, tuple]]:
         return [(t, key[0], self.tracklets[key][1][f]) for key, frames in units
@@ -366,17 +386,21 @@ class Refitter:
         return None if found is None else (found.offset, "rays", found.n)
 
     def _behind(self, placement: SlotPlacement, units) -> float:
-        cosines = []
+        centres = {cam: -s.R.T @ s.t.ravel() for cam, s in self.states.items()}
+        joints, from_ = [], []
         for t, cam, _ in self._observations(units):
             F = self.pose.joint_frames(t)
             if F is None or not np.isfinite(F[placement.joint]).all():
                 continue
-            J = F[placement.joint]
-            point = J[:3, :3] @ placement.offset + J[:3, 3]
-            n, s = J[:3, :3] @ placement.normal, self.states[cam]
-            to_camera = -s.R.T @ s.t.ravel() - point
-            cosines.append(n @ to_camera / np.linalg.norm(n) / np.linalg.norm(to_camera))
-        return float(np.mean(np.array(cosines) < VISIBLE_COSINE)) if cosines else 0.0
+            joints.append(F[placement.joint])
+            from_.append(centres[cam])
+        if not joints:
+            return 0.0
+        J = np.array(joints)
+        n = J[:, :3, :3] @ placement.normal
+        to_camera = np.array(from_) - (J[:, :3, :3] @ placement.offset + J[:, :3, 3])
+        cosines = (n * to_camera).sum(1) / np.linalg.norm(n, axis=1) / np.linalg.norm(to_camera, axis=1)
+        return float(np.mean(cosines < VISIBLE_COSINE))
 
     def _fit_slot(self, slot: str, units: list[tuple[Key, list[int]]]) -> tuple[Placed | None, _Samples]:
         stamp = tuple((key, frames[0], frames[-1], len(frames)) for key, frames in units)
@@ -426,15 +450,23 @@ class Refitter:
                 latest = next(e for e in reversed(own) if e.kind == "assign" and e.covers(first))
                 if latest.method == "bulk":
                     continue
-                learn = [f for f in inside if not self._in(score, key, f)] if score else inside
+                learn = self._outside(score, key, inside) if score else inside
                 if learn:
                     feeding[slot].append((key, learn))
             undecided[key] = sorted(f for f in frames if f not in decided)
         return units, undecided, feeding
 
-    def _in(self, ranges: list[Range], key: Key, frame: int) -> bool:
-        t = self._time(key, frame)
-        return t is not None and any(r.time_start_s <= t < r.time_end_s for r in ranges)
+    def _in(self, ranges: list[Range], key: Key, frames: list[int]) -> np.ndarray:
+        """Whether each of *frames* of a tracklet lies in one of *ranges*."""
+        order, times, _ = self._frames(key)
+        t = times[order.searchsorted(frames)]
+        inside = np.zeros(len(t), bool)
+        for r in ranges:
+            inside |= (t >= r.time_start_s) & (t < r.time_end_s)
+        return inside
+
+    def _outside(self, ranges: list[Range], key: Key, frames: list[int]) -> list[int]:
+        return [f for f, held in zip(frames, self._in(ranges, key, frames)) if not held]
 
     def _frozen(self, ranges: list[Range]) -> set[Key]:
         """The tracklets reaching into a score range."""
@@ -491,8 +523,10 @@ class Refitter:
         for key, found in units.items():
             for u in found:
                 held[key[0], index[u.slot]].append((u.first, u.last))
-                frames = {f: xy for f, xy in self.tracklets[key][1].items()
-                          if u.first <= f <= u.last and not (score and self._in(score, key, f))}
+                inside = [f for f in self.tracklets[key][1] if u.first <= f <= u.last]
+                if score:
+                    inside = self._outside(score, key, inside)
+                frames = {f: self.tracklets[key][1][f] for f in inside}
                 if frames:
                     s = score_tracklets({key[1]: frames}, key[0], svids[key[0]], table, sync)[0]
                     s.slot = index[u.slot]

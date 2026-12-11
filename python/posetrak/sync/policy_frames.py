@@ -16,6 +16,9 @@ class PolicyFrames:
     def __init__(self, policy):
         self.policy = policy
         self._clock = policy.clock()
+        # answers kept: the map of a policy does not change, a query costs tens of microseconds,
+        # and comparing tracklets asks for the same frames many thousands of times
+        self._times: dict[tuple[str, int], float | None] = {}
 
     def time_of_ordinal(self, video_id: str, ordinal: int) -> TimeEstimate:
         video = self._clock.videos.get(video_id)
@@ -27,10 +30,11 @@ class PolicyFrames:
         return self._clock.frame_at_time(video_id, shared_time_s)
 
     def frame_to_global_time(self, ordinal: int, video_id: str) -> float | None:
-        estimate = self.time_of_ordinal(video_id, ordinal)
-        if estimate.usable:
-            return estimate.time_s
-        return None
+        key = video_id, ordinal
+        if key not in self._times:
+            estimate = self.time_of_ordinal(video_id, ordinal)
+            self._times[key] = estimate.time_s if estimate.usable else None
+        return self._times[key]
 
     def lookup(self, shared_time_s: float, video_id: str) -> int | None:
         """Native ordinal at a shared time, in the argument order of ``SyncTable.lookup``."""

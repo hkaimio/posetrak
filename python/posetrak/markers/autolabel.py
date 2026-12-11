@@ -32,7 +32,8 @@ import numpy as np
 import yaml
 from scipy.optimize import least_squares
 
-from posetrak.markers.bones import BodyPose, triangulate
+from app.setup.extrinsics_solver import _proj_matrix, _undistort_pts
+from posetrak.markers.bones import BodyPose, triangulate_many
 from posetrak.markers.gaps import Gap, find_gap_switch
 from posetrak.markers.tracklets import Tracklets
 
@@ -98,24 +99,38 @@ class Predictor:
 
     def pixels(self, t: float, cam_id: str) -> tuple[np.ndarray, np.ndarray] | None:
         """(distorted pixels (N, 2), visible (N,)) of the slots, or None without a pose at *t*."""
-        frames = self.pose.joint_frames(t)
-        if frames is None:
-            return None
-        placed = {j: self.joint_frame(t, j, frames) for j in set(self._joints)}
-        points = np.array([(placed[j] @ np.append(p.offset, 1.0))[:3] for j, p in zip(self._joints, self.placements)])
+        return self.pixels_many([t], cam_id)[0]
+
+    def pixels_many(self, times: list[float], cam_id: str) -> list[tuple[np.ndarray, np.ndarray] | None]:
+        """:meth:`pixels` at each of *times*, projected in one call."""
+        out: list = [None] * len(times)
+        joints = set(self._joints)
+        posed, found = [], []
+        for i, t in enumerate(times):
+            frames = self.pose.joint_frames(t)
+            if frames is not None:
+                placed = {j: self.joint_frame(t, j, frames) for j in joints}
+                found.append([placed[j] for j in self._joints])
+                posed.append(i)
+        if not posed:
+            return out
+        F = np.array(found)                                              # (times, slots, 4, 4)
+        offsets = np.array([p.offset for p in self.placements])
+        points = np.einsum("tnij,nj->tni", F[:, :, :3, :3], offsets) + F[:, :, :3, 3]
         state = self.states[cam_id]
-        centre = -state.R.T @ state.t.ravel()
-        visible = np.ones(len(points), bool)
-        for i, (j, p) in enumerate(zip(self._joints, self.placements)):
-            if p.normal is not None:
-                n = placed[j][:3, :3] @ p.normal
-                to_camera = centre - points[i]
-                visible[i] = (n @ to_camera) / (np.linalg.norm(n) * np.linalg.norm(to_camera)) >= VISIBLE_COSINE
-        visible &= np.isfinite(points).all(axis=1)       # a subject without a pose at t (see joint.JointPose)
-        rvec = cv2.Rodrigues(state.R)[0]
+        visible = np.isfinite(points).all(axis=2)       # a subject without a pose at t (see joint.JointPose)
+        facing = [i for i, p in enumerate(self.placements) if p.normal is not None]
+        if facing:
+            n = np.einsum("tnij,nj->tni", F[:, facing, :3, :3], np.array([self.placements[i].normal for i in facing]))
+            to_camera = -state.R.T @ state.t.ravel() - points[:, facing]
+            visible[:, facing] &= (n * to_camera).sum(2) / (
+                np.linalg.norm(n, axis=2) * np.linalg.norm(to_camera, axis=2)) >= VISIBLE_COSINE
         project = cv2.fisheye.projectPoints if state.fisheye else cv2.projectPoints
-        px, _ = project(points.reshape(-1, 1, 3), rvec, state.t.reshape(3, 1), state.K_orig, state.dist)
-        return px.reshape(-1, 2), visible
+        px, _ = project(points.reshape(-1, 1, 3), cv2.Rodrigues(state.R)[0], state.t.reshape(3, 1), state.K_orig,
+                        state.dist)
+        for i, p, v in zip(posed, px.reshape(len(posed), -1, 2), visible):
+            out[i] = p, v
+        return out
 
     def tracklet_pixels(self, cam_id: str, svid: str, sync_table, frames: list[int],
                         cache: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -124,10 +139,16 @@ class Predictor:
         cache = {} if cache is None else cache
         n = len(self.names)
         ok, px, visible = np.zeros(len(frames), bool), np.zeros((len(frames), n, 2)), np.zeros((len(frames), n), bool)
-        for i, frame in enumerate(frames):
+        new = {}                                    # frame -> time, of the predictions still to be made
+        for frame in frames:
             if (cam_id, frame) not in cache:
                 t = sync_table.frame_to_global_time(frame, svid)
-                cache[cam_id, frame] = None if t is None else self.pixels(t, cam_id)
+                if t is None:
+                    cache[cam_id, frame] = None
+                else:
+                    new[frame] = t
+        cache.update(zip(((cam_id, f) for f in new), self.pixels_many(list(new.values()), cam_id)))
+        for i, frame in enumerate(frames):
             if cache[cam_id, frame] is not None:
                 ok[i] = True
                 px[i], visible[i] = cache[cam_id, frame]
@@ -440,26 +461,31 @@ def _pair_error(a: TrackletScore, b: TrackletScore, predictor: Predictor, svid_b
     if not stamped:
         return None
     times_a = np.array([t for t, _ in stamped])
-    errors = []
+    pairs = []                            # (frame of a, frame of b) of the moments both have
     for frame_b in sorted(b.frames)[::3]:
         t = sync_table.frame_to_global_time(frame_b, svid_by_cam[b.cam_id])
         if t is None:
             continue
         k = int(np.argmin(np.abs(times_a - t)))
-        if abs(times_a[k] - t) > MAX_SKEW_S:
-            continue
-        frame_a = stamped[k][1]
-        pair = [(a.cam_id, a.frames[frame_a]), (b.cam_id, b.frames[frame_b])]
-        X = triangulate(pair, predictor.states)
-        if X is None:
-            continue
-        err = 0.0
-        for cam, xy in pair:
-            state = predictor.states[cam]
-            project = cv2.fisheye.projectPoints if state.fisheye else cv2.projectPoints
-            px, _ = project(X.reshape(1, 1, 3), cv2.Rodrigues(state.R)[0], state.t.reshape(3, 1), state.K_orig, state.dist)
-            err = max(err, float(np.linalg.norm(px.ravel() - np.array(xy))))
-        errors.append(err)
-    if len(errors) < MIN_COMMON_SAMPLES:
+        if abs(times_a[k] - t) <= MAX_SKEW_S:
+            pairs.append((stamped[k][1], frame_b))
+    if len(pairs) < MIN_COMMON_SAMPLES:
         return None
+    # as bones.triangulate, all moments at once
+    states = [predictor.states[a.cam_id], predictor.states[b.cam_id]]
+    if a.cam_id == b.cam_id:
+        return None
+    dots = [np.array([a.frames[f] for f, _ in pairs]), np.array([b.frames[f] for _, f in pairs])]
+    points = np.stack([_undistort_pts(d, s) for d, s in zip(dots, states)], axis=1)
+    projections = np.broadcast_to(np.array([_proj_matrix(s) for s in states]), (len(pairs), 2, 3, 4))
+    X = triangulate_many(points, projections)
+    found = np.isfinite(X).all(axis=1)
+    if found.sum() < MIN_COMMON_SAMPLES:
+        return None
+    errors = np.zeros(int(found.sum()))
+    for state, d in zip(states, dots):
+        project = cv2.fisheye.projectPoints if state.fisheye else cv2.projectPoints
+        px, _ = project(X[found].reshape(-1, 1, 3), cv2.Rodrigues(state.R)[0], state.t.reshape(3, 1),
+                        state.K_orig, state.dist)
+        errors = np.maximum(errors, np.linalg.norm(px.reshape(-1, 2) - d[found], axis=1))
     return float(np.median(errors))

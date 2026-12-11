@@ -226,8 +226,10 @@ def score_units(refitter: fit.Refitter, placed: dict[str, fit.Placed], units: li
     for key, first, last, slot in units:
         if slot not in index:
             continue
-        frames = {f: xy for f, xy in refitter.tracklets[key][1].items()
-                  if first <= f <= last and (inside is None or refitter._in(inside, key, f))}
+        chosen = [f for f in refitter.tracklets[key][1] if first <= f <= last]
+        if inside is not None:
+            chosen = [f for f, held in zip(chosen, refitter._in(inside, key, chosen)) if held]
+        frames = {f: refitter.tracklets[key][1][f] for f in chosen}
         if len(frames) < MIN_SCORED_FRAMES:
             continue
         s = score_tracklets({key[1]: frames}, key[0], svids[key[0]], table, refitter.sync)[0]

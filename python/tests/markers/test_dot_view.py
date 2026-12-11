@@ -147,6 +147,11 @@ def test_all_cameras_are_shown_one_large_and_a_click_switches_without_moving_tim
     assert view.camera == other and view.frame.panes[other].focused and view.sheet.playhead == t_before
     assert view.sheet.selection is view.data.tracklets[other][1]
     assert view.frame.panes[other].width() > 2 * view.frame.panes[big.camera].width()
+    # every camera keeps its place in the column; the large one's place is held by a marker naming it
+    column = [view.frame.side.itemAt(i).widget() for i in range(view.frame.side.count())]
+    assert column[list(view.frame.panes).index(other)] is view.frame.here
+    assert view.data.labels.get(other, other) in view.frame.here.text()
+    assert [w.camera for w in column if w is not view.frame.here] == [c for c in view.frame.panes if c != other]
 
 
 def test_zoom_and_pan_in_a_camera_are_kept_while_time_changes_and_z_returns_to_the_whole_frame(view):

@@ -27,6 +27,8 @@ from posetrak.detection.marker_pipeline import (
     FrameSource,
     MarkerCameraInfo,
     background_sample_frames,
+    camera_bytes,
+    cameras_in_memory,
     dot_run_record,
     process_camera,
     _DetectorSpec,
@@ -285,6 +287,9 @@ def run_native_markers(
         jobs = [job(*s, False) for s in sources]
         decoding = [j for j in jobs if j[2]]
         workers = min(len(decoding), decoder_config.resource_cap // _THREADS_PER_VIDEO)
+        if settings.dot_cameras and settings.dot_config.uses_background():
+            workers = min(workers, cameras_in_memory(len(decoding), camera_bytes(
+                settings.dot_config.bg_sample_count, bool(settings.dot_config.mask_seg_run))))
         if session_path and workers > 1:
             for camera_id, _, detect in jobs:
                 if detect is None:

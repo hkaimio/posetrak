@@ -92,6 +92,28 @@ ProgressCallback = Callable[[int, int, str], None]  # done, total, camera_id
 FrameSource = Callable[[int], Iterator[tuple[int, "np.ndarray"]]]
 
 
+FRAME_PIXELS = 3840 * 2160           # the largest frame a camera is assumed to record
+DECODE_WORKING_BYTES = 400 * 2 ** 20   # decoded frames, detection images and the writer, per camera in flight
+MEMORY_SHARE = 0.7                     # of the memory available when the run starts, for the cameras in flight
+
+
+def camera_bytes(bg_sample_count: int, masked: bool, pixels: int = FRAME_PIXELS) -> int:
+    """Peak memory of one camera's dot detection: the grayscale background samples, the same number of
+    subject masks when the background is made around the subject, a band of the median, and the working
+    memory of the frame loop. The samples are held until the background is made, so this is the peak
+    of the camera's whole run."""
+    return bg_sample_count * pixels * (2 if masked else 1) + DECODE_WORKING_BYTES
+
+
+def cameras_in_memory(wanted: int, per_camera: int, available: int | None = None) -> int:
+    """How many of *wanted* cameras to run at a time so that they fit in *available* bytes of memory
+    (default: what is free now) times MEMORY_SHARE; at least one, whatever it costs."""
+    if available is None:
+        import psutil
+        available = psutil.virtual_memory().available
+    return max(1, min(wanted, int(available * MEMORY_SHARE // max(per_camera, 1))))
+
+
 @dataclass
 class MarkerCameraInfo:
     shot_video_id: str
@@ -909,6 +931,9 @@ class MarkerDetectionPipeline:
 
         result = MarkerPipelineResult(detection_run_id=run_id)
         try:
+            if max_workers is None and dot_cfg.uses_background():
+                max_workers = cameras_in_memory(len(jobs), camera_bytes(dot_cfg.bg_sample_count,
+                                                                        bool(dot_cfg.mask_seg_run)))
             with ProcessPoolExecutor(max_workers=max_workers) as pool:
                 futures = [pool.submit(_run_camera_job, job) for job in jobs]
                 for future in as_completed(futures):

@@ -79,6 +79,31 @@ def _shared_points(frames_a, frames_b, partner: dict[int, int | None], min_share
     return np.array(at), np.array(shared_a), np.array(shared_b)
 
 
+class _Prepared:
+    """A tracklet's frames and points as arrays, sorted by frame, and for camera A's tracklets the frame of
+    camera B at each of its times (-1 where there is none), so that pairs are matched without Python loops."""
+
+    def __init__(self, frames: dict[int, tuple[float, float]], partner: dict[int, int | None] | None = None) -> None:
+        self.frames = np.array(sorted(frames), int)
+        self.points = np.array([frames[f] for f in self.frames]).reshape(-1, 2)
+        if partner is not None:
+            self.partner = np.array([-1 if (b := partner.get(f)) is None else b for f in self.frames], int)
+            valid = self.partner[self.partner >= 0]
+            self.valid = len(valid)
+            self.low, self.high = (valid.min(), valid.max()) if len(valid) else (0, -1)
+
+
+def _shared_prepared(a: _Prepared, b: _Prepared, min_shared: int):
+    """:func:`_shared_points` of two prepared tracklets."""
+    if not len(b.frames) or a.valid < min_shared or a.high < b.frames[0] or a.low > b.frames[-1]:
+        return None             # most pairs are never alive at one time
+    at = np.minimum(np.searchsorted(b.frames, a.partner), len(b.frames) - 1)
+    both = (a.partner >= 0) & (b.frames[at] == a.partner)
+    if both.sum() < min_shared:
+        return None
+    return a.frames[both], a.points[both], b.points[at[both]]
+
+
 def _pair_errors(points_a: np.ndarray, points_b: np.ndarray, state_a, state_b) -> np.ndarray:
     """Per point pair, the larger of the reprojection errors (px) of its triangulated point in the two
     cameras; NaN where the rays do not meet in front of both."""
@@ -252,9 +277,11 @@ def build_groups(
                 svid_by_cam[cam_a], svid_by_cam[cam_b])
             # one triangulation for all the pairs of two cameras: it costs mostly per call
             found = []
+            prepared_b = {tid: _Prepared(frames) for tid, frames in tracklets_by_cam[cam_b].items()}
             for tid_a, frames_a in tracklets_by_cam[cam_a].items():
-                for tid_b, frames_b in tracklets_by_cam[cam_b].items():
-                    shared = _shared_points(frames_a, frames_b, partner, min_shared)
+                prepared_a = _Prepared(frames_a, partner)
+                for tid_b, prepared in prepared_b.items():
+                    shared = _shared_prepared(prepared_a, prepared, min_shared)
                     if shared is not None:
                         found.append((tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)])), (cam_a, tid_a, cam_b, tid_b),
                                       *shared))

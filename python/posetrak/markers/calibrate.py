@@ -543,8 +543,8 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
         args = (capture, detection_run, pose_run, seg_run, mask_label or 0, modules)
         with ProcessPoolExecutor(workers, context, initializer=_init_worker, initargs=(path, args, steps)) as pool:
             # consecutive windows overlap and share their pair errors, so each process takes a run of them
-            size = -(-len(spans) // workers)
-            futures = [pool.submit(_worker_windows, spans[i:i + size]) for i in range(0, len(spans), size)]
+            runs = [spans[len(spans) * i // workers:len(spans) * (i + 1) // workers] for i in range(workers)]
+            futures = [pool.submit(_worker_windows, run) for run in runs]
             try:
                 for future in futures:
                     while True:

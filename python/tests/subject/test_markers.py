@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("cv2")
 
 from posetrak.markers import placements  # noqa: E402
+from posetrak.markers.autolabel import SlotPlacement  # noqa: E402
 from posetrak.markers.review import Edit, Proposal  # noqa: E402
 from posetrak.subject import markers  # noqa: E402
 from posetrak.subject.joint_centres import segment_frames, sphere_centre  # noqa: E402
@@ -73,6 +74,15 @@ def test_a_slot_seen_by_one_camera_and_one_with_a_close_runner_up_are_unsure():
     result = r.run(labelled)
     unsure = markers.unsure_slots(t, result, markers.fold_scores(t, labelled), labelled)
     assert unsure == {"p": ["two_slots", "one_camera"]}
+
+
+def test_a_slot_with_decisions_the_refit_cannot_place_says_so():
+    r = refitter(saved={"p": SlotPlacement("p", "bone", TRUE["p"], None)})
+    t = trial(r, proposals=sure())
+    labelled = {("a", 2): [Edit("a", 2, "assign", "q", method="one")]}
+    result = SimpleNamespace(placements={}, flags=[])
+    scores = {"overall": {"px": {"median": None}}, "slots": {}}
+    assert markers.unsure_slots(t, result, scores, labelled) == {"p": ["no_dots"], "q": ["few_decisions"]}
 
 
 def test_a_shoulder_centre_comes_back_from_dots_turning_about_it():

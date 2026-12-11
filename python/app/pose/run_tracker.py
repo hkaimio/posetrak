@@ -2603,6 +2603,13 @@ class RunTrackerWidget(QWidget):
                 QMessageBox.critical(self, "Cannot run tracker", "\n".join(refusals))
                 return
             time_start_s, time_end_s = plan.timing.start_s, plan.timing.end_s
+        if len(people) > 1:
+            # Subjects are stepped together: the overlap of their sequences, as track run-persons takes
+            # it; left to the tracker when the run is pinned to another timing than they were built on.
+            built = plan is None or sync_config_argument(
+                self._conn, plan.timing.sync_config_id, [p[0] for p in people]) is None
+            time_start_s = max(p[2] for p in people) if built else None
+            time_end_s = min(p[3] for p in people) if built else None
         start, end = self._run_range()
         time_start_s = time_start_s if start is None else start
         time_end_s = time_end_s if end is None else end

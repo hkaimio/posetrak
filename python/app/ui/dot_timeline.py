@@ -98,7 +98,8 @@ Delete it marks false detections one after another without the mouse.
 Several parts are selected at once by dragging a box over the bars (every part whose bar the box
 touches), and Ctrl+click adds or removes one. Delete then marks the undecided ones as not a marker,
 in bulk and as one action; decided ones and those with time in a score range are left, and the
-line under the view says how many. The other keys act on a single selection only.
+line under the view says how many. A, R and O decide every selected part as one action; the other keys act
+on a single selection only.
 
 Deciding leaves the selection and the playhead where they are, so that the decision can be
 checked on the frames around it; N, M and C move on.

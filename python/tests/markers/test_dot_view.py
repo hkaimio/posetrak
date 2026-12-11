@@ -883,3 +883,54 @@ def test_every_view_says_the_same_of_twenty_tracklets_for_every_source(app, monk
         assert seen <= set(marks) and len(seen) > 1
     view.confirm_close = lambda: True
     view.close()
+
+
+def test_the_wheel_keeps_zooming_in_a_pane_taller_than_the_frame(view):
+    _wait_refit(view)
+    from PySide6.QtGui import QWheelEvent
+    pane = view.frame.panes[view.camera]
+    pane.setMinimumSize(0, 0)
+    pane.resize(300, 900)                                 # taller than the frame's shape
+    assert pane.view is None
+    centre = QPointF(150, 450)
+    seen = []
+    for _ in range(4):
+        pane.wheelEvent(QWheelEvent(centre, pane.mapToGlobal(centre), QPoint(), QPoint(0, 120), Qt.NoButton,
+                                    Qt.NoModifier, Qt.NoScrollPhase, False))
+        seen.append(pane.view[2])
+    assert seen == sorted(seen, reverse=True) and len(set(seen)) == 4
+
+
+def test_a_small_camera_is_view_only_and_a_click_on_it_makes_it_the_large_one(view):
+    _wait_refit(view)
+    other = next(c for c in view.frame.panes if c != view.camera)
+    small = view.frame.panes[other]
+    picked, hovered = [], []
+    view.frame.tracklet_picked.connect(picked.append)
+    view.frame.hovered.connect(lambda *a: hovered.append(a))
+    from PySide6.QtGui import QWheelEvent
+    centre = QPointF(small.width() / 2, small.height() / 2)
+    small.wheelEvent(QWheelEvent(centre, small.mapToGlobal(centre), QPoint(), QPoint(0, 120), Qt.NoButton,
+                                 Qt.NoModifier, Qt.NoScrollPhase, False))
+    QTest.mouseMove(small, QPoint(40, 40))
+    assert small.view is None and not hovered and small._cursor is None
+    spot = dot_view.nearest_position(view.data.tracklets[other][1], view.data.frame_at(other, view.sheet.playhead))
+    cx, cy, _, scale = small._geometry(small._frame())
+    on_dot = QPoint(int((spot[0] - cx) * scale + small.width() / 2), int((spot[1] - cy) * scale + small.height() / 2))
+    QTest.mouseClick(small, Qt.LeftButton, Qt.NoModifier, on_dot)
+    QTest.qWait(50)
+    assert not picked and view.camera == other
+
+
+def test_accept_and_the_other_decisions_apply_to_every_selected_part(view):
+    _wait_refit(view)
+    cam = view.camera
+    ts = [t for t in view.data.tracklets[cam].values() if t.proposal.slot is not None][:2]
+    assert len(ts) == 2
+    view.sheet.mark({(t.tracklet_id, view.data.parts_of(t)[0]): t for t in ts})
+    view.accept_selected()
+    assert all(view.data.decided(t, view.data.parts_of(t)[0]) for t in ts)
+    view.undo()
+    assert not any(view.data.decided(t, view.data.parts_of(t)[0]) for t in ts)      # one action
+    view.other_selected()
+    assert all(view.data.decided(t, view.data.parts_of(t)[0]) for t in ts)

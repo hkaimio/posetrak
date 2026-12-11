@@ -99,7 +99,7 @@ from PySide6.QtWidgets import (
 
 from app.pose.frame_service import FrameService
 from app.setup.policy_scrub import PLAY_WIDTH
-from app.ui.image_view import area_radius_img, slid_view, wheel_view
+from app.ui.image_view import area_radius_img, fit_across, slid_view, wheel_view
 from posetrak.detection.dot_check import WHY_LINE_CHARS
 
 WHY_REST_MS = 400               # the pointer rests this long over a detail before the detector is asked
@@ -573,10 +573,14 @@ class CameraPane(QWidget):
     def _frame(self) -> tuple | None:
         return self.service.get(self.data.svid_by_cam[self.camera], self.data.frame_at(self.camera, self.t))
 
+    def _fit(self, got) -> float:
+        """Source pixels across the pane when the whole frame is aspect-fitted into it, whatever its shape."""
+        return fit_across(got[5], got[6], self.width(), self.height())
+
     def _geometry(self, got) -> tuple[float, float, float, float]:
         """(centre x, centre y, source pixels across, widget pixels per source pixel) of what is drawn."""
         _, _, _, sx, sy, sw, sh = got
-        cx, cy, across = sx + sw / 2, sy + sh / 2, sw
+        cx, cy, across = sx + sw / 2, sy + sh / 2, self._fit(got)
         if self.view is not None:
             cx, cy, across = self.view
         if self.follow and self.focused and self.selection is not None:
@@ -584,7 +588,7 @@ class CameraPane(QWidget):
             if xy is not None:
                 cx, cy = xy
                 if self.view is None:
-                    across = min(self.FOLLOW_VIEW, sw)
+                    across = min(self.FOLLOW_VIEW, across)
         return cx, cy, across, self.width() / across
 
     def query_radius(self) -> float | None:
@@ -616,12 +620,12 @@ class CameraPane(QWidget):
 
     def wheelEvent(self, e) -> None:
         got = self._frame()
-        if got is None:
+        if got is None or not self.focused:
             return
         cx, cy, across, _scale = self._geometry(got)
         _, _, _, sx, sy, sw, sh = got
         pos = e.position()
-        self.view = wheel_view((sx, sy, sx + sw, sy + sh), (self.width(), self.height()), (cx, cy, across), sw,
+        self.view = wheel_view((sx, sy, sx + sw, sy + sh), (self.width(), self.height()), (cx, cy, across), self._fit(got),
                                (pos.x(), pos.y()), e.angleDelta().y(), self.view)
         self.update()
         self.view_changed.emit()
@@ -643,6 +647,8 @@ class CameraPane(QWidget):
 
     def mousePressEvent(self, e) -> None:
         self._press, self._moved = e.position(), False
+        if not self.focused:                  # a small view is only looked at; the release makes it the large one
+            return
         if e.button() == Qt.RightButton:
             tr = self._ring_at(e.position())
             if tr is not None:
@@ -668,6 +674,8 @@ class CameraPane(QWidget):
         self.update()
 
     def mouseMoveEvent(self, e) -> None:
+        if not self.focused:
+            return
         if self._press is None or not (e.buttons() & Qt.LeftButton):
             self._cursor = e.position()
             self.update()
@@ -687,7 +695,7 @@ class CameraPane(QWidget):
             return
         self._moved = True
         cx, cy, across, scale = self._geometry(got)
-        if across >= got[5]:
+        if across >= self._fit(got):
             return
         self.view = self._slid(got, cx - d.x() / scale, cy - d.y() / scale, across)
         self.follow = False
@@ -700,12 +708,13 @@ class CameraPane(QWidget):
         self._press = None
         if not was_click:
             return
+        if not self.focused:
+            self.focus_requested.emit(self.camera)
+            return
         self.clicked.emit()
         tr = self._ring_at(e.position())
         if tr is not None:
             self.tracklet_picked.emit(tr)
-        elif not self.focused:
-            self.focus_requested.emit(self.camera)
 
     def _slot_shown(self, slot: str | None) -> bool:
         """Whether a dot with this slot is drawn: one without a slot of a subject (unassigned, not a marker,
@@ -738,7 +747,7 @@ class CameraPane(QWidget):
             return
         cx, cy, across, scale = self._geometry(got)
         sw = got[5]
-        if across < sw * 0.95 and not self.playing:               # zoomed in: a sharper crop of what is shown
+        if across < self._fit(got) * 0.95 and not self.playing:               # zoomed in: a sharper crop of what is shown
             h = self.height() / scale
             sx0, sy0 = got[3], got[4]
             self.service.request_region(svid, frame, (max(cx - across / 2, sx0), max(cy - h / 2, sy0),
@@ -802,7 +811,7 @@ class CameraPane(QWidget):
             p.drawEllipse(pt, radius + 3, radius + 3)
             if not small or looked:
                 p.drawText(int(pt.x()) + radius + 6, int(pt.y()) + 14, f"{slot}?")
-        if self._cursor is not None and not self.playing and self._ring_at(self._cursor) is None:
+        if self._cursor is not None and self.focused and not self.playing and self._ring_at(self._cursor) is None:
             reach = area_radius_img(scale) * scale
             p.setPen(QPen(QColor("#ffffff"), 1))
             p.setBrush(Qt.NoBrush)
@@ -1868,6 +1877,8 @@ class DotView(QWidget):
 
     def _refit_done(self, result) -> None:
         thread, self.refit_thread = self.refit_thread, None
+        if thread is None:                      # the view was shut down after the pass ended
+            return
         thread.wait()
         thread.deleteLater()
         if isinstance(result, Exception):
@@ -2228,15 +2239,25 @@ class DotView(QWidget):
         self.data.decide(*target, "assign", slot)
         self._changed()
 
-    def accept_selected(self) -> None:
-        target = self._target()
-        if target is not None and self.data.accept(*target):
+    def _each(self, act) -> None:
+        """Apply *act* (tracklet, part) -> bool to every selected part, as one undo step; the parts selected
+        together when there are several, else the single selection."""
+        if self.sheet.marked:
+            targets = [(t, part) for (_, part), t in self.sheet.marked.items() if part in self.data.parts_of(t)]
+        else:
+            target = self._target()
+            targets = [] if target is None else [target]
+        start = len(self.data.undo)
+        changed = [act(t, part) for t, part in targets]
+        self.data._as_one_action(start)
+        if any(changed):
             self._changed()
 
+    def accept_selected(self) -> None:
+        self._each(self.data.accept)
+
     def revert_selected(self) -> None:
-        target = self._target()
-        if target is not None and self.data.revert(*target):
-            self._changed()
+        self._each(self.data.revert)
 
     def assign_likely(self, n: int) -> None:
         target, likely = self._target(), self.likely()
@@ -2299,10 +2320,10 @@ class DotView(QWidget):
         self._decide_selected("other")
 
     def _decide_selected(self, kind: str) -> None:
-        target = self._target()
-        if target is not None:
-            self.data.decide(*target, kind, None)
-            self._changed()
+        def act(t, part) -> bool:
+            self.data.decide(t, part, kind, None)
+            return True
+        self._each(act)
 
     def accept_all_high(self) -> None:
         left = self.data.accept_all_high(self.camera)

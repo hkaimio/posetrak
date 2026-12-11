@@ -200,8 +200,8 @@ def _id_row_widget(full_id: str | None) -> QWidget:
     btn.setFixedSize(18, 18)
     btn.setStyleSheet("font-size: 10px; padding: 0;")
     btn.setVisible(bool(full_id))
-    if full_id:
-        btn.clicked.connect(lambda checked=False, v=full_id: QApplication.clipboard().setText(v))
+    w._full_id = full_id
+    btn.clicked.connect(lambda checked=False: QApplication.clipboard().setText(w._full_id or ""))
     row.addWidget(btn)
     row.addStretch()
     w._lbl = lbl
@@ -217,11 +217,7 @@ def _set_id_widget(w: QWidget, full_id: str | None, extra_tooltip: str = "") -> 
         lbl.setText(full_id[:8] + "…")
         tip = full_id + (f"\n{extra_tooltip}" if extra_tooltip else "")
         lbl.setToolTip(tip)
-        try:
-            btn.clicked.disconnect()
-        except RuntimeError:
-            pass
-        btn.clicked.connect(lambda checked=False, v=full_id: QApplication.clipboard().setText(v))
+        w._full_id = full_id
         btn.setVisible(True)
     else:
         lbl.setText("—")

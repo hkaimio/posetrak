@@ -58,6 +58,8 @@ _SETTINGS_ORG = "posetrak"
 _SETTINGS_APP = "posetrak-ui"
 _REGISTRY_SETTING = "registry_path"  # the registry the user chose
 _REGISTRY_ENV = "POSETRAK_REGISTRY"
+TREE_MIN_WIDTH = 220  # narrowest the project tree can be dragged to
+CONTENT_MIN_WIDTH = 320  # what the right-hand pages ask of the splitter, whatever their own minimum size hints
 
 
 class SessionDetailsDialog(QDialog):
@@ -216,9 +218,16 @@ class MainWindow(QMainWindow):
         self._content.addWidget(placeholder)
         splitter.addWidget(self._content)
 
+        # The tree keeps its width when the window or the page on the right changes: the pages' minimum size
+        # hints (the dot view asks for over a thousand pixels) must not squeeze it, so the right side is
+        # given a small minimum of its own and a page too wide for it is clipped.
+        tree_pane.setMinimumWidth(TREE_MIN_WIDTH)
+        self._content.setMinimumWidth(CONTENT_MIN_WIDTH)
+        splitter.setChildrenCollapsible(False)
         splitter.setSizes([260, 940])
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
+        self._splitter = splitter
 
         self.setCentralWidget(splitter)
 

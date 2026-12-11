@@ -161,3 +161,34 @@ def test_a_run_of_one_subject_takes_the_dots_of_another_as_not_its_own(joint):
               for r in tracklet_rules(conn, "trial", "dots", rows, "person")]
     assert theirs == [(1, "assign", "p", "proposal"), (1, "assign", "p", "edit"), (2, "forbid", "q", "edit"),
                       (5, "other", None, "edit")]
+
+
+def test_cameras_scored_by_worker_processes_give_the_proposals_of_a_serial_pass(joint, monkeypatch):
+    import concurrent.futures
+
+    class InProcess:
+        """Stands in for a process pool: runs the initializer and the tasks here, in order."""
+
+        started = 0
+
+        def __init__(self, workers, context, initializer, initargs):
+            InProcess.started += 1
+            initializer(*initargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, *iterables):
+            return map(fn, *iterables)
+
+    conn, base, person, held, proposal_set, serial = joint
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", InProcess)
+    monkeypatch.setattr(proposals, "_database_path", lambda c: "session.db")
+    monkeypatch.setattr("posetrak.db.db.open_session", lambda path: conn)
+    _, rows = proposals.propose_from_sets(conn, [person, held], "dots", ["pose"], 0.0, 6.0,
+                                          max_costs=[120.0, 40.0], workers=3)
+    assert InProcess.started == 1
+    assert {(r.camera_id, r.tracklet_id): r for r in rows} == serial

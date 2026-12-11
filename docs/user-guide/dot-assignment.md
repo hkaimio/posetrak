@@ -199,5 +199,8 @@ Ranges can be deleted from the right-click menu of the range in the ruler, and t
 learn-range menu also offers to mark everything left over in it as "not a marker" after
 the real dots are accepted.
 
+Dots on a calibration trial are fitted in the Subject calibration window: see
+[Calibrating a subject](calibrating-a-subject.md).
+
 For the command-line side of the same workflow, including how scores are stored, see
 [Marker-based capture](marker-based-capture.md).

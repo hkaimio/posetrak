@@ -749,6 +749,7 @@ class SubjectCalibrationWindow(QDialog):
         self._status.setText(f"Calibration pose made in {time.monotonic() - self._started:.1f} s.")
         if self._video is not None:
             self._list_overlays()
+        self._show_all()  # the Markers step needs the pose
         self.data_changed.emit()
 
     def _drop_views(self) -> None:

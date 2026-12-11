@@ -162,6 +162,7 @@ def test_markers_fit_list_the_unsure_refit_after_a_decision_and_use(app, tmp_pat
     window._steps.setCurrentRow(2)
     assert "no dot detection" in window._markers._dots_text.text()
     assert not window._markers._fit_btn.isEnabled()
+    assert "calibration pose" in window._markers._markers_title.text()
 
     trial = conn.execute("SELECT * FROM trials").fetchone()
     monkeypatch.setattr(coverage, "dot_candidates", lambda conn, capture, sync=None: [coverage.Candidate(
@@ -175,7 +176,6 @@ def test_markers_fit_list_the_unsure_refit_after_a_decision_and_use(app, tmp_pat
     window._views_btn.setChecked(True)
     window._pose_btn.click()
     _wait(app, window)
-    window._show_all()
     assert "found" in window._steps.item(2).text() and window._markers._fit_btn.isEnabled()
 
     fits = []

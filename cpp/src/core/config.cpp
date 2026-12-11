@@ -82,6 +82,7 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
         result.dot_reacquire_max_px = tracking["dot_reacquire_max_px"].value_or(30.0);
         result.dot_cross_view_corroboration_px =
             tracking["dot_cross_view_corroboration_px"].value_or(0.0);
+        result.dot_backface_cull_deg = tracking["dot_backface_cull_deg"].value_or(0.0);
         result.dot_corroboration_gate_multiplier =
             tracking["dot_corroboration_gate_multiplier"].value_or(1.0);
         // dot_camera_noise_scale = { "2" = 1.3, "3" = 0.7, ... }: TOML keys are always
@@ -349,6 +350,11 @@ void TrackerAppConfig::validate() const {
         throw std::runtime_error(
             fmt::format("Invalid dot_cross_view_corroboration_px: {} (must be >= 0)",
                         dot_cross_view_corroboration_px));
+    }
+
+    if (dot_backface_cull_deg < 0.0 || dot_backface_cull_deg > 180.0) {
+        throw std::runtime_error(fmt::format(
+            "Invalid dot_backface_cull_deg: {} (must be in [0, 180])", dot_backface_cull_deg));
     }
 
     if (dot_corroboration_gate_multiplier < 1.0) {

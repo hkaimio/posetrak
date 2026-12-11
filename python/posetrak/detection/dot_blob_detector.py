@@ -384,9 +384,12 @@ def compute_background(
     hidden in every frame has no background: it is 0, which vetoes nothing in
     'blacklist' mode and leaves plain brightness thresholding in 'subtract' mode.
     """
-    if covered is None or all(c is None for c in covered):
-        return np.median(np.stack(frames, axis=0), axis=0).astype(np.uint8)
     out = np.empty_like(frames[0])
+    if covered is None or all(c is None for c in covered):
+        for top in range(0, out.shape[0], 128):   # in bands: a whole-frame stack and its sort copy cost twice the samples
+            band = np.stack([f[top:top + 128] for f in frames])
+            out[top:top + 128] = np.median(band, axis=0).astype(np.uint8)
+        return out
     for top in range(0, out.shape[0], 128):       # in bands, to bound the working memory
         band = slice(top, top + 128)
         stack = np.stack([f[band] for f in frames])

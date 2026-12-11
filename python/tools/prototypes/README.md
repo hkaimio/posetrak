@@ -51,25 +51,7 @@ lands.
 
 ## Superseded
 
-`superseded/` holds the person-marker assignment experiments that the marker
-catalog and assignment redesign replaced
-(`marker-catalog-and-assignment-redesign.md` §0), plus the Cutie-based ball
-localization that the imported-2D-track path replaced. They are kept while
-their replacement is built, and **each is deleted in the change that
-completes the workstream in the last column** — this table is that checklist.
-
-| Script | Retired by |
-|---|---|
-| `prototype_hybrid_person_marker_assignment.py` | WS1 item 3: `marker-set group-tracklets` / `fit` |
-| `prototype_fused_person_marker_assignment.py` | WS1 item 3 |
-| `prototype_marker_normal_assignment.py` | WS1 item 3 (backface culling in tracking-time assignment: WS2 item 1) |
-| `prototype_marker_person_filter.py` | WS1 item 3 |
-| `prototype_tracklet_smoothed_assignment.py` | WS1 item 3 |
-| `render_person_marker_assignment_video.py` | WS1 item 3 |
-| `render_hybrid_assignment_video.py` | WS1 item 3 |
-| `render_marker_normal_debug_frame.py` | WS1 item 3 |
-| `prototype_ball_cutie_segmentation.py` | WS1 item 2: `posetrak detect import-2d` |
-| `cutie_segment_ball_all_cameras.py` | WS1 item 2 |
-
-The retiring workstream for each row is a reading of the plan, not something
-the plan states per file; correct it here if the mapping is wrong.
+The person-marker assignment experiments (tracklet grouping, fusing and smoothing, marker-normal
+assignment, their videos and debug frames) and the Cutie-based ball localization are deleted:
+`posetrak markers`, `posetrak marker-set` and `posetrak detect import-2d` replace them.
+`posetrak/markers/autolabel.py` carries the backface test the marker-normal prototype introduced.

@@ -33,6 +33,7 @@ from posetrak.markers.joint import JointPose, joint_key, slot_keys
 from posetrak.markers.placements import load_set, newest_set, same_bones, write_set
 from posetrak.markers.proposals import limits_for
 from posetrak.markers.review import Edit, Proposal, save_proposals
+from posetrak.subject.markers import module_slots
 
 
 def resolve_subjects(conn, trial_id: str, arguments: list[str]) -> list[tuple[str, str | None]]:
@@ -81,7 +82,10 @@ class JointReviewData(ReviewData):
             listed = {}
             if path is not None:
                 listed = {m["name"]: m for m in yaml.safe_load(Path(path).read_text(encoding="utf-8"))["markers"]}
-            rows = {r.marker_name: r for r in load_set(self.conn, self.sets[subject])[1]}
+            head, found = load_set(self.conn, self.sets[subject])
+            for slot, bone in module_slots(self.conn, head.base_skeleton_id).items():
+                listed.setdefault(slot, {"name": slot, "parent_joint": bone})
+            rows = {r.marker_name: r for r in found}
             self.subject_rows[subject] = rows
             for r in rows.values():
                 listed[r.marker_name] = {"name": r.marker_name, "parent_joint": r.parent_joint,
@@ -98,10 +102,12 @@ class JointReviewData(ReviewData):
                 self._group_subject[group] = subject
                 self.groups.setdefault(group, []).append(self.key_of[subject, m["name"]])
             found = (rest_positions(self.conn, self.detection_run_id, set(markers), self.pose_run_of(subject))
-                     or rigid_positions(list(markers.values())))
+                     or rigid_positions([m for m in markers.values() if "offset" in m]))
             self._positions[subject] = {self.key_of[subject, m]: p for m, p in found.items()}
             self.positions.update(self._positions[subject])
         self.group_of = {s: g for g, slots in self.groups.items() for s in slots}
+        self.unplaced = frozenset(key for (subject, marker), key in self.key_of.items()
+                                  if marker not in self.subject_rows[subject])
 
     def subject_of(self, slot: str) -> str | None:
         return self.slot_of.get(slot, (None, slot))[0]

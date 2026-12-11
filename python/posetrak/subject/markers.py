@@ -67,6 +67,7 @@ REASONS = {
     "neighbours": "disagrees with its neighbours",
     "out_of_line": "held-out error out of line",
     "no_dots": "no dots found",
+    "few_decisions": "too few decisions to place it",
 }
 
 
@@ -191,6 +192,8 @@ def load_trial(conn: sqlite3.Connection, inputs: Inputs, set_id: str, proposal_s
                                   min(p.first_frame for p in mine.values()), max(p.last_frame for p in mine.values()))
         tracklets.update({(cam, tid): (p, found.get(tid, {})) for tid, p in mine.items()})
     slots, saved, locked = fit.read_rows(rows)
+    # a slot the window fit found no dots for has no row; a decision places it from the catalog prior
+    slots = {**module_slots(conn, inputs.skeleton_id), **slots}
     pose = BodyPose(conn, inputs.pose_run)
     refitter = fit.Refitter(clock, states, pose, tracklets, slots, saved,
                             fit.catalog_priors(pose, slots), locked=locked,
@@ -345,10 +348,13 @@ def unsure_slots(trial: Trial, result: fit.Result, scores: dict, labelled: dict)
             continue
         if row.runner_up is not None and row.runner_up_margin is not None and row.runner_up_margin < TWO_SLOTS_MARGIN:
             out[name].append("two_slots")
+    labelled_by_slot = defaultdict(set)
+    for key, _, _, slot in labelled_units(trial.refitter, labelled):
+        labelled_by_slot[slot].add(key)
     for name in trial.refitter.names:
         placed = result.placements.get(name)
         if placed is None:
-            out[name].append("no_dots")
+            out[name].append("few_decisions" if name in labelled_by_slot else "no_dots")
         elif placed.method in ("median", "rays") and placed.cameras < 2:
             out[name].append("one_camera")
         elif placed.method == "saved" and placed.tracklets == 0 and name not in window:
@@ -356,9 +362,6 @@ def unsure_slots(trial: Trial, result: fit.Result, scores: dict, labelled: dict)
     flagged = defaultdict(set)
     for f in result.flags:
         flagged[f.slot].add((f.camera_id, f.tracklet_id))
-    labelled_by_slot = defaultdict(set)
-    for key, _, _, slot in labelled_units(trial.refitter, labelled):
-        labelled_by_slot[slot].add(key)
     for slot, keys in flagged.items():
         if len(keys) >= max(1, FLAGGED_SHARE * len(labelled_by_slot.get(slot, ()))):
             out[slot].append("neighbours")
@@ -413,6 +416,11 @@ def marker_modules(conn: sqlite3.Connection, skeleton_id: str) -> list:
 
     return [load_marker_module((catalog_dir() / f"{m}.marker-module.yaml").read_text(encoding="utf-8"))
             for m in coverage.fitting_modules(conn, skeleton_id)]
+
+
+def module_slots(conn: sqlite3.Connection, skeleton_id: str) -> dict[str, str]:
+    """Slot -> bone of every slot of the marker modules fitted on the skeleton."""
+    return {s.name: s.parent_joint for m in marker_modules(conn, skeleton_id) for s in m.slots}
 
 
 def window_fit(conn: sqlite3.Connection, inputs: Inputs, *, progress=None, cancelled=None) -> tuple[str, str]:
@@ -504,7 +512,7 @@ def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: 
                       "tracklets": None if placed is None else placed.tracklets,
                       "px": s.get("px"), "nearest": s.get("nearest"), "scored": s.get("tracklets", 0),
                       "unsure": unsure.get(row.marker_name, [])})
-    bones = {s.name: s.parent_joint for m in marker_modules(conn, inputs.skeleton_id) for s in m.slots}
+    bones = module_slots(conn, inputs.skeleton_id)
     for name in bones.keys() - {s["slot"] for s in slots} - unsure.keys():
         unsure[name] = ["no_dots"]
     listed = {s["slot"] for s in slots}

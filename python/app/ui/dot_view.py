@@ -807,8 +807,10 @@ class CameraPane(QWidget):
             p.setPen(QPen(QColor("#ffffff"), 1))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self._cursor, reach, reach)
-        p.setPen(QColor("#ffffff" if self.focused else "#c0c0c0"))
-        p.drawText(6, 14, f"{label} · {self.sheet.source_label}" if self.focused else label)
+        text = f"{label} · {self.sheet.source_label}" if self.focused else label
+        p.fillRect(p.fontMetrics().boundingRect(text).adjusted(-4, -2, 4, 2).translated(6, 14), QColor(0, 0, 0, 160))
+        p.setPen(QColor("#ffffff" if self.focused else "#e0e0e0"))
+        p.drawText(6, 14, text)
         if self.sheet.model.unavailable:
             p.setPen(QColor("#a0a0a0")); p.drawText(6, 28, self.sheet.model.unavailable)
         if self.focused:
@@ -843,6 +845,10 @@ class CameraGrid(QWidget):
             pane.dot_hovered.connect(self.dot_hovered)
             pane.focus_requested.connect(self.camera_picked)
             pane.view_changed.connect(self.view_changed)
+        # Holds the column place of the camera shown large, so every camera keeps its place in the column.
+        self.here = QLabel()
+        self.here.setAlignment(Qt.AlignCenter)
+        self.here.setStyleSheet("background: #202020; color: #ffe040;")
         self.big = QVBoxLayout()
         self.side = QVBoxLayout()
         lay = QHBoxLayout(self)
@@ -858,7 +864,12 @@ class CameraGrid(QWidget):
                 lay.takeAt(0)
         for cam, pane in self.panes.items():
             pane.focused = cam == camera
-            (self.big if pane.focused else self.side).addWidget(pane)
+            if pane.focused:
+                self.big.addWidget(pane)
+                self.here.setText(f"◀ {self.data.labels.get(cam, cam)}")
+                self.side.addWidget(self.here, 1)
+            else:
+                self.side.addWidget(pane, 1)
         self.setMinimumSize(420, 300)
 
     def show_at(self, camera: str, t: float, selection: Tracklet | None) -> None:
@@ -2237,7 +2248,7 @@ class DotView(QWidget):
         if target is None:
             return
         self._stop_play()
-        picker = SlotPicker(self, self.likely(), self.data.groups)
+        picker = SlotPicker(self, self.likely(), self.data.groups, self.data.not_placed)
         if picker.exec() and picker.slot:
             self._assign(target, picker.slot)
 

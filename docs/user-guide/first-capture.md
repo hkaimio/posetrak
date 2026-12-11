@@ -51,7 +51,7 @@ extrinsics-calibration.md") rather than explaining why. -->
 - Turn the cameras on.
 - After capturing the calibration rig on video, remove it.
 - I usually add a "clapper board" sync signal at the beginning and end of each video to help with synchronizing — e.g. clap my hands above my head so they're visible in all cameras.
-- It's good practice to start and end the capture with performers standing in an A or T pose. Not mandatory, but it helps with skeleton calibration and ensures the tracking algorithm gets the initial pose right.
+- Record a calibration trial of each performer as well (see [Calibrating a subject](calibrating-a-subject.md)). It's good practice to start and end the capture with performers standing in an A or T pose. Not mandatory, but it helps with skeleton calibration and ensures the tracking algorithm gets the initial pose right.
 
 <!-- TRIM CANDIDATE: the sync-light and clapper-board bullets duplicate
 technique detail that now lives in synchronizing-videos.md ("Setting up

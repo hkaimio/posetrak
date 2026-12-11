@@ -10,7 +10,8 @@ numbers are in the appendix.
 ## 0. In short
 
 - A session gets a **calibration trial** per subject (or one shared by several): T-pose, a slow full
-  turn, full squats, arm and elbow movement, 30-40 s, every camera seeing the whole body; roll-down,
+  turn, full squats, arm and elbow movement including large arm raises with the chest facing the
+  cameras, 40-60 s, every camera seeing the whole body; roll-down,
   head and trunk turns and kicks are optional parts that refine the spine, neck and hip. The
   application checks the trial before anything is fitted and says what is missing.
 - A subject who already has a calibrated skeleton (from this or an earlier session) can **use it
@@ -145,10 +146,26 @@ Contents, extending the routine of `capture-protocol.md` (T-pose, slow turn) wit
 |---|---|---|---|
 | T-pose | 3 s | start pose, arm lengths, a frame where every marker is seen | arms above 70° from hanging for 2 s or more |
 | Slow full turn, arms a little out | 10 s | every keypoint and marker seen from every side: separates view-dependent keypoint offsets from camera error (A.2) | the body's heading covers all eight 45° sectors, at least 0.5 s each |
-| Three slow full squats | 6 s | the view and pose dependence of the knee and hip keypoints; for the markers, knee and hip joint centres and the along-bone dot offsets, which cannot be separated from the bone lengths without bending | both knees below 120° in at least two bends |
-| Arm circles, elbow bends | 6 s | shoulder and elbow centres, forearm twist | elbow angle range over 60°, shoulder elevation range over 90° |
+| Three slow full squats, the last one deep | 8 s | the view and pose dependence of the knee and hip keypoints; for the markers, knee and hip joint centres and the along-bone dot offsets, which cannot be separated from the bone lengths without bending. The deep squat (thighs level or lower) takes the hip and knee through their whole range | both knees below 120° in at least two bends. The depth of the deepest bend is shown, not required |
+| Arm circles, elbow bends, and large arm raises: forward, then to the side, each above the head, with the chest facing at least two cameras | 10 s | shoulder and elbow centres, forearm twist; the functional shoulder centre, which is the centre of the sphere the upper arm moves on, measured in a thorax frame built from the chest and both clavicle dots, so all three must be seen at the same moments | elbow angle range over 60°, shoulder elevation range over 90°. Not tested: the raise reaching above the head, and the chest facing two cameras |
 | Trunk bend and twist | 4 s | spine and pelvis keypoints | trunk flexion over 30° |
 | (Hands: fists, spread fingers) | 4 s | finger lengths, when hands are tracked | hand keypoints seen by 3 cameras |
+
+Two parts are required by the protocol and checked only in part:
+
+- **The full squat and the large arm raises** are part of the required sequence, not optional. The
+  squat's depth and the raises' height are what separate the hip, knee and shoulder joint centres from
+  the bone lengths.
+- **During the arm raises the chest stays facing at least two cameras**, so the chest and both clavicle
+  dots are seen together while the upper arm moves. The functional shoulder centre is measured in a
+  thorax frame built from three chest-area dots seen at the same moment. On a 60 s trial where the chest
+  faced the cameras for only about 3 s, one side got 54 of the 60 moments it needs, no centre was
+  found, and the shoulder width fell back to the body step's.
+
+The check tests neither of these yet (the table's last column says what it does test). To test them it
+would need: the lowest knee angle of the deepest bend (a threshold of about 90° or the thigh's angle from
+level), the highest wrist or elbow above the shoulder during the raises, and, per camera, the share of
+the arm-raise moments where the chest and both clavicle keypoints are seen by two cameras or more.
 
 Optional parts, for a more detailed calibration. The check does not require them and never fails
 for their absence; it lists those it finds ("found: roll-down, kicks"). When present, step 2's fit
@@ -353,13 +370,13 @@ Design:
 | Skeleton scaling dialog (from a tracking run) | Replaced by step 2. Its per-bone charts over time move into step 2's detail view; its triangulation and gate are the starting point of the library. Kept until step 2 exists |
 | Tracker `scale` command (scale groups in the UKF state) | Not used by the flow (minutes per run, and it fits keypoint distances, not joints). Kept on the command line |
 | Calibrate markers dialog (needs a tracking run) | Becomes step 4's first action on the calibration pose; the dialog stays for a subject without a calibration trial |
-| Placements screen | Kept; opened from step 4 for detail. "Put back" renamed "Use previous" |
-| Freeze range, Refit from truth, Scores windows | Out of the calibration flow (cross-validation replaces them there). Kept under "Check a take…" for scoring tracking runs |
-| Learn/score ranges in the dot timeline | Same: only under "Check a take…". The calibration trial needs none |
-| Dot view source selector | Replaced by the view-wide Showing selector (4) |
-| "Accept all high confidence" | In step 4: "Accept all sure" acts on every sure tracklet of the trial and says how many |
-| Use calibrated skeleton | Asked after step 2 and after step 4, default yes; Run tracker preselects the subject's default. A skeleton calibrated earlier is offered in step 2 as "Use <skeleton>" |
-| Commands | `posetrak subject check-trial`, `subject calibrate-body`, `subject calibrate-markers`, `subject refine`, `subject calibration show/use` on the library the window uses; `markers calibrate/propose/refit/freeze/score` stay |
+| Placements screen | Kept; opened from step 4 for detail. Done: "Put back" is "Use previous set" |
+| Freeze range, Refit from truth, Scores windows | Out of the calibration flow (cross-validation replaces them there). Not done: they stay in the dot view's "Placements ▾" menu with the Placements screen; a "Check a take…" menu is not made, because the Placements screen does not belong in it and the menu would only rename one button |
+| Learn/score ranges in the dot timeline | Not done: they stay in the dot timeline, where the user's decisions on a take are scored; the calibration window uses none of them |
+| Dot view source selector | Done: replaced by the view-wide Showing selector (4) |
+| "Accept all high confidence" | Not done: the dot view's button is "Accept all high confidence" and acts on the selected camera only, as today. A trial-wide "Accept all sure" in step 4 needs a new action over all cameras; the fit already counts sure proposals as labels ("Learnt from … sure proposals"), so accepting them is not needed to fit |
+| Use calibrated skeleton | Done: asked after step 2 and after step 4 (and by "Use it" in step 5), default yes; Run tracker preselects the subject's default. A skeleton calibrated earlier is offered in step 2 as "Use <skeleton>" |
+| Commands | `posetrak subject check-trial`, `subject calibrate-body`, `subject calibrate-markers`, `subject refine`, `subject calibration show/use` on the library the window uses (the window and the library are done); `markers calibrate/propose/refit/freeze/score` stay |
 
 ## 6. When it goes wrong
 
@@ -450,7 +467,7 @@ Decided:
 | 6 | Markers in the window | steps 3-5 on the skeleton from step 2 (measured or used): dots preset to the trial, fit on the calibration pose, unsure list with reasons, background refit, cross-validated score per slot, dot slots in the camera overlay | L | trial 2 with frozen truth A: the fold score agrees with a held-out score within its spread |
 | 7 | Robust joint refinement (markers only; the markerless body has none, 3.2) | `subject refine`, change table, accept rules | M | A.3 reproduced through the library: Cauchy joint no worse than staged with 15 % swapped labels |
 | 8 | One source of truth | Showing selector, per-tracklet view model, origin marks, hover text from the view model, leak fixed | M | every view agrees on 20 sampled tracklets for each source; a run's slot and a decision differing are shown in ring, lane and panel |
-| 9 | Clean-up and guide | "Check a take…" grouping of ranges, freeze, refit and scores; renames; user guide page "Calibrating a subject" with the protocol's required and optional parts | S | guide followed by a user on a new session |
+| 9 | Clean-up and guide | Done: the renames that applied, user guide page "Calibrating a subject" with the protocol's required and optional parts, the protocol's full squat and arm raises. Left (section 5): the "Check a take…" grouping and a trial-wide "Accept all sure" | S | guide followed by a user on a new session |
 
 Order: 1, 2, 3, 4 give the markerless flow; 8 can go in parallel; 6, 7 the marker flow; 5 and 9 last.
 Learning pose-dependent offsets from marker sessions (open question 1) follows card 5 and is not

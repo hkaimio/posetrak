@@ -157,3 +157,15 @@ def test_a_decision_refits_only_the_slot_whose_labelled_dots_changed_and_as_a_fr
     assert again.flags == new.flags and again.proposals == new.proposals
     for slot, placed in new.placements.items():
         np.testing.assert_allclose(again.placements[slot].placement.offset, placed.placement.offset)
+
+
+def test_a_timing_is_loaded_once_within_a_job_and_again_in_the_next(monkeypatch):
+    from posetrak.calibration import session_cameras
+
+    monkeypatch.setattr(session_cameras, "_load_timing", lambda *a: object())
+    with session_cameras.reused_timings():
+        first = session_cameras.load_timing("conn", "capture", "sync")
+        assert session_cameras.load_timing("conn", "capture", "sync") is first
+        assert session_cameras.load_timing("conn", "capture", "newer sync") is not first
+    with session_cameras.reused_timings():
+        assert session_cameras.load_timing("conn", "capture", "sync") is not first

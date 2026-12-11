@@ -19,6 +19,7 @@ are not told apart here: they come out as an unordered set for review.
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import dataclass, field, replace
 from typing import Callable
@@ -447,7 +448,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
                   mask_label: int | None = None, parent_set: str | None = None, include_locked: bool = False,
                   name: str | None = None, window_s: float = 6.0, stride_s: float = 3.0,
                   progress: Callable[[int, int], None] | None = None,
-                  cancelled: Callable[[], bool] | None = None, workers: int = 4) -> tuple[str, list[dict]]:
+                  cancelled: Callable[[], bool] | None = None, workers: int | None = None) -> tuple[str, list[dict]]:
     """Find where the subject's markers sit on its skeleton and store the result as a placement set.
 
     The dot tracklets of each window are grouped into markers, tested against the slots of
@@ -461,7 +462,8 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
 
     The windows are independent and take nearly all the time, so with a session file and
     *workers* > 1 they are worked on by that many processes (each with a connection of its own);
-    the result does not depend on the number.
+    the result does not depend on the number. By default a third of the processors, from 4 to 8;
+    a process takes about 250 MB, more with segmentation masks.
 
     *progress* is called with (done, total) in thousandths of the work, from (0, 1000) to (1000, 1000), as
     the windows are worked on (each in :data:`WINDOW_STEPS` steps) and then as the tracks are tested against the
@@ -511,7 +513,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     spans = windows(t0, t1, window_s, stride_s)
     tracks = []
     path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
-    workers = min(workers, len(spans))
+    workers = min(workers or min(8, max(4, (os.cpu_count() or 4) // 3)), len(spans))
     units = {"last": -1}
 
     def report(share: float) -> None:

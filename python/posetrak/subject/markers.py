@@ -41,7 +41,7 @@ from pathlib import Path
 
 import numpy as np
 
-from posetrak.calibration.session_cameras import load_camera_states
+from posetrak.calibration.session_cameras import load_camera_states, reused_timings
 from posetrak.db.run_names import CALIBRATION_POSE_VERSION
 from posetrak.markers import coverage, fit, placements
 from posetrak.markers.autolabel import score_tracklets
@@ -441,6 +441,7 @@ def previous_window_fit(conn: sqlite3.Connection, inputs: Inputs) -> tuple[str, 
     return method["window_set_id"], method["window_proposal_set"]
 
 
+@reused_timings()
 def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: Inputs, *, again: bool = False,
                 progress=None, cancelled=None) -> MarkerFit:
     """Fit, refit, score and store one markers result (not accepted).

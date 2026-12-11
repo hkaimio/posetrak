@@ -12,6 +12,8 @@ depends on the GUI.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 import struct
 import sys
 from typing import NamedTuple
@@ -185,8 +187,33 @@ def load_run_timing(conn: sqlite3.Connection, detection_run_id: str):
     return load_timing(conn, row[0], row[1])
 
 
+# Timings loaded inside a :func:`reused_timings` block, by (connection, capture, configuration)
+_reused: ContextVar[dict | None] = ContextVar("reused_timings", default=None)
+
+
+@contextmanager
+def reused_timings():
+    """Within the block, load each timing once: reading a time map takes seconds, and a job of several
+    stages would read it in each. Nothing is kept after the block, so a later job reads the session anew."""
+    token = _reused.set({})
+    try:
+        yield
+    finally:
+        _reused.reset(token)
+
+
 def load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
     """The timing of a capture's configuration *sync_id*, as :func:`load_run_timing` returns it for a run made on it."""
+    kept = _reused.get()
+    if kept is None:
+        return _load_timing(conn, shot_id, sync_id)
+    key = conn, shot_id, sync_id
+    if key not in kept:
+        kept[key] = _load_timing(conn, shot_id, sync_id)
+    return kept[key]
+
+
+def _load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
     from posetrak.db.sync_repository import POLICY, SyncConfigRepository
     from posetrak.sync.policy_frames import PolicyFrames
 

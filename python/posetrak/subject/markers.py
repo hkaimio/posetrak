@@ -41,7 +41,7 @@ from pathlib import Path
 
 import numpy as np
 
-from posetrak.calibration.session_cameras import load_camera_states
+from posetrak.calibration.session_cameras import load_camera_states, reused_timings
 from posetrak.db.run_names import CALIBRATION_POSE_VERSION
 from posetrak.markers import coverage, fit, placements
 from posetrak.markers.autolabel import score_tracklets
@@ -149,23 +149,53 @@ class Trial:
     rows: dict[str, placements.Row]
 
 
+# The trial loaded last, with what its refitter has worked out, so that a refit after a decision only
+# fits the slots whose labelled dots changed. Whoever uses it takes it out (:func:`load_trial`) and puts
+# it back (:func:`keep_trial`): a refitter is for one thread at a time.
+_kept: dict[tuple, Trial] = {}
+
+
+def _trial_key(conn: sqlite3.Connection, inputs: Inputs, set_id: str, proposal_set: str, proposals: dict,
+               states: dict, rows: list) -> tuple:
+    """All that a loaded trial is built from and that can differ from one load to the next. The dots of a
+    detection run, the states of a tracking run and a time map are written once, under ids of their own."""
+    timing = conn.execute("SELECT sync_config_id FROM detection_runs WHERE id = ?", (inputs.dot_run,)).fetchone()[0]
+    cameras = tuple((cam, s.fisheye, *(np.asarray(v).tobytes() for v in (s.K, s.K_orig, s.dist, s.R, s.t)))
+                    for cam, s in sorted(states.items()))
+    return (str(session_path(conn)), inputs.skeleton_id, inputs.dot_run, inputs.pose_run, timing, set_id, proposal_set,
+            repr(proposals), repr(rows), cameras)
+
+
+def keep_trial(conn: sqlite3.Connection, trial: Trial) -> None:
+    """Keep *trial* for the next :func:`load_trial` of the same things; the caller stops using it."""
+    key = _trial_key(conn, trial.inputs, trial.set_id, trial.proposal_set, trial.proposals, trial.refitter.states,
+                     list(trial.rows.values()))
+    _kept.clear()
+    _kept[key] = trial
+
+
 def load_trial(conn: sqlite3.Connection, inputs: Inputs, set_id: str, proposal_set: str) -> Trial:
     """The tracklets listed by *proposal_set* and a refitter starting from the rows of *set_id*."""
-    clock = RunClock(conn, inputs.dot_run)
     proposals = {(p.camera_id, p.tracklet_id): p for p in load_proposals(conn, inputs.dot_run, proposal_set)
                  if p.subject_id in (None, inputs.person_id)}
+    states = load_camera_states(conn, inputs.capture_id)
+    _, rows = placements.load_set(conn, set_id)
+    kept = _kept.pop(_trial_key(conn, inputs, set_id, proposal_set, proposals, states,
+                                list({r.marker_name: r for r in rows}.values())), None)
+    if kept is not None:
+        return replace(kept, inputs=inputs)
+    clock = RunClock(conn, inputs.dot_run)
     tracklets = {}
     for cam in sorted({c for c, _ in proposals}):
         mine = {tid: p for (c, tid), p in proposals.items() if c == cam}
         found = collect_tracklets(conn, inputs.dot_run, clock.svid_by_cam[cam],
                                   min(p.first_frame for p in mine.values()), max(p.last_frame for p in mine.values()))
         tracklets.update({(cam, tid): (p, found.get(tid, {})) for tid, p in mine.items()})
-    _, rows = placements.load_set(conn, set_id)
     slots, saved, locked = fit.read_rows(rows)
     # a slot the window fit found no dots for has no row; a decision places it from the catalog prior
     slots = {**module_slots(conn, inputs.skeleton_id), **slots}
     pose = BodyPose(conn, inputs.pose_run)
-    refitter = fit.Refitter(clock, load_camera_states(conn, inputs.capture_id), pose, tracklets, slots, saved,
+    refitter = fit.Refitter(clock, states, pose, tracklets, slots, saved,
                             fit.catalog_priors(pose, slots), locked=locked,
                             max_cost=fit.max_cost_of(proposals.values()))
     return Trial(inputs, set_id, proposal_set, proposals, refitter, {r.marker_name: r for r in rows})
@@ -229,8 +259,10 @@ def score_units(refitter: fit.Refitter, placed: dict[str, fit.Placed], units: li
     for key, first, last, slot in units:
         if slot not in index:
             continue
-        frames = {f: xy for f, xy in refitter.tracklets[key][1].items()
-                  if first <= f <= last and (inside is None or refitter._in(inside, key, f))}
+        chosen = [f for f in refitter.tracklets[key][1] if first <= f <= last]
+        if inside is not None:
+            chosen = [f for f, held in zip(chosen, refitter._in(inside, key, chosen)) if held]
+        frames = {f: refitter.tracklets[key][1][f] for f in chosen}
         if len(frames) < MIN_SCORED_FRAMES:
             continue
         s = score_tracklets({key[1]: frames}, key[0], svids[key[0]], table, refitter.sync)[0]
@@ -417,6 +449,7 @@ def previous_window_fit(conn: sqlite3.Connection, inputs: Inputs) -> tuple[str, 
     return method["window_set_id"], method["window_proposal_set"]
 
 
+@reused_timings()
 def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: Inputs, *, again: bool = False,
                 progress=None, cancelled=None) -> MarkerFit:
     """Fit, refit, score and store one markers result (not accepted).
@@ -464,6 +497,7 @@ def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: 
     mark = time.perf_counter()
     centres = joint_centres(conn, trial, labelled)
     timings["joint_centres_s"] = round(time.perf_counter() - mark, 1)
+    keep_trial(conn, trial)
     head = placements.load_set(conn, set_id)[0]
     if head.skeleton_id is not None:
         copy_skeleton_chain(conn, registry, head.skeleton_id)

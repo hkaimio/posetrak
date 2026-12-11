@@ -113,3 +113,70 @@ def test_a_shoulder_centre_comes_back_from_dots_turning_about_it():
     expected = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]]) @ centre \
         + [1.0, 0.0, 1.0]
     assert np.linalg.norm(world - expected) < 0.004 and quality["residual_mm"] < 2 and quality["arc_deg"] > 40
+
+
+def test_a_kept_trial_is_used_again_only_while_what_it_is_built_from_is_the_same(monkeypatch):
+    rows = [placements.Row("p", "bone", (0.1, 0.0, 0.0))]
+    proposals = [Proposal("a", 1, 0, 99, "p", 1.0, 40.0, "alone", "high", subject_id="s")]
+    camera = SimpleNamespace(fisheye=False, K=np.eye(3), K_orig=np.eye(3), dist=np.zeros(5), R=np.eye(3), t=np.zeros(3))
+    monkeypatch.setattr(markers, "load_proposals", lambda *a: proposals)
+    monkeypatch.setattr(markers, "load_camera_states", lambda *a: {"a": camera})
+    monkeypatch.setattr(markers.placements, "load_set", lambda *a: (None, rows))
+    monkeypatch.setattr(markers, "session_path", lambda conn: "session.db")
+
+    class Built(Exception):
+        pass
+
+    def build(*a):
+        raise Built
+
+    monkeypatch.setattr(markers, "RunClock", build)                 # what a load from scratch starts with
+    monkeypatch.setattr(markers, "_kept", {})
+    conn = SimpleNamespace(execute=lambda *a: SimpleNamespace(fetchone=lambda: ("sync",)))
+    inputs = SimpleNamespace(dot_run="dots", pose_run="pose", skeleton_id="k", capture_id="c", person_id="s")
+    kept = markers.Trial(inputs, "set", "pass", {("a", 1): proposals[0]}, SimpleNamespace(states={"a": camera}),
+                         {"p": rows[0]})
+
+    markers.keep_trial(conn, kept)
+    assert markers.load_trial(conn, inputs, "set", "pass").refitter is kept.refitter
+    with pytest.raises(Built):                                       # taken: not shared by two users
+        markers.load_trial(conn, inputs, "set", "pass")
+
+    monkeypatch.setattr(markers, "module_slots", lambda *a: {})
+    for change in (lambda: setattr(inputs, "pose_run", "new pose"),
+                   lambda: rows.__setitem__(0, placements.Row("p", "bone", (0.1, 0.0, 0.0), locked=True)),
+                   lambda: setattr(camera, "t", np.ones(3))):
+        markers.keep_trial(conn, kept)
+        kept = markers.replace(kept, inputs=SimpleNamespace(**vars(inputs)))
+        markers.keep_trial(conn, kept)
+        change()
+        with pytest.raises(Built):
+            markers.load_trial(conn, inputs, "set", "pass")
+
+
+def test_a_decision_refits_only_the_slot_whose_labelled_dots_changed_and_as_a_fresh_refitter_would():
+    used, fresh = refitter(), refitter()
+    labelled, _ = markers.labels(trial(used, proposals=sure()), [])
+    markers.fold_scores(trial(used, proposals=sure()), labelled, folds=2, block_s=1.0)
+    used.run(labelled)
+    before = {slot: list(kept) for slot, kept in used._fits.items()}
+    key = next(k for k, edits in labelled.items() if edits[0].slot == "p")
+    changed = {k: v for k, v in labelled.items() if k != key}
+    again, new = used.run(changed), fresh.run(changed)
+    assert list(used._fits["q"])[-1] in before["q"]                # reused
+    assert list(used._fits["p"])[-1] not in before["p"]
+    assert again.flags == new.flags and again.proposals == new.proposals
+    for slot, placed in new.placements.items():
+        np.testing.assert_allclose(again.placements[slot].placement.offset, placed.placement.offset)
+
+
+def test_a_timing_is_loaded_once_within_a_job_and_again_in_the_next(monkeypatch):
+    from posetrak.calibration import session_cameras
+
+    monkeypatch.setattr(session_cameras, "_load_timing", lambda *a: object())
+    with session_cameras.reused_timings():
+        first = session_cameras.load_timing("conn", "capture", "sync")
+        assert session_cameras.load_timing("conn", "capture", "sync") is first
+        assert session_cameras.load_timing("conn", "capture", "newer sync") is not first
+    with session_cameras.reused_timings():
+        assert session_cameras.load_timing("conn", "capture", "sync") is not first

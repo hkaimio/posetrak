@@ -19,6 +19,7 @@ are not told apart here: they come out as an unordered set for review.
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import dataclass, field, replace
 from typing import Callable
@@ -234,30 +235,28 @@ def nominal_placement(ctx: CalibrationContext, slot: Slot) -> tuple[np.ndarray, 
 
 def visibility_violations(ctx: CalibrationContext, track: GroupTrack, joint: str, normal_local: np.ndarray) -> float:
     """Fraction of the sightings of the marker made from a camera behind the way it faces."""
-    bad = total = 0
+    centres = {cam: -s.R.T @ s.t.ravel() for cam, s in ctx.states.items()}
+    sightings = []                          # (joint's rotation, point, camera centre)
     for t, X, cams in zip(track.times, track.points, track.cameras):
         frames = ctx.pose.joint_frames(float(t))
         if frames is None or joint not in frames:
             continue
-        n = frames[joint][:3, :3] @ normal_local
-        for cam in cams:
-            state = ctx.states[cam]
-            to_camera = -state.R.T @ state.t.ravel() - X
-            total += 1
-            if (n @ to_camera) / (np.linalg.norm(n) * np.linalg.norm(to_camera)) < MIN_VISIBLE_COSINE:
-                bad += 1
-    return bad / total if total else 0.0
+        sightings += [(frames[joint][:3, :3], X, centres[cam]) for cam in cams]
+    if not sightings:
+        return 0.0
+    R, X, C = (np.array(v) for v in zip(*sightings))
+    n, to_camera = R @ normal_local, C - X
+    cosine = (n * to_camera).sum(1) / (np.linalg.norm(n, axis=1) * np.linalg.norm(to_camera, axis=1))
+    return float(np.mean(cosine < MIN_VISIBLE_COSINE))
 
 
 def test_track(ctx: CalibrationContext, track: GroupTrack) -> list[SlotTest]:
     """The slots the track could be, best first."""
-    by_joint: dict[str, object] = {}
+    joints = list(dict.fromkeys(slot.parent_joint for slot in ctx.slots))
+    by_joint = {f.joint: f for f in fit_bones(track.times, track.points, ctx.pose, joints)}
     tests = []
     for slot in ctx.slots:
-        if slot.parent_joint not in by_joint:
-            fits = fit_bones(track.times, track.points, ctx.pose, [slot.parent_joint])
-            by_joint[slot.parent_joint] = fits[0] if fits else None
-        fit = by_joint[slot.parent_joint]
+        fit = by_joint.get(slot.parent_joint)
         if fit is None or fit.spread_m > MAX_SPREAD_M:
             continue
         expected, normal = nominal_placement(ctx, slot)
@@ -449,7 +448,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
                   mask_label: int | None = None, parent_set: str | None = None, include_locked: bool = False,
                   name: str | None = None, window_s: float = 6.0, stride_s: float = 3.0,
                   progress: Callable[[int, int], None] | None = None,
-                  cancelled: Callable[[], bool] | None = None, workers: int = 4) -> tuple[str, list[dict]]:
+                  cancelled: Callable[[], bool] | None = None, workers: int | None = None) -> tuple[str, list[dict]]:
     """Find where the subject's markers sit on its skeleton and store the result as a placement set.
 
     The dot tracklets of each window are grouped into markers, tested against the slots of
@@ -463,7 +462,8 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
 
     The windows are independent and take nearly all the time, so with a session file and
     *workers* > 1 they are worked on by that many processes (each with a connection of its own);
-    the result does not depend on the number.
+    the result does not depend on the number. By default a third of the processors, from 4 to 8;
+    a process takes about 250 MB, more with segmentation masks.
 
     *progress* is called with (done, total) in thousandths of the work, from (0, 1000) to (1000, 1000), as
     the windows are worked on (each in :data:`WINDOW_STEPS` steps) and then as the tracks are tested against the
@@ -513,7 +513,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     spans = windows(t0, t1, window_s, stride_s)
     tracks = []
     path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
-    workers = min(workers, len(spans))
+    workers = min(workers or min(8, max(4, (os.cpu_count() or 4) // 3)), len(spans))
     units = {"last": -1}
 
     def report(share: float) -> None:

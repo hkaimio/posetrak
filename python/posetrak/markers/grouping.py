@@ -66,6 +66,10 @@ def pairwise_stats(
     """Reprojection statistics of two tracklets over the frames both have. *partner* maps a
     frame of camera A to the frame of camera B at the same time (:func:`partner_frames`); it
     is worked out from the sync table when not given."""
+    if partner is not None and frames_b:
+        at = [f for f in map(partner.get, frames_a) if f is not None]
+        if len(at) < min_shared or max(at) < min(frames_b) or min(at) > max(frames_b):
+            return None                       # most pairs are never alive at one time
     shared_a, shared_b = [], []
     for vf_a, xy in frames_a.items():
         if partner is not None:
@@ -93,10 +97,14 @@ def pairwise_stats(
         return np.linalg.norm(proj - obs, axis=1)
 
     err = np.maximum(_reproj(P_a, pts3d, pa), _reproj(P_b, pts3d, pb))
-    err = err[np.isfinite(err)]
-    if len(err) < min_shared:
+    err = np.sort(err[np.isfinite(err)])
+    n = len(err)
+    if n < min_shared:
         return None
-    return {"n": int(len(err)), "median": float(np.median(err)), "p90": float(np.percentile(err, 90))}
+    # np.median and np.percentile(err, 90) of the sorted errors, without their overhead per call
+    low, part = divmod(9 * (n - 1), 10)
+    p90 = err[low] + (err[min(low + 1, n - 1)] - err[low]) * (part / 10)
+    return {"n": n, "median": float((err[(n - 1) // 2] + err[n // 2]) / 2), "p90": float(p90)}
 
 
 class _GroupCheck:

@@ -49,8 +49,11 @@ class BodyPose:
         """World 4x4 frame of every joint at time *t*, or None if the run has no state near it.
 
         A joint whose state is not finite (a diverged filter) has no frame: it is left out."""
-        i = int(np.argmin(np.abs(self.times - t))) if len(self.times) else -1
-        if i < 0 or abs(self.times[i] - t) > self._max_gap:
+        times = self.times                                      # ascending
+        i = int(times.searchsorted(t))
+        if i == len(times) or (i > 0 and t - times[i - 1] <= times[i] - t):
+            i -= 1
+        if i < 0 or abs(times[i] - t) > self._max_gap:
             return None
         if i not in self._cache:
             frames = self.layout.compute_joint_transforms(self.layout.decode_state_blob(self._blobs[i]))
@@ -190,10 +193,12 @@ def fit_bones(times: np.ndarray, points: np.ndarray, pose: BodyPose, joints: lis
     names = joints or sorted(frames[0][2])
     fits = []
     for name in names:
-        local = np.array([(F[name] @ np.append(X, 1.0))[:3] for _, X, F in frames if name in F])
+        posed = [(X, F[name]) for _, X, F in frames if name in F]
         # a bone with a pose in only a few of the moments would look rigid on those alone
-        if len(local) < max(3, len(frames) // 2):
+        if len(posed) < max(3, len(frames) // 2):
             continue
+        M = np.array([m for _, m in posed])
+        local = np.einsum("nij,nj->ni", M[:, :3, :3], np.array([X for X, _ in posed])) + M[:, :3, 3]
         mean = local.mean(axis=0)
         fits.append(BoneFit(name, float(np.sqrt(np.mean(np.sum((local - mean) ** 2, axis=1)))), mean, len(local)))
     return sorted(fits, key=lambda f: f.spread_m)

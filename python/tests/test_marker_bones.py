@@ -388,8 +388,8 @@ def test_a_tracklet_that_goes_on_along_another_dot_is_found():
         def __init__(self):
             self.names = ["own", "next"]
 
-        def pixels(self, t, cam):
-            return np.array([[100.0, 100.0], [120.0, 100.0]]), np.array([True, True])
+        def pixels_many(self, times, cam):
+            return [(np.array([[100.0, 100.0], [120.0, 100.0]]), np.array([True, True]))] * len(times)
 
     class Sync:
         def frame_to_global_time(self, frame, svid):

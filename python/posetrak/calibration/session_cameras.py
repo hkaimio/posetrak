@@ -12,6 +12,8 @@ depends on the GUI.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 import struct
 import sys
 from typing import NamedTuple
@@ -185,8 +187,33 @@ def load_run_timing(conn: sqlite3.Connection, detection_run_id: str):
     return load_timing(conn, row[0], row[1])
 
 
+# Timings loaded inside a :func:`reused_timings` block, by (connection, capture, configuration)
+_reused: ContextVar[dict | None] = ContextVar("reused_timings", default=None)
+
+
+@contextmanager
+def reused_timings():
+    """Within the block, load each timing once: reading a time map takes seconds, and a job of several
+    stages would read it in each. Nothing is kept after the block, so a later job reads the session anew."""
+    token = _reused.set({})
+    try:
+        yield
+    finally:
+        _reused.reset(token)
+
+
 def load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
     """The timing of a capture's configuration *sync_id*, as :func:`load_run_timing` returns it for a run made on it."""
+    kept = _reused.get()
+    if kept is None:
+        return _load_timing(conn, shot_id, sync_id)
+    key = conn, shot_id, sync_id
+    if key not in kept:
+        kept[key] = _load_timing(conn, shot_id, sync_id)
+    return kept[key]
+
+
+def _load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
     from posetrak.db.sync_repository import POLICY, SyncConfigRepository
     from posetrak.sync.policy_frames import PolicyFrames
 
@@ -199,12 +226,10 @@ def load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
 
 def frame_range(timing, video_id: str, t0: float, t1: float) -> tuple[int, int] | None:
     """The first and last frame of a video between two shared times, None if there is none."""
-    from posetrak.sync.policy_frames import PolicyFrames, camera_timing
+    from posetrak.sync.policy_frames import PolicyFrames
 
     if isinstance(timing, PolicyFrames):
-        times = camera_timing(timing.policy.clock(), video_id).times_s
-        inside = np.flatnonzero((times >= t0) & (times <= t1))
-        return (int(inside[0]), int(inside[-1])) if inside.size else None
+        return timing.frame_range(video_id, t0, t1)
     first, last = timing.lookup(t0, video_id), timing.lookup(t1, video_id)
     return None if first is None or last is None else (first, last)
 

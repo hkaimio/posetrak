@@ -126,6 +126,19 @@ class TimeMap:
             return None
         return self.address(address.video_id, ordinal)
 
+    def frame_times(self, video_id):
+        """The ``time_s`` of :meth:`time_for_frame` for every frame ordinal of a video, NaN where it gives
+        none. Without the rest of the estimate this takes a small part of the time."""
+        video = self._videos[video_id]
+        rows = video.ledger.frames
+        models = {m.id: m for m in video.models}
+        out = [float("nan")] * len(rows)
+        for interval in reversed(video.intervals):          # the first interval of a frame counts
+            model = models.get(interval.model_id)
+            for ordinal in range(max(interval.first_frame, 0), min(interval.end_frame, len(rows))):
+                out[ordinal] = float("nan") if model is None else model.time(rows[ordinal])
+        return out
+
     def time_for_frame(self, address, *, policy=None):
         policy = self._query_policy(policy)
         canonical = self._canonical(address)

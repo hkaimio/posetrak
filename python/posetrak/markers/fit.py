@@ -66,6 +66,7 @@ MAX_COST_PX = 120.0         # the furthest a tracklet may be from a slot it is p
 TWICE_FRAMES = 3            # common frames at which two dots of a camera on one slot are flagged
 LOO_SAMPLES = 120           # frames of a decided tracklet measured against its slot without it
 FAR_RATIO = 2.5             # a decided dot is flagged when its own slot is this much further than another
+FITS_KEPT = 8               # sets of labelled dots per slot whose fit is kept: all of them, and each fold's
 
 Key = tuple[str, int]       # (camera instance id, tracklet id)
 
@@ -274,8 +275,9 @@ class Refitter:
         self.sure_px = (self.limits.sure_px if isinstance(self.limits, Limits)
                         else np.array([x.sure_px for x in self.limits]))
         self._table: _Table | None = None
-        self._fits: dict[str, tuple] = {}
-        self._loo: dict[tuple, SlotPlacement | None] = {}
+        # slot -> {labelled dots: (Placed, samples)}: a slot's fit follows from its labelled dots alone
+        self._fits: dict[str, dict[tuple, tuple]] = defaultdict(dict)
+        self._loo: dict[tuple, tuple] = {}      # (slot, tracklet, samples) -> (samples, placement without it)
         self._pairs: dict = {}
         self._undistorted: dict[Key, dict[int, np.ndarray]] = {}
         self._arrays: dict[Key, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
@@ -403,9 +405,10 @@ class Refitter:
         return float(np.mean(cosines < VISIBLE_COSINE))
 
     def _fit_slot(self, slot: str, units: list[tuple[Key, list[int]]]) -> tuple[Placed | None, _Samples]:
-        stamp = tuple((key, frames[0], frames[-1], len(frames)) for key, frames in units)
-        found = self._fits.get(slot)
-        if found is None or found[0] != stamp:
+        stamp = tuple((key, np.asarray(frames).tobytes()) for key, frames in units)
+        kept = self._fits[slot]
+        found = kept.pop(stamp, None)
+        if found is None:
             prior, _ = self._prior(slot)
             samples = self._samples(units, prior.joint)
             counts = dict(tracklets=len({k for k, _ in units}), cameras=samples.cameras)
@@ -423,9 +426,12 @@ class Refitter:
                 if dropped:
                     placement = replace(placement, normal=None)
                 placed = Placed(placement, method, n, normal_dropped=dropped, **counts)
-            found = self._fits[slot] = (stamp, placed, samples)
-            self._loo = {k: v for k, v in self._loo.items() if k[0] != slot}
-        return found[1], found[2]
+            found = placed, samples
+            while len(kept) >= FITS_KEPT:
+                dropped = kept.pop(next(iter(kept)))[1]
+                self._loo = {k: v for k, v in self._loo.items() if v[0] is not dropped}
+        kept[stamp] = found                             # newest last
+        return found
 
     def _decided(self, edits: dict[Key, list[Edit]], score: list[Range]):
         """The decided stretches: ({key: [unit]}, {key: frames nobody has decided about},
@@ -633,7 +639,7 @@ class Refitter:
         nearer another."""
         used, samples = fitted.get(u.slot, ([], None))
         rest = [x for x in used if x[0] != u.key]
-        cache = u.slot, u.key
+        cache = u.slot, u.key, id(samples)              # the entry holds the samples, so the id stays theirs
         if cache not in self._loo:
             placement = self.saved.get(u.slot)
             if rest and u.slot not in self.locked:
@@ -642,8 +648,8 @@ class Refitter:
                 new = self._offset(u.slot, local, rest)
                 if new is not None:
                     placement = SlotPlacement(u.slot, self._prior(u.slot)[0].joint, new[0], None)
-            self._loo[cache] = placement
-        placement = self._loo[cache]
+            self._loo[cache] = samples, placement
+        placement = self._loo[cache][1]
         if placement is None:
             return None
         order = sorted(s.frames)

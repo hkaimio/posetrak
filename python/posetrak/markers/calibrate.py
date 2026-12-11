@@ -154,6 +154,11 @@ def _worker_window(span: tuple[float, float]) -> list[GroupTrack]:
     return window_tracks(_worker_ctx, *span, step=step if _worker_steps is not None else None)
 
 
+def default_workers() -> int:
+    """A third of the processors, from 4 to 8: a process takes about 250 MB, more with segmentation masks."""
+    return min(8, max(4, (os.cpu_count() or 4) // 3))
+
+
 WINDOW_STEPS = 3        # calls of the *step* callback of :func:`window_tracks` per window
 WINDOW_SHARE = 0.65     # the part of a calibration's time the windows take; the rest is testing the tracks
 
@@ -513,7 +518,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     spans = windows(t0, t1, window_s, stride_s)
     tracks = []
     path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
-    workers = min(workers or min(8, max(4, (os.cpu_count() or 4) // 3)), len(spans))
+    workers = min(workers or default_workers(), len(spans))
     units = {"last": -1}
 
     def report(share: float) -> None:

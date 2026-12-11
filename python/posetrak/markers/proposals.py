@@ -85,69 +85,33 @@ def propose(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run:
 
 def propose_subjects(conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run: str | None,
                      subjects: list[Subject], t0: float, t1: float, *, seg_revision: int | None = None,
-                     skip_cameras: tuple[str, ...] = ()) -> list[Proposal]:
+                     skip_cameras: tuple[str, ...] = (), workers: int | None = None) -> list[Proposal]:
     """:func:`propose` over the slots of all *subjects* at once. A row's ``slot`` is the marker name
     and ``subject_id`` whose it is; a row without a slot names the subject of the nearest one in
     ``placement_set_id`` and ``pose_run_id``, which predicted what ``cost_px`` measures. The nearer
-    slot of a possible switch is given by its key (:func:`posetrak.markers.joint.slot_keys`)."""
-    conn.row_factory = sqlite3.Row
-    states = load_camera_states(conn, shot_id)
-    sync, svid_by_cam = load_run_timing(conn, detection_run)
-    labels = {r["id"]: r["label"] for r in conn.execute("SELECT id, label FROM camera_instances")}
-    native = {r["id"]: (r["w"], r["h"]) for r in conn.execute(
-        "SELECT cv.id, COALESCE(ic.image_width, cm.width_px) w, COALESCE(ic.image_height, cm.height_px) h"
-        " FROM capture_videos cv LEFT JOIN camera_modes cm ON cm.id = cv.camera_mode_id"
-        " LEFT JOIN intrinsics_calibrations ic ON ic.id = cv.intrinsics_calibration_id WHERE cv.shot_id = ?", (shot_id,))}
-    joint = len(subjects) > 1
-    limits = [limits_for(s.placements, s.sure_px) for s in subjects]
-    owner = [i for i, s in enumerate(subjects) for _ in s.placements]     # whose each slot is
-    markers = [p.name for s in subjects for p in s.placements]
-    masked = [] if seg_run is None else [s.mask_label for s in subjects if s.mask_label is not None]
-    masks = None if not masked else SubjectMasks(conn, seg_run, tuple(masked), MASK_GROW_PX, native,
-                                                 revision=seg_revision)
-    near = np.array([i for i, s in enumerate(owner) if seg_run is None or subjects[s].mask_label is None], int)
-    poses = {run: BodyPose(conn, run) for run in {s.pose_run for s in subjects}}
-    if joint:
-        ids = [str(i) for i in range(len(subjects))]
-        keys = slot_keys({i: [p.name for p in s.placements] for i, s in zip(ids, subjects)},
-                         {i: s.name for i, s in zip(ids, subjects)})
-        pose = JointPose({i: poses[s.pose_run] for i, s in zip(ids, subjects)},
-                         {i: {p.joint for p in s.placements} for i, s in zip(ids, subjects)})
-        placements = [replace(p, name=keys[i, p.name], joint=joint_key(i, p.joint))
-                      for i, s in zip(ids, subjects) for p in s.placements]
-    else:
-        pose, placements = poses[subjects[0].pose_run], subjects[0].placements
-    predictor = Predictor(pose, placements, states, t_origin=t0)
-    slot_limits = [limits[i] for i in owner]
-    sure = np.array([x.sure_px for x in slot_limits])
-    cap = np.array([subjects[i].max_cost_px for i in owner])
-    # a swung object's dots break up into shorter tracklets than a person's
-    rigid = joint and any(len({p.joint for p in s.placements}) == 1 for s in subjects)
+    slot of a possible switch is given by its key (:func:`posetrak.markers.joint.slot_keys`).
+
+    With *workers* > 1 and a connection to a file, the cameras are scored by that many processes, each with a
+    connection of its own; the result does not depend on the number."""
+    setup = _Scoring(conn, shot_id, detection_run, seg_run, subjects, t0, seg_revision, skip_cameras)
+    sync, svid_by_cam, predictor, slot_limits, sure = (
+        setup.sync, setup.svid_by_cam, setup.predictor, setup.slot_limits, setup.sure)
+    owner, markers = setup.owner, setup.markers
+    cameras = setup.cameras()
     scores = []
-    for cam, svid in svid_by_cam.items():
-        if cam not in states or any(s in labels[cam] for s in skip_cameras):
-            continue
-        frames = frame_range(sync, svid, t0, t1)
-        if frames is None:
-            continue
-        found = collect_tracklets(conn, detection_run, svid, *frames)
-        taken: set[int] = set()
-        on_mask: set[int] = set()
-        if masks is not None:
-            on_mask = set(filter_tracklets(found, svid, masks, min_on_subject=MIN_ON_MASK,
-                                           **({"min_frames": NO_MASK_MIN_FRAMES} if rigid else {}))[0])
-            taken |= on_mask
-        if len(near):
-            long = {i: f for i, f in found.items() if len(f) >= NO_MASK_MIN_FRAMES and i not in taken}
-            taken |= {s.tracklet_id for s in score_tracklets(long, cam, svid, predictor, sync)
-                      if _best_cost(s.cost[near]) <= NEAR_OBJECT_PX}
-        cam_scores = score_tracklets({i: f for i, f in found.items() if i in taken}, cam, svid, predictor, sync)
-        if masks is not None:       # taken for being near a slot: not a dot of a subject whose mask it is off
-            for s in cam_scores:
-                if s.tracklet_id not in on_mask:
-                    s.cost[[i for i in range(len(owner)) if i not in near]] = np.inf
-        assign(cam_scores, max_cost=cap, sure_px=sure, held=None)
-        scores += cam_scores
+    if workers and workers > 1 and len(cameras) > 1 and (path := _database_path(conn)):
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        with ProcessPoolExecutor(min(workers, len(cameras)), multiprocessing.get_context("spawn"),
+                                 initializer=_init_scoring_worker,
+                                 initargs=(path, shot_id, detection_run, seg_run, subjects, t0, seg_revision,
+                                           skip_cameras)) as pool:
+            for cam_scores in pool.map(_score_camera_in_worker, cameras, [t0] * len(cameras), [t1] * len(cameras)):
+                scores += cam_scores
+    else:
+        for cam, svid in cameras:
+            scores += setup.score_camera(cam, svid, t0, t1)
     find_switches(scores, predictor, svid_by_cam, sync, slot_limits)
     check_consistency(scores, predictor, svid_by_cam, sync, sure_px=sure)
     out = []
@@ -164,6 +128,101 @@ def propose_subjects(conn: sqlite3.Connection, shot_id: str, detection_run: str,
     return out
 
 
+def _database_path(conn: sqlite3.Connection) -> str:
+    return next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+
+
+class _Scoring:
+    """What scoring the tracklets of one camera needs: the cameras, timing, masks and the predictor of the slots."""
+
+    def __init__(self, conn: sqlite3.Connection, shot_id: str, detection_run: str, seg_run: str | None,
+                 subjects: list[Subject], t0: float, seg_revision: int | None, skip_cameras: tuple[str, ...]) -> None:
+        conn.row_factory = sqlite3.Row
+        self.conn, self.detection_run, self.skip_cameras = conn, detection_run, skip_cameras
+        self.states = load_camera_states(conn, shot_id)
+        self.sync, self.svid_by_cam = load_run_timing(conn, detection_run)
+        self.labels = {r["id"]: r["label"] for r in conn.execute("SELECT id, label FROM camera_instances")}
+        native = {r["id"]: (r["w"], r["h"]) for r in conn.execute(
+            "SELECT cv.id, COALESCE(ic.image_width, cm.width_px) w, COALESCE(ic.image_height, cm.height_px) h"
+            " FROM capture_videos cv LEFT JOIN camera_modes cm ON cm.id = cv.camera_mode_id"
+            " LEFT JOIN intrinsics_calibrations ic ON ic.id = cv.intrinsics_calibration_id WHERE cv.shot_id = ?",
+            (shot_id,))}
+        joint = len(subjects) > 1
+        limits = [limits_for(s.placements, s.sure_px) for s in subjects]
+        self.owner = [i for i, s in enumerate(subjects) for _ in s.placements]     # whose each slot is
+        owner = self.owner
+        self.markers = [p.name for s in subjects for p in s.placements]
+        masked = [] if seg_run is None else [s.mask_label for s in subjects if s.mask_label is not None]
+        self.masks = None if not masked else SubjectMasks(conn, seg_run, tuple(masked), MASK_GROW_PX, native,
+                                                          revision=seg_revision)
+        self.near = np.array([i for i, s in enumerate(owner) if seg_run is None or subjects[s].mask_label is None], int)
+        poses = {run: BodyPose(conn, run) for run in {s.pose_run for s in subjects}}
+        if joint:
+            ids = [str(i) for i in range(len(subjects))]
+            keys = slot_keys({i: [p.name for p in s.placements] for i, s in zip(ids, subjects)},
+                             {i: s.name for i, s in zip(ids, subjects)})
+            pose = JointPose({i: poses[s.pose_run] for i, s in zip(ids, subjects)},
+                             {i: {p.joint for p in s.placements} for i, s in zip(ids, subjects)})
+            placements = [replace(p, name=keys[i, p.name], joint=joint_key(i, p.joint))
+                          for i, s in zip(ids, subjects) for p in s.placements]
+        else:
+            pose, placements = poses[subjects[0].pose_run], subjects[0].placements
+        self.predictor = Predictor(pose, placements, self.states, t_origin=t0)
+        self.slot_limits = [limits[i] for i in owner]
+        self.sure = np.array([x.sure_px for x in self.slot_limits])
+        self.cap = np.array([subjects[i].max_cost_px for i in owner])
+        # a swung object's dots break up into shorter tracklets than a person's
+        self.rigid = joint and any(len({p.joint for p in s.placements}) == 1 for s in subjects)
+        self.seg_run = seg_run
+
+    def cameras(self) -> list[tuple[str, str]]:
+        """(camera, video) of the cameras to score."""
+        return [(cam, svid) for cam, svid in self.svid_by_cam.items()
+                if cam in self.states and not any(s in self.labels[cam] for s in self.skip_cameras)]
+
+    def score_camera(self, cam: str, svid: str, t0: float, t1: float) -> list:
+        """The scores of the tracklets of one camera in [t0, t1], assigned to slots."""
+        frames = frame_range(self.sync, svid, t0, t1)
+        if frames is None:
+            return []
+        found = collect_tracklets(self.conn, self.detection_run, svid, *frames)
+        taken: set[int] = set()
+        on_mask: set[int] = set()
+        if self.masks is not None:
+            on_mask = set(filter_tracklets(found, svid, self.masks, min_on_subject=MIN_ON_MASK,
+                                           **({"min_frames": NO_MASK_MIN_FRAMES} if self.rigid else {}))[0])
+            taken |= on_mask
+        if len(self.near):
+            long = {i: f for i, f in found.items() if len(f) >= NO_MASK_MIN_FRAMES and i not in taken}
+            taken |= {s.tracklet_id for s in score_tracklets(long, cam, svid, self.predictor, self.sync)
+                      if _best_cost(s.cost[self.near]) <= NEAR_OBJECT_PX}
+        cam_scores = score_tracklets({i: f for i, f in found.items() if i in taken}, cam, svid, self.predictor,
+                                     self.sync)
+        if self.masks is not None:       # taken for being near a slot: not a dot of a subject whose mask it is off
+            for s in cam_scores:
+                if s.tracklet_id not in on_mask:
+                    s.cost[[i for i in range(len(self.owner)) if i not in self.near]] = np.inf
+        assign(cam_scores, max_cost=self.cap, sure_px=self.sure, held=None)
+        return cam_scores
+
+
+_scoring: _Scoring | None = None
+
+
+def _init_scoring_worker(path: str, shot_id: str, detection_run: str, seg_run: str | None, subjects: list[Subject],
+                         t0: float, seg_revision: int | None, skip_cameras: tuple[str, ...]) -> None:
+    from pathlib import Path
+    from posetrak.db.db import open_session
+
+    global _scoring
+    _scoring = _Scoring(open_session(Path(path)), shot_id, detection_run, seg_run, subjects, t0, seg_revision,
+                        skip_cameras)
+
+
+def _score_camera_in_worker(camera: tuple[str, str], t0: float, t1: float) -> list:
+    return _scoring.score_camera(*camera, t0, t1)
+
+
 def _best_cost(cost: np.ndarray) -> float:
     """The cost of the closest slot, a large number if none is visible."""
     return float(cost[np.isfinite(cost)].min()) if np.isfinite(cost).any() else 1e9
@@ -173,11 +232,11 @@ def propose_from_set(conn: sqlite3.Connection, set_id: str, detection_run: str, 
                      t1: float, *, seg_run: str | None = None, seg_revision: int | None = None,
                      mask_label: int | None = None, skip_cameras: tuple[str, ...] = (),
                      max_cost_px: float = MAX_COST_PX, sure_px: float | None = None,
-                     extend: bool = False) -> tuple[str, list[Proposal]]:
+                     extend: bool = False, workers: int | None = None) -> tuple[str, list[Proposal]]:
     """:func:`propose_from_sets` for one subject."""
     return propose_from_sets(conn, [set_id], detection_run, [pose_run], t0, t1, seg_run=seg_run,
                              seg_revision=seg_revision, mask_labels=None if mask_label is None else [mask_label],
-                             skip_cameras=skip_cameras, max_costs=[max_cost_px], sure_limits=[sure_px], extend=extend)
+                             skip_cameras=skip_cameras, max_costs=[max_cost_px], sure_limits=[sure_px], extend=extend, workers=workers)
 
 
 def _each(values: Sequence, n: int, what: str) -> list:
@@ -191,12 +250,13 @@ def propose_from_sets(conn: sqlite3.Connection, set_ids: list[str], detection_ru
                       t0: float, t1: float, *, seg_run: str | None = None, seg_revision: int | None = None,
                       mask_labels: Sequence[int] | None = None, skip_cameras: tuple[str, ...] = (),
                       max_costs: Sequence[float] = (MAX_COST_PX,), sure_limits: Sequence[float | None] = (None,),
-                      extend: bool = False) -> tuple[str, list[Proposal]]:
+                      extend: bool = False, workers: int | None = None) -> tuple[str, list[Proposal]]:
     """Propose the slots of the placement sets, one per subject, store the proposals and the record of
     the pass; returns the proposal set's id and the rows. Rejected slots are not proposed. With
     *extend* the rows join the newest proposal set of the detection run instead of starting one.
     *pose_runs*, *max_costs* and *sure_limits* are one value for all subjects or one per set,
     *mask_labels* one per set; by default each subject's label as registered in the segmentation.
+    *workers* is the number of processes scoring the cameras (see :func:`propose_subjects`); by default one.
 
     Raises
     ------
@@ -257,7 +317,7 @@ def propose_from_sets(conn: sqlite3.Connection, set_ids: list[str], detection_ru
         if all(s.mask_label is None for s in subjects):
             raise ValueError("the subject has no mask label in the segmentation: give one")
     found = propose_subjects(conn, capture, detection_run, seg_run, subjects, t0, t1, seg_revision=seg_revision,
-                             skip_cameras=skip_cameras)
+                             skip_cameras=skip_cameras, workers=workers)
     if not found:
         raise ValueError("no dot tracklet of the subject in the range: nothing stored")
     conn.row_factory = sqlite3.Row

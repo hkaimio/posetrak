@@ -425,7 +425,7 @@ def module_slots(conn: sqlite3.Connection, skeleton_id: str) -> dict[str, str]:
 
 def window_fit(conn: sqlite3.Connection, inputs: Inputs, *, progress=None, cancelled=None) -> tuple[str, str]:
     """Run the window fit over the trial and propose its slots: (placement set, proposal set)."""
-    from posetrak.markers.calibrate import calibrate_set
+    from posetrak.markers.calibrate import calibrate_set, default_workers
     from posetrak.markers.proposals import propose_from_set
 
     modules = marker_modules(conn, inputs.skeleton_id)
@@ -433,7 +433,7 @@ def window_fit(conn: sqlite3.Connection, inputs: Inputs, *, progress=None, cance
                               modules, seg_run=inputs.seg_run, name=f"{inputs.person_name} markers, window fit",
                               progress=progress, cancelled=cancelled)
     proposal_set, _ = propose_from_set(conn, set_id, inputs.dot_run, inputs.pose_run, inputs.t0, inputs.t1,
-                                       seg_run=inputs.seg_run)
+                                       seg_run=inputs.seg_run, workers=default_workers())
     return set_id, proposal_set
 
 

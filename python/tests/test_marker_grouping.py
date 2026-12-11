@@ -89,3 +89,22 @@ def test_a_precomputed_frame_partner_map_gives_the_pair_statistics_of_the_sync_t
     a, b = _tracklet("a", _marker, range(0, 50)), _tracklet("b", _marker, range(10, 60))
     args = (_Sync(), "a", "b", _STATES["a"], _STATES["b"], 5)
     assert pairwise_stats(a, b, *args) == pairwise_stats(a, b, *args, partner_frames(a, _Sync(), "a", "b"))
+
+
+def test_the_pair_statistics_of_a_trial_are_those_of_each_pair_alone():
+    tracklets = {
+        "a": {1: _tracklet("a", _marker, range(0, 40)), 2: _tracklet("a", _behind, range(0, 40)),
+              3: _tracklet("a", _marker, range(38, 60)), 9: _tracklet("a", _marker, range(0, 3))},
+        "b": {1: _tracklet("b", _marker, range(5, 60)), 2: _tracklet("b", _behind, range(0, 30))},
+        "c": {1: _tracklet("c", _marker)},
+    }
+    _, pairs = build_groups(tracklets, _STATES, _Sync(), _SVIDS, 5, 3.0, 6.0, 1.5)
+    alone = {}
+    for cam_a, cam_b in (("a", "b"), ("a", "c"), ("b", "c")):
+        for tid_a, a in tracklets[cam_a].items():
+            for tid_b, b in tracklets[cam_b].items():
+                stats = pairwise_stats(a, b, _Sync(), cam_a, cam_b, _STATES[cam_a], _STATES[cam_b], 5)
+                if stats is not None:
+                    alone[tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)]))] = stats
+    assert pairs.keys() == alone.keys() and len(pairs) > 5
+    assert pairs == alone

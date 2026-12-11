@@ -58,33 +58,30 @@ def partner_frames(frames_a, sync_table, svid_a: str, svid_b: str) -> dict[int, 
     return out
 
 
-def pairwise_stats(
-    frames_a: dict[int, tuple[float, float]], frames_b: dict[int, tuple[float, float]],
-    sync_table, svid_a: str, svid_b: str, state_a, state_b, min_shared: int,
-    partner: dict[int, int | None] | None = None,
-) -> dict | None:
-    """Reprojection statistics of two tracklets over the frames both have. *partner* maps a
-    frame of camera A to the frame of camera B at the same time (:func:`partner_frames`); it
-    is worked out from the sync table when not given."""
-    if partner is not None and frames_b:
+def _shared_points(frames_a, frames_b, partner: dict[int, int | None], min_shared: int):
+    """The points of two tracklets at the times both have one, ([n, 2] of A, [n, 2] of B), or None
+    when there are fewer than *min_shared*. *partner* is that of :func:`partner_frames`."""
+    if frames_b:
         at = [f for f in map(partner.get, frames_a) if f is not None]
         if len(at) < min_shared or max(at) < min(frames_b) or min(at) > max(frames_b):
             return None                       # most pairs are never alive at one time
     shared_a, shared_b = [], []
     for vf_a, xy in frames_a.items():
-        if partner is not None:
-            vf_b = partner.get(vf_a)
-        else:
-            t = sync_table.frame_to_global_time(vf_a, svid_a)
-            vf_b = None if t is None else sync_table.lookup(t, svid_b)
+        vf_b = partner.get(vf_a)
         if vf_b is None or vf_b not in frames_b:
             continue
         shared_a.append(xy)
         shared_b.append(frames_b[vf_b])
     if len(shared_a) < min_shared:
         return None
-    pa = _undistort_pts(np.array(shared_a), state_a)
-    pb = _undistort_pts(np.array(shared_b), state_b)
+    return np.array(shared_a), np.array(shared_b)
+
+
+def _pair_errors(points_a: np.ndarray, points_b: np.ndarray, state_a, state_b) -> np.ndarray:
+    """Per point pair, the larger of the reprojection errors (px) of its triangulated point in the two
+    cameras; NaN where the rays do not meet in front of both."""
+    pa = _undistort_pts(points_a, state_a)
+    pb = _undistort_pts(points_b, state_b)
     P_a, P_b = _proj_matrix(state_a), _proj_matrix(state_b)
     pts4d = cv2.triangulatePoints(P_a, P_b, pa.T, pb.T)
     w = pts4d[3]
@@ -96,7 +93,11 @@ def pairwise_stats(
         proj = (homog[:2] / homog[2]).T
         return np.linalg.norm(proj - obs, axis=1)
 
-    err = np.maximum(_reproj(P_a, pts3d, pa), _reproj(P_b, pts3d, pb))
+    return np.maximum(_reproj(P_a, pts3d, pa), _reproj(P_b, pts3d, pb))
+
+
+def _error_stats(err: np.ndarray, min_shared: int) -> dict | None:
+    """Count, median and 90th percentile of the finite errors, None for fewer than *min_shared*."""
     err = np.sort(err[np.isfinite(err)])
     n = len(err)
     if n < min_shared:
@@ -105,6 +106,22 @@ def pairwise_stats(
     low, part = divmod(9 * (n - 1), 10)
     p90 = err[low] + (err[min(low + 1, n - 1)] - err[low]) * (part / 10)
     return {"n": n, "median": float((err[(n - 1) // 2] + err[n // 2]) / 2), "p90": float(p90)}
+
+
+def pairwise_stats(
+    frames_a: dict[int, tuple[float, float]], frames_b: dict[int, tuple[float, float]],
+    sync_table, svid_a: str, svid_b: str, state_a, state_b, min_shared: int,
+    partner: dict[int, int | None] | None = None,
+) -> dict | None:
+    """Reprojection statistics of two tracklets over the frames both have. *partner* maps a
+    frame of camera A to the frame of camera B at the same time (:func:`partner_frames`); it
+    is worked out from the sync table when not given."""
+    if partner is None:
+        partner = partner_frames(frames_a, sync_table, svid_a, svid_b)
+    shared = _shared_points(frames_a, frames_b, partner, min_shared)
+    if shared is None:
+        return None
+    return _error_stats(_pair_errors(*shared, state_a, state_b), min_shared)
 
 
 class _GroupCheck:
@@ -198,15 +215,23 @@ def build_groups(
             partner = partner_frames(
                 {f for frames in tracklets_by_cam[cam_a].values() for f in frames}, sync_table,
                 svid_by_cam[cam_a], svid_by_cam[cam_b])
+            # one triangulation for all the pairs of two cameras: it costs mostly per call
+            keys, points_a, points_b = [], [], []
             for tid_a, frames_a in tracklets_by_cam[cam_a].items():
                 for tid_b, frames_b in tracklets_by_cam[cam_b].items():
-                    stats = pairwise_stats(
-                        frames_a, frames_b, sync_table, svid_by_cam[cam_a], svid_by_cam[cam_b],
-                        states[cam_a], states[cam_b], min_shared, partner,
-                    )
-                    if stats is not None:
-                        key = tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)]))
-                        pair_stats[key] = stats
+                    shared = _shared_points(frames_a, frames_b, partner, min_shared)
+                    if shared is not None:
+                        keys.append(tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)])))
+                        points_a.append(shared[0])
+                        points_b.append(shared[1])
+            if not keys:
+                continue
+            errors = _pair_errors(np.concatenate(points_a), np.concatenate(points_b), states[cam_a], states[cam_b])
+            ends = np.cumsum([len(p) for p in points_a])
+            for key, lo, hi in zip(keys, ends - [len(p) for p in points_a], ends):
+                stats = _error_stats(errors[lo:hi], min_shared)
+                if stats is not None:
+                    pair_stats[key] = stats
     groups = join_pairs(pair_stats, tracklets_by_cam, states, sync_table, svid_by_cam, median_thresh, p90_thresh,
                         disambiguation_margin)
     return groups, pair_stats

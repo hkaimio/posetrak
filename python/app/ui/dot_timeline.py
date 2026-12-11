@@ -139,6 +139,7 @@ from posetrak.markers.review import (
 )
 from posetrak.markers.tracklets import collect_tracklets
 from posetrak.markers.unassigned import Group, Groups, open_frames
+from posetrak.subject.markers import module_slots
 
 ROW_H = 18
 LABEL_W = 170
@@ -275,6 +276,7 @@ class ReviewData:
     subject_id: str | None = None              # capture_subjects.id of whose markers are reviewed
     placement_set: str | None = None           # the set the review started from; None: from files
     rows: dict = {}                            # slot -> placements.Row the review started from
+    unplaced: frozenset = frozenset()          # slots without a placement to start from
     subject_names: dict = {}                   # capture_subjects.id -> name, where several are reviewed
 
     def __init__(self, conn, trial_id: str, detection_run_id: str, attachment: str,
@@ -317,7 +319,8 @@ class ReviewData:
         for m in markers:
             self.groups.setdefault(m["parent_joint"], []).append(m["name"])
         self.group_of = {s: g for g, slots in self.groups.items() for s in slots}
-        self.positions = rest_positions(self.conn, self.detection_run_id, self.group_of) or rigid_positions(markers)
+        self.unplaced = frozenset(self.group_of) - frozenset(self.rows)
+        self.positions = rest_positions(self.conn, self.detection_run_id, self.group_of) or rigid_positions([m for m in markers if "offset" in m])
 
     def _shown_proposals(self, ranges: list[Range], clock) -> list[Proposal]:
         return shown_proposals(self.conn, self.detection_run_id, ranges, clock, pin=True)
@@ -351,7 +354,9 @@ class ReviewData:
             raise ValueError("the subject has no placement set: import one first (posetrak markers import)")
         listed = {} if self.attachment is None else {m["name"]: m for m in read(self.attachment)}
         if self.placement_set is not None:
-            rows = load_set(self.conn, self.placement_set)[1]
+            head, rows = load_set(self.conn, self.placement_set)
+            for name, bone in module_slots(self.conn, head.base_skeleton_id).items():
+                listed.setdefault(name, {"name": name, "parent_joint": bone})
         else:
             found = {**listed, **({m["name"]: m for m in read(self.placements)} if self.placements else {})}
             listed = {**found, **listed}       # a slot only the placements name can be assigned too
@@ -371,6 +376,10 @@ class ReviewData:
             if len(found) == 1:
                 return found[0]
         return None
+
+    def not_placed(self, slot: str) -> bool:
+        """Whether *slot* has no place yet, from the placements or the last refit."""
+        return slot in self.unplaced and (self.refit is None or slot not in self.refit.placements)
 
     def _saved_changes(self) -> dict:
         """The changes that were unsettled when the stored proposals were saved, and still are."""
@@ -1149,7 +1158,8 @@ class DopeSheet(QWidget):
                 p.drawText(6, y, LABEL_W + 60, ROW_H, Qt.AlignVCenter, label)
             else:
                 p.setPen(QColor("#2f3136")); p.drawLine(LABEL_W, y + ROW_H, self.width(), y + ROW_H)
-                p.setPen(QColor("#a0a0a0")); p.drawText(18, y, LABEL_W - 18, ROW_H, Qt.AlignVCenter, name)
+                p.setPen(QColor("#a0a0a0")); p.drawText(18, y, LABEL_W - 18, ROW_H, Qt.AlignVCenter,
+                           f"{name} (not placed)" if self.data.not_placed(name) else name)
         # the predicted places follow the decisions, so they belong to the review alone
         for span in (self.empties if self.show_empties and self.model.is_review else ()):
             row = self._row_of(span.slot)
@@ -1529,10 +1539,11 @@ class SlotPicker(QDialog):
     """Every slot, the numbered likely ones first, with a box that filters them by name. A digit
     typed into the empty box picks the likely slot of that number."""
 
-    def __init__(self, parent, likely: list[str], groups: dict[str, list[str]]) -> None:
+    def __init__(self, parent, likely: list[str], groups: dict[str, list[str]], not_placed=lambda s: False) -> None:
         super().__init__(parent)
         self.setWindowTitle("Assign to")
         self.likely, self.groups, self.slot = likely, groups, None
+        self.not_placed = not_placed
         self.box, self.list = QLineEdit(), QListWidget()
         self.box.setPlaceholderText("filter by name")
         lay = QVBoxLayout(self)
@@ -1566,7 +1577,7 @@ class SlotPicker(QDialog):
             if found:
                 self._entry(group, None)
                 for s in found:
-                    self._entry(f"    {s}", s)
+                    self._entry(f"    {s}  (not placed)" if self.not_placed(s) else f"    {s}", s)
         self.list.setCurrentRow(next((i for i in range(self.list.count())
                                       if self.list.item(i).data(Qt.UserRole)), -1))
 

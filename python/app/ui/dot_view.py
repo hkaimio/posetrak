@@ -2248,7 +2248,7 @@ class DotView(QWidget):
         if target is None:
             return
         self._stop_play()
-        picker = SlotPicker(self, self.likely(), self.data.groups)
+        picker = SlotPicker(self, self.likely(), self.data.groups, self.data.not_placed)
         if picker.exec() and picker.slot:
             self._assign(target, picker.slot)
 

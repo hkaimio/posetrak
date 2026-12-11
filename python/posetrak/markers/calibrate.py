@@ -39,7 +39,7 @@ from posetrak.markers.bones import (
 )
 from posetrak.markers.catalog import MarkerModule, Slot
 from posetrak.markers.reference import bone_frame, rest_bones
-from posetrak.markers.grouping import build_groups
+from posetrak.markers.grouping import PairErrors, build_groups
 from posetrak.markers.tracklets import SubjectMasks, collect_tracklets, filter_tracklets
 
 MAX_SPREAD_M = 0.03      # a track this loose in a bone's frame is not rigid on that bone
@@ -147,11 +147,13 @@ def _init_worker(path: str, args: tuple, steps=None) -> None:
     _worker_ctx = open_context(conn, *args)
 
 
-def _worker_window(span: tuple[float, float]) -> list[GroupTrack]:
+def _worker_windows(spans: list[tuple[float, float]]) -> list[GroupTrack]:
     def step() -> None:
         with _worker_steps.get_lock():
             _worker_steps.value += 1
-    return window_tracks(_worker_ctx, *span, step=step if _worker_steps is not None else None)
+    reuse = PairErrors()
+    return [track for span in spans
+            for track in window_tracks(_worker_ctx, *span, step=step if _worker_steps is not None else None, reuse=reuse)]
 
 
 def default_workers() -> int:
@@ -164,11 +166,12 @@ WINDOW_SHARE = 0.65     # the part of a calibration's time the windows take; the
 
 
 def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples: int = 30,
-                  step: Callable[[], None] | None = None) -> list[GroupTrack]:
+                  step: Callable[[], None] | None = None, reuse: PairErrors | None = None) -> list[GroupTrack]:
     """Group the person's tracklets of [t0, t1] and triangulate each group.
 
     *step* is called :data:`WINDOW_STEPS` times: after the tracklets are read, after they are grouped, and
-    after the groups are triangulated, so a caller can show progress inside a window.
+    after the groups are triangulated, so a caller can show progress inside a window. *reuse* carries the
+    tracklet pair errors from the window before it, which must overlap this one (see :class:`PairErrors`).
     """
     filtered = {}
     for cam_id, svid in ctx.svid_by_cam.items():
@@ -181,7 +184,7 @@ def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples:
         filtered[cam_id], _ = filter_tracklets(tracklets, svid, ctx.masks)
     if step:
         step()
-    groups, _ = build_groups(filtered, ctx.states, ctx.sync_table, ctx.svid_by_cam, 5, 3.0, 6.0, 1.5)
+    groups, _ = build_groups(filtered, ctx.states, ctx.sync_table, ctx.svid_by_cam, 5, 3.0, 6.0, 1.5, reuse)
     if step:
         step()
     out = []
@@ -539,7 +542,9 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
         steps = context.Value("i", 0)
         args = (capture, detection_run, pose_run, seg_run, mask_label or 0, modules)
         with ProcessPoolExecutor(workers, context, initializer=_init_worker, initargs=(path, args, steps)) as pool:
-            futures = [pool.submit(_worker_window, span) for span in spans]
+            # consecutive windows overlap and share their pair errors, so each process takes a run of them
+            size = -(-len(spans) // workers)
+            futures = [pool.submit(_worker_windows, spans[i:i + size]) for i in range(0, len(spans), size)]
             try:
                 for future in futures:
                     while True:
@@ -562,10 +567,11 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
             done_steps += 1
             report(windows_share(done_steps))
 
+        reuse = PairErrors()
         for t0_, t1_ in spans:
             if cancelled and cancelled():
                 raise Cancelled()
-            tracks += window_tracks(ctx, t0_, t1_, step=step)
+            tracks += window_tracks(ctx, t0_, t1_, step=step, reuse=reuse)
     report(WINDOW_SHARE)
     if cancelled and cancelled():
         raise Cancelled()

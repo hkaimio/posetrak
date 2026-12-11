@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("cv2")
 
 from posetrak.markers.bones import camera_residuals, marker_observations  # noqa: E402
-from posetrak.markers.grouping import build_groups, pairwise_stats, partner_frames  # noqa: E402
+from posetrak.markers.grouping import PairErrors, build_groups, pairwise_stats, partner_frames  # noqa: E402
 
 from .test_marker_bones import _camera, _project  # noqa: E402
 
@@ -108,3 +108,16 @@ def test_the_pair_statistics_of_a_trial_are_those_of_each_pair_alone():
                     alone[tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)]))] = stats
     assert pairs.keys() == alone.keys() and len(pairs) > 5
     assert pairs == alone
+
+
+def test_windows_that_overlap_give_the_same_pair_statistics_when_they_share_errors():
+    def window(lo, hi):
+        return {cam: {1: _tracklet(cam, _marker, range(lo, hi)), 2: _tracklet(cam, _behind, range(lo, hi))}
+                for cam in _STATES}
+
+    reuse = PairErrors()
+    args = (_STATES, _Sync(), _SVIDS, 5, 3.0, 6.0, 1.5)
+    for lo, hi in ((0, 40), (20, 60), (40, 60)):
+        groups, pairs = build_groups(window(lo, hi), *args, reuse)
+        alone_groups, alone = build_groups(window(lo, hi), *args)
+        assert pairs == alone and groups == alone_groups and len(pairs) > 5

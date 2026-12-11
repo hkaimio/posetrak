@@ -59,22 +59,24 @@ def partner_frames(frames_a, sync_table, svid_a: str, svid_b: str) -> dict[int, 
 
 
 def _shared_points(frames_a, frames_b, partner: dict[int, int | None], min_shared: int):
-    """The points of two tracklets at the times both have one, ([n, 2] of A, [n, 2] of B), or None
-    when there are fewer than *min_shared*. *partner* is that of :func:`partner_frames`."""
+    """The times both tracklets have a point at, as (frames of A in order, [n, 2] points of A, [n, 2]
+    points of B), or None when there are fewer than *min_shared*. *partner* is that of
+    :func:`partner_frames`."""
     if frames_b:
         at = [f for f in map(partner.get, frames_a) if f is not None]
         if len(at) < min_shared or max(at) < min(frames_b) or min(at) > max(frames_b):
             return None                       # most pairs are never alive at one time
-    shared_a, shared_b = [], []
-    for vf_a, xy in frames_a.items():
+    at, shared_a, shared_b = [], [], []
+    for vf_a in sorted(frames_a):
         vf_b = partner.get(vf_a)
         if vf_b is None or vf_b not in frames_b:
             continue
-        shared_a.append(xy)
+        at.append(vf_a)
+        shared_a.append(frames_a[vf_a])
         shared_b.append(frames_b[vf_b])
-    if len(shared_a) < min_shared:
+    if len(at) < min_shared:
         return None
-    return np.array(shared_a), np.array(shared_b)
+    return np.array(at), np.array(shared_a), np.array(shared_b)
 
 
 def _pair_errors(points_a: np.ndarray, points_b: np.ndarray, state_a, state_b) -> np.ndarray:
@@ -121,7 +123,7 @@ def pairwise_stats(
     shared = _shared_points(frames_a, frames_b, partner, min_shared)
     if shared is None:
         return None
-    return _error_stats(_pair_errors(*shared, state_a, state_b), min_shared)
+    return _error_stats(_pair_errors(shared[1], shared[2], state_a, state_b), min_shared)
 
 
 class _GroupCheck:
@@ -200,36 +202,78 @@ class UnionFind:
             self.parent[ra] = rb
 
 
+class PairErrors:
+    """The reprojection errors of tracklet pairs at the frames compared, kept from one window to the next.
+
+    Windows overlap, and a pair's error at a frame does not depend on the window it is compared in, so a
+    window that follows another takes the errors of the shared frames from it and works out the rest.
+    Only the window before is remembered."""
+
+    def __init__(self) -> None:
+        self._before: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+        self._now: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+
+    def next_window(self) -> None:
+        self._before, self._now = self._now, {}
+
+    def split(self, key: tuple, frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(errors at *frames* where kept, mask of the frames they are kept for)."""
+        kept = self._before.get(key)
+        if kept is None:
+            return np.full(len(frames), np.nan), np.zeros(len(frames), bool)
+        at = np.minimum(np.searchsorted(kept[0], frames), len(kept[0]) - 1)
+        have = kept[0][at] == frames
+        return np.where(have, kept[1][at], np.nan), have
+
+    def keep(self, key: tuple, frames: np.ndarray, errors: np.ndarray) -> None:
+        self._now[key] = frames, errors
+
+
 def build_groups(
     tracklets_by_cam: dict, states: dict, sync_table, svid_by_cam: dict,
     min_shared: int, median_thresh: float, p90_thresh: float, disambiguation_margin: float,
+    reuse: PairErrors | None = None,
 ):
     """Returns (groups: list[dict], pair_stats: dict[(key_a,key_b), stats]).
+
+    With *reuse*, the pair errors of the frames the previous call also compared are not worked out again;
+    the call counts as the next window of *reuse*.
 
     *median_thresh* bounds both a pair's median reprojection error and, in a group seen by
     three or more cameras, each member's median distance from the group's point (px)."""
     cam_ids = list(tracklets_by_cam)
     pair_stats: dict[tuple, dict] = {}
+    if reuse:
+        reuse.next_window()
     for i, cam_a in enumerate(cam_ids):
         for cam_b in cam_ids[i + 1:]:
             partner = partner_frames(
                 {f for frames in tracklets_by_cam[cam_a].values() for f in frames}, sync_table,
                 svid_by_cam[cam_a], svid_by_cam[cam_b])
             # one triangulation for all the pairs of two cameras: it costs mostly per call
-            keys, points_a, points_b = [], [], []
+            found = []
             for tid_a, frames_a in tracklets_by_cam[cam_a].items():
                 for tid_b, frames_b in tracklets_by_cam[cam_b].items():
                     shared = _shared_points(frames_a, frames_b, partner, min_shared)
                     if shared is not None:
-                        keys.append(tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)])))
-                        points_a.append(shared[0])
-                        points_b.append(shared[1])
-            if not keys:
-                continue
-            errors = _pair_errors(np.concatenate(points_a), np.concatenate(points_b), states[cam_a], states[cam_b])
-            ends = np.cumsum([len(p) for p in points_a])
-            for key, lo, hi in zip(keys, ends - [len(p) for p in points_a], ends):
-                stats = _error_stats(errors[lo:hi], min_shared)
+                        found.append((tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)])), (cam_a, tid_a, cam_b, tid_b),
+                                      *shared))
+            errors, missing = [], []
+            for _, memo, frames, pa, pb in found:
+                err, have = reuse.split(memo, frames) if reuse else (np.full(len(frames), np.nan), np.zeros(len(frames), bool))
+                errors.append(err)
+                missing.append(~have)
+            if any(m.any() for m in missing):
+                computed = _pair_errors(np.concatenate([f[3][m] for f, m in zip(found, missing)]),
+                                        np.concatenate([f[4][m] for f, m in zip(found, missing)]),
+                                        states[cam_a], states[cam_b])
+                ends = np.cumsum([m.sum() for m in missing])
+                for err, m, lo, hi in zip(errors, missing, ends - [m.sum() for m in missing], ends):
+                    err[m] = computed[lo:hi]
+            for (key, memo, frames, _, _), err in zip(found, errors):
+                if reuse:
+                    reuse.keep(memo, frames, err)
+                stats = _error_stats(err, min_shared)
                 if stats is not None:
                     pair_stats[key] = stats
     groups = join_pairs(pair_stats, tracklets_by_cam, states, sync_table, svid_by_cam, median_thresh, p90_thresh,

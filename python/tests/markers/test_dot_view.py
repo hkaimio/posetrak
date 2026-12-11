@@ -151,6 +151,7 @@ def test_all_cameras_are_shown_one_large_and_a_click_switches_without_moving_tim
     column = [view.frame.side.itemAt(i).widget() for i in range(view.frame.side.count())]
     assert column[list(view.frame.panes).index(other)] is view.frame.here
     assert view.data.labels.get(other, other) in view.frame.here.text()
+    assert view.frame.here.minimumSize() == next(iter(view.frame.panes.values())).minimumSize()
     assert [w.camera for w in column if w is not view.frame.here] == [c for c in view.frame.panes if c != other]
 
 

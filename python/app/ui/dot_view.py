@@ -858,6 +858,7 @@ class CameraGrid(QWidget):
         self.here = QLabel()
         self.here.setAlignment(Qt.AlignCenter)
         self.here.setStyleSheet("background: #202020; color: #ffe040;")
+        self.here.setMinimumSize(120, 90)            # a camera pane's minimum, so it shrinks no further than they do
         self.big = QVBoxLayout()
         self.side = QVBoxLayout()
         lay = QHBoxLayout(self)

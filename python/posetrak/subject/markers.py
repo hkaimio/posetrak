@@ -162,7 +162,7 @@ def _trial_key(conn: sqlite3.Connection, inputs: Inputs, set_id: str, proposal_s
     timing = conn.execute("SELECT sync_config_id FROM detection_runs WHERE id = ?", (inputs.dot_run,)).fetchone()[0]
     cameras = tuple((cam, s.fisheye, *(np.asarray(v).tobytes() for v in (s.K, s.K_orig, s.dist, s.R, s.t)))
                     for cam, s in sorted(states.items()))
-    return (str(session_path(conn)), inputs.dot_run, inputs.pose_run, timing, set_id, proposal_set,
+    return (str(session_path(conn)), inputs.skeleton_id, inputs.dot_run, inputs.pose_run, timing, set_id, proposal_set,
             repr(proposals), repr(rows), cameras)
 
 

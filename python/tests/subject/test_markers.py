@@ -133,7 +133,7 @@ def test_a_kept_trial_is_used_again_only_while_what_it_is_built_from_is_the_same
     monkeypatch.setattr(markers, "RunClock", build)                 # what a load from scratch starts with
     monkeypatch.setattr(markers, "_kept", {})
     conn = SimpleNamespace(execute=lambda *a: SimpleNamespace(fetchone=lambda: ("sync",)))
-    inputs = SimpleNamespace(dot_run="dots", pose_run="pose", capture_id="c", person_id="s")
+    inputs = SimpleNamespace(dot_run="dots", pose_run="pose", skeleton_id="k", capture_id="c", person_id="s")
     kept = markers.Trial(inputs, "set", "pass", {("a", 1): proposals[0]}, SimpleNamespace(states={"a": camera}),
                          {"p": rows[0]})
 
@@ -142,6 +142,7 @@ def test_a_kept_trial_is_used_again_only_while_what_it_is_built_from_is_the_same
     with pytest.raises(Built):                                       # taken: not shared by two users
         markers.load_trial(conn, inputs, "set", "pass")
 
+    monkeypatch.setattr(markers, "module_slots", lambda *a: {})
     for change in (lambda: setattr(inputs, "pose_run", "new pose"),
                    lambda: rows.__setitem__(0, placements.Row("p", "bone", (0.1, 0.0, 0.0), locked=True)),
                    lambda: setattr(camera, "t", np.ones(3))):

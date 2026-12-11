@@ -2519,6 +2519,7 @@ class RunTrackerWidget(QWidget):
                 capture_id=data["capture_id"], skeleton_ids=self._current_skeleton_ids())
         else:
             self._load_trial_default_config(trial_id)
+        self._refresh_markers()
 
     def _load_trial_default_config(self, trial_id: str | None) -> None:
         """Load *trial_id*'s default tracker config for the included people's
@@ -2635,10 +2636,10 @@ class RunTrackerWidget(QWidget):
         )
         self._config_widget.sync_stage_overrides(config_id)
         if markers:
-            strict = self._markers_box.strict()
             was_on = self._conn.execute("SELECT dot_seg_mask_enabled FROM tracker_configs WHERE id = ?",
                                         (config_id,)).fetchone()[0]
-            apply_strict_mask(self._conn, config_id, strict, off=strict is None and bool(was_on))
+            strict, off = self._markers_box.strict(bool(was_on))
+            apply_strict_mask(self._conn, config_id, strict, off=off)
         if len(people) > 1:
             config_id, _ = run_anchor_config(self._conn, config_id, has_object=any(map(self._row_is_object, rows)),
                                              switch=None)

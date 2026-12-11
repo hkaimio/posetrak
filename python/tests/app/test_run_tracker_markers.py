@@ -144,3 +144,18 @@ def test_decisions_reaching_into_a_score_range_are_named(qapp, scene, monkeypatc
     _, output = command_run(conn, path, binary, tmp_path / "cli", monkeypatch, "--placement-set", set_id,
                             "--dot-detection-run", "dots", "--dot-edits-trial", "trial")
     assert "reach into score range 'B'" in output
+
+
+def test_the_strict_mask_box_changes_the_configuration_as_the_command_options_would(qapp):
+    from app.pose.run_markers import MarkersBox
+
+    box = MarkersBox()
+    box._strict.setEnabled(True)
+    box._strict.setChecked(True)
+    assert box.strict(was_on=True) == (None, False)                              # no option
+    assert box.strict(was_on=False) == (subjects.StrictMask(), False)            # --strict-mask
+    box._window.setText("30")
+    assert box.strict(was_on=True) == (subjects.StrictMask(window=30), False)    # --strict-mask --mask-window 30
+    box._strict.setChecked(False)
+    assert box.strict(was_on=True) == (None, True)                               # --no-strict-mask
+    assert box.strict(was_on=False) == (None, False)

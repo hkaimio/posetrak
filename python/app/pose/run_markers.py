@@ -121,9 +121,10 @@ class MarkersBox(QGroupBox):
 
     def follow(self, conn: sqlite3.Connection, trial_id: str | None, subjects: list[DotSubject],
                config: sqlite3.Row | None = None) -> None:
-        """Offer the choices for *subjects* of a run on *trial_id*; keeps the choices while they stay the same."""
+        """Offer the choices for *subjects* of a run on *trial_id* that starts from the tracker configuration
+        *config*; keeps the choices while these stay the same."""
         self.setVisible(bool(subjects))
-        key = (trial_id, tuple(s.sequence_id for s in subjects))
+        key = (trial_id, tuple(s.sequence_id for s in subjects), config["id"] if config is not None else None)
         if key == self._key or not subjects:
             self._key = key if subjects else ()
             return
@@ -238,13 +239,17 @@ class MarkersBox(QGroupBox):
         spin = self._labels.get(name)
         return None if spin is None else spin.value()
 
-    def strict(self) -> StrictMask | None:
-        """The strict mask settings, or None when it is off."""
+    def strict(self, was_on: bool) -> tuple[StrictMask | None, bool]:
+        """What to change in a configuration whose strict mask is on (*was_on*) or off, as
+        ``--strict-mask`` and its settings or ``--no-strict-mask`` would: (settings to turn it on with,
+        whether to turn it off). Nothing when the box says what the configuration already does."""
         if not (self._strict.isChecked() and self._strict.isEnabled()):
-            return None
+            return None, was_on
         values = [f.value() for f in (self._min_fraction, self._window, self._share)]
         fraction, window, share = (None if math.isnan(v) else v for v in values)
-        return StrictMask(fraction, None if window is None else int(window), share)
+        if was_on and fraction is window is share is None:
+            return None, False
+        return StrictMask(fraction, None if window is None else int(window), share), False
 
     def error(self) -> str | None:
         for name, field in (("share", self._min_fraction), ("steps", self._window), ("tracklet share", self._share)):

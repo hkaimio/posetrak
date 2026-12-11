@@ -695,12 +695,25 @@ before anything is stored.
 
 ### 3.9 Tracking [8]
 
-`RunTrackerDialog` gets a "Markers" group per subject: placement set (selects its skeleton), mask and
-label, "hard distance to mask" (px), "follow proposals" (set selector), "follow my review decisions".
-The last two settings of the tracker configuration are edited here and stored the usual way (a new
-configuration row), so no SQL is needed. When the chosen decisions overlap a score range the dialog
-says that the run's score on it will not be independent. `track run-persons` accepts the same inputs
-per subject.
+Run tracker (`RunTrackerWidget`) takes the inputs of `track run` and `track run-persons`. Per subject, the
+people table has a **Placements** column: the placement set of the markers calibration the subject uses,
+else the newest set that composed its default skeleton (`posetrak.tracker.subjects.default_placement_set`);
+choosing a set selects its skeleton and choosing another skeleton clears the set. The capture's objects
+with a sequence in the trial are rows too, not included until ticked. A **Markers** group, shown while an
+included subject has dot slots, holds what the commands take once per run: the dot detection run (those
+the subjects' sequences hold their dots from), "follow my review decisions" of the trial (on when it has
+some), proposals (none, as the review shows them, or one set), the mask and its saved revision (default:
+the newest segmentation covering the trial) with each subject's label (default: the registry's; none:
+no mask), and the strict mask with its settings. The strict mask box starts from the base configuration
+and changes it only where it differs, as `--strict-mask` with its settings or `--no-strict-mask` do; the
+other tracker settings are edited in the configuration tabs as for any run. A time range can be typed.
+
+The dialog and both commands build each subject through `posetrak.tracker.subjects.subject_spec` (skeleton
+of the set, mask label, dot rules, recorded placement set), pin the mask revision with `pin_segmentation`,
+change the strict mask with `apply_strict_mask` and check a joint run with `joint_problem`, so the same
+choices and base configuration give the same run record. When the followed decisions reach into a score
+range or a frozen truth set within the tracked range, the group and the commands say that the run's
+score there will not be independent (`independence_warnings`).
 
 ### 3.10 Person and object together
 
@@ -748,7 +761,7 @@ A joint run takes the inputs of a single-subject run for each of its subjects:
 | input | `track run-persons` | tracker with `--person` |
 |---|---|---|
 | review decisions and proposals | `--dot-detection-run` with `--dot-edits-trial`, `--dot-proposals` or `--proposal-set`; each subject gets its own rules, with the other subjects' dots as `other` | `--subject-assignments INDEX FILE`, one file per subject |
-| segmentation mask, gating dots and used by the keypoint choice's mask filter and mask term | `--seg-run`, `--seg-revision`; labels from the subject registry, or `--seg-label NAME=LABEL` (0: no mask) | `--seg-run-id`, `--seg-revision`, `--subject-mask INDEX LABEL` |
+| segmentation mask, gating dots and used by the keypoint choice's mask filter and mask term | `--seg-run`, `--seg-revision`; labels from the subject registry, or `--seg-label NAME=LABEL` (0: no mask); `--strict-mask`/`--no-strict-mask` with its settings, in the one configuration | `--seg-run-id`, `--seg-revision`, `--subject-mask INDEX LABEL` |
 | placement set | `--placement-set NAME=SET`, selecting that subject's skeleton | |
 | trace of the assignment decisions | `--trace-steps FIRST LAST` | `--trace-assignment-start/-end`; each subject's entries go to its run |
 | sequence, where a subject has several | `--sequence NAME=SEQUENCE` | in `--person` |

@@ -199,12 +199,10 @@ def load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
 
 def frame_range(timing, video_id: str, t0: float, t1: float) -> tuple[int, int] | None:
     """The first and last frame of a video between two shared times, None if there is none."""
-    from posetrak.sync.policy_frames import PolicyFrames, camera_timing
+    from posetrak.sync.policy_frames import PolicyFrames
 
     if isinstance(timing, PolicyFrames):
-        times = camera_timing(timing.policy.clock(), video_id).times_s
-        inside = np.flatnonzero((times >= t0) & (times <= t1))
-        return (int(inside[0]), int(inside[-1])) if inside.size else None
+        return timing.frame_range(video_id, t0, t1)
     first, last = timing.lookup(t0, video_id), timing.lookup(t1, video_id)
     return None if first is None or last is None else (first, last)
 

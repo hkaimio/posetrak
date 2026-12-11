@@ -195,7 +195,11 @@ def score_tracklets(
         enough = (count > 0) & (count >= MIN_VISIBLE_FRACTION * seen)
         cost = np.full(n_slots, np.inf)
         if enough.any():
-            cost[enough] = np.nanmedian(np.where(visible, distance, np.nan)[:, enough], axis=0)
+            # np.nanmedian of the visible distances per slot, without its per-slot overhead
+            ranked = np.sort(np.where(visible, distance, np.nan)[:, enough], axis=0)         # NaN last
+            n = (~np.isnan(ranked)).sum(axis=0)
+            cols = np.arange(ranked.shape[1])
+            cost[enough] = (ranked[(n - 1) // 2, cols] + ranked[n // 2, cols]) / 2
         out.append(TrackletScore(cam_id, tracklet_id, order[0], order[-1], cost, frames=frames))
     return out
 

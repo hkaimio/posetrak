@@ -456,6 +456,10 @@ def test_stop_coverage_profile_uses_fit_anchor_extrapolation_evidence(coverage_b
     assert timeline.time_for_frame(timeline.address("video", 55)).support_kind == "unqualified"
     assert set(i["support_kind"] for i in candidate["time_map"]["videos"]["video"]["intervals"]) == {
         "observed", "predicted", "unqualified"}
+    for video_id, video in timeline.videos.items():
+        full = [timeline.time_for_frame(timeline.address(video_id, n)).time_s
+                for n in range(len(video.ledger.frames))]
+        np.testing.assert_array_equal(timeline.frame_times(video_id), np.array(full, float))
 
 
 @pytest.mark.parametrize("case", ["profile", "v1", "unknown-option", "missing-profile",

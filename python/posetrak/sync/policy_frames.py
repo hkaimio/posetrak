@@ -16,9 +16,10 @@ class PolicyFrames:
     def __init__(self, policy):
         self.policy = policy
         self._clock = policy.clock()
-        # answers kept: the map of a policy does not change, a query costs tens of microseconds,
-        # and comparing tracklets asks for the same frames many thousands of times
-        self._times: dict[tuple[str, int], float | None] = {}
+        # kept: the map of a policy does not change, a query costs tens of microseconds, and comparing
+        # tracklets asks for the same frames many thousands of times
+        self._times: dict[str, list[float]] = {}
+        self._ordinals: dict[tuple[str, float], int | None] = {}
 
     def time_of_ordinal(self, video_id: str, ordinal: int) -> TimeEstimate:
         video = self._clock.videos.get(video_id)
@@ -30,16 +31,30 @@ class PolicyFrames:
         return self._clock.frame_at_time(video_id, shared_time_s)
 
     def frame_to_global_time(self, ordinal: int, video_id: str) -> float | None:
-        key = video_id, ordinal
-        if key not in self._times:
-            estimate = self.time_of_ordinal(video_id, ordinal)
-            self._times[key] = estimate.time_s if estimate.usable else None
-        return self._times[key]
+        if video_id not in self._times:
+            if video_id not in self._clock.videos:
+                return None
+            self._times[video_id] = self._clock.frame_times(video_id)
+        times = self._times[video_id]
+        if not 0 <= ordinal < len(times):
+            return None
+        t = times[ordinal]
+        return None if t != t else t
+
+    def frame_range(self, video_id: str, t0: float, t1: float) -> tuple[int, int] | None:
+        """(first, last) frame ordinal of a video with a time in [t0, t1], or None."""
+        self.frame_to_global_time(0, video_id)
+        times = np.array(self._times[video_id])
+        inside = np.flatnonzero((times >= t0) & (times <= t1))
+        return (int(inside[0]), int(inside[-1])) if inside.size else None
 
     def lookup(self, shared_time_s: float, video_id: str) -> int | None:
         """Native ordinal at a shared time, in the argument order of ``SyncTable.lookup``."""
-        estimate = self.ordinal_at_time(video_id, shared_time_s)
-        return estimate.frame_address.ordinal if estimate.usable else None
+        key = video_id, shared_time_s
+        if key not in self._ordinals:
+            estimate = self.ordinal_at_time(video_id, shared_time_s)
+            self._ordinals[key] = estimate.frame_address.ordinal if estimate.usable else None
+        return self._ordinals[key]
 
 
 SUPPORT_ORDER = (SupportKind.OBSERVED, SupportKind.PREDICTED, SupportKind.UNQUALIFIED)

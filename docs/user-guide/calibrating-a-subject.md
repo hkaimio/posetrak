@@ -174,6 +174,42 @@ only if you answered **No** in step 4 or want to switch back to this result. **R
 trial of the session then offers this skeleton for the person before the default one; you can still select
 another skeleton there.
 
+## Tracking with marker dots
+
+**Run tracker** tracks a person with the dots when the person's skeleton has marker positions. The
+**Placements** column of the people table shows the placement set of the calibration in use. Selecting
+another set also selects its skeleton; selecting another skeleton clears the set. With **(none)** and a
+skeleton without marker positions, the person is tracked from the keypoints alone, and the **Markers**
+group is not shown.
+
+The **Markers** group applies to every subject in the run that has marker positions:
+
+| Setting | Default | Effect |
+|---|---|---|
+| Dot detection run | The run whose dots the person's observations hold | The run that the decisions and proposals refer to |
+| Follow my review decisions | On when the trial has decisions | The tracker follows the decisions made in the [dot view](dot-assignment.md): assigned, refused and foreign tracklets, each subject its own |
+| Proposals | No | **As the review shows them**, or one proposal set. A sure proposal is followed like a decision, any other makes its slot cheaper; a decision overrides a proposal |
+| Mask, revision | The newest segmentation covering the trial, its newest saved revision | Each subject's dots are held against its own mask |
+| Mask labels | The label from the subject registry | **none** holds a subject against no mask |
+| Use a dot only if its tracklet lies on the subject's mask | The setting of the tracker configuration | Optional settings: the share of recent steps, the number of steps, the tracklet share (for a thin object, about 0.33) |
+
+Type a **Time range** under **Run** to track part of the trial.
+
+If the followed decisions reach into a score range or a frozen truth set within the tracked range, the
+group shows how many do. A score of the run on that range is then not independent; see
+[Why there are learn ranges and score ranges](dot-assignment.md#why-there-are-learn-ranges-and-score-ranges).
+
+The capture's objects that have observations in the trial are listed below the persons, cleared. Select an
+object to track it together with the persons. The dots are then assigned jointly, so each dot is used by
+one subject at most. An object whose only markers are dots needs a starting position, which only the
+command line accepts (`track run-persons --object NAME@X,Y,Z`).
+
+The same run from the command line: `posetrak track run` for one subject, `posetrak track run-persons` for
+several. The options are `--placement-set`, `--dot-detection-run`, `--dot-edits-trial`, `--dot-proposals` or
+`--proposal-set`, `--seg-run`, `--seg-revision`, `--seg-label`, and `--strict-mask` or `--no-strict-mask`
+with `--mask-min-fraction`, `--mask-window` and `--mask-tracklet-share`. With the same settings and the
+same base configuration, the two give the same run.
+
 ## Troubleshooting
 
 | Problem | Action |

@@ -40,6 +40,14 @@ from posetrak.db.scale_skeleton import _dump_yaml
 from posetrak.subject.triangulate import robust_triangulate
 
 N_BINS = 8
+# A dimension whose ratio to the reference skeleton's departs more than this from the other dimensions'
+# median ratio is flagged: one person's dimensions scale together far more closely than that.
+PROPORTION_LIMIT = 0.15
+# Keypoints at the root of a limb. They ride the shoulder girdle more than the upper arm, so a nominal offset
+# along the bone, measured with the arms in one direction, points sideways in the rest pose and is added to
+# the body's width. The shoulder width takes them as the joint centre, and so does the written skeleton.
+# The limb lengths keep the nominal offset, which holds over the arm poses that dominate a trial.
+LIMB_ROOTS = ("LeftArm", "RightArm")
 
 
 def _rest_rotation(zyx) -> np.ndarray:
@@ -229,7 +237,9 @@ def triangulate_keypoints(kp: TrialKeypoints, cams: Cameras, names: list[str], m
 class BodyModel:
     """The joints of a skeleton that carry the keypoints of one pose model, and those keypoints."""
 
-    def __init__(self, skeleton: dict, model: str, available: set[str]):
+    def __init__(self, skeleton: dict, model: str, available: set[str], nominal: dict | None = None):
+        """*nominal*: the default skeleton *skeleton* descends from, for the limb-root keypoint offsets that a
+        calibrated skeleton no longer holds; None takes *skeleton*'s own."""
         by_name = {j["name"]: j for j in skeleton["joints"]}
         self.markers = [m for m in skeleton["markers"] if str(m.get("landmark", "")).startswith(model + ":")
                         and m["landmark"].split(":", 1)[1] in available]
@@ -257,6 +267,16 @@ class BodyModel:
         self.names = [m["landmark"].split(":", 1)[1] for m in self.markers]
         self.mparent = np.array([self.index[m["parent"]] for m in self.markers])
         self.moffset = np.array([m["offset"] for m in self.markers], float)
+        # Offsets the limb lengths are converted with, and those of the written skeleton (LIMB_ROOTS).
+        nom = {m.get("landmark"): m["offset"] for m in (nominal or {}).get("markers", [])}
+        self.conversion_offset = self.moffset.copy()
+        self.joint_offset = self.moffset.copy()
+        for i, name in enumerate(self.names):
+            if name in LIMB_ROOTS:
+                off = np.array(nom.get(self.markers[i]["landmark"], self.moffset[i]), float)
+                axis = self.bone_axis[self.mparent[i]]
+                self.conversion_offset[i] = off
+                self.joint_offset[i] = off - (off @ axis) * axis
         self.dims = [d for d in DIMENSIONS if all(j in self.index for j in d.joints)
                      and all(n in self.names for end in d.keypoints for n in end)]
         self.min_conf = {m["landmark"].split(":", 1)[1]: m["confidence_threshold"] for m in self.markers
@@ -285,19 +305,24 @@ class BodyModel:
     def marker_positions(self, x, R, moff) -> np.ndarray:
         return x[:, self.mparent] + np.einsum("tmij,mj->tmi", R[:, self.mparent], moff)
 
-    def rest(self, scales: np.ndarray):
+    def rest(self, scales: np.ndarray, moff: np.ndarray | None = None):
         x, R = self.fk(np.zeros((1, 3)), self.orient[None], self.scaled_offsets(scales))
-        return x[0], self.marker_positions(x, R, self.moffset)[0]
+        return x[0], self.marker_positions(x, R, self.moffset if moff is None else moff)[0]
 
     def end(self, points: np.ndarray, names: tuple[str, ...], lookup: dict[str, int]) -> np.ndarray:
         return np.mean([points[..., lookup[n], :] for n in names], axis=0)
 
     def rest_keypoint_lengths(self, scales: np.ndarray) -> dict[str, float]:
-        """Per dimension, the distance between its keypoints in the rest pose."""
-        _, m = self.rest(scales)
+        """Per dimension, the distance between its keypoints in the rest pose (see LIMB_ROOTS)."""
+        limbs = self.rest(scales, self.conversion_offset)[1]
+        width = self.rest(scales, self.joint_offset)[1]
         lookup = {n: i for i, n in enumerate(self.names)}
-        return {d.name: float(np.linalg.norm(self.end(m, d.keypoints[0], lookup) - self.end(m, d.keypoints[1], lookup)))
-                for d in self.dims}
+        out = {}
+        for d in self.dims:
+            m = width if d.name == "shoulder_width" else limbs
+            out[d.name] = float(np.linalg.norm(self.end(m, d.keypoints[0], lookup)
+                                               - self.end(m, d.keypoints[1], lookup)))
+        return out
 
     def joint_lengths(self, scales: np.ndarray) -> dict[str, float]:
         x, _ = self.rest(scales)
@@ -351,10 +376,9 @@ def scales_from_medians(model: BodyModel, stats: dict[str, DimensionStat]) -> np
     """The scale of each dimension at which the rest pose has the measured median keypoint distance.
 
     A keypoint offset along its bone makes the distance between two keypoints depend on the pose: the
-    nominal arm keypoints sit 4 cm up the upper arm from the shoulder joint, which shortens the keypoint
-    shoulder width by 8 cm with the arms out (rest pose) and by about 5 cm with the arms down, so a trial
-    spent mostly with the arms down gives a joint shoulder width some 3 cm wider in this conversion than
-    the trial's poses would. Converting in the trial's own poses (fitted to the keypoints with the nominal
+    nominal arm keypoints sit 4 cm up the upper arm from the shoulder joint, which would shorten the rest
+    pose's keypoint shoulder width by 8 cm, so the shoulder width drops that component (LIMB_ROOTS).
+    Converting in the trial's own poses (fitted to the keypoints with the nominal
     offsets) instead was tried on two trials of one person: it moved the joint lengths of the two trials
     up to 46 mm apart (shin 30 mm for a 4 mm difference of the keypoint medians, from knee bends in one
     trial), against at most 23 mm, and mostly under 8, in the rest pose. The rest pose is used because it
@@ -471,7 +495,7 @@ def keypoint_models(model: BodyModel, kp: TrialKeypoints, cams: Cameras, up: np.
             if count[i] >= min_count:
                 shift[i] = np.median(offs[m][b == i], axis=0)
                 spread[i] = np.median(np.linalg.norm(offs[m][b == i] - shift[i], axis=1))
-        out.append(KeypointModel(name, model.joints[model.mparent[m]], model.moffset[m].copy(), shift, spread, count))
+        out.append(KeypointModel(name, model.joints[model.mparent[m]], model.joint_offset[m].copy(), shift, spread, count))
     return out
 
 
@@ -480,10 +504,15 @@ def keypoint_models(model: BodyModel, kp: TrialKeypoints, cams: Cameras, up: np.
 # ---------------------------------------------------------------------------
 
 def calibrated_skeleton(skeleton: dict, model: BodyModel, scales: np.ndarray, name: str) -> str:
-    """The base skeleton with the dimensions scaled; its keypoint offsets are unchanged."""
+    """The base skeleton with the dimensions scaled and the limb-root keypoints at the joint centre."""
     out = yaml.safe_load(yaml.safe_dump(skeleton))
     out["name"] = name
     off = model.scaled_offsets(scales)
+    roots = {m["landmark"]: model.joint_offset[i] for i, m in enumerate(model.markers)
+             if model.names[i] in LIMB_ROOTS}
+    for m in out["markers"]:
+        if m.get("landmark") in roots:
+            m["offset"] = [float(v) for v in roots[m["landmark"]]]
     for j in out["joints"]:
         if j["name"] in model.index:
             j["offset"] = [float(v) for v in off[model.index[j["name"]]]]
@@ -504,10 +533,10 @@ class BodyCalibration:
 
 def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str = "soma77",
               with_keypoint_model: bool = True, gate_px: float = 50.0,
-              up: np.ndarray | None = None) -> BodyCalibration:
+              up: np.ndarray | None = None, nominal: dict | None = None) -> BodyCalibration:
     """``up``: the world's up axis (z when the extrinsic calibration has a floor); None estimates it from
-    the person (:func:`person_up`)."""
-    model = BodyModel(skeleton, model_name, set(kp.names))
+    the person (:func:`person_up`). *nominal*: see :class:`BodyModel`."""
+    model = BodyModel(skeleton, model_name, set(kp.names), nominal)
     if not model.dims:
         raise ValueError(f"the skeleton has no {model_name} keypoints for any body dimension")
     X = triangulate_keypoints(kp, cams, model.names, model.min_conf, gate_px)
@@ -519,13 +548,33 @@ def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str
     return BodyCalibration(model, stats, scales, kms, up)
 
 
-def dimension_rows(cal: BodyCalibration, default_lengths: dict[str, float]) -> list[dict]:
+def skeleton_lengths(skeleton: dict, model_name: str = "soma77") -> dict[str, float]:
+    """Joint length (m) of every body dimension a skeleton has; empty without keypoint markers."""
+    names = {m["landmark"].split(":", 1)[1] for m in skeleton.get("markers", [])
+             if str(m.get("landmark", "")).startswith(model_name + ":")}
+    model = BodyModel(skeleton, model_name, names)
+    return model.joint_lengths(np.ones(len(model.dims)))
+
+
+def disproportionate(lengths: dict[str, float], reference: dict[str, float]) -> set[str]:
+    """The dimensions out of proportion with the rest, against the lengths of a default skeleton."""
+    ratio = {n: v / reference[n] for n, v in lengths.items() if reference.get(n)}
+    if len(ratio) < 3:
+        return set()
+    return {n for n, r in ratio.items()
+            if abs(r / np.median([v for m, v in ratio.items() if m != n]) - 1) > PROPORTION_LIMIT}
+
+
+def dimension_rows(cal: BodyCalibration, default_lengths: dict[str, float],
+                   reference_lengths: dict[str, float] | None = None) -> list[dict]:
     """Per dimension: joint length, spread and uncertainty, left/right difference, default and change, in mm.
 
     ``unstable`` is set when the median's uncertainty is over 15 mm or cannot be told (under 20 s of data),
-    or the two sides differ by over 3 %.
+    or the two sides differ by over 3 %. ``disproportionate`` compares with *reference_lengths* (a default
+    skeleton's, not a calibrated base's; *default_lengths* when not given), see :func:`disproportionate`.
     """
     L = cal.lengths()
+    odd = disproportionate(L, reference_lengths or default_lengths)
     rows = []
     for d in cal.model.dims:
         st = cal.stats[d.name]
@@ -542,6 +591,7 @@ def dimension_rows(cal: BodyCalibration, default_lengths: dict[str, float]) -> l
             "change_mm": round((L[d.name] - default_lengths[d.name]) * 1000, 1),
             "frames": st.frames,
             "unstable": bool(not st.uncertainty <= 0.015 or (lr is not None and abs(lr) > 0.03 * L[d.name])),
+            "disproportionate": d.name in odd,
         })
     return rows
 

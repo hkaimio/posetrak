@@ -573,11 +573,18 @@ class SubjectCalibrationWindow(QDialog):
         if dimensions is not None:
             headers = ["Dimension", "Length mm", "Spread mm", "Uncertain mm", "Left − right", "Default mm",
                        "Change mm", "Flags"]
+            # Recomputed here so that results stored without the flag show it too.
+            skeleton_id = pending.base_id if pending is not None else row["skeleton_id"]
+            odd = bc.disproportionate({d["dimension"]: d["length_mm"] / 1000 for d in dimensions},
+                                      bc.skeleton_lengths(measure.root_skeleton(self._conn, self._registry, skeleton_id)))
+            flags = [", ".join(f for f, on in (("unstable", d["unstable"]),
+                                               ("out of proportion", d["dimension"] in odd)) if on)
+                     for d in dimensions]
             rows = [[d["dimension"], _mm(d["length_mm"]), _mm(d["chunk_spread_mm"]), _mm(d.get("uncertainty_mm")),
                      _mm(d["left_right_mm"], True),
-                     _mm(d["default_mm"]), _mm(d["change_mm"], True), "unstable" if d["unstable"] else ""]
-                    for d in dimensions]
-            colours = [_WARN if d["unstable"] else None for d in dimensions]
+                     _mm(d["default_mm"]), _mm(d["change_mm"], True), flag]
+                    for d, flag in zip(dimensions, flags)]
+            colours = [_WARN if flag else None for flag in flags]
         else:
             headers = ["Dimension", "This trial mm", "Skeleton mm", "Difference mm", "Spread mm"]
             rows = [[d["dimension"], _mm(d["trial_mm"]), _mm(d["skeleton_mm"]), _mm(d["difference_mm"], True),

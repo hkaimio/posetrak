@@ -112,3 +112,32 @@ def test_unstable_follows_the_uncertainty_of_the_median_not_the_chunk_range():
     assert not any(r["unstable"] for r in bc.dimension_rows(cal, cal.lengths()))
     short = bc.calibrate(skel, kp.subset(frames=slice(0, 450)), cams, with_keypoint_model=False)  # 15 s
     assert all(r["unstable"] and r["uncertainty_mm"] is None for r in bc.dimension_rows(short, short.lengths()))
+
+
+def test_a_dimension_out_of_proportion_is_flagged():
+    reference = bc.skeleton_lengths(_default_skeleton())
+    taller = {n: 1.1 * v for n, v in reference.items()}
+    assert bc.disproportionate(taller, reference) == set()  # a uniformly larger person
+    taller["shoulder_width"] *= 1.19
+    assert bc.disproportionate(taller, reference) == {"shoulder_width"}
+    assert bc.disproportionate({"torso": 2.0}, {"torso": 1.0}) == set()  # nothing to compare with
+
+def test_the_shoulder_width_takes_the_arm_keypoints_as_joint_centres():
+    default = _default_skeleton()
+    names = {m["landmark"].split(":")[1] for m in default["markers"]
+             if str(m.get("landmark", "")).startswith("soma77:")}
+    model = bc.BodyModel(default, "soma77", names)
+    ones = np.ones(len(model.dims))
+    i = model.names.index("LeftArm")
+    assert model.moffset[i] @ model.bone_axis[model.mparent[i]] < -0.03  # the nominal offset runs along the bone
+    assert model.joint_offset[i] @ model.bone_axis[model.mparent[i]] == pytest.approx(0.0, abs=1e-12)
+    keypoint = model.rest_keypoint_lengths(ones)
+    joint = model.joint_lengths(ones)
+    assert keypoint["shoulder_width"] == pytest.approx(joint["shoulder_width"], abs=0.01)
+
+    written = yaml.safe_load(bc.calibrated_skeleton(default, model, ones, "test"))
+    offsets = {m.get("landmark"): m["offset"] for m in written["markers"]}
+    np.testing.assert_allclose(offsets["soma77:LeftArm"], model.joint_offset[i])
+    # Calibrating from the written skeleton converts the limbs as from the default one.
+    again = bc.BodyModel(written, "soma77", names, nominal=default)
+    assert again.rest_keypoint_lengths(ones) == pytest.approx(keypoint)

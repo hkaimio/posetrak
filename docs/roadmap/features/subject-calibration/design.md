@@ -215,6 +215,12 @@ keypoint 10 cm from the ankle joint. Each median is turned into a joint length b
 skeleton until its rest pose, with the pose model's nominal keypoint offsets
 (`catalog/pose-models/soma77.marker-offsets.yaml`), has that keypoint distance.
 
+The shoulder width is the exception: it takes the upper-arm keypoints (`LeftArm`, `RightArm`) as the
+shoulder joint centres, without the along-bone part of their offset. That part (4 cm) was measured with
+the arms down and points sideways in the rest pose, where it added 8 cm to the shoulder width (44.6 cm
+instead of 36 cm). The upper-arm lengths keep the nominal offset, read from the default skeleton, so
+calibrating from an already calibrated skeleton gives the same lengths.
+
 **No markerless bundle adjustment.** A fit of per-frame poses, bone lengths and per-keypoint offsets to the
 2D keypoints, with a Cauchy loss and priors on the offsets, recovers a synthetic skeleton within 2.3 mm,
 but not a real one. On a 53 s trial its joint lengths differ from the medians' by -14 to +57 mm, and
@@ -235,14 +241,17 @@ subtract the bin's shift). Pose dependence (A.2: upper arm 268-296 mm across elb
 how markers give the ground truth to learn it, is open question 1 (7).
 
 **Result.** A subject skeleton: the base skeleton with the fitted dimensions (the dimensions layer of
-the composed skeleton), its keypoint offsets unchanged, plus the noise model, stored with what it was
+the composed skeleton), its keypoint offsets unchanged except that the upper-arm keypoints lose their
+along-bone part (the joint centre, as in the shoulder width), plus the noise model, stored with what it was
 fitted on (proposed schema, 8). Shown: per dimension the value, the spread over 5 s chunks, the
 uncertainty of the median, left/right difference, default and change; per keypoint the offset and the
 worst view bin.
 
 **Which dimensions are unstable.** The uncertainty of a dimension is the 95 % half-width of its median,
 2 x 1.25 x sd / sqrt(n) over the medians of the n 5 s chunks. It is flagged above 15 mm, or when fewer
-than 4 chunks (20 s) exist, or when the two sides differ by more than 3 %. The range of the chunk medians
+than 4 chunks (20 s) exist, or when the two sides differ by more than 3 %. Separately, a dimension is
+**out of proportion** when its ratio to the default skeleton's departs more than 15 % from the median
+ratio of the other dimensions. The range of the chunk medians
 is not used: it is the extreme of a dozen values of ordinary pose and view noise, 10-51 mm on two 53-60 s
 trials where the half-width is 2-10 mm. Neither sees an error that is constant over a trial; two trials of
 one person differ by up to 23 mm in a keypoint distance.

@@ -43,6 +43,18 @@ def find_skeleton(session: sqlite3.Connection, registry: sqlite3.Connection, ref
     raise ValueError(f"skeleton {ref!r} is in neither the session nor the registry")
 
 
+def root_skeleton(session: sqlite3.Connection, registry: sqlite3.Connection, skeleton_id: str) -> dict:
+    """The default skeleton a skeleton descends from (the root of ``parent_id``), {} if not found."""
+    for conn in (session, registry):
+        row = conn.execute("WITH RECURSIVE up(id, parent_id, yaml_content) AS ("
+                           "SELECT id, parent_id, yaml_content FROM skeletons WHERE id = ? UNION ALL "
+                           "SELECT s.id, s.parent_id, s.yaml_content FROM skeletons s JOIN up ON s.id = up.parent_id) "
+                           "SELECT yaml_content FROM up WHERE parent_id IS NULL", (skeleton_id,)).fetchone()
+        if row:
+            return yaml.safe_load(row[0])
+    return {}
+
+
 def copy_skeleton_chain(src: sqlite3.Connection, dst: sqlite3.Connection, skeleton_id: str | None) -> None:
     """Copy a skeleton and its parents (``parent_id``) from *src* into *dst* where missing."""
     if skeleton_id is None or dst.execute("SELECT 1 FROM skeletons WHERE id = ?", (skeleton_id,)).fetchone():
@@ -138,13 +150,16 @@ def measure_body(conn: sqlite3.Connection, registry: sqlite3.Connection, subject
     base_id, base_name, base_yaml = find_skeleton(conn, registry, base or "Default male")
     skeleton = yaml.safe_load(base_yaml)
     kp = subject.keypoints(conn)
-    cal = bc.calibrate(skeleton, kp, subject.cameras, up=np.array([0.0, 0.0, 1.0]) if subject.floor_z else None)
+    root = root_skeleton(conn, registry, base_id)
+    cal = bc.calibrate(skeleton, kp, subject.cameras, up=np.array([0.0, 0.0, 1.0]) if subject.floor_z else None,
+                       nominal=root)
     ones = np.ones(len(cal.model.dims))
     X = bc.triangulate_keypoints(kp, subject.cameras, cal.model.names, cal.model.min_conf)
     return Measurement(
         subject, base_id, base_name, skeleton, cal, kp.times, bc.keypoint_distances(cal.model, X),
         {n: v * 1000 for n, v in cal.model.rest_keypoint_lengths(ones).items()},
-        bc.dimension_rows(cal, cal.model.joint_lengths(ones)), bc.keypoint_rows(cal),
+        bc.dimension_rows(cal, cal.model.joint_lengths(ones), bc.skeleton_lengths(root)),
+        bc.keypoint_rows(cal),
         time.perf_counter() - started)
 
 
@@ -203,7 +218,8 @@ def compare_skeleton(conn: sqlite3.Connection, registry: sqlite3.Connection, sub
                           + (" or in the other session" if source_session else ""))
     models = bc.load_keypoint_models(source_conn, source_id)
     kp = subject.keypoints(conn)
-    model = bc.BodyModel(yaml.safe_load(text), "soma77", set(kp.names))
+    model = bc.BodyModel(yaml.safe_load(text), "soma77", set(kp.names),
+                         root_skeleton(conn, registry, skeleton_id))
     X = bc.triangulate_keypoints(kp, subject.cameras, model.names, model.min_conf)
     stats = bc.median_dimensions(model, X, kp.times)
     rest = model.rest_keypoint_lengths(np.ones(len(model.dims)))

@@ -43,6 +43,7 @@ SLIDERS = [
 STEP = 0.5               # weight change used to measure what a slider does
 RIDGE = 1e-3             # pull towards the current weights, against residuals in uncertainties
 REFINE_ABOVE_CM = 0.2
+MOVES_CM = 0.05          # per unit weight: a slider moving a length this much can fit it
 MIN_UNCERTAINTY_CM = 0.1
 DOUBTFUL_UNCERTAINTY_CM = 1.5   # floor for dimensions that are unstable or have no uncertainty
 
@@ -131,7 +132,8 @@ def fit(avatar, targets, log):
     """Set the character's sliders to match ``targets``.
 
     Returns (sliders, fitted, before, after, weights_before, weights). ``fitted`` marks the
-    targets that a slider in use is for; the others are only measured.
+    targets that a slider in use moves; the others are only measured. In "lengths" mode the
+    widths are not fitted, although length sliders move them a little.
     """
     if MODE not in ("all", "lengths"):
         raise ValueError('MODE must be "all" or "lengths", not %r' % MODE)
@@ -139,7 +141,6 @@ def fit(avatar, targets, log):
                if (MODE == "all" or not s[3]) and any(t["name"] == s[2] for t in targets)]
     if not sliders:
         raise RuntimeError("no slider matches any dimension in the file")
-    fitted = np.array([any(s[2] == t["name"] for s in sliders) for t in targets])
     shaping = avatar.GetAvatarShapingComponent()
     skeleton = avatar.GetSkeletonComponent()
     modified = (RLPy.EObjectModifiedType_Attribute | RLPy.EObjectModifiedType_Transform
@@ -171,6 +172,10 @@ def fit(avatar, targets, log):
     except Exception:
         apply(start)
         raise
+
+    left_alone = {s[2] for s in SLIDERS if MODE == "lengths" and s[3]}
+    fitted = (np.any(np.abs(jacobian) > MOVES_CM, axis=1)
+              & np.array([t["name"] not in left_alone for t in targets]))
 
     goal = np.array([t["target"] for t in targets])
     uncertainty = np.array([t["uncertainty"] for t in targets])

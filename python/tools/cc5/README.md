@@ -36,11 +36,13 @@ Settings at the top of the script:
 | shoulder width | Shoulder Width A |
 | hip width | Hip Width A |
 | torso | Chest Height and Hip Length A |
+| neck and head | none of its own: Chest Height, traded against Hip Length A |
 
 Each target is the distance between two joint positions of the file, measured on the character between
 the pivots of the same `CC_Base_*` skin bones. The script measures what every slider does on the open
 character, including its side effects on other dimensions, and solves all sliders together, counting
-each error against the dimension's uncertainty.
+each error against the dimension's uncertainty. Every dimension that some slider in use moves by more
+than 0.5 mm per unit weight takes part; in `"lengths"` mode the two widths do not.
 
 The report lists per dimension the target, the length before and after, the residual and the
 uncertainty, all in cm. `posetrak` is Posetrak's own value of the dimension; for torso and neck it is
@@ -52,7 +54,9 @@ panel shows them (weight x 100), so they can also be typed in by hand.
 - **Base bodies:** the sliders and their effects were verified on HD Neutral M only. Another base body
   may lack a slider or react differently; check the residuals.
 - **Symmetric only:** CC5's sliders change both sides alike, so left and right are averaged.
-- **No neck slider:** neck and head length are reported, not fitted. Head, hands, feet and girth are
+- **No neck slider:** neck and head length change only with Chest Height, which also sets the torso. When
+  both cannot be reached, the error is shared by their uncertainties: the torso can end up short to keep
+  the neck from being too long, with Hip Length A far from its default. Head, hands, feet and girth are
   not touched.
 - **Reach:** a dimension whose slider is `(at the limit)` may stay short of its target.
 - **Skin bones, not motion bones:** the lengths are those of the skin skeleton. CC5's HumanIK motion

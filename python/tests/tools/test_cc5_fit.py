@@ -162,6 +162,24 @@ def test_fit_reaches_calibration(script):
     assert max(abs(w) for w in avatar.weights.values()) <= script.MAX_WEIGHT
     assert avatar.weights["cc embed morphs/embed_arm102"] > 1.0
     np.testing.assert_allclose(result[2], BASE)
+    # no slider of its own: Chest Height against Hip Length A brings it close
+    assert after["neck_head"] == pytest.approx(CALIBRATION["neck_head"], abs=0.2)
+
+
+def test_neck_is_traded_against_torso(script):
+    wanted = dict(CALIBRATION, torso=51.69, neck_head=14.64)
+    data = dimensions_data(wanted)
+    for dim in data["dimensions"]:
+        if dim["name"] in ("torso", "neck_head"):
+            dim["uncertainty"] = {"torso": 0.0043, "neck_head": 0.0019}[dim["name"]]
+    avatar = FakeAvatar()
+    after = run_fit(script, avatar, data)[3]
+    # fitting the torso alone leaves the neck 1.8 cm long; Hip Length A runs out before both fit
+    assert avatar.weights["cc embed morphs/embed_torso4"] == pytest.approx(script.MAX_WEIGHT)
+    assert after["neck_head"] - wanted["neck_head"] < 1.1
+    assert after["torso"] - wanted["torso"] == pytest.approx(-1.1, abs=0.2)
+    for name in DIMS[:4]:
+        assert after[name] == pytest.approx(wanted[name], abs=0.1), name
 
 
 def test_fit_from_changed_sliders(script):
@@ -188,8 +206,7 @@ def test_lengths_mode_leaves_widths(script):
     assert avatar.weights["2018-09-14-22-09-23_pelvis width"] == 0.0
     for name in ("femur", "shin", "upper_arm", "forearm", "torso"):
         assert after[name] == pytest.approx(CALIBRATION[name], abs=0.1), name
-    assert list(result[1]) == [n not in ("shoulder_width", "hip_width", "neck_head")
-                               for n in after]
+    assert list(result[1]) == [n not in ("shoulder_width", "hip_width") for n in after]
 
 
 def test_weights_are_restored_when_measuring_fails(script):
@@ -215,7 +232,7 @@ def test_run_writes_report(script, tmp_path):
     assert Path(out_path) == tmp_path / "fit_Test_Person.txt"
     text = Path(out_path).read_text("utf-8")
     assert "reading weight of Thigh Length" in text
-    assert any("neck_head" in line and "(not fitted)" in line for line in lines)
+    assert any(line.startswith("neck_head") and "not fitted" not in line for line in lines)
     assert any(line.startswith("Shoulder Width A") for line in lines)
 
 

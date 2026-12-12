@@ -96,6 +96,40 @@ def test_calibrate_body_stores_a_skeleton_of_the_subject(tmp_path, cli_runner, r
     assert len(stored) == len(model.names) and ("soma77:LeftLeg", "thigh.L") in {r[:2] for r in stored}
     assert len(stored[0][5]) == 8 * 3 * 4 and len(stored[0][6]) == 8 * 4
 
+    # The dimensions file: only an accepted body result, and its values are the skeleton's joint distances.
+    export = ["--session", str(session), "--registry", str(registry_db_path), "subject", "export-dimensions"]
+    target = tmp_path / "ann.json"
+    res = cli_runner.invoke(main, [*export, out["calibration_id"][:8], "-o", str(target)])
+    assert res.exit_code == 1 and "not accepted" in res.output
+    res = cli_runner.invoke(main, [*export, "Ann", "-o", str(target)])
+    assert res.exit_code == 1 and "accepted body calibration" in res.output
+    db.execute("UPDATE subject_calibrations SET accepted_at = 'now' WHERE id = ?", (out["calibration_id"],))
+    db.commit()
+    res = cli_runner.invoke(main, [*export, "Ann", "-o", str(target)])
+    assert res.exit_code == 0, res.output
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert (data["schema"], data["units"], data["subject"]["label"]) == ("posetrak.subject-dimensions/1", "m", "Ann")
+    assert data["subject"]["calibration_id"] == out["calibration_id"] and data["subject"]["trial_s"][0] == 0
+    assert data["skeleton"]["topology"] == "reallusion-no-waist"
+    joints = {j["name"]: j for j in data["joints"]}
+    assert joints["thigh.L"]["aliases"] == {"cc": "CC_Base_L_Thigh"} and joints["shin.L"]["parent"] == "thigh.L"
+    assert len(data["dimensions"]) == len(out["dimensions"]) == 12
+    lengths = {d["dimension"]: d for d in out["dimensions"]}
+    for d in data["dimensions"]:
+        ends = [np.mean([joints[n]["position"] for n in ([e] if isinstance(e, str) else e)], axis=0)
+                for e in d["ends"]]
+        assert abs(np.linalg.norm(ends[0] - ends[1]) - d["value"]) < 1e-5
+        row = lengths[d["name"] + (f".{d['side']}" if d["side"] else "")]
+        assert abs(d["value"] * 1000 - row["length_mm"]) < 0.11, row
+    res = cli_runner.invoke(main, [*export, "Bob", "-o", str(target)])
+    assert res.exit_code == 1 and "neither" in res.output
+    db.execute("UPDATE subject_calibrations SET kind = 'markers' WHERE id = ?", (out["calibration_id"],))
+    db.commit()
+    res = cli_runner.invoke(main, [*export, out["calibration_id"], "-o", str(target)])
+    assert res.exit_code == 1 and "not a body calibration" in res.output
+    db.execute("UPDATE subject_calibrations SET kind = 'body' WHERE id = ?", (out["calibration_id"],))
+    db.commit()
+
     # Another session of the same person uses the skeleton: the keypoint model is copied unchanged.
     other = tmp_path / "other.db"
     _session(other, kp, cams)

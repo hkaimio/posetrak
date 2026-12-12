@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 from app.ui.subject_calibration_markers import MarkerSteps
 from posetrak.db.db import open_registry, open_session
 from posetrak.subject import body as bc
+from posetrak.subject import dimensions as subject_dimensions
 from posetrak.subject import measure
 from posetrak.subject.calibrations import CALIBRATION_ROLE, accepted_calibration, latest_results, use_in_session
 from posetrak.subject.check import check_trial, pose_sequence
@@ -127,6 +128,7 @@ class SubjectCalibrationWindow(QDialog):
         self._worker: _Worker | None = None
         self._pending: measure.Measurement | measure.Comparison | None = None
         self._excluded: set[str] = set()
+        self._export_id: str | None = None  # the accepted body result the Body page shows
         self._video = None
         self._views_time: float | None = None  # s, the time the camera views show
         self._time_line = None  # its mark on the chart
@@ -271,6 +273,10 @@ class SubjectCalibrationWindow(QDialog):
         outer.addWidget(scroll)
         accept = QHBoxLayout()
         accept.addStretch()
+        self._export_btn = QPushButton("Export dimensions...")
+        self._export_btn.setToolTip("Write the calibrated body dimensions to a file for character tools")
+        self._export_btn.clicked.connect(self._export_dimensions)
+        accept.addWidget(self._export_btn)
         self._accept_btn = QPushButton("Accept")
         self._accept_btn.clicked.connect(self._accept)
         accept.addWidget(self._accept_btn)
@@ -541,6 +547,8 @@ class SubjectCalibrationWindow(QDialog):
         """The result waiting to be accepted, else the stored one."""
         pending = self._pending
         self._accept_btn.setEnabled(pending is not None)
+        self._export_id = row["id"] if pending is None and row is not None and row["accepted_at"] else None
+        self._export_btn.setEnabled(self._export_id is not None)
         self._figure.clear()
         self._time_line = None
         dimensions, comparison, keypoints, title = None, None, [], "No body result yet."
@@ -668,6 +676,20 @@ class SubjectCalibrationWindow(QDialog):
         self._show_all()
         self._set_busy(self.busy)  # the pose button of open views needs the accepted result
         self.data_changed.emit()
+
+    def _export_dimensions(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export dimensions", f"{self._person_combo.currentText()}.subject-dimensions.json",
+            "Subject dimensions (*.json)")
+        if not path:
+            return
+        try:
+            data = subject_dimensions.export_dimensions(self._conn, self._registry, self._export_id)
+            subject_dimensions.write_dimensions(path, data)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Not exported", str(exc))
+            return
+        self._status.setText(f"Dimensions written to {path}")
 
     # ------------------------------------------------------------------
     # Camera views
@@ -802,6 +824,7 @@ class SubjectCalibrationWindow(QDialog):
         if self._video is not None:
             self._pose_btn.setEnabled(not busy and accepted_calibration(self._conn, self._ids()[1], "body") is not None)
         self._accept_btn.setEnabled(not busy and self._pending is not None)
+        self._export_btn.setEnabled(not busy and self._export_id is not None)
         self._markers.set_busy(busy)
 
     def done(self, result: int) -> None:  # every way a dialog closes

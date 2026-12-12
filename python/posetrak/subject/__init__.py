@@ -6,3 +6,7 @@
 
 See docs/roadmap/features/subject-calibration/design.md.
 """
+
+from posetrak.subject.dimensions import export_dimensions, write_dimensions
+
+__all__ = ["export_dimensions", "write_dimensions"]

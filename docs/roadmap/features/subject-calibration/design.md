@@ -340,6 +340,9 @@ Recommendation:
   advanced tool for measuring a tracking run on footage that is not the calibration trial ("Check a
   take…"), with the independence rules as they are.
 
+An accepted body result can be written to a file for character tools
+([dimensions-file.md](dimensions-file.md)).
+
 ## 4. One source of truth on screen
 
 What goes wrong today: with a tracking run chosen, the dope sheet shows the run's slot while the

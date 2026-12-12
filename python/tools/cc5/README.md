@@ -44,7 +44,7 @@ each error against the dimension's uncertainty.
 
 The report lists per dimension the target, the length before and after, the residual and the
 uncertainty, all in cm. `posetrak` is Posetrak's own value of the dimension; for torso and neck it is
-measured along the vertical and differs from the target. It then lists the slider values as the Morphs
+measured along the vertical and can differ from the target. It then lists the slider values as the Morphs
 panel shows them (weight x 100), so they can also be typed in by hand.
 
 ## Limits

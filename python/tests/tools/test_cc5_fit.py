@@ -162,8 +162,8 @@ def test_fit_reaches_calibration(script):
     assert max(abs(w) for w in avatar.weights.values()) <= script.MAX_WEIGHT
     assert avatar.weights["cc embed morphs/embed_arm102"] > 1.0
     np.testing.assert_allclose(result[2], BASE)
-    # no slider of its own: Chest Height against Hip Length A brings it close
-    assert after["neck_head"] == pytest.approx(CALIBRATION["neck_head"], abs=0.2)
+    # no slider of its own: it gets what Chest Height can give without costing the torso
+    assert after["neck_head"] < 16.0
 
 
 def test_neck_is_traded_against_torso(script):
@@ -174,10 +174,11 @@ def test_neck_is_traded_against_torso(script):
             dim["uncertainty"] = {"torso": 0.0043, "neck_head": 0.0019}[dim["name"]]
     avatar = FakeAvatar()
     after = run_fit(script, avatar, data)[3]
-    # fitting the torso alone leaves the neck 1.8 cm long; Hip Length A runs out before both fit
-    assert avatar.weights["cc embed morphs/embed_torso4"] == pytest.approx(script.MAX_WEIGHT)
-    assert after["neck_head"] - wanted["neck_head"] < 1.1
-    assert after["torso"] - wanted["torso"] == pytest.approx(-1.1, abs=0.2)
+    # the torso, which places the shoulders, stays close; the neck gets what is cheap: fitting the
+    # torso alone would leave it 1.8 cm long, and Hip Length A stays short of its limit
+    assert after["torso"] == pytest.approx(wanted["torso"], abs=0.3)
+    assert after["neck_head"] - wanted["neck_head"] < 1.5
+    assert avatar.weights["cc embed morphs/embed_torso4"] < 0.8 * script.MAX_WEIGHT
     for name in DIMS[:4]:
         assert after[name] == pytest.approx(wanted[name], abs=0.1), name
 

@@ -42,6 +42,11 @@ SLIDERS = [
 
 STEP = 0.5               # weight change used to measure what a slider does
 RIDGE = 1e-3             # pull towards the current weights, against residuals in uncertainties
+# Hip Length A moves the torso a third as much as Chest Height and reshapes the hips, so it costs more.
+SLIDER_RIDGE = {"Hip Length A": 1.0}
+# A dimension no slider is for (neck and head) counts this much less: the torso sets where the
+# shoulders and so the hands are, the neck only where the head is.
+NO_SLIDER_UNCERTAINTY = 3.0
 REFINE_ABOVE_CM = 0.2
 MOVES_CM = 0.05          # per unit weight: a slider moving a length this much can fit it
 MIN_UNCERTAINTY_CM = 0.1
@@ -114,17 +119,16 @@ def measure(skeleton, targets):
                      for t in targets])
 
 
-def solve(jacobian, current, values, targets, uncertainties):
+def solve(jacobian, current, values, targets, uncertainties, ridges, anchor):
     """Slider weights within +-MAX_WEIGHT that bring ``values`` to ``targets``.
 
     ``jacobian`` is cm per unit weight, targets x sliders. Residuals count in uncertainties;
-    the ridge keeps sliders that are not needed near their ``current`` weight.
+    ``ridges`` (per slider) keep sliders that are not needed near their ``anchor`` weight.
     """
-    n = len(current)
     scale = 1.0 / uncertainties
-    ridge = np.sqrt(RIDGE) * np.eye(n)
+    ridge = np.diag(np.sqrt(ridges))
     a = np.vstack([jacobian * scale[:, None], ridge])
-    b = np.concatenate([(targets - values + jacobian @ current) * scale, ridge @ current])
+    b = np.concatenate([(targets - values + jacobian @ current) * scale, ridge @ anchor])
     return lsq_linear(a, b, bounds=(-MAX_WEIGHT, MAX_WEIGHT), method="bvls").x
 
 
@@ -178,10 +182,14 @@ def fit(avatar, targets, log):
               & np.array([t["name"] not in left_alone for t in targets]))
 
     goal = np.array([t["target"] for t in targets])
-    uncertainty = np.array([t["uncertainty"] for t in targets])
+    has_slider = {s[2] for s in sliders}
+    uncertainty = np.array([t["uncertainty"] * (1 if t["name"] in has_slider else NO_SLIDER_UNCERTAINTY)
+                            for t in targets])
+    ridges = np.array([SLIDER_RIDGE.get(s[0], RIDGE) for s in sliders])
 
     def step_towards(weights, values):
-        weights = solve(jacobian[fitted], weights, values[fitted], goal[fitted], uncertainty[fitted])
+        weights = solve(jacobian[fitted], weights, values[fitted], goal[fitted], uncertainty[fitted],
+                        ridges, start)
         apply(weights)
         return weights, measure(skeleton, targets)
 

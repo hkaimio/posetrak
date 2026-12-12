@@ -15,6 +15,7 @@ import h5py
 import click
 import numpy as np
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from dataclasses import dataclass, asdict
 from typing import Optional, Tuple, List
@@ -33,6 +34,7 @@ class CalibrationResult:
         model_type: Calibration model type ('standard' or 'fisheye')
         rejected_views: views left out of the solve because their corners fix no
             homography of the board (ChArUco only)
+        warning: why the result should not be trusted as it is; "" if nothing was found
     """
     error: float
     matrix: np.ndarray
@@ -41,6 +43,7 @@ class CalibrationResult:
     size: Tuple[int, int]
     model_type: str = 'standard'
     rejected_views: int = 0
+    warning: str = ""
 
     def to_dict(self) -> dict:
         """Convert to dictionary with lists instead of numpy arrays."""
@@ -348,6 +351,41 @@ def process_images_for_checkerboards(
     return checkerboards
 
 
+def _calibrate_pinhole(object_points, image_points, image_size, flags: int = 0):
+    """cv2.calibrateCamera from two starting values; the solve with the lower RMS wins.
+
+    From its own starting value alone OpenCV can stop in a local minimum: half of
+    a good 4K recording gave a focal length 14 % too long, at an RMS only 13 %
+    above the right one. The second start is a focal length of half the image width.
+
+    Returns (rms, K, dist, warning); the warning is set when the two solves
+    disagree by more than 1 % in focal length.
+    """
+    width, height = image_size
+    guess = np.array([[width / 2, 0, width / 2], [0, width / 2, height / 2], [0, 0, 1]], dtype=np.float64)
+
+    def solve(start):
+        rms, k, dist, _, _ = cv2.calibrateCamera(
+            object_points, image_points, image_size,
+            None if start is None else start.copy(), None,
+            flags=flags if start is None else flags | cv2.CALIB_USE_INTRINSIC_GUESS,
+        )
+        return rms, k, dist
+
+    # calibrateCamera releases the GIL, so the two solves run side by side.
+    with ThreadPoolExecutor(2) as pool:
+        solves = sorted(pool.map(solve, (None, guess)), key=lambda r: r[0])
+    (rms, k, dist), other = solves
+    warning = ""
+    if abs(other[1][0, 0] / k[0, 0] - 1) > 0.01:
+        warning = (
+            f"Two starting values gave focal lengths {k[0, 0]:.0f} px (RMS {rms:.3f}) and "
+            f"{other[1][0, 0]:.0f} px (RMS {other[0]:.3f}). The first was kept, but the views do not "
+            "pin the focal length down well: add views with the board tilted and at different distances."
+        )
+    return rms, k, dist, warning
+
+
 def calibrate_camera(
     image_points: List[np.ndarray],
     object_points: List[np.ndarray],
@@ -416,15 +454,11 @@ def calibrate_camera(
         # Store original mtx (not newcameramat!)
         original_mtx = mtx.copy()
         model_type = 'fisheye'
+        warning = ""
     else:
         # Standard pinhole calibration
-        ret, mtx, dist, rvecs, tvecs = cv2.calibrateCamera(
-            object_points,
-            image_points,
-            image_size,
-            None,
-            None,
-            flags=cv2.CALIB_RATIONAL_MODEL
+        ret, mtx, dist, warning = _calibrate_pinhole(
+            object_points, image_points, image_size, flags=cv2.CALIB_RATIONAL_MODEL
         )
 
         newcameramat, roi = cv2.getOptimalNewCameraMatrix(
@@ -445,13 +479,16 @@ def calibrate_camera(
         matrix_undistorted=newcameramat,
         distortion=dist,
         size=image_size,
-        model_type=model_type
+        model_type=model_type,
+        warning=warning,
     )
 
     undistort_maps = UndistortionMaps(mapx=mapx, mapy=mapy)
 
     log = log_fn or print
     log(f"Calibration done ({model_type}): RMS error = {ret:.3f} px")
+    if warning:
+        log(f"WARNING: {warning}")
 
     return calib_result, undistort_maps
 
@@ -940,9 +977,7 @@ def calibrate_camera_charuco(
     obj_pts = [p.reshape(-1, 1, 3).astype(np.float32) for p in object_points]
     img_pts = [p.reshape(-1, 1, 2).astype(np.float32) for p in image_points]
 
-    ret, K, dist, rvecs, tvecs = cv2.calibrateCamera(
-        obj_pts, img_pts, image_size, None, None
-    )
+    ret, K, dist, warning = _calibrate_pinhole(obj_pts, img_pts, image_size)
 
     K_new, _ = cv2.getOptimalNewCameraMatrix(K, dist, image_size, 0, image_size)
     mapx, mapy = cv2.initUndistortRectifyMap(K, dist, None, K_new, image_size, cv2.CV_32FC1)
@@ -955,8 +990,11 @@ def calibrate_camera_charuco(
         size=image_size,
         model_type="standard",
         rejected_views=rejected,
+        warning=warning,
     )
     log(f"ChArUco calibration done: RMS error = {ret:.3f} px")
+    if warning:
+        log(f"WARNING: {warning}")
     return result, UndistortionMaps(mapx=mapx, mapy=mapy)
 
 

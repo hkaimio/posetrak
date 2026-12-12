@@ -4,6 +4,7 @@
 
 """The Subject calibration window on a session of synthetic keypoints."""
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -12,13 +13,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
 from app.ui import content_panels
 from app.ui import subject_calibration_window as ui
 from posetrak.db.db import create_registry, open_registry, open_session
 from posetrak.db.manage_skeleton import seed_default_skeletons
 from posetrak.db.trial_sync import last_tracked_skeleton
+from posetrak.subject import export_dimensions
 from posetrak.subject.calibrations import accepted_calibration, calibration_in_use, set_trial_role
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cli"))
@@ -83,7 +85,7 @@ def test_measure_accept_and_reuse_in_a_second_session(app, tmp_path, monkeypatch
     assert "missing" in window._steps.item(0).text() and "not done" in window._steps.item(1).text()
     assert window._continue_btn.text() == "Go on with a warning"
     assert window._camera_table.item(0, 3).text().endswith(" px") and "calibration" not in window._keypoint_label.text()
-    assert not window._accept_btn.isEnabled() and window._use_box.count() == 0
+    assert not window._accept_btn.isEnabled() and not window._export_btn.isEnabled() and window._use_box.count() == 0
 
     window._measure_btn.click()
     _wait(app, window)
@@ -104,6 +106,12 @@ def test_measure_accept_and_reuse_in_a_second_session(app, tmp_path, monkeypatch
     cal = accepted_calibration(conn, person["id"])
     assert (person["default_skeleton_id"], person["default_calibration_id"]) == (cal["skeleton_id"], cal["id"])
     assert "accepted" in window._steps.item(1).text() and window._use_box.count() == 1
+    target = tmp_path / "ann.json"
+    asked = []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: asked.append(a[2]) or (str(target), ""))
+    assert window._export_btn.isEnabled()
+    window._export_btn.click()
+    assert asked == ["Ann.subject-dimensions.json"] and json.loads(target.read_text(encoding="utf-8"))["dimensions"]
 
     # A capture added later has no default; the calibration in use is offered for it.
     conn.execute("UPDATE capture_persons SET default_skeleton_id = NULL")
@@ -137,6 +145,9 @@ def test_measure_accept_and_reuse_in_a_second_session(app, tmp_path, monkeypatch
                         "WHERE kind = 'body'").fetchone()
     assert tuple(row) == (cal["id"], cal["skeleton_id"])
     assert other.execute("SELECT default_skeleton_id FROM capture_persons").fetchone()[0] == cal["skeleton_id"]
+    with pytest.raises(ValueError, match="another session"):
+        export_dimensions(other, registry, other.execute("SELECT id FROM subject_calibrations "
+                                                         "WHERE kind = 'body'").fetchone()[0])
     window.close()
 
 

@@ -210,3 +210,32 @@ def cmd_calibration_pose(obj, trial, subject, sequence_ref, skeleton_ref, exclud
     finally:
         session.close()
         registry.close()
+
+
+@subject_group.command("export-dimensions")
+@click.argument("ref", metavar="CALIBRATION|PERSON")
+@click.option("-o", "--output", "output", required=True, type=click.Path(dir_okay=False),
+              help="JSON file to write.")
+@click.pass_obj
+def cmd_export_dimensions(obj, ref, output):
+    """Write the dimensions file of an accepted body calibration.
+
+    CALIBRATION is a result id (prefix); PERSON is a person's name, giving their newest accepted body result.
+    """
+    from posetrak.subject import dimensions
+
+    if not obj.get("session"):
+        fail("--session / POSETRAK_SESSION_DB is required.")
+    session = open_session(Path(obj["session"]))
+    registry = open_registry(Path(obj["registry"]))
+    try:
+        try:
+            data = dimensions.export_dimensions(session, registry, dimensions.find_calibration(session, ref))
+            dimensions.write_dimensions(output, data)
+        except (OSError, ValueError) as exc:
+            fail(str(exc))
+        print_record({"output": str(output), "subject": data["subject"]["label"],
+                      "calibration_id": data["subject"]["calibration_id"]}, json_mode=obj.get("json_mode", False))
+    finally:
+        session.close()
+        registry.close()

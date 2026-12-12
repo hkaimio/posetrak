@@ -224,6 +224,20 @@ the arms down and points sideways in the rest pose, where it added 8 cm to the s
 instead of 36 cm). The upper-arm lengths keep the nominal offset, read from the default skeleton, so
 calibrating from an already calibrated skeleton gives the same lengths.
 
+A functional shoulder centre (`posetrak/subject/shoulder.py`) is fitted on every body calibration and
+stored beside the dimensions (`metrics_json.shoulder_fit`); `calibrate-body --shoulder-centre functional`
+also writes it into the skeleton (shoulder width, upper arms, arm keypoint offsets along the upper arm).
+It fits the clavicle chain: clavicle root fixed in the thorax frame at the `LeftShoulder` keypoint,
+shoulder joint on a sphere about it. With the root free as well, the clavicle length runs off to
+unbounded values: 10-15 mm of keypoint noise hides the 2-4 cm the shoulder rises with the arm. On one
+trial (60 s, arm raised 20-110 degrees) the chain gives a shoulder width of 34.6 cm, within 0.6 cm over
+15 s folds left out, against 36.5 cm from the keypoints. A fixed centre over the still-shoulder frames gives
+32.8 cm, and 30-36 cm on 15 s windows. It places the arm keypoint 2-3 cm *distal* of the joint and
+the upper arms at 32-33 cm, 5-6 cm longer than the keypoint conversion and out of proportion with the
+other dimensions. Tracking with it moved the wrist and knuckle errors at two claps by under 0.6 cm,
+left the hand rotation unchanged, and raised the arm keypoints' outlier share (forearm 1.8 to 2.9 %),
+so the keypoint centre stays the default.
+
 **No markerless bundle adjustment.** A fit of per-frame poses, bone lengths and per-keypoint offsets to the
 2D keypoints, with a Cauchy loss and priors on the offsets, recovers a synthetic skeleton within 2.3 mm,
 but not a real one. On a 53 s trial its joint lengths differ from the medians' by -14 to +57 mm, and

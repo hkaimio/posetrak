@@ -1310,6 +1310,10 @@ class CapturePanel(QWidget):
         cameras = QPushButton("Fix camera assignment\u2026")
         cameras.setToolTip("Fix which camera recorded each video (keeps the timing)")
         cameras.clicked.connect(self._open_reassign_cameras)
+        intrinsics = QPushButton("Set intrinsics…")
+        intrinsics.setToolTip("Choose the lens calibration of a camera's videos")
+        intrinsics.setEnabled(self._registry_conn is not None)
+        intrinsics.clicked.connect(self._open_set_intrinsics)
         sliders = QCheckBox("Show under each picture")
         sliders.setChecked(self._own_sliders())
         sliders.toggled.connect(self._set_own_sliders)
@@ -1321,7 +1325,7 @@ class CapturePanel(QWidget):
         grid.setColumnStretch(3, 1)
         grid.addWidget(self._config_row, 0, 0, 1, 2)
         entries = (("Manual timing:", manual), ("Timings and improvements:", row_of(details)),
-                   ("Camera of each video:", row_of(cameras)),
+                   ("Camera of each video:", row_of(cameras, intrinsics)),
                    ("One slider per camera:", row_of(sliders)))
         for index, (text, control) in enumerate(entries):
             row, column = 1 + index // 2, 2 * (index % 2)
@@ -1642,6 +1646,14 @@ class CapturePanel(QWidget):
     def _open_reassign_cameras(self) -> None:
         from app.ui.reassign_camera_dialog import ReassignCameraDialog
         dlg = ReassignCameraDialog(self._conn, self._capture_id, parent=self)
+        dlg.exec()
+        if dlg.changed:
+            self._refresh_state()
+            self.data_changed.emit()
+
+    def _open_set_intrinsics(self) -> None:
+        from app.ui.reassign_camera_dialog import SetIntrinsicsDialog
+        dlg = SetIntrinsicsDialog(self._conn, self._registry_conn, self._capture_id, parent=self)
         dlg.exec()
         if dlg.changed:
             self._refresh_state()

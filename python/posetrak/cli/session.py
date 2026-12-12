@@ -24,6 +24,7 @@ from posetrak.db.db import (
     open_session,
     resolve_id_prefix,
     seed_bundled_defaults,
+    set_capture_video_intrinsics,
     update_mocap_session,
 )
 from posetrak.db.import_extrinsics import import_extrinsics
@@ -664,6 +665,36 @@ def capture_add_video(
         conn.close()
 
     click.echo(f"capture_video_id: {video_id}")
+
+
+@capture_group.command("set-intrinsics")
+@click.argument("capture_id", metavar="CAPTURE")
+@click.argument("camera", metavar="CAMERA")
+@click.argument("calibration_id", metavar="CALIBRATION")
+@click.pass_obj
+def capture_set_intrinsics(obj: dict, capture_id: str, camera: str, calibration_id: str) -> None:
+    """Set the lens calibration of CAMERA's videos in CAPTURE.
+
+    CAMERA is a camera label or camera_instances.id; CALIBRATION is an
+    intrinsics_calibrations.id of the registry. Ids may be unique prefixes.
+    """
+    registry = _open_registry(obj)
+    conn = _open_session_required(obj)
+    try:
+        capture = _resolve(conn, "captures", capture_id)
+        row = conn.execute("SELECT id FROM camera_instances WHERE label = ?", (camera,)).fetchone()
+        camera_id = row[0] if row else _resolve(conn, "camera_instances", camera)
+        calibration = _resolve(registry, "intrinsics_calibrations", calibration_id)
+        try:
+            warnings = set_capture_video_intrinsics(conn, registry, capture, camera_id, calibration)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    finally:
+        conn.close()
+        registry.close()
+    click.echo(f"intrinsics_id: {calibration}")
+    for w in warnings:
+        click.echo(f"WARNING: {w}", err=True)
 
 
 @capture_group.command("reassign-camera")

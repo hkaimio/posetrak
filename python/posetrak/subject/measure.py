@@ -21,9 +21,11 @@ import numpy as np
 import yaml
 
 from posetrak.db.db import resolve_id_prefix
+from posetrak.db.scale_skeleton import _dump_yaml
 from posetrak.db.manage_skeleton import copy_skeleton, import_skeleton_str
 from posetrak.markers.placements import base_of
 from posetrak.subject import body as bc
+from posetrak.subject import hands as hd
 from posetrak.subject.calibrations import accepted_calibration, add_result
 from posetrak.subject.check import pose_sequence
 from posetrak.subject.pose import CalibrationPose, fit_pose, store_pose_run
@@ -135,6 +137,7 @@ class Measurement:
     dimensions: list[dict]  # bc.dimension_rows
     keypoints: list[dict]  # bc.keypoint_rows
     seconds: float
+    hands: dict  # hd.measure_hands
 
 
 def measure_body(conn: sqlite3.Connection, registry: sqlite3.Connection, subject: Subject,
@@ -160,7 +163,9 @@ def measure_body(conn: sqlite3.Connection, registry: sqlite3.Connection, subject
         {n: v * 1000 for n, v in cal.model.rest_keypoint_lengths(ones).items()},
         bc.dimension_rows(cal, cal.model.joint_lengths(ones), bc.skeleton_lengths(root)),
         bc.keypoint_rows(cal),
-        time.perf_counter() - started)
+        time.perf_counter() - started,
+        hd.measure_hands(conn, subject.sequence_id, subject.sequence_person, subject.cameras,
+                         subject.t0, subject.t1))
 
 
 def accept_measurement(session: sqlite3.Connection, registry: sqlite3.Connection, m: Measurement,
@@ -169,6 +174,10 @@ def accept_measurement(session: sqlite3.Connection, registry: sqlite3.Connection
     subject = m.subject
     label = name or f"{subject.person_name} body {subject.trial_name}"
     out_yaml = bc.calibrated_skeleton(m.skeleton, m.calibration.model, m.calibration.scales, label)
+    if m.hands:
+        doc = yaml.safe_load(out_yaml)
+        hd.scale_hands(doc, m.hands)
+        out_yaml = _dump_yaml(doc)
     # The new skeleton's parent is the base, in both databases.
     copy_skeleton_chain(session, registry, m.base_id)
     copy_skeleton_chain(registry, session, m.base_id)
@@ -184,7 +193,7 @@ def accept_measurement(session: sqlite3.Connection, registry: sqlite3.Connection
     cid = add_result(session, subject.person_id, subject.trial_id, "body",
                      method={**subject.method(), "method": "median", "base_skeleton_id": m.base_id, "up": up,
                              "up_from": "floor" if subject.floor_z else "person", **(method or {})},
-                     metrics={"dimensions": m.dimensions}, skeleton_id=skeleton_id,
+                     metrics={"dimensions": m.dimensions, "hands": m.hands}, skeleton_id=skeleton_id,
                      pose_detection_run_id=subject.detection_run_id, accepted_at=_now() if accept else None)
     bc.store_keypoint_models(session, cid, m.calibration.keypoints)
     return skeleton_id, cid

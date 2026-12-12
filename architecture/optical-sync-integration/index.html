@@ -1,0 +1,3682 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Video-based multi-camera skeletal motion capture">
+      
+      
+      
+        <link rel="canonical" href="https://hkaimio.github.io/posetrak/architecture/optical-sync-integration/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Optical synchronization integration - Posetrak</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/video-embed.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Optical synchronization integration - Posetrak">
+  <meta property="og:description" content="Video-based multi-camera skeletal motion capture">
+  <meta property="og:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+  <meta property="og:url" content="https://hkaimio.github.io/posetrak/architecture/optical-sync-integration/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Optical synchronization integration - Posetrak">
+  <meta name="twitter:description" content="Video-based multi-camera skeletal motion capture">
+  <meta name="twitter:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#optical-synchronization-integration" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Posetrak" class="md-header__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Posetrak
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Optical synchronization integration
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Posetrak" class="md-nav__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    Posetrak
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tutorial1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial: tracking a capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/first-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/camera-intrinsics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Camera intrinsics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/extrinsics-calibration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extrinsics calibration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/synchronizing-videos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synchronizing videos
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/segmentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmenting multi-person scenes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/pose-models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pose models and licences
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/analyzing-poses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Analyzing poses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tracking-troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tracking & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/calibrating-a-subject/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibrating a subject
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/marker-based-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Marker-based capture (command line)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/dot-assignment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dot assignment (learn and score ranges)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/retargeting-blender/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retargeting to Blender
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cpp-tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    C++ tracker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../data-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../algorithms/ukf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UKF algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../skeleton-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skeleton format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../state-vector-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State vector format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sync-metadata-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync metadata format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/hkaimio/posetrak/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#problem-and-decisions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Problem and decisions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#data-flow-and-file-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data flow and file access
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#glossary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Glossary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consumer-interface" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consumer interface
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Consumer interface">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#configuration-and-job-binding" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration and job binding
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors-selection-and-support" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors, selection and support
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#worked-consumer-loops" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Worked consumer loops
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#storage-inventory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Storage inventory
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Storage inventory">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#timing-identity-evidence-and-manual-anchors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Timing identity, evidence and manual anchors
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#other-numerical-consumer-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other numerical-consumer tables
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#data-transfer-and-identity-maintenance-inventory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data-transfer and identity-maintenance inventory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stored-content-and-bindings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stored content and bindings
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consumer-compatibility" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consumer compatibility
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Consumer compatibility">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#explicit-legacy-only-consumers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Explicit legacy-only consumers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dispatching-readers-and-policy-aware-native-readers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dispatching readers and policy-aware native readers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#trial-transfer-and-camera-reassignment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trial transfer and camera reassignment
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#legacy-json-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Legacy JSON boundaries
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lifecycle-and-database-independence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lifecycle and database independence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#multi-chapter-recordings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multi-chapter recordings
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reader-loading-and-memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reader loading and memory
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reader loading and memory">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bounded-windows-and-memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bounded windows and memory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#verification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verification
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#repository-admission-and-portable-trial-design" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repository admission and portable trial design
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Repository admission and portable trial design">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#repository-and-format-admission" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repository and format admission
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#raw-anchor-bypass-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Raw-anchor bypass gate
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#portable-trial-dependency-closure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Portable trial dependency closure
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#storage-consolidation-choice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Storage consolidation choice
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#database-only-transfer-fixture-and-comparison" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Database-only transfer fixture and comparison
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#single-file-marker-pipeline-readiness-and-implementation-design" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Single-file marker pipeline: readiness and implementation design
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Single-file marker pipeline: readiness and implementation design">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#real-recording-gate-prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Real-recording gate prerequisites
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#frame-identity-boundaries-and-proposed-ownership" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Frame-identity boundaries and proposed ownership
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deterministic-three-video-fixture" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deterministic three-video fixture
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-order-and-gates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery order and gates
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#native-decode-performance-proposal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native decode performance proposal
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#proposed-virtual-chapter-recordings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Proposed virtual chapter recordings
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/hkaimio/posetrak/edit/main/docs/architecture/optical-sync-integration.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="optical-synchronization-integration">Optical synchronization integration<a class="headerlink" href="#optical-synchronization-integration" title="Permanent link">&para;</a></h1>
+<h2 id="problem-and-decisions">Problem and decisions<a class="headerlink" href="#problem-and-decisions" title="Permanent link">&para;</a></h2>
+<p>Independent cameras need a common timeline before their observations can be
+combined. A list of frame/time anchors can describe an offset and a rate, but it
+cannot identify which decoded image an integer names, distinguish measured timing
+from interpolation, or say that an occlusion or clock reset makes an interval
+unusable. Treating a missing anchor as permission to use FPS can therefore produce
+plausible timestamps for the wrong images or unsupported periods.</p>
+<p>A <strong>policy configuration</strong> stores frame identity, a clock mapping, its evidence,
+permitted support and uncertainty together. Its counterpart, a <strong>legacy-anchor
+configuration</strong>, retains the existing anchor/FPS interpretation. Consumers declare
+which format they understand; a policy configuration is never converted to an
+empty list of anchors. Synchronization establishes a common relative time origin;
+it does not require UTC or a calibrated absolute shutter time.</p>
+<p>The tracker assigns one time to all observations from one camera frame. For
+optical timing, that time represents the beacon's effective image response. The
+tracker propagates and updates one state per frame, so per-pixel times would need
+a different state-propagation and relative-measurement model. Unknown sensor-row
+offsets, exposure-centre offsets and optical response delays remain unknown;
+clock-fit covariance alone is not total physical synchronization uncertainty.</p>
+<p>The session database contains the timing configuration, frame identities,
+producer registrations, observations, edits, calibration and tracking inputs.
+Numerical consumers can operate after videos and analysis caches have gone away.
+It does not contain a complete copy of every video image: decoding, detection,
+scrubbing and image-based editing require retained media. Stored crops can cover
+some views, but do not establish a complete video archive.</p>
+<p>Posetrak owns the generic clock contract, persistence and frame identities. The
+optional sync-device decoder supplies optical measurements and qualification
+evidence. Posetrak owns result conversion at its import boundary.
+The <a href="../policy-time-maps/">policy API</a> describes the typed queries and their
+JSON boundary. <a href="../../sync-metadata-format/">Legacy sync JSON</a> and the
+<a href="../../user-guide/synchronizing-videos/">video synchronization guide</a> describe the
+anchor-based workflows; their FPS fallback is not a policy-timing rule.</p>
+<h2 id="data-flow-and-file-access">Data flow and file access<a class="headerlink" href="#data-flow-and-file-access" title="Permanent link">&para;</a></h2>
+<pre class="mermaid"><code>flowchart TB
+  C[Camera capture] --&gt; V[Retained chapter files]
+  V --&gt; I[Ingestion: import calibration, hash, decode, build frame ledger]
+  X[Registry and calibration or geometry inputs] --&gt; I
+  I --&gt; A[Shared marker observations and optional optical analysis]
+  A --&gt; R[Neutral optical result: temporary JSON or in-memory data]
+  R --&gt; P[Posetrak validation and clock compilation]
+  I --&gt; DB[(Self-contained session database)]
+  P --&gt; DB
+  DB --&gt; D[Detection and finalisation: image-ingestion work]
+  V --&gt; D
+  D --&gt; DB
+  DB --&gt; T[Tracking and numerical analysis: database only]
+  T --&gt; DB
+  DB --&gt; G[GUI: metadata, timing, observations and 3D results]
+  DB --&gt; Q[GUI: image review, scrubbing and keypoint editing]
+  V --&gt; Q
+  Q --&gt; DB</code></pre>
+<table>
+<thead>
+<tr>
+<th>Activity</th>
+<th>External inputs</th>
+<th>Persisted result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Capture and collection</td>
+<td>Camera files and camera-control connections</td>
+<td>Video locators, collection/provenance records</td>
+</tr>
+<tr>
+<td>Timing ingestion</td>
+<td>Video bytes, optional decoder/profile and transient analysis/index/intensity files</td>
+<td>Verified frame ledgers, translations, clock models, support, policy and reference evidence</td>
+</tr>
+<tr>
+<td>Detection, re-detection and finalisation</td>
+<td>Video images and detector resources; stored frame bindings and calibration</td>
+<td>New detection run, observation sequence and producer registration</td>
+</tr>
+<tr>
+<td>Numerical tracking/retracking</td>
+<td>Session DB; application executable and libraries</td>
+<td>Tracking configuration bindings, numerical results and diagnostics in DB</td>
+</tr>
+<tr>
+<td>Metadata/3D result GUI</td>
+<td>Session DB</td>
+<td>Optional selection/annotation changes</td>
+</tr>
+<tr>
+<td>Image review/editing</td>
+<td>Session DB and accessible matching media; optional stored crops</td>
+<td>Edit overlays and review decisions in DB</td>
+</tr>
+</tbody>
+</table>
+<p>Detection is image-ingestion work even when launched after the timing import.
+Reading or displaying an image does not make numerical tracking depend on a media
+path. New detection attempts are new runs; edits have their own stored overlays.</p>
+<h2 id="glossary">Glossary<a class="headerlink" href="#glossary" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ledger</td>
+<td>Immutable enumeration of a video's decoded presentation frames, with native timestamp, continuity domain and source identity.</td>
+<td>Ordinal 12 has PTS 1250 with time base 1/1000, in segment 0.</td>
+</tr>
+<tr>
+<td>Index space</td>
+<td>A producer's rule for numbering frames, identified independently of image coordinates.</td>
+<td>The canonical ledger digest, or a qualified foreign-decoder translation ID.</td>
+</tr>
+<tr>
+<td>PTS segment</td>
+<td>A continuity domain for presentation timestamps; resets separate domains.</td>
+<td>Frames before a timestamp reset are segment 0; frames after it are segment 1.</td>
+</tr>
+<tr>
+<td>Support</td>
+<td>Whether a model-backed frame time is observed, predicted or unqualified. Unqualified still has a candidate time; no interval means no candidate clock.</td>
+<td>Ordinary tracking retains an unqualified time with its label; strict consumers filter it.</td>
+</tr>
+<tr>
+<td>Frame reference</td>
+<td>The physical or operational event the reported frame time estimates.</td>
+<td>Beacon-effective response at a specified image location, rather than every pixel's exposure centre.</td>
+</tr>
+<tr>
+<td>Qualification</td>
+<td>Evidence and limits allowing a particular timing claim or operation.</td>
+<td>An identified gap profile allows interpolation up to a specified duration.</td>
+</tr>
+<tr>
+<td>Clock model</td>
+<td>A mapping from native PTS seconds to shared seconds within a continuity domain, with parameter uncertainty.</td>
+<td><code>shared_s = rate * native_pts_s + offset_s</code>.</td>
+</tr>
+<tr>
+<td>Optical bank</td>
+<td>One physical LED strip on a wand face, containing its fine and coarse timing emitters.</td>
+<td>One 14-LED strip: 12 fine-sequence emitters and two coarse emitters; the signal can be replicated on other faces.</td>
+</tr>
+<tr>
+<td>Producer</td>
+<td>The decoder/detector/importer that assigned frame numbers to stored measurements.</td>
+<td>A native decoder or a separately verified decoder with missing prefix frames.</td>
+</tr>
+</tbody>
+</table>
+<p>An ordinal is an identity, not a timestamp. Image rotation, crop and undistortion
+are separate coordinate transforms; proving frame identity does not prove that a
+keypoint is expressed in the calibration's pixel coordinates.</p>
+<h2 id="consumer-interface">Consumer interface<a class="headerlink" href="#consumer-interface" title="Permanent link">&para;</a></h2>
+<p>Python and C++ use immutable clocks, explicit producer bindings and returned
+timing reports. The Python entry point reads body labels. Native tracker readers
+share one context for labels, dots, keypoint candidates and keypoint choice.
+Legacy-only consumers use the repository admission helper.</p>
+<h3 id="configuration-and-job-binding">Configuration and job binding<a class="headerlink" href="#configuration-and-job-binding" title="Permanent link">&para;</a></h3>
+<p>The configuration repository returns an explicit legacy/policy variant
+from <code>load(config_id, requirements)</code>. Thin
+<code>load_legacy(config_id)</code> and <code>load_policy(config_id)</code> helpers select the required
+alternative and raise <code>UnsupportedSyncFormat</code> for a mismatch. Legacy-only consumers
+call <code>load_legacy</code>: it is the single rejection point replacing scattered admission
+guards. The legacy adapter retains anchor/FPS semantics and unknown physical quality.</p>
+<p>A <code>ProducerBinding</code> identifies verified producer numbering and provenance; a bare
+index-space string is not proof. A multi-camera job context loads one immutable
+configuration snapshot, validates its producer bindings and checks the common epoch
+and reference <strong>once</strong>. Its bound video clocks share that snapshot rather than
+reloading complete ledgers or repeating cross-camera compatibility checks.</p>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Fields / contract</th>
+<th>Python</th>
+<th>C++</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FrameAddress</code></td>
+<td><code>video_id</code>, <code>ordinal</code>, <code>index_space_id</code>, optional <code>pts</code>, <code>time_base</code>, <code>pts_segment</code></td>
+<td>Implemented frozen/slotted value</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>NativeFrame</code></td>
+<td><code>ordinal</code>, exact integer <code>pts</code>, rational-string <code>time_base</code>, <code>pts_segment</code></td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>FrameLedger</code></td>
+<td><code>id</code>, <code>source_sha256</code>, <code>decoder</code>, <code>stream_index</code>, <code>transform_id</code>, tuple <code>frames</code>, tuple <code>translations</code></td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>IndexSpace</code></td>
+<td><code>id</code>, <code>source_sha256</code>, <code>decoder</code>, tuple <code>rows</code>; each translation row adds <code>canonical_ordinal</code> to native identity</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>EmissionEpoch</code></td>
+<td>Emission group, run, shift seconds and epoch identity; parsed at the boundary</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>TimeReference</code></td>
+<td><code>id</code>, <code>kind</code>, typed <code>epoch</code>, optional tuple <code>location</code>, <code>calibration_status</code>, opaque <code>wire_json</code></td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>TimingUncertainty</code></td>
+<td>optional tuple covariance, <code>reference_pts_s</code>, <code>systematic_status</code>, opaque <code>wire_json</code>, optional <code>evaluated_clock_variance_s2</code>, <code>evaluated</code>, optional <code>readout_spread_s</code></td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>ClockModel</code></td>
+<td><code>id</code>, <code>pts_segment</code>, <code>rate</code>, <code>offset_s</code>, enum <code>source_kind</code>, typed <code>reference</code>, <code>uncertainty</code>, optional <code>temporal_calibration</code>, opaque <code>wire_json</code></td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>SupportInterval</code></td>
+<td><code>first_frame</code>, <code>end_frame</code>, optional <code>model_id</code>, enum <code>support</code>, <code>evidence</code>, typed <code>reason</code>, optional <code>qualification</code>, opaque <code>wire_json</code></td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>TimeEstimate</code></td>
+<td><code>usable</code>, typed <code>reason</code>, optional typed <code>frame_address</code>, optional <code>producer_ordinal</code>, accepted/candidate seconds, optional tuple integration interval/location, reference/support/evidence/calibration/model/policy/qualification identities, typed uncertainty, optional selection offset</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>Policy</code></td>
+<td><code>id</code>, existing boolean flags, opaque <code>wire_json</code> retaining supplied fields</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>ImageLocation</code></td>
+<td><code>u</code>, <code>v</code>, coordinate domain, transform ID, optional tuple footprint</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>TimingReason</code></td>
+<td><code>wire_reason</code>, derived enum code; custom unsupported reasons round-trip unchanged</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>ReasonCode</code>, <code>SupportKind</code>, <code>SourceKind</code>, <code>SelectionMode</code></td>
+<td>Enumerated reason/support/source/selection conventions</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>SyncConfig</code></td>
+<td>Legacy/policy variant with configuration identity and capabilities</td>
+<td>Implemented repository dispatch</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>LegacyConfig</code></td>
+<td>config_id, capture_id, immutable anchors and per-video FPS; legacy table factory</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>PolicyConfig</code></td>
+<td>config_id, capture_id, immutable configuration snapshot and worker clock factory</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>ConsumerRequirements</code></td>
+<td>Supported <code>capabilities</code>, optional <code>reference_kind</code>, <code>reference_id</code>, <code>epoch_id</code>; repository-format admission remains separate</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>ProducerBinding</code></td>
+<td>Video/camera, producer space and canonical ledger IDs, owner kind/ID, transform and immutable verification provenance</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>SyncJobContext</code></td>
+<td>Configuration ID/snapshot, producer set, epoch and reference requirements; checked once by <code>build</code></td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>BoundFrameClock</code></td>
+<td>Verified producer and worker evaluator sharing the job snapshot</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>FrameSupportRange</code></td>
+<td>Canonical half-open bounds, domain, support, usability/reason, optional sampled-time bounds/reference</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>TimingReport</code></td>
+<td><code>sequence_id</code>, <code>reader</code>, <code>input_frames</code>, <code>kept_frames</code>, <code>outside_window_frames</code>, frozen <code>counts</code>, bounded <code>estimate_samples</code>, <code>samples_truncated</code></td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>ObservationQuery</code></td>
+<td>Sequence, mutually exclusive person/subject selector, source set (Python) or source selector (C++), optional half-open shared window</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>SharedTimeWindow</code></td>
+<td><code>start_s</code>, <code>end_s</code>; half-open interval</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td><code>TimingCount</code>, <code>TimingSample</code></td>
+<td>Camera/video/reason/frame count; bounded video/producer-ordinal/estimate sample</td>
+<td>Implemented</td>
+<td>Implemented</td>
+</tr>
+<tr>
+<td>Reader result</td>
+<td>Python <code>ObservationReadResult</code>: raw body frames, image-domain flag and report. Native <code>TimedReadResult&lt;Payload&gt;</code>: existing tracker payload and immutable report</td>
+<td>Implemented for body source</td>
+<td>Implemented for four readers</td>
+</tr>
+<tr>
+<td><code>TimedFrameStream</code>, <code>TimedFrameChunk</code></td>
+<td>Bounded delivery, ordered merge and completion reports</td>
+<td>Proposed, deferred</td>
+<td>Proposed, deferred</td>
+</tr>
+</tbody>
+</table>
+<p>Python values are frozen slotted dataclasses with tuples or other immutable values;
+no mutable dict/list is retained in a query result. Read-only field access supports
+metadata callers migrating from wire dictionaries. Unused extensible metadata and
+provenance are opaque canonical JSON strings, thawed only for explicit boundary
+serialization. The small original model/reference/interval records retain opaque
+wire text to preserve optional fields; the native frame graph is stored as typed
+values, not a retained multi-camera JSON object. No recursively tagged metadata
+hierarchy is introduced.</p>
+<p>The private <code>ParsedTimeMap(metadata_json, policy, videos)</code> owns immutable
+<code>VideoTiming(video_id, camera_id, mode_id, ledger, models, intervals,
+coordinate_transforms, metadata_json)</code> values. <code>ReadoutCalibration</code> carries only
+the ID/status/mode/transform, row/column seconds per pixel, integration/exposure
+verification flags and optional correction/exposure seconds used by the clock.
+<code>Qualification</code> carries ID/status and the gap/anchor/prediction limits used by
+support queries. Coordinate transforms retain the ID/domain and immutable matrix.
+These auxiliary values serve existing clock queries rather than new wire formats.</p>
+<p><code>TimeMap(document)</code> validates native identity, support, covariance and mapped
+representability while constructing this snapshot. Finite affine parameters that
+collapse successive supported frame times, including an offset of <code>1e16</code>, raise
+<code>SyncLoadError(code="numeric_precision", path=...)</code> at parse. Exact rational native
+ordering is checked before conversion. Unknown variance remains unknown. The
+existing digest bytes and native time-base spelling are preserved.</p>
+<p>Python clock API:</p>
+<div class="highlight"><pre><span></span><code><span class="n">clock</span> <span class="o">=</span> <span class="n">TimeMap</span><span class="p">(</span><span class="n">document</span><span class="p">)</span>                  <span class="c1"># wire input and typed validation</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">videos</span>                             <span class="c1"># immutable typed metadata view</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">policy</span>                             <span class="c1"># immutable Policy</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">time_for_frame</span><span class="p">(</span><span class="n">address</span><span class="p">,</span> <span class="n">policy</span><span class="o">=</span><span class="n">typed_policy</span><span class="p">)</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">time_for_observation</span><span class="p">(</span><span class="n">address</span><span class="p">,</span> <span class="n">location</span><span class="p">,</span> <span class="n">policy</span><span class="o">=</span><span class="n">typed_policy</span><span class="p">)</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">frame_at_time</span><span class="p">(</span><span class="n">video_id</span><span class="p">,</span> <span class="n">seconds</span><span class="p">,</span> <span class="n">selection</span><span class="o">=</span><span class="n">SelectionMode</span><span class="o">.</span><span class="n">NEAREST</span><span class="p">)</span>
+<span class="n">wire_document</span> <span class="o">=</span> <span class="n">clock</span><span class="o">.</span><span class="n">document</span>            <span class="c1"># explicit serialization boundary</span>
+<span class="n">wire_result</span> <span class="o">=</span> <span class="n">estimate</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>          <span class="c1"># existing golden wire fields</span>
+</code></pre></div>
+<p>Compatibility policy dictionaries are normalized at the wire boundary; job loops
+use the typed policy. The worker-owned <code>TimeMap</code> evaluator retains a bounded inverse
+cache, separate from the immutable snapshot. Cross-worker inverse use is rejected;
+<code>TimeMap.from_snapshot(snapshot)</code> binds a fresh evaluator without reparsing. Query
+results and ordinary metadata access construct no JSON. Serialization remains
+explicit, including in golden-fixture IO and compatibility camera archives.</p>
+<p>Python job and labelled-reader API:</p>
+<div class="highlight"><pre><span></span><code><span class="n">SyncJobContext</span><span class="o">.</span><span class="n">build</span><span class="p">(</span><span class="n">timeline</span><span class="p">:</span> <span class="n">TimeMap</span><span class="p">,</span> <span class="n">producers</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ProducerBinding</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+                     <span class="o">*</span><span class="p">,</span> <span class="n">config_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+                     <span class="n">requirements</span><span class="p">:</span> <span class="n">ConsumerRequirements</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SyncJobContext</span>
+<span class="n">job</span><span class="o">.</span><span class="n">bind_video</span><span class="p">(</span><span class="n">video_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">BoundFrameClock</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">time_for_frame</span><span class="p">(</span><span class="n">producer_ordinal</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">TimeEstimate</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">time_for_observation</span><span class="p">(</span><span class="n">producer_ordinal</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">location</span><span class="p">:</span> <span class="n">ImageLocation</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">TimeEstimate</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">frame_at_time</span><span class="p">(</span><span class="n">shared_seconds</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">selection</span><span class="p">:</span> <span class="n">SelectionMode</span> <span class="o">=</span> <span class="n">SelectionMode</span><span class="o">.</span><span class="n">NEAREST</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">TimeEstimate</span>
+<span class="n">clock</span><span class="o">.</span><span class="n">support_intervals</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">FrameSupportRange</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
+
+<span class="n">build_sync_job</span><span class="p">(</span><span class="n">connection</span><span class="p">,</span> <span class="n">sequence_id</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">video_ids</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">requirements</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SyncJobContext</span>
+<span class="n">read_labelled_observations</span><span class="p">(</span><span class="n">connection</span><span class="p">,</span> <span class="n">query</span><span class="p">:</span> <span class="n">ObservationQuery</span><span class="p">,</span> <span class="n">job</span><span class="p">:</span> <span class="n">SyncJobContext</span><span class="p">,</span>
+                          <span class="o">*</span><span class="p">,</span> <span class="n">sample_limit</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ObservationReadResult</span>
+</code></pre></div>
+<p><code>build_sync_job</code> uses the existing DB loader once, reads verified producer
+registrations and builds the job before a reader starts. All bound clocks share
+its immutable snapshot. Binding an already selected video does not repeat epoch,
+reference or source checks. Common-reference comparison considers usable support;
+a selected camera with entirely unusable support retains explicit unusable outcomes.
+Emission epoch data is parsed with each reference. Job construction compares typed values without reparsing model, reference or provenance wire JSON.
+Optional declared emission epoch/run/shift metadata is checked together with the
+physical reference identity. No UTC origin is inferred.</p>
+<p><code>read_labelled_observations</code> accepts the <code>body</code> source only. It resolves a person
+index or its existing sequence subject assignment, maps each frame using the bound
+producer clock, applies the shared window after lookup, and returns frames sorted
+by mapped time. Stored timestamps and reported FPS are not timing inputs. Geometry
+and observation edits are outside this raw labelled-source entry point; no
+DataFrame or guarded visualization-loader migration is implied. The result retains
+whether source pixels are already undistorted. Unsupported frames produce counts
+and optional bounded samples. All-rejected input returns an empty payload with its
+report. <code>ObservationReadError</code> retains a partial report when a malformed payload
+prevents completion. Nothing writes a timing summary to stderr in this entry point.</p>
+<p>The repository is implemented; chunked delivery remains proposed. Legacy-only
+consumers call load_legacy with their consumer name; manual timing meanings are unchanged.</p>
+<p>Native clock API:</p>
+<div class="highlight"><pre><span></span><code><span class="n">TimeMap</span><span class="w"> </span><span class="nf">clock</span><span class="p">(</span><span class="n">wire_document</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">address</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">clock</span><span class="p">.</span><span class="n">canonical_address</span><span class="p">(</span><span class="n">video_id</span><span class="p">,</span><span class="w"> </span><span class="n">native_ordinal</span><span class="p">);</span>
+<span class="n">TimeEstimate</span><span class="w"> </span><span class="n">estimate</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">clock</span><span class="p">.</span><span class="n">estimate_frame</span><span class="p">(</span><span class="n">address</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">pixel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">clock</span><span class="p">.</span><span class="n">estimate_observation</span><span class="p">(</span><span class="n">address</span><span class="p">,</span><span class="w"> </span><span class="n">typed_location</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">selected</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">clock</span><span class="p">.</span><span class="n">estimate_at_time</span><span class="p">(</span><span class="n">video_id</span><span class="p">,</span><span class="w"> </span><span class="n">shared_seconds</span><span class="p">,</span><span class="w"> </span><span class="n">SelectionMode</span><span class="o">::</span><span class="n">Nearest</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">fields</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">estimate</span><span class="p">.</span><span class="n">value</span><span class="p">();</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">wire_result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">to_wire</span><span class="p">(</span><span class="n">estimate</span><span class="p">);</span><span class="w">       </span><span class="c1">// explicit serialization boundary</span>
+</code></pre></div>
+<p>Native published values own <code>shared_ptr&lt;const Data&gt;</code> with const accessors. A
+handle can be replaced without mutating its copies; nested frames, covariance and
+coordinates have no mutable access through a published value. Native frames cache
+validated rational components and native seconds. The immutable snapshot contains
+no JSON frame graph. The <code>TimeMap</code> facade owns bounded inverse scratch for one
+worker and rejects cross-worker inverse calls; rebinding a snapshot creates a new
+evaluator without validation or ledger parsing. The old JSON query names are
+compatibility serializers, not the typed clock entry points.</p>
+<p>Camera setup loads and shares the typed snapshot. For policy timing,
+<code>SessionReader::build_sync_job(sequence_id, cameras, requirements)</code> checks the
+sequence/configuration and selected video registrations, then calls
+<code>SyncJobContext::build(TimeMap const&amp;, std::vector&lt;ProducerBinding&gt;, ConsumerRequirements)</code>.
+Legacy configurations return a null context. No map is reconstructed during
+job binding. <code>job.bind_video(video_id)</code> creates a worker-owned <code>BoundFrameClock</code>
+with typed frame, pixel and inverse queries. <code>support_intervals()</code> returns
+immutable range values in a vector owned by the caller.</p>
+<p>The four native <code>read_*</code> methods take <code>ObservationQuery const&amp;</code>, the job pointer
+and the camera map. Labelled, keypoint-candidate and keypoint-choice reads also
+take a skeleton; labelled reads accept <code>LabelledReadOptions</code>, and
+keypoint-candidate reads accept a confidence threshold. All four accept a
+rejection sample limit and return <code>TimedReadResult&lt;Payload&gt;</code>. The labelled
+selector keeps the existing source overlays; <code>Body</code> selects only the body layer.
+The dots selector is scene-wide and rejects person or subject selectors.</p>
+<p><code>SyncConfigRepository</code> (including its legacy/policy variant and format admission),
+<code>TimedFrameStream</code> and <code>TimedFrameChunk</code> remain proposed.</p>
+<h3 id="errors-selection-and-support">Errors, selection and support<a class="headerlink" href="#errors-selection-and-support" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Outcome</th>
+<th>Representation</th>
+<th>Consumer action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Configuration has an unsupported/wrong format</td>
+<td><code>UnsupportedSyncFormat</code> from both repository loaders, preserving named legacy-consumer refusals.</td>
+<td>Refuse that consumer/configuration combination.</td>
+</tr>
+<tr>
+<td>Missing/corrupt stored policy, invalid schema or unsupported required capability</td>
+<td>Exception <code>SyncLoadError</code>, with code and path, in both languages.</td>
+<td>Report a configuration load failure; do not substitute anchors/FPS.</td>
+</tr>
+<tr>
+<td>Unverified producer, wrong video/ledger/owner or transform binding</td>
+<td><code>ProducerBindingError</code> in Python and C++.</td>
+<td>Stop the job and obtain a verified producer registration.</td>
+</tr>
+<tr>
+<td>Incompatible common epoch/reference across the selected cameras</td>
+<td><code>SyncReferenceError</code> at context construction in Python and C++.</td>
+<td>Refuse fusion of that camera set.</td>
+</tr>
+<tr>
+<td>Valid input has unsupported, contradictory or forbidden predicted time</td>
+<td>Returned <code>TimeEstimate(usable=false, reason=...)</code>.</td>
+<td>Skip the measurement; the reader records it in <code>TimingReport</code>.</td>
+</tr>
+<tr>
+<td>Diagnostic pixel query lacks compatible temporal calibration/coordinates</td>
+<td>Returned unusable <code>TimeEstimate</code>, preserving its reason and uncertainty.</td>
+<td>Retain the diagnostic outcome; frame-reference queries remain independent.</td>
+</tr>
+</tbody>
+</table>
+<p><code>usable=true</code> guarantees a finite accepted <code>time_s</code>. A candidate time on a rejected
+estimate is diagnostic only. Forward ordinals belong to the bound producer.
+Inverse queries return the canonical address and, if that frame is represented in
+the bound producer's space, its <code>producer_ordinal</code>; otherwise that optional ordinal
+is absent. Canonical timing can be usable even when the producer did not retain
+that frame. Image consumers decode with the canonical source, never reinterpret a
+canonical ordinal as a foreign decoder's index. Nearest ties choose the earlier
+frame; at-or-before selection is explicit. Selection does not fill support holes.</p>
+<p><code>support_intervals()</code> exposes both usable and unusable ranges with reasons so a
+scrubber can draw gaps. Its ranges use canonical ordinals and identify the PTS
+segment. Shared-time bounds are the closed envelope of retained sample times
+and are absent without a valid mapping. Canonical ordinal ranges are half-open.
+The bounds describe samples, not exposure intervals. Returned range values own
+their data.</p>
+<h3 id="worked-consumer-loops">Worked consumer loops<a class="headerlink" href="#worked-consumer-loops" title="Permanent link">&para;</a></h3>
+<p>The Python body-label reader uses one job context across the selected camera set.
+It materializes its result; it is not a chunked-stream or pipeline integration.</p>
+<div class="highlight"><pre><span></span><code><span class="n">job</span> <span class="o">=</span> <span class="n">build_sync_job</span><span class="p">(</span><span class="n">connection</span><span class="p">,</span> <span class="n">sequence_id</span><span class="p">,</span> <span class="n">video_ids</span><span class="o">=</span><span class="n">video_ids</span><span class="p">,</span>
+                     <span class="n">requirements</span><span class="o">=</span><span class="n">tracking_requirements</span><span class="p">)</span>
+<span class="n">query</span> <span class="o">=</span> <span class="n">ObservationQuery</span><span class="p">(</span><span class="n">sequence_id</span><span class="o">=</span><span class="n">sequence_id</span><span class="p">,</span> <span class="n">person_id</span><span class="o">=</span><span class="n">person_id</span><span class="p">,</span>
+                         <span class="n">sources</span><span class="o">=</span><span class="p">(</span><span class="s2">"body"</span><span class="p">,),</span> <span class="n">shared_window</span><span class="o">=</span><span class="n">shared_window</span><span class="p">)</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">read_labelled_observations</span><span class="p">(</span><span class="n">connection</span><span class="p">,</span> <span class="n">query</span><span class="p">,</span> <span class="n">job</span><span class="p">,</span> <span class="n">sample_limit</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">frame</span> <span class="ow">in</span> <span class="n">result</span><span class="o">.</span><span class="n">frames</span><span class="p">:</span>
+    <span class="n">consume_labelled_frame</span><span class="p">(</span><span class="n">frame</span><span class="p">)</span>
+<span class="k">return</span> <span class="n">result</span><span class="o">.</span><span class="n">report</span>
+</code></pre></div>
+<p>The native tracker shares one context across all reads of the sequence,
+including the keypoint-choice reload:</p>
+<div class="highlight"><pre><span></span><code><span class="k">auto</span><span class="w"> </span><span class="n">cameras</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">reader</span><span class="p">.</span><span class="n">load_cameras_for_sequence</span><span class="p">(</span><span class="n">sequence_id</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">job</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">reader</span><span class="p">.</span><span class="n">build_sync_job</span><span class="p">(</span><span class="n">sequence_id</span><span class="p">,</span><span class="w"> </span><span class="n">cameras</span><span class="p">);</span>
+<span class="n">ObservationQuery</span><span class="w"> </span><span class="n">labelled</span><span class="p">{</span><span class="n">sequence_id</span><span class="p">,</span><span class="w"> </span><span class="n">person_id</span><span class="p">,</span><span class="w"> </span><span class="p">{},</span><span class="w"> </span><span class="n">ObservationSource</span><span class="o">::</span><span class="n">Labelled</span><span class="p">,</span><span class="w"> </span><span class="n">window</span><span class="p">};</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">observations</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">reader</span><span class="p">.</span><span class="n">read_observations</span><span class="p">(</span><span class="n">labelled</span><span class="p">,</span><span class="w"> </span><span class="n">job</span><span class="p">.</span><span class="n">get</span><span class="p">(),</span><span class="w"> </span><span class="n">cameras</span><span class="p">,</span><span class="w"> </span><span class="n">skeleton</span><span class="p">);</span>
+<span class="n">ObservationQuery</span><span class="w"> </span><span class="n">dots</span><span class="p">{</span><span class="n">sequence_id</span><span class="p">,</span><span class="w"> </span><span class="p">{},</span><span class="w"> </span><span class="p">{},</span><span class="w"> </span><span class="n">ObservationSource</span><span class="o">::</span><span class="n">Dots</span><span class="p">,</span><span class="w"> </span><span class="n">window</span><span class="p">};</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">candidates</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">reader</span><span class="p">.</span><span class="n">read_unlabeled_candidates</span><span class="p">(</span><span class="n">dots</span><span class="p">,</span><span class="w"> </span><span class="n">job</span><span class="p">.</span><span class="n">get</span><span class="p">(),</span><span class="w"> </span><span class="n">cameras</span><span class="p">);</span>
+</code></pre></div>
+<p>Reports distinguish frames with unusable timing from frames outside the window.
+Counts are per camera/video and rejection reason; retained samples are bounded
+and keep the typed estimate and producer ordinal. Counts describe frame timing
+before keypoint confidence or skeleton filtering. A native labelled read that
+cannot produce observations preserves the legacy failure and attaches the report
+to <code>ObservationReadError</code>. The tracker and the old <code>load_*</code> wrappers can print
+reports through an explicit transitional adapter; the typed readers themselves
+do not print timing diagnostics.</p>
+<h2 id="storage-inventory">Storage inventory<a class="headerlink" href="#storage-inventory" title="Permanent link">&para;</a></h2>
+<p>The inventory below names the <strong>existing</strong> sync tables and their columns, plus
+the companion numerical-consumer tables. It is not a proposed schema. Column definitions, null meanings, blob encodings and constraints
+are specified in <a href="../../python/posetrak/db/sql/session_schema.sql">session SQL</a> and
+<a href="../../python/posetrak/db/sql/registry_schema.sql">embedded registry SQL</a>, with the
+relationships explained in <a href="../../data-model-and-storage/">data model and storage</a>.
+<code>create_session</code> installs both schemas, so registry-derived tables are present in
+the session itself; a tracker does not have to reopen the registry.</p>
+<p>In the tables, ingestion includes collection, import, calibration, detection and
+finalisation. Review edits and tracking results have their own writers, named
+explicitly. <code>shot_id</code> and <code>shot_video_id</code> are existing column names: they reference
+<code>captures.id</code> and <code>capture_videos.id</code>. Shared time is in seconds; frame ranges use
+native ordinals or their registered producer space. Policy intervals are half-open
+<code>[first_frame, end_frame)</code>. A stored observation's <code>timestamp_s</code> is not authoritative
+for a policy query; its frame address is remapped through the selected configuration.</p>
+<h3 id="timing-identity-evidence-and-manual-anchors">Timing identity, evidence and manual anchors<a class="headerlink" href="#timing-identity-evidence-and-manual-anchors" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Existing table</th>
+<th>Stored row</th>
+<th>Writer</th>
+<th>Reader</th>
+<th>Actual columns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sync_configs</code></td>
+<td>One named timing configuration for a capture; <code>format</code> selects anchors or policy storage.</td>
+<td>Manual/automatic import creates a new configuration.</td>
+<td>Selection UI, repository and sequence/tracking loaders.</td>
+<td><code>id</code>, <code>shot_id</code>, <code>created_by</code>, <code>notes</code>, <code>format</code></td>
+</tr>
+<tr>
+<td><code>sync_map_policies</code></td>
+<td>One policy header; schema, capabilities, query policy and top-level metadata.</td>
+<td>Policy importer.</td>
+<td>Policy loader in Python and C++.</td>
+<td><code>sync_config_id</code>, <code>schema_id</code>, <code>policy_json</code>, <code>metadata_json</code></td>
+</tr>
+<tr>
+<td><code>sync_frame_ledgers</code></td>
+<td>One immutable canonical ledger; payload contains native frames, PTS/time bases, segments, stream/decoder/transform identity.</td>
+<td>Verified native-index ingestion.</td>
+<td>All policy queries and producer validation.</td>
+<td><code>id</code>, <code>source_sha256</code>, <code>payload_json</code></td>
+</tr>
+<tr>
+<td><code>sync_index_translations</code></td>
+<td>One immutable qualified foreign-to-canonical ordinal mapping with source/index provenance.</td>
+<td>Decoder-translation verification.</td>
+<td>Policy loader and producer-address resolution.</td>
+<td><code>id</code>, <code>payload_json</code></td>
+</tr>
+<tr>
+<td><code>sync_map_videos</code></td>
+<td>One video outcome per configuration, including ledger binding, camera/mode/source metadata, translation IDs and unavailable outcomes.</td>
+<td>Policy importer.</td>
+<td>Camera binding and policy loader.</td>
+<td><code>sync_config_id</code>, <code>shot_video_id</code>, <code>ledger_id</code>, <code>metadata_json</code></td>
+</tr>
+<tr>
+<td><code>sync_clock_models</code></td>
+<td>One clock model in one PTS segment; payload includes rate/offset, reference, uncertainty and optional temporal calibration.</td>
+<td>Policy importer from validated timing evidence.</td>
+<td>Frame/pixel-time queries.</td>
+<td><code>sync_config_id</code>, <code>shot_video_id</code>, <code>model_id</code>, <code>pts_segment</code>, <code>payload_json</code></td>
+</tr>
+<tr>
+<td><code>sync_time_intervals</code></td>
+<td>One ordered support interval; payload includes evidence, qualification and rejection reason as applicable.</td>
+<td>Policy importer.</td>
+<td>Support admission and inverse selection.</td>
+<td><code>sync_config_id</code>, <code>shot_video_id</code>, <code>ordinal</code>, <code>first_frame</code>, <code>end_frame</code>, <code>model_id</code>, <code>support</code>, <code>payload_json</code></td>
+</tr>
+<tr>
+<td><code>sync_observation_spaces</code></td>
+<td>One immutable final sequence/video producer registration, including verified index-space and ledger identities.</td>
+<td>Finalisation/import after producer verification.</td>
+<td>Native observation loaders.</td>
+<td><code>sequence_id</code>, <code>shot_video_id</code>, <code>ledger_id</code>, <code>index_space_id</code>, <code>verification_json</code></td>
+</tr>
+<tr>
+<td><code>sync_points</code></td>
+<td>One legacy anchor for a video/camera/configuration.</td>
+<td>Manual anchor solver and legacy import.</td>
+<td>Legacy adapters and listed direct readers.</td>
+<td><code>sync_config_id</code>, <code>camera_instance_id</code>, <code>shot_video_id</code>, <code>video_frame</code>, <code>timestamp_s</code></td>
+</tr>
+<tr>
+<td><code>sync_anchors</code></td>
+<td>One shared visual event in a capture.</td>
+<td>Manual synchronization UI.</td>
+<td>Manual anchor solving/editing.</td>
+<td><code>id</code>, <code>shot_id</code>, <code>notes</code></td>
+</tr>
+<tr>
+<td><code>sync_anchor_observations</code></td>
+<td>One video-frame/subframe observation of a shared anchor.</td>
+<td>Manual synchronization UI.</td>
+<td>Manual anchor solving/editing.</td>
+<td><code>id</code>, <code>sync_anchor_id</code>, <code>shot_video_id</code>, <code>video_frame</code>, <code>subframe</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="other-numerical-consumer-tables">Other numerical-consumer tables<a class="headerlink" href="#other-numerical-consumer-tables" title="Permanent link">&para;</a></h3>
+<p>Only the sync-table inventory above enumerates columns here. Other inputs and
+outputs are grouped below; the linked SQL files define their actual columns,
+null meanings and encodings. A consumer reads the subset required by its job.</p>
+<table>
+<thead>
+<tr>
+<th>Purpose</th>
+<th>Existing tables</th>
+<th>Why a numerical consumer needs them</th>
+<th>Column reference</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Capture and media identity</td>
+<td><code>mocap_sessions</code>, <code>captures</code>, <code>capture_videos</code>, <code>camera_instances</code>, <code>session_cameras</code>, <code>trials</code></td>
+<td>Bind capture, physical camera, video, shared-time window and selected calibration/configuration. Media paths are locators, not tracking inputs.</td>
+<td><a href="../../python/posetrak/db/sql/session_schema.sql">Session SQL</a>, <a href="../../python/posetrak/db/sql/registry_schema.sql">registry SQL</a></td>
+</tr>
+<tr>
+<td>Calibration and rigid geometry</td>
+<td><code>camera_models</code>, <code>camera_modes</code>, <code>intrinsics_calibrations</code>, <code>extrinsic_calibrations</code>, <code>extrinsic_entries</code>, <code>marker_body_definitions</code>, <code>scene_marker_bodies</code></td>
+<td>Projection/undistortion, camera pose and copied marker-body geometry. Complete definitions and calibration arrays are stored in the session.</td>
+<td><a href="../../python/posetrak/db/sql/session_schema.sql">Session SQL</a>, <a href="../../python/posetrak/db/sql/registry_schema.sql">registry SQL</a></td>
+</tr>
+<tr>
+<td>Observations and edits</td>
+<td><code>detection_runs</code>, <code>detection_keypoints</code>, <code>person_detections</code>, <code>person_tracks</code>, <code>detection_track_assignments</code>, <code>pose_observation_sequences</code>, <code>sequence_persons</code>, <code>pose_sequence_keypoints</code>, <code>pose_observations</code>, <code>pose_observation_edits</code>, <code>keypoint_obs_quality</code>, <code>frame_cache_entries</code></td>
+<td>Source/run/subject provenance, finalised measurements, model-slot manifests, edit overlays and optional stored crops. Detection rows are ingestion inputs to finalisation; tracking reads final sequences and applicable overlays.</td>
+<td><a href="../../python/posetrak/db/sql/session_schema.sql">Session SQL</a></td>
+</tr>
+<tr>
+<td>Tracking inputs</td>
+<td><code>skeletons</code>, <code>tracker_configs</code>, <code>tracker_config_stages</code>, <code>capture_persons</code>, <code>capture_objects</code>, <code>capture_subjects</code>, <code>seg_quality_runs</code>, <code>seg_quality_run_subjects</code>, <code>seg_mask_revisions</code>, <code>seg_masks</code>, <code>dot_assignment_proposals</code>, <code>dot_assignment_edits</code></td>
+<td>Stored skeleton/configuration contents, subject identity, pinned mask revisions and assignment constraints; no external skeleton/configuration/mask directory is required for numerical tracking.</td>
+<td><a href="../../python/posetrak/db/sql/session_schema.sql">Session SQL</a>, <a href="../../python/posetrak/db/sql/registry_schema.sql">registry SQL</a></td>
+</tr>
+<tr>
+<td>Tracking results</td>
+<td><code>tracking_runs</code>, <code>tracking_run_persons</code>, <code>tracking_results</code>, <code>tracking_obs_results</code>, <code>tracking_run_stages</code>, <code>tracking_assignment_trace</code>, <code>tracking_kp_picks</code>, <code>run_progress</code></td>
+<td>Reproduce run bindings, decode states/measurement results and inspect diagnostics/progress from the DB.</td>
+<td><a href="../../python/posetrak/db/sql/session_schema.sql">Session SQL</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="data-transfer-and-identity-maintenance-inventory">Data-transfer and identity-maintenance inventory<a class="headerlink" href="#data-transfer-and-identity-maintenance-inventory" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Reads/writes</th>
+<th>Policy data retained today</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>posetrak/db/trial_export.py</code></td>
+<td>Resolves and validates a fixed-point owned row plan for policy exports/imports through the timing repository. Captures without policy timing are copied table by table from the same ownership links, and what the result lacks is listed.</td>
+<td>Missing dependencies, incomplete skips, schema mismatch and conflicting immutable IDs raise typed TransferError before copying. A session write is atomic; optional registry mirroring has an explicit independent boundary.</td>
+</tr>
+<tr>
+<td><code>posetrak/db/reassign_camera.py</code></td>
+<td>Refuses captures referenced by any stored policy configuration before mutation. Legacy reassignment reads capture videos/camera models/modes/result references and updates video/anchor camera IDs and session membership.</td>
+<td><code>PolicyCameraReassignError</code> names the capture and configuration. Policy bindings, intrinsics, anchors, runs and transaction state remain unchanged; recomputation confirmation does not bypass refusal.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="stored-content-and-bindings">Stored content and bindings<a class="headerlink" href="#stored-content-and-bindings" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Required content</th>
+<th>Actual storage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Policy and capabilities</td>
+<td><code>sync_map_policies.policy_json</code>; top-level metadata in <code>metadata_json</code>.</td>
+</tr>
+<tr>
+<td>Native frame identities</td>
+<td><code>sync_frame_ledgers.payload_json</code>; source fingerprint also in <code>source_sha256</code>.</td>
+</tr>
+<tr>
+<td>Qualified foreign ordinals</td>
+<td><code>sync_index_translations.payload_json</code>, referenced by <code>_ledger_translation_ids</code> in <code>sync_map_videos.metadata_json</code>.</td>
+</tr>
+<tr>
+<td>Video/camera/mode and result outcome</td>
+<td><code>capture_videos</code> links plus <code>sync_map_videos.metadata_json</code>.</td>
+</tr>
+<tr>
+<td>Clock, reference and uncertainty</td>
+<td><code>sync_clock_models.payload_json</code>, including reference/calibration and uncertainty objects.</td>
+</tr>
+<tr>
+<td>Support, evidence and qualification</td>
+<td><code>sync_time_intervals.payload_json</code>, with bounds/support/model also held in the named SQL columns.</td>
+</tr>
+<tr>
+<td>Final observation producer</td>
+<td><code>sync_observation_spaces</code>, including source/verification method in <code>verification_json</code>.</td>
+</tr>
+<tr>
+<td>Measurements and coordinate meaning</td>
+<td><code>pose_observations</code> plus <code>pose_sequence_keypoints</code>, sequence <code>pixels_are_undistorted</code>, camera calibration and registered ledger/transform metadata.</td>
+</tr>
+<tr>
+<td>Edited measurements</td>
+<td><code>pose_observation_edits.kp_blob</code> and <code>kp_mask</code>, applied over stored observations.</td>
+</tr>
+<tr>
+<td>Projection and geometry</td>
+<td><code>intrinsics_calibrations</code>, <code>extrinsic_entries</code>, <code>skeletons.yaml_content</code>, and stored marker-body definitions/poses when needed.</td>
+</tr>
+<tr>
+<td>Run reproducibility</td>
+<td><code>tracking_runs</code> configuration IDs, <code>tracking_run_persons</code>, pinned mask revisions and stored assignment/edit decisions.</td>
+</tr>
+</tbody>
+</table>
+<p>There is no separate finalized manifest column in <code>sync_configs</code>: the current
+loader reconstructs a document from these tables. Model/interval SQL metadata and
+payloads are checked for consistency. A consumer may not drop one representation
+or synthesize missing rows.</p>
+<p><code>sync_observation_spaces</code> registers final sequences; the current schema does not
+supply an equivalent mandatory per-detection-run/video frame-space registration.
+The target <code>ProducerBinding</code> must not pretend that a detection run's free-form
+<code>config_json</code> already proves native frame identity. Old observation integers keep
+their original meaning; no canonical identity is inferred from equal frame counts.</p>
+<h2 id="consumer-compatibility">Consumer compatibility<a class="headerlink" href="#consumer-compatibility" title="Permanent link">&para;</a></h2>
+<p>The table describes valid <code>legacy-anchors</code> and <code>policy-time-map-v2</code> configurations
+in the current implementation. Corrupt/missing policy storage can fail earlier
+with the policy loader's validation error. Python paths below are relative to
+<code>python/</code>; native paths are relative to the repository root. Repeated functions
+are shown where they represent different reader entry points.</p>
+<h3 id="explicit-legacy-only-consumers">Explicit legacy-only consumers<a class="headerlink" href="#explicit-legacy-only-consumers" title="Permanent link">&para;</a></h3>
+<p>For these rows, the format accepted for timing is legacy anchors. Each error is
+the exact <code>ValueError</code> message raised for a valid policy configuration. Detection
+or image processing may still require external media independently of format.</p>
+<table>
+<thead>
+<tr>
+<th>Consumer</th>
+<th>Policy error</th>
+<th>Dependency for policy support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>app/pose/cutie_init_panel.py :: CutieInitPanel._build_sync_table</code></td>
+<td><code>Cutie OpenCV frame producer requires a validated native frame-index producer for policy timing</code></td>
+<td>Bind its decoder and masks to the canonical ledger; use qualified inverse selection and registered frame/transform identities.</td>
+</tr>
+<tr>
+<td><code>app/pose/filmstrip_stitcher.py :: _build_frame_to_time</code></td>
+<td><code>Stitcher frame/FPS adapter requires a validated native frame-index producer for policy timing</code></td>
+<td>Replace anchor/FPS conversion with a bound clock and preserve frame identity through spans, crops and edits.</td>
+</tr>
+<tr>
+<td><code>app/pose/finalise.py :: finalise_to_db</code></td>
+<td><code>Detection finalisation requires a validated native frame-index producer for policy timing</code></td>
+<td>Copy verified detection frame/transform provenance into the sequence and register its producer; map time without FPS gap filling.</td>
+</tr>
+<tr>
+<td><code>app/pose/finalise.py :: finalise_object_to_db</code></td>
+<td><code>Object detection finalisation requires a validated native frame-index producer for policy timing</code></td>
+<td>Preserve marker/dot frame provenance and register the final sequence producer while copying observations.</td>
+</tr>
+<tr>
+<td><code>app/pose/stitcher.py :: _build_frame_to_time</code></td>
+<td><code>Stitcher frame/FPS adapter requires a validated native frame-index producer for policy timing</code></td>
+<td>Replace anchor/FPS conversion with a bound clock and preserve frame identity through spans, crops and edits.</td>
+</tr>
+<tr>
+<td><code>app/setup/box_video.py :: load_capture_cameras</code></td>
+<td><code>Box-video OpenCV decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Decode identified native frames and bind calibrated image coordinates before querying shared time.</td>
+</tr>
+<tr>
+<td><code>app/ui/content_panels.py :: CapturePanel._build</code></td>
+<td><code>Capture scrubber OpenCV decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Use a ledger-bound image reader, qualified inverse selection and <code>support_intervals()</code> to display usable and unusable ranges with reasons.</td>
+</tr>
+<tr>
+<td><code>app/ui/content_panels.py :: CapturePanel._refresh_sync</code></td>
+<td><code>Capture scrubber OpenCV decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Use a ledger-bound image reader, qualified inverse selection and <code>support_intervals()</code> to display usable and unusable ranges with reasons.</td>
+</tr>
+<tr>
+<td><code>app/ui/content_panels.py :: PersonCropGridWidget._build</code></td>
+<td><code>Sequence view OpenCV decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Bind the sequence producer and image reader; keep crop, mask and edited-keypoint identities consistent.</td>
+</tr>
+<tr>
+<td><code>posetrak/calibration/session_cameras.py :: load_sync_table</code></td>
+<td><code>Calibration OpenCV producer requires a validated native frame-index producer for policy timing</code></td>
+<td>Supply verified producer frames and image transforms to the calibration consumer.</td>
+</tr>
+<tr>
+<td><code>posetrak/db/import_pose_json.py :: import_pose_json</code></td>
+<td><code>Legacy OpenPose importer requires a validated native frame-index producer for policy timing</code></td>
+<td>Validate the external OpenPose frame space against the native ledger and persist its sequence registration.</td>
+</tr>
+<tr>
+<td><code>posetrak/db/load_session.py :: load_sync_from_session</code></td>
+<td><code>Legacy visualization sync adapter requires a validated native frame-index producer for policy timing</code></td>
+<td>Load explicit policy estimates instead of constructing an anchor-only visualization clock.</td>
+</tr>
+<tr>
+<td><code>posetrak/db/load_session.py :: load_observations_from_session</code></td>
+<td><code>Legacy stored-observation visualization requires a validated native frame-index producer for policy timing</code></td>
+<td>Use stored producer metadata and mapped frame times; report unusable frames rather than trusting stored timestamps.</td>
+</tr>
+<tr>
+<td><code>posetrak/db/video_export.py :: plan_clip</code></td>
+<td><code>Legacy clip export requires a validated native frame-index producer for policy timing</code></td>
+<td>Resolve time boundaries to qualified real frames and declare how unsupported intervals are represented in the output.</td>
+</tr>
+<tr>
+<td><code>posetrak/detection/assign_run.py :: load_sync</code></td>
+<td><code>Detection assignment frame producer requires a validated native frame-index producer for policy timing</code></td>
+<td>Use registered detector/frame provenance and quality-aware time selection when assigning tracks.</td>
+</tr>
+<tr>
+<td><code>posetrak/detection/marker_pipeline.py :: MarkerDetectionPipeline._load_cameras</code></td>
+<td><code>OpenCV detection producer requires a validated native frame-index producer for policy timing</code></td>
+<td>Use a canonical native frame source, retain image transforms and persist a verified detection producer binding.</td>
+</tr>
+<tr>
+<td><code>posetrak/detection/pipeline.py :: DetectionPipeline._load_cameras</code></td>
+<td><code>OpenCV detection producer requires a validated native frame-index producer for policy timing</code></td>
+<td>Use a canonical native frame source, retain image transforms and persist a verified detection producer binding.</td>
+</tr>
+<tr>
+<td><code>app/pose/main.py :: PoseExtractionWindow._load_cameras_for_shot</code></td>
+<td><code>Pose preview OpenCV decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Bind preview image decoding and frame selection to the verified clock instead of first-anchor/FPS defaults.</td>
+</tr>
+<tr>
+<td><code>app/ui/content_panels.py :: ObjectCropGridWidget._build</code></td>
+<td><code>Object sequence view OpenCV decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Bind object observations, crop/image transforms and canonical frame selection to the sequence producer.</td>
+</tr>
+<tr>
+<td><code>tools/visualize_tracking.py :: _load_sync_from_db</code></td>
+<td><code>Tracking visualization sync adapter requires a validated native frame-index producer for policy timing</code></td>
+<td>Load the selected policy and observation producer through the common repository.</td>
+</tr>
+<tr>
+<td><code>tools/spot_check_box_calibration.py :: main</code></td>
+<td><code>Box calibration spot-check decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Bind canonical images and policy time; import geometry from <code>BOX_YAML_PATH</code> into stored marker-body/scene definitions for DB-backed numerical work.</td>
+</tr>
+<tr>
+<td><code>tools/blender/make_blender_proxy_videos.py :: main</code></td>
+<td><code>Blender proxy decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Qualified inverse selection and output-to-source frame mapping; proxy creation still needs media.</td>
+</tr>
+<tr>
+<td><code>tools/prototypes/prototype_dot_blob_detector.py :: main</code></td>
+<td><code>Dot prototype decoder requires a validated native frame-index producer for policy timing</code></td>
+<td>Use a verified producer and policy-aware repository to enable the experiment for policy timing.</td>
+</tr>
+</tbody>
+</table>
+<p>The calibration row above retains the existing intrinsic-calibration backend and
+parameters. Policy support requires frame identity and coordinate consistency,
+not a second intrinsic calibration tool.</p>
+<h3 id="dispatching-readers-and-policy-aware-native-readers">Dispatching readers and policy-aware native readers<a class="headerlink" href="#dispatching-readers-and-policy-aware-native-readers" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Reader</th>
+<th>Accepted formats today</th>
+<th>Exact policy error or behavior</th>
+<th>Dependency for complete consumer support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>posetrak/db/sync_lookup.py :: load_sync_table</code> and <code>app/setup/db_context.py :: DBContext.load_sync_config</code></td>
+<td>Legacy and policy, dispatched by format</td>
+<td>Policy returns <code>PolicySyncTable</code>; no policy-format error on load. A provenance-free forward call raises <code>ValueError: unverified_frame_index_space: optical/policy observations need producer index metadata</code>. A lookup without the canonical ledger ID raises <code>ValueError: unverified_frame_index_space: select frames using the canonical decoder ledger</code>.</td>
+<td>Callers must provide verified producer identity; use the bound-clock interface for new consumers.</td>
+</tr>
+<tr>
+<td><code>app/pose/main.py :: _load_sync_table</code> and <code>app/pose/stitcher_panel.py :: _load_sync_table</code></td>
+<td>Legacy and policy via the reader above</td>
+<td>Same adapter errors as above; these wrappers add no policy-specific error.</td>
+<td>Downstream crop/frame services must bind their own producer instead of assuming adapter load implies image compatibility.</td>
+</tr>
+<tr>
+<td><code>cpp/src/db/session_reader.cpp :: SessionReader::load_cameras</code></td>
+<td>Legacy and policy</td>
+<td>The legacy <code>sync_points</code> query is followed by policy binding. Multiple policy outcomes for a camera raise <code>std::runtime_error: Policy camera requires exactly one chapter-specific video outcome</code>.</td>
+<td>Chapter-aware addressing/admission; a shared validated timing context avoids repeated reconstruction.</td>
+</tr>
+<tr>
+<td><code>SessionReader::read_observations</code>, <code>read_unlabeled_candidates</code>, <code>read_keypoint_candidates</code>, <code>read_keypoint_choice_data</code></td>
+<td>Legacy and policy</td>
+<td>Missing sequence/video registration raises <code>ProducerBindingError</code> at job construction. Unusable estimates are excluded and reported by camera/video/reason.</td>
+<td>Production detection and finalisation must provide the verified registration.</td>
+</tr>
+<tr>
+<td><code>Camera::get_timestamp</code></td>
+<td>Legacy ordinal-only calls</td>
+<td>Policy calls raise <code>std::invalid_argument: unverified_frame_index_space: explicit producer metadata required</code>.</td>
+<td>Use an explicitly bound policy clock rather than an ordinal-only camera API.</td>
+</tr>
+</tbody>
+</table>
+<p><code>DBContext.get_active_sync</code> excludes policy configurations from automatic legacy
+selection. That prevents implicit selection in its callers; it is not evidence
+that every direct SQL path supports an explicitly supplied policy configuration.</p>
+<h3 id="trial-transfer-and-camera-reassignment">Trial transfer and camera reassignment<a class="headerlink" href="#trial-transfer-and-camera-reassignment" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Formats/behavior today</th>
+<th>Policy consequence/error</th>
+<th>Dependency for policy-safe operation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>posetrak/db/trial_export.py :: export_trials</code></td>
+<td>Preserves complete policy, ledger, translation, producer, calibration and tracker-input closure with IDs unchanged.</td>
+<td>TransferError refuses invalid closure, skips or conflicts without destination mutation.</td>
+<td>Implemented; CLI validates a staged standalone DB and atomically publishes without replacing an existing output.</td>
+</tr>
+<tr>
+<td><code>posetrak/db/trial_export.py :: import_trials</code></td>
+<td>Validates the same policy closure before an owner-controlled transaction/savepoint and validates the copied graph before commit.</td>
+<td>Typed dependency/identity/SQL failures roll back the session write. A committed optional registry mirror is explicitly reported if the session later fails.</td>
+<td>Implemented; database-only source/export/re-import native and actual tracker gates pass.</td>
+</tr>
+<tr>
+<td><code>posetrak/db/reassign_camera.py :: reassign_cameras</code></td>
+<td>Refuses a capture named by a policy header or one of its stored video bindings before assignment validation or writes. Legacy reassignment and recomputation confirmation retain their meaning.</td>
+<td>Raises typed <code>PolicyCameraReassignError</code> with capture/configuration IDs, including for unselected policies and no-op requests. No database or transaction change occurs.</td>
+<td>Implemented refusal. A separate future rebind operation would create and validate new policy bindings and registrations while preserving existing configurations.</td>
+</tr>
+</tbody>
+</table>
+<p>Historical migration <code>_migrate_session_v1_to_v2</code> copies <code>sync_points</code> while changing
+storage; it is not a frame-time consumer. Deletion/maintenance statements in the
+session tree and synchronization editor likewise do not interpret timing. They
+are distinct from the direct readers above.</p>
+<h3 id="legacy-json-boundaries">Legacy JSON boundaries<a class="headerlink" href="#legacy-json-boundaries" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Boundary</th>
+<th>Policy envelope behavior</th>
+<th>Dependency</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>posetrak/db/import_sync_json.py</code></td>
+<td>Raises <code>ValueError: Policy timeline JSON requires import_analysis_time_map and explicit video bindings</code>.</td>
+<td>Use the policy importer with explicit capture/video/camera bindings.</td>
+</tr>
+<tr>
+<td><code>cpp/src/io/sync_loader.cpp</code></td>
+<td>Raises <code>std::runtime_error: Policy time-map JSON requires the policy reader and explicit video bindings</code>.</td>
+<td>Use policy-aware configuration loading and verified frame bindings.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="lifecycle-and-database-independence">Lifecycle and database independence<a class="headerlink" href="#lifecycle-and-database-independence" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Required behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Media ingestion</td>
+<td>Verify file hashes, stream/mode/dimensions, native frame identity, timestamp domains and image transforms. Validate foreign producer translations from actual frame evidence. Persist the verified content and associations in the session.</td>
+</tr>
+<tr>
+<td>Optical-result import</td>
+<td>Validate capture/video/camera, source, epoch, reference and capability bindings. Verify source bytes while ingestion inputs are available. Store a new configuration; selecting it is a separate action and existing manual configurations keep their meaning.</td>
+</tr>
+<tr>
+<td>Configuration load / tracking</td>
+<td>Read ledgers, translations, models, support, policy, producer registration, observations and calibration from the DB. Validate stored consistency; do not reopen or rehash a video or read an analysis-result/index/intensity cache.</td>
+</tr>
+<tr>
+<td>Media relocation</td>
+<td>Update a locator only after matching the replacement media to stored identity during an explicit relink/ingestion operation. Renaming a path does not change a ledger or reinterpret existing observation ordinals.</td>
+</tr>
+<tr>
+<td>Missing media</td>
+<td>Numerical time queries, stored-observation tracking and 3D/result analysis remain available. Image features report missing media and can use a stored crop only where an appropriate cache entry exists; they cannot supply absent frames by FPS guessing.</td>
+</tr>
+<tr>
+<td>Editing / reprocessing</td>
+<td>Preserve prior configurations/runs and original observations. Store edit overlays or new runs, with explicit configuration/provenance bindings.</td>
+</tr>
+</tbody>
+</table>
+<p>The DB-only guarantee requires the complete policy dependency graph. Trial export
+and import preserve and validate that graph with calibration and tracker inputs,
+producing self-contained tracking databases. The
+compatibility tables identify the consumers requiring verified frame provenance
+and the data operations requiring policy-aware handling. Legacy external-file workflows, including geometry-loading diagnostic
+tools, do not satisfy that guarantee by virtue of having a session DB argument.</p>
+<p>Offline result import and numerical consumption require neither the optical decoder
+nor GUI packages. sync-device emits its own neutral analysis-result v3, containing
+observed outcomes, native indexes and optical gap qualifications.
+<code>posetrak.sync.from_analysis</code> validates their source, emission epoch and physical
+reference bindings, selects the common reference and compiles Posetrak capabilities,
+models and support. <code>posetrak.db.time_maps</code> imports that document transactionally.
+Previously exported v2 envelopes remain readable without the decoder.</p>
+<p><code>posetrak.calibration.fiducial_markers</code> and <code>marker_domain</code> own the shared detector
+and domain objects. <code>posetrak.analysis.shared_pass</code> uses those headless modules;
+application compatibility imports resolve to the same implementations and settings.
+This extraction covers the shared-pass path, not every calibration module.
+<code>posetrak.calibration.rigid_marker_body</code> still imports <code>app.setup.db_context</code>,
+<code>app.setup.extrinsics_solver</code> and <code>app.setup.fiducial_markers</code>;
+<code>session_cameras</code> still imports <code>app.setup.db_context</code> and
+<code>app.setup.extrinsics_solver</code>; <code>video_marker_body</code> still imports
+<code>app.setup.extrinsics_solver</code> and <code>app.setup.fiducial_markers</code>.
+These are known application dependencies outside the headless shared-pass boundary.
+The <a href="../time-map-contract/">wire contract</a> specifies identity and validation at
+the boundary of the <a href="../policy-time-maps/">typed policy API</a>.</p>
+<h2 id="multi-chapter-recordings">Multi-chapter recordings<a class="headerlink" href="#multi-chapter-recordings" title="Permanent link">&para;</a></h2>
+<p>The current policy camera loader requires exactly one video outcome per camera.
+A camera/frame observation key cannot distinguish several files' local ordinal
+zero without an explicit mapping. File concatenation, a video-addressed key and a
+virtual recording are alternative designs:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Identity and decode model</th>
+<th>Cost and continuity requirements</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Canonical combined file</td>
+<td>Remux/concatenate ordered chapters before building the authoritative ledger; detection/review use the combined file.</td>
+<td>Full-capture IO and another media-sized copy if originals are kept; the combined file must remain available for image review unless original-chapter decoding is also implemented. Validate retained images, stream compatibility and discontinuities; remuxing does not recover missing timing evidence.</td>
+</tr>
+<tr>
+<td>Video-addressed observation keys</td>
+<td>Keep original chapter files and per-file ledgers; observation keys explicitly identify their video.</td>
+<td>Broad schema, joins, cache, edit, reader and sequence changes. Avoids a combined copy and represents local identities directly.</td>
+</tr>
+<tr>
+<td>Virtual camera recording</td>
+<td>Keep original files; store ordered chapters, their native ledgers/domains and an immutable mapping from chapter/local ordinal to camera-wide ordinal. One resolver handles sequential/random decode.</td>
+<td>Adds recording/segment identity and resolver integration across detection, caches, review and native binding; preserves the camera/frame key's shape and avoids a combined file. It does not preserve readers that assume one ordinal is a local-file index.</td>
+</tr>
+</tbody>
+</table>
+<p>For a virtual recording, consecutive ordinals enumerate retained frames, not a
+claim of uninterrupted time. An optical signal spanning a join can provide
+independent timing evidence; test its ability to distinguish a missing frame rather
+than accepting a low fit residual alone. Reset PTS/cadence cannot prove continuity.
+A join without usable beacon evidence remains unsupported for optical bridging;
+missing frames are not synthesized. Changing chapter membership/order creates a
+new recording/index-space identity. Persist the mapping and support in the DB so
+numerical tracking does not need the original files.</p>
+<h2 id="reader-loading-and-memory">Reader loading and memory<a class="headerlink" href="#reader-loading-and-memory" title="Permanent link">&para;</a></h2>
+<p>The shared job context and native reader migration remove redundant reconstruction;
+configuration storage and format-admission consolidation remain separate work.
+Producer binding and common epoch/reference checks belong to context construction,
+not lazy video binding. Immutable snapshots may be shared; mutable query scratch
+and report accumulation belong to one worker. Existing guarded visualization
+loaders retain their behavior.</p>
+<p>The following counts describe one sequence/configuration with five selected
+single-chapter cameras, all four native readers called once, and nonempty keypoint
+manifests. Early-returning empty readers do less work.</p>
+<table>
+<thead>
+<tr>
+<th>Native path</th>
+<th>Work for five policy videos</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Camera setup: <code>load_cameras_for_sequence</code> -&gt; <code>load_cameras</code> -&gt; <code>load_policy_map</code></td>
+<td>1 complete map load and 5 canonical ledger parses</td>
+</tr>
+<tr>
+<td><code>build_sync_job</code> -&gt; registration lookup -&gt; <code>SyncJobContext::build</code></td>
+<td>Verify each producer and common epoch/reference against the already loaded snapshot</td>
+</tr>
+<tr>
+<td>Labelled, dots, keypoint candidates and keypoint choice -&gt; <code>load_instance_camera_map</code> -&gt; bound frame clock</td>
+<td>Check sequence/configuration and snapshot identity; no reconstruction, ledger parsing or whole-document comparison</td>
+</tr>
+<tr>
+<td><strong>Total</strong></td>
+<td><strong>1 complete load, 5 ledger parses, 0 whole-document comparisons</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Each reader resolves one frame time per camera/frame before using it for any
+points in that frame. Policy readers ignore stored SQL timestamps and apply shared
+windows after the typed lookup. Labelled output is sorted by mapped time; dots
+and candidate collections retain camera/frame order. The legacy readers still
+use legacy timestamps. See the <a href="../policy-time-map-benchmark/">native database benchmark</a>
+for comparison with the reconstruction baseline and measured peak memory.</p>
+<p>The existing Python visualization and ingestion paths have different loading costs:</p>
+<table>
+<thead>
+<tr>
+<th>Current Python path</th>
+<th>Work for five policy videos</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sync_lookup.load_sync_table</code> or <code>DBContext.load_sync_config</code> -&gt; <code>load_time_map</code> -&gt; <code>TimeMap</code> -&gt; <code>PolicySyncTable</code></td>
+<td>1 map reconstruction and 5 ledger parses per call; no cross-camera whole-document comparison</td>
+</tr>
+<tr>
+<td>load_session.load_sync_from_session -&gt; repository.load_legacy</td>
+<td>Header-only policy refusal before anchor or ledger loading</td>
+</tr>
+<tr>
+<td>load_session.load_observations_from_session -&gt; repository.load_legacy</td>
+<td>Header-only policy refusal before observation loading</td>
+</tr>
+<tr>
+<td><code>register_observation_space</code> -&gt; <code>load_time_map</code></td>
+<td>1 map/5 ledger parses per registration; five separate video registrations mean 5 maps/25 parses. This is ingestion, not a tracking reader job.</td>
+</tr>
+</tbody>
+</table>
+<p>The Python loader decodes the stored wire payload once; <code>TimeMap</code> validates it
+and constructs immutable values without retaining or deep-copying a complete JSON
+frame graph. <code>videos</code> metadata access returns a read-only typed view. Explicit
+<code>document</code> access serializes a fresh wire document. Python has no native-style
+whole-document camera equality test. <code>sequence_dots.add_dots_to_sequence</code> uses
+<code>load_sync_table</code> once but lacks producer metadata for a policy forward call;
+that image-ingestion path is not enabled by the typed query work.</p>
+<p>The implemented Python typed entry point is separate from those legacy visualization
+loaders. It loads one snapshot in <code>build_sync_job</code>, then reads the body-labelled
+source through <code>ObservationQuery</code> and returns <code>TimingReport</code>. Repeated reads with
+the same job never reparse a policy.</p>
+<h3 id="bounded-windows-and-memory">Bounded windows and memory<a class="headerlink" href="#bounded-windows-and-memory" title="Permanent link">&para;</a></h3>
+<p>At 120 fps, five cameras over ten minutes have 72,000 frames each, <strong>360,000 total</strong>,
+not 360,000 per camera. There is no single peak-memory number determined by that
+count: observation cardinality, source payload, edits, candidates, translations,
+inverse caches and simultaneous retained reader outputs all change it.</p>
+<p>A disposable database probe of the JSON/deep-copy loading baseline used five distinct
+source/ledger identities, 72,000 frames each, no translations, no observations,
+no models and no inverse queries. The five stored ledger payloads total 23,650,155
+bytes (22.55 MiB). With 64-bit CPython 3.13, process working set was 33.9 MiB before
+loading, 221.2 MiB after, and peak working set was <strong>276.8 MiB</strong> during that single
+load. This measures the timing-only path and its transient JSON/deep-copy/hash
+allocations, not a full tracker peak, native memory or an optimized reader benchmark.
+The fixture is reproducible with ordinal/PTS <code>0..71999</code>, time base <code>1/120</code>, domain
+zero, and one unsupported coverage gap per video. Source hashes distinguish videos.</p>
+<p>The new design retains one timing snapshot. A simple C++ frame value with inline
+rational and original time-base spelling is roughly 72-80 bytes before allocator
+and collection overhead: about 25-28 MiB for these native frame values. Python
+slotted frames reusing immutable time-base values are roughly 128 bytes including
+ordinal/PTS integer objects and tuple slots: about 44 MiB. These are layout budgets,
+not measured implementation peaks. Transient parse memory, immutable metadata,
+translations and working outputs must still be measured; one context does not make
+whole-capture observation materialization bounded.</p>
+<p>For example, body blobs alone with 133 float32 <code>(x,y,confidence)</code> triples consume
+548 MiB at 360,000 frames before decoded point objects. Expanding each into native
+observation records at an estimated 128-256 bytes per record consumes roughly
+5.7-11.4 GiB, before copies, vectors, dot maxima, choice rows or edit tables. The
+native readers use SQLite stepping, but collect full <code>ObservationSet</code>, dot vectors,
+<code>KeypointCandidates</code> or <code>KeypointChoiceData</code>; Python's visualization loader uses
+<code>fetchall</code>, a record list and a DataFrame. None is a bounded-memory stream today.</p>
+<p>SQL-restricted windows and chunked delivery are separate reader/performance work.
+The typed core preserves post-lookup shared-time filtering and gives dots the same
+window parameter; it does not tighten SQL ranges. <code>TimedFrameStream</code> and
+<code>TimedFrameChunk</code> remain deferred. A chunk iterator
+wrapped around those retained collections would add an interface without reducing
+peak memory. Real streaming also needs mapped-time ordering, source/subject merge
+rules, relative/velocity history and keypoint-choice lookahead, plus tracker caller
+integration. Those changes exceed a typed-core migration and require a separate
+decision. The unrestricted query remains available for existing small captures;
+it is not advertised as a bounded-memory ten-minute tracking run.</p>
+<p>A later SQL-window change can scan qualified support/models for conservative
+canonical ranges, translate to producer ordinals and restrict source/subject/video
+SQL without trusting stored timestamps. Holes, PTS domains, relative/velocity
+boundary context, scoped edits and timing of rows with unplaceable shared time all
+need explicit equivalence checks. For labelled, dot, keypoint and choice readers,
+the restricted result must equal the unwindowed result filtered to the same shared
+window. Any <code>window_membership=unknown</code> reporting is part of that separate change.
+A windowed API alone does not establish bounded materialization or streaming.</p>
+<h3 id="verification">Verification<a class="headerlink" href="#verification" title="Permanent link">&para;</a></h3>
+<p>The cross-language conformance and digest vectors exercise the boundary
+serializers. Native database fixtures exercise all four readers with canonical
+and translated producer ordinals, supported and rejected timing, stale stored
+timestamps and mapped windows. The source-level checks guard the typed clock and
+measurement paths against wire-node construction. The benchmark measures the
+four real readers with camera setup included.</p>
+<h2 id="repository-admission-and-portable-trial-design">Repository admission and portable trial design<a class="headerlink" href="#repository-admission-and-portable-trial-design" title="Permanent link">&para;</a></h2>
+<p>The Python and native repositories and core-owned legacy types are implemented.
+Legacy-only consumer admission, policy transfer and normalized-body storage are implemented. This
+interface does not
+enable policy timing in image producers, change capture/detection behavior, or
+change the database schema. SQL-restricted windows and streaming remain separate.</p>
+<h3 id="repository-and-format-admission">Repository and format admission<a class="headerlink" href="#repository-and-format-admission" title="Permanent link">&para;</a></h3>
+<p>Python provides <code>posetrak.db.sync_repository.SyncConfigRepository(connection)</code> with
+<code>load(config_id, requirements) -&gt; LegacyConfig | PolicyConfig</code>,
+<code>load_legacy(config_id, *, consumer) -&gt; LegacyConfig</code> and
+<code>load_policy(config_id, requirements) -&gt; PolicyConfig</code>. C++ provides the same repository
+over a borrowed <code>sqlite3*</code>, returning <code>std::variant&lt;LegacyConfig, PolicyConfig&gt;</code>
+or the selected alternative. The connection must outlive a load; returned values
+own their data and retain no statements or borrowed SQLite text.</p>
+<p><code>LegacyConfig</code> owns configuration/capture identities, typed video/camera anchors
+and the recorded FPS used by the existing legacy interpolation and extrapolation.
+Its adapter preserves manual timing meanings and unknown uncertainty.
+<code>PolicyConfig</code> owns configuration/capture identities and the immutable parsed
+timing snapshot. Its clock factory creates a worker-owned evaluator without
+revalidation. <code>ConsumerRequirements</code> supplies supported capabilities and optional
+reference kind/ID/epoch requirements. Format/capability admission happens in the
+repository; common-reference compatibility of the selected producers happens once
+in <code>SyncJobContext.build</code>.</p>
+<p>The thin helpers are the single format-rejection boundary.
+<code>UnsupportedSyncFormat(SyncLoadError)</code> carries requested and actual formats plus
+configuration identity. An absent configuration raises <code>SyncLoadError</code>; unknown
+format values raise <code>UnsupportedSyncFormat</code>. A known policy requested through
+<code>load_legacy</code> is refused before anchor access. Its required consumer name is
+preserved in the existing refusal message. Legacy loading takes no ConsumerRequirements. <code>load</code> and <code>load_policy</code> validate
+the complete policy graph and raise <code>SyncLoadError</code> for corruption. There is no
+fallback from corrupt policy to anchors or FPS. A pre-policy schema without the
+format column is admitted only by the explicit legacy schema adapter. Existing
+<code>require_legacy_consumer</code> callers use <code>load_legacy</code>, rather than keeping a
+second independent format check.</p>
+<p>No process-global cache is added. Camera setup loads one repository result, the
+job keeps its snapshot, and all four readers reuse it. <code>load_time_map</code> and
+<code>load_sync_table</code> remain compatibility entry points delegating to the repository.
+The GUI package is not the owner of the repository or its legacy anchor types.</p>
+<p>The following inventory names each guarded consumer or direct numerical reader.
+Repeated rows in one UI module represent distinct panels. The migrated legacy
+consumers obtain anchors from the returned <code>LegacyConfig</code>, never SQL.</p>
+<table>
+<thead>
+<tr>
+<th>Current consumer</th>
+<th>Target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>posetrak/db/sync_lookup.py: load_sync_table</code></td>
+<td>Repository <code>load</code>; retain legacy/policy facade dispatch</td>
+</tr>
+<tr>
+<td><code>app/setup/db_context.py: load_sync_config</code></td>
+<td>Same repository dispatch; move anchor ownership out of the GUI</td>
+</tr>
+<tr>
+<td><code>posetrak/db/time_maps.py: load_time_map</code></td>
+<td>Repository <code>load</code> compatibility wrapper; low-level storage decoding private to repository</td>
+</tr>
+<tr>
+<td><code>posetrak/db/timed_observations.py: build_sync_job</code></td>
+<td>Repository <code>load_policy</code> once, then typed producer binding</td>
+</tr>
+<tr>
+<td><code>cpp/src/db/session_reader.cpp: load_cameras</code></td>
+<td>Native repository <code>load</code> once; install the selected typed clock or legacy anchors</td>
+</tr>
+<tr>
+<td><code>SessionReader::build_sync_job</code> and the legacy admission in <code>load_instance_camera_map</code></td>
+<td>Reuse the repository result for policy jobs; delegate legacy format admission to the repository and remove <code>requires_policy</code> as a second owner</td>
+</tr>
+<tr>
+<td><code>posetrak/db/load_session.py: load_sync_from_session</code></td>
+<td><code>load_legacy</code>, preserve visualization refusal</td>
+</tr>
+<tr>
+<td><code>posetrak/db/load_session.py: load_observations_from_session</code></td>
+<td><code>load_legacy</code> admission, preserve stored legacy timestamps</td>
+</tr>
+<tr>
+<td><code>posetrak/db/import_pose_json.py: import_pose_json</code></td>
+<td><code>load_legacy</code>; no unverified policy producer import</td>
+</tr>
+<tr>
+<td><code>posetrak/db/video_export.py: plan_clip</code></td>
+<td><code>load_legacy</code>; retain existing clip semantics</td>
+</tr>
+<tr>
+<td><code>posetrak/calibration/session_cameras.py: load_sync_table</code></td>
+<td><code>load_legacy</code>; OpenCV producer remains unqualified</td>
+</tr>
+<tr>
+<td><code>posetrak/detection/assign_run.py: load_sync</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>posetrak/detection/pipeline.py: _load_cameras</code></td>
+<td><code>load_legacy</code> for anchors and video selection; remove both direct anchor queries</td>
+</tr>
+<tr>
+<td><code>posetrak/detection/marker_pipeline.py: _load_cameras</code></td>
+<td>Same target, including its anchor-based video-selection subquery</td>
+</tr>
+<tr>
+<td><code>app/pose/main.py: _load_cameras_for_shot</code></td>
+<td><code>load_legacy</code>, retain preview refusal</td>
+</tr>
+<tr>
+<td><code>app/pose/cutie_init_panel.py: _build_sync_table</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>app/pose/stitcher.py: _build_frame_to_time</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>app/pose/filmstrip_stitcher.py: _build_frame_to_time</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>app/pose/finalise.py: finalise_to_db</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>app/pose/finalise.py: finalise_object_to_db</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>app/setup/box_video.py: load_capture_cameras</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>app/ui/content_panels.py: capture panel _build and _refresh_sync</code></td>
+<td><code>load_legacy</code> in both paths</td>
+</tr>
+<tr>
+<td><code>app/ui/content_panels.py: sequence panel _build</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>app/ui/content_panels.py: object-sequence panel _build</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>tools/visualize_tracking.py: _load_sync_from_db</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>tools/spot_check_box_calibration.py: main</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>tools/blender/make_blender_proxy_videos.py: main</code></td>
+<td><code>load_legacy</code></td>
+</tr>
+<tr>
+<td><code>tools/prototypes/prototype_dot_blob_detector.py: main</code></td>
+<td><code>load_legacy</code>; being a prototype does not exempt its active timing reader</td>
+</tr>
+</tbody>
+</table>
+<p>Legacy-only consumers call load_legacy directly. The obsolete compatibility
+forwarder has been removed; no internal call sites remain.
+Legacy JSON file loaders remain explicit legacy wire adapters, not database
+repository substitutes. Camera archive parsing remains a serialization boundary.</p>
+<h3 id="raw-anchor-bypass-gate">Raw-anchor bypass gate<a class="headerlink" href="#raw-anchor-bypass-gate" title="Permanent link">&para;</a></h3>
+<p>The literal-SQL gate scans Python application, library and tool sources, native
+source/header literals and SQL files beneath those source roots. Python AST
+constants join adjacent literals; static f-string portions are also checked.
+Native ordinary, adjacent and raw string literals are scanned. A SELECT reading
+sync_points through FROM or JOIN is rejected outside the exact read exceptions
+below.</p>
+<table>
+<thead>
+<tr>
+<th>Allowed read location</th>
+<th>Operation and reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python repository _legacy; native repository source</td>
+<td>Read anchors after format admission</td>
+</tr>
+<tr>
+<td>db.py: _migrate_session_v1_to_v2; SQL migration files</td>
+<td>Historical table copy/upgrade</td>
+</tr>
+<tr>
+<td>trial_export.py: _snapshot_rows</td>
+<td>Row copy for both transfer paths</td>
+</tr>
+</tbody>
+</table>
+<p>Persistence and deletion in import_sync_json, import_session_yaml, page_sync,
+db_context and session_tree are writes, not read exceptions. Injecting a SELECT
+there fails. Reassignment has no raw anchor read exemption: it performs only
+legacy writes after refusing policy-referenced captures. A negative case injects
+a read into reassignment to enforce this boundary. Transfer redesign remains
+deferred.</p>
+<p>This is a literal scan, not a SQL parser. It cannot prove fully dynamic SQL,
+macro-generated queries or external query builders. Those boundaries need code
+review; the test does not claim to resolve table names passed into helpers.
+Tests reject injected reads in an ordinary consumer, a write-only location,
+adjacent literals, native SQL and a nested SELECT inside a write. Positive cases
+cover repository reads, historical migration and a write without anchor reads.
+The gate runs in the full Python suite and is registered with Meson when its
+Python test environment is available. No consumer becomes policy-aware merely
+by replacing its guard.</p>
+<h3 id="portable-trial-dependency-closure">Portable trial dependency closure<a class="headerlink" href="#portable-trial-dependency-closure" title="Permanent link">&para;</a></h3>
+<p>The current migration creates seven policy-related tables: six configuration
+dependencies plus producer registrations. Transfer includes the existing
+<code>sync_configs</code> header as well; no extra unnamed policy table is assumed.</p>
+<table>
+<thead>
+<tr>
+<th>Table</th>
+<th>Transfer scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sync_configs</code></td>
+<td>Every selected or referenced configuration and listing metadata</td>
+</tr>
+<tr>
+<td><code>sync_map_policies</code></td>
+<td>Schema, capabilities, query policy and provenance</td>
+</tr>
+<tr>
+<td><code>sync_map_videos</code></td>
+<td>All outcomes of each selected configuration, including unusable cameras</td>
+</tr>
+<tr>
+<td><code>sync_frame_ledgers</code></td>
+<td>Every referenced immutable canonical ledger</td>
+</tr>
+<tr>
+<td><code>sync_index_translations</code></td>
+<td>Every translation named by a transferred ledger/video outcome or producer registration</td>
+</tr>
+<tr>
+<td><code>sync_clock_models</code></td>
+<td>All models of transferred outcomes, including uncertainty and physical references</td>
+</tr>
+<tr>
+<td><code>sync_time_intervals</code></td>
+<td>All ordered model-backed intervals and their support metadata</td>
+</tr>
+<tr>
+<td><code>sync_observation_spaces</code></td>
+<td>Every registration of each transferred observation sequence/video</td>
+</tr>
+</tbody>
+</table>
+<p>Closure is computed to a fixed point: a selected sequence selects its config and
+capture; a config selects all video outcomes and their ledger/translation graph;
+registrations must resolve to those identities. A configuration is not truncated
+to just the camera that triggered selection. Immutable identities are deduplicated
+only when their complete stored contents agree.</p>
+<p>The tracking-input closure also contains the session, trial, captures and videos;
+camera models, instances and modes; intrinsics and extrinsics with their entries;
+skeletons, tracker configurations (including capture/trial defaults without prior
+runs) and their stage overrides; observation sequences,
+sequence persons, capture persons/objects/subjects, pose keypoint manifests,
+observations and edits. Include detection-run provenance and assignments referenced
+by these rows. A reproducible rerun also needs any selected segmentation revision,
+masks/subject mappings, stored keypoint picks and tracklet decisions it consumes.
+Existing tracking runs, run-person bindings and result tables are copied when
+the requested scope includes results. The transfer planner inventories the actual
+reader queries rather than treating the old table-copy list as complete.</p>
+<p>Policy transfer includes all seven policy dependencies and producer registrations,
+keypoint manifests, subject identity and edits, tracker stages, stored picks and
+assignment decisions, masks/revisions and their referenced inputs. Both public
+APIs validate the fixed-point closure before mutation and reject required-table
+skips. Policy rows are never downgraded to per-table copy warnings. Legacy
+transfers retain their existing adapter and explicit skip behavior.</p>
+<p>Import validates schema/storage versions and format/capabilities, every ledger
+and translation content digest, model/domain/interval consistency, foreign keys,
+capture/video/camera/mode associations and every producer registration. It builds
+the typed job for each transferred sequence. Media absence is permitted: validation
+checks stored source identity and existing evidence without pretending to hash or
+redecode missing files. Unknown uncertainty remains null.</p>
+<p>Initial policy transfer preserves IDs. Existing identical immutable rows may be
+reused; any conflicting ID with different contents aborts the transaction.
+Automatic collision renaming is refused. If a later interface explicitly supplies
+an ID map, it must rewrite every relational reference and typed embedded
+camera/video/owner reference before rebuilding and validating the policy.
+Canonical ledger and translation digests stay unchanged when encoded source/index
+contents stay unchanged. Physical reference IDs and epoch origins must not be
+renamed as camera aliases. Opaque provenance cannot be safely rewritten by string
+replacement, so unsupported nonidentity mappings are refused.</p>
+<p>Build and validate the complete transfer plan before writing. Full policy transfer
+cannot skip required dependency tables: <code>--skip-tables</code> must refuse an incomplete
+closure, including in dry run. Apply session writes in one owner-controlled
+transaction/savepoint and validate before commit; copy failures must roll back
+instead of being downgraded to per-table warnings. Validate optional registry
+mirroring before session commit, or use a staging-and-publish protocol that reports
+the two-database boundary explicitly. Never claim atomic commit across two unrelated
+SQLite connections. CLI export writes a temporary destination and publishes only
+after validation, removing refused temporary outputs without deleting a preexisting
+destination. Dry run performs resolution/validation and leaves destination
+databases byte-for-byte unchanged.</p>
+<p>Camera reassignment refuses any capture referenced by a policy header or stored
+policy video binding before changing cameras, modes, intrinsics, anchors or runs.
+PolicyCameraReassignError carries both capture and configuration IDs. The check
+also applies to unselected policies, no-op requests and recomputation confirmation;
+it does not commit or roll back the caller transaction. Reassignment changes qualified camera/mode bindings and can invalidate
+readout calibration; metadata relabelling alone is insufficient. A later explicit
+rebind can create a new validated configuration and producer registrations with
+provenance. It must not mutate the old immutable graph. Legacy reassignment retains
+its existing behavior.</p>
+<h3 id="storage-consolidation-choice">Storage consolidation choice<a class="headerlink" href="#storage-consolidation-choice" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Concrete cost</th>
+<th>Concrete benefit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Keep normalized tables, remove duplicate payload fields and replace live SQL-text migration rewriting</td>
+<td>Version the stored payload encoding; validate old JSON/column agreement once, then write model/interval body payloads without duplicate keys and hydrate wire records from authoritative SQL columns. Ledger/translation digest validation remains. Add a forward conversion and rollback tests.</td>
+<td>Reuses existing identities, foreign keys and transfer closure; no configuration-sized JSON rewrite when one structural relationship is read. Removes repeated JSON-versus-column reconciliation without dropping corruption checks.</td>
+</tr>
+<tr>
+<td>One validated manifest per configuration, listing summary in <code>sync_configs</code></td>
+<td>New manifest table/column and explicit migration of every imported policy; decide embedded versus shared ledgers/translations and registration ownership. Both loaders, importer, transfer and cleanup must change together. A complete embedded manifest duplicates ledgers across configurations; external blobs keep a dependency graph.</td>
+<td>One authoritative payload and simpler reconstruction/transaction boundary; fewer column/payload duplicates and fewer SQL reads. It does not by itself provide bounded memory or eliminate registration validation.</td>
+</tr>
+</tbody>
+</table>
+<p>The storage choice is normalized tables with versioned model and interval bodies.
+<code>sync_clock_models.payload_json</code> contains a <code>posetrak.sync-model-body.v1</code>
+envelope with a body excluding <code>id</code> and <code>pts_segment</code>. Their SQL columns are
+authoritative. <code>sync_time_intervals.payload_json</code> contains a
+<code>posetrak.sync-interval-body.v1</code> envelope whose body excludes <code>first_frame</code>,
+<code>end_frame</code>, <code>model_id</code> and <code>support</code>. Its boolean <code>model_reference_present</code>
+preserves the wire distinction between an absent optional model reference and
+an explicit null. It does not store the reference value. Both repositories
+hydrate the wire records from these columns, reject unknown envelopes and
+repeated structural fields, and retain all evidence, provenance and unknown
+uncertainty. Ledger and translation identities/digests remain unchanged.</p>
+<p>Complete old payloads require the explicit <code>convert_policy_bodies(connection)</code>
+prototype conversion. Normal repository reads and opening a database never
+reinterpret them. The conversion validates every JSON/SQL relationship and
+complete wire map before updating bodies, preserves identities and null
+uncertainty, then checks wire equality again. An owned immediate transaction
+or caller-preserving savepoint covers validation, all writes and hydration;
+any refusal or late failure rolls it back. Only copies of recorded imports
+are used for conversion verification.</p>
+<p>Policy storage uses session schema 75 and native detection producer ownership
+uses schema 76. The migration
+installs tables and converts any existing prototype bodies using individual
+statements in the migration owner's transaction. No live path rewrites DDL or
+uses <code>executescript</code>. The historical format-column helper is frozen and is not
+an active upgrade path; new conversion code does not call it.</p>
+<h3 id="database-only-transfer-fixture-and-comparison">Database-only transfer fixture and comparison<a class="headerlink" href="#database-only-transfer-fixture-and-comparison" title="Permanent link">&para;</a></h3>
+<p>The implemented test fixture and oracle are in
+<code>python/tests/db/transfer_fixture.py</code> and <code>test_policy_transfer_fixture.py</code>, with
+<code>cpp/tests/transfer_reader.cpp</code> providing native snapshots. The fixture uses three
+calibrated cameras and a moving rigid triangle, canonical and qualified translated
+producer indices, explicit invalid timing, null uncertainty, manifests and human
+edits. All media locators are absent and no analysis cache is created.</p>
+<p>A complete SQLite backup is the positive control: all four reader payloads,
+camera parameters, frame estimates and rejection reports must match exactly.
+Each reader admits 62 of 75 frame groups and rejects 13 clock-reset groups.
+The actual tracker CLI runs independently on both databases with a fixed root
+seed and manual settings. Only new run IDs count. States, covariance and projected
+observations are compared within 1e-9; camera/marker ordering, frame identities,
+inlier/outlier decisions, modes and tracking status match exactly. A changed state
+is rejected by the comparison. Binary and settings digests are retained.</p>
+<p>The backup control is supplemented by passing public API and CLI source/export/
+re-import gates. Fresh tracker runs are required in every database. Missing
+ledgers, translations, registrations, manifests or calibration inputs and
+conflicting immutable IDs raise TransferError before destination changes;
+required skips refuse both real and dry runs. Copying only the policy header and
+anchors fails. Native readers can still silently lose bindings without manifests
+or substitute missing intrinsics, so the transfer boundary validates those inputs
+explicitly. CLI tests cover late copy failure, cleanup, publication races and
+byte-for-byte preservation of existing files in dry runs.</p>
+<p>The fixture tests require POSETRAK_TRANSFER_READER and POSETRAK_TRACKER to name
+the built probe and CLI; missing configuration fails rather than silently skipping.
+Policy transfer has no expected-failure exemption. Meson registers the same suite with
+both targets as dependencies. The normal tracker runtime libraries must be on the
+process library path; on Windows this includes the configured Pinocchio runtime.</p>
+<p>Create a disposable session using the real schema and current import/registration
+APIs. Include three cameras with consistent intrinsics/extrinsics, an explicit
+manual tracker configuration and a small deterministic rigid skeleton/trajectory.
+Provide a usable common-reference policy with known accepted frames, an explicit
+unqualified candidate span and a true coverage gap, plus null uncertainty; register canonical and qualified translated
+producer spaces; populate labelled points, dots, keypoint manifests/candidates and
+required subject assignments/edits. Use missing media locators from the beginning
+and create no analysis caches or GUI state.</p>
+<p>Run the actual C++ tracker CLI on the source under fixed settings and seed, then
+export and run it from the exported database, then import into another disposable
+session and run again. Use an isolated result namespace for each run so copied
+results cannot masquerade as rerun output. Compare the four native reader payloads,
+accepted/rejected frame sets, mapped frame times and reason counts exactly; compare
+tracker states and numeric results with absolute/relative tolerance 1e-9 on the same binary/platform and fixed seed, with matching
+discrete assignments and initialization outcome. Store a normalized configuration
+digest and settings in each comparison. Paths, generated run IDs and timestamps
+are excluded only as metadata, never camera/frame identities or accepted data.
+The policy frame/clock and its null uncertainty must also round-trip identically
+through Python import and native loading.</p>
+<p>The negative fixture contains only <code>sync_configs</code> and <code>sync_points</code> for the
+policy header: repository load and native tracking must fail before admitting
+observations, with a missing-policy-dependency error. Separately remove a ledger,
+translation, registration, manifest and calibration dependency to prove each is
+required. Exercise direct export/import APIs and CLI, dry runs, required-table
+skips, conflicting IDs, refused-output cleanup and failures during writes.
+Snapshot schema and data before injected failures and require equality after
+rollback; verify <code>foreign_key_check</code> and connection transaction state afterward.</p>
+<p>Public policy transfer is admitted by the passing positive and negative gates.
+Full Python and native suites gate every implementation commit. No single-file
+three-camera integration or image-producer migration is included here.</p>
+<p>Python legacy anchor and interpolation types live in posetrak.sync.legacy. The
+setup application retains compatibility imports; core repository loading does not
+import the GUI for these types. load_sync_table and load_time_map delegate format
+admission to the repository. UnsupportedSyncFormat is also a ValueError and legacy
+refusals preserve the consumer name and existing message format.</p>
+<p>Native SyncConfigRepository.inspect returns a validated identity/format summary
+for already-loaded camera bindings, without reconstructing a ledger. Camera setup
+uses load once; SessionReader delegates subsequent format checks to that same
+repository owner. Legacy anchor reads live in db/sync_repository.cpp; the
+requires_policy helper is removed. Returned snapshots and anchor values own their
+data and the repository adds no process-global cache.</p>
+<p>LegacyConfig retains immutable anchor, FPS and video/label snapshots. Its records
+and first_record adapters preserve the data projections, ordering and filters used
+by compatibility readers without exposing raw anchor SQL. File locators are kept as
+values; numerical admission does not resolve or open media. Consumer-specific FPS
+fallbacks and the visualization empty result for an unknown configuration remain
+unchanged. No require_legacy_consumer call sites remain.</p>
+<p>The policy transfer planner in posetrak.db.transfer_plan owns immutable table-row
+snapshots. prepare_policy_transfer expands semantic children and declared/explicit
+parents to a fixed point under a read snapshot, then validates repository timing,
+producer registrations, explicit manifests and calibration inputs. It refuses
+nonempty required-table skips, missing dependencies and incompatible destination
+schemas or immutable identities with TransferError. Snapshot rows preserve storage
+values, including null uncertainty; they are not a second numerical timing API.
+The raw anchor copy remains in trial_export._snapshot_rows, an operation-scoped
+storage exception. Public policy export and import consume this same validated plan.</p>
+<p>The policy snapshot writer applies one immutable plan under BEGIN IMMEDIATE, or a
+savepoint when the caller already owns a transaction. It checks primary and unique
+identities before insertion and again under the write lock. SQL, progress-callback
+and final-validation failures roll back the complete write unit; caller-owned work
+and transaction/foreign-key settings are preserved. Deferred constraints allow
+cyclic dependencies without disabling foreign-key enforcement. Subject-label
+triggers reconcile only newly generated rows, preserving interleaved people,
+objects and tombstones. A dry run validates the same snapshot and returns the same
+logical row counts without writing. Registry-only application is a separate
+connection/transaction boundary. Candidate writer controls compare all four native
+readers and independent actual tracker reruns across source and two copied DBs;
+the public API and CLI gates exercise the same writer.</p>
+<p>Optional registry mirroring is preflighted along with the session, then committed
+on its own idle connection before the session write. There is no cross-connection
+atomicity claim: a later session failure leaves the registry mirror committed,
+rolls back the session and raises registry_committed_session_failed. Dry runs
+write neither connection. The CLI opens existing import targets without implicit
+migrations, read-only for dry runs. Export stages in an owned directory beside the
+requested output, checkpoints/closes a standalone SQLite database, then publishes
+with an atomic no-replace hard link. Publication failure removes only staging;
+preexisting or concurrently created output files are preserved. The filesystem
+must support hard links; failure is reported without replacing the destination.</p>
+<p>The schema-driven transfer drift guard classifies every session table, including
+embedded registry tables, against the actual CHILDREN/SOFT_PARENTS/REGISTRY_TABLES
+rules and declared SQLite foreign keys. Exact named exceptions distinguish
+optional/manual traversal from omitted machine-local settings, transports and
+worker heartbeats. Every undeclared _id/_ids column or documented table reference
+must have a soft-parent edge or a reasoned exact column exception. Local detector
+indices, packed arrays, composite model/revision keys and polymorphic identities
+are explicitly explained. Stale links/exceptions and injected future tables,
+columns or documented references fail with their names. New children and
+self-references cannot classify themselves; excluded tables do not make their
+parents portable. Registry additions also require mirror classification.
+The guard scans column-adjacent and explicit named schema comments; it does not
+infer IDs inside arbitrary JSON or unfamiliar documentation syntax.</p>
+<h3 id="single-file-marker-pipeline-readiness-and-implementation-design">Single-file marker pipeline: readiness and implementation design<a class="headerlink" href="#single-file-marker-pipeline-readiness-and-implementation-design" title="Permanent link">&para;</a></h3>
+<p>This design covers three-camera ArUco object detection, finalisation and tracking
+from a policy time map. It authorizes no implementation by itself. Chapter
+recordings and body/Cutie workflows remain separate. Old runs retain their
+legacy identity; a canonical run is always a new attempt.</p>
+<h4 id="real-recording-gate-prerequisites">Real-recording gate prerequisites<a class="headerlink" href="#real-recording-gate-prerequisites" title="Permanent link">&para;</a></h4>
+<p>A tracking session needs explicit camera instances and exact-mode intrinsics,
+a registered metric marker body with dictionary/IDs/corner geometry, a compatible
+rigid skeleton and landmark manifest, a capture object and scene/subject setup,
+and accepted camera extrinsics in one shared frame. Each selected camera must
+have one source file and a source-qualified policy/producer binding. Timing-only
+imports are not spatial calibration sessions.</p>
+<p>Use independent calibration/setup views and held-out checks. A static object
+reconstructed with camera poses fitted to that same object can exercise software
+admission, but cannot independently establish spatial or physical synchronization
+accuracy. A moving-target gate needs independently qualified geometry and spatial
+calibration. Occlusion tests must distinguish clock recovery from marker visibility;
+never synthesize measurements because a clock recovered. Any provisional spatial
+setup requires explicit review acceptance before the existing-recordings gate.</p>
+<p>Capture-specific inventories, calibration candidates and support intervals belong
+in the sync-device evidence repository: <a href="../../../sync-device/doc/reviews/single-file-marker-recording-readiness.md">recording readiness</a>.</p>
+<h4 id="frame-identity-boundaries-and-proposed-ownership">Frame-identity boundaries and proposed ownership<a class="headerlink" href="#frame-identity-boundaries-and-proposed-ownership" title="Permanent link">&para;</a></h4>
+<p>Paths below are relative to the Posetrak repository unless stated otherwise.</p>
+<table>
+<thead>
+<tr>
+<th>Boundary</th>
+<th>Existing behavior</th>
+<th>Required work for policy marker runs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Job creation</td>
+<td><code>cli/detect.py::cmd_run</code> constructs <code>MarkerDetectionPipeline</code>; its <code>_load_cameras</code> deliberately calls <code>SyncConfigRepository.load_legacy</code>. C++ <code>SessionReader::load_cameras</code> has a defensive one-outcome check.</td>
+<td>One shared typed preflight at marker job construction, reached by CLI and direct callers, counts selected source files per physical camera and rejects duplicates before a run row, worker, decoder or detector is started. Name the camera/files and explain that verified chapter support is unavailable and a validated single-file recording is required. Require three distinct cameras for the demonstrator; a three-file/two-camera input is insufficient. Do not weaken the current refusal before native provenance is available.</td>
+</tr>
+<tr>
+<td>Full-file native decode</td>
+<td><code>analysis/native_video.py::VideoFrames</code> counts presentation ordinals sequentially, retains integer PTS/rational time base, starts domains on reset/duplicate PTS or shape changes, checks cancellation and owns container close. It rejects undeclared rotation. <code>analysis/shared_pass.py::SharedAruco</code> can share typed native-frame detections.</td>
+<td>Reuse/consolidate this Posetrak-owned source for the marker path, with a completed source-qualified ledger and explicit decoder/version identity. An interrupted partial index is not a completed ledger. No second FPS-based ordinal implementation. Domain assignment records a discontinuity; it does not by itself qualify an ambiguous seek or clock bridge.</td>
+</tr>
+<tr>
+<td>Selected decode and seek</td>
+<td><code>detection/frame_source.py::_seek_av</code>, <code>_iter_frames_av</code> and <code>iter_frames_at</code> use FPS/PTS arithmetic and can label a post-seek image with the requested integer. <code>frame_readers.py</code> transports only integer/image pairs.</td>
+<td>Use typed decoded identities matched against the stored ledger. Sequential-from-start is the first correctness fallback; optimize seeking only after exact ordinal/PTS/domain matching passes. Never label an image merely because its PTS is at or after a target. Reject unresolved duplicates/reset-domain selection. Preserve cancellation, bounded transport and safe early close in both supported reader modes. No OpenCV ordinal-only fallback for canonical runs.</td>
+</tr>
+<tr>
+<td>Image coordinates</td>
+<td><code>calibration/fiducial_markers.py::ArucoDetector</code> returns raw image corners. <code>MarkerKeypointWriter</code> stores ordered float32 corner blobs. Native analysis reports <code>native-v1</code> / native distorted pixels; the old detection source silently applies rotation.</td>
+<td>Carry an explicit immutable image-view transform and coordinate convention alongside frame identity. Start with the identity native distorted view; declare/reject other views until their mapping and intrinsics compatibility are tested. Frame space and pixel transform are distinct identities. Preserve marker order, corner winding, confidence/NaN conventions and <code>pixels_are_undistorted=0</code>; never substitute the undistorted K for raw-pixel K.</td>
+</tr>
+<tr>
+<td>Detection persistence</td>
+<td><code>app/pose/db_cache.py::create_marker_detection_run</code> stores detector settings and ordered marker IDs. <code>MarkerKeypointWriter.add_frame</code> stores only run/video/integer plus corner blobs; there is no immutable per-run/video ledger producer binding.</td>
+<td>Persist a typed per-run/video producer association before admitting canonical rows: source ledger/index-space identity, image transform/coordinate convention and decoder/producer versions. Derive source hash through the ledger instead of treating a path as identity. Use dedicated relational ownership, not an ad hoc <code>config_json</code> capability flag. Update schema docs, transfer closure and drift tests with any new table. Missing metadata means legacy/unqualified, never inferred canonical from equal frame counts. Local detections may be retained without a usable shared clock.</td>
+</tr>
+<tr>
+<td>Crops/masks/cache</td>
+<td>The ArUco-only path needs full frames and no person crops/masks. Optional dot/mask paths and <code>app/pose/wide_crop_cache.py</code>, <code>detection/proxy_cache.py</code> and <code>app/pose/frame_cache.py</code> include ordinal-only or old-domain assumptions. <code>SharedAruco</code> is a bounded source-qualified external analysis cache, not run provenance.</td>
+<td>Disable incompatible optional cache/mask paths for the initial policy marker slice or version their keys with source/index-space/transform identities before allowing them. No reuse by filename and integer. Add a negative stale-cache test even for the cache-free marker default. Do not claim full body/Cutie cache support in this slice.</td>
+</tr>
+<tr>
+<td>Finalisation</td>
+<td><code>app/pose/finalise.py::finalise_object_to_db</code> calls <code>load_legacy</code>, makes a <code>SyncTable</code>, converts each integer to shared time and copies blobs to <code>source='markers'</code>; current re-finalisation can replace an untracked sequence.</td>
+<td>Create a new policy sequence with the exact source producer association copied/validated into its per-video binding, preserving native ordinals and blob bytes. Load the policy once and bind each producer once; use frame-reference time, never per-corner timing or FPS. Apply the shared-time window after mapping; skip/report unusable frames by reason. Persist sequence association and observations atomically. Preserve local detections and existing sequences/runs. A legacy detection run cannot be promoted to canonical by finalisation.</td>
+</tr>
+<tr>
+<td>Stored producer/clock attachment</td>
+<td><code>sync/from_analysis.py::compile_time_map</code> compiles neutral optical evidence; <code>db/time_maps.py::import_analysis_time_map</code> imports through <code>import_time_map</code>. <code>register_observation_space</code> validates sequence/video/ledger bindings. <code>db/timed_observations.py::build_sync_job</code> creates a typed <code>SyncJobContext</code> from these rows.</td>
+<td>Attach compiled policy models/support to the same Posetrak source ledger used by detection; compare immutable ledger/transform identities, not frame counts or FPS. Add typed producer repository APIs for detection admission and finalisation; storage codecs may encode bodies, but public/job interfaces take typed values, not JSON maps. Carry the full detection verification into the sequence binding; do not synthesize it only after detection. Optical JSON is an import boundary, not a per-frame consumer API.</td>
+</tr>
+<tr>
+<td>C++ input</td>
+<td><code>cpp/src/db/sync_repository.cpp</code> loads the policy snapshot; <code>SessionReader::build_sync_job</code>, <code>observation_clock</code> and <code>read_observations</code> bind each video clock once, use <code>time_for_frame</code>, filter unsupported/windowed frames and report reasons. Marker points use the labelled-observation path.</td>
+<td>Retain these semantics and prove them with real finalized <code>source='markers'</code> rows from all three cameras. No timing-core redesign is needed merely to pass a new producer binding. Keep the camera-loader restriction as defense after the earlier job preflight. Assert actual tracker input/result rows, not just a successful clock lookup.</td>
+</tr>
+</tbody>
+</table>
+<p>The sequence binding remains <code>sync_observation_spaces</code>. A new detection binding
+must carry equivalent immutable source/index/transform ownership, but its exact
+SQL name and schema number require the implementation's migration review. Its
+repository returns owned immutable producer values, reusable by the detector,
+finaliser and job builder; no live SQLite cursor or configuration-sized JSON
+object crosses those interfaces. The source/index identity is valid independently
+of a solved optical clock. Attach a clock only when its source-qualified ledger
+matches or an explicitly validated translation is available.</p>
+<h4 id="deterministic-three-video-fixture">Deterministic three-video fixture<a class="headerlink" href="#deterministic-three-video-fixture" title="Permanent link">&para;</a></h4>
+<p>Render a rigid board with three distinct DICT_4X4_1000 tags of known 0.16 m
+sides and known corner transforms. Use a 960 x 720 native distorted-pixel domain
+with supplied pinhole intrinsics (for the baseline, zero distortion), focal
+length about 850 px, three non-collinear camera centers around x=-0.7/0/+0.7 m
+looking at a target near z=2.5 m. Choose tag spacing and camera poses so every
+view has several decodable, roughly 50 px-wide tags. Store exact camera poses,
+marker-body/skeleton definition and an analytic smooth SE(3) trajectory with
+translation in x/y/z and small rotation. Project each tag with its full corner
+geometry and rasterize with a white margin, correct corner winding and visibility.
+Add an independent binary image/frame identifier outside the target; never
+substitute it for actual ArUco detection. Use exact pose initialization and fixed
+tracker settings so the test measures ingestion and filtering rather than a
+separate initializer or random-seed experiment.</p>
+<p>Encode lossless FFV1 in Matroska through PyAV, explicitly setting encoder and
+stream time bases to 1/1000 s. Use modest-duration files with baseline 40 ms
+cadence. Probe the resulting native PTS and independently verify decoded image
+hashes/barcodes against the render manifest; a muxer rebasing or rounding the
+requested PTS fails fixture generation, not the pipeline under test. Truth is
+rendered at each camera's physical sampling time; camera PTS origin is not world
+time. The typed ledger uses dense presentation ordinals over retained images.</p>
+<table>
+<thead>
+<tr>
+<th>Fixture variation</th>
+<th>Construction and assertions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Baseline three-camera path</td>
+<td>Native decode, actual ArUco detection, marker finalisation and optimized C++ tracking all run. Assert each of three cameras contributes nonempty accepted observations, correct marker slot/blob geometry and bounded pose/reprojection error against independent rendered truth. Keep numeric spatial tolerances separate from exact frame/provenance equality.</td>
+</tr>
+<tr>
+<td>Nonzero-origin CFR</td>
+<td>Camera A starts at +2700 ticks with 40-tick steps. Its first decoded image is ordinal zero, not FPS times the origin. Shared clock subtracts that origin.</td>
+</tr>
+<tr>
+<td>Zero-origin VFR</td>
+<td>Camera B starts at zero with a repeated cadence such as 40/20/60/80/40 ticks. Ordinal counts decoded images; every native PTS and image identifier matches the manifest.</td>
+</tr>
+<tr>
+<td>Combined origin/VFR</td>
+<td>Camera C starts at +5300 ticks with a different VFR pattern. Run all three together, not only as isolated unit variants. Exact native integer/rational timestamps survive persistence.</td>
+</tr>
+<tr>
+<td>Skipped frames</td>
+<td>Omit selected rendered samples before encoding while retaining their physical time/PTS gaps; the surviving ordinal is dense but is not the original render-sample number. Separately use detector stride and selected-decode requests to skip processing without compacting ordinals. Assert image ID, native ordinal and stored row identity at both sides of every gap.</td>
+</tr>
+<tr>
+<td>Random access</td>
+<td>A fixed-seed request list includes zero, keyframe neighborhoods, forward/backward requests, duplicates and last/out-of-range ordinals. Compare every delivered image/identity with an independent full sequential decode. Sequential fallback is valid; an approximate seek is not.</td>
+</tr>
+<tr>
+<td>Source replacement</td>
+<td>Use another file with the same dimensions, frame count and nominal rate but different pixels/hash. Refuse binding/reuse before canonical rows or a successful run are published. Test changed mode/transform and stale caches separately.</td>
+</tr>
+<tr>
+<td>Ambiguous PTS</td>
+<td>Encode an explicit duplicate PTS pair and a reset-domain variant; verify the demuxed identities contain those conditions. Reject unresolved selected lookup across the ambiguity, or use a full sequential ordinal/domain match with explicit unsupported boundary timing. Do not equate a repeated PTS with a unique ordinal. If the muxer rejects/normalizes this negative fixture, generate controlled Matroska packet timecodes or stop for fixture review; a mock-only case does not count as the actual decode gate.</td>
+</tr>
+<tr>
+<td>Unsupported interval</td>
+<td>Mark a known physical-time span invalid in the policy, with supported observations before/after; retain local marker detections there. Finalisation/tracker receive no gap measurements and report the exact frame IDs/reasons. A separate qualified-interpolation case tests both policy settings; do not fill the invalid span through FPS or a tracker prediction.</td>
+</tr>
+<tr>
+<td>Lifecycle and immutability</td>
+<td>Cancel during index/decode/detection and close early; no completed canonical provenance or successful partial run is published. A retry creates a new run. Reopen the DB, compare persisted run/sequence associations and byte-identical corner blobs, and prove legacy rows are unchanged. Multi-file input fails before detector/decode invocation and before any run row.</td>
+</tr>
+</tbody>
+</table>
+<p>The required per-frame evidence is the rendered image identifier, decoded native
+identity, producer binding, persisted detection/observation key and C++ acceptance
+or rejection reason. Track predictions through a gap may exist, but they are
+not measurements and must not appear as accepted observations there.</p>
+<h4 id="delivery-order-and-gates">Delivery order and gates<a class="headerlink" href="#delivery-order-and-gates" title="Permanent link">&para;</a></h4>
+<p>Each implementation commit keeps both full Python and native suites green,
+without tag filters; include positive and negative regressions with the behavior
+introduced. Keep a not-yet-supported path explicitly refused rather than adding
+a broad expected failure to existing working gates.</p>
+<ol>
+<li><strong>Fixture and native source contract.</strong> Add generated images/videos, truth and
+   decode/seek/transform/lifecycle tests; consolidate the marker source behind
+   typed frame identities. Keep policy marker admission refused while its stored
+   provenance is not ready. Freeze independent image/PTS truth before wiring
+   storage. No GPU dependency.</li>
+<li><strong>Producer persistence and job admission.</strong> Add immutable per-run/video binding
+   storage/repository, migration/rollback/schema/transfer drift tests and the
+   early single-file preflight. Only a verified native producer may tag a new
+   run canonical. Preserve the legacy path and optional-cache refusals.</li>
+<li><strong>Marker production and finalisation.</strong> Integrate actual ArUco detection and
+   exact sequence binding copy, atomic finalisation, mapped-window/support reports
+   and byte preservation. Complete the deterministic three-camera tracker gate;
+   none of its required cases is a permanent expected failure.</li>
+<li><strong>Existing-recordings gate.</strong> Build disposable S1/O1 spatial sessions only after
+   the provisional-versus-qualified calibration choice is reviewed. Use the
+   actual optical result, new detection runs and new sequences, with all three
+   selected cameras contributing accepted S1 measurements. Verify O1 invalid,
+   interpolated and recovered support without inventing observations under an
+   occlusion. Report timing/coverage separately from spatial calibration and
+   independent physical timing accuracy.</li>
+<li><strong>Database-independence gate.</strong> Save a files-present baseline, then make all
+   source videos and external result/index/intensity/marker/crop caches
+   unavailable to a fresh process. From the session DB alone, compare policy
+   estimates, accepted/rejected frame/corner keys and reason counts exactly, and
+   new tracker outputs under fixed settings/seed and the established numeric
+   tolerance. Distinguish newly generated outputs from copied tracking rows.
+   No path existence check or source rehash may be required after admission.
+   Image display is outside this DB-only computation. Restore test inputs after
+   the gate; never delete original capture data.</li>
+</ol>
+<p>Policy marker jobs use the verified native source and immutable detection/video
+producer rows. Finalisation creates a new sequence, preserves corner bytes and
+native ordinals, copies the exact producer verification, and reports timing
+exclusions. Native distorted pixels are supported. Reflective-dot detection runs
+on the same verified frames and is refused for a recording with several files per
+camera; finalisation copies dot rows with the frame times of their camera, and
+every camera of the configuration gets a producer row even if the run decodes only
+some of them. Masks numbered by unqualified frames are refused. A run processes the
+frames timed within its range. The parallel entry point uses the cancellable sequential
+native implementation until a qualified parallel producer is available. The
+generated-video gate includes an optimized tracker run and fresh-process DB-only
+comparison. Existing-recording spatial validation remains subject to its explicit
+calibration acceptance gate.</p>
+<p>The offline prototype-copy conversion utility belongs to sync-device/tools and
+is not a new Posetrak command, ingestion step or startup migration.</p>
+<h2 id="native-decode-performance-proposal">Native decode performance proposal<a class="headerlink" href="#native-decode-performance-proposal" title="Permanent link">&para;</a></h2>
+<p><a href="../native-marker-decode-performance/">Native marker decode performance</a> describes
+isolated measurements, implemented bounded software threading and its run audit,
+and alternative single-pass completion/publication and hardware designs. Thread
+configuration does not enter producer identity; the two-pass verified native
+source and publication contract remain unchanged.</p>
+<h2 id="proposed-virtual-chapter-recordings">Proposed virtual chapter recordings<a class="headerlink" href="#proposed-virtual-chapter-recordings" title="Permanent link">&para;</a></h2>
+<p>See <a href="../virtual-camera-recordings/">Virtual camera recordings and verified chapter boundaries</a>
+for the design proposal, schema, boundary evidence gates and implementation order,
+and its <a href="../chapter-recording-callers/">caller inventory</a> for the reader/workflow scope.
+Chapter support remains rejected pending implementation and all admission gates.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://player.vimeo.com/api/player.js"></script>
+      
+        <script src="../../assets/video-embed.js"></script>
+      
+    
+  </body>
+</html>

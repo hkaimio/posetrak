@@ -1,0 +1,1952 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Video-based multi-camera skeletal motion capture">
+      
+      
+      
+        <link rel="canonical" href="https://hkaimio.github.io/posetrak/user-guide/calibrating-a-subject/">
+      
+      
+        <link rel="prev" href="../tracking-troubleshooting/">
+      
+      
+        <link rel="next" href="../marker-based-capture/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Calibrating a subject - Posetrak</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/video-embed.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Calibrating a subject - Posetrak">
+  <meta property="og:description" content="Video-based multi-camera skeletal motion capture">
+  <meta property="og:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+  <meta property="og:url" content="https://hkaimio.github.io/posetrak/user-guide/calibrating-a-subject/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Calibrating a subject - Posetrak">
+  <meta name="twitter:description" content="Video-based multi-camera skeletal motion capture">
+  <meta name="twitter:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#calibrating-a-subject" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Posetrak" class="md-header__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Posetrak
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Calibrating a subject
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Posetrak" class="md-nav__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    Posetrak
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tutorial1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial: tracking a capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../first-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../camera-intrinsics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Camera intrinsics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../extrinsics-calibration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extrinsics calibration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../synchronizing-videos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synchronizing videos
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../segmentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmenting multi-person scenes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pose-models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pose models and licences
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../analyzing-poses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Analyzing poses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tracking-troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tracking & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibrating a subject
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibrating a subject
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#recording-the-calibration-trial" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recording the calibration trial
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#opening-the-subject-calibration-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Opening the Subject calibration window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-calibration-steps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The calibration steps
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-1-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 1: Check
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-2-measure-body-dimensions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 2: Measure body dimensions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-3-dots" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 3: Dots
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-4-markers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 4: Markers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-5-use" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 5: Use
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tracking-with-marker-dots" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tracking with marker dots
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Troubleshooting
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#durations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Durations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../marker-based-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Marker-based capture (command line)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dot-assignment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dot assignment (learn and score ranges)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../retargeting-blender/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retargeting to Blender
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/cpp-tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    C++ tracker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/python-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/data-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/algorithms/ukf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UKF algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../skeleton-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skeleton format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../state-vector-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State vector format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sync-metadata-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync metadata format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/hkaimio/posetrak/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#recording-the-calibration-trial" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recording the calibration trial
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#opening-the-subject-calibration-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Opening the Subject calibration window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-calibration-steps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The calibration steps
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-1-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 1: Check
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-2-measure-body-dimensions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 2: Measure body dimensions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-3-dots" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 3: Dots
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-4-markers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 4: Markers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-5-use" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 5: Use
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tracking-with-marker-dots" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tracking with marker dots
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Troubleshooting
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#durations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Durations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/hkaimio/posetrak/edit/main/docs/user-guide/calibrating-a-subject.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="calibrating-a-subject">Calibrating a subject<a class="headerlink" href="#calibrating-a-subject" title="Permanent link">&para;</a></h1>
+<p>Tracking starts from a skeleton with default bone lengths. <strong>Subject calibration</strong> replaces them with the
+person's own dimensions, measured from a short <strong>calibration trial</strong>. If the person wears reflective
+marker dots, the calibration also finds where each dot sits on the body.</p>
+<p>The body dimensions are normally calibrated once per person; a skeleton calibrated in an earlier session
+can be reused. The marker dots must be calibrated again in every session, because they are seldom placed
+in exactly the same positions.</p>
+<h2 id="recording-the-calibration-trial">Recording the calibration trial<a class="headerlink" href="#recording-the-calibration-trial" title="Permanent link">&para;</a></h2>
+<p>Record one continuous trial of 40-60 s with only the person to be calibrated in view. Perform the
+required movements in this order:</p>
+<table>
+<thead>
+<tr>
+<th>Movement</th>
+<th>Time</th>
+<th>Instructions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T-pose</td>
+<td>3 s</td>
+<td>Stand with both arms stretched out to the sides and hold still</td>
+</tr>
+<tr>
+<td>Slow full turn</td>
+<td>10 s</td>
+<td>Turn slowly through a full circle with the arms slightly away from the body, so that every camera sees the person from every side</td>
+</tr>
+<tr>
+<td>Squats</td>
+<td>8 s</td>
+<td>Three slow squats with both knees bent below 120°. Make the last one a <strong>full, deep squat</strong> (thighs level or lower)</td>
+</tr>
+<tr>
+<td>Arm circles and elbow bends</td>
+<td>6 s</td>
+<td>Circle both arms and bend both elbows</td>
+</tr>
+<tr>
+<td><strong>Large arm raises</strong></td>
+<td>6 s</td>
+<td>Raise both arms <strong>forward</strong> and then <strong>to the side</strong>, each time <strong>above the head</strong></td>
+</tr>
+<tr>
+<td>Trunk bend and twist</td>
+<td>4 s</td>
+<td>Bend forward and twist the trunk</td>
+</tr>
+</tbody>
+</table>
+<p>The times are approximate.</p>
+<p><strong>Face at least two cameras during the arm raises.</strong> The shoulder joint centres are found from how the
+upper arms rotate relative to the chest, which requires the chest and the arms to be seen at the same
+time. With marker dots this means the chest and both clavicle dots must be visible to at least two
+cameras while the arms move.</p>
+<p>The following movements are optional. They improve the calibration of the listed body parts but are not
+required. The check lists the ones it finds in the trial.</p>
+<table>
+<thead>
+<tr>
+<th>Movement</th>
+<th>Time</th>
+<th>Improves</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Roll down and up, vertebra by vertebra</td>
+<td>6 s</td>
+<td>Spine keypoints and pelvis tilt; with marker dots, the spine segment lengths</td>
+</tr>
+<tr>
+<td>Head and upper-body turns, left and right</td>
+<td>4 s</td>
+<td>Head, neck and shoulder keypoints</td>
+</tr>
+<tr>
+<td>Kicks forward, back and to the side, each leg</td>
+<td>6 s</td>
+<td>Hip keypoints; with marker dots, the hip joint centres and the pelvis width</td>
+</tr>
+<tr>
+<td>Fists and spread fingers</td>
+<td>4 s</td>
+<td>Finger lengths, when hands are tracked</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Camera placement.</strong> Each movement should be seen by several cameras, with the whole body in view. A
+movement seen by only one camera adds little. Perform the trial where all cameras can see the person,
+not at the edge of the capture area.</p>
+<p><strong>Camera intrinsics.</strong> Calibrate each camera's intrinsics in the same camera mode as the capture: the same
+lens setting, stabilisation and resolution. A different mode can give a focal length several percent off,
+and step 1 then reports the camera as "check this camera's calibration".</p>
+<h2 id="opening-the-subject-calibration-window">Opening the Subject calibration window<a class="headerlink" href="#opening-the-subject-calibration-window" title="Permanent link">&para;</a></h2>
+<p>Calibration is done in the <strong>Subject calibration</strong> window.</p>
+<ol>
+<li>Run pose detection on the trial, as for any trial.</li>
+<li>Mark the trial as a calibration trial: right-click it in the session tree and select <strong>Subject
+   calibration trial</strong>, or select the role <strong>Subject calibration</strong> when you create the trial with <strong>New
+   trial…</strong>.</li>
+<li>Open the window in one of these ways:</li>
+<li>Right-click the calibration trial and select <strong>Calibrate subject…</strong>.</li>
+<li>Right-click a person's track and select <strong>Calibrate subject…</strong>.</li>
+</ol>
+<p>At the top of the window, select the calibration trial and the person. One trial can be used to calibrate
+several people; each person's calibration is done and accepted separately.</p>
+<h2 id="the-calibration-steps">The calibration steps<a class="headerlink" href="#the-calibration-steps" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Purpose</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Check</td>
+<td>Check that the trial contains the movements the calibration needs</td>
+<td>Always</td>
+</tr>
+<tr>
+<td>2 Body</td>
+<td>Measure the body dimensions, or reuse an earlier skeleton</td>
+<td>Always</td>
+</tr>
+<tr>
+<td>3 Dots</td>
+<td>Detect the marker dots in the trial, optionally with a mask</td>
+<td>Only with reflective marker dots</td>
+</tr>
+<tr>
+<td>4 Markers</td>
+<td>Fit the marker positions and resolve the uncertain ones</td>
+<td>Only with reflective marker dots</td>
+</tr>
+<tr>
+<td>5 Use</td>
+<td>Make the result the person's skeleton in this session</td>
+<td>Only with reflective marker dots; without dots this is asked at the end of step 2</td>
+</tr>
+</tbody>
+</table>
+<p>The step list on the left shows the state of each step, for example "missing: turn", "accepted",
+"16 unsure" or "out of date". Any step can be repeated; repeating a step marks the later steps out of
+date.</p>
+<h2 id="step-1-check">Step 1: Check<a class="headerlink" href="#step-1-check" title="Permanent link">&para;</a></h2>
+<p>The check runs automatically and takes a few seconds. It lists each movement of the protocol with the
+measured value and the requirement. If a required movement is not found, it is shown in red with the
+reason, for example "no turn: the person faced one way for 77 % of the trial". Optional movements are
+shown as found or not found.</p>
+<p>The camera table below shows, for each camera, the share of frames in which the whole person is detected,
+and the <strong>keypoint error</strong>: the median distance between the detected limb keypoints and the projections of
+the triangulated points. A camera whose error is more than twice that of the others is highlighted and
+named below the table. In the example below one camera has an error of 88 px against about 10 px for the
+others, which means its calibration is wrong, typically because of a focal length from a different camera
+mode or because the camera was moved after calibration. Correct the camera calibration if possible, or
+clear <strong>Use</strong> to leave the camera out of the subject calibration.</p>
+<p><img alt="Step 1: the check" src="../images/calibration-step1-check.png" /></p>
+<p>A failed check does not prevent you from continuing. Select <strong>Go on with a warning</strong> to continue; values
+that depend on a missing movement keep their defaults. Recording the trial again gives a better result.</p>
+<p>The check does not yet test the depth of the squat, whether the arms are raised above the head, or whether
+the chest faces the cameras during the raises. Follow the protocol for these regardless.</p>
+<h2 id="step-2-measure-body-dimensions">Step 2: Measure body dimensions<a class="headerlink" href="#step-2-measure-body-dimensions" title="Permanent link">&para;</a></h2>
+<p><strong>Measure</strong> takes about 10 s for a 40 s trial and computes the median of each body dimension over the
+trial. The table shows for each dimension the length, its spread, how certain the median is, the
+difference between left and right, the default value and the change from it. A summary below the table
+names the keypoints whose position depends most on the viewing direction.</p>
+<p>Select a row to show the dimension over time, and click the chart to show the camera views at that time.
+<strong>Show camera views</strong> draws the fitted skeleton over the camera images. If the skeleton's joints do not
+stay on the person's joints in some poses, the bone between them is too long or too short.</p>
+<p>If the person already has a calibrated skeleton from this or an earlier session, a button <strong>Use
+<skeleton> (session, calibration date)</strong> is shown for each. It takes that skeleton as it is, with its
+keypoint model, and compares its dimensions with those measured from this trial, so that a change in the
+person or a wrong choice is visible. Use this for a person who has been calibrated before; a short trial
+is then enough.</p>
+<p><img alt="Step 2: the body" src="../images/calibration-step2-body.png" /></p>
+<p>The result is not saved until you select <strong>Accept</strong>. You are then asked "Use this skeleton for <person> in
+this session?". <strong>Yes</strong> (the default) makes it the person's skeleton for the session.</p>
+<p><strong>Without marker dots the calibration ends here.</strong></p>
+<h2 id="step-3-dots">Step 3: Dots<a class="headerlink" href="#step-3-dots" title="Permanent link">&para;</a></h2>
+<p>This step requires an accepted body calibration and a <strong>calibration pose</strong>, which is the calibrated
+skeleton fitted to every frame of the trial. To create it, select <strong>Show camera views</strong> and then <strong>Make the
+calibration pose</strong>.</p>
+<p>The page shows whether a dot detection covers the whole trial and whether a mask exists.</p>
+<ul>
+<li><strong>Detect dots…</strong> opens the dot detection window for the trial.</li>
+<li><strong>Make a mask from the calibration pose…</strong> creates a mask of the person. The mask is optional; without
+  it, the dots near a marker position are assumed to belong to the person.</li>
+</ul>
+<p>Then select <strong>Continue to Markers</strong>.</p>
+<h2 id="step-4-markers">Step 4: Markers<a class="headerlink" href="#step-4-markers" title="Permanent link">&para;</a></h2>
+<p><strong>Fit markers</strong> finds the position of each marker slot of the skeleton on its bone, refits the positions
+from the confident proposals, and scores the result by cross-validation: parts of the trial are left out in
+turn and predicted from the rest. The first fit of a 60 s trial takes about a minute.</p>
+<p>The table lists only the <strong>unsure</strong> slots, each with a reason; select <strong>All slots</strong> to see all of them. The
+line above the table gives the score: the distance in pixels between each slot and its dots in the
+left-out parts, and how often the nearest slot was the correct one.</p>
+<p><img alt="Step 4: the markers" src="../images/calibration-step4-markers.png" /></p>
+<table>
+<thead>
+<tr>
+<th>Reason</th>
+<th>Meaning</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>two slots fit</td>
+<td>The best slot and the second best fit its dots about equally well</td>
+<td>Decide its tracklets in the dot view</td>
+</tr>
+<tr>
+<td>one camera only</td>
+<td>The slot is placed from one camera only, so its depth is uncertain</td>
+<td>Decide a dot of the slot in another camera that sees it, or leave it</td>
+</tr>
+<tr>
+<td>disagrees with its neighbours</td>
+<td>At least a tenth of its decided tracklets lie where the neighbouring slots do not allow</td>
+<td>Look for a swapped label in the dot view</td>
+</tr>
+<tr>
+<td>held-out error out of line</td>
+<td>Its error in the left-out parts is more than twice the overall error and over 10 px higher</td>
+<td>Check its tracklets in the dot view for a wrong label</td>
+</tr>
+<tr>
+<td>no dots found (shown as "(not placed)" in the dot view)</td>
+<td>No dots were found for the slot</td>
+<td>Assign the slot to its dot in the dot view if the dot is visible; otherwise leave it</td>
+</tr>
+<tr>
+<td>too few decisions to place it</td>
+<td>Some of its tracklets are decided, but not enough to place it</td>
+<td>Decide more of its tracklets, in more than one camera</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Open in the dot view</strong> opens the trial's dots with <strong>Showing: Calibration</strong>. Each tracklet is labelled
+with the slot the fit assigns to it, and your own decisions take precedence. Decide tracklets as described
+in <a href="../dot-assignment/">Dot assignment</a>: <strong>Accept</strong>, select another slot, or <strong>Not a marker</strong>. The window
+detects new decisions within a few seconds, <strong>refits in the background</strong> in a few seconds, and updates the
+table and the score. Start with the unsure slots; one decision often resolves several of them.</p>
+<p>When the score and the list of unsure slots are acceptable, select <strong>Accept</strong>. You are asked whether to use
+the skeleton with its marker positions for the person.</p>
+<h2 id="step-5-use">Step 5: Use<a class="headerlink" href="#step-5-use" title="Permanent link">&para;</a></h2>
+<p><strong>Use it</strong> makes the skeleton with its marker positions the person's skeleton in this session. It is needed
+only if you answered <strong>No</strong> in step 4 or want to switch back to this result. <strong>Run tracker</strong> on any other
+trial of the session then offers this skeleton for the person before the default one; you can still select
+another skeleton there.</p>
+<h2 id="tracking-with-marker-dots">Tracking with marker dots<a class="headerlink" href="#tracking-with-marker-dots" title="Permanent link">&para;</a></h2>
+<p><strong>Run tracker</strong> tracks a person with the dots when the person's skeleton has marker positions. The
+<strong>Placements</strong> column of the people table shows the placement set of the calibration in use. Selecting
+another set also selects its skeleton; selecting another skeleton clears the set. With <strong>(none)</strong> and a
+skeleton without marker positions, the person is tracked from the keypoints alone, and the <strong>Markers</strong>
+group is not shown.</p>
+<p>The <strong>Markers</strong> group applies to every subject in the run that has marker positions:</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dot detection run</td>
+<td>The run whose dots the person's observations hold</td>
+<td>The run that the decisions and proposals refer to</td>
+</tr>
+<tr>
+<td>Follow my review decisions</td>
+<td>On when the trial has decisions</td>
+<td>The tracker follows the decisions made in the <a href="../dot-assignment/">dot view</a>: assigned, refused and foreign tracklets, each subject its own</td>
+</tr>
+<tr>
+<td>Proposals</td>
+<td>No</td>
+<td><strong>As the review shows them</strong>, or one proposal set. A sure proposal is followed like a decision, any other makes its slot cheaper; a decision overrides a proposal</td>
+</tr>
+<tr>
+<td>Mask, revision</td>
+<td>The newest segmentation covering the trial, its newest saved revision</td>
+<td>Each subject's dots are held against its own mask</td>
+</tr>
+<tr>
+<td>Mask labels</td>
+<td>The label from the subject registry</td>
+<td><strong>none</strong> holds a subject against no mask</td>
+</tr>
+<tr>
+<td>Use a dot only if its tracklet lies on the subject's mask</td>
+<td>The setting of the tracker configuration</td>
+<td>Optional settings: the share of recent steps, the number of steps, the tracklet share (for a thin object, about 0.33)</td>
+</tr>
+</tbody>
+</table>
+<p>Type a <strong>Time range</strong> under <strong>Run</strong> to track part of the trial.</p>
+<p>If the followed decisions reach into a score range or a frozen truth set within the tracked range, the
+group shows how many do. A score of the run on that range is then not independent; see
+<a href="../dot-assignment/#why-there-are-learn-ranges-and-score-ranges">Why there are learn ranges and score ranges</a>.</p>
+<p>The capture's objects that have observations in the trial are listed below the persons, cleared. Select an
+object to track it together with the persons. The dots are then assigned jointly, so each dot is used by
+one subject at most. An object whose only markers are dots needs a starting position, which only the
+command line accepts (<code>track run-persons --object NAME@X,Y,Z</code>).</p>
+<p>The same run from the command line: <code>posetrak track run</code> for one subject, <code>posetrak track run-persons</code> for
+several. The options are <code>--placement-set</code>, <code>--dot-detection-run</code>, <code>--dot-edits-trial</code>, <code>--dot-proposals</code> or
+<code>--proposal-set</code>, <code>--seg-run</code>, <code>--seg-revision</code>, <code>--seg-label</code>, and <code>--strict-mask</code> or <code>--no-strict-mask</code>
+with <code>--mask-min-fraction</code>, <code>--mask-window</code> and <code>--mask-tracklet-share</code>. With the same settings and the
+same base configuration, the two give the same run.</p>
+<h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Problem</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Step 1 reports a missing movement</td>
+<td>Record the trial again, use another trial, or continue; the affected values keep their defaults</td>
+</tr>
+<tr>
+<td>A camera is highlighted with a high keypoint error</td>
+<td>Correct its calibration; meanwhile clear <strong>Use</strong> to leave it out</td>
+</tr>
+<tr>
+<td>A camera detects the person in few frames</td>
+<td>Clear <strong>Use</strong> for it, or continue</td>
+</tr>
+<tr>
+<td>A dimension is marked "unstable" (median uncertain by more than 15 mm, or left and right differ by more than 3 %)</td>
+<td>Accept it, or measure again with a better trial</td>
+</tr>
+<tr>
+<td>Step 4 reports "needs an accepted body"</td>
+<td>Accept step 2 first</td>
+</tr>
+<tr>
+<td>A slot is unsure with "one camera only"</td>
+<td>See the table in step 4; the slot keeps its catalogue position</td>
+</tr>
+<tr>
+<td>Step 4 is "out of date (body changed)"</td>
+<td>The body was measured again after the markers were fitted; fit the markers again</td>
+</tr>
+</tbody>
+</table>
+<h2 id="durations">Durations<a class="headerlink" href="#durations" title="Permanent link">&para;</a></h2>
+<p>On a 60 s trial with six cameras: the check takes a few seconds, <strong>Measure</strong> about 10 s, the first <strong>Fit
+markers</strong> about a minute, and a refit after a decision a few seconds. The window remains usable while a fit
+runs in the background, but its buttons are disabled until the fit ends.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://player.vimeo.com/api/player.js"></script>
+      
+        <script src="../../assets/video-embed.js"></script>
+      
+    
+  </body>
+</html>

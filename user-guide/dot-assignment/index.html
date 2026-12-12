@@ -1,0 +1,1694 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Video-based multi-camera skeletal motion capture">
+      
+      
+      
+        <link rel="canonical" href="https://hkaimio.github.io/posetrak/user-guide/dot-assignment/">
+      
+      
+        <link rel="prev" href="../marker-based-capture/">
+      
+      
+        <link rel="next" href="../retargeting-blender/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Dot assignment (learn and score ranges) - Posetrak</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/video-embed.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Dot assignment (learn and score ranges) - Posetrak">
+  <meta property="og:description" content="Video-based multi-camera skeletal motion capture">
+  <meta property="og:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+  <meta property="og:url" content="https://hkaimio.github.io/posetrak/user-guide/dot-assignment/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Dot assignment (learn and score ranges) - Posetrak">
+  <meta name="twitter:description" content="Video-based multi-camera skeletal motion capture">
+  <meta name="twitter:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#dot-assignment-checking-which-dot-is-which" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Posetrak" class="md-header__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Posetrak
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Dot assignment (learn and score ranges)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Posetrak" class="md-nav__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    Posetrak
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tutorial1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial: tracking a capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../first-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../camera-intrinsics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Camera intrinsics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../extrinsics-calibration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extrinsics calibration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../synchronizing-videos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synchronizing videos
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../segmentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmenting multi-person scenes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pose-models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pose models and licences
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../analyzing-poses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Analyzing poses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tracking-troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tracking & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../calibrating-a-subject/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibrating a subject
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../marker-based-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Marker-based capture (command line)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dot assignment (learn and score ranges)
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dot assignment (learn and score ranges)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-steps-in-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The steps in order
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#why-there-are-learn-ranges-and-score-ranges" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why there are learn ranges and score ranges
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#detecting-the-dots-in-the-detect-dots-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Detecting the dots in the Detect dots window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#showing-one-source-for-every-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Showing: one source for every view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-view-row-of-the-dot-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The View row of the dot view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#calibrate-markers-and-masks-from-the-tracked-pose" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calibrate markers and masks from the tracked pose
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-to-do-in-which-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What to do in which order
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../retargeting-blender/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retargeting to Blender
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/cpp-tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    C++ tracker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/python-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/data-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/algorithms/ukf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UKF algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../skeleton-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skeleton format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../state-vector-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State vector format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sync-metadata-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync metadata format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/hkaimio/posetrak/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-steps-in-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The steps in order
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#why-there-are-learn-ranges-and-score-ranges" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why there are learn ranges and score ranges
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#detecting-the-dots-in-the-detect-dots-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Detecting the dots in the Detect dots window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#showing-one-source-for-every-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Showing: one source for every view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-view-row-of-the-dot-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The View row of the dot view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#calibrate-markers-and-masks-from-the-tracked-pose" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calibrate markers and masks from the tracked pose
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-to-do-in-which-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What to do in which order
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/hkaimio/posetrak/edit/main/docs/user-guide/dot-assignment.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="dot-assignment-checking-which-dot-is-which">Dot assignment: checking which dot is which<a class="headerlink" href="#dot-assignment-checking-which-dot-is-which" title="Permanent link">&para;</a></h1>
+<p>With reflective dots worn on a person or fixed to a prop, the cameras see bright spots that
+carry no name. Posetrak has to decide which spot in each camera is which <strong>slot</strong>: the
+position on the body or prop where a dot is supposed to sit (for example <em>left wrist,
+outer</em>). This page describes the steps for a fresh capture, and explains the <strong>learn</strong> and
+<strong>score</strong> ranges, which are the part that most often confuses.</p>
+<h2 id="the-steps-in-order">The steps in order<a class="headerlink" href="#the-steps-in-order" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Segment and track the person without markers.</strong> Run segmentation and the ordinary
+   (markerless) pose tracking over the capture. The body pose they give is what the dot
+   assignment starts from: it says roughly where each slot is in each frame.</li>
+<li><strong>Set the dot model.</strong> Say which shots (videos) the dots are taken from and which
+   dot set the subject wears. Detection only looks for dots in the shots you chose.</li>
+<li><strong>Let Posetrak make the first fit.</strong> From the body pose it works out where each slot
+   sits on the body, finds the dots in the video, joins them over time into <em>tracklets</em>
+   (one dot followed through a stretch of frames) and proposes a slot for every tracklet.
+   Proposals are not decisions: they are what you check.</li>
+<li><strong>Open the person view and switch to "Dots".</strong> Every camera is shown with its dots, and
+   under them a timeline (the <em>dope sheet</em>) with one row per slot. A bar is one tracklet
+   with the slot proposed for it.</li>
+<li><strong>Mark the ranges</strong> you will review (next section): at least one learn range and one
+   score range.</li>
+<li><strong>Check and accept assignments in the ranges.</strong> Walk through the bars with the keys
+   listed in the view (<code>N</code> for the next undecided one, <code>A</code> to accept it, <code>Delete</code> for "not
+   a marker", <code>Space</code> to choose another slot, <code>S</code> to split a tracklet where it changes from
+   one dot to another). As you decide, Posetrak refits the slot positions in the
+   background, so the proposals for the rest get better.</li>
+<li><strong>Save the placements</strong> when the fit is good. Tracking with markers then uses them.</li>
+<li><strong>Later, correct more.</strong> You can come back at any time, open the same view and
+   change assignments that turn out to be wrong, in a range or outside one. Run the
+   tracking again to use the changes.</li>
+</ol>
+<h2 id="why-there-are-learn-ranges-and-score-ranges">Why there are learn ranges and score ranges<a class="headerlink" href="#why-there-are-learn-ranges-and-score-ranges" title="Permanent link">&para;</a></h2>
+<p>A <strong>range</strong> is a stretch of time, drawn on the timeline with Shift+drag in the time ruler.
+When you make one you say whether it is a <em>learn</em> or a <em>score</em> range.</p>
+<p><strong>Learn range.</strong> Footage you check by hand so that Posetrak can learn from it. Every
+assignment you accept there is taken as true, and the positions of the slots on the body are
+fitted to those dots. A learn range should show the body doing the kinds of movement the
+capture contains, so that every slot is seen from several sides. Time outside any range
+counts as learning footage as well, but it is only checked if you check it.</p>
+<p><strong>Score range.</strong> Footage you check by hand and which the fit <strong>never learns from</strong>. It exists
+to answer the question "how good is the fit on footage it has not seen?". Posetrak takes
+the assignments the finished fit makes in the score range and counts how many agree with
+your decisions there. Inside a score range nothing is refitted from your decisions, and
+"accept all high-confidence" is switched off, so that every decision is yours.</p>
+<p>The two kinds of footage must be <strong>different</strong> because a fit always looks good on what it was
+fitted to: it has been adjusted until those dots fit. A score measured there says
+nothing about a new take of the same movement. Only footage that played no part in the
+fit tells you whether the slot positions are right, or are merely well adapted to the
+few seconds you happened to check.</p>
+<p>If you check a stretch first and make it a score range afterwards, the result is still
+stored, but it is marked as <em>not independent</em>, because the fit had already learnt from it.
+Make the score range before you check it.</p>
+<p><strong>If there is no score range.</strong> Nothing stops you, and the assignments are just as usable.
+What is missing is the honest number: everything you checked was used for learning, so there
+is no figure for how well the result will hold on footage you did not check. Mistakes you
+accepted can also reinforce each other through the fit, and nothing in the data would
+reveal it. A capture used for anything important should have one.</p>
+<h2 id="detecting-the-dots-in-the-detect-dots-window">Detecting the dots in the Detect dots window<a class="headerlink" href="#detecting-the-dots-in-the-detect-dots-window" title="Permanent link">&para;</a></h2>
+<p><strong>Detect dots…</strong> (on a trial, and in the <strong>Tools</strong> row of the dot view) opens a window that runs the same detection as
+<code>posetrak detect run --type dots</code>; for equal settings the two store the same rows. From the dot view the window opens
+on the dragged range (else the run's), the playhead and the large camera; from a trial it opens on the trial's range.</p>
+<ul>
+<li><strong>Settings</strong> are on the left. They are set for all cameras; <strong>Edit</strong> chooses one camera, which shows its own value of
+  a setting in bold with a reset button (↺), and its thumbnail carries <code>*</code>. Threshold, smallest blob, veto fraction and
+  highest saturation may differ per camera: an under-exposed camera needs a lower threshold, one that shows a small
+  dot as a pixel or two a smaller smallest blob. Background <em>none</em> is raw brightness against the threshold,
+  <em>blacklist</em> vetoes a dot on a background that is bright without the subject, <em>subtract</em> tests the difference from the
+  background. A mask keeps a subject who stands still out of the background, so that they keep their dots.</li>
+<li><strong>The picture</strong> is the frame under the playhead (scrub the strip below the pictures, or step with the arrow keys),
+  checked with the settings 300 ms after the last change. The large camera comes first; pictures that are not yet checked
+  again are dimmed. Layouts: one camera, one with the others as thumbnails, or all cameras in a grid. Wheel zooms, a drag
+  pans, a double click fits. The first check of a camera builds its background, which takes a while; backgrounds are
+  kept beside the session, and <em>none</em> needs no background.</li>
+<li><strong>The legend</strong> above the pictures counts the dots and the blobs rejected by each test in the large camera's frame (too
+  small, too large, not round, too coloured, background). Dots are solid green rings, rejected blobs dashed rings in the
+  colour of their chip. A click on a chip shows or hides that class; <em>too small</em> starts hidden.</li>
+<li><strong>Range:</strong> drag the two yellow lines of the strip, or type the times exactly.</li>
+<li><strong>Why not detected?</strong> Move the pointer over a picture: the circle under it is the area asked about (12 screen pixels,
+  so zooming in asks about a smaller part of the picture). Rest the pointer for a moment and a tooltip appears at it; it
+  names the test that rejected the nearest blob, or says that no pixel there is above the threshold, and names the one
+  setting that lets the dot pass, if any. Moving the pointer removes it. The dot view answers the same way, with the
+  settings its run recorded; the answer then also says what the run has at the place: its tracklet, how long it is,
+  and whether it is on the mask. In the dot view the question is only for places without a dot: over a dot's ring
+  there is no circle and no answer.</li>
+<li><strong>Busy pictures.</strong> A picture that is being redone is dimmed and says what is awaited: <em>Loading frame…</em>,
+  <em>Checking…</em> or <em>Background 40 %</em>. A picture shown before its background is ready says <em>No background yet</em>; the
+  dots it shows are those of a detection without the background veto, and it is replaced when the background is made
+  (the first time takes about twenty seconds per camera, then it is kept beside the session).</li>
+<li><strong>Keyboard.</strong> The arrow keys step a frame whenever no field is being edited. <strong>Enter</strong> or <strong>Esc</strong> in a
+  field, or a click on a picture or the strip, returns the keyboard to the pictures.</li>
+<li><strong>Timing</strong> is shown, not chosen: the trial's timing.</li>
+<li><strong>Where the dots go.</strong> A line above <strong>Run</strong> says what happens to the person's sequence that meets the range:
+  <code>Dots go to: Person</code>; <code>Person has dots from Dots 3</code> with a <em>replace</em> box; <code>Person has dots in use; this run stays
+  separate</code> for a sequence with tracking results or manual edits (never changed); or <code>No tracked person here; dots stay
+  with the trial</code>. After the run one line says what was done.</li>
+<li><strong>Time.</strong> Before the run the status line says <code>about 3 min</code>, from the speeds this computer measured in its earlier
+  runs (an estimate from fixed speeds before the first run). While it runs the strip below shows
+  <code>1:42 elapsed · about 1:10 left</code> and each camera has a thin progress bar. <strong>Stop</strong> ends the run after the frame each camera
+  is on; the unfinished run stays in the session marked as failed and nothing is attached.</li>
+<li><strong>Carry decisions:</strong> after a run for a trial that has an earlier dot run with decisions, a second window offers to carry
+  the decisions over to the new run. <strong>Show what would be carried</strong> lists, per camera, how many decisions are
+  carried, joined, divided or lost, and the decisions that are lost or joined; <strong>Carry decisions</strong> stores them. Nothing is
+  stored before that. The new run's candidates are matched to the decided ones by position (within 3 px, same camera and frame).</li>
+</ul>
+<h2 id="showing-one-source-for-every-view">Showing: one source for every view<a class="headerlink" href="#showing-one-source-for-every-view" title="Permanent link">&para;</a></h2>
+<p><strong>Showing</strong>, in the bar above the dot view, chooses what the camera views, the dope sheet, the box under the view and
+the hover texts say. It is the only such choice:</p>
+<ul>
+<li><strong>Proposals and decisions</strong> (the default): your decisions, and the proposals where you have made none.</li>
+<li><strong>Calibration</strong> (on a calibration trial whose markers have been fitted in the Subject calibration window): the
+  slots the newest marker calibration proposes, fitted on the calibration pose, with your decisions over them. Opened
+  from the window's Markers step, the view starts on it; each decision you make there is picked up by the window,
+  which refits the markers in the background and shows the new score and unsure slots.</li>
+<li><strong>Tracking run …</strong>: what that run did with each dot. A tracklet the run never assigned has no slot here, even where
+  there is a proposal for it, and so has one the run assigned on fewer than 10 % of its steps (the box and the hover
+  text give the share). A run made without dot explanations is <em>not recorded by this run</em>.</li>
+<li><strong>Truth set …</strong>: the labels frozen in that set. Outside what it covers a tracklet is <em>not in this truth set</em>.</li>
+</ul>
+<p>Every slot is written with a letter saying where it comes from: <strong>D</strong> detection only (no slot), <strong>P</strong> proposal,
+<strong>C</strong> calibration fit, <strong>H</strong> your decision, <strong>R</strong> tracking run, <strong>T</strong> frozen truth. Bars of <strong>H</strong>, <strong>R</strong> and <strong>T</strong> are filled (blue, purple,
+pink); a <strong>P</strong>, <strong>C</strong> or <strong>D</strong> bar is an outline in the colour of its confidence. Where the chosen run or truth set and your
+decision differ, the bar has a magenta stripe, the dot has a second, dashed ring labelled <strong>H</strong> with your slot, and
+the box names both, for example <code>R: elbow_med_L · H: shoulder_L</code>. Hovering a dot or a bar shows the lines of the box.</p>
+<p>With a run or truth set chosen you can still decide; the predicted places and the marks of the review (check letters,
+changed proposals, duplicate slots on a run) are shown for proposals and decisions only.</p>
+<h2 id="the-view-row-of-the-dot-view">The View row of the dot view<a class="headerlink" href="#the-view-row-of-the-dot-view" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Layout</strong> puts the dope sheet to the left of the cameras (the default), below them, or in a window of its
+  own; the choice is remembered.</li>
+<li><strong>show unassigned</strong> shows or hides the dots that have no slot: unassigned ones, those decided "not a
+  marker" and those given to another subject. Off, they disappear both from the dope sheet's rows and as rings
+  in the camera views; the dots that have a slot stay.</li>
+<li><strong>Subjects</strong> (when several are reviewed) show or hide a subject's slots: its rows in the dope sheet, its
+  rings and labels in the camera views and its predicted places. A dot belongs to the subject of its slot.</li>
+<li><strong>predicted places</strong> shows or hides the dashed amber outlines. An outline is the place where a slot that has
+  no tracklet there is expected to be. Clicking one in the dope sheet moves the playhead into the gap and
+  centres the camera view on the expected place. They are informational and cannot assign anything.</li>
+</ul>
+<p><strong>On mask share.</strong> Next to the mask filter, the percentage sets how much of a tracklet must lie on the mask for it to count as on it: the share of its frames that have a mask. The whole tracklet is then on or off. A thin prop such as a bokken has a mask that is right in only part of the frames; about 33 % keeps its dots. The tracker applies the same rule when its configuration has a mask share (<code>track run --strict-mask --mask-tracklet-share 0.33</code>).</p>
+<h2 id="calibrate-markers-and-masks-from-the-tracked-pose">Calibrate markers and masks from the tracked pose<a class="headerlink" href="#calibrate-markers-and-masks-from-the-tracked-pose" title="Permanent link">&para;</a></h2>
+<p>Both are long jobs. Each has its own window, opened from the <strong>Tools</strong> row of the dot view, from the
+right-click menu of a person or object in the session tree, and from the buttons below the detection runs of
+a trial. Dragging a range in the dope sheet adds both to the menu that offers new ranges; the window then
+starts with that range. Times are in seconds on the trial's timing.</p>
+<p>Every run a job reads is chosen from the range: the one covering most of it, the newest on a tie. A line shows
+its name, the stretch it covers and its date; <strong>change</strong> appears where there is a choice and lists the runs
+with a bar for how much of the range each covers. The run's id is in the tooltip and in the right-click
+menu ("Copy id"). Coloured bands under the range show where the chosen dot run (at least two cameras with
+dots) and pose run have data. Run stays off while a 6 s window of the range lacks either; the line under it
+says what is covered and <strong>Use</strong> shortens the range to the covered part. A job shows <code>elapsed · about … left</code>,
+and <strong>Stop</strong> ends it after the window it is on without storing anything.</p>
+<ul>
+<li><strong>Calibrate markers</strong> finds where the subject's markers sit on its skeleton, the same as
+  <code>posetrak markers calibrate</code>; the same inputs give the same set. Choose the subject, the set to start
+  from ("model only", or a set by name; its locked rows are kept), the parts (the catalog modules that fit
+  the subject's skeleton; a subject with one shows its name without a box), the mask (none: every dot
+  counts) and the range. "Refit locked slots" lets the fit move locked rows. When it ends the new set
+  becomes the subject's default (<code>Saved as &lt;name&gt; · now in use</code>) and the window lists it: slot, bone, source,
+  state, samples, windows, cameras, rms, and how far the slot moved against the parent set (mm). A
+  calibration records no camera count or rms, so those columns show "-".</li>
+<li><strong>Make a mask from the tracked pose</strong> is <code>posetrak seg from-pose</code>: one or more subjects, each with the
+  tracking run that poses it, the range, the seed interval (each camera is seeded afresh in every window of
+  that length; 0 seeds once) and the cameras to use. The capture must be timed by a policy time map.</li>
+</ul>
+<h2 id="what-to-do-in-which-order">What to do in which order<a class="headerlink" href="#what-to-do-in-which-order" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Pick a learn range of some tens of seconds where the movement is varied and the dots
+   are well seen. Pick a score range of similar kind from a <strong>different part of the
+   recording</strong>, not next to the learn range if the movement repeats there; a take
+   with another movement is better still. Make both ranges before reviewing either.</li>
+<li>Review the learn range first. Accept what is right, correct what is wrong, mark
+   false detections as "not a marker". The proposals improve as you go.</li>
+<li>When the learn range is done, look at the progress table under the timeline: for each
+   range and camera it shows how many tracklets are decided and how many are left.</li>
+<li>Review the score range, deciding every tracklet there by yourself, without relying
+   on the proposals more than you would for any other footage.</li>
+<li>Save the placements, track, and compare the result in the score range with your
+   decisions. If it is poor there but good in the learn range, the learn range
+   did not show enough of the movement: add a learn range that does, and repeat.</li>
+</ol>
+<p>Ranges can be deleted from the right-click menu of the range in the ruler, and the
+learn-range menu also offers to mark everything left over in it as "not a marker" after
+the real dots are accepted.</p>
+<p>Dots on a calibration trial are fitted in the Subject calibration window: see
+<a href="../calibrating-a-subject/">Calibrating a subject</a>.</p>
+<p>For the command-line side of the same workflow, including how scores are stored, see
+<a href="../marker-based-capture/">Marker-based capture</a>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://player.vimeo.com/api/player.js"></script>
+      
+        <script src="../../assets/video-embed.js"></script>
+      
+    
+  </body>
+</html>

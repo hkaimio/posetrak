@@ -1,0 +1,1608 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Video-based multi-camera skeletal motion capture">
+      
+      
+      
+        <link rel="canonical" href="https://hkaimio.github.io/posetrak/architecture/offline-wand-demonstrator/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Offline wand synchronization demonstrator - Posetrak</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/video-embed.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Offline wand synchronization demonstrator - Posetrak">
+  <meta property="og:description" content="Video-based multi-camera skeletal motion capture">
+  <meta property="og:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+  <meta property="og:url" content="https://hkaimio.github.io/posetrak/architecture/offline-wand-demonstrator/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Offline wand synchronization demonstrator - Posetrak">
+  <meta name="twitter:description" content="Video-based multi-camera skeletal motion capture">
+  <meta name="twitter:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#offline-wand-synchronization-demonstrator" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Posetrak" class="md-header__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Posetrak
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Offline wand synchronization demonstrator
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Posetrak" class="md-nav__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    Posetrak
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tutorial1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial: tracking a capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/first-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/camera-intrinsics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Camera intrinsics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/extrinsics-calibration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extrinsics calibration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/synchronizing-videos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synchronizing videos
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/segmentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmenting multi-person scenes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/pose-models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pose models and licences
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/analyzing-poses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Analyzing poses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tracking-troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tracking & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/calibrating-a-subject/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibrating a subject
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/marker-based-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Marker-based capture (command line)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/dot-assignment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dot assignment (learn and score ranges)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/retargeting-blender/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retargeting to Blender
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cpp-tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    C++ tracker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../data-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../algorithms/ukf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UKF algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../skeleton-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skeleton format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../state-vector-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State vector format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sync-metadata-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync metadata format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/hkaimio/posetrak/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#work-on-a-copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Work on a copy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#analyze" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Analyze
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#create-a-wand-timing-in-the-ui" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Create a wand timing in the UI
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inspect-and-select" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inspect and select
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#progress-cancellation-and-exit-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Progress, cancellation and exit contract
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#existing-consumers-and-export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing consumers and export
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#capture-ingestion-integration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Capture ingestion integration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wand-extrinsics-stop-selection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wand extrinsics stop selection
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#trial-refinement" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trial refinement
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/hkaimio/posetrak/edit/main/docs/architecture/offline-wand-demonstrator.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="offline-wand-synchronization-demonstrator">Offline wand synchronization demonstrator<a class="headerlink" href="#offline-wand-synchronization-demonstrator" title="Permanent link">&para;</a></h1>
+<p>The <code>posetrak wand</code> command analyzes one finalized capture, qualifies its image-derived timing,
+and stores an immutable configuration. Analysis never selects a configuration. This headless
+command lives in <code>python/posetrak/cli/wand.py</code>, alongside the other Click capture/session tools;
+its reusable orchestration is <code>posetrak.analysis.wand_demonstrator</code>. It changes no reader or wire
+semantics and requires no GUI or capture-control hardware.</p>
+<h2 id="work-on-a-copy">Work on a copy<a class="headerlink" href="#work-on-a-copy" title="Permanent link">&para;</a></h2>
+<p>Every command requires an explicit <code>--database</code>; neither the global session option nor its
+environment variable supplies a writable default. Create a directory first, then:</p>
+<div class="highlight"><pre><span></span><code>posetrak<span class="w"> </span>wand<span class="w"> </span>scratch-copy<span class="w"> </span>--source<span class="w"> </span>/data/session.db<span class="w"> </span>--database<span class="w"> </span>/scratch/session.db
+</code></pre></div>
+<p>This uses SQLite's read-only backup API, including committed WAL content, without migrating or
+modifying the source. A <code>.wand-scratch.json</code> sidecar records the absolute destination and source
+and the initial copy hash. It is provenance, not a security boundary. The database must already
+have the current session schema; use official migrations on a copy when necessary. Existing
+files are refused. Analysis and selection refuse unmarked databases. <code>--allow-live</code> explicitly
+bypasses that protection for an operator who intentionally authorizes writes to an existing
+session; it neither changes admission rules nor supplies an implicit path. The recommended
+workflow always uses copies. Summary is read-only and needs no override.</p>
+<h2 id="analyze">Analyze<a class="headerlink" href="#analyze" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code>posetrak<span class="w"> </span>--json<span class="w"> </span>wand<span class="w"> </span>analyze<span class="w"> </span>--database<span class="w"> </span>/scratch/session.db<span class="w"> </span>--capture-id<span class="w"> </span>CAPTURE<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--request<span class="w"> </span>request.json<span class="w"> </span>--sources<span class="w"> </span>sources.json<span class="w"> </span>--output<span class="w"> </span>/scratch/run<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--workers<span class="w"> </span><span class="m">3</span><span class="w"> </span>--resource-cap<span class="w"> </span><span class="m">24</span>
+</code></pre></div>
+<p>Request and source JSON use the existing capture-wide native adapter contracts, described in
+<a href="../../roadmap/features/wand-analysis-contract/">Reusable wand integration</a>.
+The request specifies the measured target and decode profile plus native camera models and video
+IDs/paths. Relative paths resolve against the request file. Sources bind the same videos to
+camera/chapter IDs, SHA-256, explicit modes and intrinsics. They must agree with the session's
+capture membership and calibration. The command does not guess a target, camera mode or
+calibration from a filename. Native analysis uses the existing bounded camera-worker orchestration,
+then runs numeric exclusion/refit and independent coarse validation in a separate interruptible
+child, followed by pure qualification and the existing validated database importer.</p>
+<p>The optional decoder must be a compatible <code>sync-device</code> checkout/package providing
+<code>rigid-wand-row-clock-v2</code> and <code>stop-aware-v2</code>. Install it with
+<code>pip install /path/to/sync-device</code> and its dependencies in the Posetrak environment.
+The decoder is imported only when decoding or computing missing validation evidence. Pure
+bundle admission, summary and selection need no decoder. No registry is opened by this command.</p>
+<p>To keep the application away from the user's registry, for example when trying a workflow on a
+scratch session, set <code>POSETRAK_REGISTRY</code> to a scratch registry file. Both <code>posetrak</code> and
+<code>python -m app.ui.main</code> use it; the application creates the file if it does not exist. Do not redirect
+<code>USERPROFILE</code> for this: with a Python interpreter installed from the Microsoft Store, the analysis
+decode workers of such a process fail ("The handle is invalid" or "Access is denied").</p>
+<p>Before decoding, <code>analyze</code> loads the capture's stored analyses, because the new result may be
+identical to one of them. An analysis whose timing map has another format cannot be identical: it
+is not compared, and the progress events and the result (<code>skipped_analyses</code>) name it. Any other
+unreadable analysis refuses the run as stale inputs.</p>
+<p>For authenticated retained artifacts, replace <code>--request/--sources</code> with:</p>
+<div class="highlight"><pre><span></span><code>posetrak<span class="w"> </span>--json<span class="w"> </span>wand<span class="w"> </span>analyze<span class="w"> </span>--database<span class="w"> </span>/scratch/session.db<span class="w"> </span>--capture-id<span class="w"> </span>CAPTURE<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--bundle<span class="w"> </span>/data/validated-bundle<span class="w"> </span>--output<span class="w"> </span>/scratch/retained-run
+</code></pre></div>
+<p>A bundle with existing validation evidence needs no decoding or optimization. Otherwise numeric
+validation is computed from retained traces without reopening the videos for decoding. Source
+media are still verified against their hashes (<a href="../../roadmap/features/video-ingest-index/design/#verification-of-a-file-on-this-computer">file verification</a>). Outputs must be outside the immutable
+input bundle. A camera failure publishes no database analysis and changes no selection. Existing
+native diagnostics or failed scratch directories remain for diagnosis; retry failed runs with a
+new output directory. There is no automatic recovery that promotes incomplete camera results.</p>
+<p>Unchanged reruns reauthenticate source bytes, host mode/intrinsics, artifacts and qualification.
+They reuse the same analysis row, including when a new output directory is used for the same
+bundle. A successful run writes <code>run.json</code>, <code>summary.json</code> and <code>summary.txt</code>. Reuse of a run directory
+requires the same request, sources, complete host bindings and artifact identities; changes are
+reported as stale. New requests need a new output directory. A new valid candidate appends a new
+configuration; older configurations and any existing selection remain unchanged. No source,
+request or artifact is mutated to repair a stale result.</p>
+<h2 id="create-a-wand-timing-in-the-ui">Create a wand timing in the UI<a class="headerlink" href="#create-a-wand-timing-in-the-ui" title="Permanent link">&para;</a></h2>
+<p><strong>Find timing from wand…</strong> in the capture page's Timing step opens <strong>Create wand sync</strong>, which runs the same analysis on the open session. The dialog
+takes a wand target file (or a decode request, whose target and options are used) and builds the
+request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
+JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
+chosen; one file per camera is supported. Files are read completely, because the analysis takes no
+time range. No effective sensor readout time is passed, as the session stores none. The analysis
+directory is created beside the session and must be kept: selecting the result needs it. The
+result is listed under <strong>Details…</strong> of the Timing step; analysis never selects it. An earlier analysis that was not
+compared is named in the result. To keep the application away from the user's registry, set
+<code>POSETRAK_REGISTRY</code> as described under <a href="#analyze">Analyze</a>.</p>
+<h2 id="inspect-and-select">Inspect and select<a class="headerlink" href="#inspect-and-select" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code>posetrak<span class="w"> </span>--json<span class="w"> </span>wand<span class="w"> </span>summary<span class="w"> </span>--database<span class="w"> </span>/scratch/session.db<span class="w"> </span>--config-id<span class="w"> </span>CONFIG
+posetrak<span class="w"> </span>wand<span class="w"> </span><span class="k">select</span><span class="w"> </span>--database<span class="w"> </span>/scratch/session.db<span class="w"> </span>--capture-id<span class="w"> </span>CAPTURE<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config-id<span class="w"> </span>CONFIG<span class="w"> </span>--bundle<span class="w"> </span>/scratch/run/validated<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--accept-unknown-uncertainty<span class="w"> </span>--accept-excluded-intervals
+</code></pre></div>
+<p>Use the exact bundle path in <code>run.json</code> (for retained validation it is the original bundle).
+Selection revalidates the group and returns a JSON receipt listing every excluded frame interval,
+with an exclusive end. <code>partial</code> requires both flags; <code>ready</code> requires the unknown-uncertainty
+acknowledgement. <code>needs-attention</code> cannot be selected. No gate is relaxed.</p>
+<p>The summaries name cameras/modes, admission reasons, per-camera observed/unsupported counts by
+reason, excluded intervals, separate common observed spans and their longest continuous length,
+image-derived relative reference and epoch, unknown uncertainty, stage costs and explicit limits.
+A sum of separated common spans is not continuous coverage. Numeric residuals demonstrate internal
+image-timing consistency, not independently measured physical accuracy. UTC, covariance and physical
+systematic uncertainty are not established. No prediction through gaps or extrinsics is supplied.</p>
+<h2 id="progress-cancellation-and-exit-contract">Progress, cancellation and exit contract<a class="headerlink" href="#progress-cancellation-and-exit-contract" title="Permanent link">&para;</a></h2>
+<p>Progress is JSONL on stderr, with <code>stage</code>, optional <code>capture_id</code> and per-worker scan/window details.
+Stages include authenticate, decode, clock_validation, qualify, store and complete. Final summary
+is JSON with global <code>--json</code>, otherwise readable text. Ctrl-C exits 130; programmatic callers can
+supply <code>cancelled</code> and <code>progress</code> callbacks. Native workers are cooperatively stopped, then bounded
+force-stopped; validation's child is terminated and reaped. The validation stage reports start/end,
+not optimizer-iteration progress. BLAS/OpenMP pools in that child are bounded to one thread.</p>
+<p>Exit codes: 0 completed (including stored needs-attention diagnostics), 1 refused/failed,
+2 CLI usage, 3 stale authenticated inputs, 130 cancelled. Completion is not selection authority;
+inspect qualification status. Failed output writes roll back database admission. Selection is its
+own atomic transaction. A process killed between file receipt and database commit can leave a
+receipt without a row; reuse revalidates and reconstructs admission rather than trusting the receipt.</p>
+<h2 id="existing-consumers-and-export">Existing consumers and export<a class="headerlink" href="#existing-consumers-and-export" title="Permanent link">&para;</a></h2>
+<p><code>capture_sync_selections</code> records an explicit capture choice. Existing native consumers do <strong>not</strong>
+automatically resolve that pointer. <code>SessionReader</code> consumes the <code>sync_config_id</code> explicitly bound
+to an observation sequence/job; its labelled-point, dot and keypoint readers call frame timing once
+per frame, drop unsupported frames and report reasons. The OpenPose loader behaves similarly.
+Policy readers refuse unsupported references/capabilities and legacy-only readers reject policy
+maps. There is no fallback interpolation/extrapolation through excluded frames. Reading the selected
+ID explicitly with <code>SyncConfigRepository</code> uses the same production clock implementation in Python
+and C++. Existing UI/setup active-sync discovery still excludes policy configurations. The command
+does not rebind existing detections, sequences or tracker jobs and is not yet a fully connected
+production tracking workflow.</p>
+<p>Public session export/import retains the normalized time map, image-derived reference, validation
+manifest and qualification but omits the capture selection pointer. An imported result remains
+unselected until explicitly revalidated and selected against its source artifacts.</p>
+<h2 id="capture-ingestion-integration">Capture ingestion integration<a class="headerlink" href="#capture-ingestion-integration" title="Permanent link">&para;</a></h2>
+<p>After capture finalization has complete files/hashes, membership, exact modes and intrinsics, the
+capture ingestion worker can call <code>analyze</code> with its explicit session connection, target request,
+source bindings and unique output directory. Schedule once per capture, independently of pose,
+segmentation and Cutie. Bound concurrent captures as well as the one-to-four camera workers and
+aggregate decoder budget; three camera workers with cap 24 is a measured configuration, not an
+unbounded default across simultaneous captures. Run the operation off the UI/database event loop,
+route cancellation and JSON progress, and serialize the short database admission transaction.
+The validation child is sequential after decoding. Its cost and repeated authentication count
+against the whole-operation budget of 300 seconds per minute of take.</p>
+<p>The automatic, non-selecting hook is documented in <a href="../wand-capture-ingestion/">Capture ingestion</a>, including bounded retry and restart policy. Automatic selection, who may acknowledge partial coverage/unknown uncertainty, future chapter support, and propagation of the selected ID to downstream jobs remain undecided. Pair query, frame-aligned support and consumer changes are not implemented.</p>
+<h2 id="wand-extrinsics-stop-selection">Wand extrinsics stop selection<a class="headerlink" href="#wand-extrinsics-stop-selection" title="Permanent link">&para;</a></h2>
+<p><code>app.setup.box_video.scan_stationary_runs()</code> is the shared low-level marker scan.
+Each retained sample carries its decoded native-frame ordinal, centroid and exact
+fiducial detections. <code>find_stationary_windows()</code> remains the box-calibration
+compatibility view and returns the same midpoint ordinals as before.</p>
+<p><code>app.setup.wand_extrinsics.select_stationary_stop_intersections()</code> takes camera run
+bindings (camera/video/index-space identity, scan run, and native frame period), a
+typed <code>TimeMap</code>, optional per-camera clock guards, a provisional guard (15 ms by
+default), a minimum guarded duration (0.10 s by default), a minimum camera count
+(three by default), and an explicit set of accepted timing support classes. The
+consumer accepts <code>observed</code>, <code>predicted</code> and <code>unqualified</code> estimates by default when
+they have a usable clock model. Callers may restrict the set. Invalid/unusable clock
+domains, PTS resets/non-monotonic mappings and mismatched video/index-space identities
+remain excluded. It shrinks each interval by its guard and intersects camera subsets.
+Intermediate scan samples establish visual stationarity; they need not each have a
+timestamp. For each overlap midpoint it asks the typed clock for the nearest native
+frame, then verifies source identity, permitted support, run membership, guarded
+membership and the one-local-frame-period selection tolerance. The result records
+the selected <code>FrameAddress</code> per camera, pair spread, guard provenance, support-class
+mix per stop, excluded runs and a deduplicated physical-stop count. Support totals are
+available by camera subset. Unknown tested bounds use the labelled provisional guard;
+they are not represented as measured physical accuracy.</p>
+<p>The 013 v2 replay compared same-native-frame clock estimates against prototype frame
+edges and measured a 0 ms median offset for all four cameras (maximum absolute
+floating-point difference below 1.2e-10 ms). The apparent 0.20 s mismatch was a legacy
+prototype merge defect: selector interval 520.445-520.566 s matches raw prototype
+intersection 520.445-520.616 s, but that old merge dropped it and reported the next
+interval at 520.646-520.766 s. With all three model-backed support classes accepted,
+the typed selector returns 28 four-camera and 35 01/03/04 stops, versus 47 / 55 legacy
+prototype results (50 / 59 raw intersections). Every selected stop matches a raw
+prototype intersection after accounting for the 50 ms endpoint extension; none are
+selector-only. The 22 / 24 raw intersections not selected fall below the selector's
+100 ms minimum when that unobserved extension is removed. The apparent 0.20 s
+mismatch came from the old prototype merge dropping a valid interval. The current
+selector's four-camera and 01/03/04 stop sets were assembled and solved in scratch from
+exact native PTS. The camera-1 frame is the world gauge and the characterized 0.141 m
+anchor marker fixes scale; other marker corners are free per-stop groups in
+<code>run_calibration</code>.</p>
+<p>The 28-stop four-camera solve admitted all selected stops; the 35-stop 01/03/04
+selection admitted 34 exact images and rejected one image without the target marker.
+The primary four-camera baselines were 2.639, 3.644, 1.360, 4.628, 1.846 and 4.699 m
+for pairs 01/02, 01/03, 01/04, 02/03, 02/04 and 03/04. Across primary, alternate and
+half-train splits, four-camera baseline changes stayed below 0.7%; held-out
+reprojection p95 stayed at or below 4.43 px. The three-camera primary split had a
+single held-out outlier at stop 21 (12.29 px in camera 03 and 6.54 px in camera 04);
+the alternate split trains on it and its held-out p95 values are 2.20 / 2.50 / 2.17 px.
+The evidence localizes the issue to that stop but cannot distinguish corner detection,
+wand motion/flex or model uncertainty. Tape comparisons are within -4.74% to +4.42%
+for measured pairs. Camera intrinsics remain provisional model-level Hero13 Linear
+values, and the 15 ms guard is not an independently measured timing bound. These
+scratch results do not add a production solve or persistence workflow.</p>
+<p>Synthetic tests cover support-class acceptance/refusal, boundary erosion, unsupported
+frames, source identity, resets, changing camera subsets and one-frame offsets.</p>
+<h2 id="trial-refinement">Trial refinement<a class="headerlink" href="#trial-refinement" title="Permanent link">&para;</a></h2>
+<p>Select the capture wand config before refining a trial. Make a scratch copy if
+working with a test session. Then run the dedicated optical pass:</p>
+<div class="highlight"><pre><span></span><code>posetrak wand refine --database scratch.db --trial TRIAL --parent PARENT \
+    --request request.json --sources sources.json --output refinement-bundle \
+    --workers 4 --resource-cap 24
+posetrak --session scratch.db trial sync set TRIAL CHILD --reason "Trial optical pass"
+posetrak --session scratch.db trial sync show TRIAL
+posetrak --session scratch.db trial sync history TRIAL
+</code></pre></div>
+<p>For a capture time range, replace the trial flag with capture ID, start and end.
+The range is expressed on the parent shared timeline. Selection uses native
+presentation timestamps and separates clock domains. The second pass samples
+every requested ordinal. Container decoding may read outside the selected
+range to enumerate source identities or reach the optical samples.</p>
+<p>The analyser validates its clock and epoch from the measured data. Publication
+compares the fit with the parent at native frames and checks relative offsets
+over common time. The parent clock supplies the issued timestamps. A new
+observation qualifies only when the measured residual and parent displacement
+fit inside the existing observed timing gate. The child stores replacement
+observed spans and inherits the parent's remaining intervals and tested limits.
+Parent and sequence rows stay immutable. The artifact bundle records the
+independent fit.</p>
+<p>Refine returns the child ID. Add the set-effective flag to move the trial
+pointer atomically at publication, or use the separate set command above.
+Writes to an unmarked session require explicit live-write authorization.
+Tracking uses the trial pointer unless the run supplies an explicit sync
+configuration. Transfer copies the sparse child and its parent but leaves the
+destination pointer unset.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://player.vimeo.com/api/player.js"></script>
+      
+        <script src="../../assets/video-embed.js"></script>
+      
+    
+  </body>
+</html>

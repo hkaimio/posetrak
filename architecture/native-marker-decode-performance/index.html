@@ -1,0 +1,1910 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harri Kaimio
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Video-based multi-camera skeletal motion capture">
+      
+      
+      
+        <link rel="canonical" href="https://hkaimio.github.io/posetrak/architecture/native-marker-decode-performance/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Native marker decode performance - Posetrak</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/video-embed.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Native marker decode performance - Posetrak">
+  <meta property="og:description" content="Video-based multi-camera skeletal motion capture">
+  <meta property="og:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+  <meta property="og:url" content="https://hkaimio.github.io/posetrak/architecture/native-marker-decode-performance/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Native marker decode performance - Posetrak">
+  <meta name="twitter:description" content="Video-based multi-camera skeletal motion capture">
+  <meta name="twitter:image" content="https://hkaimio.github.io/posetrak/assets/some-banner.png">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#native-marker-decode-performance" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Posetrak" class="md-header__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Posetrak
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Native marker decode performance
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Posetrak" class="md-nav__button md-logo" aria-label="Posetrak" data-md-component="logo">
+      
+  <img src="../../assets/logo.png" alt="logo">
+
+    </a>
+    Posetrak
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/hkaimio/posetrak" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    hkaimio/posetrak
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tutorial1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial: tracking a capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/first-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first capture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/camera-intrinsics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Camera intrinsics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/extrinsics-calibration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extrinsics calibration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/synchronizing-videos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synchronizing videos
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/segmentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmenting multi-person scenes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/pose-models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pose models and licences
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/analyzing-poses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Analyzing poses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tracking-troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tracking & troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/calibrating-a-subject/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibrating a subject
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/marker-based-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Marker-based capture (command line)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/dot-assignment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dot assignment (learn and score ranges)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/retargeting-blender/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retargeting to Blender
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cpp-tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    C++ tracker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../data-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../algorithms/ukf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UKF algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../skeleton-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Skeleton format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../state-vector-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State vector format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sync-metadata-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sync metadata format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/hkaimio/posetrak/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#scope-and-invariant" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scope and invariant
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#measurement-method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measurement method
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#full-file-measurements-and-cost-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full-file measurements and cost model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#options-and-contract-effects" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Options and contract effects
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Options and contract effects">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-sequential-decode-with-provisional-sampled-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One sequential decode with provisional sampled results
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#packet-level-scan-and-keyframe-selected-decode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Packet-level scan and keyframe-selected decode
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hashing-overlapped-with-decode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hashing overlapped with decode
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#parallel-cameras-and-parallel-gops" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Parallel cameras and parallel GOPs
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#implemented-thread-configuration-and-verification-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Implemented thread configuration and verification boundary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#library-references" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Library references
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/hkaimio/posetrak/edit/main/docs/architecture/native-marker-decode-performance.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="native-marker-decode-performance">Native marker decode performance<a class="headerlink" href="#native-marker-decode-performance" title="Permanent link">&para;</a></h1>
+<h2 id="scope-and-invariant">Scope and invariant<a class="headerlink" href="#scope-and-invariant" title="Permanent link">&para;</a></h2>
+<p>The implemented producer uses bounded software threading and the completed two-pass
+verification lifecycle. The alternative decode architectures below are not
+implemented. Source-qualified native
+presentation ordinals, integer PTS with exact rational time bases and reset domains,
+full source SHA-256, image coordinates and immutable producer ownership remain the
+contract. Faster decoding must not turn nominal FPS, packet number or a successful
+seek into a frame identity. The generated-video and source-replacement gates must
+continue to pass unchanged.</p>
+<p>The current source scans and decodes the entire file to complete the index, hashes
+before/after that scan, then hashes again and decodes sequentially to the last
+requested frame for marker detection. The selected pass compares actual frame
+identities against the completed index. Lazy BGR conversion runs only on sampled
+frames. The reference measurements use slice threading with four codec threads.
+The implemented default allows frame threading under a shared codec/OpenCV budget.</p>
+<h2 id="measurement-method">Measurement method<a class="headerlink" href="#measurement-method" title="Permanent link">&para;</a></h2>
+<p>Measure files serially in fresh processes with no simultaneous benchmark or test
+suite. Use the installed PyAV/libavcodec implementation, not a separate FFmpeg CLI
+build for timing. Record full-file decode-only wall time including open, demux,
+decoder drain and CPU-memory delivery; separately accumulate packet demux/decode
+calls. Measure hashing and a demux-only packet scan. In a separate analysis pass,
+measure full-resolution BGR conversion and the actual ArUco detector every sixth
+native ordinal. Detection includes BGR-to-gray conversion. Evidence hashing and
+Python identity bookkeeping are reported separately from projected pipeline cost.
+Codec frame threads can run while the caller converts/detects an earlier image.
+Consequently, decode-call wait time during analysis is not decoder CPU time and
+cannot be added to a separate decode-only wall time as if the stages were serial.
+Use the measured combined analysis-pass wall time for a one-pass estimate.</p>
+<p>Hardware trials disable software fallback and assert hardware activation. Their
+decode time includes transfer to host memory, since the current detector consumes
+CPU arrays. This is not an on-device decode throughput claim. Preserve all decoded
+identities and compare full sequences across modes, plus corner blobs against the
+accepted software baseline. Decoder threading and hardware are qualification
+variables, not permission to change coordinate/range conversion or corner bytes.</p>
+<p>Measurements use a Ryzen 9 9900X3D (12 cores/24 logical processors), about 64 GB RAM,
+RTX 4080 SUPER, Windows 11 and NVMe storage. Software is Python 3.13.14, PyAV 17.0.0,
+libavcodec 62.11.100, libavformat 62.3.100, libswscale 9.1.100. The installed codec
+library exposes CUDA and D3D11VA; support is established by full-file execution,
+not by device enumeration alone. Full-file measurements and estimates follow below.</p>
+<h2 id="full-file-measurements-and-cost-model">Full-file measurements and cost model<a class="headerlink" href="#full-file-measurements-and-cost-model" title="Permanent link">&para;</a></h2>
+<p>All three files are MP4 (<code>mp41</code>) with HEVC Main, 3840 x 2160, 8-bit
+<code>yuvj420p</code> software output, average rate 120000/1001 and integer time base
+1/120000. The source bit rates are about 59.45/73.90/74.00 Mbit/s. Decoded
+images contain I/P pictures and no B-frames; packet PTS are unique/increasing in
+these files. This does not qualify B-frame, edit-list or duplicate/reset-PTS cases.</p>
+<table>
+<thead>
+<tr>
+<th>Camera view</th>
+<th style="text-align: right;">Actual frames</th>
+<th style="text-align: right;">Slice4 decode s / fps</th>
+<th style="text-align: right;">AUTO12 decode s / fps</th>
+<th style="text-align: right;">CUDA to CPU s / fps</th>
+<th style="text-align: right;">D3D11VA to CPU s / fps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gopro11_mini_01</td>
+<td style="text-align: right;">11486</td>
+<td style="text-align: right;">252.437 / 45.50</td>
+<td style="text-align: right;">31.813 / 361.04</td>
+<td style="text-align: right;">51.700 / 222.16</td>
+<td style="text-align: right;">126.350 / 90.91</td>
+</tr>
+<tr>
+<td>gopro13_01</td>
+<td style="text-align: right;">11953</td>
+<td style="text-align: right;">358.710 / 33.32</td>
+<td style="text-align: right;">48.040 / 248.81</td>
+<td style="text-align: right;">59.109 / 202.22</td>
+<td style="text-align: right;">117.296 / 101.90</td>
+</tr>
+<tr>
+<td>gopro13_03</td>
+<td style="text-align: right;">12104</td>
+<td style="text-align: right;">321.424 / 37.66</td>
+<td style="text-align: right;">50.073 / 241.73</td>
+<td style="text-align: right;">58.682 / 206.26</td>
+<td style="text-align: right;">129.436 / 93.51</td>
+</tr>
+</tbody>
+</table>
+<p>All four configurations reproduced all 35,543 admitted native identities exactly.
+Software AUTO12 also reproduced all 5,926 sampled corner blobs byte-for-byte
+against the accepted marker baseline. Hardware is verified active with software
+fallback disabled, but its CPU output is NV12 and pixel/range/corner equivalence
+has not been qualified. A different format is not itself proof of a pixel error;
+identity equality alone is insufficient to accept its marker output. CUDA uses the
+NVIDIA device; the D3D11VA trial uses the default adapter and does not independently
+identify that adapter. Hardware decode-only numbers include host delivery.</p>
+<p>The full-file software candidate is faster than both tested hardware paths here.
+No hardware dependency follows from this result. These are one serial full-file
+trial per configuration, not a statistical distribution or an optimal-thread-count
+study. Source hashing and packet scanning before decode warm the filesystem cache;
+no cold-cache eviction was attempted. Background desktop/services remain present,
+but no other benchmark, decode, tracking or test workload was running.</p>
+<table>
+<thead>
+<tr>
+<th>Camera</th>
+<th style="text-align: right;">Hash before/after s</th>
+<th style="text-align: right;">Packet scan s</th>
+<th style="text-align: right;">Slice4 decode-only s</th>
+<th style="text-align: right;">Slice4 analysis decode calls s</th>
+<th style="text-align: right;">BGR s</th>
+<th style="text-align: right;">ArUco s</th>
+<th style="text-align: right;">Analysis wall s</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gopro11_mini_01</td>
+<td style="text-align: right;">0.319 / 0.338</td>
+<td style="text-align: right;">0.106</td>
+<td style="text-align: right;">252.437</td>
+<td style="text-align: right;">296.469</td>
+<td style="text-align: right;">7.745</td>
+<td style="text-align: right;">57.402</td>
+<td style="text-align: right;">364.912</td>
+</tr>
+<tr>
+<td>gopro13_01</td>
+<td style="text-align: right;">0.480 / 0.468</td>
+<td style="text-align: right;">0.155</td>
+<td style="text-align: right;">358.710</td>
+<td style="text-align: right;">325.791</td>
+<td style="text-align: right;">7.859</td>
+<td style="text-align: right;">43.235</td>
+<td style="text-align: right;">380.338</td>
+</tr>
+<tr>
+<td>gopro13_03</td>
+<td style="text-align: right;">0.454 / 0.464</td>
+<td style="text-align: right;">0.148</td>
+<td style="text-align: right;">321.424</td>
+<td style="text-align: right;">317.252</td>
+<td style="text-align: right;">7.901</td>
+<td style="text-align: right;">42.484</td>
+<td style="text-align: right;">371.060</td>
+</tr>
+</tbody>
+</table>
+<p>Hash calls and the separate packet scan exclude image decode. Analysis stages are
+measured under the actual slice4 configuration; ArUco includes BGR-to-gray. The
+analysis wall includes demux, identity bookkeeping and about 0.6 s per camera of
+additional evidence hashing. It is not the sum of independent pure decode and
+detector wall times. Stage attribution uses caller elapsed time, not thread CPU
+accounting. All slice4 analysis identities/corner blobs match the admitted baseline
+and AUTO12; all 149 sampled full-BGR image hashes also match between software modes.</p>
+<p>A packet/keyframe calculation reaches every GOP at stride six. With independently
+verified recovery points, the optimistic union of reference-decode windows still
+covers about <strong>95.86%</strong> of frames (11,010 / 11,458 / 11,603 respectively).
+Keyframe packets are 120 frames apart; Mini has additional non-key I pictures,
+which must not be promoted to seek anchors from picture type alone. This count
+does not prove correct seeking, closed GOPs, or a general packet-to-frame mapping.</p>
+<p>The following are <strong>component-based estimates for the three-file marker stage</strong>,
+not an implemented optimized pipeline measurement or tracker/runtime promise.
+Let D be decode-only wall time, A the measured combined analysis-pass wall, and h
+one measured source-hash call. The implemented two-pass shape costs D + A + 3h;
+a fresh one-pass shape costs A + 2h plus unmeasured spool/publication overhead.
+Keep the native index, transform checks, identity comparison and storage overhead
+when verifying implementation. The diagnostic demux-only scan is not an extra
+production pass. Internal codec/detector overlap is already present in A.</p>
+<table>
+<thead>
+<tr>
+<th>Camera</th>
+<th style="text-align: right;">Reference two-pass slice4 s</th>
+<th style="text-align: right;">Recommended two-pass AUTO12 s</th>
+<th style="text-align: right;">Single-pass slice4 s</th>
+<th style="text-align: right;">Single-pass AUTO12 s</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gopro11_mini_01</td>
+<td style="text-align: right;">618.3</td>
+<td style="text-align: right;">98.0</td>
+<td style="text-align: right;">365.6</td>
+<td style="text-align: right;">65.9</td>
+</tr>
+<tr>
+<td>gopro13_01</td>
+<td style="text-align: right;">740.5</td>
+<td style="text-align: right;">115.3</td>
+<td style="text-align: right;">381.3</td>
+<td style="text-align: right;">66.8</td>
+</tr>
+<tr>
+<td>gopro13_03</td>
+<td style="text-align: right;">693.9</td>
+<td style="text-align: right;">117.9</td>
+<td style="text-align: right;">372.0</td>
+<td style="text-align: right;">67.4</td>
+</tr>
+<tr>
+<td>Total</td>
+<td style="text-align: right;">2052.7</td>
+<td style="text-align: right;">331.2</td>
+<td style="text-align: right;">1118.8</td>
+<td style="text-align: right;">200.1</td>
+</tr>
+</tbody>
+</table>
+<p>The recommendation is about <strong>5.52 min</strong> serial versus a reference
+<strong>34.21 min</strong>; a one-pass AUTO12 producer could approach
+<strong>3.33 min</strong> before its additional lifecycle costs. Removing a
+pass without changing the codec configuration still leaves about 18.65 min.
+The dominant gain is the measured codec configuration, not removal of hash reads.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Expected effect on this corpus</th>
+<th>What remains unproven</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Single pass</td>
+<td>Per-camera estimates above; AUTO12 total about 3.33 min, slice4 about 18.65 min</td>
+<td>Provisional completion/spool/publication implementation, all late-tail failures, production/tracker equality</td>
+</tr>
+<tr>
+<td>Packet ledger / selected GOPs</td>
+<td>A packet-only replacement is not admitted. Exact AUTO12 fallback stays near 5.52 min. Once complete verified anchors exist, skipping 4.14% of reference decode has an optimistic aggregate decode-only saving of about 5.4 s before seek overhead; analysis may hide that entire saving</td>
+<td>Complete decoded index from packets, recovery anchors, edit-list/reordering/duplicate-PTS behavior</td>
+</tr>
+<tr>
+<td>Hash overlap</td>
+<td>Retaining present checks gives the same ~5.52 min. Even eliminating all three hash calls would save at most 3.78 s total; immutable-snapshot cost is not included</td>
+<td>Equal bytes seen by concurrent readers of a mutable source; no safe replacement of post-decode verification</td>
+</tr>
+<tr>
+<td>Three parallel cameras</td>
+<td>Ideal unlimited-resource bound is the slowest recommended camera, 117.9 s (~1.96 min). Serial is 5.52 min; real bounded-worker time is unmeasured and can worsen with contention</td>
+<td>Shared codec/OpenCV thread budget, memory/transfer limits, cancellation and deterministic all-source publication</td>
+</tr>
+<tr>
+<td>Parallel GOPs</td>
+<td>No defensible point estimate before anchor/stitch qualification. Even ideal unlimited decode workers leave about 181.0 s (~3.02 min) of serial conversion/detection across the files, plus hashing/index/stitch costs. Exact serial fallback is ~5.52 min</td>
+<td>Closed recovery points, reference preroll, boundary drain/stitch identity, duplicate/reset PTS, actual resource scaling</td>
+</tr>
+</tbody>
+</table>
+<p>These bounds compare options; they are not measurements of concurrent workers.
+The implemented two-pass configuration retains the existing admission/publication
+behavior. The reference benchmark used 24 OpenCV threads during analysis; the
+implemented workstation budget uses 12. Component projections are not a substitute
+for the measured production result below.</p>
+<h2 id="options-and-contract-effects">Options and contract effects<a class="headerlink" href="#options-and-contract-effects" title="Permanent link">&para;</a></h2>
+<h3 id="one-sequential-decode-with-provisional-sampled-results">One sequential decode with provisional sampled results<a class="headerlink" href="#one-sequential-decode-with-provisional-sampled-results" title="Permanent link">&para;</a></h3>
+<p>Decode the entire source once in presentation order, building the actual native
+ledger while synchronously handing sampled borrowed images to the detector. A
+known admitted policy ledger permits an independent comparison of every arriving
+identity to its expected ordinal/PTS/domain/view; a newly constructed prefix by
+itself is only a record of what has arrived, not independent verification. Reject
+a mismatching prefix immediately, then compare the full completed sequence at EOF.
+Decoder drain is part of completion, including delayed B-frames.</p>
+<p><strong>When frame N is yielded, the source is not verified complete.</strong> Its eventual
+frame count, suffix identities, later reset/duplicate-PTS domains, changing view,
+truncation, decode failure, cancellation, final hash and complete policy-ledger
+match are still unknown. Equality of the prefix cannot establish these facts.
+Even with an expected complete ledger, the consumer has not yet checked its tail.
+Early yielded results therefore cannot be canonical observations or a completed
+producer binding. Display/progress is provisional and must say so.</p>
+<p>Proposed typed boundary: a scan session synchronously supplies a provisional native
+frame (borrowed image plus actual prefix identity) to a callback, and returns an
+owned verified index/completion value only after EOF, full identity comparison and
+source verification. The callback never retains the borrowed image. A partial
+iterator or a cancelled session cannot manufacture that completion value. Use a
+source-owned completion operation and repository revalidation of the frozen result,
+not a caller-supplied <code>verified=True</code> flag. Preserve typed mismatch, incomplete-index
+and cancellation errors; do not collapse them into success with a partial count. Keep
+integer PTS/domain identities and view checks at the source boundary; do not move
+frame addressing into the detector.</p>
+<p>Store compact provisional ordinal/corner blobs in a disposable spool, not full
+images or canonical observation tables. For the three-camera marker workload this
+is only a few thousand fixed-slot blobs, rather than gigabytes of image buffering.
+All camera sources must complete and match before the canonical publication phase.
+After publication the session DB remains sufficient for computation: the provisional
+spool and any auxiliary seek/pixel cache are disposable and cannot become a runtime
+requirement for finalisation or tracking.
+Then atomically create the run, register verified producer bindings, publish the
+staged corners and mark the run complete. A transactional writer must not silently
+commit chunks across that boundary. Finalisation continues to require a completed
+run and exact producer ownership; it preserves corner bytes and applies policy
+support/windows as it does now.</p>
+<p>A failed or cancelled scan discards the provisional spool and publishes no
+canonical binding, sequence or successful run. A publication failure rolls back
+publication; an optional failed-attempt audit must not be mistaken for a completed
+producer. Retry uses a new run identity. Consumer callbacks can neither finalize
+nor export staged observations. Cancellation checks apply to hashing, demux/decode,
+detection and publication, and all iterators/resources close on early exit.</p>
+<p>This removes one complete decode, not the completion barrier. B-frame reordering
+is handled by the decoder; equal/reset PTS remain explicit sequential ordinal/domain
+cases. Unsupported rotation, changing dimensions and edit-list interpretation are
+checked through the same native path. Do not sort timestamps or derive ordinals
+from their magnitudes. Source hashes before/after the single decode remain required.</p>
+<h3 id="packet-level-scan-and-keyframe-selected-decode">Packet-level scan and keyframe-selected decode<a class="headerlink" href="#packet-level-scan-and-keyframe-selected-decode" title="Permanent link">&para;</a></h3>
+<p>A demux-only scan cheaply supplies packet PTS/DTS, keyframe hints and byte positions.
+It does <strong>not</strong> generally establish a decoded-presentation-frame ledger. Packet
+count need not equal image count, PTS can be absent/repeated/reset, packets arrive
+in decode order, B-frame output is delayed/reordered, and edit lists/preroll can
+change the frames actually presented. Sorting packet PTS loses occurrence/domain
+identity and cannot resolve those cases. A keyframe flag alone does not prove that
+a GOP is closed or that every reference needed by its first pictures is present.</p>
+<p>A safe auxiliary seek index can accelerate selected access only with an already
+verified, source-qualified complete presentation ledger and unambiguous anchors.
+Seek to a verified preceding recovery point, reset decoder state, decode reference
+preroll and compare actual output identities to the expected sequence. Assign the
+global ordinal from a qualified anchor/sequence match, never FPS or a PTS quotient.
+Ambiguous PTS/domain anchors, wrong seek results, open-GOP dependencies and missing
+frames require refusal or the exact sequential fallback. Independently verify a
+complete native index when one does not already exist; a packet scan must not be
+labelled <code>full-native-frame-sequence-match</code>.</p>
+<p>For requests every sixth frame, many reference frames between requested images
+must still be decoded. Merge selected GOP windows rather than seeking once per
+sample, which would repeatedly decode the same references. Measure the union of
+required GOP windows; do not assume decode cost falls to one sixth. A packet-ledger
+replacement is a separate identity-contract proposal and is not recommended here.</p>
+<h3 id="hashing-overlapped-with-decode">Hashing overlapped with decode<a class="headerlink" href="#hashing-overlapped-with-decode" title="Permanent link">&para;</a></h3>
+<p>With an immutable snapshot or equivalent source locking, concurrent hashing and
+decode can approach max(hash time, decode time) instead of their sum. Hashing a
+separate live-file handle concurrently does not by itself prove that both readers
+saw the same version. A hasher can finish reading a region before a later write
+changes what the decoder reads, and a mid-decode hash cannot replace the required
+post-decode verification. File stat checks are not SHA-256 identity.</p>
+<p>Retain the existing before/after full source checks unless the immutable-source
+mechanism is separately designed and tested. Hash overlap alone cannot justify
+accepting a replacement or weakening source verification. Its upper-bound benefit
+is the measured hashing cost; it does not reduce decode or ArUco work.</p>
+<p>These checks read a file only when its state differs from one this computer has hashed
+(<a href="../../roadmap/features/video-ingest-index/design/#verification-of-a-file-on-this-computer">file verification</a>). That accepts
+a replacement which keeps path, identity, size and modification time.</p>
+<h3 id="parallel-cameras-and-parallel-gops">Parallel cameras and parallel GOPs<a class="headerlink" href="#parallel-cameras-and-parallel-gops" title="Permanent link">&para;</a></h3>
+<p>Camera workers can own independent decoders/detectors and spool results under a
+shared all-sources completion barrier. Use a bounded worker/codec thread budget,
+not three independent unrestricted 12-thread decoders. The ideal time approaches
+the slowest camera, but CPU, memory bandwidth, GPU decode engines and host-transfer
+capacity are shared. Isolated serial times do not prove a threefold wall-time gain.
+Cancellation must stop/join workers, and no successful subset is published after
+another camera fails. Publication order must preserve deterministic identities
+and blob bytes, not worker completion order.</p>
+<p>GOP workers need verified recovery anchors, dependency/preroll handling and ordered
+stitching against the complete native ledger. Boundaries must neither duplicate nor
+drop images; duplicate/reset PTS cannot be deduplicated by timestamp. Open GOPs,
+B-frame drain and edit lists make this substantially harder than independent
+camera workers. Without those proofs, use sequential decode. Ideal core-count
+speedups are bounds, not measurements or a promised implementation time.</p>
+<h2 id="implemented-thread-configuration-and-verification-boundary">Implemented thread configuration and verification boundary<a class="headerlink" href="#implemented-thread-configuration-and-verification-boundary" title="Permanent link">&para;</a></h2>
+<p><code>DecoderConfiguration</code> is a frozen typed value passed from the marker pipeline to
+<code>NativeSource</code> and <code>VideoFrames</code>. Callers can provide a configuration explicitly;
+native source/pipeline entry points construct a machine-derived value when it is
+omitted. Unconfigured low-level <code>VideoFrames</code> callers retain their legacy slice4
+and independent OpenCV policy; the verified source always passes its typed
+configuration explicitly. There is no
+module-level configuration override or environment switch. Mode, codec count and
+OpenCV count are validated before source/run creation. Invalid mode/type, boolean
+or nonpositive counts and an over-budget request produce the typed
+<code>invalid_decoder_configuration</code> error.</p>
+<p>The default uses the available logical CPU count from <code>os.process_cpu_count()</code>
+(with a conservative fallback of one). The effective resource cap is the minimum
+of that availability, 24 and any explicit positive cap. Codec threads are
+<code>min(12, max(1, budget // 2))</code>; OpenCV gets <code>max(1, budget - codec_threads)</code>.
+Thus 24 available CPUs give 12+12, eight give 4+4, and four give 2+2. At one CPU,
+both counts are one: the one-thread codec and OpenCV execute synchronously on
+the caller, so their worker counts do not add. These are pool limits, not OS
+CPU affinity or a claim that a particular count is optimal on every machine.</p>
+<p>OpenCV has a process-wide pool API. A private synchronization lock serializes
+participating native iterators while a scoped context applies their configured
+OpenCV limit and restores the previous setting in <code>finally</code>. The scope covers
+callbacks consuming yielded images; completion, exception, cancellation and early
+iterator close release the codec and restore OpenCV. The lock is synchronization
+state, not a configuration interface. No parallel camera/GOP producer is added.</p>
+<p>The OpenCV limit applies only to iterators on the main thread. Changing the
+pool while another thread is inside an OpenCV call makes that call raise
+<code>cv2.error: Unknown exception</code> or crashes the process (seen with the Windows
+Concurrency backend), and a worker thread, for instance a frame reader or a job
+beside a user interface, cannot know that no such call is running. Worker-thread
+iterators still take the lock and use their codec thread count, with the pool
+left as it is. Pose detection from a policy capture decodes on its own threads,
+beside the inference thread, and therefore has no OpenCV limit, nor has anything
+the user interface decodes. The main-thread rule assumes that nothing else uses
+OpenCV while a main-thread iterator starts or ends, which holds for marker
+detection and for spawned wand workers.</p>
+<p>The effective mode/counts/cap are stored only in
+<code>detection_runs.config_json.native_decoder</code>. They are audit data, not producer,
+ledger, index-space or binding identity. Decoder semantic/version identity remains
+unchanged. A completed ledger/binding made with one configuration verifies with
+another; generated tests compare complete native images/identities and canonical
+corner blobs across serial and threaded configurations. No schema migration is
+needed for the audit value.</p>
+<p>The implemented change retains completed scanning, source hashing before/after
+that scan, rehashing before selected decode, exact selected-frame comparisons and
+the existing publication/finalisation lifecycle. No provisional canonical rows,
+spool, one-pass implementation or new publication transaction is introduced.</p>
+<p>The implemented default was measured with actual three-camera detection, native
+producer persistence, policy finalisation and optimized tracking on scratch copies.
+One marker job ran serially with no overlapping decode, tracking or test job.
+The workstation audit is AUTO / 12 codec threads / 12 OpenCV threads / cap 24.</p>
+<table>
+<thead>
+<tr>
+<th>Camera</th>
+<th style="text-align: right;">Full index plus hashes s</th>
+<th style="text-align: right;">RGB/detection/writer pass s</th>
+<th style="text-align: right;">Camera total s</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gopro11_mini_01</td>
+<td style="text-align: right;">34.981</td>
+<td style="text-align: right;">80.826</td>
+<td style="text-align: right;">115.807</td>
+</tr>
+<tr>
+<td>gopro13_01</td>
+<td style="text-align: right;">49.989</td>
+<td style="text-align: right;">69.534</td>
+<td style="text-align: right;">119.523</td>
+</tr>
+<tr>
+<td>gopro13_03</td>
+<td style="text-align: right;">51.391</td>
+<td style="text-align: right;">65.927</td>
+<td style="text-align: right;">117.319</td>
+</tr>
+</tbody>
+</table>
+<p>Measured marker production plus finalisation: <strong>353.774 s (5.90 min)</strong>.
+The marker pipeline itself is 353.042 s and finalisation
+is 0.732 s. Per-camera totals add the two serial phases;
+all indexes complete before any detection, preserving the publication contract.
+This is 82.8% below the 34.21-minute reference. It is
+22.536 s (6.8%) above the 5.52-minute component projection.
+The projection used 24 OpenCV threads and a standalone analysis loop; the actual
+default uses a shared 12+12 budget and includes native validation, DB writing and
+finalisation. Those contributions have not been separately isolated.</p>
+<p>All 5,926 detection rows and 3,597 accepted frame rows match the accepted baseline,
+including exact corner blobs, admission identities and unchanged source producer
+identity. Native timing/admission snapshots and the normalized optimized tracker
+snapshot are byte-identical SHA-256; all 1,798 states therefore also meet the 1e-9
+numeric tolerance. All three cameras contribute actual inlier measurements.
+Fresh-process files-hidden computation reproduces these outputs from the session
+DB without external video, registry or calibration/cache inputs.</p>
+<p>A separate isolated optimized-tracker process, including its own DB loading and
+result persistence, took <strong>5.662 s</strong> and produced the same
+1,798 states. Marker production/finalisation plus that tracker stage sums to
+<strong>359.435 s</strong> of serial active compute;
+verification-only native-reader/snapshot work and idle gaps are excluded. This
+additional timed run has a new tracking identity and the same output hashes.</p>
+<p>These are software timing/coverage results. Retained same-target provisional PnP
+does not validate spatial calibration, reconstruction or physical shutter timing.</p>
+<p>The single-pass design above remains an alternative if the remaining measured
+wall time warrants it. It saves another complete frame-threaded decode, but also needs
+the provisional/verified typed boundary, spool ownership and atomic all-source
+publication barrier reviewed above. Do not implement that lifecycle change merely
+to obtain the codec-threading gain. Preserve software-only operation; hardware is
+an optional separate qualification, not a new required dependency. Do not begin
+with packet-derived ordinals, parallel GOP stitching or concurrent live-source
+hashing. Independent-camera parallelism can be measured afterward under a shared
+resource budget; parallel GOPs are not recommended for the initial change.</p>
+<p>Qualification preserves the generated-video gates and adds typed budget, audit,
+cross-configuration binding and cancellation/resource-release checks. If the
+single-pass option is chosen, its typed completion/spool transaction boundaries
+require qualification before publication can change:</p>
+<ul>
+<li>Preserve the generated-video gate unchanged, including actual duplicate-PTS
+  media, VFR/nonzero origins, explicit reset domains, source replacement, unsupported
+  transforms, ambiguous lookup, cancellation and early iterator close.</li>
+<li>Add completion failures after the last requested sample: bad/truncated suffix,
+  extra/missing tail frame, delayed decoder output, suffix PTS/domain/view mismatch,
+  final source-hash mismatch and cancellation between verification/publication.
+  No canonical partial run may survive. Test failure of the last camera after other
+  cameras have produced provisional corners, plus rollback/retry during publication.</li>
+<li>Qualify codec threading with exact native identity sequences and corner blobs;
+  flush all delayed frames. A hardware path must also qualify pixel range/colour,
+  rounding and host transfer, not merely PTS equality or advertised support.</li>
+<li>Re-run actual three-camera production/finalisation/tracking on disposable copies
+  and compare accepted identities, corner blobs and tracker outputs with the fixed
+  baseline (exact discrete/bytes, 1e-9 numeric). Repeat the fresh-process files-hidden
+  database-independence gate. Measure serial per-camera and total runtime before
+  evaluating bounded parallel camera workers.</li>
+</ul>
+<h2 id="library-references">Library references<a class="headerlink" href="#library-references" title="Permanent link">&para;</a></h2>
+<ul>
+<li><a href="https://pyav.basswood.io/docs/develop/api/codec.html">PyAV codec threading and hardware API</a>.
+  API availability was also checked against the installed PyAV implementation.</li>
+<li><a href="https://ffmpeg.org/doxygen/trunk/structAVPacket.html">FFmpeg packet timestamp semantics</a>.</li>
+<li><a href="https://ffmpeg.org/doxygen/trunk/group__lavf__decoding.html">FFmpeg demux and seek API</a>.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://player.vimeo.com/api/player.js"></script>
+      
+        <script src="../../assets/video-embed.js"></script>
+      
+    
+  </body>
+</html>

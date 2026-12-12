@@ -86,9 +86,9 @@ import struct
 from collections import Counter
 from pathlib import Path
 
-import cv2
 import numpy as np
 
+from posetrak.db.intrinsics import undistort_pixels
 from posetrak.db.load_session import load_cameras_from_session
 
 _DOT_CANDIDATE_FLOATS = 9  # cx, cy, area, compactness, major, minor, dir_x, dir_y, tracklet_id
@@ -415,12 +415,12 @@ def load_ball_candidates_by_step_tracked(
     return out
 
 
-def undistort_batch(pts: np.ndarray, K: np.ndarray, dist: np.ndarray) -> np.ndarray:
+def undistort_batch(pts: np.ndarray, cam: dict) -> np.ndarray:
     """[N,2] raw pixels -> [N,2] normalized (undistorted, K-free) coords."""
     if pts.shape[0] == 0:
         return pts.reshape(0, 2)
-    und = cv2.undistortPoints(pts.reshape(-1, 1, 2).astype(np.float64), K, dist)
-    return und.reshape(-1, 2)
+    # An identity target matrix gives normalized coordinates.
+    return undistort_pixels(pts.reshape(-1, 2), cam["K_orig"], cam["dist"], np.eye(3), cam["fisheye"])
 
 
 def triangulate_dlt(
@@ -591,7 +591,7 @@ def process_throw(
     for step in range(step0, step1 + 1):
         raw_by_cam = {lbl: d.get(step, np.zeros((0, 2))) for lbl, d in by_cam.items()}
         normalized_by_cam = {
-            cam["label"]: undistort_batch(raw_by_cam[cam["label"]], cam["K"], cam["dist"])
+            cam["label"]: undistort_batch(raw_by_cam[cam["label"]], cam)
             for cam in cams
         }
         solved = solve_step(cams, raw_by_cam, normalized_by_cam)

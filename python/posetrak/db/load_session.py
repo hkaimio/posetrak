@@ -14,6 +14,7 @@ import json
 import sqlite3
 from pathlib import Path
 from posetrak.db.db import _connect
+from posetrak.db.intrinsics import resolve_intrinsics
 import warnings
 from typing import Optional
 
@@ -239,11 +240,15 @@ def load_cameras_from_session(
       camera_id           : int  (0-based index in alphabetical label order)
       camera_instance_id  : str  (camera_instances.id -- for joining back to
                                   pose_observations.camera_instance_id)
-      K                   : np.ndarray (3, 3)
+      K                   : np.ndarray (3, 3)  matrix of the undistorted image
+      K_orig              : np.ndarray (3, 3)  matrix of the raw image
       R                   : np.ndarray (3, 3)
       t                   : np.ndarray (3,)
-      dist                : np.ndarray (4,)
-      P                   : np.ndarray (3, 4)
+      dist                : np.ndarray (n,)  every stored coefficient
+      fisheye             : bool
+      P                   : np.ndarray (3, 4)  to undistorted pixels
+
+    Raw pixels are undistorted with `posetrak.db.intrinsics.undistort_pixels`.
     """
     conn = _open_db(session_db)
     try:
@@ -259,7 +264,7 @@ def load_cameras_from_session(
                 sc.label,
                 ci.label AS instance_label,
                 ic.fx, ic.fy, ic.cx, ic.cy,
-                ic.dist_coeffs AS dist_blob
+                ic.dist_coeffs, ic.matrix_original, ic.distortion_model
             FROM extrinsic_entries ee
             LEFT JOIN session_cameras sc
                 ON sc.camera_instance_id = ee.camera_instance_id
@@ -298,17 +303,8 @@ def load_cameras_from_session(
             label = row["label"] or row["instance_label"] or row["camera_instance_id"]
             R = np.frombuffer(bytes(row["R_blob"]), "<f8").reshape(3, 3).copy()
             t = np.frombuffer(bytes(row["t_blob"]), "<f8").copy()
-            fx, fy = float(row["fx"]), float(row["fy"])
-            cx, cy = float(row["cx"]), float(row["cy"])
-            K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])
-            dist_blob = row["dist_blob"]
-            if dist_blob:
-                dist = np.frombuffer(bytes(dist_blob), "<f8").copy()
-                if len(dist) < 4:
-                    dist = np.pad(dist, (0, 4 - len(dist)))
-                dist = dist[:4]
-            else:
-                dist = np.zeros(4)
+            intr = resolve_intrinsics(row)
+            K = intr["K"]
             instance_label = row["instance_label"] or label
             P = K @ np.hstack([R, t.reshape(3, 1)])
             cams.append({
@@ -316,9 +312,11 @@ def load_cameras_from_session(
                 "instance_label": instance_label,
                 "camera_instance_id": row["camera_instance_id"],
                 "K": K,
+                "K_orig": intr["K_orig"],
+                "fisheye": intr["fisheye"],
                 "R": R,
                 "t": t,
-                "dist": dist,
+                "dist": intr["dist"].ravel(),
                 "P": P,
             })
 

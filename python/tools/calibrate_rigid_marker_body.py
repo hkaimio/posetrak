@@ -28,9 +28,9 @@ from posetrak.calibration.rigid_marker_body import (  # noqa: E402,F401
     triangulate_point_multi_view,
 )
 from posetrak.calibration.session_cameras import (  # noqa: E402,F401
-    _resolve_intrinsics,
     load_camera_states,
     load_sync_table,
+    resolve_intrinsics,
 )
 
 

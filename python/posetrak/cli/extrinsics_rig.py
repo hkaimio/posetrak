@@ -73,6 +73,7 @@ from posetrak.calibration.wand_extrinsics import (
 from posetrak.calibration.wand_ground_frame import GroundFrameRefusal, floor_check_coverage
 from posetrak.calibration.session_cameras import load_camera_states
 from posetrak.calibration.turned_camera import estimate_turn, store_turned
+from posetrak.db.intrinsics import resolve_intrinsics
 from posetrak.db.wand_candidates import apply_wand_candidate, store_wand_candidate
 
 
@@ -193,18 +194,7 @@ def _resolve_intrinsics(conn: sqlite3.Connection, camera_label: str, camera_mode
     finally:
         conn.row_factory = old_factory
 
-    fx, fy, cx, cy = row["fx"], row["fy"], row["cx"], row["cy"]
-    K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])
-    K_orig = K.copy()
-    if row["matrix_original"]:
-        vals = struct.unpack("<9d", bytes(row["matrix_original"]))
-        K_orig = np.array(vals).reshape(3, 3)
-    if row["dist_coeffs"]:
-        n = len(bytes(row["dist_coeffs"])) // 8
-        dist = np.array(struct.unpack(f"<{n}d", bytes(row["dist_coeffs"]))).reshape(1, -1)
-    else:
-        dist = np.zeros((1, 4))
-    return {"K": K, "K_orig": K_orig, "dist": dist, "fisheye": row["distortion_model"] == "fisheye"}
+    return resolve_intrinsics(row)
 
 
 def _label_to_instance_id(conn: sqlite3.Connection) -> dict[str, str]:

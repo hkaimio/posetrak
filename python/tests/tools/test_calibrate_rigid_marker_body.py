@@ -17,7 +17,7 @@ from tools import calibrate_rigid_marker_body as shim
     [
         ("load_camera_states", cameras),
         ("load_sync_table", cameras),
-        ("_resolve_intrinsics", cameras),
+        ("resolve_intrinsics", cameras),
         ("robust_mean", library),
         ("triangulate_point_multi_view", library),
         ("cluster_dot_samples", library),

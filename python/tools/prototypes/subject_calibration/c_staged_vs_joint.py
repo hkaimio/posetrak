@@ -28,11 +28,12 @@ import sys
 import time
 from collections import defaultdict
 
-import cv2
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.sparse import lil_matrix
 from scipy.spatial.transform import Rotation
+
+from posetrak.db.intrinsics import undistort_pixels
 
 from common import connect, keypoint_names, load_cameras, load_keypoints, robust_triangulate
 
@@ -106,7 +107,8 @@ def load(db, seq, run, dot_run, truth_id, t0, t1, step):
             i = int(round((t - d.times[0]) / (d.times[1] - d.times[0])))
             if 0 <= i < len(d.times) and abs(d.times[i] - t) < 0.5 / 120:
                 ci = cam_index[cam]
-                u = cv2.undistortPoints(np.array([[[x, y]]]), d.cams.K[ci], d.cams.dist[ci], P=d.cams.K[ci])[0, 0]
+                u = undistort_pixels(np.array([x, y]), d.cams.K_orig[ci], d.cams.dist[ci], d.cams.K[ci],
+                                     d.cams.fisheye[ci])
                 dots.append(((cam, s.tracklet_id, s.first_frame), i, ci, s.slot, u[0], u[1]))
     d.markers = sorted({r[3] for r in dots})
     d.dots = dots

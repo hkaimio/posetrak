@@ -92,7 +92,7 @@ from app.setup.extrinsics_solver import CamCalibState, _undistort_pts, marker_lo
 from app.setup.fiducial_markers import ArucoDetector  # noqa: E402
 from posetrak.detection.dot_blob_detector import detect_blobs  # noqa: E402
 from posetrak.detection.frame_source import iter_frames  # noqa: E402
-from tools.calibrate_rigid_marker_body import _resolve_intrinsics, robust_mean  # noqa: E402
+from tools.calibrate_rigid_marker_body import resolve_intrinsics, robust_mean  # noqa: E402
 
 
 def _load_camera_intrinsics(
@@ -124,7 +124,7 @@ def _load_camera_intrinsics(
     ic = conn.execute("SELECT * FROM intrinsics_calibrations WHERE id = ?", (intr_id,)).fetchone()
     if ic is None:
         raise SystemExit(f"intrinsics_calibrations row not found: {intr_id}")
-    return CamCalibState(video_id=cam_id, label=camera_label, **_resolve_intrinsics(ic))
+    return CamCalibState(video_id=cam_id, label=camera_label, **resolve_intrinsics(ic))
 
 
 def _kabsch_fit(A: np.ndarray, B: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

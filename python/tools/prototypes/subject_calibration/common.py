@@ -13,10 +13,10 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 import yaml
 
+from posetrak.db.intrinsics import undistort_pixels
 from posetrak.db.load_session import load_cameras_from_session
 
 
@@ -31,10 +31,12 @@ class Cameras:
     labels: list[str]
     ids: list[str]
     K: np.ndarray      # (C, 3, 3)
-    dist: np.ndarray   # (C, 4)
+    dist: list         # per camera, every coefficient
     R: np.ndarray      # (C, 3, 3)
     t: np.ndarray      # (C, 3)
     P: np.ndarray      # (C, 3, 4) undistorted pixels
+    K_orig: np.ndarray  # (C, 3, 3) of the raw image
+    fisheye: list
 
     @property
     def centres(self) -> np.ndarray:
@@ -48,9 +50,10 @@ def load_cameras(db: str, run_id: str) -> Cameras:
                            (run["extrinsic_calibration_id"],)).fetchone()["session_id"]
     cams = load_cameras_from_session(db, run["extrinsic_calibration_id"], session)
     return Cameras([c.get("instance_label") or c["label"] for c in cams], [c["camera_instance_id"] for c in cams],
-                   np.stack([c["K"] for c in cams]), np.stack([c["dist"][:4] for c in cams]),
+                   np.stack([c["K"] for c in cams]), [c["dist"] for c in cams],
                    np.stack([c["R"] for c in cams]), np.stack([np.ravel(c["t"]) for c in cams]),
-                   np.stack([c["P"] for c in cams]))
+                   np.stack([c["P"] for c in cams]), np.stack([c["K_orig"] for c in cams]),
+                   [c["fisheye"] for c in cams])
 
 
 def keypoint_names(conn, sequence_id: str) -> list[str]:
@@ -83,7 +86,8 @@ def load_keypoints(db: str, sequence_id: str, cams: Cameras, t0: float, t1: floa
         idx = np.where(np.abs(ts[idx - 1] - times) < np.abs(ts[idx] - times), idx - 1, idx)
         ok = np.abs(ts[idx] - times) <= 0.5 / fps
         pts = kp[idx[ok], :, :2].reshape(-1, 1, 2)
-        und = cv2.undistortPoints(pts, cams.K[ci], cams.dist[ci], P=cams.K[ci]).reshape(-1, kp.shape[1], 2)
+        und = undistort_pixels(pts, cams.K_orig[ci], cams.dist[ci], cams.K[ci],
+                               cams.fisheye[ci]).reshape(-1, kp.shape[1], 2)
         xy[ok, ci] = und
         conf[ok, ci] = kp[idx[ok], :, 2]
     return times, xy, conf

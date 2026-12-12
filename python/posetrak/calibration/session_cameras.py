@@ -14,35 +14,15 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
-import struct
 import sys
 from typing import NamedTuple
 
 import numpy as np
 
 from posetrak.db.db import matching_ids
+from posetrak.db.intrinsics import resolve_intrinsics
 from posetrak.sync.legacy import SyncPoint, SyncTable
 from app.setup.extrinsics_solver import CamCalibState
-
-
-def _resolve_intrinsics(ic: sqlite3.Row) -> dict:
-    """Build the K/K_orig/dist/fisheye dict a CamCalibState needs from an
-    ``intrinsics_calibrations`` row."""
-    fx, fy, cx, cy = ic["fx"], ic["fy"], ic["cx"], ic["cy"]
-    K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])
-    K_orig = K.copy()
-    if ic["matrix_original"]:
-        vals = struct.unpack("<9d", bytes(ic["matrix_original"]))
-        K_orig = np.array(vals).reshape(3, 3)
-    if ic["dist_coeffs"]:
-        n = len(bytes(ic["dist_coeffs"])) // 8
-        dist = np.array(struct.unpack(f"<{n}d", bytes(ic["dist_coeffs"]))).reshape(1, -1)
-    else:
-        dist = np.zeros((1, 4))
-    return {
-        "K": K, "K_orig": K_orig, "dist": dist,
-        "fisheye": ic["distortion_model"] == "fisheye",
-    }
 
 
 def load_camera_states(conn: sqlite3.Connection, shot_id: str) -> dict[str, CamCalibState]:
@@ -117,7 +97,7 @@ def load_camera_states(conn: sqlite3.Connection, shot_id: str) -> dict[str, CamC
         states[cam_id] = CamCalibState(
             video_id=cam_id, label=cam_id, R=R, t=t,
             file_path=r["file_path"], first_frame=r["first_video_frame"],
-            last_frame=r["last_video_frame"], **_resolve_intrinsics(ic),
+            last_frame=r["last_video_frame"], **resolve_intrinsics(ic),
         )
     return states
 
@@ -159,7 +139,7 @@ def load_intrinsics(conn: sqlite3.Connection, calibration_id: str) -> Intrinsics
     if len(rows) > 1:
         raise ValueError(f"intrinsics calibration prefix {calibration_id!r} is ambiguous ({len(rows)} matches)")
     ic = rows[0]
-    state = CamCalibState(video_id=ic["id"], label=ic["id"], **_resolve_intrinsics(ic))
+    state = CamCalibState(video_id=ic["id"], label=ic["id"], **resolve_intrinsics(ic))
     return Intrinsics(state, ic["image_width"], ic["image_height"], ic["id"])
 
 

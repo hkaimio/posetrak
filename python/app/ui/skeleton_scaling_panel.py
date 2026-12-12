@@ -34,6 +34,7 @@ import sqlite3
 from pathlib import Path
 from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.db import _connect
+from posetrak.db.intrinsics import undistort_pixels
 
 import numpy as np
 import yaml
@@ -198,7 +199,7 @@ class _MeasWorker(QThread):
                     point = _nearest_raw_keypoint(raw, timestamp_s, kp_idx)
                     if point is None:
                         continue
-                    px, py = _undistort_point(point[0], point[1], cam["K"], cam["dist"])
+                    px, py = undistort_pixels(point[:2], cam["K_orig"], cam["dist"], cam["K"], cam["fisheye"])
                     pts.append((px, py))
                     Ps.append(cam["P"])
                 if len(pts) < 2:
@@ -319,34 +320,6 @@ def _nearest_raw_keypoint(
         return None
     x, y, conf = kps[i, keypoint_idx]
     return (float(x), float(y)) if conf > 0.0 else None
-
-
-def _undistort_point(
-    px: float, py: float, K: np.ndarray, dist: np.ndarray
-) -> tuple[float, float]:
-    """Remove lens distortion from a raw detected pixel, mirroring
-    Camera::undistort()'s iterative Gauss-Newton method (cpp/src/core/camera.cpp)
-    closely enough for this measurement tool's purposes -- this uses K for
-    both normalisation and reprojection rather than separate K_original/K_new
-    matrices, an approximation that's exact when they're equal and negligible
-    otherwise (a calibration refinement pass typically shifts fx/fy/cx/cy by
-    well under 1%)."""
-    k1, k2, p1, p2 = dist[0], dist[1], dist[2], dist[3]
-    fx, fy = K[0, 0], K[1, 1]
-    cx, cy = K[0, 2], K[1, 2]
-    if abs(k1) < 1e-9 and abs(k2) < 1e-9 and abs(p1) < 1e-9 and abs(p2) < 1e-9:
-        return px, py
-    xn = (px - cx) / fx
-    yn = (py - cy) / fy
-    x0, y0 = xn, yn
-    for _ in range(5):
-        r2 = xn * xn + yn * yn
-        radial = 1.0 + k1 * r2 + k2 * r2 * r2
-        dx = 2.0 * p1 * xn * yn + p2 * (r2 + 2.0 * xn * xn)
-        dy = p1 * (r2 + 2.0 * yn * yn) + 2.0 * p2 * xn * yn
-        xn = (x0 - dx) / radial
-        yn = (y0 - dy) / radial
-    return xn * fx + cx, yn * fy + cy
 
 
 def _dlt(

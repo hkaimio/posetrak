@@ -495,6 +495,20 @@ class TestLoadCamerasFromSession:
         cam_a = next(c for c in cams if c["label"] == "cam_a")
         np.testing.assert_allclose(cam_a["t"], [0.0, 0.0, 2.0], atol=1e-9)
 
+    def test_raw_image_matrix_and_every_coefficient(self, session_db_with_cameras):
+        db_path, ids, cam_ids = session_db_with_cameras
+        K_orig = np.array([[905.0, 0, 330], [0, 910, 230], [0, 0, 1]])
+        dist = np.array([-0.3, 0.1, 0.001, -0.001, 0.02, 0.01, 0.0, 0.0, 1e-4, 0, 1e-4, 0, 0, 0])
+        conn = sqlite3.connect(db_path)
+        conn.execute("UPDATE intrinsics_calibrations SET matrix_original = ?, dist_coeffs = ? WHERE id = ?",
+                     (K_orig.tobytes(), dist.tobytes(), cam_ids["intr1_id"]))
+        conn.commit()
+        conn.close()
+        cam_a = load_cameras_from_session(db_path, ids["ext_cal_id"], ids["session_id"])[0]
+        np.testing.assert_array_equal(cam_a["K_orig"], K_orig)
+        np.testing.assert_array_equal(cam_a["dist"], dist)
+        assert cam_a["K"][0, 0] == 800.0 and not cam_a["fisheye"]
+
     def test_dist_shape(self, session_db_with_cameras):
         db_path, ids, _ = session_db_with_cameras
         cams = load_cameras_from_session(db_path, ids["ext_cal_id"], ids["session_id"])

@@ -108,6 +108,7 @@ from app.ui.calibration_panel import use_with_question
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit
 from posetrak.db.calibrations import CalibrationOrigin
 from posetrak.db.import_extrinsics import import_extrinsics
+from posetrak.db.intrinsics import resolve_intrinsics
 from posetrak.db.manage_marker_body import (
     delete_marker_body,
     delete_scene_marker_body,
@@ -210,26 +211,6 @@ def _centered_cell_widget(inner: QWidget) -> QWidget:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_intrinsics(ic: sqlite3.Row) -> dict:
-    """Build the K/K_orig/dist/fisheye dict used by CamCalibState from an
-    intrinsics_calibrations row."""
-    fx, fy, cx, cy = ic["fx"], ic["fy"], ic["cx"], ic["cy"]
-    K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])
-    K_orig = K.copy()
-    if ic["matrix_original"]:
-        vals = struct.unpack("<9d", bytes(ic["matrix_original"]))
-        K_orig = np.array(vals).reshape(3, 3)
-    if ic["dist_coeffs"]:
-        n = len(bytes(ic["dist_coeffs"])) // 8
-        dist = np.array(struct.unpack(f"<{n}d", bytes(ic["dist_coeffs"]))).reshape(1, -1)
-    else:
-        dist = np.zeros((1, 4))
-    return {
-        "K": K, "K_orig": K_orig, "dist": dist,
-        "fisheye": ic["distortion_model"] == "fisheye",
-    }
-
-
 def _load_states_from_capture(
     conn: sqlite3.Connection,
     shot_id: str,
@@ -298,7 +279,7 @@ def _load_states_from_capture(
                 file_path=r["file_path"],
                 first_frame=r["first_video_frame"],
                 last_frame=r["last_video_frame"],
-                **_resolve_intrinsics(ic),
+                **resolve_intrinsics(ic),
             ))
         return states
     finally:
@@ -2792,22 +2773,8 @@ class ExtrinsicsAutoCalibDialog(QDialog):
         if ic is None:
             return
 
-        fx, fy, cx, cy = ic["fx"], ic["fy"], ic["cx"], ic["cy"]
-        K_new = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])
-        K_orig = K_new.copy()
-        if ic["matrix_original"]:
-            vals = struct.unpack("<9d", bytes(ic["matrix_original"]))
-            K_orig = np.array(vals).reshape(3, 3)
-        if ic["dist_coeffs"]:
-            n = len(bytes(ic["dist_coeffs"])) // 8
-            dist = np.array(struct.unpack(f"<{n}d", bytes(ic["dist_coeffs"]))).reshape(1, -1)
-        else:
-            dist = np.zeros((1, 4))
-
-        state.K = K_new
-        state.K_orig = K_orig
-        state.dist = dist
-        state.fisheye = ic["distortion_model"] == "fisheye"
+        for name, value in resolve_intrinsics(ic).items():
+            setattr(state, name, value)
         state.calib_id = calib_id
 
     # ------------------------------------------------------------------

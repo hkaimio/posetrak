@@ -312,7 +312,7 @@ class CalibrationImportDialog(QDialog):
             return
 
         dist_blob = struct.pack(f"{len(dist_coeffs)}d", *dist_coeffs) if dist_coeffs else None
-        mapx_blob = mapy_blob = None
+        mapx_blob = mapy_blob = original_blob = None
 
         if img_w and img_h and dist_coeffs:
             try:
@@ -325,6 +325,9 @@ class CalibrationImportDialog(QDialog):
                 )
                 mapx_blob = zlib.compress(mapx.astype(np.float32).tobytes(), level=6)
                 mapy_blob = zlib.compress(mapy.astype(np.float32).tobytes(), level=6)
+                # The entered matrix is the raw image's; the maps undistort into K_new.
+                original_blob = K.tobytes()
+                fx, fy, cx, cy = (float(K_new[i, j]) for i, j in ((0, 0), (1, 1), (0, 2), (1, 2)))
             except ImportError:
                 pass  # cv2 not available; skip map computation
 
@@ -336,12 +339,12 @@ class CalibrationImportDialog(QDialog):
                 "INSERT INTO intrinsics_calibrations "
                 "(id, camera_mode_id, calibrated_at, calibration_tool, distortion_model, "
                 "fx, fy, cx, cy, dist_coeffs, image_width, image_height, "
-                "undistort_mapx, undistort_mapy) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "undistort_mapx, undistort_mapy, matrix_original) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     calib_id, self._mode_id, now, "manual", "radtan",
                     fx, fy, cx, cy, dist_blob, img_w, img_h,
-                    mapx_blob, mapy_blob,
+                    mapx_blob, mapy_blob, original_blob,
                 ),
             )
             if notes:

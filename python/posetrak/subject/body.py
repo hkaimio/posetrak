@@ -30,12 +30,12 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass, field
 
-import cv2
 import numpy as np
 import yaml
 from scipy.optimize import brentq
 from scipy.spatial.transform import Rotation
 
+from posetrak.db.intrinsics import undistort_pixels
 from posetrak.db.scale_skeleton import _dump_yaml
 from posetrak.subject.triangulate import robust_triangulate
 
@@ -104,11 +104,13 @@ LR_PAIRS = (("LeftShoulder", "RightShoulder"), ("LeftArm", "RightArm"), ("LeftFo
 class Cameras:
     ids: list[str]  # camera_instances.id
     labels: list[str]
-    K: np.ndarray  # (C, 3, 3)
-    dist: np.ndarray  # (C, 4)
+    K: np.ndarray  # (C, 3, 3) of the undistorted image
+    dist: np.ndarray  # (C, n)
     R: np.ndarray  # (C, 3, 3) world to camera
     t: np.ndarray  # (C, 3)
     P: np.ndarray  # (C, 3, 4) to undistorted pixels
+    K_orig: np.ndarray  # (C, 3, 3) of the raw image
+    fisheye: np.ndarray  # (C,) bool
 
     @property
     def centres(self) -> np.ndarray:
@@ -116,7 +118,17 @@ class Cameras:
 
     def subset(self, keep: list[int]) -> "Cameras":
         return Cameras([self.ids[i] for i in keep], [self.labels[i] for i in keep],
-                       self.K[keep], self.dist[keep], self.R[keep], self.t[keep], self.P[keep])
+                       self.K[keep], self.dist[keep], self.R[keep], self.t[keep], self.P[keep],
+                       self.K_orig[keep], self.fisheye[keep])
+
+
+def _stack_dist(dists: list[np.ndarray]) -> np.ndarray:
+    """Coefficient vectors of different lengths as one array; a missing higher coefficient is zero.
+
+    cv2 accepts 4, 5, 8, 12 or 14 coefficients, and a zero-padded shorter set means the same model.
+    """
+    n = max(len(d) for d in dists)
+    return np.stack([np.pad(d, (0, n - len(d))) for d in dists])
 
 
 def load_cameras(session_db: str, extrinsic_calibration_id: str, session_id: str) -> Cameras:
@@ -126,9 +138,10 @@ def load_cameras(session_db: str, extrinsic_calibration_id: str, session_id: str
     if not cams:
         raise ValueError(f"no cameras in extrinsic calibration {extrinsic_calibration_id}")
     return Cameras([c["camera_instance_id"] for c in cams], [c["label"] for c in cams],
-                   np.stack([c["K"] for c in cams]), np.stack([c["dist"] for c in cams]),
+                   np.stack([c["K"] for c in cams]), _stack_dist([c["dist"] for c in cams]),
                    np.stack([c["R"] for c in cams]), np.stack([np.ravel(c["t"]) for c in cams]),
-                   np.stack([c["P"] for c in cams]))
+                   np.stack([c["P"] for c in cams]), np.stack([c["K_orig"] for c in cams]),
+                   np.array([c["fisheye"] for c in cams]))
 
 
 @dataclass
@@ -187,8 +200,8 @@ def load_keypoints(conn: sqlite3.Connection, sequence_id: str, person_id: int, c
         ok = np.abs(ts[idx] - times) <= 0.5 / fps
         pts = kp[idx[ok], :, :2]
         if not undistorted and len(pts):
-            pts = cv2.undistortPoints(pts.reshape(-1, 1, 2), cams.K[ci], cams.dist[ci],
-                                      P=cams.K[ci]).reshape(pts.shape)
+            pts = undistort_pixels(pts, cams.K_orig[ci], cams.dist[ci][:4] if cams.fisheye[ci] else cams.dist[ci],
+                                   cams.K[ci], cams.fisheye[ci])
         xy[ok, ci] = pts
         conf[ok, ci] = kp[idx[ok], :, 2]
     return TrialKeypoints(times, xy, conf, names)

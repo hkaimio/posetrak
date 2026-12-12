@@ -34,7 +34,8 @@ def _cameras(n=6, radius=4.0) -> bc.Cameras:
     R, t = np.stack(Rs), np.stack(ts)
     P = np.einsum("ij,cjk->cik", K, np.concatenate([R, t[:, :, None]], 2))
     return bc.Cameras([f"id{i}" for i in range(n)], [f"cam{i}" for i in range(n)], np.repeat(K[None], n, 0),
-                      np.zeros((n, 4)), R, t, P)
+                      np.zeros((n, 4)), R, t, P,
+                      np.repeat(K[None], n, 0), np.zeros(n, bool))
 
 
 def _synthetic(true_scales, T=240, bend=0.6, noise_px=0.0, seed=0):

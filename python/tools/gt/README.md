@@ -34,6 +34,9 @@ data and live outside the repository.
    - `eval_dot_detection.py` — recall and precision per camera.
    - `eval_fk_prediction.py` — FK-predicted marker position against
      slot-labelled ground truth.
+   - `hand_event_truth.py` — a tracking run's hands against a dot truth set at
+     hand events (claps, contacts): left-to-right dot distances, dot errors and
+     hand rotation at each event, and the body's sideways shift over the run.
 5. **Sweep parameters.**
    - `sweep_dot_detection.py` — per-camera `threshold` × `max_saturation`.
    - `sweep_linker_and_b2.py` — `MotionGatedLinker` parameters and the

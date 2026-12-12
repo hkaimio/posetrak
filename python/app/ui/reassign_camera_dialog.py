@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFormLayout,
     QLabel,
     QMessageBox,
     QTableWidget,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from posetrak.db.db import set_capture_video_intrinsics
 from posetrak.db.reassign_camera import (
     Assignment,
     CameraReassignError,
@@ -113,4 +115,70 @@ class ReassignCameraDialog(QDialog):
         self.changed = True
         if warnings:
             QMessageBox.information(self, "Cameras reassigned", "\n\n".join(warnings))
+        self.accept()
+
+
+class SetIntrinsicsDialog(QDialog):
+    """Choose the lens calibration (from the registry) of one camera's videos in a capture."""
+
+    def __init__(self, conn: sqlite3.Connection, registry: sqlite3.Connection,
+                 capture_id: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Set intrinsics")
+        self.setMinimumWidth(560)
+        self._conn = conn
+        self._registry = registry
+        self._capture_id = capture_id
+        self.changed = False
+
+        self._camera = QComboBox()
+        self._calibration = QComboBox()
+        rows = conn.execute(
+            "SELECT DISTINCT v.camera_instance_id, i.label FROM capture_videos v "
+            "JOIN camera_instances i ON i.id = v.camera_instance_id "
+            "WHERE v.shot_id = ? ORDER BY i.label", (capture_id,)).fetchall()
+        for camera_id, label in rows:
+            self._camera.addItem(label, camera_id)
+        self._camera.currentIndexChanged.connect(self._fill_calibrations)
+        self._fill_calibrations()
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Apply).clicked.connect(lambda: self._apply())
+        buttons.rejected.connect(self.reject)
+        layout = QFormLayout(self)
+        layout.addRow("Camera:", self._camera)
+        layout.addRow("Calibration:", self._calibration)
+        layout.addRow(buttons)
+
+    def _fill_calibrations(self) -> None:
+        """List the calibrations of the camera's model; the one in use is selected."""
+        camera_id = self._camera.currentData()
+        current = self._conn.execute(
+            "SELECT intrinsics_calibration_id FROM capture_videos "
+            "WHERE shot_id = ? AND camera_instance_id = ?", (self._capture_id, camera_id)).fetchone()
+        self._calibration.clear()
+        for calib_id, when, tool, fx, width, height, notes in self._registry.execute(
+            "SELECT c.id, c.calibrated_at, c.calibration_tool, c.fx, m.width_px, m.height_px, c.notes "
+            "FROM intrinsics_calibrations c JOIN camera_modes m ON m.id = c.camera_mode_id "
+            "JOIN camera_instances i ON i.camera_model_id = m.camera_model_id "
+            "WHERE i.id = ? ORDER BY c.calibrated_at DESC", (camera_id,)):
+            self._calibration.addItem(
+                f"{when[:10]}  {width}x{height}  fx {fx:.0f}  {tool}  {notes or ''}  [{calib_id[:8]}]",
+                calib_id)
+        if current:
+            self._calibration.setCurrentIndex(max(0, self._calibration.findData(current[0])))
+
+    def _apply(self) -> None:
+        if self._calibration.currentData() is None:
+            return
+        try:
+            warnings = set_capture_video_intrinsics(
+                self._conn, self._registry, self._capture_id,
+                self._camera.currentData(), self._calibration.currentData())
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot set intrinsics", str(exc))
+            return
+        self.changed = True
+        if warnings:
+            QMessageBox.information(self, "Intrinsics set", "\n\n".join(warnings))
         self.accept()

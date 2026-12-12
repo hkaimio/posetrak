@@ -4235,6 +4235,98 @@ def check_video_calibration_orientation(
     return check_calibration_orientation(path, mode, "camera mode")
 
 
+def set_capture_video_intrinsics(
+    session: sqlite3.Connection,
+    registry: sqlite3.Connection,
+    capture_id: str,
+    camera_instance_id: str,
+    intrinsics_calibration_id: str,
+) -> list[str]:
+    """Set the intrinsic calibration of all videos one camera recorded for a capture.
+
+    The registry rows of the calibration, its camera mode and the camera are copied into the
+    session. Returns warnings to show the user: extrinsic and tracking results made with the
+    previous calibration are left as they are and are not recalculated.
+
+    Raises
+    ------
+    ValueError
+        If the camera has no video in the capture, or the calibration is unknown, belongs to
+        another camera model or is for another picture size than the video's mode. Nothing
+        is changed.
+    """
+    videos = session.execute(
+        "SELECT v.camera_mode_id, "
+        "COALESCE(v.intrinsics_calibration_id, m.default_intrinsics_calibration_id), "
+        "m.width_px, m.height_px FROM capture_videos v "
+        "LEFT JOIN camera_modes m ON m.id = v.camera_mode_id "
+        "WHERE v.shot_id = ? AND v.camera_instance_id = ?",
+        (capture_id, camera_instance_id),
+    ).fetchall()
+    if not videos:
+        raise ValueError(f"Camera {camera_instance_id} has no video in capture {capture_id}")
+    calibration = registry.execute(
+        "SELECT c.camera_mode_id, m.camera_model_id, "
+        "COALESCE(c.image_width, m.width_px), COALESCE(c.image_height, m.height_px) "
+        "FROM intrinsics_calibrations c JOIN camera_modes m ON m.id = c.camera_mode_id "
+        "WHERE c.id = ?",
+        (intrinsics_calibration_id,),
+    ).fetchone()
+    if calibration is None:
+        raise ValueError(f"Intrinsic calibration {intrinsics_calibration_id} is not in the registry")
+    mode_id, model_id, width, height = calibration
+    camera = registry.execute(
+        "SELECT camera_model_id FROM camera_instances WHERE id = ?", (camera_instance_id,)
+    ).fetchone()
+    if camera is None or camera[0] != model_id:
+        raise ValueError("The calibration is for another camera model than the camera")
+    for video in videos:
+        if video[2] is not None and (video[2], video[3]) != (width, height):
+            raise ValueError(
+                f"The calibration is for {width}x{height} pictures, the video's camera mode "
+                f"is {video[2]}x{video[3]}"
+            )
+
+    session_id = session.execute(
+        "SELECT session_id FROM captures WHERE id = ?", (capture_id,)
+    ).fetchone()[0]
+    copy_camera_rows(session, registry, session_id, camera_instance_id, mode_id)
+    with session:
+        _copy_rows_if_missing(
+            registry, session, "intrinsics_calibrations", [intrinsics_calibration_id]
+        )
+        session.execute(
+            "UPDATE capture_videos SET intrinsics_calibration_id = ?, "
+            "camera_mode_id = COALESCE(camera_mode_id, ?) "
+            "WHERE shot_id = ? AND camera_instance_id = ?",
+            (intrinsics_calibration_id, mode_id, capture_id, camera_instance_id),
+        )
+
+    if all(video[1] == intrinsics_calibration_id for video in videos):
+        return []
+    warnings = []
+    if any(video[0] is not None and video[0] != mode_id for video in videos):
+        warnings.append("The calibration was made in another camera mode than the video's; "
+                        "check that both modes use the same part of the sensor.")
+    extrinsics = session.execute(
+        "SELECT extrinsic_calibration_id FROM captures WHERE id = ?", (capture_id,)
+    ).fetchone()[0]
+    if extrinsics:
+        warnings.append(
+            f"The capture's extrinsic calibration {extrinsics} may have been calculated with the "
+            "previous intrinsics. Calibrate or import the extrinsics again before tracking."
+        )
+    tracked = session.execute(
+        "SELECT COUNT(*) FROM tracking_runs r JOIN pose_observation_sequences s "
+        "ON s.id = r.observation_sequence_id WHERE s.shot_id = ?",
+        (capture_id,),
+    ).fetchone()[0]
+    if tracked:
+        warnings.append(f"{tracked} tracking run(s) of the capture used the previous intrinsics; "
+                        "run the tracking again.")
+    return warnings
+
+
 def set_capture_extrinsics(
     session: sqlite3.Connection,
     capture_id: str,

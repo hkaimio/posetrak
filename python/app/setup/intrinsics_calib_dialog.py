@@ -630,6 +630,10 @@ class IntrinsicsCalibDialog(QDialog):
             f"fx={K[0,0]:.1f}  fy={K[1,1]:.1f}  cx={K[0,2]:.1f}  cy={K[1,2]:.1f}",
             f"dist: {' '.join(f'{v:.4f}' for v in d)}",
         ]
+        if result.rejected_views:
+            lines.append(f"{result.rejected_views} views left out: their corners lie on one row or column")
+        if result.warning:
+            lines.append(f"<b>Warning:</b> {result.warning}")
         self._result_label.setText("<br>".join(lines))
         self._result_label.setVisible(True)
 

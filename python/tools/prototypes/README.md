@@ -32,6 +32,7 @@ lands.
 | Script | Question | Where the answer goes |
 |---|---|---|
 | `gopro_cohn_probe.py` | How do Hero13 cameras behave under COHN control: multiple WiFi networks, discovery, command latency, hour-long recording stability, wake from off | `docs/roadmap/features/camera-control/` (analysis and design); the production driver is `pipeline/capture/gopro_cohn.py` |
+| `gopro_hero11_ble_probe.py` | Can a Hero11 be started, stopped, confirmed and set up over Bluetooth, and does the link survive idle time and dropouts | `docs/roadmap/features/camera-control/` (analysis and design) |
 
 ## Absorbed or reference
 

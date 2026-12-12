@@ -31,6 +31,8 @@ class CalibrationResult:
         distortion: Distortion coefficients [k1, k2, p1, p2, k3, ...]
         size: Image size as (width, height)
         model_type: Calibration model type ('standard' or 'fisheye')
+        rejected_views: views left out of the solve because their corners fix no
+            homography of the board (ChArUco only)
     """
     error: float
     matrix: np.ndarray
@@ -38,6 +40,7 @@ class CalibrationResult:
     distortion: np.ndarray
     size: Tuple[int, int]
     model_type: str = 'standard'
+    rejected_views: int = 0
 
     def to_dict(self) -> dict:
         """Convert to dictionary with lists instead of numpy arrays."""
@@ -753,6 +756,28 @@ def process_images_for_charuco(
     return results
 
 
+def _determines_homography(points: np.ndarray) -> bool:
+    """Whether the board points (N, 2) fix a homography of the board plane.
+
+    They do not when they lie on one line, or all but one of them do: cv2 then
+    fails in its initial estimate of the camera matrix.
+    """
+    if len(points) < 4:
+        return False
+    xy = points - points.mean(axis=0)
+    xy = xy / max(float(np.abs(xy).max()), 1e-12)
+    x, y = xy[:, 0], xy[:, 1]
+    zero, one = np.zeros_like(x), np.ones_like(x)
+    # Direct linear transform of the points onto themselves: the identity is the
+    # only solution (rank 8) exactly when the points fix a homography.
+    a = np.vstack([
+        np.column_stack([-x, -y, -one, zero, zero, zero, x * x, x * y, x]),
+        np.column_stack([zero, zero, zero, -x, -y, -one, y * x, y * y, y]),
+    ])
+    s = np.linalg.svd(a, compute_uv=False)
+    return bool(s[7] > 1e-4 * s[0])
+
+
 def _charuco_object_image_points(
     all_corners: List[np.ndarray],
     all_ids: List[np.ndarray],
@@ -777,7 +802,7 @@ def _charuco_object_image_points(
             flat_ids = ids.flatten()
             obj_pts = board.chessboardCorners[flat_ids]          # (N, 3)
             img_pts = corners.reshape(-1, 2)                      # (N, 2)
-        if obj_pts is None or len(obj_pts) < 4:
+        if obj_pts is None or not _determines_homography(obj_pts.reshape(-1, 3)[:, :2].astype(np.float64)):
             continue
         object_points.append(obj_pts.reshape(-1, 3).astype(np.float64))
         image_points.append(img_pts.reshape(-1, 2).astype(np.float64))
@@ -806,11 +831,16 @@ def calibrate_camera_charuco(
     """
     log = log_fn or print
 
-    if use_fisheye:
-        # cv2.aruco.calibrateCameraCharuco doesn't support fisheye, so we extract
-        # the 3D-2D correspondences manually and call cv2.fisheye.calibrate directly.
-        object_points, image_points = _charuco_object_image_points(all_corners, all_ids, board)
+    # cv2.aruco.calibrateCameraCharuco() was removed in OpenCV 4.9+ (the whole
+    # ChArUco free-function API was replaced by CharucoDetector/matchImagePoints),
+    # and never supported fisheye: extract the 3D-2D correspondences and call the
+    # plain calibration functions.
+    object_points, image_points = _charuco_object_image_points(all_corners, all_ids, board)
+    rejected = len(all_corners) - len(object_points)
+    if rejected:
+        log(f"Left out {rejected} views whose corners do not span two rows and two columns of the board.")
 
+    if use_fisheye:
         if not object_points:
             raise RuntimeError("No valid ChArUco frames for fisheye calibration.")
 
@@ -900,15 +930,11 @@ def calibrate_camera_charuco(
             distortion=dist,
             size=image_size,
             model_type="fisheye",
+            rejected_views=rejected,
         )
         log(f"ChArUco fisheye calibration done: RMS error = {ret:.3f} px")
         return result, UndistortionMaps(mapx=mapx, mapy=mapy)
 
-    # cv2.aruco.calibrateCameraCharuco() was removed in OpenCV 4.9+ (the whole
-    # ChArUco free-function API was replaced by CharucoDetector/matchImagePoints)
-    # -- extract correspondences the same way the fisheye branch above does, then
-    # calibrate with the plain (non-aruco-specific) cv2.calibrateCamera().
-    object_points, image_points = _charuco_object_image_points(all_corners, all_ids, board)
     if not object_points:
         raise RuntimeError("No valid ChArUco frames for calibration.")
     obj_pts = [p.reshape(-1, 1, 3).astype(np.float32) for p in object_points]
@@ -928,6 +954,7 @@ def calibrate_camera_charuco(
         distortion=dist,
         size=image_size,
         model_type="standard",
+        rejected_views=rejected,
     )
     log(f"ChArUco calibration done: RMS error = {ret:.3f} px")
     return result, UndistortionMaps(mapx=mapx, mapy=mapy)

@@ -1036,12 +1036,19 @@ class DopeSheet(QWidget):
         return f"Showing: {self.model.name}"
 
     def set_camera(self, cam: str) -> None:
+        """Show *cam*. The first camera shown starts at its first tracklet; a later one keeps the
+        time window in view, which moves only if the camera has nothing at all in it."""
+        first = self.camera is None
         self.camera = cam
         self.marked, self._box = {}, None
         starts = [self.data.time_of(cam, t.first_frame) for t in self.data.tracklets[cam].values()]
-        self.t_left = min(starts) - 0.5 if starts else 0.0
+        lo = min(starts) - 0.5 if starts else 0.0
         ends = [self.data.time_of(cam, t.last_frame + 1) for t in self.data.tracklets[cam].values()]
-        self.extent = (self.t_left, max(ends) + 0.5 if ends else self.t_left + 1.0)
+        self.extent = (lo, max(ends) + 0.5 if ends else lo + 1.0)
+        if first or self.t_left + self.visible_span() <= lo:
+            self.t_left = lo
+        elif self.t_left >= self.extent[1]:
+            self.t_left = max(lo, self.extent[1] - self.visible_span())
         self.view_changed.emit()
         self._build_rows()
         self.update()

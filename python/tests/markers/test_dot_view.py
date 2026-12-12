@@ -433,6 +433,21 @@ def test_ctrl_wheel_zooms_around_the_playhead_and_the_scrollbar_follows(view):
     assert abs(sheet.t_left - (sheet.extent[0] + 0.01)) < 1e-6 or view.hscroll.maximum() == 0
 
 
+def test_changing_camera_keeps_the_time_window_unless_it_would_show_nothing(view):
+    _wait_refit(view)
+    sheet = view.sheet
+    other = next(c for c in view.data.tracklets if c != view.camera)
+    sheet.px_per_s, sheet.t_left = 300.0, sheet.extent[0] + 1.0
+    view._time(sheet.t_left + 0.2)
+    left, playhead = sheet.t_left, sheet.playhead
+    view.camera_box.setCurrentIndex(view.camera_box.findData(other))
+    assert (sheet.t_left, sheet.px_per_s, sheet.playhead) == (left, 300.0, playhead)
+    for t_left in (-100.0, 100.0):              # wholly before and wholly after the camera's time
+        sheet.t_left = t_left
+        sheet.set_camera(other)
+        assert sheet.t_left < sheet.extent[1] and sheet.t_left + sheet.visible_span() > sheet.extent[0]
+
+
 def test_play_steps_and_the_time_label_follow_the_playhead(view):
     _wait_refit(view)
     heard = []

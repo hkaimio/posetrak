@@ -783,13 +783,24 @@ static void create_fixture_db() {
                          "', '" + model + "')");
         }
     };
-    for (char const* id : {"seq_soma", "seq_soma_bare", "seq_soma_body_edit", "seq_soma_wide_edit",
-                           "seq_coco_manifest", "seq_unbound", "seq_kpc", "seq_soma_wrist_rejected",
-                           "seq_soma_wrist_placed", "seq_soma_no_body"})
+    for (char const* id :
+         {"seq_soma", "seq_soma_bare", "seq_soma_body_edit", "seq_soma_wide_edit",
+          "seq_coco_manifest", "seq_unbound", "seq_kpc", "seq_soma_wrist_rejected",
+          "seq_soma_wrist_placed", "seq_soma_no_body", "seq_roots_apart", "seq_roots_collapsed"})
         exec_sql(db, std::string("INSERT INTO pose_observation_sequences "
                                  "(id,shot_id,sync_config_id,time_start_s,time_end_s) "
                                  "VALUES ('") +
                          id + "','shot1','sc1',0.0,1.0)");
+    // Both hand rows, their roots 100 px and 5 px apart.
+    for (auto const& [seq, right_x] : {std::pair<std::string, float>{"seq_roots_apart", 2100.f},
+                                       {"seq_roots_collapsed", 2005.f}}) {
+        insert_blob_row(seq, "body", 77, 1000.f, 500.f);
+        insert_blob_row(seq, "hand_l", 21, 2000.f, 600.f);
+        insert_blob_row(seq, "hand_r", 21, right_x, 600.f);
+        insert_manifest(seq, "body", 77, "soma77", {{14, "soma77:LeftHand"}});
+        insert_manifest(seq, "hand_l", 21, "hand21", {{0, "hand21:left_hand_root"}});
+        insert_manifest(seq, "hand_r", 21, "hand21", {{5, "hand21:left_index_1"}});
+    }
     // A SOMA-77 body blob (x = 1000 + slot) with refined left-hand rows (x = 2000 + slot).
     insert_blob_row("seq_soma", "body", 77, 1000.f, 500.f);
     insert_blob_row("seq_soma", "hand_l", 21, 2000.f, 600.f);
@@ -1748,6 +1759,26 @@ TEST_CASE("Hand rows are ignored where the body wrist is below hand_wrist_min_co
         reader.load_observations("seq_hands", cameras, make_test_skeleton_with_hands(), 0.1, 0,
                                  false, 0.5, 0.0, 0.0, 10, 0.0, {}, 0.0, -inf, inf, nullptr, 0.5);
     CHECK(coco.total_observations() == 10);
+}
+
+TEST_CASE("Both hand rows are ignored where the two hand roots coincide",
+          "[session_reader][pose_model]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+    auto skeleton = make_dual_set_skeleton();
+    auto load = [&](std::string const& seq) {
+        auto cameras = reader.load_cameras_for_sequence(seq);
+        return x_by_marker(reader.load_observations(seq, cameras, skeleton, 0.1, 0), skeleton);
+    };
+
+    auto apart = load("seq_roots_apart");
+    CHECK(apart.at("hand_l_root") == Catch::Approx(2000.0));
+    CHECK(apart.at("hand_l_index") == Catch::Approx(2105.0));
+
+    auto collapsed = load("seq_roots_collapsed");
+    CHECK(collapsed.count("hand_l_root") == 0);
+    CHECK(collapsed.count("hand_l_index") == 0);
+    CHECK(collapsed.at("LeftHand") == Catch::Approx(1014.0));
 }
 
 TEST_CASE("A bare SOMA manifest name binds the model-qualified landmark",

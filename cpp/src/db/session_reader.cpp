@@ -1463,6 +1463,10 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     // COCO-numbered one.
     constexpr int kSomaLeftWrist = 14, kSomaRightWrist = 42;
     constexpr int kCocoLeftWrist = 9, kCocoRightWrist = 10;
+    // Two hand roots of one camera frame closer than this mean a hand crop locked onto the other
+    // hand (overlapping hands give roots a few pixels apart). Neither row can be told to be the
+    // right one, so both are ignored.
+    constexpr double kHandRootCollapsePx = 8.0;
     auto coco_base = [&](int layer) {
         return layer == kHandLeftLayer    ? kHandBaseIdxLeft
                : layer == kHandRightLayer ? kHandBaseIdxRight
@@ -1755,6 +1759,8 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     int rows_skipped_coco = 0;
     // (camera name, hand layer) -> hand rows read, and of those ignored by the wrist gate.
     std::map<std::pair<std::string, int>, std::pair<int, int>> hand_row_counts;
+    // camera name -> frames whose hand rows were ignored because the two roots coincide.
+    std::map<std::string, int> collapsed_counts;
 
     // Processes one buffered (camera, frame) group: merges its source rows
     // into one dense array ('body' as the base layer, hand_l/hand_r
@@ -1885,6 +1891,21 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
             return wrist >= primary_width || merged[static_cast<size_t>(wrist)].confidence <
                                                  static_cast<float>(hand_wrist_min_confidence);
         };
+        // The root (slot 0) of each hand as merged below: the '.refined' row over the plain one.
+        std::array<db::Keypoint, 2> roots{};
+        for (bool want_refined : {false, true}) {
+            for (auto const& r : group_rows) {
+                auto [base_source, is_refined] = split_source(r.source);
+                int const layer = hand_layer(base_source);
+                if (is_refined == want_refined && layer >= 0 && !r.kps.empty())
+                    roots[layer == kHandRightLayer] = r.kps.front();
+            }
+        }
+        bool const collapsed =
+            roots[0].confidence >= static_cast<float>(min_confidence) &&
+            roots[1].confidence >= static_cast<float>(min_confidence) &&
+            std::hypot(roots[0].x - roots[1].x, roots[0].y - roots[1].y) < kHandRootCollapsePx;
+        collapsed_counts[camera->name()] += collapsed;
         // Two explicit passes -- plain sources, then '.refined' sources on
         // top -- rather than a single loop over group_rows in fetch order:
         // the SQL query has no ORDER BY on source, so nothing guarantees a
@@ -1904,11 +1925,12 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                                      ? coco_base(layer)
                                      : primary_width + (layer == kHandRightLayer ? kHandNKp : 0);
                 int const n = std::min(kHandNKp, static_cast<int>(r.kps.size()));
-                bool const ignored = ignores_hand(layer);
+                bool const low_wrist = ignores_hand(layer);
+                bool const ignored = low_wrist || collapsed;
                 if (hand_wrist_min_confidence > 0.0) {
                     auto& count = hand_row_counts[{camera->name(), layer}];
                     ++count.first;
-                    count.second += ignored;
+                    count.second += low_wrist;
                 }
                 if (base + n > static_cast<int>(merged.size())) {
                     merged.resize(static_cast<size_t>(base + n));
@@ -2175,6 +2197,14 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                    "hand={} ignored={} of {}\n",
                    hand_wrist_min_confidence, sequence_id, key.first,
                    key.second == kHandLeftLayer ? "left" : "right", count.second, count.first);
+    }
+
+    for (auto const& [camera_name, frames] : collapsed_counts) {
+        if (frames > 0)
+            fmt::print(stderr,
+                       "Hand rows ignored for coinciding hand roots: sequence={} camera={} "
+                       "frames={}\n",
+                       sequence_id, camera_name, frames);
     }
 
     if (seq_observations.empty() && rows_total > 0) {

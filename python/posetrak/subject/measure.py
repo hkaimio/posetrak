@@ -169,6 +169,17 @@ def accept_measurement(session: sqlite3.Connection, registry: sqlite3.Connection
     """Save the measured skeleton and its result; return (skeleton id, calibration id).
 
     A skeleton with SOMA-77 body markers is saved with the finger markers too (:func:`with_soma_fingers`).
+
+    Args:
+        session: The session database, open for writing.
+        registry: The registry database, open for writing.
+        m: The measurement to save.
+        name: Name of the new skeleton; default "<person> body <trial>".
+        accept: Whether to mark the result accepted.
+        method: Extra entries for the result's ``method_json``.
+
+    Returns:
+        ``(skeleton id, calibration id)``.
     """
     subject = m.subject
     label = name or f"{subject.person_name} body {subject.trial_name}"
@@ -241,6 +252,18 @@ def accept_used(session: sqlite3.Connection, registry: sqlite3.Connection, c: Co
 
     A skeleton with SOMA-77 body markers but no finger markers is not used as it is: the result's skeleton
     is a child of it with the finger markers added (:func:`with_soma_fingers`).
+
+    Args:
+        session: The session database, open for writing.
+        registry: The registry database, open for writing.
+        c: The comparison of the skeleton with the trial.
+        accept: Whether to mark the result accepted.
+
+    Returns:
+        The calibration id (``subject_calibrations.id``).
+
+    Raises:
+        ValueError: The skeleton is in neither the session nor the registry.
     """
     subject = c.subject
     skeleton_id = c.skeleton_id

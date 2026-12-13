@@ -133,9 +133,13 @@ Ace Pro 2; phones follow.
    PC Bluetooth adapter limits the range and the number of simultaneous connections, so this
    suits a few cameras; more need the control devices below. To be tried: the working
    distance, a camera switched off and on, several cameras, and a session of several hours.
-2. **Ace Pro 2 spike**: does start and stop work over Bluetooth, and can it be confirmed?
-   The protocol is reverse engineered and untested on the camera (S1, S2). Its files appear
-   as a USB drive.
+2. **Ace Pro 2 driver.** Start and stop work over Bluetooth and the camera confirms them (see
+   "What the camera tells the remote" in the analysis document; spike firmware in a separate
+   repository, `posetrak-ace-remote`). To build: the link between the PC and the ESP32 that
+   acts as the camera's remote, and the driver. Undecided: whether this firmware becomes part
+   of a general PoseTrak ESP32 firmware (LED devices and other uses). To be tried: waking a
+   camera that is off, range, a reconnect after the camera or the board restarts. Its files
+   appear as a USB drive.
 3. **Copying from Hero11 and Ace Pro 2.** The Hero11 over a USB cable through a powered hub
    on the PC: each camera appears as its own network adapter with an address derived from
    its serial, and the Open GoPro media commands apply. USB should be much faster than the
@@ -162,7 +166,7 @@ Ace Pro 2; phones follow.
 - Chaptered recordings (the camera splits files at about 4 GB, roughly 7 minutes at 4K 120)
   register as one video per file.
 - Insta360 Ace Pro 2 control is based on a reverse-engineered protocol (GPS Action Remote
-  emulation) and is untested against the actual hardware (S1/S2).
+  emulation); a camera firmware update could change it.
 - Rust BLE on ESP32 needs to cover both central (GoPro) and peripheral (Insta360 remote)
   roles (S11).
 - Method for sub-ms node synchronization is open (S10); the protocol only reserves the

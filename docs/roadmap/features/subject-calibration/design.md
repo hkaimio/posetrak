@@ -106,6 +106,9 @@ What the user does, markerless:
      spread, the default and the change; the keypoint model is summarised (largest offsets, view
      spread). Charts per bone over time stay available (the existing skeleton scaling dialog's useful
      part). Accept saves a new subject skeleton.
+     A skeleton with SOMA-77 body markers is saved with the `soma77-fingers` markers too, at the offsets
+     of its hand21 markers; the tracker reads them only where a side has no hand-crop row. Using an
+     earlier skeleton that lacks them saves a child of it that has them.
    - "Use <skeleton>", shown when the subject already has a calibrated skeleton, from this session or
      an earlier one (most recent first, with the session and date it was calibrated). It is taken as
      it is, including its keypoint model; the table shows its values against what this trial

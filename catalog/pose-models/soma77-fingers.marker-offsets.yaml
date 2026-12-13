@@ -8,7 +8,8 @@
 # hand21 1..4, SOMA 1 being the base in the palm). The offsets are those nominal positions, not a calibration
 # against SOMA keypoints, which localise a finger less accurately from a body crop than from a hand crop.
 #
-# Not part of the default skeletons. A skeleton that carries these and the hand21 markers feeds its hand stages
+# Not part of the default skeletons; subject body calibration adds them to the skeleton it makes, and the
+# tracker then reads a side's finger keypoints only where that side has no hand-crop row. A skeleton that carries these and the hand21 markers feeds its hand stages
 # two observations of each finger point from a sequence with refined hands, which tracks worse than the refined
 # hands alone. To track with these markers only, the skeleton needs to be composed without hand21:
 #

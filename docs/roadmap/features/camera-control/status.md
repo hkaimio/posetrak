@@ -136,8 +136,9 @@ Ace Pro 2; phones follow.
 2. **Ace Pro 2 driver.** Start and stop work over Bluetooth and the camera confirms them (see
    "What the camera tells the remote" in the analysis document; spike firmware in a separate
    repository, `posetrak-ace-remote`). To build: the link between the PC and the ESP32 that
-   acts as the camera's remote, and the driver. Undecided: whether this firmware becomes part
-   of a general PoseTrak ESP32 firmware (LED devices and other uses). To be tried: waking a
+   acts as the camera's remote, and the driver. The remote goes into the general PoseTrak ESP32
+   firmware (LED devices and other uses), which implements [node-protocol.md](node-protocol.md);
+   the first link is USB serial. To be tried: waking a
    camera that is off, range, a reconnect after the camera or the board restarts. Its files
    appear as a USB drive.
 3. **Copying from Hero11 and Ace Pro 2.** The Hero11 over a USB cable through a powered hub

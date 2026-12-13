@@ -352,19 +352,37 @@ def process_images_for_checkerboards(
 
 
 def _calibrate_pinhole(object_points, image_points, image_size, flags: int = 0):
-    """cv2.calibrateCamera from two starting values; the solve with the lower RMS wins.
+    """Run cv2.calibrateCamera from two starting values; the solve with the lower RMS wins.
 
     From its own starting value alone OpenCV can stop in a local minimum: half of
     a good 4K recording gave a focal length 14 % too long, at an RMS only 13 %
     above the right one. The second start is a focal length of half the image width.
 
-    Returns (rms, K, dist, warning); the warning is set when the two solves
-    disagree by more than 1 % in focal length.
+    Args:
+        object_points: Board points of each view.
+        image_points: Matching image points of each view, pixels.
+        image_size: (width, height) of the images.
+        flags: cv2.calibrateCamera flags used by both solves.
+
+    Returns:
+        (rms, K, dist, warning). The warning is set when the two solves disagree by
+        more than 1 % in focal length, and is "" otherwise.
+
+    Raises:
+        cv2.error: If OpenCV cannot solve from the given points.
     """
     width, height = image_size
     guess = np.array([[width / 2, 0, width / 2], [0, width / 2, height / 2], [0, 0, 1]], dtype=np.float64)
 
     def solve(start):
+        """Calibrate from one starting camera matrix.
+
+        Args:
+            start: Initial camera matrix, or None for OpenCV's own estimate.
+
+        Returns:
+            (rms, K, dist).
+        """
         rms, k, dist, _, _ = cv2.calibrateCamera(
             object_points, image_points, image_size,
             None if start is None else start.copy(), None,
@@ -396,13 +414,17 @@ def calibrate_camera(
     """Perform camera calibration using detected checkerboard corners.
 
     Args:
-        image_points: List of detected corner arrays (one per image)
-        object_points: List of corresponding 3D object point arrays
-        image_size: Size of images as (width, height)
-        use_fisheye: Use fisheye calibration model instead of standard pinhole model
+        image_points: List of detected corner arrays (one per image).
+        object_points: List of corresponding 3D object point arrays.
+        image_size: Size of images as (width, height).
+        use_fisheye: Use the fisheye model instead of the standard pinhole model.
+        log_fn: Called with each log message; print if None.
 
     Returns:
-        Tuple of (calibration_result, undistortion_maps)
+        Tuple of (calibration_result, undistortion_maps).
+
+    Raises:
+        cv2.error: If OpenCV cannot solve from the given points.
     """
     if use_fisheye:
         # Fisheye calibration
@@ -794,10 +816,16 @@ def process_images_for_charuco(
 
 
 def _determines_homography(points: np.ndarray) -> bool:
-    """Whether the board points (N, 2) fix a homography of the board plane.
+    """Tell whether board points fix a homography of the board plane.
 
     They do not when they lie on one line, or all but one of them do: cv2 then
     fails in its initial estimate of the camera matrix.
+
+    Args:
+        points: Board points, shape (N, 2).
+
+    Returns:
+        True if the points fix a homography.
     """
     if len(points) < 4:
         return False
@@ -820,13 +848,21 @@ def _charuco_object_image_points(
     all_ids: List[np.ndarray],
     board,
 ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
-    """Extract per-view 3D object / 2D image point correspondences from ChArUco
-    detections.
+    """Extract per-view 3D object / 2D image point correspondences from ChArUco detections.
 
     OpenCV 4.9+ removed `cv2.aruco.calibrateCameraCharuco()` (and the older
     ChArUco free-function API generally) in favor of `Board.matchImagePoints()`
-    plus the plain `cv2.calibrateCamera()`/`cv2.fisheye.calibrate()` -- this is
-    the shared extraction step both calibration paths below need.
+    plus the plain `cv2.calibrateCamera()`/`cv2.fisheye.calibrate()`; this is
+    the shared extraction step both calibration paths need.
+
+    Args:
+        all_corners: ChArUco corner arrays, one per view.
+        all_ids: ChArUco id arrays, one per view.
+        board: The cv2.aruco.CharucoBoard used for detection.
+
+    Returns:
+        (object_points, image_points), one (N, 3) and one (N, 2) array per kept view.
+        Views whose corners fix no homography of the board are left out.
     """
     object_points: List[np.ndarray] = []
     image_points: List[np.ndarray] = []
@@ -858,13 +894,18 @@ def calibrate_camera_charuco(
 
     Args:
         all_corners: List of charuco_corners arrays (one per image).
-        all_ids:     List of charuco_ids arrays (one per image).
-        board:       The cv2.aruco.CharucoBoard used for detection.
-        image_size:  (width, height) of the images.
-        use_fisheye: Use fisheye calibration model.
+        all_ids: List of charuco_ids arrays (one per image).
+        board: The cv2.aruco.CharucoBoard used for detection.
+        image_size: (width, height) of the images.
+        use_fisheye: Use the fisheye calibration model.
+        log_fn: Called with each log message; print if None.
 
     Returns:
-        (CalibrationResult, UndistortionMaps)
+        (CalibrationResult, UndistortionMaps).
+
+    Raises:
+        RuntimeError: If no view is usable.
+        cv2.error: If OpenCV cannot solve from the usable views.
     """
     log = log_fn or print
 

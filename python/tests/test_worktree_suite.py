@@ -2,13 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The heavy-job lock of scripts/worktree_suite.sh, run against a temporary folder."""
+"""The heavy-job lock of scripts/worktree_suite.sh, run against a temporary directory."""
 
 from __future__ import annotations
 
 import os
 import shutil
-import socket
 import subprocess
 import time
 from pathlib import Path
@@ -36,13 +35,11 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="no bash")
 
 
 class Suite:
-    """The script with stand-ins for the build, the interpreter and the shared folder."""
+    """The script with stand-ins for the build, the interpreter and the lock's parent."""
 
     def __init__(self, tmp_path: Path) -> None:
-        self.machines = tmp_path / "gov" / "machines"
-        self.machines.mkdir(parents=True)
-        self.lock = self.machines / "heavy.lock"
-        self.log = self.machines / f"{socket.gethostname()}.md"
+        self.lock = tmp_path / "heavy.lock"
+        self.log = tmp_path / "heavy.log"
         self.log.write_text("")
         self.seen = tmp_path / "seen"
         build = tmp_path / "build" / "cpp"
@@ -61,8 +58,8 @@ class Suite:
         python.chmod(0o755)
         self.command = [BASH, SCRIPT.as_posix(), build.parent.as_posix()]
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("HEAVY_", "POSETRAK_"))}
-        self.env.update(POSETRAK_GOVERNANCE=self.machines.parent.as_posix(),
+                    if not k.startswith(("HEAVY_", "POSETRAK_", "SYNC_DEVICE_"))}
+        self.env.update(HEAVY_LOCK_DIR=self.lock.as_posix(), HEAVY_LOG=self.log.as_posix(),
                         POSETRAK_PYTHON=python.as_posix(),
                         HEAVY_WHO="test/me", HEAVY_POLL="0.2")
 
@@ -114,7 +111,18 @@ def test_runs_under_the_callers_lock(suite: Suite) -> None:
     assert suite.log.read_text() == ""
 
 
-def test_no_lock_without_the_shared_folder(suite: Suite, tmp_path: Path) -> None:
-    assert suite.run(POSETRAK_GOVERNANCE=(tmp_path / "absent").as_posix()) == 0
-    assert not (tmp_path / "absent").exists()
+def test_no_lock_without_a_lock_directory(suite: Suite) -> None:
+    assert suite.run(HEAVY_LOCK_DIR="") == 0
+    assert not suite.lock.exists()
     assert suite.seen.read_text() == ""
+    assert suite.log.read_text() == ""
+
+
+def test_missing_dll_is_reported_not_copied(suite: Suite, tmp_path: Path) -> None:
+    dll = tmp_path / "build" / "cpp" / "cli" / "boost_serialization.dll"
+    dll.unlink()
+    result = subprocess.run(suite.command, env=suite.env, capture_output=True, text=True,
+                            timeout=60)
+    assert result.returncode == 0
+    assert "POSETRAK_DLL_DIR is unset" in result.stderr
+    assert not dll.exists()

@@ -1036,8 +1036,14 @@ class DopeSheet(QWidget):
         return f"Showing: {self.model.name}"
 
     def set_camera(self, cam: str) -> None:
-        """Show *cam*. The first camera shown starts at its first tracklet; a later one keeps the
-        time window in view, which moves only if the camera has nothing at all in it."""
+        """Show the tracklets of one camera.
+
+        The first camera shown starts at its first tracklet. A later one keeps the time window in
+        view, which moves only if the camera has nothing at all in it.
+
+        Args:
+            cam: Camera to show, a key of ``self.data.tracklets``.
+        """
         first = self.camera is None
         self.camera = cam
         self.marked, self._box = {}, None

@@ -123,6 +123,14 @@ class SetIntrinsicsDialog(QDialog):
 
     def __init__(self, conn: sqlite3.Connection, registry: sqlite3.Connection,
                  capture_id: str, parent=None) -> None:
+        """Build the dialog for the cameras that have videos in a capture.
+
+        Args:
+            conn: Session database.
+            registry: Registry database that holds the calibrations.
+            capture_id: captures.id of the capture.
+            parent: Parent widget.
+        """
         super().__init__(parent)
         self.setWindowTitle("Set intrinsics")
         self.setMinimumWidth(560)
@@ -151,7 +159,7 @@ class SetIntrinsicsDialog(QDialog):
         layout.addRow(buttons)
 
     def _fill_calibrations(self) -> None:
-        """List the calibrations of the camera's model; the one in use is selected."""
+        """List the calibrations of the selected camera's model, with the one in use selected."""
         camera_id = self._camera.currentData()
         current = self._conn.execute(
             "SELECT intrinsics_calibration_id FROM capture_videos "
@@ -169,6 +177,7 @@ class SetIntrinsicsDialog(QDialog):
             self._calibration.setCurrentIndex(max(0, self._calibration.findData(current[0])))
 
     def _apply(self) -> None:
+        """Set the chosen calibration, show refusals and warnings, and close on success."""
         if self._calibration.currentData() is None:
             return
         try:

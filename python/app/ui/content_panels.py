@@ -1287,7 +1287,11 @@ class CapturePanel(QWidget):
         splitter.restore()
 
     def _add_advanced_rows(self, advanced: QWidget) -> None:
-        """What is not part of the three steps, in two columns of label and control."""
+        """Add what is not part of the three steps, in two columns of label and control.
+
+        Args:
+            advanced: Widget that gets the grid of rows.
+        """
         from app.pose.run_tracker import build_default_config_row
 
         def row_of(*widgets) -> QHBoxLayout:
@@ -1652,6 +1656,7 @@ class CapturePanel(QWidget):
             self.data_changed.emit()
 
     def _open_set_intrinsics(self) -> None:
+        """Open the Set intrinsics dialog and refresh the panel if it changed something."""
         from app.ui.reassign_camera_dialog import SetIntrinsicsDialog
         dlg = SetIntrinsicsDialog(self._conn, self._registry_conn, self._capture_id, parent=self)
         dlg.exec()

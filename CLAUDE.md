@@ -304,6 +304,9 @@ for a worked example of both the failed first approach and why it failed.
 
 C++20, enforced via clang-format (pre-commit hook). All linear algebra uses Eigen. All string formatting uses `fmt`. Use `std::optional`, concepts, and ranges where natural.
 
+Python docstrings are Google style (summary, `Args:`, `Returns:`, `Raises:` where they apply), required
+for every new or changed function (not on click commands, whose docstring is the `--help` text, or tests).
+
 ### Comments and design documents
 
 Source files and design documents must stay self-descriptive when read years

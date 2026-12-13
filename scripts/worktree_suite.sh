@@ -12,21 +12,20 @@
 # Environment:
 #   POSETRAK_PYTHON  interpreter with the test dependencies (default: the main
 #                    checkout's .venv, else `python`)
-#   POSETRAK_GOVERNANCE  folder shared by the agents of this machine (default
-#                    D:/mocap/posetrak-governance). If it has a machines/ folder
-#                    the script takes the heavy-job slot, the directory
-#                    machines/heavy.lock, waiting while another job has it, and
-#                    releases it on exit. Without that folder there is no lock.
-#   HEAVY_LOCK_HOLDER  owner of a heavy.lock the caller already holds. When the
-#                    lock's owner file says the same, the script runs under it,
-#                    leaving the lock and the log to the caller.
+#   HEAVY_LOCK_DIR   lock directory shared by the heavy jobs of one machine. When
+#                    set, the script creates it, waiting while another job has
+#                    it, and removes it on exit. Unset: no lock. The rest of the
+#                    HEAVY_ variables apply only with it.
+#   HEAVY_LOCK_HOLDER  owner of a lock the caller already holds. When the lock's
+#                    owner file says the same, the script runs under it, leaving
+#                    the lock and the log to the caller.
 #   HEAVY_LOG        log for the start and end lines written with the lock
-#                    (default: machines/<hostname>.md, if it exists)
-#   HEAVY_WHO        name in the owner file and those lines (default
-#                    wand-integration/$USER)
+#                    (default: none)
+#   HEAVY_WHO        name in the owner file and those lines (default $USER)
 #   HEAVY_POLL       seconds between attempts to take the lock (default 20)
-#   POSETRAK_DLL_DIR  directory holding boost_serialization.dll (conda posetrak-pinocchio Library/bin)
-#   SYNC_DEVICE_HOST  sync-device host package dir, on PYTHONPATH (default D:/mocap/sync-device/host)
+#   POSETRAK_DLL_DIR  directory holding boost_serialization.dll, copied beside the
+#                    tracker if it is not there (conda environment's Library/bin)
+#   SYNC_DEVICE_HOST  sync-device host package dir, put on PYTHONPATH
 #   SUITE_LOG        run-time CSV passed to run_python_tests.py --log
 # Without a built tracker and readers the native-binary tests fail with
 # "Built ... is required"; build first (meson, release) and pass the directory.
@@ -69,25 +68,29 @@ export POSETRAK_TIME_MAP_CONFORMANCE=$(exe tests/time-map-conformance)
 export POSETRAK_TIME_MAP_CONSUMER=$(exe tests/time-map-consumer)
 export POSETRAK_WAND_STORED_QUERY=$(exe tests/wand-stored-query)
 export POSETRAK_REGISTRY=$scratch/registry.db POSETRAK_VERIFIED_FILES=$scratch/verified.db
-sd=${SYNC_DEVICE_HOST:-D:/mocap/sync-device/host}; [ -d "$sd" ] || sd=
+sd=${SYNC_DEVICE_HOST:-}; [ -d "$sd" ] || sd=
 export PYTHONPATH="$root/python${sd:+;$sd}"
 export QT_QPA_PLATFORM=offscreen PYTHONDONTWRITEBYTECODE=1
 # The tracker needs boost_serialization.dll beside it. Only that file is copied
 # from the conda environment: its whole bin directory on PATH shadows DLLs that
 # other tests load and makes a decoder test hang.
 cli=$(dirname "$POSETRAK_TRACKER")
-dlls=${POSETRAK_DLL_DIR:-/c/Users/HarriKaimio/miniconda3/envs/posetrak-pinocchio/Library/bin}
-[ -f "$cli/boost_serialization.dll" ] || cp "$dlls/boost_serialization.dll" "$cli/"
+if [ ! -f "$cli/boost_serialization.dll" ]; then
+  if [ -n "${POSETRAK_DLL_DIR:-}" ]; then
+    cp "$POSETRAK_DLL_DIR/boost_serialization.dll" "$cli/"
+  else
+    echo "no boost_serialization.dll beside the tracker and POSETRAK_DLL_DIR is unset: not copied" >&2
+  fi
+fi
 export PATH="$cli:$PATH"
 
-gov=${POSETRAK_GOVERNANCE:-D:/mocap/posetrak-governance}
-lock=$gov/machines/heavy.lock
-who=${HEAVY_WHO:-wand-integration/${USER:-${USERNAME:-unknown}}}
-log=${HEAVY_LOG:-$gov/machines/$(hostname).md}
-[ -n "${HEAVY_LOG:-}" ] || [ -f "$log" ] || log=
+lock=${HEAVY_LOCK_DIR:-}
+who=${HEAVY_WHO:-${USER:-${USERNAME:-unknown}}}
+log=${HEAVY_LOG:-}
 heavy() { [ -z "$log" ] || echo "$(date '+%Y-%m-%d %H:%M')  $who  HEAVY $1  $2" >> "$log"; }
-if [ -d "$gov/machines" ] &&
+if [ -n "$lock" ] &&
    ! { [ -n "${HEAVY_LOCK_HOLDER:-}" ] && [ "$(cat "$lock/owner" 2>/dev/null)" = "$HEAVY_LOCK_HOLDER" ]; }; then
+  [ -d "$(dirname "$lock")" ] || { echo "no parent directory for HEAVY_LOCK_DIR $lock" >&2; exit 2; }
   until mkdir "$lock" 2>/dev/null; do
     echo "waiting for the heavy slot, held by $(cat "$lock/owner" 2>/dev/null)" >&2
     sleep "${HEAVY_POLL:-20}"

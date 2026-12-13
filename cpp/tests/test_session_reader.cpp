@@ -797,7 +797,10 @@ static void create_fixture_db() {
         insert_blob_row(seq, "body", 77, 1000.f, 500.f);
         insert_blob_row(seq, "hand_l", 21, 2000.f, 600.f);
         insert_blob_row(seq, "hand_r", 21, right_x, 600.f);
-        insert_manifest(seq, "body", 77, "soma77", {{14, "soma77:LeftHand"}});
+        insert_manifest(seq, "body", 77, "soma77",
+                        {{14, "soma77:LeftHand"},
+                         {16, "soma77:LeftHandThumb2"},
+                         {19, "soma77:LeftHandIndex1"}});
         insert_manifest(seq, "hand_l", 21, "hand21", {{0, "hand21:left_hand_root"}});
         insert_manifest(seq, "hand_r", 21, "hand21", {{5, "hand21:left_index_1"}});
     }
@@ -1766,19 +1769,28 @@ TEST_CASE("Both hand rows are ignored where the two hand roots coincide",
     auto db_path = ensure_fixture();
     SessionReader reader(db_path.string());
     auto skeleton = make_dual_set_skeleton();
+    skeleton.add_marker("LeftHandThumb2", 0, Eigen::Vector3d::Zero(), std::nullopt, "",
+                        "soma77:LeftHandThumb2");
     auto load = [&](std::string const& seq) {
         auto cameras = reader.load_cameras_for_sequence(seq);
         return x_by_marker(reader.load_observations(seq, cameras, skeleton, 0.1, 0), skeleton);
     };
 
+    // An applied hand row replaces the body model's finger keypoints of its side, but not the
+    // palm bases.
     auto apart = load("seq_roots_apart");
     CHECK(apart.at("hand_l_root") == Catch::Approx(2000.0));
     CHECK(apart.at("hand_l_index") == Catch::Approx(2105.0));
+    CHECK(apart.count("LeftHandThumb2") == 0);
+    CHECK(apart.at("LeftHandIndex1") == Catch::Approx(1019.0));
 
+    // Ignored hand rows leave the body model's finger keypoints in their place.
     auto collapsed = load("seq_roots_collapsed");
     CHECK(collapsed.count("hand_l_root") == 0);
     CHECK(collapsed.count("hand_l_index") == 0);
     CHECK(collapsed.at("LeftHand") == Catch::Approx(1014.0));
+    CHECK(collapsed.at("LeftHandThumb2") == Catch::Approx(1016.0));
+    CHECK(collapsed.at("LeftHandIndex1") == Catch::Approx(1019.0));
 }
 
 TEST_CASE("A bare SOMA manifest name binds the model-qualified landmark",

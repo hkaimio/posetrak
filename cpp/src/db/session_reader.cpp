@@ -1467,6 +1467,13 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     // hand (overlapping hands give roots a few pixels apart). Neither row can be told to be the
     // right one, so both are ignored.
     constexpr double kHandRootCollapsePx = 8.0;
+    // Finger slots of a SOMA-77 primary row (LeftHandThumb1..LeftHandPinkyEnd and the right
+    // hand's), which the body model reports from the body crop. Those at a hand21 point (all but
+    // the palm bases Index1, Middle1, Ring1, Pinky1) give way to a hand row of the same side where
+    // one is applied; elsewhere (no hand row, or one ignored by a gate) they stand in for it. Hand
+    // crops of overlapping hands collapse onto one hand, while the body model keeps the two hands
+    // apart (wrist 3-4 cm from its dot against 8-11 cm).
+    constexpr int kSomaLeftFingersBegin = 15, kSomaRightFingersBegin = 43, kSomaFingersN = 24;
     auto coco_base = [&](int layer) {
         return layer == kHandLeftLayer    ? kHandBaseIdxLeft
                : layer == kHandRightLayer ? kHandBaseIdxRight
@@ -1910,6 +1917,7 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
         // top -- rather than a single loop over group_rows in fetch order:
         // the SQL query has no ORDER BY on source, so nothing guarantees a
         // '.refined' row is seen after its plain counterpart otherwise.
+        std::array<bool, 2> hand_applied{};
         for (bool want_refined : {false, true}) {
             for (auto const& r : group_rows) {
                 auto [base_source, is_refined] = split_source(r.source);
@@ -1937,6 +1945,7 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                     merged_crop_scale.resize(merged.size(), base_crop_scale);
                     slot_marker.resize(merged.size());
                 }
+                hand_applied[layer == kHandRightLayer] |= !ignored;
                 for (int k = 0; k < n; ++k) {
                     // An ignored row still carries the keypoints edited by hand.
                     if (ignored && !is_edited(base + k))
@@ -1944,6 +1953,20 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                     merged[static_cast<size_t>(base + k)] = r.kps[static_cast<size_t>(k)];
                     merged_crop_scale[static_cast<size_t>(base + k)] = r.crop_scale;
                     slot_marker[static_cast<size_t>(base + k)] = resolve_marker_idx(layer, k);
+                }
+            }
+        }
+
+        if (primary_width == kSomaNKp) {
+            for (int side = 0; side < 2; ++side) {
+                if (!hand_applied[side])
+                    continue;
+                int const begin = side == 0 ? kSomaLeftFingersBegin : kSomaRightFingersBegin;
+                for (int k = begin; k < begin + kSomaFingersN; ++k) {
+                    int const r = k - begin;  // 0-3 thumb, then five slots per finger
+                    bool const palm_base = r >= 4 && (r - 4) % 5 == 0;
+                    if (!palm_base && !is_edited(k))
+                        slot_marker[static_cast<size_t>(k)].reset();
                 }
             }
         }

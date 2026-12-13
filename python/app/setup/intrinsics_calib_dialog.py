@@ -610,6 +610,12 @@ class IntrinsicsCalibDialog(QDialog):
         self._update_cache_ui()
 
     def _on_succeeded(self, result: CalibrationResult, maps: UndistortionMaps) -> None:
+        """Keep a finished calibration and show its figures.
+
+        Args:
+            result: The calibration, with any rejected views and warning.
+            maps: Undistortion maps of the same calibration.
+        """
         self._result = result
         self._maps = maps
         self._progress_bar.setVisible(False)

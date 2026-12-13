@@ -4245,15 +4245,24 @@ def set_capture_video_intrinsics(
     """Set the intrinsic calibration of all videos one camera recorded for a capture.
 
     The registry rows of the calibration, its camera mode and the camera are copied into the
-    session. Returns warnings to show the user: extrinsic and tracking results made with the
-    previous calibration are left as they are and are not recalculated.
+    session. Extrinsic and tracking results made with the previous calibration are left as
+    they are and are not recalculated.
 
-    Raises
-    ------
-    ValueError
-        If the camera has no video in the capture, or the calibration is unknown, belongs to
-        another camera model or is for another picture size than the video's mode. Nothing
-        is changed.
+    Args:
+        session: Session database.
+        registry: Registry database that holds the calibration.
+        capture_id: captures.id of the capture.
+        camera_instance_id: camera_instances.id of the camera.
+        intrinsics_calibration_id: intrinsics_calibrations.id to set.
+
+    Returns:
+        Warnings to show the user, about results made with the previous calibration and
+        about a differing camera mode. Empty if the calibration was already in use.
+
+    Raises:
+        ValueError: If the camera has no video in the capture, or the calibration is
+            unknown, belongs to another camera model or is for another picture size than
+            the video's mode. Nothing is changed.
     """
     videos = session.execute(
         "SELECT v.camera_mode_id, "

@@ -319,6 +319,11 @@ class CaptureOffloader:
         only: dict[str, list[str]] | None = None,
     ) -> None:
         progress = self._progress[target.label]
+        if not target.driver.supports_offload:
+            progress.state = "skipped"
+            progress.error = "this camera's videos cannot be copied over its link; copy them by hand"
+            self._publish()
+            return
         try:
             absent: list[str] = []
             if only is None:

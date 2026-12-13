@@ -529,3 +529,18 @@ def test_finishing_a_copy_reports_the_whole_capture_to_the_finalized_hook(make) 
     run(go())
     cameras = {r["camera_instance_id"] for r in rig.videos_in_session()}
     assert calls == [(cameras, False), (cameras, True)]
+
+
+def test_a_camera_whose_videos_cannot_be_copied_raises_no_alert(make) -> None:
+    rig = make()
+    rig.drivers[1].supports_offload = False
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        return rig.ctl.snapshot()["offload"]["cameras"]
+
+    cameras = run(go())
+    assert cameras["cam0"]["state"] == "done"
+    assert cameras["cam1"]["state"] == "skipped" and "by hand" in cameras["cam1"]["error"]
+    assert rig.ctl.alerts == []

@@ -1270,6 +1270,7 @@ def run_calibration(
     cancel_event=None,
     cp_only: bool = False,
     pnp_ransac_px: float = 8.0,
+    preinitialised_cameras: set[str] | None = None,
 ) -> CalibResult:
     """Run the full pipeline.  states[*].image must be loaded before calling.
 
@@ -1296,6 +1297,10 @@ def run_calibration(
     solve (``solve_marker_groups()`` -- see its docstring for why this is a
     decoupled post-pass rather than a joint BA parameter block), returned as
     ``CalibResult.marker_poses``.
+
+    ``preinitialised_cameras`` names cameras (video ids) whose ``R``/``t`` the
+    caller has already set: stage 0 PnP leaves them as they are and bundle
+    adjustment refines them like any other unlocked camera.
 
     Raises _Cancelled if cancel_event is set mid-run.
     """
@@ -1331,7 +1336,8 @@ def run_calibration(
     # --- Stage 0: PnP initialisation from world-xyz CPs ---
     if all_cps:
         _prog("Initialising cameras from control points (PnP)…")
-        unlocked = [s for s in states if s.video_id not in locked]
+        keep = preinitialised_cameras or set()
+        unlocked = [s for s in states if s.video_id not in locked and s.video_id not in keep]
         pnp_ids = init_poses_pnp(unlocked, all_cps, pnp_ransac_px=pnp_ransac_px)
         if pnp_ids:
             _log.info("PnP pre-initialised %d cameras: %s", len(pnp_ids), pnp_ids)

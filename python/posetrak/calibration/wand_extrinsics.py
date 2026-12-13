@@ -25,6 +25,7 @@ import yaml
 from app.setup.extrinsics_solver import (
     CamCalibState,
     _undistort_pts,
+    init_poses_pnp,
     run_calibration,
     triangulate_dlt,
 )
@@ -159,7 +160,17 @@ def _split(poses):
             ("half", half_train, held))
 
 
-def _rigid_rms(points, body):
+def _rigid_fit(points, body):
+    """Fit the wand body to measured corner positions.
+
+    Args:
+        points: Measured position per ``(marker_id, corner)`` key.
+        body: Body-frame corners per marker ID, ``(4, 3)`` each.
+
+    Returns:
+        ``(rotation, translation, rms)`` mapping body to measured frame as
+        ``rotation @ x + translation``, or ``None`` for fewer than three points.
+    """
     keys = sorted(points)
     if len(keys) < 3:
         return None
@@ -171,7 +182,13 @@ def _rigid_rms(points, body):
     correction[-1, -1] = np.linalg.det(vt.T @ u.T)
     rotation = vt.T @ correction @ u.T
     residuals = (source - a) @ rotation.T - (target - b)
-    return float(np.sqrt(np.mean(np.sum(residuals * residuals, axis=1))))
+    rms = float(np.sqrt(np.mean(np.sum(residuals * residuals, axis=1))))
+    return rotation, b - rotation @ a, rms
+
+
+def _rigid_rms(points, body):
+    fit = _rigid_fit(points, body)
+    return None if fit is None else fit[2]
 
 
 def _held_out_metrics(poses, states, body):
@@ -252,8 +269,39 @@ def _held_out_metrics(poses, states, body):
             "rigid_shape_rms_m": summarize(rigid), "per_pose": per_pose}
 
 
+def _spread(points):
+    """Test whether 3-D points are spread enough off a plane for a unique PnP.
+
+    Args:
+        points: ``(N, 3)`` positions in metres.
+
+    Returns:
+        ``(conditioned, third_axis_ratio)``: the ratio of the smallest to the
+        largest singular value of the centred points, and whether the smallest is
+        at least 0.01 and the ratio at least 0.02.
+    """
+    singular = np.linalg.svd(points - points.mean(axis=0), compute_uv=False)
+    ratio = float(singular[-1] / singular[0]) if singular[0] > 0 else 0.0
+    return bool(singular[-1] >= 0.01 and ratio >= 0.02), ratio
+
+
 def _anchor_pose(train, camera_labels, body):
-    """Choose a fixed stop that gives every camera non-planar known corners for PnP."""
+    """Choose the fixed stop that gives the most cameras non-planar known corners.
+
+    Args:
+        train: Fit stops.
+        camera_labels: Cameras of the solve.
+        body: Body-frame corners per marker ID.
+
+    Returns:
+        ``(pose, geometry)``: the chosen stop and, per camera, its marker count,
+        third-axis ratio and whether the stop conditions that camera's PnP
+        (``conditioned``). A camera the stop does not condition is initialised
+        from several stops by ``_multi_stop_pose``.
+
+    Raises:
+        WandCalibrationRefusal: There are no fit stops.
+    """
     scored = []
     for pose in train:
         per_camera = {}
@@ -263,9 +311,7 @@ def _anchor_pose(train, camera_labels, body):
                 per_camera[camera] = (False, 0.0, len(marker_ids))
                 continue
             corners = np.concatenate([body[marker] for marker in marker_ids], axis=0)
-            singular = np.linalg.svd(corners - corners.mean(axis=0), compute_uv=False)
-            ratio = float(singular[-1] / singular[0]) if singular[0] > 0 else 0.0
-            conditioned = singular[-1] >= 0.01 and ratio >= 0.02
+            conditioned, ratio = _spread(corners)
             per_camera[camera] = (conditioned, ratio, len(marker_ids))
         conditioned_count = sum(value[0] for value in per_camera.values())
         quality = min((value[1] for value in per_camera.values()), default=0.0)
@@ -274,14 +320,78 @@ def _anchor_pose(train, camera_labels, body):
     if not scored:
         raise WandCalibrationRefusal("no fit pose is available for a fixed geometric anchor")
     _, pose, quality = max(scored, key=lambda row: row[0])
-    missing = [camera for camera in camera_labels if not quality[camera][0]]
-    if missing:
-        raise WandCalibrationRefusal(
-            "no fit stop has non-planar known marker corners in every camera; "
-            "anchor PnP is ambiguous for: " + ", ".join(missing)
-        )
-    return pose, {camera: {"marker_count": value[2], "third_axis_ratio": value[1]}
+    return pose, {camera: {"marker_count": value[2], "third_axis_ratio": value[1],
+                           "conditioned": value[0]}
                   for camera, value in quality.items()}
+
+
+# A camera initialised from several stops needs at least two marker views' worth
+# of corners in the union.
+MULTI_STOP_MINIMUM_CORNERS = 8
+
+
+def _multi_stop_pose(state, train, anchored, body):
+    """Initialise a camera's pose from its view of the wand over several stops.
+
+    The anchored cameras triangulate the wand's corners at each fit stop; the
+    body fitted to them places the corners this camera sees in the world frame.
+    The union over stops is non-planar once the wand has moved, even when the
+    camera sees only coplanar markers at every stop, so one PnP on it is unique.
+
+    Args:
+        state: The camera to initialise; ``R`` and ``t`` are set on success.
+        train: Fit stops.
+        anchored: Cameras whose poses are already set (others are ignored).
+        body: Body-frame corners per marker ID.
+
+    Returns:
+        Diagnostics: stops and corners used, third-axis ratio, PnP inliers.
+
+    Raises:
+        WandCalibrationRefusal: The union is too small or still planar, or PnP fails.
+    """
+    solved = {s.video_id: s for s in anchored if s.R is not None}
+    world, image, stops = [], [], 0
+    for pose in train:
+        seen = {m: px for m, px in pose.observations.get(state.video_id, {}).items() if m in body}
+        if not seen:
+            continue
+        points = {}
+        for marker_id in body:
+            views = {c: _undistort_pts(np.asarray(pose.observations[c][marker_id], np.float32), solved[c])
+                     for c in solved if marker_id in pose.observations.get(c, {})}
+            if len(views) < 2:
+                continue
+            for corner in range(4):
+                point = triangulate_dlt({c: u[corner] for c, u in views.items()}, solved)
+                if point is not None:
+                    points[(marker_id, corner)] = point
+        fit = _rigid_fit(points, body) if len(points) >= 4 else None
+        if fit is None:
+            continue
+        rotation, translation, _ = fit
+        stops += 1
+        for marker_id, pixels in seen.items():
+            world.append(body[marker_id] @ rotation.T + translation)
+            image.append(_undistort_pts(np.asarray(pixels, np.float32), state))
+    corners = sum(len(w) for w in world)
+    conditioned, ratio = _spread(np.concatenate(world)) if world else (False, 0.0)
+    if corners < MULTI_STOP_MINIMUM_CORNERS or not conditioned:
+        raise WandCalibrationRefusal(
+            f"camera {state.label} sees no non-planar known marker corners at any fit stop, "
+            f"and its view over {stops} triangulated stops ({corners} corners, third-axis "
+            f"ratio {ratio:.3f}) is still too small or planar for PnP"
+        )
+    world_points = np.concatenate(world)
+    image_points = np.concatenate(image).astype(np.float64)
+    ok, rvec, tvec, inliers = cv2.solvePnPRansac(world_points, image_points, state.K, None,
+                                                 iterationsCount=1000, reprojectionError=8.0)
+    if not ok or inliers is None or len(inliers) < MULTI_STOP_MINIMUM_CORNERS:
+        raise WandCalibrationRefusal(f"multi-stop PnP failed for camera {state.label}")
+    state.R = cv2.Rodrigues(rvec)[0]
+    state.t = tvec.reshape(3, 1)
+    return {"initialisation": "multi_stop", "stops": stops, "corners": corners,
+            "union_third_axis_ratio": ratio, "pnp_inliers": int(len(inliers))}
 
 
 def _pose_marker_groups(train, body, body_dictionaries, anchor):
@@ -314,6 +424,7 @@ def _solve_split(name, train, held, cameras, body, body_dictionaries, gauge, can
                             np.asarray(c.distortion), c.fisheye, calib_id=c.intrinsics_id)
               for c in ordered]
     anchor, anchor_geometry = _anchor_pose(train, list(cameras), body)
+    unanchored = [camera for camera, row in anchor_geometry.items() if not row["conditioned"]]
     fixed = {}
     # Keep the characterized body above the solver's implicit ground plane. The
     # generic calibration solver has a floor-side preference during PnP/BA;
@@ -333,10 +444,18 @@ def _solve_split(name, train, held, cameras, body, body_dictionaries, gauge, can
     # adjustment. Each stop needs distinct point names: the wand moves between
     # stops, so reusing a marker ID would collapse multiple 3D positions.
     groups = _pose_marker_groups(train, body, body_dictionaries, anchor)
+    if unanchored:
+        cv2.setRNGSeed(0)
+        by_label = {state.label: state for state in states}
+        anchored = [by_label[camera] for camera in cameras if camera not in unanchored]
+        init_poses_pnp(anchored, list(fixed.values()))
+        for camera in unanchored:
+            anchor_geometry[camera].update(_multi_stop_pose(by_label[camera], train, anchored, body))
     # Match the deterministic calibration path used by the validated prototype.
     cv2.setRNGSeed(0)
     result = run_calibration(states, control_points=list(fixed.values()), marker_groups=groups,
-                             cp_only=True, cancel_event=cancel_event)
+                             cp_only=True, cancel_event=cancel_event,
+                             preinitialised_cameras=set(unanchored))
     if result.unsolved:
         raise WandCalibrationRefusal(f"solver left cameras unsolved: {', '.join(result.unsolved)}")
     if any(state.R is None or state.t is None for state in states):

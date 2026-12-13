@@ -49,7 +49,7 @@ DEFAULT_CONFIG_DIR: Final[Path] = Path.home() / ".posetrak" / "capture"
 DEFAULT_PORT: Final[int] = 8765
 
 DISCOVERY_METHODS: Final[tuple[str, ...]] = ("dhcp_reservation", "mdns", "ble_reported")
-CAMERA_METHODS: Final[tuple[str, ...]] = ("gopro_cohn", "manual")
+CAMERA_METHODS: Final[tuple[str, ...]] = ("gopro_cohn", "gopro_ble", "manual")
 
 
 class ConfigError(ValueError):

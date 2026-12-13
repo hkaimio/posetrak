@@ -16,7 +16,7 @@ from pipeline.capture.config import CameraConfig, CaptureConfig, ConfigError
 from pipeline.capture.credentials import CredentialStore, RegistryCredentialStore
 from pipeline.capture.devices import CameraDriver, ManualDriver
 from pipeline.capture.modes import ModePlanner, PlannedCamera, load_modes, model_keys
-from pipeline.capture.registry_link import LinkError, find_camera
+from pipeline.capture.registry_link import GOPRO_METHODS, LinkError, find_camera
 from pipeline.capture.service import CameraSlot, CaptureController
 from pipeline.capture.simulated import SimulatedDriver
 from posetrak.db.db import (
@@ -64,6 +64,12 @@ def build_driver(
                 CohnEndpoint.from_credentials(c, net.name if net else c.ssid, net.addresses.get(cam.label) if net else None)
             )
         return GoProCohnDriver(cam.label, endpoints)
+    if cam.method == "gopro_ble":
+        from pipeline.capture.gopro_ble_driver import GoProBleDriver
+
+        if not cam.gopro_serial:
+            raise ConfigError(f"camera {cam.label!r} is not linked to a camera; run `posetrak-capture pair {cam.label}`")
+        return GoProBleDriver(cam.label, cam.gopro_serial)
     raise ConfigError(f"camera {cam.label!r}: the {cam.method} driver is not available")
 
 
@@ -83,14 +89,15 @@ def resolve_registry_cameras(registry: sqlite3.Connection, cameras: Sequence[Cam
             raise ConfigError(str(exc)) from exc
         method = cam.method or (reg.endpoint.method if reg.endpoint else "manual")
         serial = cam.gopro_serial
-        if method == "gopro_cohn":
+        if method in GOPRO_METHODS:
             if serial and reg.gopro_serial and serial != reg.gopro_serial:
                 raise ConfigError(
                     f"camera {cam.label!r}: the configuration says camera {serial}, the registry says {reg.gopro_serial}"
                 )
             serial = serial or reg.gopro_serial
             if not serial:
-                raise ConfigError(f"camera {cam.label!r} is not linked to a Hero13; run `posetrak-capture provision {cam.label}`")
+                command = "provision" if method == "gopro_cohn" else "pair"
+                raise ConfigError(f"camera {cam.label!r} is not linked to a camera; run `posetrak-capture {command} {cam.label}`")
         resolved.append((dataclasses.replace(cam, method=method, gopro_serial=serial), reg.instance_id))
     return resolved
 

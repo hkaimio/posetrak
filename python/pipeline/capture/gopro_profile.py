@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+from pipeline.capture.devices import ModeSpec
+
 #: ``camera/state`` status ids
 ST_OVERHEATING: Final = "6"
 ST_ENCODING: Final = "10"
@@ -144,6 +146,26 @@ def derive(width_px: int, height_px: int, fps: float) -> dict[str, Any]:
     if size is None or int(round(fps)) not in _FPS:
         raise ProfileError(f"cannot derive Hero13 settings from {width_px}x{height_px} at {fps:g} fps")
     return {"resolution": size, "fps": int(round(fps))}
+
+
+def mode_settings(mode: ModeSpec) -> dict[str, Any]:
+    """The settings that make a GoPro record in *mode*.
+
+    Resolution and frame rate are derived from the mode's size and are the base, so a mode
+    only has to add what its size cannot tell (the lens, the bit rate) and may state
+    resolution or frame rate to override the derivation. A size that maps to no GoPro
+    resolution is an error unless the mode's settings state both. Image stabilization is off
+    unless the mode asks for it: it makes the image geometry change from frame to frame,
+    which an intrinsic calibration of the mode cannot describe.
+    """
+    settings: dict[str, Any] = {"hypersmooth": "off"}
+    try:
+        settings.update(derive(mode.width_px, mode.height_px, mode.fps))
+    except ProfileError:
+        if not {"resolution", "fps"} <= mode.capture_settings.keys():
+            raise
+    settings.update(mode.capture_settings)
+    return settings
 
 
 #: names and allowed values of the symbolic settings, for settings editors

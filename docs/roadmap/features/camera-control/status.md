@@ -44,6 +44,15 @@ Implemented on the controller side (`python/pipeline/capture/`, run as `posetrak
 
 Credentials are kept in a registry table that sessions never get (`control_credentials`).
 
+- **Hero11 over Bluetooth.** A Hero11 has no COHN, so it is controlled from the PC over
+  Bluetooth (`control_endpoints` method `gopro_ble`, set up with `posetrak-capture pair
+  <label>`). The driver keeps the link alive and reconnects it, sets resolution, frame rate,
+  lens and image stabilisation at arm time, and confirms start and stop from the camera's
+  encoding status. Its videos are copied by hand. On one Hero11 Black Mini (firmware
+  H22.03.02.50.00) start was confirmed in about 0.4 to 0.6 s and stop in about 1 s, the idle
+  link held for 5 minutes, and a sleeping camera woke and recorded. Not tried: range, a camera
+  switched off and on, more than one camera over Bluetooth.
+
 `posetrak-capture offload <label>...` copies the recordings of Hero13s over the network, with
 resume, size checking, a SHA-256 and the camera's metadata in a JSON file beside each copy.
 
@@ -76,8 +85,8 @@ little over 30 s over the WLAN, i.e. about real time. Copying a 10 minute take t
 about 10 minutes per camera. With the default of two cameras copying at once, whether the
 rate holds per camera is not yet measured.
 
-Not built yet: registering files that were recorded without the daemon, the other camera
-drivers (Hero11, Insta360, Android, iPhone), node peripherals (LED rings, sync beacon) and the
+Not built yet: registering files that were recorded without the daemon, copying from a
+Hero11, the other camera drivers (Insta360, Android, iPhone), node peripherals (LED rings, sync beacon) and the
 Qt integration. The beacon and node firmware are developed separately in Rust.
 
 Camera priority: Hero13, then Hero11 and Insta360 Ace Pro 2, then Android, then iPhone.
@@ -120,11 +129,10 @@ Remote start and stop matters most for them: pressing the shutter by hand moves 
 and invalidates its extrinsic calibration. The cameras in use next are Hero11 and Insta360
 Ace Pro 2; phones follow.
 
-1. **Hero11 start and stop from the PC over Bluetooth**, confirmed from the camera's status
-   (the encoding flag). The Hero11 has no COHN, so there is no WLAN control. The Bluetooth
-   pairing code of the Hero13 provisioning is reused. A PC Bluetooth adapter limits the
-   range and the number of simultaneous connections, so this suits a few cameras; more need
-   the control devices below. Needs a Hero11 for testing (design spikes S4, S5).
+1. **Hero11 over Bluetooth: range and several cameras.** Start and stop work (see above). A
+   PC Bluetooth adapter limits the range and the number of simultaneous connections, so this
+   suits a few cameras; more need the control devices below. To be tried: the working
+   distance, a camera switched off and on, several cameras, and a session of several hours.
 2. **Ace Pro 2 spike**: does start and stop work over Bluetooth, and can it be confirmed?
    The protocol is reverse engineered and untested on the camera (S1, S2). Its files appear
    as a USB drive.

@@ -344,7 +344,7 @@ def detect_mode_command(config_path: Path, files: tuple[Path, ...]) -> None:
 
 @main.command("settings")
 def settings() -> None:
-    """List the settings a capture mode can specify for a Hero13, with their allowed values.
+    """List the settings a capture mode can specify for a GoPro, with their allowed values.
 
     These are the keys of a mode's ``capture_settings`` (``posetrak camera-mode add
     --settings '{"lens": "linear"}'``) and of a setup's per-camera ``settings``. A
@@ -352,7 +352,7 @@ def settings() -> None:
     """
     from pipeline.capture.gopro_profile import SUPPORTED
 
-    click.echo("Hero13 (gopro_cohn):")
+    click.echo("GoPro (gopro_cohn: all of these; gopro_ble: resolution, fps, lens, hypersmooth):")
     for name, choices in SUPPORTED.items():
         click.echo(f"  {name:<12} {', '.join(str(c) for c in choices)}")
     click.echo("  <number>     raw Open GoPro setting id, with the raw option value")
@@ -500,6 +500,69 @@ def provision(
         registry.close()
     click.echo(f"done: {label} is at {result.credentials.ip_address} on {ssid!r}; credentials saved in the registry")
     click.echo("Give the camera a fixed address in the router and list it under [network.addresses] if the address changes.")
+
+
+@main.command("pair")
+@click.argument("label")
+@click.option("--serial", default=None, help=_SERIAL_HELP)
+@click.option("--scan", "scan_s", type=float, default=6.0, show_default=True, help="Seconds to scan over Bluetooth.")
+@click.pass_obj
+def pair(config_path: Path, label: str, serial: str | None, scan_s: float) -> None:
+    """Set a registry camera up for control over Bluetooth (Hero11).
+
+    LABEL is the camera's label in the camera registry. A camera not linked to a physical
+    camera yet is picked from a Bluetooth scan (or given with --serial). A camera that was
+    never paired with this computer must be in pairing mode. A Hero13 is set up with
+    `provision` instead.
+    """
+    import asyncio
+
+    from pipeline.capture.gopro_ble import pair as run_pair
+    from pipeline.capture.registry_link import (
+        LinkError,
+        SerialCheck,
+        check_link,
+        find_camera,
+        link_gopro,
+        reconcile_serial,
+        serial_matches,
+    )
+
+    registry = _open_registry(_load_optional_config(config_path))
+    try:
+        try:
+            camera = find_camera(registry, label)
+            device = _device_serial(registry, camera, serial, scan_s=scan_s)
+            check_link(registry, camera, device, "gopro_ble")
+        except LinkError as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"pairing {label} (camera {device}) ...")
+        try:
+            model, full = asyncio.run(run_pair(device))
+        except Exception as exc:  # noqa: BLE001
+            raise click.ClickException(
+                f"could not connect to camera {device} ({type(exc).__name__}); is it on and, the first time, in pairing mode?"
+            ) from exc
+        fill = False
+        if full is not None:
+            if not serial_matches(full, device):
+                raise click.ClickException(f"the camera reports serial {full}, which does not end in {device}; nothing was stored")
+            outcome = reconcile_serial(registry, camera, full, fill=False)
+            if outcome is SerialCheck.DIFFERS:
+                raise click.ClickException(
+                    f"the camera's serial {full} differs from {camera.serial_number} in the registry for {label}; "
+                    "this is probably a different camera. Nothing was stored."
+                )
+            if outcome is SerialCheck.FILLED:
+                fill = click.confirm(f"Record serial number {full} for {label} in the registry?", default=True)
+        link_gopro(registry, camera, device, "gopro_ble")
+        if fill and full is not None:
+            reconcile_serial(registry, camera, full)
+    except LinkError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        registry.close()
+    click.echo(f"done: {label} is the {model} {device}, controlled over Bluetooth")
 
 
 @main.command("firewall-rule")

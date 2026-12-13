@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -265,7 +266,6 @@ class IntrinsicsCalibDialog(QDialog):
 
         self.setWindowTitle(f"Calibrate Intrinsics — {mode_label}")
         self.setMinimumWidth(560)
-        self.setMinimumHeight(580)
 
         self._build_ui()
 
@@ -274,7 +274,15 @@ class IntrinsicsCalibDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        """Build the scrolling settings pane, with Notes and Save fixed below it."""
+        outer = QVBoxLayout(self)
+        content = QWidget()
+        root = QVBoxLayout(content)
+        self._scroll = QScrollArea()
+        self._scroll.setWidget(content)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        outer.addWidget(self._scroll, 1)
 
         # ---- Input file ----
         self._input_path = QLineEdit()
@@ -362,10 +370,6 @@ class IntrinsicsCalibDialog(QDialog):
         self._fisheye_cb.setToolTip("Use cv2.fisheye instead of the standard radial-tangential model.")
         model_layout.addRow(self._fisheye_cb)
 
-        self._notes = QLineEdit()
-        self._notes.setPlaceholderText("Optional notes stored with the calibration")
-        model_layout.addRow("Notes:", self._notes)
-
         root.addWidget(model_box)
 
         # ---- Advanced ----
@@ -449,7 +453,13 @@ class IntrinsicsCalibDialog(QDialog):
         preview_row.addStretch()
         root.addLayout(preview_row)
 
-        # ---- Dialog buttons ----
+        # ---- Notes and dialog buttons ----
+        self._notes = QLineEdit()
+        self._notes.setPlaceholderText("Optional notes stored with the calibration")
+        notes_form = QFormLayout()
+        notes_form.addRow("Calibration notes:", self._notes)
+        outer.addLayout(notes_form)
+
         self._btn_box = QDialogButtonBox()
         self._save_btn = self._btn_box.addButton("Save calibration", QDialogButtonBox.ButtonRole.AcceptRole)
         self._btn_box.addButton(QDialogButtonBox.StandardButton.Cancel)
@@ -457,7 +467,18 @@ class IntrinsicsCalibDialog(QDialog):
         self._btn_box.accepted.connect(self._on_save)
         self._btn_box.rejected.connect(self.reject)
 
-        root.addWidget(self._btn_box)
+        outer.addWidget(self._btn_box)
+
+        # Tall enough for every setting, ChArUco rows included, where the screen
+        # allows it (less an allowance for the title bar); otherwise the pane scrolls.
+        wanted = (
+            content.sizeHint().height()
+            + self._charuco_widget.sizeHint().height()
+            + notes_form.sizeHint().height()
+            + self._btn_box.sizeHint().height()
+            + 4 * outer.spacing()
+        )
+        self.resize(560, min(wanted, self.screen().availableGeometry().height() - 40))
 
         # Initial state
         self._on_pattern_changed()
@@ -642,6 +663,8 @@ class IntrinsicsCalibDialog(QDialog):
             lines.append(f"<b>Warning:</b> {result.warning}")
         self._result_label.setText("<br>".join(lines))
         self._result_label.setVisible(True)
+        # Deferred until the layout has placed the label.
+        QTimer.singleShot(0, lambda: self._scroll.ensureWidgetVisible(self._preview_btn))
 
     def _on_preview(self) -> None:
         if self._maps is None:

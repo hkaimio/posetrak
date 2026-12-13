@@ -85,6 +85,21 @@ def test_the_soma_finger_set_puts_each_finger_keypoint_where_the_hand21_marker_s
     assert not skipped and len(yaml.safe_load(added)["markers"]) == len(default) + 40
 
 
+def test_with_soma_fingers_adds_the_finger_markers_where_the_skeletons_hand_markers_are():
+    doc = yaml.safe_load(c.compose_default("male"))
+    moved = next(m for m in doc["markers"] if m["landmark"] == "hand21:left_index_1")
+    moved["offset"] = [0.0, 0.05, 0.0]
+    skeleton = yaml.safe_dump(doc)
+    added = {m["name"]: m for m in yaml.safe_load(c.with_soma_fingers(skeleton))["markers"]}
+    assert len(added) == len(doc["markers"]) + 40
+    assert added["LeftHandIndex2"]["offset"] == [0.0, 0.05, 0.0]
+    assert added["LeftHandIndex2"]["landmark"] == "soma77:LeftHandIndex2"
+    fingered = c.with_soma_fingers(skeleton)
+    assert c.with_soma_fingers(fingered) == fingered
+    no_soma = c.compose_default("male", ("coco133", "hand21"))
+    assert c.with_soma_fingers(no_soma) == no_soma
+
+
 def test_every_marker_sits_on_an_existing_joint_and_group_lists_name_existing_markers():
     doc = yaml.safe_load(c.compose_default("female"))
     joints = {j["name"] for j in doc["joints"]}

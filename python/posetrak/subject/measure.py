@@ -23,6 +23,7 @@ import yaml
 from posetrak.db.db import resolve_id_prefix
 from posetrak.db.manage_skeleton import copy_skeleton, import_skeleton_str
 from posetrak.markers.placements import base_of
+from posetrak.skeleton.compose import with_soma_fingers
 from posetrak.subject import body as bc
 from posetrak.subject.calibrations import accepted_calibration, add_result
 from posetrak.subject.check import pose_sequence
@@ -165,10 +166,25 @@ def measure_body(conn: sqlite3.Connection, registry: sqlite3.Connection, subject
 
 def accept_measurement(session: sqlite3.Connection, registry: sqlite3.Connection, m: Measurement,
                        *, name: str | None = None, accept: bool = True, method: dict | None = None) -> tuple[str, str]:
-    """Save the measured skeleton and its result; return (skeleton id, calibration id)."""
+    """Save the measured skeleton and its result; return (skeleton id, calibration id).
+
+    A skeleton with SOMA-77 body markers is saved with the finger markers too (:func:`with_soma_fingers`).
+
+    Args:
+        session: The session database, open for writing.
+        registry: The registry database, open for writing.
+        m: The measurement to save.
+        name: Name of the new skeleton; default "<person> body <trial>".
+        accept: Whether to mark the result accepted.
+        method: Extra entries for the result's ``method_json``.
+
+    Returns:
+        ``(skeleton id, calibration id)``.
+    """
     subject = m.subject
     label = name or f"{subject.person_name} body {subject.trial_name}"
-    out_yaml = bc.calibrated_skeleton(m.skeleton, m.calibration.model, m.calibration.scales, label)
+    out_yaml = with_soma_fingers(
+        bc.calibrated_skeleton(m.skeleton, m.calibration.model, m.calibration.scales, label))
     # The new skeleton's parent is the base, in both databases.
     copy_skeleton_chain(session, registry, m.base_id)
     copy_skeleton_chain(registry, session, m.base_id)
@@ -232,13 +248,39 @@ def compare_skeleton(conn: sqlite3.Connection, registry: sqlite3.Connection, sub
 
 def accept_used(session: sqlite3.Connection, registry: sqlite3.Connection, c: Comparison,
                 *, accept: bool = True) -> str:
-    """Store the use of an existing skeleton as the person's body result; return the calibration id."""
+    """Store the use of an existing skeleton as the person's body result; return the calibration id.
+
+    A skeleton with SOMA-77 body markers but no finger markers is not used as it is: the result's skeleton
+    is a child of it with the finger markers added (:func:`with_soma_fingers`).
+
+    Args:
+        session: The session database, open for writing.
+        registry: The registry database, open for writing.
+        c: The comparison of the skeleton with the trial.
+        accept: Whether to mark the result accepted.
+
+    Returns:
+        The calibration id (``subject_calibrations.id``).
+
+    Raises:
+        ValueError: The skeleton is in neither the session nor the registry.
+    """
     subject = c.subject
-    copy_skeleton_chain(registry, session, c.skeleton_id)
+    skeleton_id = c.skeleton_id
+    text = find_skeleton(session, registry, skeleton_id)[2]
+    fingered = with_soma_fingers(text)
+    if fingered != text:
+        copy_skeleton_chain(session, registry, c.skeleton_id)
+        skeleton_id = import_skeleton_str(
+            registry, fingered, name=f"{c.skeleton_name} + finger markers", parent_id=c.skeleton_id,
+            person_label=subject.person_name, source=SKELETON_SOURCE,
+            notes=f"skeleton {c.skeleton_id} with the soma77-fingers markers")
+        registry.commit()
+    copy_skeleton_chain(registry, session, skeleton_id)
     session.commit()
     cid = add_result(session, subject.person_id, subject.trial_id, "body",
                      method={**subject.method(), "used_skeleton": c.skeleton_id, "source_session": c.source_session},
-                     metrics={"comparison": c.rows}, skeleton_id=c.skeleton_id,
+                     metrics={"comparison": c.rows}, skeleton_id=skeleton_id,
                      source_calibration_id=c.source_calibration_id,
                      pose_detection_run_id=subject.detection_run_id, accepted_at=_now() if accept else None)
     bc.store_keypoint_models(session, cid, c.models)

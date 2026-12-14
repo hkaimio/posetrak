@@ -1953,8 +1953,8 @@ CREATE TABLE IF NOT EXISTS subject_calibrations (
     dot_detection_run_id  TEXT,             -- detection_runs.id of the dot detection used (markers); NULL otherwise
     skeleton_id           TEXT,             -- registry skeletons.id the step produced; NULL for 'check'
     placement_set_id      TEXT,             -- marker_placement_sets.id the step produced (markers); NULL otherwise
-    method_json           TEXT NOT NULL,    -- JSON: how it was made (thresholds, gates, loss, folds, frames used, optional parts used)
-    metrics_json          TEXT NOT NULL,    -- JSON: what it measured (check: value and verdict per part, coverage per camera and keypoint; body: value and spread per dimension; markers: fold scores per slot)
+    method_json           TEXT NOT NULL,    -- JSON: how it was made (thresholds, gates, loss, folds, frames used, optional parts used; body: shoulder_centre, which shoulder centre the skeleton takes)
+    metrics_json          TEXT NOT NULL,    -- JSON: what it measured (check: value and verdict per part, coverage per camera and keypoint; body: value and spread per dimension, and the functional shoulder fit (shoulder_fit, mm); markers: fold scores per slot)
     created_at            TEXT NOT NULL,    -- UTC time the row was written
     accepted_at           TEXT              -- UTC time the user accepted the result; NULL: not accepted (always for 'check')
 );

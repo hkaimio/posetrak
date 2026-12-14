@@ -139,11 +139,11 @@ class Measurement:
 
 
 def measure_body(conn: sqlite3.Connection, registry: sqlite3.Connection, subject: Subject,
-                 base: str | None = None) -> Measurement:
+                 base: str | None = None, shoulder_centre: str = "functional") -> Measurement:
     """Median dimensions and keypoint model.
 
     *base*: default the person's skeleton without its dot slots (marker calibration needs a slot-free
-    skeleton of these bones), else 'Default male'.
+    skeleton of these bones), else 'Default male'. *shoulder_centre*: :data:`posetrak.subject.body.SHOULDER_CENTRES`.
     """
     started = time.perf_counter()
     if base is None and subject.default_skeleton_id:
@@ -153,7 +153,7 @@ def measure_body(conn: sqlite3.Connection, registry: sqlite3.Connection, subject
     kp = subject.keypoints(conn)
     root = root_skeleton(conn, registry, base_id)
     cal = bc.calibrate(skeleton, kp, subject.cameras, up=np.array([0.0, 0.0, 1.0]) if subject.floor_z else None,
-                       nominal=root)
+                       nominal=root, shoulder_centre=shoulder_centre)
     ones = np.ones(len(cal.model.dims))
     X = bc.triangulate_keypoints(kp, subject.cameras, cal.model.names, cal.model.min_conf)
     return Measurement(
@@ -199,11 +199,18 @@ def accept_measurement(session: sqlite3.Connection, registry: sqlite3.Connection
     up = [round(float(v), 3) for v in m.calibration.up]
     cid = add_result(session, subject.person_id, subject.trial_id, "body",
                      method={**subject.method(), "method": "median", "base_skeleton_id": m.base_id, "up": up,
-                             "up_from": "floor" if subject.floor_z else "person", **(method or {})},
-                     metrics={"dimensions": m.dimensions}, skeleton_id=skeleton_id,
+                             "up_from": "floor" if subject.floor_z else "person",
+                             "shoulder_centre": m.calibration.shoulder_centre, **(method or {})},
+                     metrics={"dimensions": m.dimensions, **shoulder_metrics(m.calibration)},
+                     skeleton_id=skeleton_id,
                      pose_detection_run_id=subject.detection_run_id, accepted_at=_now() if accept else None)
     bc.store_keypoint_models(session, cid, m.calibration.keypoints)
     return skeleton_id, cid
+
+
+def shoulder_metrics(cal: bc.BodyCalibration) -> dict:
+    """The functional shoulder fit beside the dimensions, empty without one."""
+    return {"shoulder_fit": cal.shoulder.metrics()} if cal.shoulder is not None else {}
 
 
 @dataclass

@@ -95,6 +95,10 @@ def test_calibrate_body_stores_a_skeleton_of_the_subject(tmp_path, cli_runner, r
                         (out["calibration_id"],)).fetchall()
     assert len(stored) == len(model.names) and ("soma77:LeftLeg", "thigh.L") in {r[:2] for r in stored}
     assert len(stored[0][5]) == 8 * 3 * 4 and len(stored[0][6]) == 8 * 4
+    method = json.loads(db.execute("SELECT method_json FROM subject_calibrations WHERE id = ?",
+                                   (out["calibration_id"],)).fetchone()[0])
+    # Arms that never swing give no functional fit: the default falls back to the keypoint centre.
+    assert method["shoulder_centre"] == "keypoint"
 
     # The dimensions file: only an accepted body result, and its values are the skeleton's joint distances.
     export = ["--session", str(session), "--registry", str(registry_db_path), "subject", "export-dimensions"]

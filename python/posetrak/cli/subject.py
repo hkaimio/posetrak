@@ -102,9 +102,14 @@ def _trial_subject(conn, session_path: str, trial: str, subject: str | None, seq
 @click.option("--name", default=None, help="Name of the new skeleton. Default: '<subject> body <trial>'.")
 @click.option("--accept", is_flag=True, help="Store the result as accepted (as the window's Accept does).")
 @click.option("--dry-run", is_flag=True, help="Measure and print; store nothing.")
+@click.option("--shoulder-centre", type=click.Choice(["keypoint", "functional"]), default="functional",
+              show_default=True, help="Shoulder joint centre of the written skeleton: the clavicle-chain fit over "
+              "the trial (shoulder width, upper arms, arm and elbow keypoint offsets), or the arm keypoints with "
+              "the nominal offsets. A trial without a fit gives the latter. The fit is printed and stored either "
+              "way.")
 @click.pass_obj
 def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_session, exclude, name, accept,
-                       dry_run):
+                       dry_run, shoulder_centre):
     """Measure body dimensions and the keypoint model of a subject on a calibration trial.
 
     Stores a registry skeleton named for the subject (person_label set), copied into the session, a
@@ -139,7 +144,7 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
                 click.echo(f"calibration_id: {cid}  (keypoint model of {len(used.models)} keypoints copied from "
                            f"{used.source_calibration_id})", err=True)
                 return
-            measured = measure.measure_body(session, registry, who, base)
+            measured = measure.measure_body(session, registry, who, base, shoulder_centre)
         except ValueError as exc:
             fail(str(exc))
 
@@ -153,7 +158,8 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
                                 "worst_bin_shift_mm"], json_mode=False)
         result = {"skeleton_id": None, "calibration_id": None, "base_skeleton_id": measured.base_id,
                   "method": "median", "trial_id": who.trial_id, "subject_id": who.person_id, **who.method(),
-                  "up": [round(float(v), 3) for v in cal.up], "up_from": "floor" if who.floor_z else "person"}
+                  "up": [round(float(v), 3) for v in cal.up], "up_from": "floor" if who.floor_z else "person",
+                  "shoulder_centre": cal.shoulder_centre, **measure.shoulder_metrics(cal)}
         if not dry_run:
             result["skeleton_id"], result["calibration_id"] = measure.accept_measurement(
                 session, registry, measured, name=name, accept=accept)

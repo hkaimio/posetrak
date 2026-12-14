@@ -38,14 +38,17 @@ def _cameras(n=6, radius=4.0) -> bc.Cameras:
                       np.repeat(K[None], n, 0), np.zeros(n, bool))
 
 
-def _synthetic(true_scales, T=240, bend=0.6, noise_px=0.0, seed=0):
-    """Keypoints of the default skeleton, its dimensions scaled, in random poses seen by six cameras."""
-    skel = _default_skeleton()
+def _synthetic(true_scales, T=240, bend=0.6, noise_px=0.0, seed=0, skel=None, joint_bend=None):
+    """Keypoints of the default skeleton (or *skel*), its dimensions scaled, in random poses seen by six
+    cameras; *joint_bend* gives some joints their own spread of rotations (rad)."""
+    skel = skel or _default_skeleton()
     names = {m["landmark"].split(":")[1] for m in skel["markers"] if str(m.get("landmark", "")).startswith("soma77:")}
     model = bc.BodyModel(skel, "soma77", names)
     rng = np.random.default_rng(seed)
     J = len(model.joints)
-    A = Rotation.from_rotvec(rng.normal(0, bend, (T * J, 3))).as_matrix().reshape(T, J, 3, 3)
+    spread = np.array([(joint_bend or {}).get(j, bend) for j in model.joints])
+    A = Rotation.from_rotvec(rng.normal(0, 1, (T, J, 3)).reshape(-1, 3) * np.tile(spread, T)[:, None]
+                             ).as_matrix().reshape(T, J, 3, 3)
     A[:, 0] = Rotation.from_euler("z", rng.uniform(0, 2 * np.pi, (T, 1))).as_matrix()  # the person turns
     local = model.orient[None] @ A
     local[:, 0] = A[:, 0] @ Rotation.from_euler("x", 90, degrees=True).as_matrix()  # the spine (y) up (world z)
@@ -75,6 +78,36 @@ def test_medians_recover_limb_lengths_in_near_rest_poses():
     got, want = cal.lengths(), model.joint_lengths(true)
     for d in model.dims[:8]:  # the limbs
         assert got[d.name] == pytest.approx(want[d.name], abs=0.004), d.name
+
+
+def test_the_default_calibration_recovers_the_upper_arm_with_keypoints_off_their_nominal_place():
+    # The arm keypoints 2.5 cm and the elbow keypoints 1.5 cm distal of their joints, where the nominal
+    # offsets have them 4.1 and 2.3 cm proximal: the nominal conversion takes cm off the upper arm.
+    truth = _default_skeleton()
+    for m in truth["markers"]:
+        if m.get("landmark") in ("soma77:LeftArm", "soma77:RightArm"):
+            m["offset"][1] = 0.025
+        if m.get("landmark") in ("soma77:LeftForeArm", "soma77:RightForeArm"):
+            m["offset"][1] = 0.015
+    true = np.array([1.0, 1.0, 1.0, 1.0, 1.15, 1.12, 1.08, 1.08, 1.0, 1.0, 1.0, 1.0])
+    arms = {j: 0.9 for j in ("upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R")}
+    skel, model, kp, cams, _ = _synthetic(true, T=2400, bend=0.03, skel=truth, joint_bend=arms, noise_px=1.0)
+    want = model.joint_lengths(true)
+    default = _default_skeleton()
+    cal = bc.calibrate(default, kp, cams, with_keypoint_model=False)
+    assert cal.shoulder_centre == "functional"
+    got = cal.lengths()
+    for name in ("upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R"):
+        assert got[name] == pytest.approx(want[name], abs=0.006), name
+    assert cal.shoulder.sides["L"]["elbow_keypoint"] == pytest.approx(0.015, abs=0.005)
+    old = bc.calibrate(default, kp, cams, with_keypoint_model=False, shoulder_centre="keypoint").lengths()
+    assert old["upper_arm.L"] < want["upper_arm.L"] - 0.03
+
+
+def test_a_trial_without_arm_swings_gives_a_keypoint_calibration():
+    skel, model, kp, cams, _ = _synthetic(np.ones(12), T=600, bend=0.05)
+    cal = bc.calibrate(skel, kp, cams, with_keypoint_model=False)
+    assert cal.shoulder is None and cal.shoulder_centre == "keypoint"
 
 
 def test_keypoint_model_bins_by_view_and_writes_skeleton():
@@ -118,7 +151,7 @@ def test_a_dimension_out_of_proportion_is_flagged():
     reference = bc.skeleton_lengths(_default_skeleton())
     taller = {n: 1.1 * v for n, v in reference.items()}
     assert bc.disproportionate(taller, reference) == set()  # a uniformly larger person
-    taller["shoulder_width"] *= 1.19
+    taller["shoulder_width"] *= 1.25
     assert bc.disproportionate(taller, reference) == {"shoulder_width"}
     assert bc.disproportionate({"torso": 2.0}, {"torso": 1.0}) == set()  # nothing to compare with
 

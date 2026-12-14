@@ -218,11 +218,48 @@ keypoint 10 cm from the ankle joint. Each median is turned into a joint length b
 skeleton until its rest pose, with the pose model's nominal keypoint offsets
 (`catalog/pose-models/soma77.marker-offsets.yaml`), has that keypoint distance.
 
-The shoulder width is the exception: it takes the upper-arm keypoints (`LeftArm`, `RightArm`) as the
-shoulder joint centres, without the along-bone part of their offset. That part (4 cm) was measured with
-the arms down and points sideways in the rest pose, where it added 8 cm to the shoulder width (44.6 cm
-instead of 36 cm). The upper-arm lengths keep the nominal offset, read from the default skeleton, so
-calibrating from an already calibrated skeleton gives the same lengths.
+**Shoulder centre, upper arm and elbow.** The arms are the exception: the shoulder width, the upper arms,
+and the offsets of the arm (`LeftArm`) and elbow (`LeftForeArm`) keypoints along their bones come from a
+functional fit of the clavicle chain over the trial (`posetrak/subject/shoulder.py`), stored beside the
+dimensions (`metrics_json.shoulder_fit`). The clavicle root is fixed in the thorax frame at the
+`LeftShoulder` keypoint, the shoulder joint lies on a sphere about it with its direction free per frame,
+the arm keypoint on the upper arm, and the elbow joint at the elbow keypoint moved back along the
+forearm by a fitted offset. With the root free as well, the clavicle length runs off to unbounded values:
+10-15 mm of keypoint noise hides the 2-4 cm the shoulder rises with the arm. The elbow offset is
+identified by the elbow's bend (the distance from the shoulder to the elbow keypoint changes with the
+bend unless the offset is right), so it is fitted when the bend spans 40 degrees and is nominal otherwise;
+a trial whose upper arms do not swing 45 degrees has no fit and gets the keypoint conversion below
+(`calibrate-body --shoulder-centre keypoint` asks for it).
+
+The nominal offsets of the default skeletons put the arm keypoint 4.1 cm proximal of the shoulder joint
+and the elbow keypoint 2.3 cm proximal of the elbow joint. The fit puts both distal: the arm keypoint
+1.5-3 cm, the elbow keypoint 0-1.4 cm. A trial with balls on both epicondyles and both styloids checks
+this: the elbow keypoint sat 1.3-2.0 cm distal of the epicondyles' midpoint, the upper arm from the
+fitted shoulder centre to that midpoint was 27.9/28.7 cm and the forearm between the two midpoints
+26.7/28.7 cm. The fit gave 29.3/29.0 and 27.5/27.9 cm; the nominal offsets give 26.3/26.2 and 24.5/24.2 cm,
+and the fit with the nominal elbow offset 31.4/31.5 cm upper arms. On a second trial of the same person
+the fit gives 30.3/31.7 and 27.4/26.2 cm; the elbow offset moves 1.5 cm between its halves there, the
+upper arm 0.5 cm, and upper arm plus forearm agree with the first trial within 1.1 cm.
+
+The width is the fit's as well, so that the upper arm starts where the skeleton's shoulder joint is:
+33.6 and 34.2 cm on the two trials (halves within 0.2 and 2.4 cm), against 35.3 and 36.6 cm between the
+arm keypoints. The keypoints sit on the deltoid, lateral of the joint with the arms down, where their
+distance is widest (36.4 and 37.2 cm). A fixed centre over the still-shoulder frames gives 32.4-32.9 cm,
+and 25-35 cm on 15 s windows. The width from lines through straight arms (37-41 cm) is not a reference:
+the elbows were bent by 9-12 degrees (median, from the balls) while held "straight".
+
+Without the fit (the keypoint conversion), the shoulder width takes the arm keypoints as the joint
+centres, without the along-bone part of their nominal offset, which points sideways in the rest pose and
+would add 8 cm. The limb lengths keep the nominal offsets, read from the default skeleton, so calibrating
+from an already calibrated skeleton gives the same lengths.
+
+**Elbow angle from keypoints.** The SOMA-77 elbow angle (arm, elbow, wrist keypoints) reads a straight
+arm as bent: where the balls give 174 degrees or more, the keypoints give a median of 172-173 (p10 166-169).
+Per frame the keypoint angle scatters by +-7 degrees around the balls' (p10-p90), and it follows them with a
+slope of 0.7, reading bent arms straighter. The elbow keypoint lies 1.7-2.0 cm and the wrist keypoint
+2.0-2.3 cm off the joint axes. A constant correction of 3 degrees cannot select straight frames through
+that scatter, so straight-arm lines cannot be corrected from the keypoints; the chain fit does not need
+straight arms.
 
 **No markerless bundle adjustment.** A fit of per-frame poses, bone lengths and per-keypoint offsets to the
 2D keypoints, with a Cauchy loss and priors on the offsets, recovers a synthetic skeleton within 2.3 mm,
@@ -244,8 +281,9 @@ subtract the bin's shift). Pose dependence (A.2: upper arm 268-296 mm across elb
 how markers give the ground truth to learn it, is open question 1 (7).
 
 **Result.** A subject skeleton: the base skeleton with the fitted dimensions (the dimensions layer of
-the composed skeleton), its keypoint offsets unchanged except that the upper-arm keypoints lose their
-along-bone part (the joint centre, as in the shoulder width), plus the noise model, stored with what it was
+the composed skeleton), its keypoint offsets unchanged except that the arm and elbow keypoints sit at the
+fitted places along their bones (without a fit: the arm keypoints lose their along-bone part), plus the
+noise model, stored with what it was
 fitted on (proposed schema, 8). Shown: per dimension the value, the spread over 5 s chunks, the
 uncertainty of the median, left/right difference, default and change; per keypoint the offset and the
 worst view bin.
@@ -253,8 +291,9 @@ worst view bin.
 **Which dimensions are unstable.** The uncertainty of a dimension is the 95 % half-width of its median,
 2 x 1.25 x sd / sqrt(n) over the medians of the n 5 s chunks. It is flagged above 15 mm, or when fewer
 than 4 chunks (20 s) exist, or when the two sides differ by more than 3 %. Separately, a dimension is
-**out of proportion** when its ratio to the default skeleton's departs more than 15 % from the median
-ratio of the other dimensions. The range of the chunk medians
+**out of proportion** when its ratio to the default skeleton's departs more than 20 % from the median
+ratio of the other dimensions: one person's functional shoulder width and torso are 14-19 % under it on
+two trials (long arms, a narrow girdle against the default's 37.5 cm). The range of the chunk medians
 is not used: it is the extreme of a dozen values of ordinary pose and view noise, 10-51 mm on two 53-60 s
 trials where the half-width is 2-10 mm. Neither sees an error that is constant over a trial; two trials of
 one person differ by up to 23 mm in a keypoint distance.

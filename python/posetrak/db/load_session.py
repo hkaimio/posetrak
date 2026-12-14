@@ -40,18 +40,28 @@ def _open_db(path: str) -> sqlite3.Connection:
 # Skeleton loading
 # ---------------------------------------------------------------------------
 
-def _load_skeleton_yaml_for_run(conn: sqlite3.Connection, run_id: str) -> str:
-    """Return skeleton YAML string for the given run.
+def _load_skeleton_yaml_for_run(conn: sqlite3.Connection, run_id: str, person_id: int = 0) -> str:
+    """Return the skeleton YAML string of one subject of a run.
 
     Checks tracking_run_persons first (per-person override), then falls back
     to tracking_runs.skeleton_id.
+
+    Args:
+        conn: Session database, with ``sqlite3.Row`` rows.
+        run_id: ``tracking_runs.id``.
+        person_id: Subject index within the run (``tracking_run_persons.person_id``).
+
+    Returns:
+        The skeleton's YAML.
+
+    Raises:
+        ValueError: The run does not exist or its skeleton has no YAML.
     """
-    # Try per-person overrides — for person_id 0
     row = conn.execute(
         "SELECT s.yaml_content FROM tracking_run_persons trp "
         "JOIN skeletons s ON s.id = trp.skeleton_id "
-        "WHERE trp.run_id = ? AND trp.person_id = 0",
-        (run_id,),
+        "WHERE trp.run_id = ? AND trp.person_id = ?",
+        (run_id, person_id),
     ).fetchone()
     if row and row["yaml_content"]:
         return row["yaml_content"]
@@ -114,7 +124,7 @@ def load_tracking_run_data(
         run_dict = dict(run_row)
         marker_names: list[str] = json.loads(run_dict.get("marker_names") or "[]")
 
-        skeleton_yaml = _load_skeleton_yaml_for_run(conn, run_id)
+        skeleton_yaml = _load_skeleton_yaml_for_run(conn, run_id, person_id)
         layout = SkeletonLayout(skeleton_yaml)
 
         is_smoothed_val = 1 if smoothed else 0

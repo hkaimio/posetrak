@@ -360,6 +360,45 @@ class SkeletonLayout:
         return pairs
 
     @property
+    def bone_tips(self) -> dict[str, np.ndarray]:
+        """End of each joint's bone, in the joint's own frame, for joints that have a bone.
+
+        A bone ends at the origin of the child that continues it: the child whose offset points
+        most nearly along ``bone_tip_offset``, if within about 25 degrees of it. A skeleton
+        whose offsets were calibrated keeps the template's tip offsets, so the two can differ
+        by several centimetres (a calibrated shin starts 5 cm beyond the thigh's tip offset);
+        the child's origin is where the next bone actually starts. A joint without such a
+        child (a hand's end, a foot) ends at its ``bone_tip_offset``.
+
+        Returns:
+            Joint name to the bone's end point (3,), metres; joints with a zero
+            ``bone_tip_offset`` are left out.
+        """
+        children: dict[str, list[np.ndarray]] = {}
+        for ji in self._joints:
+            if ji.joint_type == "prismatic":
+                continue
+            parent = ji.parent
+            # A scale group's slider sits at its parent's origin with no rotation of its own.
+            while (parent in self._joint_by_name and self._joint_by_name[parent].joint_type == "prismatic"
+                   and not np.any(self._joint_by_name[parent].offset)):
+                parent = self._joint_by_name[parent].parent
+            if parent:
+                children.setdefault(parent, []).append(ji.offset)
+        tips = {}
+        for ji in self._joints:
+            tip = ji.bone_tip_offset
+            if ji.joint_type == "prismatic" or not np.any(tip):
+                continue
+            u = tip / np.linalg.norm(tip)
+            best = max(children.get(ji.name, []), default=None,
+                       key=lambda o: o @ u / (np.linalg.norm(o) + 1e-12))
+            if best is not None and best @ u > 0.9 * np.linalg.norm(best):
+                tip = best
+            tips[ji.name] = tip
+        return tips
+
+    @property
     def markers(self) -> list:
         return [
             {"name": m.name, "parent": m.parent, "local_pos": m.local_pos,

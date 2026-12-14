@@ -157,6 +157,9 @@ when neither the trial nor the capture has a default of its own.
   many candidates.
 - Reflective dots: `detect run --dot-min-area` and `--dot-min-area-by-camera` set the smallest blob
   that is accepted.
+- Reflective dots: `detect run --dot-max-area` and `--dot-max-area-by-camera`, and "Max. size" in the
+  detection window, set the largest blob that is accepted (400 px² by default). Dots near a camera
+  can be larger than that.
 - New command `detect check`: tries dot settings on single frames without storing anything, lists
   the candidates and every rejected blob with the test it failed, says with `--point` why a dot is
   missed and which setting would let it pass, and with `--compare-run` counts the labelled dots of

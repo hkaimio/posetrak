@@ -366,7 +366,7 @@ def test_enter_escape_and_clicks_return_the_keyboard_to_the_pictures(window):
 def test_why_line_forms():
     from posetrak.detection.dot_check import WHY_LINE_CHARS, why_line
 
-    args = {"threshold": 235, "min_area": 4.0, "max_saturation": 255.0, "blacklist_frac": 0.7}
+    args = {"threshold": 235, "min_area": 4.0, "max_area": 400.0, "max_saturation": 255.0, "blacklist_frac": 0.7}
     base = {"args": args, "camera": "c", "frame": 1, "peak": 162, "around": 80, "blob": None, "passes": []}
     line, _ = why_line({**base, "reason": "background", "blob": {"x": 1, "y": 1, "area": 9.0, "compactness": 0.9},
                         "passes": [{"blacklist_frac": 1.0}]})
@@ -732,7 +732,7 @@ def test_verdict_sentences(qapp):
 
     result = {"camera": "cam_A", "frame": 12, "reason": "too_small", "peak": 240, "around": 80,
               "blob": {"x": 5.0, "y": 6.0, "area": 3.0}, "passes": [{"min_area": 2.0}],
-              "args": {"threshold": 235, "min_area": 4.0, "max_saturation": 255.0, "blacklist_frac": 0.7},
+              "args": {"threshold": 235, "min_area": 4.0, "max_area": 400.0, "max_saturation": 255.0, "blacklist_frac": 0.7},
               "run": None}
     lines = verdict_lines(result)
     assert lines[0] == "cam_A frame 12: blob under the minimum area 4.0"

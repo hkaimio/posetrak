@@ -38,6 +38,7 @@ DOT_DEFAULTS: dict[str, object] = {
     "dot_bg_sample_count": 40,
     "dot_mask_segmentation": None,
     "dot_mask_margin_px": 40.0,
+    "dot_grow_threshold": None,
 }
 
 # option name -> MarkerDetectionPipeline argument, where they differ

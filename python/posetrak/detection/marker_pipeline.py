@@ -161,6 +161,8 @@ class DotDetectionConfig:
     blacklist_unchanged: bool = True
     max_area: float = 400.0
     max_area_by_camera: dict[str, float] = field(default_factory=dict)
+    # blobs grow from the threshold down to this level (hysteresis); None: one threshold
+    grow_threshold: int | None = None
 
     @classmethod
     def from_record(cls, record: dict) -> "DotDetectionConfig":
@@ -186,6 +188,7 @@ class DotDetectionConfig:
             "blacklist_radius_px": self.blacklist_radius_px,
             "blacklist_unchanged": self.blacklist_unchanged,
             "max_saturation": self.max_saturation_by_camera.get(camera_id, self.max_saturation),
+            "grow_threshold": self.grow_threshold,
         }
 
 
@@ -466,6 +469,7 @@ class MarkerDetectionPipeline:
         dot_min_area_by_camera: dict[str, float] | None = None,
         dot_max_area: float = 400.0,
         dot_max_area_by_camera: dict[str, float] | None = None,
+        dot_grow_threshold: int | None = None,
     ) -> None:
         """See the class docstring for the two ways to drive this pipeline.
 
@@ -612,6 +616,7 @@ class MarkerDetectionPipeline:
         self._dot_min_area_by_camera = dot_min_area_by_camera or {}
         self._dot_max_area = dot_max_area
         self._dot_max_area_by_camera = dot_max_area_by_camera or {}
+        self._dot_grow_threshold = dot_grow_threshold
         self._dot_mask_seg_run = dot_mask_seg_run
         self._dot_mask_margin_px = dot_mask_margin_px
         self._dot_mask_revision = None
@@ -833,6 +838,7 @@ class MarkerDetectionPipeline:
             min_area_by_camera=self._dot_min_area_by_camera,
             max_area=self._dot_max_area,
             max_area_by_camera=self._dot_max_area_by_camera,
+            grow_threshold=self._dot_grow_threshold,
         )
 
     def _detector_spec(self) -> _DetectorSpec | None:
@@ -992,6 +998,7 @@ def load_pipeline_for_capture_object(
     dot_min_area_by_camera: dict[str, float] | None = None,
     dot_max_area: float = 400.0,
     dot_max_area_by_camera: dict[str, float] | None = None,
+    dot_grow_threshold: int | None = None,
 ) -> MarkerDetectionPipeline:
     """Build a ``MarkerDetectionPipeline`` for an existing ``capture_objects``
     row -- resolves its marker body definition, loads the resolved rig
@@ -1064,4 +1071,5 @@ def load_pipeline_for_capture_object(
         dot_min_area_by_camera=dot_min_area_by_camera,
         dot_max_area=dot_max_area,
         dot_max_area_by_camera=dot_max_area_by_camera,
+        dot_grow_threshold=dot_grow_threshold,
     )

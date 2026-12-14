@@ -408,3 +408,47 @@ def test_a_recorded_run_without_the_veto_setting_used_the_pixel_veto() -> None:
 
     assert DotDetectionConfig.from_record(record).blacklist_unchanged is False
     assert DotDetectionConfig.from_record({**record, "blacklist_unchanged": True}).blacklist_unchanged is True
+
+
+def _creased_marker() -> np.ndarray:
+    """One marker, 12 px across, whose middle column is darker than the threshold (a crease)."""
+    frame = _blank_frame()
+    _draw_dot(frame, 100, 100, radius=6, value=250)
+    frame[90:111, 100] = np.where(frame[90:111, 100] > 200, 225, frame[90:111, 100])
+    return frame
+
+
+def test_detect_blobs_splits_a_creased_marker_at_one_threshold() -> None:
+    assert len(detect_blobs(_creased_marker(), threshold=235)) == 2
+
+
+def test_detect_blobs_grow_threshold_keeps_a_creased_marker_one_dot() -> None:
+    blobs = detect_blobs(_creased_marker(), threshold=235, grow_threshold=215)
+
+    assert len(blobs) == 1
+    assert blobs[0].cx == pytest.approx(100.0, abs=0.5)
+    assert blobs[0].cy == pytest.approx(100.0, abs=0.5)
+
+
+def test_detect_blobs_grow_threshold_finds_no_blob_without_a_seed() -> None:
+    frame = _blank_frame()
+    _draw_dot(frame, 100, 100, radius=6, value=225)
+
+    assert detect_blobs(frame, threshold=235, grow_threshold=215) == []
+
+
+def test_detect_blobs_grow_threshold_at_or_above_threshold_changes_nothing() -> None:
+    frame = _creased_marker()
+
+    assert len(detect_blobs(frame, threshold=235, grow_threshold=235)) == 2
+
+
+def test_grow_threshold_reaches_the_detector_from_a_run_record() -> None:
+    old = DotDetectionConfig.from_record({"threshold": 235, "threshold_by_camera": {}, "background_mode": "blacklist",
+                                          "blacklist_frac": 0.7, "blacklist_frac_by_camera": {},
+                                          "blacklist_radius_px": 6, "max_saturation": 255.0,
+                                          "max_saturation_by_camera": {}, "bg_subtract": False,
+                                          "bg_sample_count": 40})
+    assert old.detect_args("cam")["grow_threshold"] is None
+    new = DotDetectionConfig.from_record({**old.__dict__, "grow_threshold": 215})
+    assert len(detect_blobs(_creased_marker(), **{**new.detect_args("cam"), "background_mode": "subtract"})) == 1

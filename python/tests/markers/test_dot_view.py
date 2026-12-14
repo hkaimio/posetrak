@@ -950,3 +950,36 @@ def test_accept_and_the_other_decisions_apply_to_every_selected_part(view):
     assert not any(view.data.decided(t, view.data.parts_of(t)[0]) for t in ts)      # one action
     view.other_selected()
     assert all(view.data.decided(t, view.data.parts_of(t)[0]) for t in ts)
+
+
+def test_a_digit_in_the_right_click_menu_picks_its_entry_and_closes_the_menu(view):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMenu
+
+    _wait_refit(view)
+    t = next(iter(view.data.tracklets[view.camera].values()))
+    view.go_to(t, view.data.parts_of(t)[0])
+    likely = view.likely()
+    assert likely
+    menus = len(view.findChildren(QMenu))
+    shortcuts = []
+    view.assign_likely = lambda n: shortcuts.append(n)        # the view's own "1" key
+    left_open = []
+
+    def press_1():
+        menu = QApplication.activePopupWidget()
+        assign = next(a for a in menu.actions() if a.text() == "Assign to")
+        menu.setActiveAction(assign)
+        QTest.keyClick(menu, Qt.Key_Right)
+        QTest.keyClick(QApplication.activePopupWidget(), Qt.Key_1)
+        QTest.qWait(50)
+        left_open.append(QApplication.activePopupWidget())
+        while QApplication.activePopupWidget() is not None:
+            QApplication.activePopupWidget().close()
+
+    QTimer.singleShot(100, press_1)
+    view.context_menu(t, view.sheet.mapToGlobal(QPoint(10, 10)))
+    assert shortcuts == [] and left_open == [None]
+    assert [(e.kind, e.slot) for e in view.data.edits_of(t)] == [("assign", likely[0])]
+    QTest.qWait(10)
+    assert len(view.findChildren(QMenu)) == menus             # the menu is not kept

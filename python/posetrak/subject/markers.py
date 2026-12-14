@@ -24,7 +24,8 @@ fitted on the calibrated body, posed by the calibration pose of the trial (:mod:
    (:func:`posetrak.markers.calibrate.check_placements`, also run on the window fit). A flagged slot, and a
    slot of the catalog that was never found, is written at its catalog place and not measured, so the
    composed skeleton leaves it out until someone accepts or places it: a slot that took a neighbour's
-   marker would otherwise pull that marker's dots, and the neighbour's, onto the wrong place.
+   marker would otherwise pull that marker's dots, and the neighbour's, onto the wrong place. A slot a human
+   decision names keeps its fitted place whatever the reasons, which stay listed.
 
 What the proposals start from is the window fit, which saw the whole trial but no label, so the folds are
 independent of the decisions (as :mod:`posetrak.markers.scores` defines independence), not of the footage.
@@ -460,14 +461,16 @@ def previous_window_fit(conn: sqlite3.Connection, inputs: Inputs) -> tuple[str, 
 def guarded_rows(conn: sqlite3.Connection, trial: Trial, result: fit.Result,
                  decided: frozenset = frozenset()) -> tuple[list[placements.Row], dict]:
     """The rows of the refitted set: the refit's rows (:func:`posetrak.markers.fit.rows_after`) with the
-    catalog's marker types, each slot :func:`check_placements` flags kept at its catalog place, and every
+    catalog's marker types, each slot :func:`check_placements` flags (other than for review only,
+    :data:`posetrak.markers.calibrate.REVIEW_ONLY`) kept at its catalog place, and every
     catalog slot without a row added at its catalog place.
 
     A slot the window fit did not place (its row is at the catalog place) learns from the sure proposals
     made at that place. Where those give it no moment seen by two cameras (a ``rays`` fit) and no human
     decision names it, it is flagged ``seen_little``: a few stray dots near the catalog place of a marker
     that is not worn fit that way, and so does a worn one the window fit lost, which one decision in the
-    dot view brings back.
+    dot view brings back. A slot a human decision names keeps its fitted place for any reason; its reasons
+    are still returned.
 
     Args:
         conn: The session.
@@ -476,7 +479,8 @@ def guarded_rows(conn: sqlite3.Connection, trial: Trial, result: fit.Result,
         decided: The slots a human decision assigns dots to.
 
     Returns:
-        The rows, and slot -> reasons (keys of :data:`REASONS`) for the slots put at their catalog place.
+        The rows, and slot -> reasons (keys of :data:`REASONS`) for the slots flagged: put at their catalog
+        place unless decided or flagged only for review.
     """
     catalog = {s.name: s for m in marker_modules(conn, trial.inputs.skeleton_id) for s in m.slots}
     rows = [r if r.marker_type is not None or r.marker_name not in catalog
@@ -488,7 +492,7 @@ def guarded_rows(conn: sqlite3.Connection, trial: Trial, result: fit.Result,
         window = trial.rows.get(name)
         if placed.method == "rays" and (window is None or window.source == "nominal") and name not in decided:
             flagged.setdefault(name, []).append("seen_little")
-    rows = keep_at_prior(ctx, rows, flagged, catalog)
+    rows = keep_at_prior(ctx, rows, {n: v for n, v in flagged.items() if n not in decided}, catalog)
     listed = {r.marker_name for r in rows}
     unseen = [s for name, s in catalog.items()
               if name not in listed and s.along is not None and s.parent_joint in ctx.rest_bones]

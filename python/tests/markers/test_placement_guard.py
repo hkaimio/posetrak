@@ -96,6 +96,30 @@ def test_of_two_mirror_slots_far_apart_the_side_seen_less_is_flagged():
     assert calibrate.check_placements(CTX, [sane, level], SLOTS) == {}
 
 
+def test_a_mirror_gap_between_two_well_seen_slots_is_listed_for_review_and_both_keep_their_places():
+    """A skeleton 6 cm beside the dots puts each ankle ball 6 cm further out on one side and nearer on the
+    other: 12 cm from its mirror, with both sides seen in many windows."""
+    left = replace(fitted("ankle_lat_L", "shin.L", [-0.08, 0.0, 0.07], samples=21000), n_windows=40)
+    right = replace(fitted("ankle_lat_R", "shin.R", [0.20, 0.0, 0.07], samples=18000), n_windows=38)
+    flags = calibrate.check_placements(CTX, [left, right], SLOTS)
+    assert flags == {"ankle_lat_R": ["mirror_seen"]}
+    assert calibrate.keep_at_prior(CTX, [left, right], flags, SLOTS) == [left, right]
+    refit = replace(right, n_windows=None, n_cameras=6)                    # a refit row counts cameras
+    assert calibrate.check_placements(CTX, [left, refit], SLOTS) == {"ankle_lat_R": ["mirror_seen"]}
+    few = replace(right, n_samples=900)                                    # not well seen: put back
+    flags = calibrate.check_placements(CTX, [left, few], SLOTS)
+    assert flags == {"ankle_lat_R": ["mirror"]}
+    assert calibrate.keep_at_prior(CTX, [left, few], flags, SLOTS)[1].source == "nominal"
+
+
+def test_a_well_seen_slot_down_its_bone_is_still_put_back():
+    left = replace(fitted("ankle_lat_L", "shin.L", [-0.14, 0.0, 0.07], samples=30000), n_windows=40)
+    down = replace(fitted("ankle_lat_R", "shin.R", [0.14, 0.0, -0.10], samples=20000), n_windows=30)
+    flags = calibrate.check_placements(CTX, [left, down], SLOTS)
+    assert flags == {"ankle_lat_R": ["beyond_bone", "mirror_seen"]}
+    assert calibrate.keep_at_prior(CTX, [left, down], flags, SLOTS)[1].source == "nominal"
+
+
 def test_locked_imported_and_nominal_rows_are_not_judged():
     rows = [Row("elbow_lat_R", "forearm.R", at("forearm.R", ELBOW_BALL), source="imported"),
             Row("upper_arm_lat_R", "upper_arm.R", at("upper_arm.R", ELBOW_BALL), source="fitted", locked=True)]
@@ -154,3 +178,26 @@ def test_a_slot_the_window_fit_could_not_place_and_the_refit_saw_in_one_camera_a
     assert {"ankle_lat_R", "ankle_lat_L"} <= {n for n, r in by_name.items() if r.source == "nominal"}  # never seen
     rows, flagged = markers.guarded_rows(None, trial, result, frozenset({"upper_arm_lat_R"}))
     assert flagged == {} and {r.marker_name: r for r in rows}["upper_arm_lat_R"].fit_method == "rays"
+
+
+def test_a_human_decision_keeps_the_fitted_place_of_a_slot_flagged_for_any_reason(monkeypatch):
+    """The upper-arm slot refitted onto the elbow ball is put back, unless a decision names it."""
+    from posetrak.markers.catalog import MarkerModule
+    from posetrak.subject import markers
+
+    monkeypatch.setattr(markers, "marker_modules", lambda conn, skeleton: [MarkerModule("m", tuple(SLOTS.values()))])
+    monkeypatch.setattr(markers, "rest_context", lambda pose: CTX)
+    window = {"upper_arm_lat_R": fitted("upper_arm_lat_R", "upper_arm.R", [0.35, 0.0, 1.27]),
+              "elbow_lat_R": fitted("elbow_lat_R", "forearm.R", ELBOW_BALL)}
+    on_ball = SlotPlacement("upper_arm_lat_R", "upper_arm.R", np.array(at("upper_arm.R", np.add(ELBOW_BALL, [0, 0, 0.02]))), None)
+    elbow = SlotPlacement("elbow_lat_R", "forearm.R", np.array(at("forearm.R", ELBOW_BALL)), None)
+    result = fit.Result({"upper_arm_lat_R": fit.Placed(on_ball, "median", 3000, 30, 6),
+                         "elbow_lat_R": fit.Placed(elbow, "median", 900, 40, 6)}, {}, [], [])
+    trial = SimpleNamespace(inputs=SimpleNamespace(skeleton_id="s"), rows=window,
+                            refitter=SimpleNamespace(names=list(SLOTS), pose=None))
+    rows, flagged = markers.guarded_rows(None, trial, result)
+    assert flagged == {"upper_arm_lat_R": ["on_neighbour"]}
+    assert {r.marker_name: r for r in rows}["upper_arm_lat_R"].source == "nominal"
+    rows, flagged = markers.guarded_rows(None, trial, result, frozenset({"upper_arm_lat_R"}))
+    assert flagged == {"upper_arm_lat_R": ["on_neighbour"]}                # still listed
+    assert {r.marker_name: r for r in rows}["upper_arm_lat_R"].fit_method == "median"

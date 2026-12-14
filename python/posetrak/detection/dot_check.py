@@ -234,7 +234,8 @@ def _nearest_candidate(candidates, point, radius):
 def _passes(img, background, args, point, radius) -> list[dict]:
     """The single settings under which the detector accepts a candidate at *point*: for each setting
     the value nearest the current one. If none does, a lower threshold together with one other change:
-    the veto only on unchanged background, or a smaller minimum area."""
+    the veto only on unchanged background, or a smaller minimum area. A larger maximum area is tried
+    only on its own."""
     # A crop wide enough that a blob it cuts is longer than any dot; the same detector on less picture.
     half = 160
     x0, y0 = max(0, int(point[0]) - half), max(0, int(point[1]) - half)
@@ -248,6 +249,7 @@ def _passes(img, background, args, point, radius) -> list[dict]:
     thresholds = range(args["threshold"] - 5, max(1, round(args["threshold"] * 0.4)) - 1, -5)
     ladders = {"threshold": thresholds,
                "min_area": [a for a in (3.0, 2.0, 1.0) if a < args["min_area"]]}
+    ladders["max_area"] = [a for a in (600.0, 800.0, 1000.0, 1500.0, 2000.0) if a > args["max_area"]]
     if background is not None and args["background_mode"] == "blacklist":
         ladders["blacklist_frac"] = [f for f in (0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05) if f > args["blacklist_frac"]]
         if not args["blacklist_unchanged"]:
@@ -412,7 +414,7 @@ _REASON_TEXT = {
     "detected": "detected",
     "below_threshold": "no pixel above the threshold {threshold}",
     "too_small": "blob under the minimum area {min_area}",
-    "too_large": "blob over the maximum area",
+    "too_large": "blob over the maximum area {max_area}",
     "shape": "blob is neither a round dot nor a blur streak",
     "saturation": "blob is too saturated for --dot-max-saturation {max_saturation}",
     "background": "vetoed: the background is bright there (--dot-blacklist-frac {blacklist_frac})",
@@ -463,7 +465,7 @@ _WHY_SHORT = {
     "too_small": "too small", "too_large": "too large", "shape": "not round, not a streak",
     "saturation": "too coloured", "background": "background bright",
 }
-_PASS_NAME = {"threshold": "", "min_area": "min size ", "blacklist_frac": "veto ", "max_saturation": "saturation ",
+_PASS_NAME = {"threshold": "", "min_area": "min size ", "max_area": "max size ", "blacklist_frac": "veto ", "max_saturation": "saturation ",
               "blacklist_unchanged": "veto on changes only"}
 
 
@@ -491,7 +493,8 @@ def why_line(result: dict) -> tuple[str, str]:
         shape = "round" if blob["compactness"] >= 0.7 else "elongated"
         line = f"candidate · {width:.1f} px wide, {shape}"
     elif reason in _WHY_SHORT:
-        setting = {"too_small": f" (min {args['min_area']:g})", "background": f" (veto {args['blacklist_frac']:.2f})",
+        setting = {"too_small": f" (min {args['min_area']:g})", "too_large": f" (max {args['max_area']:g})",
+                   "background": f" (veto {args['blacklist_frac']:.2f})",
                    "saturation": f" (max {args['max_saturation']:g})"}.get(reason, "")
         line = f"rejected: {_WHY_SHORT[reason]}{setting}{_passes_text(result['passes'])}"
     elif reason == "below_threshold":

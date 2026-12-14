@@ -57,6 +57,7 @@ _DOT_OPTIONS = (
     "dot_blacklist_frac", "dot_blacklist_frac_by_camera", "dot_blacklist_radius_px",
     "dot_max_saturation", "dot_max_saturation_by_camera", "dot_bg_sample_count",
     "dot_mask_segmentation", "dot_mask_margin_px", "dot_min_area", "dot_min_area_by_camera",
+    "dot_max_area", "dot_max_area_by_camera",
 )
 
 
@@ -77,6 +78,11 @@ _DOT_SETTING_OPTIONS = (
                        "pixels has no area and is never accepted."),
     click.option("--dot-min-area-by-camera", multiple=True, metavar="LABEL=AREA",
                   help="Per-camera --dot-min-area; a camera may render a small dot as only a few pixels."),
+    click.option("--dot-max-area", type=click.FloatRange(min=0.0), default=400.0, show_default=True,
+                  help="Largest round blob, as contour area in pixels, that is accepted; also bounds the "
+                       "width of a motion-blur streak."),
+    click.option("--dot-max-area-by-camera", multiple=True, metavar="LABEL=AREA",
+                  help="Per-camera --dot-max-area; a dot near a camera covers many pixels."),
     click.option("--dot-threshold-by-camera", multiple=True, metavar="LABEL=THRESHOLD",
                   help="Per-camera --dot-threshold; cameras differ in the peak brightness of a real marker."),
     click.option("--dot-background-mode", type=click.Choice(["subtract", "blacklist"]), default="subtract",

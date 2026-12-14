@@ -50,6 +50,7 @@ BACKGROUNDS = (
 FIELDS = (
     ("Threshold", "dot_threshold", int, True, 1, 255, 0, "", "Pixels at least this bright can belong to a dot."),
     ("Min. size", "dot_min_area", float, True, 0.0, 10_000.0, 1, " px²", "Smallest accepted blob area."),
+    ("Max. size", "dot_max_area", float, True, 1.0, 100_000.0, 0, " px²", "Largest accepted blob area."),
     ("Veto", "dot_blacklist_frac", float, True, 0.0, 1.0, 2, "", "How loosely a bright background vetoes a dot; higher vetoes fewer."),
     ("Saturation", "dot_max_saturation", float, True, 0.0, 255.0, 0, "", "Highest colour saturation of a dot; 255 is off."),
     ("Veto radius", "dot_blacklist_radius_px", int, False, 1, 100, 0, " px", "How far around a dot the background is compared."),
@@ -275,7 +276,7 @@ class DotDetectionWindow(ToolWindow):
         self.edit.currentIndexChanged.connect(self._edit_chosen)
         self.settings.addRow("Edit", self.edit)
         self.fields: dict[str, _Field] = {}
-        for spec in FIELDS[:4]:
+        for spec in FIELDS[:5]:
             self._add_field(spec)
         self.add_group("Background")
         self.background = QComboBox()
@@ -285,7 +286,7 @@ class DotDetectionWindow(ToolWindow):
         self.background.setCurrentIndex(1)
         self.background.currentIndexChanged.connect(self._background_changed)
         self.settings.addRow("Background", self.background)
-        for spec in FIELDS[4:6]:
+        for spec in FIELDS[5:7]:
             self._add_field(spec)
         self.mask = QComboBox()
         self.mask.addItem("none", None)
@@ -295,7 +296,7 @@ class DotDetectionWindow(ToolWindow):
         self.mask.setToolTip("Samples for the background are taken only where no subject is masked.")
         self.mask.currentIndexChanged.connect(self._background_changed)
         self.settings.addRow("Mask", self.mask)
-        self._add_field(FIELDS[6])
+        self._add_field(FIELDS[7])
         self.add_group("Cameras")
         self.use = {}
         holder = QWidget()

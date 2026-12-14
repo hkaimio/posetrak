@@ -385,6 +385,22 @@ def test_explain_names_the_setting_that_lets_a_dot_pass(draw, reason, setting) -
     assert detect_blobs(frame, **{**args, **change})
 
 
+def test_max_area_bounds_a_round_dot_and_can_differ_per_camera() -> None:
+    frame = _blank_frame()
+    _draw_dot(frame, 100, 100, radius=14)   # about 600 px²
+    record = {"cameras": ["a", "b"], "threshold": 235, "threshold_by_camera": {}, "background_mode": "subtract",
+              "blacklist_frac": 0.7, "blacklist_frac_by_camera": {}, "blacklist_radius_px": 6,
+              "max_saturation": 255.0, "max_saturation_by_camera": {}, "bg_subtract": False, "bg_sample_count": 40}
+
+    old = DotDetectionConfig.from_record(record)   # a record without max_area
+    assert old.max_area == 400.0
+    assert detect_blobs(frame, **old.detect_args("a")) == []
+    assert len(detect_blobs(frame, **{**old.detect_args("a"), "max_area": 1000.0})) == 1
+    config = DotDetectionConfig.from_record({**record, "max_area_by_camera": {"b": 1000.0}})
+    assert detect_blobs(frame, **config.detect_args("a")) == []
+    assert len(detect_blobs(frame, **config.detect_args("b"))) == 1
+
+
 def test_a_recorded_run_without_the_veto_setting_used_the_pixel_veto() -> None:
     record = {"cameras": ["c"], "threshold": 235, "threshold_by_camera": {}, "background_mode": "blacklist",
               "blacklist_frac": 0.7, "blacklist_frac_by_camera": {}, "blacklist_radius_px": 6,

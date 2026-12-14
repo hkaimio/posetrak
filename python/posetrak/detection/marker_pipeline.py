@@ -159,6 +159,8 @@ class DotDetectionConfig:
     min_area_by_camera: dict[str, float] = field(default_factory=dict)
     # 'blacklist' mode vetoes only where the bright background is still bright in the frame
     blacklist_unchanged: bool = True
+    max_area: float = 400.0
+    max_area_by_camera: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def from_record(cls, record: dict) -> "DotDetectionConfig":
@@ -178,6 +180,7 @@ class DotDetectionConfig:
         return {
             "threshold": self.threshold_by_camera.get(camera_id, self.threshold),
             "min_area": self.min_area_by_camera.get(camera_id, self.min_area),
+            "max_area": self.max_area_by_camera.get(camera_id, self.max_area),
             "background_mode": self.background_mode,
             "blacklist_frac": self.blacklist_frac_by_camera.get(camera_id, self.blacklist_frac),
             "blacklist_radius_px": self.blacklist_radius_px,
@@ -461,6 +464,8 @@ class MarkerDetectionPipeline:
         dot_mask_margin_px: float = 40.0,
         dot_min_area: float = 4.0,
         dot_min_area_by_camera: dict[str, float] | None = None,
+        dot_max_area: float = 400.0,
+        dot_max_area_by_camera: dict[str, float] | None = None,
     ) -> None:
         """See the class docstring for the two ways to drive this pipeline.
 
@@ -502,6 +507,10 @@ class MarkerDetectionPipeline:
             The smallest blob, as contour area in pixels, that is accepted, with
             per-camera overrides: a camera may render a small dot as only a few
             pixels above the threshold.
+        dot_max_area, dot_max_area_by_camera:
+            The largest round blob, as contour area in pixels, that is accepted, with
+            per-camera overrides: a ball near a camera covers several hundred pixels.
+            It also bounds the width of an accepted motion-blur streak.
         dot_threshold_by_camera, dot_background_mode, dot_blacklist_frac,
         dot_blacklist_radius_px:
             'subtract' (the default) has a failure mode on person-worn
@@ -601,6 +610,8 @@ class MarkerDetectionPipeline:
         self._dot_bg_sample_count = dot_bg_sample_count
         self._dot_min_area = dot_min_area
         self._dot_min_area_by_camera = dot_min_area_by_camera or {}
+        self._dot_max_area = dot_max_area
+        self._dot_max_area_by_camera = dot_max_area_by_camera or {}
         self._dot_mask_seg_run = dot_mask_seg_run
         self._dot_mask_margin_px = dot_mask_margin_px
         self._dot_mask_revision = None
@@ -820,6 +831,8 @@ class MarkerDetectionPipeline:
             mask_margin_px=self._dot_mask_margin_px,
             min_area=self._dot_min_area,
             min_area_by_camera=self._dot_min_area_by_camera,
+            max_area=self._dot_max_area,
+            max_area_by_camera=self._dot_max_area_by_camera,
         )
 
     def _detector_spec(self) -> _DetectorSpec | None:
@@ -977,6 +990,8 @@ def load_pipeline_for_capture_object(
     dot_mask_margin_px: float = 40.0,
     dot_min_area: float = 4.0,
     dot_min_area_by_camera: dict[str, float] | None = None,
+    dot_max_area: float = 400.0,
+    dot_max_area_by_camera: dict[str, float] | None = None,
 ) -> MarkerDetectionPipeline:
     """Build a ``MarkerDetectionPipeline`` for an existing ``capture_objects``
     row -- resolves its marker body definition, loads the resolved rig
@@ -988,7 +1003,7 @@ def load_pipeline_for_capture_object(
     dot_threshold_by_camera, dot_background_mode, dot_blacklist_frac,
     dot_blacklist_frac_by_camera, dot_blacklist_radius_px, dot_max_saturation,
     dot_max_saturation_by_camera, dot_bg_sample_count, dot_min_area,
-    dot_min_area_by_camera, detect_coded:
+    dot_min_area_by_camera, dot_max_area, dot_max_area_by_camera, detect_coded:
         forwarded to ``MarkerDetectionPipeline`` unchanged -- see its own
         docstring. The GUI's run-detection dialog does not yet expose a way
         to set any of these (no UI wiring exists for it yet); a caller
@@ -1047,4 +1062,6 @@ def load_pipeline_for_capture_object(
         dot_mask_margin_px=dot_mask_margin_px,
         dot_min_area=dot_min_area,
         dot_min_area_by_camera=dot_min_area_by_camera,
+        dot_max_area=dot_max_area,
+        dot_max_area_by_camera=dot_max_area_by_camera,
     )

@@ -1246,8 +1246,8 @@ class DotView(QWidget):
                 ("Shift+Left", lambda: self.step(-STEP_FRAMES_SHIFT)), ("Shift+Right", lambda: self.step(STEP_FRAMES_SHIFT)),
                 ("Return", self.toggle_play_on)]
         keys += [(str(n), lambda n=n: self.assign_likely(n)) for n in range(1, 9)]
-        for key, fn in keys:
-            QShortcut(QKeySequence(key), self, activated=fn, context=Qt.WidgetWithChildrenShortcut)
+        self.shortcuts = [QShortcut(QKeySequence(key), self, activated=fn, context=Qt.WidgetWithChildrenShortcut)
+                          for key, fn in keys]
         self.sheet_window: SheetWindow | None = None
         self._holders: list[QWidget] = []
         self.sheet.show_empties = self.frame.show_empties = self.empties_box.isChecked()
@@ -1835,10 +1835,33 @@ class DotView(QWidget):
                      f"{100 * c.distance_m:.0f} cm from {c.slot}     right-click to assign them together")
         return text
 
+    def run_menu(self, menu: QMenu, pos):
+        """Show one of the view's menus at *pos* until it closes, with the view's keys off meanwhile.
+
+        While a menu is open, Qt keeps the keyboard focus on the view's widget it was opened from, so the
+        view's shortcuts (the digits, Space, Delete...) would act on the selection behind the menu and leave
+        the menu open over a changed review, instead of choosing the menu's entry. The menus are made
+        without a parent so that each is freed when its caller returns, not kept until the view goes.
+
+        Args:
+            menu: The menu to show.
+            pos: Where, in global coordinates.
+
+        Returns:
+            The action chosen, or None.
+        """
+        for shortcut in self.shortcuts:
+            shortcut.setEnabled(False)
+        try:
+            return menu.exec(pos)
+        finally:
+            for shortcut in self.shortcuts:
+                shortcut.setEnabled(True)
+
     def section_menu(self, title: str, pos) -> None:
         if title != FAR:
             return
-        menu = QMenu(self)
+        menu = QMenu()                          # freed on return; see run_menu
         scopes = [("of this camera", None)] + [(f"of this camera in range {r.name}", r)
                                                for r in self.data.ranges if r.role == "learn"]
         for text, span in scopes:
@@ -1846,7 +1869,7 @@ class DotView(QWidget):
             action = menu.addAction(f"Mark all {n} {text} as not a subject's marker",
                                     lambda span=span: self.mark_far(span))
             action.setEnabled(n > 0)
-        menu.exec(pos)
+        self.run_menu(menu, pos)
 
     def mark_far(self, span: Range | None = None) -> None:
         marked, left = self.data.mark_far(self.camera, span)
@@ -2143,13 +2166,13 @@ class DotView(QWidget):
 
     def range_dragged(self, t0: float, t1: float, pos) -> None:
         self.last_range = (t0, t1)
-        menu = QMenu(self)
+        menu = QMenu()                          # freed on return; see run_menu
         roles = {menu.addAction(f"New {role} range, {t0:g}-{t1:g} s"): role for role in RANGE_COLOURS}
         menu.addSeparator()
         detect = menu.addAction(f"Detect dots in {t0:g}-{t1:g} s…")
         calibrate = menu.addAction(f"Calibrate markers in {t0:g}-{t1:g} s…")
         mask = menu.addAction(f"Mask from the tracked pose in {t0:g}-{t1:g} s…")
-        chosen = menu.exec(pos)
+        chosen = self.run_menu(menu, pos)
         if chosen is detect:
             self.detect_dots((t0, t1))
             return
@@ -2192,11 +2215,11 @@ class DotView(QWidget):
         self.reject_marked()
 
     def range_menu(self, r: Range, pos) -> None:
-        menu = QMenu(self)
+        menu = QMenu()                          # freed on return; see run_menu
         if r.role == "learn":
             self.rest_menu(menu, r)
         delete = menu.addAction(f"Delete range {r.name} ({r.role}); decisions stay")
-        if menu.exec(pos) is delete:
+        if self.run_menu(menu, pos) is delete:
             self.data.remove_range(r.id)
             self._changed()
 
@@ -2410,7 +2433,7 @@ class DotView(QWidget):
         part = self.sheet.chosen_part()
         current = self._slot_in(t, part)
         split_apart = len(self.data.parts_of(t)) > 1
-        menu = QMenu(self)
+        menu = QMenu()                          # freed on return; see run_menu
 
         def act(to: QMenu, text: str, fn) -> None:
             to.addAction(text, lambda: (fn(), self._changed()))
@@ -2454,7 +2477,7 @@ class DotView(QWidget):
             act(menu, "Clear my edits on this part", lambda: self.data.clear(t, part))
         if any(e.kind != "split" for e in self.data.edits_of(t)):
             act(menu, "Clear my edits on all parts" if split_apart else "Clear my edits", lambda: self.data.clear(t))
-        menu.exec(pos)
+        self.run_menu(menu, pos)
 
 
 

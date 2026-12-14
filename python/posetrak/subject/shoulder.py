@@ -12,11 +12,14 @@ forward and up, from the ``LeftShoulder``/``RightShoulder`` and ``Spine2``/``Nec
 * **Chain** (:func:`fit_chain`), over every frame. The clavicle root is fixed in the thorax frame at the
   ``LeftShoulder`` keypoint's median there (the keypoint sits on the clavicle within 4 cm of its root),
   the shoulder joint ``S`` on a sphere of radius ``clavicle`` about it, its direction free per frame.
-  The upper arm runs from ``S`` to the elbow joint, which is the ``LeftForeArm`` keypoint moved
-  ``ELBOW_KEYPOINT_OFFSET_M`` along the forearm (keypoint toward ``LeftHand``); its length is one value
-  per side. The ``LeftArm`` keypoint is ``S`` plus ``arm_keypoint`` along the upper arm. Left free,
-  the clavicle root and length trade against the noise of the keypoints (10-15 mm) and run off to an
-  unbounded clavicle, so the root is pinned and only the length is fitted.
+  The upper arm runs from ``S`` to the elbow joint; its length is one value per side. The ``LeftArm``
+  keypoint is ``S`` plus ``arm_keypoint`` along the upper arm. The elbow joint is the ``LeftForeArm``
+  keypoint moved back by ``elbow_keypoint`` along the forearm (keypoint toward ``LeftHand``), also one
+  value per side: the distance from ``S`` to the elbow keypoint changes with the elbow's bend unless the
+  offset is right, so it is fitted when the trial bends the elbow over ``ELBOW_MIN_BEND_RANGE_DEG``
+  (p10 to p90), and is the default skeletons' nominal offset otherwise. Left free, the clavicle root
+  and length trade against the noise of the keypoints (10-15 mm) and run off to an unbounded clavicle,
+  so the root is pinned and only the length is fitted.
 * **Restricted** (:func:`fit_fixed`), the cross-check: ``S`` fixed in the thorax frame, over the frames
   where the shoulder stays roughly still (:func:`still_frames`: upper arm below shoulder level and not
   far forward), repeated on sub-windows to show whether the centre drifts. The elbow keypoint alone,
@@ -24,6 +27,16 @@ forward and up, from the ``LeftShoulder``/``RightShoulder`` and ``Spine2``/``Nec
   on the same line makes it repeat to a few centimetres.
 
 The width is the median distance between the two sides' ``S`` over the still frames. Units are metres.
+
+The elbow keypoint's offset decides the upper arm and the forearm. On a trial with balls on both
+epicondyles and both styloids, the SOMA-77 elbow keypoint sat 1.3-2.0 cm distal of the epicondyles'
+midpoint (the elbow joint centre), the fit put it 0.7-1.4 cm distal, and the default skeletons have it
+2.3 cm proximal. The upper arm to the balls' elbow centre was 28-29 cm, against 29 cm from this fit and
+31.5 cm with the nominal elbow offset; the forearm between the balls' centres 26.7-28.7 cm, against
+27.7 cm with the fitted offset and 24.5 cm with the nominal one.
+
+Without swings of the upper arm (its elevation from straight down over ``MIN_ARM_SWING_DEG``, p10 to
+p90), ``S`` slides along the arm against ``arm_keypoint`` and there is no fit.
 """
 
 from __future__ import annotations
@@ -37,6 +50,8 @@ from scipy.sparse import lil_matrix
 KEYPOINTS = ("Chest", "Spine2", "Neck1", "LeftShoulder", "RightShoulder", "LeftArm", "RightArm",
              "LeftForeArm", "RightForeArm", "LeftHand", "RightHand")
 ELBOW_KEYPOINT_OFFSET_M = 0.0229  # elbow keypoint to elbow joint along the forearm (default skeletons)
+ELBOW_MIN_BEND_RANGE_DEG = 40.0   # elbow bend p10 to p90 at which the elbow keypoint's offset is fitted
+MIN_ARM_SWING_DEG = 45.0          # upper arm elevation p10 to p90 without which there is no fit
 STILL_MAX_ELEVATION_DEG = 80.0    # upper arm from straight down
 STILL_MAX_FORWARD = 0.3           # forward component of the upper arm's unit direction
 STEP = 4                          # every STEP-th frame of the trial enters the chain fit
@@ -58,9 +73,33 @@ def _unit(v: np.ndarray) -> np.ndarray:
     return v / np.linalg.norm(v, axis=-1, keepdims=True)
 
 
-def elbow_joints(E: np.ndarray, W: np.ndarray) -> np.ndarray:
-    """The elbow joint from the elbow and wrist keypoints (see the module doc)."""
-    return E + ELBOW_KEYPOINT_OFFSET_M * _unit(W - E)
+def elbow_joints(E: np.ndarray, W: np.ndarray, elbow_keypoint: float = -ELBOW_KEYPOINT_OFFSET_M) -> np.ndarray:
+    """The elbow joint from the elbow and wrist keypoints.
+
+    Args:
+        E: (T, 3) elbow keypoints.
+        W: (T, 3) wrist keypoints.
+        elbow_keypoint: The elbow keypoint's place along the forearm from the joint, m, positive toward
+            the wrist; default the default skeletons' nominal offset.
+
+    Returns:
+        (T, 3) elbow joints.
+    """
+    return E - elbow_keypoint * _unit(W - E)
+
+
+def _bend_range(A: np.ndarray, E: np.ndarray, W: np.ndarray) -> float:
+    """p10 to p90 of the elbow's bend (degrees from straight) over the frames where all three are seen."""
+    ok = np.isfinite(A).all(1) & np.isfinite(E).all(1) & np.isfinite(W).all(1)
+    bend = np.degrees(np.arccos(np.clip((_unit(E[ok] - A[ok]) * _unit(W[ok] - E[ok])).sum(1), -1, 1)))
+    return float(np.ptp(np.percentile(bend, [10, 90]))) if ok.any() else 0.0
+
+
+def _swing_range(A: np.ndarray, E: np.ndarray) -> float:
+    """p10 to p90 of the upper arm's elevation from straight down (degrees), thorax frame."""
+    ok = np.isfinite(A).all(1) & np.isfinite(E).all(1)
+    elevation = np.degrees(np.arccos(np.clip(-_unit(E[ok] - A[ok])[:, 2], -1, 1)))
+    return float(np.ptp(np.percentile(elevation, [10, 90]))) if ok.any() else 0.0
 
 
 def still_frames(A: np.ndarray, E: np.ndarray) -> np.ndarray:
@@ -70,36 +109,55 @@ def still_frames(A: np.ndarray, E: np.ndarray) -> np.ndarray:
     return (elevation < STILL_MAX_ELEVATION_DEG) & (d[:, 1] < STILL_MAX_FORWARD)
 
 
-def fit_chain(A: np.ndarray, J: np.ndarray, root: np.ndarray, side: float, step: int = STEP) -> dict:
-    """Chain fit of one side in the thorax frame. *A* arm keypoints, *J* elbow joints (T, 3), *root* the
-    clavicle root, *side* +1 left, -1 right. Returns clavicle, arm_keypoint, upper_arm (m), the frames
-    used and S (n, 3) at them, and the median residual of the arm keypoint."""
-    idx = np.flatnonzero(np.isfinite(A).all(1) & np.isfinite(J).all(1))[::step]
-    A, J = A[idx], J[idx]
+def fit_chain(A: np.ndarray, E: np.ndarray, W: np.ndarray, root: np.ndarray, side: float, step: int = STEP,
+              free_elbow: bool = True) -> dict:
+    """Chain fit of one side in the thorax frame (see the module doc).
+
+    Args:
+        A: (T, 3) arm keypoints.
+        E: (T, 3) elbow keypoints.
+        W: (T, 3) wrist keypoints.
+        root: The clavicle root.
+        side: +1 left, -1 right.
+        step: Every step-th usable frame enters the fit.
+        free_elbow: Fit the elbow keypoint's offset; else keep the nominal one.
+
+    Returns:
+        clavicle, arm_keypoint, elbow_keypoint, upper_arm (m), the frames used and S (n, 3) at them, and
+        the median residual of the arm keypoint.
+    """
+    idx = np.flatnonzero(np.isfinite(A).all(1) & np.isfinite(E).all(1) & np.isfinite(W).all(1))[::step]
+    A, E, f = A[idx], E[idx], _unit(W[idx] - E[idx])
     n = len(idx)
     u0, fwd, up = np.array([side, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
 
     def shoulder(x):
-        ab = x[3:].reshape(n, 2)
+        ab = x[4:].reshape(n, 2)
         return root + x[0] * _unit(u0 + ab[:, :1] * fwd + ab[:, 1:] * up)
+
+    def elbow(x):
+        return x[3] if free_elbow else -ELBOW_KEYPOINT_OFFSET_M
 
     def residual(x):
         S = shoulder(x)
-        v = J - S
+        v = E - elbow(x) * f - S
         dist = np.linalg.norm(v, axis=1)
         return np.concatenate([(A - S - x[1] * v / dist[:, None]).ravel(), dist - x[2]])
 
-    sparsity = lil_matrix((4 * n, 3 + 2 * n), dtype=int)
-    sparsity[:, :3] = 1
+    sparsity = lil_matrix((4 * n, 4 + 2 * n), dtype=int)
+    sparsity[:, :4] = 1
     for i in range(n):
-        sparsity[3 * i:3 * i + 3, 3 + 2 * i:5 + 2 * i] = 1
-        sparsity[3 * n + i, 3 + 2 * i:5 + 2 * i] = 1
-    x0 = np.concatenate([[0.12, 0.0, float(np.median(np.linalg.norm(J - A, axis=1)))], np.zeros(2 * n)])
+        sparsity[3 * i:3 * i + 3, 4 + 2 * i:6 + 2 * i] = 1
+        sparsity[3 * n + i, 4 + 2 * i:6 + 2 * i] = 1
+    x0 = np.concatenate([[0.12, 0.0, float(np.median(np.linalg.norm(E - A, axis=1))), -ELBOW_KEYPOINT_OFFSET_M],
+                         np.zeros(2 * n)])
+    if not free_elbow:
+        sparsity[:, 3] = 0
     fit = least_squares(residual, x0, jac_sparsity=sparsity, loss="soft_l1", f_scale=LOSS_SCALE_M,
                         x_scale="jac", max_nfev=100)
     r = residual(fit.x)
-    return {"clavicle": float(fit.x[0]), "arm_keypoint": float(fit.x[1]), "upper_arm": float(fit.x[2]),
-            "frames": idx, "S": shoulder(fit.x),
+    return {"clavicle": float(fit.x[0]), "arm_keypoint": float(fit.x[1]), "elbow_keypoint": float(elbow(fit.x)),
+            "upper_arm": float(fit.x[2]), "frames": idx, "S": shoulder(fit.x),
             "residual": float(np.median(np.linalg.norm(r[:3 * n].reshape(n, 3), axis=1)))}
 
 
@@ -117,7 +175,8 @@ def fit_fixed(A: np.ndarray, J: np.ndarray) -> np.ndarray:
 @dataclass
 class ShoulderFit:
     """Both fits. Per side (``L``, ``R``) the chain fit's clavicle (root to shoulder joint), arm keypoint
-    offset along the upper arm (positive toward the elbow) and upper arm length, in m."""
+    offset along the upper arm (positive toward the elbow), elbow keypoint offset along the forearm from
+    the elbow joint (positive toward the wrist) and upper arm length, in m."""
 
     width: float                     # chain fit, median over the still frames
     sides: dict[str, dict]
@@ -137,29 +196,43 @@ class ShoulderFit:
 
 
 def fit_shoulders(points: dict[str, np.ndarray], times: np.ndarray) -> ShoulderFit | None:
-    """*points*: keypoint name -> (T, 3) world positions on the trial's grid *times*; None without the
-    keypoints of :data:`KEYPOINTS` or without still frames."""
+    """Both fits over a calibration trial.
+
+    Args:
+        points: Keypoint name -> (T, 3) world positions on the trial's grid.
+        times: (T,) the grid, s.
+
+    Returns:
+        The fit; None without the keypoints of :data:`KEYPOINTS`, without swings of both upper arms
+        (:data:`MIN_ARM_SWING_DEG`) or without still frames.
+    """
     if any(n not in points for n in KEYPOINTS):
         return None
     origin, B = thorax_frames(points)
     P = {n: np.einsum("tij,tj->ti", B, points[n] - origin) for n in KEYPOINTS}
-    arms = {s: (P[f"{side}Arm"], elbow_joints(P[f"{side}ForeArm"], P[f"{side}Hand"]), P[f"{side}Shoulder"])
-            for s, side in (("L", "Left"), ("R", "Right"))}
+    sides = {s: (P[f"{side}Arm"], P[f"{side}ForeArm"], P[f"{side}Hand"], P[f"{side}Shoulder"])
+             for s, side in (("L", "Left"), ("R", "Right"))}
+    with np.errstate(invalid="ignore"):
+        if any(_swing_range(A, E) < MIN_ARM_SWING_DEG for A, E, _, _ in sides.values()):
+            return None
+        chains = {s: fit_chain(A, E, W, np.nanmedian(K, 0), 1.0 if s == "L" else -1.0,
+                               free_elbow=_bend_range(A, E, W) >= ELBOW_MIN_BEND_RANGE_DEG)
+                  for s, (A, E, W, K) in sides.items()}
+    arms = {s: (A, elbow_joints(E, W, chains[s]["elbow_keypoint"])) for s, (A, E, W, _) in sides.items()}
     still = np.ones(len(times), bool)
-    for A, J, _ in arms.values():
+    for A, J in arms.values():
         with np.errstate(invalid="ignore"):
             still &= still_frames(A, J) & np.isfinite(A).all(1) & np.isfinite(J).all(1)
     if still.sum() < 100:
         return None
 
-    chains = {s: fit_chain(A, J, np.nanmedian(K, 0), 1.0 if s == "L" else -1.0) for s, (A, J, K) in arms.items()}
     common = np.intersect1d(chains["L"]["frames"], chains["R"]["frames"])
     common = common[still[common]]
     S = {s: c["S"][np.searchsorted(c["frames"], common)] for s, c in chains.items()}
     width = float(np.median(np.linalg.norm(S["L"] - S["R"], axis=1)))
 
     def fixed(keep):
-        return {s: fit_fixed(A[keep], J[keep]) for s, (A, J, _) in arms.items()}
+        return {s: fit_fixed(A[keep], J[keep]) for s, (A, J) in arms.items()}
 
     whole = fixed(still)
     windows = []
@@ -169,6 +242,7 @@ def fit_shoulders(points: dict[str, np.ndarray], times: np.ndarray) -> ShoulderF
             w = fixed(keep)
             windows.append(float(np.linalg.norm(w["L"][:3] - w["R"][:3])))
     return ShoulderFit(
-        width, {s: {k: c[k] for k in ("clavicle", "arm_keypoint", "upper_arm", "residual")} for s, c in chains.items()},
+        width, {s: {k: c[k] for k in ("clavicle", "arm_keypoint", "elbow_keypoint", "upper_arm", "residual")}
+            for s, c in chains.items()},
         int(still.sum()), float(np.linalg.norm(whole["L"][:3] - whole["R"][:3])),
         {s: {"arm_keypoint": x[3], "upper_arm": x[4]} for s, x in whole.items()}, windows)

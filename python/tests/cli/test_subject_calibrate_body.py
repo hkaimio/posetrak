@@ -97,10 +97,8 @@ def test_calibrate_body_stores_a_skeleton_of_the_subject(tmp_path, cli_runner, r
     assert len(stored[0][5]) == 8 * 3 * 4 and len(stored[0][6]) == 8 * 4
     method = json.loads(db.execute("SELECT method_json FROM subject_calibrations WHERE id = ?",
                                    (out["calibration_id"],)).fetchone()[0])
+    # Arms that never swing give no functional fit: the default falls back to the keypoint centre.
     assert method["shoulder_centre"] == "keypoint"
-    # Arms held out to the side the whole trial: no still shoulder poses, so no functional fit.
-    res = cli_runner.invoke(main, [*args, "--dry-run", "--shoulder-centre", "functional"])
-    assert res.exit_code != 0 and "no functional shoulder fit" in res.output
 
     # The dimensions file: only an accepted body result, and its values are the skeleton's joint distances.
     export = ["--session", str(session), "--registry", str(registry_db_path), "subject", "export-dimensions"]

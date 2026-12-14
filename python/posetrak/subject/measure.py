@@ -139,7 +139,7 @@ class Measurement:
 
 
 def measure_body(conn: sqlite3.Connection, registry: sqlite3.Connection, subject: Subject,
-                 base: str | None = None, shoulder_centre: str = "keypoint") -> Measurement:
+                 base: str | None = None, shoulder_centre: str = "functional") -> Measurement:
     """Median dimensions and keypoint model.
 
     *base*: default the person's skeleton without its dot slots (marker calibration needs a slot-free

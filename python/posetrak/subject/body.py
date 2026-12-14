@@ -42,16 +42,33 @@ from posetrak.subject.triangulate import robust_triangulate
 
 N_BINS = 8
 # A dimension whose ratio to the reference skeleton's departs more than this from the other dimensions'
-# median ratio is flagged: one person's dimensions scale together far more closely than that.
-PROPORTION_LIMIT = 0.15
+# median ratio is flagged. A person's proportions differ from a default skeleton's by more than one scale:
+# with the functional shoulder centre, one person's shoulder width came out 14-19 % and torso 8-16 % under
+# the median ratio on two calibration trials (long arms, a narrow girdle against the default's 37.5 cm),
+# and 15 % flagged those and the 32 cm upper arms the nominal elbow offset gave. 20 % passes them and
+# still catches a dimension off by a fifth.
+PROPORTION_LIMIT = 0.20
 # Keypoints at the root of a limb. They ride the shoulder girdle more than the upper arm, so a nominal offset
 # along the bone, measured with the arms in one direction, points sideways in the rest pose and is added to
 # the body's width. The shoulder width takes them as the joint centre, and so does the written skeleton.
 # The limb lengths keep the nominal offset, which holds over the arm poses that dominate a trial.
 LIMB_ROOTS = ("LeftArm", "RightArm")
-# Where the shoulder joint centre comes from: "keypoint" takes the arm keypoints as the centre (above);
-# "functional" takes the chain fit of :mod:`posetrak.subject.shoulder` for the shoulder width, the upper
-# arm lengths and the arm keypoints' offsets along the upper arm. The fit is made and stored either way.
+# Elbow keypoints. Their offset along the forearm decides both the upper arm and the forearm, so the limb
+# lengths and the written skeleton take the same one: the nominal offset of the default skeleton, or the
+# chain fit's ("functional", below).
+ELBOW_KEYPOINTS = ("LeftForeArm", "RightForeArm")
+# Where the shoulder joint centre comes from. "functional" (the default) takes the chain fit of
+# :mod:`posetrak.subject.shoulder` for the shoulder width, the upper arm lengths, and the offsets of the arm
+# keypoints along the upper arm and of the elbow keypoints along the forearm; the forearms are converted
+# with those elbow offsets. "keypoint" takes the arm keypoints as the centre (LIMB_ROOTS) and the nominal
+# offsets; it is also used when the trial gives no fit. The nominal offsets put the elbow keypoint 2.3 cm
+# proximal of the joint and the arm keypoint 4.1 cm proximal of the shoulder joint, while the fit puts
+# both 1-3 cm distal; the nominal upper arms come out 2-3 cm short and the forearms 3 cm short (see the
+# shoulder module for the check against balls on the epicondyles and styloids). The width is the fit's
+# too, so that the upper arm starts where the skeleton's shoulder joint is. It is 1.5-2.5 cm narrower than
+# the keypoint width (the arm keypoints sit on the deltoid, lateral of the joint with the arms down, where
+# the keypoint width is widest), and repeated to 0.6 cm on two trials of one person against 1.3 cm for
+# the keypoint width.
 SHOULDER_CENTRES = ("keypoint", "functional")
 
 
@@ -277,11 +294,11 @@ class BodyModel:
         self.conversion_offset = self.moffset.copy()
         self.joint_offset = self.moffset.copy()
         for i, name in enumerate(self.names):
-            if name in LIMB_ROOTS:
+            if name in LIMB_ROOTS or name in ELBOW_KEYPOINTS:
                 off = np.array(nom.get(self.markers[i]["landmark"], self.moffset[i]), float)
                 axis = self.bone_axis[self.mparent[i]]
                 self.conversion_offset[i] = off
-                self.joint_offset[i] = off - (off @ axis) * axis
+                self.joint_offset[i] = off - (off @ axis) * axis if name in LIMB_ROOTS else off
         self.dims = [d for d in DIMENSIONS if all(j in self.index for j in d.joints)
                      and all(n in self.names for end in d.keypoints for n in end)]
         self.min_conf = {m["landmark"].split(":", 1)[1]: m["confidence_threshold"] for m in self.markers
@@ -509,12 +526,12 @@ def keypoint_models(model: BodyModel, kp: TrialKeypoints, cams: Cameras, up: np.
 # ---------------------------------------------------------------------------
 
 def calibrated_skeleton(skeleton: dict, model: BodyModel, scales: np.ndarray, name: str) -> str:
-    """The base skeleton with the dimensions scaled and the limb-root keypoints at the joint centre."""
+    """The base skeleton with the dimensions scaled and the arm and elbow keypoints at ``model.joint_offset``."""
     out = yaml.safe_load(yaml.safe_dump(skeleton))
     out["name"] = name
     off = model.scaled_offsets(scales)
     roots = {m["landmark"]: model.joint_offset[i] for i, m in enumerate(model.markers)
-             if model.names[i] in LIMB_ROOTS}
+             if model.names[i] in LIMB_ROOTS or model.names[i] in ELBOW_KEYPOINTS}
     for m in out["markers"]:
         if m.get("landmark") in roots:
             m["offset"] = [float(v) for v in roots[m["landmark"]]]
@@ -524,11 +541,31 @@ def calibrated_skeleton(skeleton: dict, model: BodyModel, scales: np.ndarray, na
     return _dump_yaml(out)
 
 
-def apply_shoulder_fit(model: BodyModel, scales: np.ndarray, fit: ShoulderFit) -> np.ndarray:
-    """*scales* with the shoulder width and upper arms set to the fit's joint lengths; the arm keypoints'
-    offsets (``model.joint_offset``, which the written skeleton takes) moved to the fit's place along the
-    upper arm, their sideways part kept."""
-    out = scales.copy()
+def apply_shoulder_fit(model: BodyModel, stats: dict[str, DimensionStat], fit: ShoulderFit) -> np.ndarray:
+    """The scales of a functional calibration (see :data:`SHOULDER_CENTRES`).
+
+    The arm and elbow keypoints' offsets (``model.joint_offset``, which the written skeleton takes) move
+    to the fit's place along their bone, their sideways part kept; the elbow keypoints' also become the
+    offsets the limb lengths are converted with.
+
+    Args:
+        model: The body model; its keypoint offsets are changed.
+        stats: The trial's keypoint medians.
+        fit: The functional shoulder fit.
+
+    Returns:
+        The scales from *stats* (:func:`scales_from_medians`), with the shoulder width and the upper arms
+        set to the fit's joint lengths.
+    """
+    for i, name in enumerate(model.names):
+        if name in LIMB_ROOTS or name in ELBOW_KEYPOINTS:
+            axis = model.bone_axis[model.mparent[i]]
+            off = model.joint_offset[i]
+            along = fit.sides[name[0]]["arm_keypoint" if name in LIMB_ROOTS else "elbow_keypoint"]
+            model.joint_offset[i] = off - (off @ axis) * axis + along * axis
+            if name in ELBOW_KEYPOINTS:
+                model.conversion_offset[i] = model.joint_offset[i]
+    out = scales_from_medians(model, stats)
     targets = {"shoulder_width": fit.width, "upper_arm.L": fit.sides["L"]["upper_arm"],
                "upper_arm.R": fit.sides["R"]["upper_arm"]}
     for i, d in enumerate(model.dims):
@@ -541,11 +578,6 @@ def apply_shoulder_fit(model: BodyModel, scales: np.ndarray, fit: ShoulderFit) -
             return model.joint_lengths(trial)[d.name] - targets[d.name]
 
         out[i] = brentq(gap, 0.3, 3.0, xtol=1e-6)
-    for i, name in enumerate(model.names):
-        if name in LIMB_ROOTS:
-            axis = model.bone_axis[model.mparent[i]]
-            off = model.joint_offset[i]
-            model.joint_offset[i] = off - (off @ axis) * axis + fit.sides[name[0]]["arm_keypoint"] * axis
     return out
 
 
@@ -557,7 +589,7 @@ class BodyCalibration:
     keypoints: list[KeypointModel] = field(default_factory=list)
     up: np.ndarray | None = None  # world up used for the body frame of the keypoint model
     shoulder: ShoulderFit | None = None  # the functional shoulder fit, None without its keypoints
-    shoulder_centre: str = "keypoint"  # SHOULDER_CENTRES: which one the scales and written skeleton take
+    shoulder_centre: str = "functional"  # SHOULDER_CENTRES: which one the scales and written skeleton took
 
     def lengths(self, scales: np.ndarray | None = None) -> dict[str, float]:
         return self.model.joint_lengths(self.scales if scales is None else scales)
@@ -566,10 +598,28 @@ class BodyCalibration:
 def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str = "soma77",
               with_keypoint_model: bool = True, gate_px: float = 50.0,
               up: np.ndarray | None = None, nominal: dict | None = None,
-              shoulder_centre: str = "keypoint") -> BodyCalibration:
-    """``up``: the world's up axis (z when the extrinsic calibration has a floor); None estimates it from
-    the person (:func:`person_up`). *nominal*: see :class:`BodyModel`. *shoulder_centre*: see
-    :data:`SHOULDER_CENTRES`; "functional" without a fit raises ValueError."""
+              shoulder_centre: str = "functional") -> BodyCalibration:
+    """Measure the body dimensions and keypoint model of a person on a calibration trial.
+
+    Args:
+        skeleton: The base skeleton.
+        kp: The trial's keypoints.
+        cams: The cameras.
+        model_name: The pose model whose keypoints are used.
+        with_keypoint_model: Also make the keypoint model.
+        gate_px: Reprojection gate of the triangulation.
+        up: The world's up axis (z when the extrinsic calibration has a floor); None estimates it from the
+            person (:func:`person_up`).
+        nominal: See :class:`BodyModel`.
+        shoulder_centre: See :data:`SHOULDER_CENTRES`. "functional" on a trial without a fit gives a
+            "keypoint" calibration (``BodyCalibration.shoulder_centre`` says which was made).
+
+    Returns:
+        The calibration.
+
+    Raises:
+        ValueError: An unknown *shoulder_centre*, or no keypoints for any dimension.
+    """
     if shoulder_centre not in SHOULDER_CENTRES:
         raise ValueError(f"shoulder centre {shoulder_centre!r} is not one of {', '.join(SHOULDER_CENTRES)}")
     model = BodyModel(skeleton, model_name, set(kp.names), nominal)
@@ -577,12 +627,13 @@ def calibrate(skeleton: dict, kp: TrialKeypoints, cams: Cameras, model_name: str
         raise ValueError(f"the skeleton has no {model_name} keypoints for any body dimension")
     X = triangulate_keypoints(kp, cams, model.names, model.min_conf, gate_px)
     stats = median_dimensions(model, X, kp.times)
-    scales = scales_from_medians(model, stats)
     shoulder = fit_shoulders({n: X[:, i] for i, n in enumerate(model.names)}, kp.times)
+    if shoulder is None:
+        shoulder_centre = "keypoint"
     if shoulder_centre == "functional":
-        if shoulder is None:
-            raise ValueError("no functional shoulder fit: the trial lacks its keypoints or still arm poses")
-        scales = apply_shoulder_fit(model, scales, shoulder)
+        scales = apply_shoulder_fit(model, stats, shoulder)
+    else:
+        scales = scales_from_medians(model, stats)
     if up is None:
         up = person_up(model, X)
     kms = keypoint_models(model, kp, cams, up) if with_keypoint_model else []

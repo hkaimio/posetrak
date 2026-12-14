@@ -60,6 +60,7 @@ def test_the_chain_fit_recovers_the_shoulder_centres_upper_arms_and_arm_keypoint
     for side in "LR":
         assert fit.sides[side]["upper_arm"] == pytest.approx(UPPER_ARM, abs=0.005)
         assert fit.sides[side]["arm_keypoint"] == pytest.approx(ARM_KEYPOINT, abs=0.005)
+        assert fit.sides[side]["elbow_keypoint"] == pytest.approx(-ELBOW_KEYPOINT_OFFSET_M, abs=0.005)
         assert fit.sides[side]["clavicle"] == pytest.approx(CLAVICLE, abs=0.01)
     # The fixed-centre cross-check sees the shoulders moving and is only near the chain's width.
     assert fit.restricted_width == pytest.approx(width, abs=0.03)
@@ -76,7 +77,8 @@ def test_the_shoulder_fit_sets_the_written_dimensions_and_arm_keypoint_offsets()
     model = bc.BodyModel(default, "soma77", names)
     noisy, _, _ = _chain()
     fit = fit_shoulders(noisy, np.arange(3000) / 120.0)
-    scales = bc.apply_shoulder_fit(model, np.ones(len(model.dims)), fit)
+    stats = {d: bc.DimensionStat(v, 0.0, 0.0, 1) for d, v in model.rest_keypoint_lengths(np.ones(len(model.dims))).items()}
+    scales = bc.apply_shoulder_fit(model, stats, fit)
     lengths = model.joint_lengths(scales)
     assert lengths["shoulder_width"] == pytest.approx(fit.width, abs=1e-5)
     assert lengths["upper_arm.R"] == pytest.approx(fit.sides["R"]["upper_arm"], abs=1e-5)
@@ -85,3 +87,6 @@ def test_the_shoulder_fit_sets_the_written_dimensions_and_arm_keypoint_offsets()
     written = yaml.safe_load(bc.calibrated_skeleton(default, model, scales, "test"))
     offsets = {m.get("landmark"): m["offset"] for m in written["markers"]}
     np.testing.assert_allclose(offsets["soma77:LeftArm"], model.joint_offset[i])
+    e = model.names.index("LeftForeArm")
+    assert model.joint_offset[e] @ model.bone_axis[model.mparent[e]] == pytest.approx(fit.sides["L"]["elbow_keypoint"])
+    np.testing.assert_allclose(offsets["soma77:LeftForeArm"], model.joint_offset[e])

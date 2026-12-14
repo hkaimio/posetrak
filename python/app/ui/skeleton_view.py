@@ -346,28 +346,38 @@ def paint_scene(painter: QPainter, cam: ViewCamera, prims: list[tuple],
             painter.drawText(QPointF(*px[0]) + QPointF(4, -4), text)
     eye = cam.centre()
     f = cam.K[0, 0]
-    drawn = []
-    for p in prims:
-        px, depth = cam.project(p[1])
-        if (depth > _NEAR).all():
-            drawn.append((float(depth.mean()), p, px, depth))
-    drawn.sort(key=lambda d: -d[0])
-    for _, p, px, depth in drawn:
-        kind, pts, colour = p[0], p[1], p[-1]
+    if not prims:
+        return
+    # Points, depths and shading of all primitives at once: per-primitive numpy calls cost
+    # several times more than the drawing itself.
+    counts = np.array([len(p[1]) for p in prims])
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    all_px, all_depth = cam.project(np.concatenate([p[1] for p in prims]))
+    mean_depth = np.add.reduceat(all_depth, starts) / counts
+    visible = np.minimum.reduceat(all_depth, starts) > _NEAR
+    shade = np.ones(len(prims))
+    tris = np.flatnonzero(counts == 3)
+    if len(tris):
+        pts = np.stack([prims[i][1] for i in tris])
+        n = np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0])
+        view = eye - pts.mean(1)
+        shade[tris] = 0.35 + 0.65 * np.abs((n * view).sum(1)) / (
+            np.linalg.norm(n, axis=1) * np.linalg.norm(view, axis=1) + 1e-12)
+    for i in sorted(np.flatnonzero(visible), key=lambda i: -mean_depth[i]):
+        p = prims[i]
+        kind, colour = p[0], p[-1]
+        px = all_px[starts[i]: starts[i] + counts[i]].tolist()
         if kind == "tri":
-            n = np.cross(pts[1] - pts[0], pts[2] - pts[0])
-            view = eye - pts.mean(0)
-            k = 0.35 + 0.65 * abs(n @ view) / (np.linalg.norm(n) * np.linalg.norm(view) + 1e-12)
             painter.setPen(QPen(_shade(colour, 0.5), 0.6))
-            painter.setBrush(_shade(colour, k))
+            painter.setBrush(_shade(colour, shade[i]))
             painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in px]))
         elif kind == "capsule":
-            width = 2 * p[2] * f / depth.mean()
+            width = 2 * p[2] * f / mean_depth[i]
             for w, c in ((width + 2, _shade(colour, 0.55)), (width, colour)):
                 painter.setPen(QPen(c, w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 painter.drawLine(QPointF(*px[0]), QPointF(*px[1]))
         else:
-            r = max(p[2] * f / depth[0], 1.5)
+            r = max(p[2] * f / mean_depth[i], 1.5)
             painter.setPen(QPen(_shade(colour, 0.5), 0.6))
             painter.setBrush(colour)
             painter.drawEllipse(QPointF(*px[0]), r, r)

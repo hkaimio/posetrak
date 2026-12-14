@@ -122,6 +122,24 @@ while a fabric-pattern false positive only went from 116.6 to 105.1 (still
 rejected). When erosion empties the mask (very small candidates) the
 un-eroded mask is used instead of averaging zero pixels.
 
+Split markers
+-------------
+A large retroreflective marker (a ball, or a wide sticker) is not evenly bright: a crease, a band
+edge or the side turned from the light leaves a line across it a little darker than the rest, and
+a marker turning away from the light dims until its peak sits near the threshold. Thresholded at
+one level, such a marker falls apart into two or more blobs a few pixels apart, each a valid dot,
+and its tracklet breaks into two. On a six-camera capture with 15-20 px markers about 1 % of the
+ball sightings were split so; the darkest pixel between the two pieces lay 185-235 against a
+threshold of 235.
+
+``grow_threshold`` thresholds with hysteresis: a blob still needs a pixel above ``threshold``,
+but it takes in every connected pixel above ``grow_threshold``, so the pieces join over the
+darker line. At 200 under a threshold of 235 it made 70-85 % of such splits one dot, more than
+lowering the single threshold to 205 did, and added fewer unexplained candidates: growing never
+creates a blob without a seed, so dim texture that stays below ``threshold`` everywhere is not
+picked up. What it does not do is find a marker that never reaches ``threshold``: that needs a
+lower (per-camera) ``threshold``.
+
 The background and chroma options are opt-in (``background=None``,
 ``max_saturation=255.0``), so a caller that passes neither gets plain
 brightness thresholding.
@@ -230,6 +248,7 @@ def detect_blobs(
     blacklist_unchanged: bool = True,
     bgr: np.ndarray | None = None,
     max_saturation: float = 255.0,
+    grow_threshold: int | None = None,
     rejected: list[RejectedBlob] | None = None,
 ) -> list[BlobCandidate]:
     """Detect anonymous reflective-dot candidates in a grayscale frame.
@@ -279,6 +298,10 @@ def detect_blobs(
     blacklist_frac, blacklist_radius_px, blacklist_unchanged:
         Only used when `background_mode='blacklist'`. See above; *blacklist_unchanged* is the
         module docstring's requirement that the bright background still be bright in the frame.
+    grow_threshold:
+        Grow every blob that reaches `threshold` over its connected pixels down to this level
+        (hysteresis; see "Split markers" in the module docstring). None (default) or a value
+        not below `threshold` leaves the single threshold.
     rejected:
         A list to append every blob to that passed the threshold but not a later test, with
         that test. Does not change what is returned.
@@ -297,6 +320,8 @@ def detect_blobs(
     subtract_mode = background is not None and background_mode == "subtract"
     mask_input = cv2.subtract(gray, background) if subtract_mode else gray
     _, mask = cv2.threshold(mask_input, threshold, 255, cv2.THRESH_BINARY)
+    if grow_threshold is not None and grow_threshold < threshold:
+        mask = grown_mask(mask_input, mask, grow_threshold)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if bgr is not None and max_saturation < 255.0 else None
     shape = (min_area, max_area, min_compactness, max_streak_length_px)
@@ -362,6 +387,25 @@ def detect_blobs(
         out.append(BlobCandidate(cx, cy, area, compactness, (x, y, w, h),
                                   major_axis_px, minor_axis_px, dir_x, dir_y))
     return out
+
+
+def grown_mask(image: np.ndarray, seeds: np.ndarray, level: int) -> np.ndarray:
+    """The pixels of *image* above *level* that are connected (8-neighbours) to a pixel of *seeds*.
+
+    Args:
+        image: What the threshold sees (grayscale, or the background residual).
+        seeds: Binary mask (0/255) of the pixels above the detection threshold.
+        level: Brightness a pixel must exceed to join a seeded blob.
+
+    Returns:
+        A binary mask (0/255) holding every seed pixel and the pixels grown from them.
+    """
+    _, low = cv2.threshold(image, level, 255, cv2.THRESH_BINARY)
+    count, labels = cv2.connectedComponents(low, connectivity=8)
+    seeded = np.zeros(count, bool)
+    seeded[np.unique(labels[seeds > 0])] = True
+    seeded[0] = False
+    return np.where(seeded[labels], 255, 0).astype(np.uint8)
 
 
 def compute_background(

@@ -57,7 +57,7 @@ _DOT_OPTIONS = (
     "dot_blacklist_frac", "dot_blacklist_frac_by_camera", "dot_blacklist_radius_px",
     "dot_max_saturation", "dot_max_saturation_by_camera", "dot_bg_sample_count",
     "dot_mask_segmentation", "dot_mask_margin_px", "dot_min_area", "dot_min_area_by_camera",
-    "dot_max_area", "dot_max_area_by_camera",
+    "dot_max_area", "dot_max_area_by_camera", "dot_grow_threshold",
 )
 
 
@@ -85,6 +85,9 @@ _DOT_SETTING_OPTIONS = (
                   help="Per-camera --dot-max-area; a dot near a camera covers many pixels."),
     click.option("--dot-threshold-by-camera", multiple=True, metavar="LABEL=THRESHOLD",
                   help="Per-camera --dot-threshold; cameras differ in the peak brightness of a real marker."),
+    click.option("--dot-grow-threshold", type=int, default=None,
+                  help="Grow each blob that reaches --dot-threshold over its connected pixels down to this "
+                       "level, so that a marker with a slightly darker crease stays one dot."),
     click.option("--dot-background-mode", type=click.Choice(["subtract", "blacklist"]), default="subtract",
                   show_default=True,
                   help="subtract: threshold the background-subtracted residual. blacklist: threshold raw "

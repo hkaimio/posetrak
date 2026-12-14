@@ -38,6 +38,12 @@ def _cameras(n=6, radius=4.0) -> bc.Cameras:
                       np.repeat(K[None], n, 0), np.zeros(n, bool))
 
 
+def leg_keypoints_at_joints(model: bc.BodyModel) -> np.ndarray:
+    """The skeleton's own keypoint offsets, with the leg keypoints where the calibration takes them."""
+    arms = np.isin(model.names, bc.LIMB_ROOTS + bc.ELBOW_KEYPOINTS)
+    return np.where(arms[:, None], model.moffset, model.joint_offset)
+
+
 def _synthetic(true_scales, T=240, bend=0.6, noise_px=0.0, seed=0, skel=None, joint_bend=None):
     """Keypoints of the default skeleton (or *skel*), its dimensions scaled, in random poses seen by six
     cameras; *joint_bend* gives some joints their own spread of rotations (rad)."""
@@ -53,7 +59,7 @@ def _synthetic(true_scales, T=240, bend=0.6, noise_px=0.0, seed=0, skel=None, jo
     local = model.orient[None] @ A
     local[:, 0] = A[:, 0] @ Rotation.from_euler("x", 90, degrees=True).as_matrix()  # the spine (y) up (world z)
     x, R = model.fk(np.zeros((T, 3)) + [0, 0, 1.0], local, model.scaled_offsets(true_scales))
-    X = model.marker_positions(x, R, model.moffset)
+    X = model.marker_positions(x, R, leg_keypoints_at_joints(model))
     cams = _cameras()
     h = np.einsum("cij,tmj->tcmi", cams.P, np.concatenate([X, np.ones(X.shape[:2] + (1,))], 2))
     uv = h[..., :2] / h[..., 2:3] + rng.normal(0, noise_px, h[..., :2].shape) if noise_px else h[..., :2] / h[..., 2:3]
@@ -102,6 +108,33 @@ def test_the_default_calibration_recovers_the_upper_arm_with_keypoints_off_their
     assert cal.shoulder.sides["L"]["elbow_keypoint"] == pytest.approx(0.015, abs=0.005)
     old = bc.calibrate(default, kp, cams, with_keypoint_model=False, shoulder_centre="keypoint").lengths()
     assert old["upper_arm.L"] < want["upper_arm.L"] - 0.03
+
+
+def test_the_knee_and_ankle_joints_sit_at_their_keypoints():
+    default = _default_skeleton()
+    names = {m["landmark"].split(":")[1] for m in default["markers"]
+             if str(m.get("landmark", "")).startswith("soma77:")}
+    model = bc.BodyModel(default, "soma77", names)
+    joints, nominal = model.rest(np.ones(len(model.dims)))
+    placed = model.rest(np.ones(len(model.dims)), model.joint_offset)[1]
+    k = {n: i for i, n in enumerate(model.names)}
+    for side, knee, ankle in (("L", "LeftShin", "LeftFoot"), ("R", "RightShin", "RightFoot")):
+        for name, joint in ((knee, f"shin.{side}"), (ankle, f"foot.{side}")):
+            off = placed[k[name]] - joints[model.index[joint]]
+            assert abs(off[1]) < 1e-4 and abs(off[2]) < 1e-4, name  # only sideways (the hip axis) is kept
+            assert off[0] == pytest.approx(nominal[k[name]][0] - joints[model.index[joint]][0], abs=1e-4)
+        assert nominal[k[ankle]][1] - joints[model.index[f"foot.{side}"]][1] > 0.08  # the nominal: 9-10 cm up
+        for toe in (f"{knee[:-4]}ToeBase", f"{knee[:-4]}ToeEnd"):  # the foot moves with the ankle keypoint
+            np.testing.assert_allclose(placed[k[toe]] - placed[k[ankle]], nominal[k[toe]] - nominal[k[ankle]],
+                                       atol=1e-9)
+    # The femur loses the knee keypoint's 5.7 cm, the shin both: their keypoint lengths are the joint lengths.
+    rest = model.rest_keypoint_lengths(np.ones(len(model.dims)))
+    joint = model.joint_lengths(np.ones(len(model.dims)))
+    for name in ("shin.L", "shin.R"):
+        assert rest[name] == pytest.approx(joint[name], abs=0.002), name
+    written = yaml.safe_load(bc.calibrated_skeleton(default, model, np.ones(len(model.dims)), "test"))
+    np.testing.assert_allclose(bc.BodyModel(written, "soma77", names, nominal=default).joint_offset,
+                               model.joint_offset, atol=1e-9)
 
 
 def test_a_trial_without_arm_swings_gives_a_keypoint_calibration():

@@ -216,7 +216,8 @@ between keypoints, not between joints: on trial 1 the SOMA-77 femur is 396 mm an
 skeleton's joint-to-joint 436/438 mm, partly because the skeleton's nominal SOMA offsets put the ankle
 keypoint 10 cm from the ankle joint. Each median is turned into a joint length by scaling the base
 skeleton until its rest pose, with the pose model's nominal keypoint offsets
-(`catalog/pose-models/soma77.marker-offsets.yaml`), has that keypoint distance.
+(`catalog/pose-models/soma77.marker-offsets.yaml`), has that keypoint distance; the arm, knee and ankle
+keypoints are the exceptions below.
 
 **Shoulder centre, upper arm and elbow.** The arms are the exception: the shoulder width, the upper arms,
 and the offsets of the arm (`LeftArm`) and elbow (`LeftForeArm`) keypoints along their bones come from a
@@ -252,6 +253,29 @@ Without the fit (the keypoint conversion), the shoulder width takes the arm keyp
 centres, without the along-bone part of their nominal offset, which points sideways in the rest pose and
 would add 8 cm. The limb lengths keep the nominal offsets, read from the default skeleton, so calibrating
 from an already calibrated skeleton gives the same lengths.
+
+**Knee and ankle.** The femur and shin take the knee keypoint (`LeftShin`) and the ankle keypoint
+(`LeftFoot`) as the knee and ankle joint centres: in the rest pose each keeps only the sideways part of
+its nominal offset, and the keypoints on the foot and toes move with the ankle joint
+(`BodyModel.place_leg_joints_at_keypoints`); the written skeleton takes the same offsets. The nominal
+offsets have the knee keypoint 5.7 cm and the ankle keypoint 9-10 cm above their joints. On a trial with
+balls on both malleoli and both sides of each knee, and tape measurements standing (outer ankle bone 8.5 cm,
+knee joint line 52 cm above the floor):
+
+| cm, L / R | nominal offsets | keypoints as joints | balls / tape |
+|---|---|---|---|
+| shin | 46.5 / 45.1 | 42.4 / 42.8 | 40.9 / 41.3 between the balls' midpoints |
+| femur | 48.1 / 48.8 | 42.3 / 42.3 | |
+| knee joint standing, median | 47.0 / 48.7 | 52.8 / 55.1 | 52 (joint line); balls 49.8 / 50.9 |
+| ankle joint standing, median | 0.7 / 4.1 | 10.5 / 12.4 | 8.5 (outer ankle bone); balls 9.7 / 10.0 |
+| knee joint in seiza, median | -1.4 / -0.3 | 4.3 / 4.0 | knee balls 3.5 / 6.0 |
+
+The ankle keypoint sat 0.2-0.5 cm (median) along the shin from the malleoli's midpoint, and its distance
+from the knee keypoint stayed at 41-43 cm over 50 degrees of ankle flexion, where a keypoint 10 cm from
+the joint on the foot would change it by several centimetres. The knee keypoint sat 2 cm above the
+knee balls' midpoint, which stood 1-2 cm below the taped joint line; a chain fit of hip, knee and
+ankle keypoints over the knee's bend puts the knee's flexion centre 1.6-2.4 cm above the keypoint. Both
+are within the 2 cm the knee keypoint's place is known to, so it is taken as the joint.
 
 **Elbow angle from keypoints.** The SOMA-77 elbow angle (arm, elbow, wrist keypoints) reads a straight
 arm as bent: where the balls give 174 degrees or more, the keypoints give a median of 172-173 (p10 166-169).

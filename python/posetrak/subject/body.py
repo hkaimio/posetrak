@@ -70,6 +70,17 @@ ELBOW_KEYPOINTS = ("LeftForeArm", "RightForeArm")
 # the keypoint width is widest), and repeated to 0.6 cm on two trials of one person against 1.3 cm for
 # the keypoint width.
 SHOULDER_CENTRES = ("keypoint", "functional")
+# Knee and ankle keypoints, per side. The calibration takes them as the knee and ankle joint centres (only
+# their sideways offset kept, see :meth:`BodyModel.place_leg_joints_at_keypoints`), for the femur and shin
+# lengths and in the written skeleton. The nominal offsets put the knee keypoint 5.7 cm and the ankle keypoint
+# 9-10 cm above their joints. On a trial with balls on both malleoli and both sides of the knee, the ankle
+# keypoint sat within 0.5 cm of the malleoli's midpoint along the shin, and standing it was 10 cm above the
+# floor against 8.5 cm taped to the outer ankle bone; the knee keypoint stood 52-54 cm high against 52 cm
+# taped to the knee joint line. Its distance from the knee keypoint did not change with the ankle's flexion
+# (41-43 cm over 50 degrees), which a keypoint 10 cm off the ankle joint on the foot would. With the nominal
+# offsets the shin came out 46.5 cm against 42.5 cm, the ankle joint 5-10 cm too low and the femur 6 cm too
+# long.
+LEG_KEYPOINTS = (("LeftShin", "LeftFoot"), ("RightShin", "RightFoot"))
 
 
 def _rest_rotation(zyx) -> np.ndarray:
@@ -299,10 +310,45 @@ class BodyModel:
                 axis = self.bone_axis[self.mparent[i]]
                 self.conversion_offset[i] = off
                 self.joint_offset[i] = off - (off @ axis) * axis if name in LIMB_ROOTS else off
+        self.place_leg_joints_at_keypoints()
         self.dims = [d for d in DIMENSIONS if all(j in self.index for j in d.joints)
                      and all(n in self.names for end in d.keypoints for n in end)]
         self.min_conf = {m["landmark"].split(":", 1)[1]: m["confidence_threshold"] for m in self.markers
                          if m.get("confidence_threshold") is not None}
+
+    def place_leg_joints_at_keypoints(self) -> None:
+        """Moves the knee and ankle keypoints' offsets so that their joints sit at them (:data:`LEG_KEYPOINTS`).
+
+        In the rest pose each keypoint keeps the part of its offset along the hip axis (thigh.R to thigh.L)
+        and loses the rest. The ankle joint moves to the ankle keypoint, so the keypoints on the foot and
+        its children move with it and keep their places relative to the ankle keypoint. Sets both
+        ``joint_offset`` and ``conversion_offset``; a skeleton written by the calibration is unchanged.
+        """
+        if "thigh.L" not in self.index or "thigh.R" not in self.index:
+            return
+        x, R = self.fk(np.zeros((1, 3)), self.orient[None], self.offset)
+        x, R = x[0], R[0]
+        side = x[self.index["thigh.L"]] - x[self.index["thigh.R"]]
+        side /= np.linalg.norm(side)
+
+        def below(j: int, joint: int) -> bool:
+            while j >= 0 and j != joint:
+                j = self.parent[j]
+            return j == joint
+
+        for knee, ankle in LEG_KEYPOINTS:
+            for name in (knee, ankle):
+                if name not in self.names:
+                    continue
+                i = self.names.index(name)
+                joint = self.mparent[i]
+                shift = R[joint] @ self.joint_offset[i]
+                shift -= (shift @ side) * side
+                moved = [m for m in range(len(self.names))
+                         if (below(self.mparent[m], joint) if name == ankle else self.mparent[m] == joint)]
+                for m in moved:
+                    self.joint_offset[m] = self.joint_offset[m] - R[self.mparent[m]].T @ shift
+                    self.conversion_offset[m] = self.joint_offset[m].copy()
 
     def scaled_offsets(self, scales: np.ndarray) -> np.ndarray:
         off = self.offset.copy()
@@ -526,12 +572,11 @@ def keypoint_models(model: BodyModel, kp: TrialKeypoints, cams: Cameras, up: np.
 # ---------------------------------------------------------------------------
 
 def calibrated_skeleton(skeleton: dict, model: BodyModel, scales: np.ndarray, name: str) -> str:
-    """The base skeleton with the dimensions scaled and the arm and elbow keypoints at ``model.joint_offset``."""
+    """The base skeleton with the dimensions scaled and the keypoints at ``model.joint_offset``."""
     out = yaml.safe_load(yaml.safe_dump(skeleton))
     out["name"] = name
     off = model.scaled_offsets(scales)
-    roots = {m["landmark"]: model.joint_offset[i] for i, m in enumerate(model.markers)
-             if model.names[i] in LIMB_ROOTS or model.names[i] in ELBOW_KEYPOINTS}
+    roots = {m["landmark"]: model.joint_offset[i] for i, m in enumerate(model.markers)}
     for m in out["markers"]:
         if m.get("landmark") in roots:
             m["offset"] = [float(v) for v in roots[m["landmark"]]]

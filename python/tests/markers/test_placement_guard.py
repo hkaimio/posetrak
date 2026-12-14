@@ -152,3 +152,5 @@ def test_a_slot_the_window_fit_could_not_place_and_the_refit_saw_in_one_camera_a
     assert by_name["upper_arm_lat_R"].source == "nominal" and by_name["elbow_lat_R"].fit_method == "median"
     assert by_name["elbow_lat_R"].marker_type == "ball"
     assert {"ankle_lat_R", "ankle_lat_L"} <= {n for n, r in by_name.items() if r.source == "nominal"}  # never seen
+    rows, flagged = markers.guarded_rows(None, trial, result, frozenset({"upper_arm_lat_R"}))
+    assert flagged == {} and {r.marker_name: r for r in rows}["upper_arm_lat_R"].fit_method == "rays"

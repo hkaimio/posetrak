@@ -457,19 +457,23 @@ def previous_window_fit(conn: sqlite3.Connection, inputs: Inputs) -> tuple[str, 
     return method["window_set_id"], method["window_proposal_set"]
 
 
-def guarded_rows(conn: sqlite3.Connection, trial: Trial, result: fit.Result) -> tuple[list[placements.Row], dict]:
+def guarded_rows(conn: sqlite3.Connection, trial: Trial, result: fit.Result,
+                 decided: frozenset = frozenset()) -> tuple[list[placements.Row], dict]:
     """The rows of the refitted set: the refit's rows (:func:`posetrak.markers.fit.rows_after`) with the
     catalog's marker types, each slot :func:`check_placements` flags kept at its catalog place, and every
     catalog slot without a row added at its catalog place.
 
     A slot the window fit did not place (its row is at the catalog place) learns from the sure proposals
-    made at that place. Where those give it no moment seen by two cameras (a ``rays`` fit), it is flagged
-    ``seen_little``: a few stray dots near the catalog place of a marker that is not worn fit that way.
+    made at that place. Where those give it no moment seen by two cameras (a ``rays`` fit) and no human
+    decision names it, it is flagged ``seen_little``: a few stray dots near the catalog place of a marker
+    that is not worn fit that way, and so does a worn one the window fit lost, which one decision in the
+    dot view brings back.
 
     Args:
         conn: The session.
         trial: The loaded trial.
         result: The refit of the trial.
+        decided: The slots a human decision assigns dots to.
 
     Returns:
         The rows, and slot -> reasons (keys of :data:`REASONS`) for the slots put at their catalog place.
@@ -482,7 +486,7 @@ def guarded_rows(conn: sqlite3.Connection, trial: Trial, result: fit.Result) -> 
     flagged = check_placements(ctx, rows, catalog)
     for name, placed in result.placements.items():
         window = trial.rows.get(name)
-        if placed.method == "rays" and (window is None or window.source == "nominal"):
+        if placed.method == "rays" and (window is None or window.source == "nominal") and name not in decided:
             flagged.setdefault(name, []).append("seen_little")
     rows = keep_at_prior(ctx, rows, flagged, catalog)
     listed = {r.marker_name for r in rows}
@@ -522,7 +526,7 @@ def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: 
     edits = load_edits(conn, inputs.trial_id, inputs.dot_run)
     labelled, counts = labels(trial, edits)
     result = trial.refitter.run(labelled)
-    rows, flagged = guarded_rows(conn, trial, result)
+    rows, flagged = guarded_rows(conn, trial, result, frozenset(e.slot for e in edits if e.kind == "assign"))
     set_id = placements.write_set(
         conn, inputs.person_id, "refit", placements.load_set(conn, window_set)[0].base_skeleton_id, rows,
         name=f"{inputs.person_name} markers", note="refit on the calibration pose from the trial's decisions and "

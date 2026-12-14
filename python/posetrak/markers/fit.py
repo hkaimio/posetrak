@@ -37,7 +37,6 @@ import math
 import time
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -49,11 +48,10 @@ from posetrak.markers.autolabel import (
     check_consistency, find_switches, pair_error, pair_verdict, score_tracklets,
 )
 from posetrak.markers.bones import TIME_BUCKETS_PER_SECOND, BodyPose, triangulate_many
-from posetrak.markers.calibrate import nominal_placement, slots_of
+from posetrak.markers.calibrate import nominal_placement, rest_context, slots_of
 from posetrak.markers.catalog import catalog_dir, load_marker_module
 from posetrak.markers.placements import Row, rows_of_markers
 from posetrak.markers.ranges import Range
-from posetrak.markers.reference import rest_bones
 from posetrak.markers.refit import refit_offset, sample_frames
 from posetrak.markers.review import SECTION_SLOTS, Edit, Proposal, tracklet_segments
 from posetrak.markers.unassigned import Groups, group
@@ -741,11 +739,10 @@ def catalog_priors(pose: BodyPose, slots: dict[str, str]) -> dict[str, SlotPlace
     known = [s for s in slots_of(modules) if slots.get(s.name) == s.parent_joint]
     if not known or not pose._blobs:             # a rigid object: the catalog knows only a person's markers
         return {}
-    bones, frames = rest_bones(pose.layout, pose.layout.decode_state_blob(pose._blobs[0]))
-    context = SimpleNamespace(pose=pose, rest_bones=bones, rest_frames=frames)
+    context = rest_context(pose)
     out = {}
     for slot in known:
-        if slot.name not in out and slot.parent_joint in bones:
+        if slot.name not in out and slot.parent_joint in context.rest_bones:
             offset, normal = nominal_placement(context, slot)
             out[slot.name] = SlotPlacement(slot.name, slot.parent_joint, offset, normal)
     return out

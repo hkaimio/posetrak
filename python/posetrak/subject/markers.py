@@ -19,7 +19,12 @@ fitted on the calibrated body, posed by the calibration pose of the trial (:mod:
    labelled tracklets inside them are scored against the slots that fit predicts. The score of a tracklet
    is the median distance in pixels from its slot's predicted place and whether its slot is the nearest
    one; a fold's score is the median and the share over its tracklets;
-4. the slots that are not sure are listed with the reason (:func:`unsure_slots`).
+4. the slots that are not sure are listed with the reason (:func:`unsure_slots`);
+5. each refitted slot is checked against its bone, its mirror slot and the other slots
+   (:func:`posetrak.markers.calibrate.check_placements`, also run on the window fit). A flagged slot, and a
+   slot of the catalog that was never found, is written at its catalog place and not measured, so the
+   composed skeleton leaves it out until someone accepts or places it: a slot that took a neighbour's
+   marker would otherwise pull that marker's dots, and the neighbour's, onto the wrong place.
 
 What the proposals start from is the window fit, which saw the whole trial but no label, so the folds are
 independent of the decisions (as :mod:`posetrak.markers.scores` defines independence), not of the footage.
@@ -46,6 +51,7 @@ from posetrak.db.run_names import CALIBRATION_POSE_VERSION
 from posetrak.markers import coverage, fit, placements
 from posetrak.markers.autolabel import score_tracklets
 from posetrak.markers.bones import BodyPose
+from posetrak.markers.calibrate import GUARD_REASONS, check_placements, keep_at_prior, prior_row, rest_context
 from posetrak.markers.ranges import Range, RunClock
 from posetrak.markers.review import Edit, Proposal, load_edits, load_proposals, save_proposals
 from posetrak.markers.tracklets import collect_tracklets
@@ -68,6 +74,7 @@ REASONS = {
     "out_of_line": "held-out error out of line",
     "no_dots": "no dots found",
     "few_decisions": "too few decisions to place it",
+    **GUARD_REASONS,
 }
 
 
@@ -357,7 +364,8 @@ def unsure_slots(trial: Trial, result: fit.Result, scores: dict, labelled: dict)
             out[name].append("few_decisions" if name in labelled_by_slot else "no_dots")
         elif placed.method in ("median", "rays") and placed.cameras < 2:
             out[name].append("one_camera")
-        elif placed.method == "saved" and placed.tracklets == 0 and name not in window:
+        elif placed.method == "saved" and placed.tracklets == 0 and (
+                name not in window or window[name].source == "nominal"):
             out[name].append("no_dots")
     flagged = defaultdict(set)
     for f in result.flags:
@@ -449,6 +457,44 @@ def previous_window_fit(conn: sqlite3.Connection, inputs: Inputs) -> tuple[str, 
     return method["window_set_id"], method["window_proposal_set"]
 
 
+def guarded_rows(conn: sqlite3.Connection, trial: Trial, result: fit.Result,
+                 decided: frozenset = frozenset()) -> tuple[list[placements.Row], dict]:
+    """The rows of the refitted set: the refit's rows (:func:`posetrak.markers.fit.rows_after`) with the
+    catalog's marker types, each slot :func:`check_placements` flags kept at its catalog place, and every
+    catalog slot without a row added at its catalog place.
+
+    A slot the window fit did not place (its row is at the catalog place) learns from the sure proposals
+    made at that place. Where those give it no moment seen by two cameras (a ``rays`` fit) and no human
+    decision names it, it is flagged ``seen_little``: a few stray dots near the catalog place of a marker
+    that is not worn fit that way, and so does a worn one the window fit lost, which one decision in the
+    dot view brings back.
+
+    Args:
+        conn: The session.
+        trial: The loaded trial.
+        result: The refit of the trial.
+        decided: The slots a human decision assigns dots to.
+
+    Returns:
+        The rows, and slot -> reasons (keys of :data:`REASONS`) for the slots put at their catalog place.
+    """
+    catalog = {s.name: s for m in marker_modules(conn, trial.inputs.skeleton_id) for s in m.slots}
+    rows = [r if r.marker_type is not None or r.marker_name not in catalog
+            else replace(r, marker_type=catalog[r.marker_name].marker_type)
+            for r in fit.rows_after(result, trial.rows, trial.refitter.names)]
+    ctx = rest_context(trial.refitter.pose)
+    flagged = check_placements(ctx, rows, catalog)
+    for name, placed in result.placements.items():
+        window = trial.rows.get(name)
+        if placed.method == "rays" and (window is None or window.source == "nominal") and name not in decided:
+            flagged.setdefault(name, []).append("seen_little")
+    rows = keep_at_prior(ctx, rows, flagged, catalog)
+    listed = {r.marker_name for r in rows}
+    unseen = [s for name, s in catalog.items()
+              if name not in listed and s.along is not None and s.parent_joint in ctx.rest_bones]
+    return rows + [prior_row(ctx, s) for s in unseen], flagged
+
+
 @reused_timings()
 def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: Inputs, *, again: bool = False,
                 progress=None, cancelled=None) -> MarkerFit:
@@ -480,7 +526,7 @@ def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: 
     edits = load_edits(conn, inputs.trial_id, inputs.dot_run)
     labelled, counts = labels(trial, edits)
     result = trial.refitter.run(labelled)
-    rows = fit.rows_after(result, trial.rows, trial.refitter.names)
+    rows, flagged = guarded_rows(conn, trial, result, frozenset(e.slot for e in edits if e.kind == "assign"))
     set_id = placements.write_set(
         conn, inputs.person_id, "refit", placements.load_set(conn, window_set)[0].base_skeleton_id, rows,
         name=f"{inputs.person_name} markers", note="refit on the calibration pose from the trial's decisions and "
@@ -494,6 +540,8 @@ def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: 
     scores = fold_scores(trial, labelled, cancelled=cancelled)
     timings["folds_s"] = round(time.perf_counter() - mark, 1)
     unsure = unsure_slots(trial, result, scores, labelled)
+    for name, reasons in flagged.items():
+        unsure[name] = list(dict.fromkeys([*unsure.get(name, []), *reasons]))
     mark = time.perf_counter()
     centres = joint_centres(conn, trial, labelled)
     timings["joint_centres_s"] = round(time.perf_counter() - mark, 1)
@@ -507,7 +555,7 @@ def fit_markers(conn: sqlite3.Connection, registry: sqlite3.Connection, inputs: 
         placed = result.placements.get(row.marker_name)
         s = scores["slots"].get(row.marker_name, {})
         slots.append({"slot": row.marker_name, "bone": row.parent_joint,
-                      "method": None if placed is None else placed.method,
+                      "method": "prior" if row.source == "nominal" else None if placed is None else placed.method,
                       "cameras": None if placed is None else placed.cameras,
                       "tracklets": None if placed is None else placed.tracklets,
                       "px": s.get("px"), "nearest": s.get("nearest"), "scored": s.get("tracklets", 0),

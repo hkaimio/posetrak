@@ -441,6 +441,7 @@ Design:
 | A dimension is unstable | Step 2: median uncertain by more than 15 mm (3.2), or left/right differing over 3 %, marked; chart opens on that bone | Accept, use the left/right mean, or type a value |
 | Keypoints of one view are off (a camera's calibration) | Step 2: one camera's residual in every azimuth bin over twice the others' | Recalibrate extrinsics; the keypoint model would otherwise learn the camera's error |
 | A slot seen by fewer than two cameras | Step 4: slot marked "unverified", kept at its catalog place | Add a decision in another camera, or leave it |
+| A fitted slot lies past an end of its bone, far from its mirror slot, or within 4 cm of another slot (two slots on one marker: a ball at the elbow filling the upper-arm slot too) | Step 4: the slot with the reason ("on another slot's marker: its own was not found"), kept at its catalog place and left out of the skeleton (`calibrate.check_placements`, after the window fit and after the refit); a catalog slot never found is written there too | Accept or place it by hand in the Placements screen, or leave it |
 | A slot's held-out error out of line | Step 4: per-slot score in red, with its folds | Open its tracklets in the dot view (Showing: Calibration), look for a swapped label |
 | A fit fails numerically (as calibrate's NaN costs for hand slots) | The slot or part named with the reason; the rest of the result kept | Untick the part, or decide its tracklets by hand |
 | Joint refinement makes the score worse | Refinement not applied; both scores shown | Keep the staged result |

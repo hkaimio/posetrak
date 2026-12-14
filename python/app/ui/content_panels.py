@@ -45,7 +45,7 @@ from posetrak.subject.calibrations import CALIBRATION_ROLE, set_trial_role
 from posetrak.subject.pose import VERSION as CALIBRATION_POSE_VERSION
 import sys
 import threading
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -53,7 +53,8 @@ _log = logging.getLogger(__name__)
 from math import ceil, isfinite, log10
 
 from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
+from PySide6.QtGui import (QAction, QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
+                           QShortcut)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -70,6 +71,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -3484,6 +3486,22 @@ def _build_cam_trail(
     return compute_trail(frames, kp_by_frame, cam_id, cur_pos, kp_idx, n)
 
 
+@dataclass(frozen=True)
+class _MarkerRows:
+    """What the rows of a run's marker projections are.
+
+    Attributes:
+        kinds: Kind of each row (``"body"``, ``"hand"``, ``"marker"``), or None for a row whose
+            prediction is not drawn (the sequence feeds that keypoint nothing).
+        keypoints: Observed keypoint index of each row fed by a keypoint, by row.
+        names: Marker name of each row.
+    """
+
+    kinds: tuple = ()
+    keypoints: dict = field(default_factory=dict)
+    names: tuple = ()
+
+
 class _ImageCanvas(QWidget):
     """Custom painting widget: image + vector overlays drawn with QPainter.
 
@@ -3525,7 +3543,7 @@ class _ImageCanvas(QWidget):
         self._outlier_kp_mask = None           # bool array indexed by COCO keypoint ID
         # Tracking overlay
         self._joint_xy: dict | None = None    # joint_name → [u, v] full-frame
-        self._bone_pairs: list = []
+        self._armature = None                  # (ViewCamera, primitives) of the skeleton, or None
         self._marker_xy = None                 # (N, 2) float32 full-frame
         self._dot_xy = None                    # (N, 2) float32 full-frame -- raw detected
                                                 # reflective-dot candidates (distinct from
@@ -3540,11 +3558,13 @@ class _ImageCanvas(QWidget):
         self._show_tracked: bool = True
         # What is drawn of the above: markerless keypoints, markers (reflective
         # dots, ArUco corners), or both
-        self._show_keypoints: bool = True
+        self._show_keypoints: bool = True      # body keypoints
+        self._show_hands: bool = True          # hand keypoints
         self._show_markers: bool = True
         self._kp_are_markers: bool = False     # an object's _obs_kp are marker corners
         self._edges = COCO17.edges             # of the sequence's pose model
-        self._predicted_markers: frozenset[int] = frozenset()  # indices of _marker_xy
+        self._hand_kps: frozenset[int] = frozenset()  # _obs_kp indices that are hand keypoints
+        self._marker_rows = _MarkerRows()      # what the rows of _marker_xy are
         self._note: str | None = None          # drawn at the bottom of the view
         # Edit mode state
         self._edit_mode: bool = False
@@ -3635,7 +3655,7 @@ class _ImageCanvas(QWidget):
         self,
         obs_kp,
         joint_xy,
-        bone_pairs: list,
+        armature,
         marker_xy,
         show_detected: bool,
         show_tracked: bool,
@@ -3643,17 +3663,38 @@ class _ImageCanvas(QWidget):
         dot_xy=None,
         dot_status=None,
         show_keypoints: bool = True,
+        show_hands: bool = True,
         show_markers: bool = True,
         kp_are_markers: bool = False,
-        predicted_markers: frozenset = frozenset(),
+        marker_rows: "_MarkerRows | None" = None,
     ) -> None:
+        """Set what is drawn over the image; coordinates are full-frame pixels.
+
+        Args:
+            obs_kp: Observed keypoints (N, 3): x, y, confidence; or None.
+            joint_xy: Projected joints by name, or None; only bounds the crop.
+            armature: (camera, primitives) to draw the skeleton with
+                ``skeleton_view.paint_scene``, or None.
+            marker_xy: Predicted marker and keypoint pixels (M, 2), NaN where not projected.
+            show_detected: Draw what was observed.
+            show_tracked: Draw the predictions.
+            outlier_mask: Observed keypoints the tracker rejected, by index.
+            dot_xy: Detected dots (D, 2), or None.
+            dot_status: (status, marker name) of each dot, or None.
+            show_keypoints: Draw body keypoints.
+            show_hands: Draw hand keypoints.
+            show_markers: Draw markers.
+            kp_are_markers: *obs_kp* are marker corners (an object's), not keypoints.
+            marker_rows: What the rows of *marker_xy* are; None: every row a body keypoint.
+        """
         self._show_keypoints = show_keypoints
+        self._show_hands = show_hands
         self._show_markers = show_markers
         self._kp_are_markers = kp_are_markers
-        self._predicted_markers = predicted_markers
+        self._marker_rows = marker_rows or _MarkerRows()
         self._obs_kp = obs_kp
         self._joint_xy = joint_xy
-        self._bone_pairs = bone_pairs
+        self._armature = armature or None
         self._marker_xy = marker_xy
         self._dot_xy = dot_xy
         self._dot_status = dot_status
@@ -3668,7 +3709,22 @@ class _ImageCanvas(QWidget):
             self.update()
 
     def _obs_kp_visible(self) -> bool:
-        return self._show_markers if self._kp_are_markers else self._show_keypoints
+        return self._show_markers if self._kp_are_markers else (self._show_keypoints or self._show_hands)
+
+    def _kind_shown(self, kind: "str | None") -> bool:
+        """Whether points of *kind* ("body", "hand", "marker") are drawn."""
+        return {"body": self._show_keypoints, "hand": self._show_hands,
+                "marker": self._show_markers}.get(kind, False)
+
+    def _obs_kind(self, i: int) -> str:
+        """Kind of observed keypoint *i*."""
+        if self._kp_are_markers:
+            return "marker"
+        return "hand" if i in self._hand_kps else "body"
+
+    def _kp_off(self, i: int) -> bool:
+        """Whether observed keypoint *i* is neither drawn nor hit."""
+        return i in self._hidden_kp or not self._kind_shown(self._obs_kind(i))
 
     def set_debug_label(self, text: "str | None") -> None:
         if text != self._debug_label:
@@ -3771,7 +3827,7 @@ class _ImageCanvas(QWidget):
         scale, origin_x, origin_y, _view = self._view_transform()
         best_i, best_d2 = None, float(_KP_HIT_RADIUS ** 2)
         for i in range(self._obs_kp.shape[0]):
-            if i in self._hidden_kp:
+            if self._kp_off(i):
                 continue
             if float(self._obs_kp[i, 2]) < 0.1 and not self._edit_mode:
                 continue
@@ -4134,9 +4190,44 @@ class _ImageCanvas(QWidget):
             else:
                 painter.drawEllipse(pt, r, r)
 
-        # ---- Detected keypoints (white connections, colour-coded dots) ----
-        if self._show_detected and self._obs_kp is not None and self._obs_kp_visible():
-            kp = self._obs_kp
+        def finite(xy) -> bool:
+            return not (isnan(float(xy[0])) or isnan(float(xy[1])))
+
+        from app.ui.skeleton_view import KIND_COLOURS, paint_scene
+
+        # ---- Skeleton: the armature, under everything else ----
+        if self._armature is not None:
+            painter.save()
+            painter.translate(origin_x, origin_y)
+            painter.scale(scale, scale)
+            painter.setOpacity(0.65)  # the subject stays visible under the bones
+            paint_scene(painter, *self._armature)
+            painter.restore()
+
+        rows = self._marker_rows
+        pred = self._marker_xy if self._show_tracked else None
+        kp = self._obs_kp if self._show_detected and self._obs_kp_visible() else None
+
+        # ---- Observed to predicted: a thin line of the kind's colour ----
+        if pred is not None and self._show_detected:
+            links = []
+            if kp is not None:
+                for mi, k in rows.keypoints.items():
+                    if (mi < len(pred) and k < kp.shape[0] and not self._kp_off(k)
+                            and float(kp[k, 2]) >= 0.1 and finite(pred[mi])):
+                        links.append((kp[k, :2], pred[mi], self._obs_kind(k)))
+            if self._show_markers and self._dot_xy is not None and self._dot_status:
+                index = {name: mi for mi, name in enumerate(rows.names)}
+                for xy, status in zip(self._dot_xy, self._dot_status):
+                    mi = index.get(status[1]) if status else None
+                    if mi is not None and mi < len(pred) and finite(pred[mi]) and finite(xy):
+                        links.append((xy, pred[mi], "marker"))
+            for a, b, kind in links:
+                painter.setPen(QPen(KIND_COLOURS[kind], 1.0))
+                painter.drawLine(to_pt(float(a[0]), float(a[1])), to_pt(float(b[0]), float(b[1])))
+
+        # ---- Observed keypoints: white connections, filled dots of their kind ----
+        if kp is not None:
             n_kp = kp.shape[0]
 
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -4144,7 +4235,7 @@ class _ImageCanvas(QWidget):
             for a, b in () if self._kp_are_markers else self._edges:
                 if a >= n_kp or b >= n_kp:
                     continue
-                if a in self._hidden_kp or b in self._hidden_kp:
+                if self._kp_off(a) or self._kp_off(b):
                     continue
                 if float(kp[a, 2]) < 0.3 or float(kp[b, 2]) < 0.3:
                     continue
@@ -4153,12 +4244,12 @@ class _ImageCanvas(QWidget):
                     to_pt(float(kp[b, 0]), float(kp[b, 1])),
                 )
 
-            painter.setPen(Qt.PenStyle.NoPen)
             for i in range(n_kp):
-                if i in self._hidden_kp:
+                if self._kp_off(i):
                     continue
                 conf = float(kp[i, 2])
                 kp_x, kp_y = float(kp[i, 0]), float(kp[i, 1])
+                painter.setPen(Qt.PenStyle.NoPen)
                 if conf < 0.1:
                     if self._edit_mode and kp_x > 0.0:
                         pt = to_pt(kp_x, kp_y)
@@ -4166,102 +4257,60 @@ class _ImageCanvas(QWidget):
                             painter.setBrush(QColor(80, 80, 80))
                             draw_detected(pt, 4.0)
                     continue
+                colour = KIND_COLOURS[self._obs_kind(i)]
                 if (not self._edit_mode
                         and self._outlier_kp_mask is not None
                         and i < len(self._outlier_kp_mask)
                         and self._outlier_kp_mask[i]):
-                    painter.setBrush(QColor(120, 120, 120))  # grey — rejected by tracker
-                elif conf >= 0.5:
-                    painter.setBrush(QColor(0, 220, 60))    # green
-                elif conf >= 0.3:
-                    painter.setBrush(QColor(255, 200, 0))   # yellow
+                    # rejected by the tracker: grey, outlined in its kind's colour
+                    painter.setPen(QPen(colour, 1.0))
+                    painter.setBrush(QColor(120, 120, 120))
+                elif self._edit_mode:
+                    # editing is about confidence: green / yellow / red
+                    painter.setBrush(QColor(0, 220, 60) if conf >= 0.5
+                                     else QColor(255, 200, 0) if conf >= 0.3 else QColor(220, 40, 40))
                 else:
-                    painter.setBrush(QColor(220, 40, 40))   # red
-                draw_detected(to_pt(kp_x, kp_y), 5.0)
+                    # less sure, more transparent
+                    colour = QColor(colour)
+                    colour.setAlpha(255 if conf >= 0.5 else 170 if conf >= 0.3 else 90)
+                    painter.setBrush(colour)
+                draw_detected(to_pt(kp_x, kp_y), 4.0)
 
         if self._show_detected and self._show_markers and self._dot_xy is not None:
-            # Raw detected reflective-dot candidates. Gated with the other
-            # *detected* overlays (show_detected), not show_tracked: a
-            # candidate is a raw detection, not a tracked/predicted result,
-            # and a widget with no "tracked" concept at all
-            # (ObjectCropGridWidget always passes show_tracked=False) must
-            # still be able to show it.
-            #
-            # Colour encodes the tracker's own assignment decision for this
-            # candidate (see _TrackingRunLoader's resolved-marker pass and
-            # PersonCropGridWidget._apply_overlay's nearest-position join):
-            # magenta/default when that decision isn't known (no status
-            # array -- e.g. ObjectCropGridWidget, which has no tracking run
-            # to ask), green when the candidate was assigned to a marker
-            # slot and accepted as an inlier, orange when assigned but
-            # rejected by the UKF's outlier check, and blue when never
-            # assigned to any slot at all. Blue rather than grey: grey
-            # disappears against the kind of dark background these crops
-            # usually have.
+            # Detected reflective dots: filled squares of the marker colour when a marker
+            # took them (grey if the UKF then rejected it), a hollow white square when no
+            # marker did. Without a tracking run (no status) every dot is filled.
+            # Gated with the other observed overlays (show_detected), not show_tracked: a
+            # widget with no "tracked" concept at all (ObjectCropGridWidget always passes
+            # show_tracked=False) must still show them. See _TrackingRunLoader's
+            # resolved-marker pass and PersonCropGridWidget._apply_overlay for the status.
             status = self._dot_status
             n_status = len(status) if status is not None else 0
-            _DOT_COLORS = {
-                "inlier": QColor(0, 220, 60),
-                "outlier": QColor(255, 140, 0),
-                "unassigned": QColor(60, 140, 255),
-            }
-            _DEFAULT_DOT_COLOR = QColor(230, 0, 230)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            marker_colour = KIND_COLOURS["marker"]
             for i in range(self._dot_xy.shape[0]):
-                du, dv = float(self._dot_xy[i, 0]), float(self._dot_xy[i, 1])
-                if isnan(du) or isnan(dv):
+                if not finite(self._dot_xy[i]):
                     continue
-                label = None
-                if i < n_status and status[i] is not None:
-                    st, label = status[i]
-                    color = _DOT_COLORS.get(st, _DEFAULT_DOT_COLOR)
+                st, label = status[i] if i < n_status and status[i] is not None else (None, None)
+                if st == "unassigned":
+                    painter.setPen(QPen(QColor(235, 235, 235), 1.5))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
                 else:
-                    color = _DEFAULT_DOT_COLOR
-                pen = QPen(color)
-                pen.setWidthF(1.5)
-                painter.setPen(pen)
-                pt = to_pt(du, dv)
-                painter.drawRect(QRectF(pt.x() - 4.0, pt.y() - 4.0, 8.0, 8.0))
+                    painter.setPen(QPen(marker_colour, 1.0))
+                    painter.setBrush(QColor(120, 120, 120) if st == "outlier" else marker_colour)
+                pt = to_pt(float(self._dot_xy[i, 0]), float(self._dot_xy[i, 1]))
+                painter.drawRect(QRectF(pt.x() - 3.5, pt.y() - 3.5, 7.0, 7.0))
                 if label:
-                    self._draw_label(painter, pt, label, color)
+                    self._draw_label(painter, pt, label, marker_colour)
 
-        # ---- Tracked skeleton (cyan lines + yellow dots) ----
-        if self._show_tracked:
-            if self._joint_xy is not None and self._bone_pairs:
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(QColor(0, 210, 210), 1.5))  # cyan
-                for parent_name, child_name in self._bone_pairs:
-                    pxy = self._joint_xy.get(parent_name)
-                    cxy = self._joint_xy.get(child_name)
-                    if pxy is None or cxy is None:
-                        continue
-                    if isnan(float(pxy[0])) or isnan(float(cxy[0])):
-                        continue
-                    painter.drawLine(
-                        to_pt(float(pxy[0]), float(pxy[1])),
-                        to_pt(float(cxy[0]), float(cxy[1])),
-                    )
-
-            if self._marker_xy is not None:
-                # Predicted: a yellow disc for a keypoint, a cross for a marker.
-                yellow = QColor(255, 220, 0)
-                for i in range(self._marker_xy.shape[0]):
-                    mu, mv = float(self._marker_xy[i, 0]), float(self._marker_xy[i, 1])
-                    if isnan(mu) or isnan(mv):
-                        continue
-                    marker = i in self._predicted_markers
-                    if not (self._show_markers if marker else self._show_keypoints):
-                        continue
-                    pt = to_pt(mu, mv)
-                    if marker:
-                        painter.setPen(QPen(yellow, 2.0))
-                        for dy in (-5.0, 5.0):
-                            painter.drawLine(QPointF(pt.x() - 5.0, pt.y() - dy),
-                                             QPointF(pt.x() + 5.0, pt.y() + dy))
-                    else:
-                        painter.setPen(Qt.PenStyle.NoPen)
-                        painter.setBrush(yellow)
-                        painter.drawEllipse(pt, 5.0, 5.0)
+        # ---- Predicted keypoints and markers: rings of their kind's colour ----
+        if pred is not None:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for i in range(pred.shape[0]):
+                kind = rows.kinds[i] if i < len(rows.kinds) else ("body" if not rows.kinds else None)
+                if not finite(pred[i]) or not self._kind_shown(kind):
+                    continue
+                painter.setPen(QPen(KIND_COLOURS[kind], 2.0))
+                painter.drawEllipse(to_pt(float(pred[i, 0]), float(pred[i, 1])), 6.0, 6.0)
 
         # ---- Edit mode: trail overlay ----
         if self._edit_mode and self._trail is not None:
@@ -4427,7 +4476,7 @@ class _CropCell(QWidget):
         self,
         obs_kp,
         joint_xy,
-        bone_pairs: list,
+        armature,
         marker_xy,
         show_detected: bool,
         show_tracked: bool,
@@ -4435,7 +4484,7 @@ class _CropCell(QWidget):
         **kwargs,
     ) -> None:
         self._canvas.set_overlay(
-            obs_kp, joint_xy, bone_pairs, marker_xy, show_detected, show_tracked,
+            obs_kp, joint_xy, armature, marker_xy, show_detected, show_tracked,
             outlier_mask=outlier_mask, **kwargs,
         )
 
@@ -4509,15 +4558,23 @@ class _TrackingRunLoader(QThread):
     The per-camera mappings are passed as ``object`` so that Qt does not copy them.
     """
 
-    loaded = Signal(list, object, object, list, object, object, object, object)
-    # args: tracking_timestamps, marker_proj, joint_proj, bone_pairs, outlier_masks,
-    #       resolved_markers, cam_intrinsics, predicted_markers (indices of marker_proj
-    #       rows that are markers rather than markerless keypoints)
+    loaded = Signal(list, object, object, object, object, object, object, object)
+    # args: tracking_timestamps, marker_proj, joint_proj, outlier_masks, resolved_markers,
+    #       cam_intrinsics, marker_rows (_MarkerRows of the marker_proj rows), scene
+    #       (skeleton_view.TrackedScene, or None)
 
-    def __init__(self, db_path: str, run_id: str) -> None:
+    def __init__(self, db_path: str, run_id: str, hand_kps: frozenset = frozenset()) -> None:
+        """Prepare to load a run.
+
+        Args:
+            db_path: Session database path; opened read-only.
+            run_id: ``tracking_runs.id``.
+            hand_kps: Keypoint indices of the sequence's pose model that are hand keypoints.
+        """
         super().__init__()   # no Qt parent — lifetime managed via _ACTIVE_LOADERS
         self._db_path = db_path
         self._run_id = run_id
+        self._hand_kps = hand_kps
         _ACTIVE_LOADERS.add(self)
 
     def _on_finished(self) -> None:
@@ -4537,7 +4594,7 @@ class _TrackingRunLoader(QThread):
             conn.row_factory = _sqlite3.Row
             self._do_load(conn, np, json, SkeletonLayout)
         except Exception:
-            self.loaded.emit([], {}, {}, [], {}, {}, {}, frozenset())
+            self.loaded.emit([], {}, {}, {}, {}, {}, _MarkerRows(), None)
         finally:
             if conn is not None:
                 conn.close()
@@ -4551,14 +4608,14 @@ class _TrackingRunLoader(QThread):
             (run_id,),
         ).fetchone()
         if run is None:
-            self.loaded.emit([], {}, {}, [], {}, {}, {}, frozenset())
+            self.loaded.emit([], {}, {}, {}, {}, {}, _MarkerRows(), None)
             return
 
         cam_labels: list[str] = json.loads(run["active_camera_ids"] or "[]")
         marker_names: list[str] = json.loads(run["marker_names"] or "[]")
         n_cams, n_markers = len(cam_labels), len(marker_names)
         if n_cams == 0 or n_markers == 0:
-            self.loaded.emit([], {}, {}, [], {}, {}, {}, frozenset())
+            self.loaded.emit([], {}, {}, {}, {}, {}, _MarkerRows(), None)
             return
 
         # Map camera label → camera_instance_id
@@ -4570,31 +4627,35 @@ class _TrackingRunLoader(QThread):
         ):
             label_to_cam_id[r["label"]] = r["id"]
 
+        # The run's subject that is this sequence's person; a run of one subject has only 0.
+        found = conn.execute(
+            "SELECT trp.person_id FROM tracking_run_persons trp "
+            "JOIN sequence_persons sp ON sp.subject_id = trp.subject_id "
+            "WHERE trp.run_id = ? AND sp.sequence_id = ? AND sp.person_id = 0",
+            (run_id, run["observation_sequence_id"]),
+        ).fetchone()
+        person = found[0] if found else 0
+
         # Tracking timestamps for nearest-step lookup
         ts_rows = conn.execute(
             "SELECT tracker_step, timestamp_s FROM tracking_results "
-            "WHERE run_id=? AND person_id=0 AND is_smoothed=0 ORDER BY tracker_step",
-            (run_id,),
+            "WHERE run_id=? AND person_id=? AND is_smoothed=0 ORDER BY tracker_step",
+            (run_id, person),
         ).fetchall()
         tracking_timestamps = sorted(
             (r["timestamp_s"], r["tracker_step"]) for r in ts_rows
         )
 
-        # Skeleton → bone pairs
-        skel = conn.execute(
-            "SELECT yaml_content FROM skeletons WHERE id=?",
-            (run["skeleton_id"],),
-        ).fetchone()
-        if not skel or not skel["yaml_content"]:
-            self.loaded.emit([], {}, {}, [], {}, {}, {}, frozenset())
+        from posetrak.db.load_session import _load_skeleton_yaml_for_run
+
+        try:
+            layout = SkeletonLayout(_load_skeleton_yaml_for_run(conn, run_id, person))
+        except ValueError:
+            self.loaded.emit([], {}, {}, {}, {}, {}, _MarkerRows(), None)
             return
-        layout = SkeletonLayout(skel["yaml_content"])
-        bone_pairs = layout.bone_pairs
         # A marker bound to an input track is a physical marker (dot, ArUco
         # corner); the others are the pose model's keypoints.
         tracked_names = {m["name"] for m in layout.markers if m["track"]}
-        predicted_markers = frozenset(
-            i for i, name in enumerate(marker_names) if name in tracked_names)
 
         marker_to_coco = {
             m["name"]: m["openpose_keypoint"]
@@ -4644,7 +4705,7 @@ class _TrackingRunLoader(QThread):
         if seq:
             for r in conn.execute(
                 "SELECT cv.camera_instance_id, ic.fx, ic.fy, ic.cx, ic.cy, "
-                "       ic.dist_coeffs, ic.matrix_original "
+                "       ic.dist_coeffs, ic.matrix_original, ic.distortion_model "
                 "FROM capture_videos cv "
                 "JOIN intrinsics_calibrations ic ON ic.id = cv.intrinsics_calibration_id "
                 "WHERE cv.shot_id = ?",
@@ -4660,7 +4721,7 @@ class _TrackingRunLoader(QThread):
                 )
                 cam_intrinsics[r["camera_instance_id"]] = {
                     "fx": r["fx"], "fy": r["fy"], "cx": r["cx"], "cy": r["cy"],
-                    "K_orig": K_orig, "dist": dist,
+                    "K_orig": K_orig, "dist": dist, "row": r,
                 }
 
         # Obs blobs → outlier flags only. Marker *positions* are projected
@@ -4683,8 +4744,8 @@ class _TrackingRunLoader(QThread):
             r["tracker_step"]: bytes(r["obs_blob"])
             for r in conn.execute(
                 "SELECT tracker_step, obs_blob FROM tracking_obs_results "
-                "WHERE run_id=? AND person_id=0",
-                (run_id,),
+                "WHERE run_id=? AND person_id=?",
+                (run_id, person),
             )
             if len(r["obs_blob"]) == obs_size
         }
@@ -4745,11 +4806,15 @@ class _TrackingRunLoader(QThread):
         # smoothing at all).
         state_sql = (
             "SELECT tracker_step, state FROM tracking_results "
-            "WHERE run_id=? AND person_id=0 AND is_smoothed=?"
+            "WHERE run_id=? AND person_id=? AND is_smoothed=?"
         )
-        state_rows = (conn.execute(state_sql, (run_id, 1)).fetchall()
-                      or conn.execute(state_sql, (run_id, 0)).fetchall())
-        states = {r["tracker_step"]: bytes(r["state"]) for r in state_rows}
+
+        def _states(subject):
+            rows = (conn.execute(state_sql, (run_id, subject, 1)).fetchall()
+                    or conn.execute(state_sql, (run_id, subject, 0)).fetchall())
+            return {r["tracker_step"]: bytes(r["state"]) for r in rows}
+
+        states = _states(person)
 
         def _pose(step):
             """(joint transforms, marker positions) in the world, or None."""
@@ -4824,9 +4889,41 @@ class _TrackingRunLoader(QThread):
             joint_proj[cam_id] = _LazySteps(states, _joints(project))
             marker_proj[cam_id] = _LazySteps(states, _markers(project))
 
+        # The armature views: this subject first, then the run's others (bones only).
+        from posetrak.db.intrinsics import resolve_intrinsics
+
+        from app.ui.skeleton_view import Subject, TrackedScene, ViewCamera
+
+        def _kind(mi, name):
+            if name in tracked_names:
+                return "marker"
+            return "hand" if mi_to_kp.get(mi) in self._hand_kps else "body"
+
+        row_kinds = tuple(None if name in unfed else _kind(mi, name)
+                          for mi, name in enumerate(marker_names))
+        subjects = [Subject(layout, states, {n: k for n, k in zip(marker_names, row_kinds) if k})]
+        for (other,) in conn.execute(
+                "SELECT DISTINCT person_id FROM tracking_results WHERE run_id = ? AND person_id != ?",
+                (run_id, person)).fetchall():
+            try:
+                subjects.append(Subject(SkeletonLayout(_load_skeleton_yaml_for_run(conn, run_id, other)),
+                                        _states(other)))
+            except ValueError:
+                pass
+        cameras = {}
+        for label in cam_labels:
+            cam_id = label_to_cam_id.get(label)
+            if cam_id in cam_extrinsics and cam_id in cam_intrinsics:
+                intr = resolve_intrinsics(cam_intrinsics[cam_id]["row"])
+                K = intr["K_orig"]
+                cameras[cam_id] = (label, ViewCamera(
+                    *cam_extrinsics[cam_id], K, (round(2 * K[0, 2]), round(2 * K[1, 2])),
+                    intr["dist"], intr["fisheye"]))
+
         self.loaded.emit(
-            tracking_timestamps, marker_proj, joint_proj, bone_pairs, outlier_masks,
-            resolved_markers, cam_intrinsics, predicted_markers,
+            tracking_timestamps, marker_proj, joint_proj, outlier_masks, resolved_markers,
+            cam_intrinsics, _MarkerRows(row_kinds, mi_to_kp, tuple(marker_names)),
+            TrackedScene(subjects, cameras),
         )
 
 
@@ -5066,8 +5163,8 @@ class PersonCropGridWidget(QWidget):
         self._current_t: float = 0.0
         self._slider: QSlider | None = None
         self._time_label: QLabel | None = None
-        self._show_detected: QCheckBox | None = None   # green pose-detection keypoints
-        self._show_tracked: QCheckBox | None = None    # FK skeleton lines + predicted dots
+        self._show_detected: QAction | None = None     # Show menu: observed keypoints and dots
+        self._show_tracked: QAction | None = None      # Show menu: predicted keypoints and markers
         self._show_seg: QCheckBox | None = None         # segmentation mask overlay
         self._show_debug: QCheckBox | None = None       # per-cell crop-source-layer label
         self._edit_btn: QPushButton | None = None       # edit mode toggle
@@ -5108,7 +5205,6 @@ class PersonCropGridWidget(QWidget):
         # _joint_proj:  cam_instance_id → tracker_step → {joint_name: [u, v]}
         self._marker_proj: dict[str, dict[int, object]] = {}
         self._joint_proj: dict[str, dict[int, dict]] = {}
-        self._bone_pairs: list[tuple[str, str]] = []
         self._tracking_timestamps: list[tuple[float, int]] = []  # sorted (ts, step)
         # cam_instance_id → tracker_step → bool array indexed by COCO keypoint ID
         self._outlier_masks: dict[str, dict[int, object]] = {}
@@ -5326,6 +5422,7 @@ class PersonCropGridWidget(QWidget):
             row, col = divmod(i, ncols)
             cell = _CropCell(cam["label"])
             cell.set_edges(self._pose_model.edges)
+            cell._canvas._hand_kps = self._hand_kps()
             cell._canvas.on_view_changed = self._on_view_changed
             self._cells.append(cell)
             self._grid.addWidget(cell, row, col)
@@ -5382,30 +5479,37 @@ class PersonCropGridWidget(QWidget):
 
         self._kp_are_markers = self._is_object_view()
 
-        def _overlay_box(text: str, tip: str) -> QCheckBox:
-            box = QCheckBox(text)
-            box.setChecked(True)
-            box.setToolTip(tip)
-            box.stateChanged.connect(lambda _: self._load_frame(self._current_t))
-            return box
+        # One menu of layers for the camera cells and the 3-D view: what kind of point
+        # (body keypoints, hand keypoints, markers) and which side of it (observed,
+        # predicted), plus the skeleton itself.
+        self._layers_btn = QToolButton()
+        self._layers_btn.setText("Show")
+        self._layers_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._layers_btn.setToolTip(
+            "What the camera views and the 3-D view draw.\n"
+            "Colour says the kind: yellow body keypoints, pink hand keypoints, cyan markers.\n"
+            "Observed: filled (circle a keypoint, square a marker), grey if the tracker\n"
+            "rejected it; a dot no marker took is a hollow white square. In edit mode\n"
+            "keypoints are green / yellow / red by confidence instead.\n"
+            "Predicted: a ring, joined by a line to what was observed for it.")
+        layers_menu = QMenu(self._layers_btn)
+        self._layers_btn.setMenu(layers_menu)
 
-        self._show_detected = _overlay_box(
-            "Detected",
-            "What the detectors found.\n"
-            "Keypoints: filled circles, green / yellow / red by confidence,\n"
-            "grey if the tracker rejected them.\n"
-            "Markers: squares. Dots are hollow: green used, orange rejected,\n"
-            "blue not assigned, magenta unknown.")
-        self._show_tracked = _overlay_box(
-            "Tracked",
-            "The tracking run's result: cyan skeleton lines,\n"
-            "yellow discs for predicted keypoints, yellow crosses for predicted markers.")
-        self._show_keypoints = _overlay_box(
-            "Keypoints",
-            "Markerless keypoints, detected (circle) and predicted (yellow disc).")
-        self._show_markers = _overlay_box(
-            "Markers",
-            "Reflective dots and other markers, detected (square) and predicted (yellow cross).")
+        def _layer(text: str) -> QAction:
+            action = layers_menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(True)
+            action.toggled.connect(lambda _: self._load_frame(self._current_t))
+            return action
+
+        self._show_skeleton = _layer("Skeleton")
+        layers_menu.addSeparator()
+        self._show_keypoints = _layer("Body keypoints")
+        self._show_hands = _layer("Hand keypoints")
+        self._show_markers = _layer("Markers")
+        layers_menu.addSeparator()
+        self._show_detected = _layer("Observed")
+        self._show_tracked = _layer("Predicted")
         has_seg = any(v is not None for v in self._seg_sources.values())
         self._show_seg = QCheckBox("Segmentation")
         self._show_seg.setChecked(has_seg)
@@ -5451,12 +5555,7 @@ class PersonCropGridWidget(QWidget):
         )
 
         overlay_row = QHBoxLayout()
-        overlay_row.addWidget(QLabel("Show:"))
-        overlay_row.addWidget(self._show_detected)
-        overlay_row.addWidget(self._show_tracked)
-        overlay_row.addWidget(QLabel("of"))
-        overlay_row.addWidget(self._show_keypoints)
-        overlay_row.addWidget(self._show_markers)
+        overlay_row.addWidget(self._layers_btn)
         overlay_row.addSpacing(12)
         overlay_row.addWidget(self._show_seg)
         overlay_row.addWidget(self._show_debug)
@@ -5543,7 +5642,17 @@ class PersonCropGridWidget(QWidget):
         top_layout = QVBoxLayout(top_container)
         top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.setSpacing(4)
-        top_layout.addWidget(self._stack, stretch=1)
+        # The 3-D view beside the cameras, shown while a tracking run is loaded.
+        from app.ui.skeleton_view import SkeletonView3D
+
+        self._view3d = SkeletonView3D()
+        self._view3d.hide()
+        cameras_and_3d = QSplitter(Qt.Orientation.Horizontal)
+        cameras_and_3d.addWidget(self._stack)
+        cameras_and_3d.addWidget(self._view3d)
+        cameras_and_3d.setStretchFactor(0, 3)
+        cameras_and_3d.setStretchFactor(1, 1)
+        top_layout.addWidget(cameras_and_3d, stretch=1)
         top_layout.addLayout(overlay_row)
 
         # Keypoint-placement toolbar: a narrow sidebar next to the grid, only
@@ -7381,11 +7490,23 @@ class PersonCropGridWidget(QWidget):
             self._time_label.setText(_fmt_time(t))
         self._load_frame(t)
 
-    _show_keypoints: "QCheckBox | None" = None
-    _show_markers: "QCheckBox | None" = None
+    _show_keypoints: "QAction | None" = None
+    _show_hands: "QAction | None" = None
+    _show_markers: "QAction | None" = None
+    _show_skeleton: "QAction | None" = None
     _kp_are_markers = False
     _pose_model: PoseModel = COCO17
-    _predicted_markers: "frozenset[int]" = frozenset()
+    _marker_rows: "_MarkerRows" = _MarkerRows()
+    _scene = None   # skeleton_view.TrackedScene of the loaded run
+    _view3d = None  # skeleton_view.SkeletonView3D beside the cameras
+
+    def _layer_on(self, action: "QAction | None") -> bool:
+        """Whether a layer of the Show menu is on; a widget built without the menu shows all."""
+        return action is None or action.isChecked()
+
+    def _hand_kps(self) -> frozenset:
+        """Keypoint indices of the sequence's pose model that are hand keypoints."""
+        return self._pose_model.group_indices("Left hand") | self._pose_model.group_indices("Right hand")
 
     def _show_run_spans(self) -> None:
         """Mark on the timeline the time the loaded run has results for."""
@@ -7741,12 +7862,12 @@ class PersonCropGridWidget(QWidget):
 
         self._marker_proj.clear()
         self._joint_proj.clear()
-        self._bone_pairs.clear()
         self._tracking_timestamps.clear()
         self._outlier_masks.clear()
         self._resolved_markers.clear()
         self._cam_intrinsics.clear()
-        self._predicted_markers = frozenset()
+        self._marker_rows = _MarkerRows()
+        self._set_scene(None)
         self._show_run_spans()
 
         if not run_id:
@@ -7764,7 +7885,7 @@ class PersonCropGridWidget(QWidget):
         for cell in self._cells:
             cell.show_loading()
 
-        self._loader = _TrackingRunLoader(db_path, run_id)
+        self._loader = _TrackingRunLoader(db_path, run_id, self._hand_kps())
         # _on_finished removes from _ACTIVE_LOADERS and calls deleteLater — must fire
         # even if the widget is gone, so connect as a self-connection on the thread.
         self._loader.finished.connect(self._loader._on_finished)
@@ -7784,24 +7905,31 @@ class PersonCropGridWidget(QWidget):
         tracking_timestamps: list,
         marker_proj: dict,
         joint_proj: dict,
-        bone_pairs: list,
         outlier_masks: dict,
         resolved_markers: dict,
         cam_intrinsics: dict,
-        predicted_markers: frozenset,
+        marker_rows: "_MarkerRows",
+        scene,
     ) -> None:
         # Do NOT clear self._loader here — the thread's run() may still be executing
         # its finally block.  _on_loader_finished (connected to finished) does it safely.
         self._tracking_timestamps = tracking_timestamps
         self._marker_proj = marker_proj
         self._joint_proj = joint_proj
-        self._bone_pairs = bone_pairs
         self._outlier_masks = outlier_masks
         self._resolved_markers = resolved_markers
         self._cam_intrinsics = cam_intrinsics
-        self._predicted_markers = predicted_markers
+        self._marker_rows = marker_rows
+        self._set_scene(scene)
         self._show_run_spans()
         self._load_frame(self._current_t)
+
+    def _set_scene(self, scene) -> None:
+        """Give the armature views the loaded run's scene; the 3-D view shows only with one."""
+        self._scene = scene
+        if self._view3d is not None:
+            self._view3d.set_scene(scene)
+            self._view3d.setVisible(scene is not None)
 
     def _on_loader_finished(self) -> None:
         """Connected to _TrackingRunLoader.finished(). Safe to drop the reference here
@@ -7854,20 +7982,26 @@ class PersonCropGridWidget(QWidget):
                 dot_status = _classify_dot_candidates(
                     dot_xy, resolved, self._cam_intrinsics.get(cam_id)
                 )
+        armature = None
+        if self._scene is not None and tracking_step is not None and self._layer_on(self._show_skeleton):
+            camera = self._scene.cameras.get(cam_id)
+            if camera is not None:
+                armature = (camera[1], self._scene.primitives(tracking_step))
         cell.set_overlay(
             obs_kp=obs_kp,
             joint_xy=joint_xy,
-            bone_pairs=self._bone_pairs,
+            armature=armature,
             marker_xy=marker_xy,
             outlier_mask=outlier_mask,
             show_detected=show_detected,
             show_tracked=show_tracked,
             dot_xy=dot_xy,
             dot_status=dot_status,
-            show_keypoints=self._show_keypoints is None or self._show_keypoints.isChecked(),
-            show_markers=self._show_markers is None or self._show_markers.isChecked(),
+            show_keypoints=self._layer_on(self._show_keypoints),
+            show_hands=self._layer_on(self._show_hands),
+            show_markers=self._layer_on(self._show_markers),
             kp_are_markers=self._kp_are_markers,
-            predicted_markers=self._predicted_markers,
+            marker_rows=self._marker_rows,
         )
         cell.set_hidden(frozenset(self._hidden_kp_indices))
         if self._edit_mode:
@@ -8239,6 +8373,13 @@ class PersonCropGridWidget(QWidget):
         tracking_step: int | None = None
         if self._tracking_timestamps:
             tracking_step = _nearest_tracker_step(global_time, self._tracking_timestamps)
+        if self._view3d is not None:
+            shown = {name for name, action in (
+                ("skeleton", self._show_skeleton), ("predicted", self._show_tracked),
+                ("body", self._show_keypoints), ("hand", self._show_hands),
+                ("marker", self._show_markers)) if self._layer_on(action)}
+            self._view3d.set_layers(frozenset(shown))
+            self._view3d.show_step(tracking_step)
 
         for i, cam in enumerate(self._cameras):
             svid = cam["shot_video_id"]

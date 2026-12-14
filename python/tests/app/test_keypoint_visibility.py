@@ -228,7 +228,7 @@ def _make_image_canvas(qapp, obs_kp: np.ndarray):
     canvas = _ImageCanvas()
     canvas.resize(300, 300)
     canvas.set_overlay(
-        obs_kp=obs_kp, joint_xy=None, bone_pairs=[], marker_xy=None,
+        obs_kp=obs_kp, joint_xy=None, armature=None, marker_xy=None,
         show_detected=True, show_tracked=True,
     )
     return canvas

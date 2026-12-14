@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from PySide6.QtGui import QColor, QPixmap
 
-from app.ui.content_panels import _ImageCanvas, _nearest_tracker_step, _tracked_spans
+from app.ui.content_panels import _ImageCanvas, _MarkerRows, _nearest_tracker_step, _tracked_spans
 from tests.app.test_policy_assignment import editor, messages  # noqa: F401  (fixtures)
 from tests.app.test_policy_detection import policy_run  # noqa: F401  (fixture)
 from tests.app.test_policy_tracking import sequence  # noqa: F401  (fixture)
@@ -61,31 +61,42 @@ def test_outside_the_run_nothing_tracked_is_drawn_and_the_view_says_so(panel, qa
 
 def test_filters_reach_the_canvas(panel, qapp):  # noqa: F811
     canvas = _drawn(panel, qapp)
-    panel._crop_grid._show_markers.click()
-    assert not canvas._show_markers and canvas._show_keypoints
-    panel._crop_grid._show_keypoints.click()
-    assert not canvas._show_keypoints
+    panel._crop_grid._show_markers.trigger()
+    assert not canvas._show_markers and canvas._show_keypoints and canvas._show_hands
+    panel._crop_grid._show_keypoints.trigger()
+    assert not canvas._show_keypoints and canvas._show_hands
+    panel._crop_grid._show_hands.trigger()
+    assert not canvas._show_hands
+    assert panel._crop_grid._view3d.shown == {"skeleton", "predicted"}
 
 
 def _painted(**flags):
-    """The canvas with a predicted keypoint at (50, 50) and a predicted marker at (150, 50)."""
+    """Which of a predicted body keypoint (50, 50), hand keypoint (150, 50) and marker (250, 50)
+    show as a ring of their kind's colour: yellow, pink and cyan."""
     canvas = _ImageCanvas(min_h=100)
-    canvas.resize(200, 100)
-    blank = QPixmap(200, 100)
+    canvas.resize(300, 100)
+    blank = QPixmap(300, 100)
     blank.fill(QColor(0, 0, 0))
     canvas.show_image(blank, 0.0, 0.0, 1.0)
-    canvas.set_overlay(None, None, [], np.array([[50.0, 50.0], [150.0, 50.0]]), True, True,
-                       predicted_markers=frozenset({1}), **flags)
+    canvas.set_overlay(None, None, None, np.array([[50.0, 50.0], [150.0, 50.0], [250.0, 50.0]]),
+                       True, True, marker_rows=_MarkerRows(("body", "hand", "marker")), **flags)
     image = canvas.grab().toImage()
     ratio = image.devicePixelRatio()
-    yellow = lambda x, y: image.pixelColor(int(x * ratio), int(y * ratio)).red() > 150  # noqa: E731
-    return yellow(53, 50), yellow(153, 50), yellow(153, 53)
+
+    def rgb(x, y):
+        c = image.pixelColor(int(x * ratio), int(y * ratio))
+        return c.red() > 150, c.green() > 150, c.blue() > 150
+
+    assert rgb(50, 50) == rgb(150, 50) == rgb(250, 50) == (False, False, False)  # rings, not discs
+    return rgb(56, 50) == (True, True, False), rgb(156, 50) == (True, False, True), \
+        rgb(256, 50) == (False, True, True)
 
 
 @pytest.mark.parametrize("flags,expected", [
-    ({}, (True, False, True)),                          # disc; cross: not beside, on the diagonal
-    ({"show_markers": False}, (True, False, False)),
-    ({"show_keypoints": False}, (False, False, True)),
+    ({}, (True, True, True)),
+    ({"show_markers": False}, (True, True, False)),
+    ({"show_keypoints": False}, (False, True, True)),
+    ({"show_hands": False}, (True, False, True)),
 ])
 def test_predicted_keypoints_and_markers_differ_and_filter(qapp, flags, expected):
     assert _painted(**flags) == expected

@@ -58,16 +58,23 @@ MAX_VIOLATIONS = 0.5       # a track seen mostly from behind its normal is not t
 # above the upper arm's joint, knee markers 4 cm above the knee's on the shin), 9 cm from their mirror slot (the
 # body stands a few cm off the skeleton's midline, which moves the lateral part of both sides the same way) and
 # 5 cm from the nearest other slot on the rest pose; two slots on one marker sit 1-3.5 cm apart, and a misplaced
-# slot 10 cm or more from its mirror.
+# slot 10 cm or more from its mirror. The mirror gap is the weakest of these: a skeleton whose pelvis sits 3-4 cm
+# beside the dots across the body (as the calibration pose can place it) puts every lower-body pair 6-9 cm
+# from its mirror, and a 1 cm real difference on top reaches the limit. So a pair seen well on both sides is
+# only listed for review (``mirror_seen``); the less-seen side of any other pair is put back.
 BEYOND_BONE_M = 0.08       # past an end of its bone (or of its catalog place) by more than this
 MIRROR_M = 0.10            # from its mirror slot, in the bone's frame, by more than this
+WELL_SEEN_SAMPLES = 1000   # a slot fitted from this many samples ...
+WELL_SEEN_VIEWS = 3        # ... in this many windows (window fit) or cameras (refit) is well seen
 NEAR_SLOT_M = 0.04         # two slots this close on the rest pose are on one marker
 GUARD_REASONS = {
     "beyond_bone": "lies past an end of its bone",
     "mirror": "far from its mirror slot",
+    "mirror_seen": "far from its mirror slot, though both are well seen: check it",
     "on_neighbour": "on another slot's marker: its own was not found",
     "seen_little": "seen too little to be placed: its marker was not found",
 }
+REVIEW_ONLY = {"mirror_seen"}  # reasons that list a slot for review and keep its fitted place
 
 
 class Cancelled(Exception):
@@ -282,6 +289,19 @@ def prior_row(ctx, slot: Slot) -> Row:
                marker_type=slot.marker_type, source="nominal")
 
 
+def well_seen(row: Row) -> bool:
+    """Whether a row was fitted from at least :data:`WELL_SEEN_SAMPLES` samples in at least
+    :data:`WELL_SEEN_VIEWS` windows or cameras.
+
+    Args:
+        row: A row of a placement set.
+
+    Returns:
+        True for a well-seen row.
+    """
+    return (row.n_samples or 0) >= WELL_SEEN_SAMPLES and max(row.n_windows or 0, row.n_cameras or 0) >= WELL_SEEN_VIEWS
+
+
 def check_placements(ctx, rows: list[Row], slots: dict[str, Slot]) -> dict[str, list[str]]:
     """The fitted slots that cannot be where they were fitted, with the reasons (keys of :data:`GUARD_REASONS`).
 
@@ -293,7 +313,8 @@ def check_placements(ctx, rows: list[Row], slots: dict[str, Slot]) -> dict[str, 
       palm);
     * ``mirror``: it lies more than :data:`MIRROR_M` from its mirror slot (``_R`` / ``_L``) in the bone's
       frame, lateral part reflected. Of the two the side fitted from fewer samples is flagged: the side seen
-      more is the reference;
+      more is the reference. When both sides are well seen (:func:`well_seen`) the reason is ``mirror_seen``
+      instead, which lists the slot for review but does not put it back (:data:`REVIEW_ONLY`);
     * ``on_neighbour``: it lies within :data:`NEAR_SLOT_M` of another slot, so both hold one marker. The
       one further from its catalog place is flagged, a slot near the place of a different marker having
       taken that marker's dots;
@@ -337,7 +358,7 @@ def check_placements(ctx, rows: list[Row], slots: dict[str, Slot]) -> dict[str, 
         twin = {"_R": name[:-2] + "_L", "_L": name[:-2] + "_R"}.get(name[-2:])
         if twin in where and np.linalg.norm(local - where[twin][0] * [1.0, -1.0, 1.0]) > MIRROR_M and (
                 twin not in judged or (known[name].n_samples or 0) <= (known[twin].n_samples or 0)):
-            out[name].append("mirror")
+            out[name].append("mirror_seen" if well_seen(known[name]) and well_seen(known[twin]) else "mirror")
     names = sorted(where)
     for i, a in enumerate(names):
         for b in names[i + 1:]:
@@ -353,7 +374,8 @@ def keep_at_prior(ctx, rows: list[Row], flagged, slots: dict[str, Slot]) -> list
     Args:
         ctx: A :class:`CalibrationContext` or :func:`rest_context`.
         rows: The rows of a placement set.
-        flagged: The names of the slots to put back (as :func:`check_placements` returns them).
+        flagged: Slot name -> reasons, as :func:`check_placements` returns them. A slot whose reasons are
+            all in :data:`REVIEW_ONLY` keeps its row.
         slots: The catalog slots by name.
 
     Returns:
@@ -363,7 +385,7 @@ def keep_at_prior(ctx, rows: list[Row], flagged, slots: dict[str, Slot]) -> list
     out = []
     for r in rows:
         slot = slots.get(r.marker_name)
-        if r.marker_name not in flagged:
+        if REVIEW_ONLY.issuperset(flagged.get(r.marker_name, ())):
             out.append(r)
         elif slot is not None and slot.parent_joint == r.parent_joint and slot.along is not None:
             out.append(prior_row(ctx, slot))
@@ -607,7 +629,8 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     moves them only with *include_locked*. Clusters no slot took are stored beside the set.
 
     A fitted slot that :func:`check_placements` flags is stored at its catalog place, not measured
-    (:func:`keep_at_prior`), and its report row's note says why.
+    (:func:`keep_at_prior`), and its report row's note says why; one flagged only for review keeps its place
+    and its note starts with ``check:``.
 
     Returns the set's id and a report row per slot (``slot``, ``bone``, ``samples``, ``windows``,
     ``spread_mm``, ``confidence``, ``note``) followed by one per unplaced cluster. A slot on a bone
@@ -752,7 +775,9 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     rows = keep_at_prior(ctx, rows, flagged, slots)
     for entry in report:
         if entry["slot"] in flagged:
-            entry["note"] = "kept at its catalog place: " + "; ".join(GUARD_REASONS[k] for k in flagged[entry["slot"]])
+            kept = REVIEW_ONLY.issuperset(flagged[entry["slot"]])
+            entry["note"] = ("check: " if kept else "kept at its catalog place: ") + "; ".join(
+                GUARD_REASONS[k] for k in flagged[entry["slot"]])
     set_id = placements.write_set(conn, subject_id, "calibrate", base, rows, name=name or "calibration",
                                   parent_id=parent_set, pose_run_id=pose_run, detection_run_id=detection_run,
                                   time_range=(t0, t1))

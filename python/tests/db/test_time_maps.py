@@ -219,3 +219,73 @@ def test_trial_export_refuses_missing_dependencies_before_destination_changes(se
         assert load_time_map(session_db, config).document == document()
     finally:
         destination.close()
+
+
+def _store_capture(session_db):
+    session_db.execute("INSERT INTO mocap_sessions(id,recorded_at) VALUES ('session','test')")
+    session_db.execute("INSERT INTO captures(id,session_id,capture_number) VALUES ('capture','session',1)")
+    session_db.execute("INSERT INTO capture_videos(id,shot_id,camera_instance_id,file_path,first_video_frame,last_video_frame,actual_fps,camera_mode_id) "
+                       "VALUES ('video','capture','camera','missing.mp4',0,99,999,'mode')")
+
+
+def _two_time_base_document():
+    """document() with one unqualified interval and a ledger that changes time base half way."""
+    data = document()
+    rows = [{"ordinal": i, "pts": i * 10, "time_base": "1/1000", "pts_segment": 0} for i in range(50)]
+    rows += [{"ordinal": i, "pts": i, "time_base": "1/100", "pts_segment": 0} for i in range(50, 100)]
+    video = data["videos"]["video"]
+    video["ledger"] = make_ledger("source", rows, decoder="native-test")
+    video["intervals"] = [{"first_frame": 0, "end_frame": 100, "model_id": "clock", "support_kind": "unqualified",
+                           "evidence": "none", "reason": "outside_tested_envelope"}]
+    return data
+
+
+def test_refined_sequence_frames_match_a_per_frame_merge(session_db, monkeypatch):
+    from posetrak.db.timed_observations import load_sequence_frames
+    import posetrak.sync.parser as parser
+
+    _store_capture(session_db)
+    parent_document = _two_time_base_document()
+    parent_id = import_time_map(session_db, "capture", parent_document, verify_sources=False)
+    replaced = [(0, 1), (5, 8), (10, 11), (30, 40), (41, 42), (99, 100)]  # several splits of one interval
+    overlay = deepcopy(parent_document)
+    overlay["videos"]["video"]["intervals"] = [
+        {"first_frame": first, "end_frame": end, "model_id": "clock", "support_kind": "observed",
+         "evidence": "optical_fine"} for first, end in replaced]
+    overlay["provenance"] = {"parent_sync_config_id": parent_id, "refinement_overlay": True}
+    child_id = import_time_map(session_db, "capture", overlay, verify_sources=False)
+    session_db.execute("INSERT INTO pose_observation_sequences(id,shot_id,sync_config_id,time_start_s,time_end_s) "
+                       "VALUES ('seq','capture',?,-2,0)", (child_id,))
+    session_db.execute("INSERT INTO pose_observations(sequence_id,camera_instance_id,video_frame,timestamp_s,person_id,kp_blob) "
+                       "VALUES ('seq','camera',0,0,0,x'')")
+    ledger_id = parent_document["videos"]["video"]["ledger"]["id"]
+    register_observation_space(session_db, "seq", "video", ledger_id,
+                               {"source_sha256": "source", "validation_method": "decoded-native-pts"})
+
+    validations = []
+    monkeypatch.setattr(parser, "validate_wire",
+                        lambda doc, real=parser.validate_wire: validations.append(1) or real(doc))
+    frames = load_sequence_frames(session_db, "seq", child_id)
+    assert len(validations) == 2  # the refinement parent and the merged map, once each
+
+    reference = TimeMap(parent_document)
+    for ordinal in range(100):
+        expected = reference.time_for_frame(reference.address("video", ordinal))
+        actual = frames.time_of_ordinal("video", ordinal)
+        refined = any(first <= ordinal < end for first, end in replaced)
+        assert actual.time_s == expected.time_s
+        assert frames.frame_to_global_time(ordinal, "video") == expected.time_s
+        assert actual.support_kind == ("observed" if refined else "unqualified")
+        assert frames.lookup(expected.time_s, "video") == ordinal
+
+
+def test_time_base_change_is_checked_at_every_change():
+    data = _two_time_base_document()
+    TimeMap(data)
+    rows = data["videos"]["video"]["ledger"]["frames"]
+    for broken, message in (({"pts": 4}, "Non-increasing"), ({"time_base": "0/1"}, "time base")):
+        changed = deepcopy(rows)
+        changed[50].update(broken)
+        data["videos"]["video"]["ledger"] = make_ledger("source", changed, decoder="native-test")
+        with pytest.raises(ValueError, match=message):
+            TimeMap(data)

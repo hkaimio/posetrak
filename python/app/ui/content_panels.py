@@ -5389,9 +5389,11 @@ class PersonCropGridWidget(QWidget):
                 for r in dot_rows
             }
 
-        # Timeline dope-sheet status, one camera at a time (Phase 12).
+        # Timeline dope-sheet status, one camera at a time; the inlier counts span
+        # every camera, so they are computed once for all of them.
+        self._timeline_inlier_counts = compute_inlier_camera_counts(self._obs_kp)
         for cam in self._cameras:
-            self._refresh_timeline_status(cam["camera_instance_id"])
+            self._refresh_timeline_status(cam["camera_instance_id"], recount=False)
 
         # Pre-load detection bboxes: svid → frame → (cx, cy, w, h)
         # Load for every track_id that is assigned to the person in each camera.
@@ -7652,12 +7654,18 @@ class PersonCropGridWidget(QWidget):
                 result[frame] = track_id
         return result
 
-    def _refresh_timeline_status(self, cam_id: str) -> None:
+    def _refresh_timeline_status(self, cam_id: str, *, recount: bool = True) -> None:
         """Recompute timeline axis-1 status for one camera + inlier counts for all.
 
         Called once per camera in `_build()`, and again for the edited camera
         after any keypoint edit (nudge, move, toggle-outlier, interpolate,
         paste) so the timeline reflects the change immediately.
+
+        Args:
+            cam_id: ``camera_instances.id`` of the camera whose status to read.
+            recount: Recompute the all-camera inlier counts from ``_obs_kp``.
+                False when the caller has just computed them for the current
+                observations, as ``_build()`` does once for every camera.
         """
         cam = next((c for c in self._cameras if c["camera_instance_id"] == cam_id), None)
         if cam is None:
@@ -7669,7 +7677,8 @@ class PersonCropGridWidget(QWidget):
             seg_run_id=self._seg_sources.get(svid),
             track_id_by_frame=self._track_id_by_frame(svid),
         )
-        self._timeline_inlier_counts = compute_inlier_camera_counts(self._obs_kp)
+        if recount:
+            self._timeline_inlier_counts = compute_inlier_camera_counts(self._obs_kp)
         if self._timeline is not None:
             active_cam = self._cameras[self._timeline.active_camera_index()]
             if active_cam["camera_instance_id"] == cam_id:

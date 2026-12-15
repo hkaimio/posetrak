@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
 """Transactional, append-only policy time-map storage and frame-space registration."""
+from bisect import bisect_right
 from copy import deepcopy
 import json
 
@@ -190,15 +191,18 @@ def _apply_refinement(parent, child):
         if overlay["ledger"] != base["ledger"] or overlay["models"] != base["models"]:
             raise ValueError("Refinement changes the native ledger or parent clock")
         intervals = base["intervals"]
+        # The validated parent's intervals are sorted and disjoint, and splicing keeps them so:
+        # only the last interval starting at or before a replacement can contain it.
+        starts = [row["first_frame"] for row in intervals]
         for replacement in overlay["intervals"]:
             first, end = replacement["first_frame"], replacement["end_frame"]
-            container = next((row for row in intervals
-                              if row["first_frame"] <= first < end <= row["end_frame"]), None)
-            if (container is None or replacement["support_kind"] != "observed"
+            index = bisect_right(starts, first) - 1
+            container = intervals[index] if index >= 0 else None
+            if (container is None or not first < end <= container["end_frame"]
+                    or replacement["support_kind"] != "observed"
                     or container["support_kind"] == "observed"
                     or container.get("model_id") != replacement.get("model_id")):
                 raise ValueError("Refinement must replace only unsupported parent evidence")
-            index = intervals.index(container)
             segments = []
             if container["first_frame"] < first:
                 segments.append(dict(container, end_frame=first))
@@ -206,6 +210,7 @@ def _apply_refinement(parent, child):
             if end < container["end_frame"]:
                 segments.append(dict(container, first_frame=end))
             intervals[index:index + 1] = segments
+            starts[index:index + 1] = [row["first_frame"] for row in segments]
     parent["provenance"] = child["provenance"]
     return parent
 

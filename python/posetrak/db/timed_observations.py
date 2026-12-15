@@ -51,8 +51,27 @@ class ObservationReadError(ValueError):
 
 
 def build_sync_job(
-    session, sequence_id, *, video_ids=None, requirements=None, sync_config_id=None
+    session, sequence_id, *, video_ids=None, requirements=None, sync_config_id=None, policy=None
 ):
+    """Bind a sequence's videos to a timing configuration for typed observation reads.
+
+    Args:
+        session: Session database connection.
+        sequence_id: ``pose_observation_sequences.id``.
+        video_ids: ``capture_videos.id`` of the producers to bind; every video of the
+            time map when None.
+        requirements: ``ConsumerRequirements`` of the reader; the defaults when None.
+        sync_config_id: Timing configuration to read on; the sequence's own when None.
+        policy: The configuration's ``PolicyConfig`` when the caller has loaded it
+            already, which spares loading and validating the map a second time.
+
+    Returns:
+        A ``SyncJobContext``, or a recording job for a recording-map configuration.
+
+    Raises:
+        ProducerBindingError: A video lacks a verified binding, or the configuration
+            does not belong to the sequence's capture.
+    """
     row = session.execute(
         "SELECT seq.sync_config_id,seq.shot_id,config.shot_id FROM pose_observation_sequences seq JOIN sync_configs config ON config.id=seq.sync_config_id WHERE seq.id=?",
         (sequence_id,),
@@ -83,7 +102,9 @@ def build_sync_job(
         if video_ids is not None:
             raise ProducerBindingError('Select recording owners rather than child files', code='recording_binding_required')
         return load_recording_job(session,sequence_id,repository.load_recording(config),requirements=requirements)
-    timeline = load_time_map(session, config)
+    if policy is not None and policy.config_id != config:
+        raise ValueError("The loaded policy is not the selected configuration")
+    timeline = policy.clock() if policy is not None else load_time_map(session, config)
     if timeline is None:
         raise ProducerBindingError(
             "Typed observation reader requires a policy configuration", code="unsupported_format"
@@ -122,7 +143,19 @@ def load_sequence_frames(session, sequence_id, sync_config_id):
 
     The stored frame numbers are used as native ledger ordinals, so every video
     with observations needs a verified producer binding in the ledger's own index
-    space. Raises ``ValueError`` otherwise.
+    space. The configuration's map is loaded and validated once.
+
+    Args:
+        session: Session database connection.
+        sequence_id: ``pose_observation_sequences.id``.
+        sync_config_id: ``sync_configs.id`` of a policy time map of the sequence's capture.
+
+    Returns:
+        ``PolicyFrames`` over the configuration.
+
+    Raises:
+        ValueError: The configuration is not a policy map of this capture, or a video
+            with observations has no verified binding in its ledger's index space.
     """
     from posetrak.sync.policy_frames import PolicyFrames
     from .sync_repository import SyncConfigRepository
@@ -133,7 +166,8 @@ def load_sequence_frames(session, sequence_id, sync_config_id):
         "JOIN capture_videos v ON v.shot_id=s.shot_id AND v.camera_instance_id=o.camera_instance_id "
         "WHERE o.sequence_id=? ORDER BY v.id", (sequence_id,)))
     policy = SyncConfigRepository(session).load_policy(sync_config_id)
-    job = build_sync_job(session, sequence_id, video_ids=observed, sync_config_id=sync_config_id)
+    job = build_sync_job(session, sequence_id, video_ids=observed, sync_config_id=sync_config_id,
+                         policy=policy)
     if any(p.index_space_id != p.canonical_ledger_id for p in job.producers):
         raise ProducerBindingError(
             "The sequence's frame numbers are in a translated index space",

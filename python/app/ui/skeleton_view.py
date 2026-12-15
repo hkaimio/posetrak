@@ -122,6 +122,9 @@ def orbit_camera(target: np.ndarray, yaw: float, pitch: float, distance: float,
 def _octahedron(T: np.ndarray, tip: np.ndarray) -> list[np.ndarray]:
     """The eight triangles (3, 3) of an armature bone from the origin of *T* to its *tip*.
 
+    Each triangle's corners run counter-clockwise seen from outside, so ``paint_scene`` can
+    skip the ones facing away.
+
     The bone's waist lies a tenth of the way along it, its corners on the joint frame's axes
     that are most nearly perpendicular to the bone, so the bone shows the joint's roll.
     """
@@ -134,7 +137,14 @@ def _octahedron(T: np.ndarray, tip: np.ndarray) -> list[np.ndarray]:
     w = np.cross(u, v)
     head, tail = T[:3, 3], T[:3, 3] + u * length
     waist = [head + 0.1 * length * (u + d) for d in (v, w, -v, -w)]
-    return [np.array([end, waist[i], waist[(i + 1) % 4]]) for end in (head, tail) for i in range(4)]
+    centre = head + 0.1 * length * u
+    tris = []
+    for end in (head, tail):
+        for i in range(4):
+            tri = np.array([end, waist[i], waist[(i + 1) % 4]])
+            n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+            tris.append(tri if n @ (tri.mean(0) - centre) > 0 else tri[::-1].copy())
+    return tris
 
 
 def skeleton_primitives(layout: SkeletonLayout, tips: dict[str, np.ndarray],
@@ -287,8 +297,12 @@ def paint_scene(painter: QPainter, cam: ViewCamera, prims: list[tuple],
         pts = np.stack([prims[i][1] for i in tris])
         n = np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0])
         view = eye - pts.mean(1)
-        shade[tris] = 0.35 + 0.65 * np.abs((n * view).sum(1)) / (
-            np.linalg.norm(n, axis=1) * np.linalg.norm(view, axis=1) + 1e-12)
+        facing = (n * view).sum(1) / (np.linalg.norm(n, axis=1) * np.linalg.norm(view, axis=1) + 1e-12)
+        shade[tris] = 0.35 + 0.65 * np.clip(facing, 0, 1)
+        # A bone is a closed convex solid: its faces turned away are hidden by its own near
+        # faces. Drawing them anyway lets the depth order of the two groups flip as the view
+        # turns, which flickers.
+        visible[tris[facing <= 0]] = False
     for i in sorted(np.flatnonzero(visible), key=lambda i: -sort_depth[i]):
         p = prims[i]
         colour = p[-1]

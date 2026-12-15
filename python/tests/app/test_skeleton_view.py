@@ -10,7 +10,7 @@ import numpy as np
 from PySide6.QtGui import QColor, QPixmap
 
 from app.ui.content_panels import _ImageCanvas
-from app.ui.skeleton_view import (SkeletonView3D, Subject, TrackedScene, ViewCamera, orbit_camera,
+from app.ui.skeleton_view import (SkeletonView3D, Subject, TrackedScene, ViewCamera, orbit_camera, paint_scene,
                                   skeleton_primitives)
 from posetrak.db.load_session import _load_skeleton_yaml_for_run
 from posetrak.db.skeleton_layout import SkeletonLayout
@@ -120,3 +120,17 @@ def test_each_subject_of_a_run_has_its_own_skeleton():
         "INSERT INTO tracking_run_persons VALUES ('r', 1, 's1');")
     assert _load_skeleton_yaml_for_run(conn, "r") == "zero"
     assert _load_skeleton_yaml_for_run(conn, "r", 1) == "one"
+
+
+def test_a_bone_draws_only_the_faces_turned_towards_the_eye():
+    class Painter:
+        def __getattr__(self, _name):
+            return lambda *a, **k: self.__dict__.setdefault("n", []).append(_name)
+
+    layout = SkeletonLayout(_YAML)
+    T = layout.compute_joint_transforms(layout.decode_state_blob(_scene().subjects[0].states[0]))
+    tri = [p for p in skeleton_primitives(layout, layout.bone_tips, T) if p[0] == "tri"][:8]
+    for yaw in (0.0, 1.0, 2.5, 4.0):
+        painter = Painter()
+        paint_scene(painter, orbit_camera(T["hips"][:3, 3] + [0, 0.25, 0], yaw, 0.3, 3.0, (400, 300)), tri)
+        assert 0 < painter.__dict__["n"].count("drawPolygon") < 8

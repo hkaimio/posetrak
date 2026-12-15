@@ -104,7 +104,7 @@ def _trial_subject(conn, session_path: str, trial: str, subject: str | None, seq
 @click.option("--dry-run", is_flag=True, help="Measure and print; store nothing.")
 @click.option("--shoulder-centre", type=click.Choice(["keypoint", "functional"]), default="functional",
               show_default=True, help="Shoulder joint centre of the written skeleton: the clavicle-chain fit over "
-              "the trial (shoulder width, upper arms, arm and elbow keypoint offsets), or the arm keypoints with "
+              "the trial (shoulder width, arm and elbow keypoint offsets), or the arm keypoints with "
               "the nominal offsets. A trial without a fit gives the latter. The fit is printed and stored either "
               "way.")
 @click.pass_obj

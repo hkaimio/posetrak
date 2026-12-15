@@ -32,6 +32,15 @@
 # shoulder, upper arm, forearm and hand are mirror images (diag(-1, 1, 1) within 0.003), so the left values are
 # used with x negated. The dot placements of the right arm must be refitted after a change of these points.
 #
+# Trunk, head and leg points: the midline points (Hips to Jaw) are on the midline, and the eyes and the two legs are
+# mirror images (in the rest pose: no sideways offset for a midline point; a pair has the mean of its two sideways
+# offsets removed and the mean of its other components on both sides). As calibrated, every one of them, both legs
+# alike, sat 1.4-3.3 cm (mean 2.7) toward the subject's right of its joint, the reference run's error: a skeleton
+# fitted to them stood 3 cm to the subject's left of the body. On a trial with balls on the sacrum, both ASIS, both
+# sides of each knee and both malleoli, the balls' pair midpoints sat 2-4 cm to the subject's right of the posed
+# joints, and the ankle keypoint within 1 cm sideways of the malleoli's midpoint. The dot placements of a skeleton
+# must be refitted after a change of these points.
+#
 # ToeBase is the ball of the foot, where the toe joint is, so it is bound to the foot and not to the toe: bound to the
 # toe it moves with the toe's rotation, which leaves the foot with the ankle keypoint alone and lets the toe joint
 # take up the foot's orientation (toe bends of 30-50 degrees, foot twist at its limits). ToeEnd stays on the toe.
@@ -40,37 +49,37 @@ group: main
 markers:
 - name: Hips
   parent: hips
-  offset: [-0.0293, 0.0394, 0.0138]
+  offset: [0.0, 0.0394, 0.0138]
 - name: Spine1
   parent: spine1
-  offset: [-0.0247, -0.0214, 0.0223]
+  offset: [0.0, -0.0214, 0.0223]
 - name: Spine2
   parent: spine2
-  offset: [-0.0144, -0.0671, 0.064]
+  offset: [-0.0001, -0.0671, 0.064]
 - name: Chest
   parent: spine2
-  offset: [-0.0156, -0.0001, 0.0422]
+  offset: [0.0, -0.0001, 0.0422]
 - name: Neck1
   parent: neck1
-  offset: [-0.0255, -0.0136, -0.0071]
+  offset: [0.0, -0.0135, -0.0072]
 - name: Neck2
   parent: neck2
-  offset: [-0.0292, -0.0026, -0.0069]
+  offset: [0.0001, -0.0029, -0.0065]
 - name: Head
   parent: head
-  offset: [-0.0311, 0.0062, 0.0007]
+  offset: [0.0, 0.0062, 0.0007]
 - name: HeadEnd
   parent: head
-  offset: [-0.0239, 0.1706, -0.0013]
+  offset: [0.0, 0.1706, -0.0013]
 - name: Jaw
   parent: head
-  offset: [-0.0333, 0.0315, 0.0319]
+  offset: [0.0, 0.0315, 0.0319]
 - name: LeftEye
   parent: head
-  offset: [-0.0039, 0.0871, 0.0781]
+  offset: [0.0288, 0.0873, 0.0798]
 - name: RightEye
   parent: head
-  offset: [-0.0615, 0.0874, 0.0815]
+  offset: [-0.0288, 0.0873, 0.0798]
 - name: LeftShoulder
   parent: shoulder.L
   offset: [0.0087, -0.0229, 0.0277]
@@ -109,31 +118,31 @@ markers:
   offset: [0.0, 0.038, 0.0114]
 - name: LeftLeg
   parent: thigh.L
-  offset: [-0.0275, 0.0057, -0.0196]
+  offset: [0.0023, 0.0029, -0.0203]
 - name: LeftShin
   parent: shin.L
-  offset: [-0.0285, -0.0572, 0.0123]
+  offset: [-0.0032, -0.0618, -0.003]
 - name: LeftFoot
   parent: foot.L
-  offset: [-0.0128, -0.0319, -0.0985]
+  offset: [0.0172, -0.011, -0.0924]
 - name: LeftToeBase
   parent: foot.L
-  offset: [-0.0402, 0.1223, -0.0491]
+  offset: [-0.0174, 0.1368, -0.0482]
 - name: LeftToeEnd
   parent: toe.L
-  offset: [-0.005, 0.0359, -0.0628]
+  offset: [0.0107, 0.0461, -0.0546]
 - name: RightLeg
   parent: thigh.R
-  offset: [-0.0321, 0.0001, -0.0211]
+  offset: [-0.0023, 0.0029, -0.0203]
 - name: RightShin
   parent: shin.R
-  offset: [-0.022, -0.0664, -0.0184]
+  offset: [0.0033, -0.0618, -0.003]
 - name: RightFoot
   parent: foot.R
-  offset: [-0.0535, 0.0099, -0.0826]
+  offset: [-0.024, -0.011, -0.0909]
 - name: RightToeBase
   parent: foot.R
-  offset: [-0.0089, 0.1513, -0.0468]
+  offset: [0.0138, 0.1368, -0.0494]
 - name: RightToeEnd
   parent: toe.R
-  offset: [-0.0265, 0.0562, -0.0464]
+  offset: [-0.0108, 0.046, -0.0546]

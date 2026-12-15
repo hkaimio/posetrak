@@ -58,10 +58,10 @@ LIMB_ROOTS = ("LeftArm", "RightArm")
 # chain fit's ("functional", below).
 ELBOW_KEYPOINTS = ("LeftForeArm", "RightForeArm")
 # Where the shoulder joint centre comes from. "functional" (the default) takes the chain fit of
-# :mod:`posetrak.subject.shoulder` for the shoulder width, the upper arm lengths, and the offsets of the arm
-# keypoints along the upper arm and of the elbow keypoints along the forearm; the forearms are converted
-# with those elbow offsets. "keypoint" takes the arm keypoints as the centre (LIMB_ROOTS) and the nominal
-# offsets; it is also used when the trial gives no fit. The nominal offsets put the elbow keypoint 2.3 cm
+# :mod:`posetrak.subject.shoulder` for the shoulder width and the offsets of the arm keypoints along the upper
+# arm and of the elbow keypoints along the forearm; the upper arms and forearms are converted from their
+# straight-elbow medians (STRAIGHT_ELBOW_DEG) with those offsets. "keypoint" takes the arm keypoints as the
+# centre (LIMB_ROOTS) and the nominal offsets; it is also used when the trial gives no fit. The nominal offsets put the elbow keypoint 2.3 cm
 # proximal of the joint and the arm keypoint 4.1 cm proximal of the shoulder joint, while the fit puts
 # both 1-3 cm distal; the nominal upper arms come out 2-3 cm short and the forearms 3 cm short (see the
 # shoulder module for the check against balls on the epicondyles and styloids). The width is the fit's
@@ -70,6 +70,19 @@ ELBOW_KEYPOINTS = ("LeftForeArm", "RightForeArm")
 # the keypoint width is widest), and repeated to 0.6 cm on two trials of one person against 1.3 cm for
 # the keypoint width.
 SHOULDER_CENTRES = ("keypoint", "functional")
+# The upper arm and forearm medians are taken over the frames whose elbow keypoint angle (arm, elbow, wrist
+# keypoints) is under STRAIGHT_ELBOW_DEG from straight, when the trial has MIN_STRAIGHT_FRAMES of them. The
+# elbow keypoint does not stay at one place on the forearm: on a calibration trial both its distance from
+# the arm keypoint and from the wrist keypoint fell by 1-2 cm from a straight elbow to one bent past 90
+# degrees (the chain fit over bins of the bend puts it 3 cm distal of the joint at 20-45 degrees and 1-1.5 cm
+# proximal past 45), and two thirds of the frames bent the elbow more than 20 degrees. Converted in the
+# straight rest pose, the whole-trial medians made the straight arm, arm keypoint to wrist keypoint,
+# 0.3-0.9 cm shorter than the person's, and with the arm hanging straight the tracker lowered the shoulder by
+# 1.5-2.6 cm (the shoulder ball predicted that far below its dots) to reach the wrist. Only a straight arm
+# needs the full length: with the elbow bent, the elbow's angle takes up the difference.
+STRAIGHT_ELBOW_DEG = 20.0
+MIN_STRAIGHT_FRAMES = 240
+ARM_LIMBS = {"upper_arm.L": "Left", "forearm.L": "Left", "upper_arm.R": "Right", "forearm.R": "Right"}
 # Knee and ankle keypoints, per side. The calibration takes them as the knee and ankle joint centres (only
 # their sideways offset kept, see :meth:`BodyModel.place_leg_joints_at_keypoints`), for the femur and shin
 # lengths and in the written skeleton. The nominal offsets put the knee keypoint 5.7 cm and the ankle keypoint
@@ -81,6 +94,16 @@ SHOULDER_CENTRES = ("keypoint", "functional")
 # offsets the shin came out 46.5 cm against 42.5 cm, the ankle joint 5-10 cm too low and the femur 6 cm too
 # long.
 LEG_KEYPOINTS = (("LeftShin", "LeftFoot"), ("RightShin", "RightFoot"))
+# Keypoints on the body's midline, and left/right pairs other than the arms and hands. In the rest pose the
+# calibration puts the midline keypoints on their joint's sagittal plane and the pairs at mirror-image
+# sideways places (:meth:`BodyModel.centre_sideways_offsets`), as the catalog does. Older nominal offsets
+# had all of them, both legs alike, 1.4-3.3 cm (mean 2.7) toward the subject's right of their joints. On a
+# trial with balls on the sacrum, both ASIS, both sides of each knee and both malleoli, the balls' pair
+# midpoints sat 2-4 cm to the subject's right of the posed joints, and the ankle keypoint at the malleoli's
+# midpoint to within 1 cm sideways, so the shift was the offsets' and not the body's.
+MIDLINE_KEYPOINTS = ("Hips", "Spine1", "Spine2", "Chest", "Neck1", "Neck2", "Head", "HeadEnd", "Jaw")
+SIDE_PAIRS = (("LeftEye", "RightEye"), ("LeftLeg", "RightLeg"), ("LeftShin", "RightShin"),
+              ("LeftFoot", "RightFoot"), ("LeftToeBase", "RightToeBase"), ("LeftToeEnd", "RightToeEnd"))
 
 
 def _rest_rotation(zyx) -> np.ndarray:
@@ -311,6 +334,7 @@ class BodyModel:
                 self.conversion_offset[i] = off
                 self.joint_offset[i] = off - (off @ axis) * axis if name in LIMB_ROOTS else off
         self.place_leg_joints_at_keypoints()
+        self.centre_sideways_offsets()
         self.dims = [d for d in DIMENSIONS if all(j in self.index for j in d.joints)
                      and all(n in self.names for end in d.keypoints for n in end)]
         self.min_conf = {m["landmark"].split(":", 1)[1]: m["confidence_threshold"] for m in self.markers
@@ -349,6 +373,39 @@ class BodyModel:
                 for m in moved:
                     self.joint_offset[m] = self.joint_offset[m] - R[self.mparent[m]].T @ shift
                     self.conversion_offset[m] = self.joint_offset[m].copy()
+
+    def centre_sideways_offsets(self) -> None:
+        """Removes the common sideways part of the trunk, head and leg keypoints' offsets.
+
+        In the rest pose, along the hip axis (thigh.R to thigh.L): a keypoint of :data:`MIDLINE_KEYPOINTS`
+        loses its sideways offset, and each pair of :data:`SIDE_PAIRS` loses the mean of its two sideways
+        offsets, so the two are mirror images sideways. The rest of each offset is kept. Sets both
+        ``joint_offset`` and ``conversion_offset``; the left-right differences, and so the hip width, do
+        not change, and an offset already centred stays as it is.
+        """
+        if "thigh.L" not in self.index or "thigh.R" not in self.index:
+            return
+        x, R = self.fk(np.zeros((1, 3)), self.orient[None], self.offset)
+        x, R = x[0], R[0]
+        side = x[self.index["thigh.L"]] - x[self.index["thigh.R"]]
+        side /= np.linalg.norm(side)
+        lookup = {n: i for i, n in enumerate(self.names)}
+
+        def sideways(i: int) -> float:
+            return float(R[self.mparent[i]] @ self.joint_offset[i] @ side)
+
+        def move(i: int, amount: float) -> None:
+            self.joint_offset[i] = self.joint_offset[i] - amount * (R[self.mparent[i]].T @ side)
+            self.conversion_offset[i] = self.joint_offset[i].copy()
+
+        for name in MIDLINE_KEYPOINTS:
+            if name in lookup:
+                move(lookup[name], sideways(lookup[name]))
+        for left, right in SIDE_PAIRS:
+            if left in lookup and right in lookup:
+                common = (sideways(lookup[left]) + sideways(lookup[right])) / 2
+                move(lookup[left], common)
+                move(lookup[right], common)
 
     def scaled_offsets(self, scales: np.ndarray) -> np.ndarray:
         off = self.offset.copy()
@@ -425,10 +482,30 @@ def median_dimensions(model: BodyModel, X: np.ndarray, times: np.ndarray, chunk_
     extreme of a dozen chunks of ordinary pose and view noise is 10-50 mm on real trials, while the trial
     median is good to a few millimetres. Neither sees an error that is constant over the trial, such as a
     keypoint offset that depends on the poses recorded (trials of one person differ by up to 25 mm).
+
+    The arm limbs take only the straight-elbow frames when the trial has enough (:data:`STRAIGHT_ELBOW_DEG`).
+
+    Args:
+        model: The body model.
+        X: (T, M, 3) triangulated keypoints, in the order of ``model.names``.
+        times: (T,) the trial's time grid, s.
+        chunk_s: Length of a chunk, s.
+
+    Returns:
+        Per dimension name, its :class:`DimensionStat`.
     """
     out = {}
+    lookup = {n: i for i, n in enumerate(model.names)}
     for name, dist in keypoint_distances(model, X).items():
         ok = np.isfinite(dist)
+        side = ARM_LIMBS.get(name)
+        if side and all(side + k in lookup for k in ("Arm", "ForeArm", "Hand")):
+            A, E, W = (X[:, lookup[side + k]] for k in ("Arm", "ForeArm", "Hand"))
+            with np.errstate(invalid="ignore"):
+                cos = np.sum((E - A) * (W - E), axis=1) / (np.linalg.norm(E - A, axis=1) * np.linalg.norm(W - E, axis=1))
+                straight = ok & (cos > np.cos(np.radians(STRAIGHT_ELBOW_DEG)))
+            if straight.sum() >= MIN_STRAIGHT_FRAMES:
+                ok = straight
         chunks = [np.median(dist[ok & (times >= c) & (times < c + chunk_s)])
                   for c in np.arange(times[0], times[-1] - chunk_s / 2, chunk_s)
                   if (ok & (times >= c) & (times < c + chunk_s)).sum() >= 10]
@@ -590,8 +667,10 @@ def apply_shoulder_fit(model: BodyModel, stats: dict[str, DimensionStat], fit: S
     """The scales of a functional calibration (see :data:`SHOULDER_CENTRES`).
 
     The arm and elbow keypoints' offsets (``model.joint_offset``, which the written skeleton takes) move
-    to the fit's place along their bone, their sideways part kept; the elbow keypoints' also become the
-    offsets the limb lengths are converted with.
+    to the fit's place along their bone, their sideways part kept; they also become the offsets the limb
+    lengths are converted with. The upper arms and forearms are converted from *stats*
+    (their straight-elbow medians, :data:`STRAIGHT_ELBOW_DEG`), not taken from the fit's upper arm, which
+    fits the elbow keypoint over every bend.
 
     Args:
         model: The body model; its keypoint offsets are changed.
@@ -599,8 +678,7 @@ def apply_shoulder_fit(model: BodyModel, stats: dict[str, DimensionStat], fit: S
         fit: The functional shoulder fit.
 
     Returns:
-        The scales from *stats* (:func:`scales_from_medians`), with the shoulder width and the upper arms
-        set to the fit's joint lengths.
+        The scales from *stats* (:func:`scales_from_medians`), with the shoulder width set to the fit's.
     """
     for i, name in enumerate(model.names):
         if name in LIMB_ROOTS or name in ELBOW_KEYPOINTS:
@@ -608,11 +686,9 @@ def apply_shoulder_fit(model: BodyModel, stats: dict[str, DimensionStat], fit: S
             off = model.joint_offset[i]
             along = fit.sides[name[0]]["arm_keypoint" if name in LIMB_ROOTS else "elbow_keypoint"]
             model.joint_offset[i] = off - (off @ axis) * axis + along * axis
-            if name in ELBOW_KEYPOINTS:
-                model.conversion_offset[i] = model.joint_offset[i]
+            model.conversion_offset[i] = model.joint_offset[i]
     out = scales_from_medians(model, stats)
-    targets = {"shoulder_width": fit.width, "upper_arm.L": fit.sides["L"]["upper_arm"],
-               "upper_arm.R": fit.sides["R"]["upper_arm"]}
+    targets = {"shoulder_width": fit.width}
     for i, d in enumerate(model.dims):
         if d.name not in targets:
             continue

@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPixmap
 
 from app.ui.content_panels import _ImageCanvas, _MarkerRows, _nearest_tracker_step, _tracked_spans
+from tests.app.conftest import wait_until
 from tests.app.test_policy_assignment import editor, messages  # noqa: F401  (fixtures)
 from tests.app.test_policy_detection import policy_run  # noqa: F401  (fixture)
 from tests.app.test_policy_tracking import sequence  # noqa: F401  (fixture)
@@ -48,12 +49,14 @@ def test_outside_the_run_nothing_tracked_is_drawn_and_the_view_says_so(panel, qa
         grid._slider.setValue(round((t - grid._t_start) * 1000))
 
     scrub(last + 0.15)
-    assert canvas._joint_xy is None and canvas._marker_xy is None
+    # The frame loads on a worker: the previous overlay stays until the new image arrives.
+    wait_until(qapp, lambda: canvas._joint_xy is None and canvas._marker_xy is None)
     assert canvas._note.startswith("Not tracked at this time")
     assert panel._info_pane._fi_step.text() == "not tracked"
 
     scrub(last)
-    assert canvas._joint_xy is not None and canvas._note is None
+    wait_until(qapp, lambda: canvas._joint_xy is not None)
+    assert canvas._note is None
     assert panel._info_pane._fi_step.text() == "9"
 
     grid.set_tracking_run(None)

@@ -6519,7 +6519,7 @@ class PersonCropGridWidget(QWidget):
         fx2, fy2 = cell._canvas._display_to_full(x2, y2)
         new_hits: set[int] = set()
         for i in range(obs_kp.shape[0]):
-            if i in self._hidden_kp_indices:
+            if i in self._hidden_kp_indices or cell._canvas._kp_off(i):
                 continue
             kx, ky = float(obs_kp[i, 0]), float(obs_kp[i, 1])
             if fx1 <= kx <= fx2 and fy1 <= ky <= fy2:
@@ -9558,6 +9558,8 @@ def _run_stats_text(stats) -> str:
     def known(value, fmt="{}"):
         return "unknown" if value is None else fmt.format(value)
 
+    if stats.nis_steps == 0:
+        return "No filter statistics for this run."
     lines = [
         f"NIS/DOF median: {known(stats.nis_dof_median, '{:.3f}')}",
         f"NIS/DOF p95: {known(stats.nis_dof_p95, '{:.3f}')}",

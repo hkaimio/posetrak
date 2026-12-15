@@ -385,3 +385,20 @@ def test_rubber_band_selected_excludes_hidden(qapp, dummy_db):
 
     assert 0 not in w._sel_kp_indices
     assert 1 in w._sel_kp_indices
+
+
+def test_rubber_band_skips_keypoints_of_a_kind_hidden_in_the_show_menu(qapp, dummy_db):
+    from app.ui.content_panels import _CropCell
+
+    w = _make_widget(dummy_db)
+    cell = _CropCell("cam")
+    cell.resize(300, 300)
+    cell._canvas._show_keypoints = False
+    w._cells = [cell]
+    w._sync_table = MagicMock()
+    w._sync_table.lookup = lambda t, svid: 10
+    w._obs_kp = {"ci1": {10: np.array([[10.0, 10.0, 0.9], [20.0, 20.0, 0.9]], dtype=np.float32)}}
+
+    w._on_rubber_band_selected(0, 0, 0, 300, 300, ctrl=False)
+
+    assert w._sel_kp_indices == set()

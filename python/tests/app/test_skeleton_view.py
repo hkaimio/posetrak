@@ -10,7 +10,8 @@ import numpy as np
 from PySide6.QtGui import QColor, QPixmap
 
 from app.ui.content_panels import _ImageCanvas
-from app.ui.skeleton_view import SkeletonView3D, Subject, TrackedScene, ViewCamera, orbit_camera
+from app.ui.skeleton_view import (SkeletonView3D, Subject, TrackedScene, ViewCamera, orbit_camera,
+                                  skeleton_primitives)
 from posetrak.db.load_session import _load_skeleton_yaml_for_run
 from posetrak.db.skeleton_layout import SkeletonLayout
 
@@ -64,6 +65,16 @@ def test_a_bone_ends_where_the_child_that_continues_it_starts():
     np.testing.assert_allclose(tips["shin"], [0, 0.45, 0])    # the toe is off the bone's axis
     np.testing.assert_allclose(tips["toe"], [0, 0.05, 0])     # a leaf
     assert not any(name.startswith("prismatic") for name in tips)
+
+
+def test_each_joint_has_one_ball_where_one_bone_ends_and_the_next_starts():
+    layout = SkeletonLayout(_YAML)
+    T = layout.compute_joint_transforms(layout.decode_state_blob(_scene().subjects[0].states[0]))
+    balls = [p for p in skeleton_primitives(layout, layout.bone_tips, T) if p[0] == "ball"]
+    centres = sorted(tuple(np.round(b[1][0], 6).tolist()) for b in balls)
+    # The hips' root, the joint between hips and spine1 (the larger bone's ball), spine1's end.
+    assert centres == [(0, 0, 0), (0, 0.2, 0), (0, 0.5, 0)]
+    assert {round(b[2], 6) for b in balls if b[1][0][1] == 0.2} == {round(0.07 * 0.3, 6)}
 
 
 def test_the_3d_view_draws_the_skeleton_follows_the_step_and_its_layers(qapp):

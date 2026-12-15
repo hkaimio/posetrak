@@ -7524,6 +7524,22 @@ class PersonCropGridWidget(QWidget):
         return (f"Not tracked at this time (run: {_fmt_time(self._tracking_timestamps[0][0])}"
                 f" – {_fmt_time(self._tracking_timestamps[-1][0])})")
 
+    def _camera_note(self, cam_id: str) -> "str | None":
+        """What to say on a camera's view when nothing of the sequence or the run can be drawn there.
+
+        Args:
+            cam_id: The camera's ``camera_instances.id``.
+
+        Returns:
+            A note when the sequence has no observations from the camera, or the loaded run did
+            not use it; otherwise None.
+        """
+        if not self._obs_kp.get(cam_id) and not self._obs_dots.get(cam_id):
+            return "No observations from this camera"
+        if self._tracking_timestamps and cam_id not in self._joint_proj:
+            return "Camera not in this tracking run"
+        return None
+
     def set_tracking_run(self, run_id: str | None) -> None:
         """Load tracking run overlay data; called by PersonPanel when run selection changes."""
         self._stop_play()
@@ -8386,7 +8402,7 @@ class PersonCropGridWidget(QWidget):
             cam_id = cam["camera_instance_id"]
             cell = self._cells[i]
 
-            cell.set_note(self._untracked_note(tracking_step))
+            cell.set_note(self._camera_note(cam_id) or self._untracked_note(tracking_step))
             frame_idx = self._sync_table.lookup(global_time, svid)
             if self._on_time_map:
                 self._show_frame_status(cell, svid, frame_idx)
@@ -8840,6 +8856,8 @@ class _RunInfoPane(QWidget):
         frame_form.addRow("Inliers:", self._fi_inliers)
         frame_form.addRow("NIS / DOF:", self._fi_nis)
         frame_form.addRow("Cov cond #:", self._fi_cov)
+        self._fi_no_stats = _stats_note_label()
+        frame_box.inner_layout().addWidget(self._fi_no_stats)
         frame_box.inner_layout().addLayout(frame_form)
         self._fi_hier_note = QLabel(
             "NIS / cov cond # above reflect the parent (body-only) filter only "
@@ -8864,6 +8882,8 @@ class _RunInfoPane(QWidget):
         self._cov_chart = _LineChart(
             "Covariance condition # (log scale)", reference_y=_COV_COND_WARN, log_y=True,
         )
+        self._charts_no_stats = _stats_note_label()
+        charts_box.inner_layout().addWidget(self._charts_no_stats)
         charts_box.inner_layout().addWidget(self._nis_chart)
         charts_box.inner_layout().addWidget(self._cov_chart)
         root.addWidget(charts_box)
@@ -8895,6 +8915,7 @@ class _RunInfoPane(QWidget):
         self._ri_stages.setText("—")
         self._stages_box.setVisible(False)
         self._fi_hier_note.setVisible(False)
+        self._show_no_stats(None)
         self._nis_chart.set_data([], [])
         self._cov_chart.set_data([], [])
         self._run_row = None
@@ -8976,6 +8997,19 @@ class _RunInfoPane(QWidget):
 
         self._nis_chart.set_data(self._nis_dof_steps, self._nis_dof_vals)
         self._cov_chart.set_data(self._cov_steps, self._cov_vals)
+        self._show_no_stats(_no_filter_stats_text(rows, run["posetrak_version"]))
+
+    def _show_no_stats(self, text: str | None) -> None:
+        """Say *text* in place of the statistics and their charts; None shows them.
+
+        Args:
+            text: From ``_no_filter_stats_text``.
+        """
+        for label in (self._fi_no_stats, self._charts_no_stats):
+            label.setText(text or "")
+            label.setVisible(bool(text))
+        for chart in (self._nis_chart, self._cov_chart):
+            chart.setVisible(not text)
 
     def on_time_changed(self, t: float) -> None:
         """Update current-frame labels and chart cursors for timestamp *t*."""
@@ -9481,6 +9515,35 @@ def _is_calibration_pose(version: str | None) -> bool:
     return (version or "").startswith(CALIBRATION_POSE_VERSION)
 
 
+def _no_filter_stats_text(rows, version: str | None) -> str | None:
+    """Why a run's steps show no filter statistics, or None when some step has them.
+
+    Args:
+        rows: The run's ``tracking_results`` rows, with ``n_inlier_observations``,
+            ``nis_value`` and ``cov_condition_number``.
+        version: The run's ``tracking_runs.posetrak_version``.
+
+    Returns:
+        A sentence for the statistics panes, or None.
+    """
+    if any(r["n_inlier_observations"] is not None or r["nis_value"] is not None
+           or r["cov_condition_number"] is not None for r in rows):
+        return None
+    if _is_calibration_pose(version):
+        return ("No filter statistics for a calibration pose: it fits each frame's pose "
+                "without the Kalman filter.")
+    return "This run stored no filter statistics."
+
+
+def _stats_note_label() -> QLabel:
+    """A hidden, word-wrapped note for a statistics pane."""
+    label = QLabel()
+    label.setWordWrap(True)
+    label.setStyleSheet("color: palette(placeholder-text);")
+    label.setVisible(False)
+    return label
+
+
 def _run_stats_text(stats) -> str:
     """Text of a ``RunStats``; a figure that cannot be computed reads "unknown"."""
     def known(value, fmt="{}"):
@@ -9775,7 +9838,7 @@ class PersonPanel(QWidget):
         stats = self._conn.execute(
             "SELECT COUNT(*) AS total, "
             "       SUM(CASE WHEN tracking_lost=0 THEN 1 ELSE 0 END) AS tracked, "
-            "       AVG(COALESCE(n_inlier_observations, 0)) AS avg_inliers "
+            "       AVG(n_inlier_observations) AS avg_inliers "
             "FROM tracking_results WHERE run_id=? AND person_id=0 AND is_smoothed=0",
             (run_id,),
         ).fetchone()
@@ -9785,8 +9848,9 @@ class PersonPanel(QWidget):
                 total = stats["total"]
                 tracked = stats["tracked"] or 0
                 pct = 100.0 * tracked / total
-                avg = stats["avg_inliers"] or 0.0
-                stat_line = f"{tracked}/{total} frames ({pct:.1f}%)  —  avg inliers: {avg:.1f}"
+                avg = stats["avg_inliers"]
+                stat_line = f"{tracked}/{total} frames ({pct:.1f}%)" + (
+                    f"  —  avg inliers: {avg:.1f}" if avg is not None else "")
             else:
                 stat_line = "no frame stats"
             notice = (_untracked_stages_notice(self._conn, run_id)
@@ -10193,6 +10257,8 @@ class TrackingRunPanel(QWidget):
         frame_form.addRow("Inliers:",    self._trp_fi_inliers)
         frame_form.addRow("NIS / DOF:",  self._trp_fi_nis)
         frame_form.addRow("Cov cond #:", self._trp_fi_cov)
+        trp_fi_no_stats = _stats_note_label()
+        frame_box.inner_layout().addWidget(trp_fi_no_stats)
         frame_box.inner_layout().addLayout(frame_form)
         copy_frame_btn = _action_btn("⎘ Copy frame ID")
         copy_frame_btn.setToolTip(
@@ -10209,6 +10275,8 @@ class TrackingRunPanel(QWidget):
             "Covariance condition # (log scale)", reference_y=_COV_COND_WARN, log_y=True,
         )
         charts_box = _CollapsibleBox("Metrics")
+        charts_no_stats = _stats_note_label()
+        charts_box.inner_layout().addWidget(charts_no_stats)
         charts_box.inner_layout().addWidget(self._nis_chart)
         charts_box.inner_layout().addWidget(self._cov_chart)
         info_v.addWidget(charts_box)
@@ -10235,6 +10303,12 @@ class TrackingRunPanel(QWidget):
             cov_vals.append(row["cov_condition_number"])
         self._nis_chart.set_data(nis_steps, nis_vals)
         self._cov_chart.set_data(cov_steps, cov_vals)
+        no_stats = _no_filter_stats_text(rows, run["posetrak_version"])
+        for label in (trp_fi_no_stats, charts_no_stats):
+            label.setText(no_stats or "")
+            label.setVisible(bool(no_stats))
+        for chart in (self._nis_chart, self._cov_chart):
+            chart.setVisible(not no_stats)
 
         info_scroll = QScrollArea()
         info_scroll.setWidget(info_content)

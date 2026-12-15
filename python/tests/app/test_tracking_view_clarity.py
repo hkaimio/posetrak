@@ -4,6 +4,7 @@
 keypoints from markers."""
 import numpy as np
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPixmap
 
 from app.ui.content_panels import _ImageCanvas, _MarkerRows, _nearest_tracker_step, _tracked_spans
@@ -100,3 +101,37 @@ def _painted(**flags):
 ])
 def test_predicted_keypoints_and_markers_differ_and_filter(qapp, flags, expected):
     assert _painted(**flags) == expected
+
+
+def test_a_camera_without_observations_or_outside_the_run_says_so(panel, qapp):  # noqa: F811
+    canvas = _drawn(panel, qapp)
+    grid = panel._crop_grid
+    cam_id = grid._cameras[grid.camera_labels().index("gopro_a")]["camera_instance_id"]
+    assert canvas._note is None
+    del grid._joint_proj[cam_id]
+    grid._load_frame(grid._current_t)
+    assert canvas._note == "Camera not in this tracking run"
+    grid._obs_kp[cam_id], grid._obs_dots[cam_id] = {}, {}
+    grid._load_frame(grid._current_t)
+    assert canvas._note == "No observations from this camera"
+
+
+def test_a_calibration_pose_says_it_has_no_filter_statistics(panel, qapp):  # noqa: F811
+    from app.ui.content_panels import CALIBRATION_POSE_VERSION
+
+    _drawn(panel, qapp)
+    pane = panel._info_pane
+    run_id = panel._run_list.currentItem().data(Qt.ItemDataRole.UserRole)
+    panel._conn.execute("UPDATE tracking_results SET nis_value = 3.0, nis_dof = 4 WHERE run_id = ?", (run_id,))
+    pane.load_run(run_id)
+    assert pane._fi_no_stats.isHidden() and not pane._nis_chart.isHidden()
+    panel._conn.execute("UPDATE tracking_results SET n_inlier_observations = NULL, nis_value = NULL, "
+                        "nis_dof = NULL, cov_condition_number = NULL WHERE run_id = ?", (run_id,))
+    pane.load_run(run_id)
+    assert pane._fi_no_stats.text() == "This run stored no filter statistics."
+    panel._conn.execute("UPDATE tracking_runs SET posetrak_version = ? WHERE id = ?",
+                        (CALIBRATION_POSE_VERSION, run_id))
+    pane.load_run(run_id)
+    for label in (pane._fi_no_stats, pane._charts_no_stats):
+        assert not label.isHidden() and label.text().startswith("No filter statistics for a calibration pose")
+    assert pane._nis_chart.isHidden() and pane._cov_chart.isHidden()

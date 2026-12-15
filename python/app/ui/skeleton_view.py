@@ -14,8 +14,8 @@ interactive rates; sorting whole primitives instead of pixels can draw two bones
 each other in the wrong order where they meet.
 
 The armature has an octahedral bone from each joint to the start of the child that continues
-it (:attr:`SkeletonLayout.bone_tips`), oriented by the joint's frame so it shows the roll, with
-spheres at both ends.
+it (:attr:`SkeletonLayout.bone_tips`), oriented by the joint's frame so it shows the roll, and one
+shaded ball at each joint, where a bone's end meets the next bone's start.
 
 Markers and keypoints are coloured by kind (:data:`KIND_COLOURS`): body keypoints, hand
 keypoints and markers (reflective dots, ArUco corners).
@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 from posetrak.db.skeleton_layout import SkeletonLayout
@@ -155,13 +155,20 @@ def skeleton_primitives(layout: SkeletonLayout, tips: dict[str, np.ndarray],
     """
     prims = []
     if armature:
+        # One ball per joint: a bone's tail is usually its child's head, so the ends are merged
+        # by position (to the millimetre), and the ball takes the larger of the bones' radii.
+        balls: dict[tuple, tuple[np.ndarray, float]] = {}
         for name, T in transforms.items():
             tip = tips.get(name)
             if tip is None:
                 continue
-            ends = np.array([T[:3, 3], T[:3, :3] @ tip + T[:3, 3]])
             prims += [("tri", tri, _BONE) for tri in _octahedron(T, tip)]
-            prims += [("ball", e[None], 0.07 * float(np.linalg.norm(tip)), _BONE) for e in ends]
+            r = 0.07 * float(np.linalg.norm(tip))
+            for end in (T[:3, 3], T[:3, :3] @ tip + T[:3, 3]):
+                key = tuple(np.round(end * 1000).astype(int))
+                if key not in balls or balls[key][1] < r:
+                    balls[key] = (end, r)
+        prims += [("ball", end[None], r, _BONE) for end, r in balls.values()]
     for m in layout.markers if marker_kinds else ():
         kind = marker_kinds.get(m["name"])
         T = transforms.get(m["parent"])
@@ -218,6 +225,24 @@ def _shade(colour: QColor, k: float) -> QColor:
     return QColor(int(colour.red() * k), int(colour.green() * k), int(colour.blue() * k), colour.alpha())
 
 
+def _sphere_brush(centre: QPointF, r: float, colour: QColor) -> QRadialGradient:
+    """A brush that shades a disc of radius *r* at *centre* as a sphere lit from the upper left.
+
+    Args:
+        centre: The disc's centre, in the painter's coordinates.
+        r: The disc's radius, in the painter's coordinates.
+        colour: The sphere's colour.
+
+    Returns:
+        A radial gradient from a highlight off the centre to a dark rim.
+    """
+    g = QRadialGradient(centre, r, centre + QPointF(-0.35 * r, -0.35 * r))
+    g.setColorAt(0.0, _shade(colour, 1.0).lighter(150))
+    g.setColorAt(0.5, colour)
+    g.setColorAt(1.0, _shade(colour, 0.35))
+    return g
+
+
 def paint_scene(painter: QPainter, cam: ViewCamera, prims: list[tuple],
                 lines: list[tuple[np.ndarray, QColor]] = (),
                 labels: list[tuple[np.ndarray, str]] = ()) -> None:
@@ -252,6 +277,10 @@ def paint_scene(painter: QPainter, cam: ViewCamera, prims: list[tuple],
     all_px, all_depth = cam.project(np.concatenate([p[1] for p in prims]))
     mean_depth = np.add.reduceat(all_depth, starts) / counts
     visible = np.minimum.reduceat(all_depth, starts) > _NEAR
+    # A ball sorts by its front surface, which is what the bones beside it meet: by its centre,
+    # the near halves of the bone ends inside it would draw over it.
+    radius = np.array([p[2] if p[0] == "ball" else 0.0 for p in prims])
+    sort_depth = mean_depth - radius
     shade = np.ones(len(prims))
     tris = np.flatnonzero(counts == 3)
     if len(tris):
@@ -260,7 +289,7 @@ def paint_scene(painter: QPainter, cam: ViewCamera, prims: list[tuple],
         view = eye - pts.mean(1)
         shade[tris] = 0.35 + 0.65 * np.abs((n * view).sum(1)) / (
             np.linalg.norm(n, axis=1) * np.linalg.norm(view, axis=1) + 1e-12)
-    for i in sorted(np.flatnonzero(visible), key=lambda i: -mean_depth[i]):
+    for i in sorted(np.flatnonzero(visible), key=lambda i: -sort_depth[i]):
         p = prims[i]
         colour = p[-1]
         px = all_px[starts[i]: starts[i] + counts[i]].tolist()
@@ -270,7 +299,7 @@ def paint_scene(painter: QPainter, cam: ViewCamera, prims: list[tuple],
             painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in px]))
         else:
             r = max(p[2] * f / mean_depth[i], 1.5)
-            painter.setBrush(colour)
+            painter.setBrush(_sphere_brush(QPointF(*px[0]), r, colour))
             painter.drawEllipse(QPointF(*px[0]), r, r)
     painter.setBrush(Qt.BrushStyle.NoBrush)
 

@@ -122,11 +122,10 @@ def test_the_knee_and_ankle_joints_sit_at_their_keypoints():
         for name, joint in ((knee, f"shin.{side}"), (ankle, f"foot.{side}")):
             off = placed[k[name]] - joints[model.index[joint]]
             assert abs(off[1]) < 1e-4 and abs(off[2]) < 1e-4, name  # only sideways (the hip axis) is kept
-            assert off[0] == pytest.approx(nominal[k[name]][0] - joints[model.index[joint]][0], abs=1e-4)
         assert nominal[k[ankle]][1] - joints[model.index[f"foot.{side}"]][1] > 0.08  # the nominal: 9-10 cm up
         for toe in (f"{knee[:-4]}ToeBase", f"{knee[:-4]}ToeEnd"):  # the foot moves with the ankle keypoint
-            np.testing.assert_allclose(placed[k[toe]] - placed[k[ankle]], nominal[k[toe]] - nominal[k[ankle]],
-                                       atol=1e-9)
+            np.testing.assert_allclose((placed[k[toe]] - placed[k[ankle]])[1:], (nominal[k[toe]] - nominal[k[ankle]])[1:],
+                                       atol=1e-4)  # sideways (about x) each is centred on its own
     # The femur loses the knee keypoint's 5.7 cm, the shin both: their keypoint lengths are the joint lengths.
     rest = model.rest_keypoint_lengths(np.ones(len(model.dims)))
     joint = model.joint_lengths(np.ones(len(model.dims)))
@@ -207,3 +206,31 @@ def test_the_shoulder_width_takes_the_arm_keypoints_as_joint_centres():
     # Calibrating from the written skeleton converts the limbs as from the default one.
     again = bc.BodyModel(written, "soma77", names, nominal=default)
     assert again.rest_keypoint_lengths(ones) == pytest.approx(keypoint)
+
+
+def test_midline_keypoints_are_centred_and_leg_pairs_mirrored_sideways():
+    shifted = _default_skeleton()
+    by = {m.get("landmark"): m for m in shifted["markers"]}
+    for name in bc.MIDLINE_KEYPOINTS + tuple(n for pair in bc.SIDE_PAIRS for n in pair):
+        by[f"soma77:{name}"]["offset"] = [float(v) + 0.03 for v in by[f"soma77:{name}"]["offset"]]  # off in every axis
+    names = {k.split(":")[1] for k in by if str(k).startswith("soma77:")}
+    model = bc.BodyModel(shifted, "soma77", names)
+    joints, before = model.rest(np.ones(len(model.dims)), model.moffset)
+    after = model.rest(np.ones(len(model.dims)), model.joint_offset)[1]
+    side = joints[model.index["thigh.L"]] - joints[model.index["thigh.R"]]
+    side /= np.linalg.norm(side)
+    k = {n: i for i, n in enumerate(model.names)}
+    for name in bc.MIDLINE_KEYPOINTS:
+        assert (after[k[name]] - joints[model.mparent[k[name]]]) @ side == pytest.approx(0, abs=1e-9), name
+    for left, right in bc.SIDE_PAIRS:
+        sl, sr = ((after[k[n]] - joints[model.mparent[k[n]]]) @ side for n in (left, right))
+        assert sl == pytest.approx(-sr, abs=1e-9), left
+    for name in ("Hips", "Jaw", "LeftEye", "RightLeg"):  # only the sideways part moves (knee, ankle: see above)
+        moved = after[k[name]] - before[k[name]]
+        assert np.linalg.norm(moved - (moved @ side) * side) < 1e-9, name
+    # The left-right differences, and so the hip width, are kept; a centred skeleton stays as it is.
+    assert model.rest_keypoint_lengths(np.ones(len(model.dims)))["hip_width"] == pytest.approx(
+        np.linalg.norm(before[k["LeftLeg"]] - before[k["RightLeg"]]), abs=1e-9)
+    written = yaml.safe_load(bc.calibrated_skeleton(shifted, model, np.ones(len(model.dims)), "test"))
+    np.testing.assert_allclose(bc.BodyModel(written, "soma77", names, nominal=shifted).joint_offset,
+                               model.joint_offset, atol=1e-9)

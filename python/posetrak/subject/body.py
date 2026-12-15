@@ -81,6 +81,16 @@ SHOULDER_CENTRES = ("keypoint", "functional")
 # offsets the shin came out 46.5 cm against 42.5 cm, the ankle joint 5-10 cm too low and the femur 6 cm too
 # long.
 LEG_KEYPOINTS = (("LeftShin", "LeftFoot"), ("RightShin", "RightFoot"))
+# Keypoints on the body's midline, and left/right pairs other than the arms and hands. In the rest pose the
+# calibration puts the midline keypoints on their joint's sagittal plane and the pairs at mirror-image
+# sideways places (:meth:`BodyModel.centre_sideways_offsets`), as the catalog does. Older nominal offsets
+# had all of them, both legs alike, 1.4-3.3 cm (mean 2.7) toward the subject's right of their joints. On a
+# trial with balls on the sacrum, both ASIS, both sides of each knee and both malleoli, the balls' pair
+# midpoints sat 2-4 cm to the subject's right of the posed joints, and the ankle keypoint at the malleoli's
+# midpoint to within 1 cm sideways, so the shift was the offsets' and not the body's.
+MIDLINE_KEYPOINTS = ("Hips", "Spine1", "Spine2", "Chest", "Neck1", "Neck2", "Head", "HeadEnd", "Jaw")
+SIDE_PAIRS = (("LeftEye", "RightEye"), ("LeftLeg", "RightLeg"), ("LeftShin", "RightShin"),
+              ("LeftFoot", "RightFoot"), ("LeftToeBase", "RightToeBase"), ("LeftToeEnd", "RightToeEnd"))
 
 
 def _rest_rotation(zyx) -> np.ndarray:
@@ -311,6 +321,7 @@ class BodyModel:
                 self.conversion_offset[i] = off
                 self.joint_offset[i] = off - (off @ axis) * axis if name in LIMB_ROOTS else off
         self.place_leg_joints_at_keypoints()
+        self.centre_sideways_offsets()
         self.dims = [d for d in DIMENSIONS if all(j in self.index for j in d.joints)
                      and all(n in self.names for end in d.keypoints for n in end)]
         self.min_conf = {m["landmark"].split(":", 1)[1]: m["confidence_threshold"] for m in self.markers
@@ -349,6 +360,39 @@ class BodyModel:
                 for m in moved:
                     self.joint_offset[m] = self.joint_offset[m] - R[self.mparent[m]].T @ shift
                     self.conversion_offset[m] = self.joint_offset[m].copy()
+
+    def centre_sideways_offsets(self) -> None:
+        """Removes the common sideways part of the trunk, head and leg keypoints' offsets.
+
+        In the rest pose, along the hip axis (thigh.R to thigh.L): a keypoint of :data:`MIDLINE_KEYPOINTS`
+        loses its sideways offset, and each pair of :data:`SIDE_PAIRS` loses the mean of its two sideways
+        offsets, so the two are mirror images sideways. The rest of each offset is kept. Sets both
+        ``joint_offset`` and ``conversion_offset``; the left-right differences, and so the hip width, do
+        not change, and an offset already centred stays as it is.
+        """
+        if "thigh.L" not in self.index or "thigh.R" not in self.index:
+            return
+        x, R = self.fk(np.zeros((1, 3)), self.orient[None], self.offset)
+        x, R = x[0], R[0]
+        side = x[self.index["thigh.L"]] - x[self.index["thigh.R"]]
+        side /= np.linalg.norm(side)
+        lookup = {n: i for i, n in enumerate(self.names)}
+
+        def sideways(i: int) -> float:
+            return float(R[self.mparent[i]] @ self.joint_offset[i] @ side)
+
+        def move(i: int, amount: float) -> None:
+            self.joint_offset[i] = self.joint_offset[i] - amount * (R[self.mparent[i]].T @ side)
+            self.conversion_offset[i] = self.joint_offset[i].copy()
+
+        for name in MIDLINE_KEYPOINTS:
+            if name in lookup:
+                move(lookup[name], sideways(lookup[name]))
+        for left, right in SIDE_PAIRS:
+            if left in lookup and right in lookup:
+                common = (sideways(lookup[left]) + sideways(lookup[right])) / 2
+                move(lookup[left], common)
+                move(lookup[right], common)
 
     def scaled_offsets(self, scales: np.ndarray) -> np.ndarray:
         off = self.offset.copy()

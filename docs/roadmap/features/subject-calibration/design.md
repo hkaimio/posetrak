@@ -254,6 +254,18 @@ centres, without the along-bone part of their nominal offset, which points sidew
 would add 8 cm. The limb lengths keep the nominal offsets, read from the default skeleton, so calibrating
 from an already calibrated skeleton gives the same lengths.
 
+**Sideways offsets of the trunk, head and legs.** In the rest pose, the midline keypoints (`Hips` to `Jaw`)
+lose their sideways offset and each eye and leg pair loses the mean of its two, so the pair is a mirror
+image sideways (`BodyModel.centre_sideways_offsets`); the written skeleton takes the same offsets, and the
+catalog's are centred the same way. Calibrated on a reference run, all of them, both legs alike, sat
+1.4-3.3 cm (mean 2.7) toward the subject's right of their joints, and a skeleton posed on the keypoints
+stood that far to the subject's left of the body. On capture-027 the ball pairs (sacrum, ASIS, knees,
+malleoli) sat 2-4 cm to the subject's right of the posed joints, while the ankle keypoint sat within 1 cm
+sideways of the malleoli's midpoint. Centred, the ankle joint of the calibration pose moved from
++3.8/+1.7 cm (subject's left of the malleoli's midpoint) to +0.7/-1.0 cm, and the forward error from the
+toe-out turning that sideways offset (+1.5/-1.5 cm) to +1.2/-0.1 cm. The left-right differences, and so
+the hip width, do not change; no length changes.
+
 **Knee and ankle.** The femur and shin take the knee keypoint (`LeftShin`) and the ankle keypoint
 (`LeftFoot`) as the knee and ankle joint centres: in the rest pose each keeps only the sideways part of
 its nominal offset, and the keypoints on the foot and toes move with the ankle joint

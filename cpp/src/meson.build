@@ -25,6 +25,7 @@ posetrak_sources = files(
   'core/recording_clock.cpp',
   'core/sync_job_wire.cpp',
   'core/observation.cpp',
+  'core/keypoint_noise.cpp',
   'core/config.cpp',
 
   # Kinematics (Phase 3)

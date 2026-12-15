@@ -254,6 +254,12 @@ struct LabelledReadOptions {
     double confidence_threshold_override = 0.;
     double hand_wrist_min_confidence = 0.;
     KeypointRowOverrides const* row_overrides = nullptr;
+    /// Noise table of the keypoints (TrackerConfig::keypoint_noise_model); nullptr = the
+    /// default formula for every keypoint.
+    KeypointNoiseModel const* keypoint_noise = nullptr;
+    /// TrackerConfig::calib_noise_std; with a noise table it sets the pose share of a pair
+    /// difference's noise (pair_diff_sigma_px).
+    double calib_noise_std = 0.;
 };
 
 /// @brief Reads tracking data from a per-session SQLite database.

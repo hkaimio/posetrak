@@ -222,3 +222,26 @@ def test_edit_sets_and_show_prints_the_hand_wrist_minimum(cli_runner: CliRunner,
     assert show("wrist-35") == "3.5"
     again = cli_runner.invoke(main, [*session, "config", "edit", "--id", BASELINE_CONFIG_ID, "--name", "wrist-35"])
     assert again.exit_code != 0 and "exists already" in again.output
+
+
+def test_show_prints_where_a_keypoint_noise_table_was_fitted(cli_runner: CliRunner, session_db_path: Path) -> None:
+    from posetrak.db.manage_config import edit_config
+
+    conn = sqlite3.connect(session_db_path)
+    conn.row_factory = sqlite3.Row
+    seed_baseline_tracker_config(conn)
+    table = {"classes": {"soma77": {"confidence_edges": [], "sigma_scale_px": [4.0], "sigma_const_px": [2.0]}},
+             "keypoints": {"soma77:Chest": {"class": "soma77", "factor": 1.2}},
+             "fitted_from": {"reference_run": "0123456789abcdef", "trial": {"id": "t", "name": "calib"},
+                             "time_range_s": [10.0, 70.5]}}
+    fitted = edit_config(conn, BASELINE_CONFIG_ID, keypoint_noise_model=table)
+    conn.close()
+    session = ["--session", str(session_db_path)]
+
+    def show(config_id: str) -> str:
+        result = cli_runner.invoke(main, [*session, "config", "show", config_id])
+        assert result.exit_code == 0, result.output
+        return next(line for line in result.output.splitlines() if line.startswith("keypoint_noise_model"))
+
+    assert "off" in show(BASELINE_CONFIG_ID)
+    assert show(fitted).endswith("1 classes, 1 keypoints, fitted on run 01234567 (calib 10-70.5 s)")

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "posetrak/core/keypoint_noise.hpp"
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -477,6 +478,14 @@ struct TrackerConfig {
     std::vector<std::string> confidence_threshold_marker_names;
     double confidence_threshold_override = 0.0;
 
+    /// Measurement noise and minimum confidence of detected keypoints per keypoint class and
+    /// confidence bin, with a per-keypoint factor (see KeypointNoiseModel). It replaces the
+    /// (pose_noise_std * crop_scale + calib_noise_std) / confidence formula for the keypoints it
+    /// names; nullopt = that formula for every keypoint. A skeleton marker's own
+    /// confidence_threshold is not read by the tracker: the minimum confidence belongs to the
+    /// detector's confidence scale and lives here.
+    std::optional<KeypointNoiseModel> keypoint_noise_model;
+
     // === Debug ===
     /// Print per-marker 3D errors (prior and posterior vs triangulated) for the first N frames.
     int debug_init_frames = 0;
@@ -583,6 +592,7 @@ struct TrackerAppConfig {
     // See TrackerConfig's own field doc comment.
     std::vector<std::string> confidence_threshold_marker_names;
     double confidence_threshold_override = 0.0;
+    std::optional<KeypointNoiseModel> keypoint_noise_model;  ///< See TrackerConfig's field.
 
     // === Initialization ===
     std::optional<std::filesystem::path> python_state_path;  // Optional: use Python state for init
@@ -734,6 +744,7 @@ inline TrackerConfig TrackerAppConfig::to_tracker_config() const {
     tc.explain = explain;
     tc.confidence_threshold_marker_names = confidence_threshold_marker_names;
     tc.confidence_threshold_override = confidence_threshold_override;
+    tc.keypoint_noise_model = keypoint_noise_model;
     tc.ukf_alpha = ukf_alpha;
     tc.ukf_beta = ukf_beta;
     tc.ukf_kappa = ukf_kappa;

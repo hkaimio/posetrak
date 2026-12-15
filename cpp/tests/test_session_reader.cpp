@@ -241,7 +241,8 @@ static void create_fixture_db() {
             person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
             object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
             object_corner_noise_std REAL, object_corner_outlier_threshold REAL,
-            hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT, explain TEXT
+            hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT, explain TEXT,
+            keypoint_noise_model TEXT
         );
     )");
 
@@ -468,6 +469,17 @@ static void create_fixture_db() {
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,explain) "
              "VALUES ('tc_bad_explain','unknown topic','2024-01-01',120.0,'dots,hands');");
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,keypoint_noise_model) "
+             "VALUES ('tc_kp_noise','noise table','2024-01-01',120.0,'{\"classes\": {\"body\": "
+             "{\"confidence_edges\": [3], \"sigma_scale_px\": [null, 4.0], "
+             "\"sigma_const_px\": [0, 2.0], \"min_confidence\": 2.5}}, \"keypoints\": "
+             "{\"soma77:LeftHand\": {\"class\": \"body\", \"factor\": 1.5}}, "
+             "\"fitted_from\": {\"trial\": \"t\"}}');");
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,keypoint_noise_model) "
+             "VALUES ('tc_bad_kp_noise','bad table','2024-01-01',120.0,'{\"classes\": {}, "
+             "\"keypoints\": {\"soma77:LeftHand\": {\"class\": \"body\"}}}');");
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,object_dot_noise_std) "
              "VALUES ('tc_bad_dots','zero noise','2024-01-01',120.0,0.0);");
@@ -1064,6 +1076,13 @@ TEST_CASE("SessionReader load_tracker_config reads the dot settings of each subj
     REQUIRE(plain.explain.empty());
     REQUIRE_FALSE(plain.object_corner_noise_std.has_value());
     REQUIRE_FALSE(plain.object_corner_outlier_threshold.has_value());
+
+    REQUIRE_FALSE(plain.keypoint_noise_model.has_value());
+    auto const table = reader.load_tracker_config("tc_kp_noise").tracker.keypoint_noise_model;
+    REQUIRE(table.has_value());
+    REQUIRE(table->find("soma77:LeftHand")->factor == 1.5);
+    REQUIRE_THROWS_WITH(reader.load_tracker_config("tc_bad_kp_noise"),
+                        Catch::Matchers::ContainsSubstring("unknown class 'body'"));
 
     REQUIRE_THROWS(reader.load_tracker_config("tc_bad_dots"));
     REQUIRE_THROWS_WITH(reader.load_tracker_config("tc_bad_explain"),
@@ -2090,4 +2109,60 @@ TEST_CASE("Recording policies refuse chapter-specific segmentation mapping", "[s
         CHECK_THROWS_AS(reader.load_camera_shot_video_ids("recording"), UnsupportedSyncFormat);
     }
     fs::remove(path);
+}
+
+TEST_CASE("A keypoint noise table sets the noise and minimum confidence of the keypoints it names",
+          "[session_reader][pose_model][keypoint_noise]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+    auto skeleton = make_dual_set_skeleton();
+    auto cameras = reader.load_cameras_for_sequence("seq_soma");
+    auto job = reader.build_sync_job("seq_soma", cameras);
+    double const ep = 13.0, ec = 25.0;
+    // Every detected keypoint of the SOMA fixtures has confidence 1 and crop scale 1.
+    auto read = [&](KeypointNoiseModel const* table) {
+        LabelledReadOptions options{0.1, false, 0.5, ep};
+        options.keypoint_noise = table;
+        options.calib_noise_std = ec;
+        std::map<std::string, Observation> out;
+        auto set = reader
+                       .read_observations({"seq_soma", 0, {}, ObservationSource::Labelled},
+                                          job.get(), cameras, skeleton, options)
+                       .payload;
+        for (auto const& [id, seq] : set.sequences())
+            for (auto const& o : seq.observations)
+                out[skeleton.markers()[static_cast<size_t>(o.marker_id)].name] = o;
+        return out;
+    };
+    auto table = [](double min_confidence) {
+        return KeypointNoiseModel::from_json(nlohmann::json::parse(
+            R"({"classes": {"body": {"confidence_edges": [0.5], "sigma_scale_px": [null, 4.0],
+                                     "sigma_const_px": [0, 2.0], "min_confidence": )" +
+            std::to_string(min_confidence) +
+            R"(}}, "keypoints": {"soma77:LeftHand": {"class": "body", "factor": 2.0}}})"));
+    };
+
+    auto const plain = read(nullptr);
+    // A table that names none of the markers reads exactly what no table reads.
+    auto const unnamed = KeypointNoiseModel::from_json(nlohmann::json::parse(R"({"classes": {}})"));
+    auto const same = read(&unnamed);
+    REQUIRE(same.size() == plain.size());
+    for (auto const& [name, o] : plain) {
+        CHECK(same.at(name).position == o.position);
+        CHECK(same.at(name).noise_std_override == o.noise_std_override);
+        CHECK(same.at(name).measurement_noise_std(ep, ec) == o.measurement_noise_std(ep, ec));
+    }
+    CHECK(plain.at("LeftHand").measurement_noise_std(ep, ec) == Catch::Approx(ep + ec));
+
+    auto const loose = table(0.5);
+    auto const with_table = read(&loose);
+    CHECK(with_table.at("LeftHand").measurement_noise_std(ep, ec) ==
+          Catch::Approx(2.0 * (4.0 * 1.0 + 2.0)));
+    CHECK(with_table.at("LeftHandIndex1").measurement_noise_std(ep, ec) ==
+          Catch::Approx(ep + ec));  // not in the table: the default formula
+
+    auto const strict = table(1.5);
+    auto const floored = read(&strict);
+    CHECK(floored.count("LeftHand") == 0);
+    CHECK(floored.count("LeftHandIndex1") == 1);
 }

@@ -219,9 +219,8 @@ skeleton until its rest pose, with the pose model's nominal keypoint offsets
 (`catalog/pose-models/soma77.marker-offsets.yaml`), has that keypoint distance; the arm, knee and ankle
 keypoints are the exceptions below.
 
-**Shoulder centre, upper arm and elbow.** The arms are the exception: the shoulder width, the upper arms,
-and the offsets of the arm (`LeftArm`) and elbow (`LeftForeArm`) keypoints along their bones come from a
-functional fit of the clavicle chain over the trial (`posetrak/subject/shoulder.py`), stored beside the
+**Shoulder centre, upper arm and elbow.** The arms are the exception: the shoulder width and the offsets
+of the arm (`LeftArm`) and elbow (`LeftForeArm`) keypoints along their bones come from a functional fit of the clavicle chain over the trial (`posetrak/subject/shoulder.py`), stored beside the
 dimensions (`metrics_json.shoulder_fit`). The clavicle root is fixed in the thorax frame at the
 `LeftShoulder` keypoint, the shoulder joint lies on a sphere about it with its direction free per frame,
 the arm keypoint on the upper arm, and the elbow joint at the elbow keypoint moved back along the
@@ -241,6 +240,20 @@ fitted shoulder centre to that midpoint was 27.9/28.7 cm and the forearm between
 and the fit with the nominal elbow offset 31.4/31.5 cm upper arms. On a second trial of the same person
 the fit gives 30.3/31.7 and 27.4/26.2 cm; the elbow offset moves 1.5 cm between its halves there, the
 upper arm 0.5 cm, and upper arm plus forearm agree with the first trial within 1.1 cm.
+
+**Straight-elbow medians.** The upper arm and forearm are converted, with the fitted keypoint offsets,
+from their medians over the frames whose keypoint elbow angle is within 20 degrees of straight
+(`STRAIGHT_ELBOW_DEG`; every frame when there are fewer than 240), not taken from the fit's upper arm. The
+elbow keypoint does not stay at one place on the forearm. On capture-027's calibration trial, from a
+straight elbow to one bent past 90 degrees, its distance from the arm keypoint fell from 28.8/29.0 to
+28.0/27.3 cm and from the wrist keypoint from 27.2/27.0 to 25.2/25.4 cm; the chain fit over bins of the
+bend puts it 3 cm distal of the joint at 20-45 degrees and 1-1.5 cm proximal past 45. Two thirds of the
+frames bend the elbow more than 20 degrees, so the whole-trial medians and the fit's upper arm describe a
+bent arm. Converted in the straight rest pose they gave a straight arm (arm keypoint to wrist keypoint)
+of 55.0/54.7 cm against 55.3/55.6 measured on straight frames. With an arm hanging straight the tracker
+lowered the shoulder to reach the wrist: the shoulder ball was predicted 2.6/1.5 cm below its dots there
+and 0.2/-0.3 cm with the elbow bent. The straight-elbow medians give 29.5/29.5 cm upper arms (fit
+29.3/29.0) and 27.9/28.4 cm forearms (27.5/27.9), a straight arm of 55.7/55.7 cm.
 
 The width is the fit's as well, so that the upper arm starts where the skeleton's shoulder joint is:
 33.6 and 34.2 cm on the two trials (halves within 0.2 and 2.4 cm), against 35.3 and 36.6 cm between the

@@ -234,3 +234,25 @@ def test_midline_keypoints_are_centred_and_leg_pairs_mirrored_sideways():
     written = yaml.safe_load(bc.calibrated_skeleton(shifted, model, np.ones(len(model.dims)), "test"))
     np.testing.assert_allclose(bc.BodyModel(written, "soma77", names, nominal=shifted).joint_offset,
                                model.joint_offset, atol=1e-9)
+
+
+def test_the_arm_limbs_take_the_straight_elbow_frames():
+    skel, model, kp, cams, X = _synthetic(np.ones(12), T=900, bend=0.05)
+    lk = {n: i for i, n in enumerate(model.names)}
+    t = kp.times
+    # Two thirds of the trial bend the left elbow 60 degrees, and then the elbow keypoint sits 2 cm toward
+    # the arm and wrist keypoints, which shortens both distances.
+    A, E, W = (X[:, lk[n]] for n in ("LeftArm", "LeftForeArm", "LeftHand"))
+    axis = np.cross(E - A, [0, 0, 1.0])
+    bent = t >= t[len(t) // 3]
+    W[bent] = E[bent] + Rotation.from_rotvec(axis[bent] / np.linalg.norm(axis[bent], axis=1, keepdims=True)
+                                             * np.radians(60)).apply(W[bent] - E[bent])
+    want = np.median(np.linalg.norm(W - E, axis=1)[~bent])
+    toward = (A + W) / 2 - E
+    E[bent] += 0.02 * toward[bent] / np.linalg.norm(toward[bent], axis=1, keepdims=True)
+    st = bc.median_dimensions(model, X, t)["forearm.L"]
+    assert st.keypoint_median == pytest.approx(want, abs=1e-9) and st.frames == int((~bent).sum())
+    assert bc.median_dimensions(model, X, t)["forearm.R"].frames == len(t)  # the right elbow is straight throughout
+    # Too few straight frames: every frame.
+    few = slice(int((~bent).sum()) - bc.MIN_STRAIGHT_FRAMES + 1, None)
+    assert bc.median_dimensions(model, X[few], t[few])["forearm.L"].frames == len(t[few])

@@ -81,7 +81,10 @@ def test_the_shoulder_fit_sets_the_written_dimensions_and_arm_keypoint_offsets()
     scales = bc.apply_shoulder_fit(model, stats, fit)
     lengths = model.joint_lengths(scales)
     assert lengths["shoulder_width"] == pytest.approx(fit.width, abs=1e-5)
-    assert lengths["upper_arm.R"] == pytest.approx(fit.sides["R"]["upper_arm"], abs=1e-5)
+    # The limbs are converted from the medians with the fitted keypoint offsets, not taken from the fit.
+    rest = model.rest_keypoint_lengths(scales)
+    for name in ("upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R"):
+        assert rest[name] == pytest.approx(stats[name].keypoint_median, abs=1e-5), name
     i = model.names.index("LeftArm")
     assert model.joint_offset[i] @ model.bone_axis[model.mparent[i]] == pytest.approx(fit.sides["L"]["arm_keypoint"])
     written = yaml.safe_load(bc.calibrated_skeleton(default, model, scales, "test"))

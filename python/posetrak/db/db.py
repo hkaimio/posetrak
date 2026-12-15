@@ -33,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 28
+REGISTRY_SCHEMA_VERSION: Final[int] = 29
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 101
+SESSION_SCHEMA_VERSION: Final[int] = 102
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -492,6 +492,9 @@ def open_registry(
         actual = 27
     if actual == 27:
         _migrate_registry_v27_to_v28(conn)
+        actual = 28
+    if actual == 28:
+        _migrate_registry_v28_to_v29(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1214,6 +1217,33 @@ def _migrate_registry_v27_to_v28(conn: sqlite3.Connection) -> None:
     """
     _add_missing_columns(conn, "tracker_configs", [("explain", "TEXT")])
     _set_schema_version(conn, 28)
+    conn.commit()
+
+
+def _migrate_registry_v28_to_v29(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 28 to 29.
+
+    v29 adds tracker_configs.keypoint_noise_model (mirroring session v101->v102).
+
+    Args:
+        conn: Open registry connection at schema version 28.
+    """
+    _add_missing_columns(conn, "tracker_configs", [("keypoint_noise_model", "TEXT")])
+    _set_schema_version(conn, 29)
+    conn.commit()
+
+
+def _migrate_session_v101_to_v102(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 101 to 102.
+
+    v102 adds tracker_configs.keypoint_noise_model. A configuration from before keeps NULL: every keypoint's
+    noise comes from the default formula.
+
+    Args:
+        conn: Open session connection at schema version 101.
+    """
+    _add_missing_columns(conn, "tracker_configs", [("keypoint_noise_model", "TEXT")])
+    _set_schema_version(conn, 102)
     conn.commit()
 
 
@@ -3535,6 +3565,9 @@ def open_session(
         actual = 100
     if actual == 100:
         _migrate_session_v100_to_v101(conn)
+        actual = 101
+    if actual == 101:
+        _migrate_session_v101_to_v102(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

@@ -583,7 +583,8 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
         "       person_dot_noise_std, person_dot_gate_mahalanobis, person_dot_outlier_threshold,"
         "       object_dot_noise_std, object_dot_gate_mahalanobis, object_dot_outlier_threshold,"
         "       object_corner_noise_std, object_corner_outlier_threshold,"
-        "       hand_wrist_min_confidence, dot_seg_mask_tracklet_share, smoother_limits, explain"
+        "       hand_wrist_min_confidence, dot_seg_mask_tracklet_share, smoother_limits, explain,"
+        "       keypoint_noise_model"
         " FROM tracker_configs WHERE id = ?");
     sqlite3_bind_text(stmt.ptr, 1, config_id.c_str(), -1, SQLITE_STATIC);
 
@@ -924,6 +925,16 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
             out.tracker.explain = reinterpret_cast<char const*>(sqlite3_column_text(stmt.ptr, col));
         ++col;
         (void)ExplainTopics::parse(out.tracker.explain);  // refuse an unknown topic before tracking
+        if (sqlite3_column_type(stmt.ptr, col) != SQLITE_NULL) {
+            try {
+                out.tracker.keypoint_noise_model = KeypointNoiseModel::parse(
+                    reinterpret_cast<char const*>(sqlite3_column_text(stmt.ptr, col)));
+            } catch (std::invalid_argument const& e) {
+                throw std::runtime_error(std::string("tracker_configs.keypoint_noise_model: ") +
+                                         e.what());
+            }
+        }
+        ++col;
     }
 
     // active_joint_groups: stored as a JSON string array, e.g. ["main"]; NULL or [] tracks the
@@ -1399,7 +1410,8 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     auto const& [min_confidence, use_relative_obs, relative_min_conf, pose_noise_std,
                  cross_pair_max_px, cross_pair_max_n, edited_kp_noise_std,
                  confidence_threshold_marker_names, confidence_threshold_override,
-                 hand_wrist_min_confidence, row_overrides] = options;
+                 hand_wrist_min_confidence, row_overrides, keypoint_noise, calib_noise_std] =
+        options;
     if (query.source != ObservationSource::Labelled && query.source != ObservationSource::Body)
         throw std::invalid_argument("Invalid source or person selection for this reader");
     int const person_id = resolve_observation_person(query);
@@ -1424,6 +1436,29 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
             coco_to_marker_idx[markers[i].coco_id.value()] = static_cast<int>(i);
         }
     }
+
+    // Step 2.0: Each marker's entry in the keypoint noise table, by its landmark.
+    std::vector<KeypointNoiseModel::Keypoint const*> marker_noise(markers.size(), nullptr);
+    if (keypoint_noise != nullptr)
+        for (size_t i = 0; i < markers.size(); ++i)
+            marker_noise[i] = keypoint_noise->find(markers[i].landmark);
+    // Position noise of an observation built below, as Observation::measurement_noise_std()
+    // will give it; for the pair differences of table keypoints.
+    auto const position_sigma = [&](Observation const& o) {
+        return o.measurement_noise_std(pose_noise_std, calib_noise_std);
+    };
+    auto const uses_table = [&](Observation const& o) {
+        return marker_noise[static_cast<size_t>(o.marker_id)] != nullptr && !o.force_inlier;
+    };
+    // Noise of a pair difference: the default formula unless a table keypoint takes part.
+    auto const pair_noise_override = [&](Observation const& a, Observation const& b) {
+        double const conf = std::min(a.confidence, b.confidence);
+        if (!uses_table(a) && !uses_table(b))
+            return pose_noise_std * std::sqrt(2.0) * a.crop_scale;
+        return pair_diff_sigma_px(position_sigma(a), position_sigma(b), a.crop_scale,
+                                  pose_noise_std, calib_noise_std) *
+               std::max(conf, 0.1);
+    };
 
     // Step 2.1: Bind the slots of each keypoint blob to skeleton markers.
     //
@@ -2049,6 +2084,15 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                                  static_cast<int>(active_edit->mask.size()), i)) {
                 obs.force_inlier = true;
                 obs.noise_std_override = edited_kp_noise_std;
+            } else if (auto const* noise = marker_noise[static_cast<size_t>(obs.marker_id)]) {
+                // The table's noise, stored the way measurement_noise_std() reads an override
+                // (divided by the confidence).
+                auto const sigma = keypoint_noise->sigma_px(*noise, obs.confidence, obs.crop_scale);
+                if (!sigma) {
+                    ++rows_skipped_confidence;
+                    continue;
+                }
+                obs.noise_std_override = *sigma * std::max(obs.confidence, 0.1);
             }
             frame_obs.push_back(obs);
         }
@@ -2092,7 +2136,7 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                 rel.crop_scale = child_obs.crop_scale;
                 // Noise = pose_noise_std * sqrt(2) * crop_scale (calib error cancels in diff).
                 // Baked into noise_std_override so the confidence scaling still applies.
-                rel.noise_std_override = pose_noise_std * std::sqrt(2.0) * child_obs.crop_scale;
+                rel.noise_std_override = pair_noise_override(child_obs, parent_obs);
                 dest.push_back(rel);
             }
         }
@@ -2143,7 +2187,7 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                 rel.confidence = std::min(oa.confidence, ob.confidence);
                 rel.mode = MeasurementMode::PAIR_DIFF;
                 rel.crop_scale = oa.crop_scale;
-                rel.noise_std_override = pose_noise_std * std::sqrt(2.0) * oa.crop_scale;
+                rel.noise_std_override = pair_noise_override(oa, ob);
                 dest.push_back(rel);
             }
         }

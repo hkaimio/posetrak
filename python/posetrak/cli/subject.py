@@ -245,3 +245,64 @@ def cmd_export_dimensions(obj, ref, output):
     finally:
         session.close()
         registry.close()
+
+
+@subject_group.command("fit-keypoints")
+@click.option("--reference", "reference_ref", required=True, metavar="RUN",
+              help="Tracking run that uses the dots but no keypoint (every keypoint marker gated off).")
+@click.option("--start", "t0", type=float, default=None, help="Start of the time range (s); default: the run's.")
+@click.option("--end", "t1", type=float, default=None, help="End of the time range (s); default: the run's.")
+@click.option("--skip", "skip_s", type=float, default=3.0, show_default=True,
+              help="Seconds left out at the start, where a run without keypoints settles from the rest pose.")
+@click.option("--base", "bases", multiple=True, metavar="SKELETON",
+              help="Skeleton to write a bias-corrected copy of (repeatable); default: the reference's skeleton.")
+@click.option("--config", "config_ref", default=None, metavar="CONFIG",
+              help="Tracker config to derive one with the fitted noise table from; without it no config is written.")
+@click.option("--name", default=None, help="Name of the written skeletons and config. Default: from the reference.")
+@click.option("--dry-run", is_flag=True, help="Fit and print; store nothing.")
+@click.pass_obj
+def cmd_fit_keypoints(obj, reference_ref, t0, t1, skip_s, bases, config_ref, name, dry_run):
+    """Fit the pose model's keypoint biases and noise table from a dots-only tracking run.
+
+    Writes, into the session, a copy of each --base skeleton with its keypoint markers moved by the fitted
+    bias (in the parent joint frame), and with --config a tracker config whose keypoint_noise_model is the
+    fitted table, with the reference it was fitted on recorded in it.
+    """
+    from posetrak.db.manage_config import edit_config
+    from posetrak.db.manage_skeleton import import_skeleton_str
+    from posetrak.subject import keypoint_errors as ke
+
+    if not obj.get("session"):
+        fail("--session / POSETRAK_SESSION_DB is required.")
+    session = open_session(Path(obj["session"]))
+    session.row_factory = sqlite3.Row
+    try:
+        run_id = resolve_id_prefix(session, "tracking_runs", reference_ref)
+        fit, ref = ke.fit_keypoint_model(session, obj["session"], run_id, t0=t0, t1=t1, skip_s=skip_s)
+        origin = ke.provenance(session, ref, skip_s)
+        base_ids = [resolve_id_prefix(session, "skeletons", b) for b in bases] or [origin["reference_skeleton"]]
+        config_id = resolve_id_prefix(session, "tracker_configs", config_ref) if config_ref else None
+    except (OSError, ValueError, LookupError) as exc:
+        fail(str(exc))
+    label = name or f"keypoints fitted on run {run_id[:8]}"
+    print_table(fit.rows, ["class", "confidence", "detections", "outliers %", "sigma px"],
+                json_mode=obj.get("json_mode", False))
+    bias_rows = [{"landmark": lm, "class": fit.model["keypoints"].get(lm, {}).get("class", ""),
+                  "factor": fit.model["keypoints"].get(lm, {}).get("factor", ""),
+                  "bias mm (parent joint frame)": " ".join(f"{v * 1000:+.1f}" for v in d)}
+                 for lm, d in sorted(fit.bias.items())]
+    print_table(bias_rows, list(bias_rows[0]) if bias_rows else ["landmark"], json_mode=obj.get("json_mode", False))
+    if dry_run:
+        return
+    written = {"skeletons": {}, "tracker_config": None}
+    for base_id in base_ids:
+        base = session.execute("SELECT name, yaml_content FROM skeletons WHERE id = ?", (base_id,)).fetchone()
+        text, moved = ke.corrected_skeleton(base["yaml_content"], ref, fit.bias, f"{base['name']} ({label})")
+        new_id = import_skeleton_str(session, text, name=f"{base['name']} ({label})", parent_id=base_id,
+                                     source="posetrak subject fit-keypoints",
+                                     notes=json.dumps({"keypoint_bias_from": origin}))
+        written["skeletons"][new_id] = {"base": base_id, "markers_moved": moved}
+    if config_id:
+        written["tracker_config"] = edit_config(session, config_id, keypoint_noise_model=ke.table_json(fit, origin),
+                                                name=label, is_named=True)
+    click.echo(json.dumps(written, indent=1))

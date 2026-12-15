@@ -874,3 +874,35 @@ def test_set_default_tracker_config_requires_exactly_one_scope(
         set_default_tracker_config(session_db, cfg)
     with pytest.raises(ValueError, match="exactly one"):
         set_default_tracker_config(session_db, cfg, trial_id=trial_id, capture_id=capture_id)
+
+
+@pytest.mark.parametrize("kind, old", [("session", 101), ("registry", 28)])
+def test_an_older_database_gains_the_keypoint_noise_model(tmp_path: Path, kind: str, old: int) -> None:
+    from posetrak.db.db import create_registry, create_session, open_registry, open_session
+
+    create, reopen = ((create_session, open_session) if kind == "session"
+                      else (create_registry, open_registry))
+    path = tmp_path / "old.db"
+    conn = create(path)
+    seed_baseline_tracker_config(conn)
+    kept = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tracker_configs)")
+                     if r[1] != "keypoint_noise_model")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"CREATE TABLE older AS SELECT {kept} FROM tracker_configs")
+    conn.execute("DROP TABLE tracker_configs")
+    conn.execute("ALTER TABLE older RENAME TO tracker_configs")
+    conn.execute(f"PRAGMA user_version = {old}")
+    conn.commit()
+    conn.close()
+
+    conn = reopen(path)
+    query = "SELECT keypoint_noise_model FROM tracker_configs WHERE id = ?"
+    assert conn.execute(query, (BASELINE_CONFIG_ID,)).fetchone()[0] is None   # the default formula
+    table = {"classes": {"soma77": {"confidence_edges": [3.0], "sigma_scale_px": [None, 4.0],
+                                    "sigma_const_px": [0.0, 2.0], "min_confidence": 3.0}},
+             "keypoints": {"soma77:Chest": {"class": "soma77", "factor": 1.2}}}
+    child = edit_config(conn, BASELINE_CONFIG_ID, keypoint_noise_model=table)
+    grandchild = edit_config(conn, child, outlier_threshold=5.0)
+    assert json.loads(conn.execute(query, (grandchild,)).fetchone()[0]) == table   # inherited
+    conn.close()

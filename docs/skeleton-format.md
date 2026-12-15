@@ -168,6 +168,7 @@ Markers define observation points on the skeleton that correspond to physical tr
 
 - **`openpose_keypoint`** (integer): COCO-133 keypoint index. Binds the marker to that slot of a sequence that has no keypoint manifest, and to the COCO-133 and hand21 slots of one that has
 - **`landmark`** (string): the keypoint of a pose model the marker is bound to, `<model>:<keypoint>` (`soma77:LeftForeArm`, `coco133:left_elbow`, `hand21:left_index_1`). A sequence's manifest names its slots the same way; see "Pose blob extensibility" in data-model-and-storage.md. A skeleton can carry the markers of several pose models: a sequence binds only its own
+- **`confidence_threshold`** (number): smallest detection confidence of the keypoint that body calibration (`posetrak subject calibrate-body`) uses. The tracker does not read it: its keypoint floor and noise are a property of the detector's confidence scale, not of a subject, and live in the tracker config's `keypoint_noise_model` (see `docs/roadmap/features/keypoint-noise-model/design.md`)
 - **`group`** (string): Assigned via groups section (see below)
 
 ### Example

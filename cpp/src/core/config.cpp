@@ -196,6 +196,9 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
 
         result.edited_kp_noise_std = tracking["edited_kp_noise_std"].value_or(0.0);
         result.hand_wrist_min_confidence = tracking["hand_wrist_min_confidence"].value_or(0.0);
+        // The keypoint noise table, as the JSON text a tracker_configs row stores.
+        result.keypoint_noise_model =
+            KeypointNoiseModel::parse(tracking["keypoint_noise_model"].value_or(std::string{}));
         result.smoother_limits = tracking["smoother_limits"].value_or(std::string("off"));
         result.explain = tracking["explain"].value_or(std::string());
 

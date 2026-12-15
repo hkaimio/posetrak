@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import click
@@ -135,6 +136,26 @@ def config_list(obj: dict, name: str) -> None:
     )
 
 
+def _keypoint_noise_summary(text: str | None) -> str:
+    """One line on a config's keypoint noise table: its size and where it was fitted.
+
+    Args:
+        text: The ``tracker_configs.keypoint_noise_model`` JSON, or None.
+
+    Returns:
+        "off" without a table, else the class and keypoint counts and the reference run and trial.
+    """
+    if not text:
+        return "off (default formula)"
+    table = json.loads(text)
+    origin = table.get("fitted_from") or {}
+    trial = (origin.get("trial") or {}).get("name")
+    where = f", fitted on run {str(origin['reference_run'])[:8]}" if origin.get("reference_run") else ""
+    where += f" ({trial} {origin['time_range_s'][0]:g}-{origin['time_range_s'][1]:g} s)" \
+        if trial and origin.get("time_range_s") else ""
+    return f"{len(table.get('classes', {}))} classes, {len(table.get('keypoints', {}))} keypoints{where}"
+
+
 @config_group.command("show")
 @click.argument("config_id", metavar="ID_OR_PREFIX")
 @click.pass_obj
@@ -145,8 +166,8 @@ def config_show(obj: dict, config_id: str) -> None:
     try:
         resolved = resolve_id_prefix(conn, "tracker_configs", config_id)
         row = conn.execute(
-            "SELECT id, name, created_at, parent_id, notes, hand_wrist_min_confidence, smoother_limits, explain "
-            "FROM tracker_configs WHERE id = ?",
+            "SELECT id, name, created_at, parent_id, notes, hand_wrist_min_confidence, smoother_limits, explain, "
+            "keypoint_noise_model FROM tracker_configs WHERE id = ?",
             (resolved,),
         ).fetchone()
     except ValueError as exc:
@@ -168,6 +189,7 @@ def config_show(obj: dict, config_id: str) -> None:
             "hand_wrist_min_confidence": row[5] or "off",
             "smoother_limits": row[6] or "off",
             "explain": row[7] or "none",
+            "keypoint_noise_model": _keypoint_noise_summary(row[8]),
         },
         json_mode=obj["json_mode"],
     )

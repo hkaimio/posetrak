@@ -10,7 +10,7 @@ centres of the SOMA skeleton (``pose_models.SOMA77_NAMES``), not surface landmar
 
 Pre- and post-processing follow GEM-X's ``VitPoseExtractor``: the person box becomes a square of side
 ``s`` around its centre, warped to 256 x 256 of which the central 192 columns are the model input
-(the model sees a window 0.75 s wide and s high); heatmaps of the image and of its mirror are
+(the model sees a window 192/255 s wide and 256/255 s high); heatmaps of the image and of its mirror are
 averaged (mirrored through ``FLIP_PAIRS``) and decoded by the peak cell with a parabolic sub-cell refinement
 (GEM-X's own quarter-cell step is available as ``refine="sign"``); the confidence is the heatmap peak.
 
@@ -19,7 +19,7 @@ keypoint half a cell (about 1.3% of the person's box height) left of and above w
 places it. The difference is the same in every camera and does not matter for a single camera, but it is a
 systematic triangulation error with several. It is independent of the crop size and of the refinement.
 
-A box much wider than tall is clipped by the 0.75 window; callers that track people in horizontal
+A box much wider than tall is clipped by the 192/255 window; callers that track people in horizontal
 poses need to account for that.
 """
 from __future__ import annotations
@@ -41,6 +41,7 @@ HEATMAP_H, HEATMAP_W = 64, 48
 BOX_ENLARGE = 1.6         # box side = BOX_ENLARGE * the longer side of the person box; at 1.2 the model
                           # sometimes returns the whole pose at half scale about the crop centre when the
                           # person fills the crop, which a larger crop avoids (spike notes)
+CROP_SPAN = 255.0         # the box side spans pixel indices 0..255 of the 256 x 256 crop: one crop pixel is s / 255
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
@@ -55,7 +56,7 @@ def preprocess(frame_bgr: np.ndarray, cx: float, cy: float, s: float) -> np.ndar
     """float32 [3, 256, 192] model input for the square of side *s* centred on (cx, cy)."""
     half = s / 2
     src = np.array([[cx - half, cy - half], [cx + half, cy - half], [cx, cy]], dtype=np.float32)
-    dst = np.array([[0, 0], [255, 0], [127.5, 127.5]], dtype=np.float32)
+    dst = np.array([[0, 0], [CROP_SPAN, 0], [CROP_SPAN / 2, CROP_SPAN / 2]], dtype=np.float32)
     crop = cv2.warpAffine(frame_bgr, cv2.getAffineTransform(src, dst), (256, 256), flags=cv2.INTER_LINEAR)
     rgb = (crop[..., ::-1].astype(np.float32) / 255.0 - _MEAN) / _STD
     return np.ascontiguousarray(rgb.transpose(2, 0, 1)[:, :, 32:224])
@@ -72,12 +73,16 @@ def flip_heatmaps(heatmaps: np.ndarray) -> np.ndarray:
 def cells_to_frame(px, py, cx: float, cy: float, s: float):
     """Frame pixels of heatmap positions (*px*, *py*), given in cells with the cell index at its left edge.
 
-    The window the model sees is 0.75 s wide and s high around (cx, cy); a position is placed at the centre of its
-    cell, so index ``i`` maps to ``i + 0.5``.
+    The window the model sees is 192 x 256 crop pixels of s / 255 frame pixels each, around (cx, cy); a position
+    is placed at the centre of its cell, so index ``i`` maps to ``i + 0.5``.
     """
-    window_w, window_h = 0.75 * s, s
-    return ((np.asarray(px) + 0.5) / HEATMAP_W * window_w + cx - window_w / 2,
-            (np.asarray(py) + 0.5) / HEATMAP_H * window_h + cy - window_h / 2)
+    # Cell i covers input pixels 4i..4i+3 of the window, whose first column is crop column 32; its centre in crop
+    # pixel indices (pixel centres at integers) is 32 + 4i + 1.5 horizontally and 4i + 1.5 vertically, and the
+    # crop centre 127.5 is the box centre.
+    step = s / CROP_SPAN
+    cell = INPUT_H / HEATMAP_H
+    return (cx + ((np.asarray(px) + 0.5) * cell + 32 - 0.5 - CROP_SPAN / 2) * step,
+            cy + ((np.asarray(py) + 0.5) * cell - 0.5 - CROP_SPAN / 2) * step)
 
 
 def decode(heatmaps: np.ndarray, cx: float, cy: float, s: float, refine: str = "parabolic") -> np.ndarray:
@@ -127,8 +132,7 @@ def mask_cells(inside: np.ndarray, native_w: float, native_h: float, cx: float, 
     frame of native size *native_w* x *native_h*; cells outside the frame count as off the mask.
     """
     mask_h, mask_w = inside.shape
-    xs = cx - 0.375 * s + (np.arange(HEATMAP_W) + 0.5) / HEATMAP_W * 0.75 * s
-    ys = cy - 0.5 * s + (np.arange(HEATMAP_H) + 0.5) / HEATMAP_H * s
+    xs, ys = cells_to_frame(np.arange(HEATMAP_W) + 0.0, np.arange(HEATMAP_H) + 0.0, cx, cy, s)
     gx = np.clip((xs / native_w * mask_w).astype(int), 0, mask_w - 1)
     gy = np.clip((ys / native_h * mask_h).astype(int), 0, mask_h - 1)
     cells = inside[np.ix_(gy, gx)].astype(np.float32)

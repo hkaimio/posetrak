@@ -21,12 +21,14 @@ Anny's leaf bones (finger tips, head, toe tips, eyes) have no bone at their tail
 extra bone named ``<bone>_end`` without skin weights, along the bone (its rest frame's y axis)
 to the farthest vertex it moves most: that end gives the viewer the leaf bone's direction.
 
-With ``--skeleton`` the sliders are first fitted to a Posetrak skeleton's bone lengths (the bones
-``app.ui.body_model.ANNY_MAPPING`` maps with a tail): least squares on the length
-error in metres, so the long bones dominate and the finger and neck bones, whose
-segmentation differs from the skeleton's, barely count. The viewer still scales each bone to the skeleton afterwards; the fit makes that
-scaling, and so the distortion of the mesh, small. Weight and muscle barely change a bone's
-length, so they are not fitted; set them with ``--phenotype``.
+With ``--skeleton`` the age, height and proportions sliders are first fitted to a Posetrak
+skeleton's bone lengths (the bones ``app.ui.body_model.ANNY_MAPPING`` maps with a tail): least
+squares on the length error in metres, so the long bones dominate and the finger and neck
+bones, whose segmentation differs from the skeleton's, barely count. The viewer still scales
+each bone to the skeleton afterwards; the fit makes that scaling, and so the distortion of the
+mesh, smaller. Gender, weight and muscle are set with ``--phenotype``, not fitted: weight and
+muscle barely change a bone's length, and a fitted gender runs to an end of its range to trade
+arm against leg length.
 
 It needs ``anny`` (which brings torch) and PySide6 (for the mapping table), so run it in a
 separate environment, not the application's, with ``python/`` on ``sys.path``::
@@ -45,7 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 WEIGHTS_PER_VERTEX = 4
 SLIDERS = ("gender", "age", "muscle", "weight", "height", "proportions")
-FITTED = ("gender", "age", "height", "proportions")
+FITTED = ("age", "height", "proportions")
 COARSE_TOPOLOGY = "notoes_collapse10pc"
 # Anny (Z up, facing -Y) to Posetrak (Y up, facing +Z); the subject's left stays +X.
 TO_POSETRAK = np.array([[1.0, 0, 0], [0, 0, 1], [0, -1, 0]])

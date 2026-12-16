@@ -13,6 +13,9 @@ which needs no 3-D library and keeps a few hundred primitives per frame well wit
 interactive rates; sorting whole primitives instead of pixels can draw two bones that cut into
 each other in the wrong order where they meet.
 
+A subject may also carry a skinned body mesh (:mod:`app.ui.body_model`), drawn see-through
+over the armature.
+
 The armature has an octahedral bone from each joint to the start of the child that continues
 it (:attr:`SkeletonLayout.bone_tips`), oriented by the joint's frame so it shows the roll, and one
 shaded ball at each joint, where a bone's end meets the next bone's start.
@@ -331,11 +334,13 @@ class Subject:
         states: Tracker state blob by ``tracking_results.tracker_step``.
         marker_kinds: Kind (a key of :data:`KIND_COLOURS`) of each marker whose prediction is
             shown, by marker name; markers the run had no observations for are left out.
+        body: A body mesh fitted to the skeleton (``body_model.BodyRig``), or None.
     """
 
     layout: SkeletonLayout
     states: dict[int, bytes]
     marker_kinds: dict[str, str] = field(default_factory=dict)
+    body: object = None
 
     def __post_init__(self):
         self.tips = self.layout.bone_tips
@@ -362,6 +367,21 @@ class TrackedScene:
 
     def __post_init__(self):
         self._cache: tuple | None = None
+        self._body_cache: tuple | None = None
+
+    def bodies(self, step: int) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Posed body meshes, (vertices, faces), of the subjects that have one at step *step*.
+
+        The last call's are reused, since every camera view draws the same step.
+        """
+        if self._body_cache is None or self._body_cache[0] != step:
+            meshes = []
+            for s in self.subjects:
+                T = s.transforms(step) if s.body is not None else None
+                if T is not None:
+                    meshes.append((s.body.skin(T), s.body.model.faces))
+            self._body_cache = (step, meshes)
+        return self._body_cache[1]
 
     def primitives(self, step: int, *, armature: bool = True,
                    kinds: frozenset[str] = frozenset()) -> list[tuple]:
@@ -400,7 +420,7 @@ class SkeletonView3D(QWidget):
         super().__init__(parent)
         self.scene: TrackedScene | None = None
         self.step: int | None = None
-        self.shown: frozenset[str] = frozenset({"skeleton", "predicted", *KIND_COLOURS})
+        self.shown: frozenset[str] = frozenset({"skeleton", "mesh", "predicted", *KIND_COLOURS})
         self.yaw, self.pitch, self.distance = -2.2, 0.35, 5.0
         self.target: np.ndarray | None = None
         self._floor: list[np.ndarray] = []
@@ -420,7 +440,8 @@ class SkeletonView3D(QWidget):
         self.update()
 
     def set_layers(self, shown: frozenset[str]) -> None:
-        """Draw what *shown* names: ``"skeleton"``, ``"predicted"`` and marker kinds."""
+        """Draw what *shown* names: ``"skeleton"``, ``"mesh"`` (the body mesh), ``"predicted"``
+        and marker kinds."""
         self.shown = shown
         self.update()
 
@@ -448,7 +469,12 @@ class SkeletonView3D(QWidget):
                 self.step, armature="skeleton" in self.shown,
                 kinds=frozenset(self.shown & KIND_COLOURS.keys()) if "predicted" in self.shown
                 else frozenset())
-            paint_scene(p, self.camera(), prims, lines, [(c.centre(), label) for label, c in cams])
+            cam = self.camera()
+            paint_scene(p, cam, prims, lines, [(c.centre(), label) for label, c in cams])
+            if self.step is not None and "mesh" in self.shown:
+                from app.ui.body_model import paint_mesh
+                for vertices, faces in self.scene.bodies(self.step):
+                    paint_mesh(p, cam, vertices, faces)
             if self.step is None:
                 p.setPen(QColor(200, 200, 200))
                 p.drawText(self.rect().adjusted(6, 6, -6, -6),

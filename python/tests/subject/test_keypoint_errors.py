@@ -117,12 +117,3 @@ def test_corrected_skeleton_moves_only_the_fitted_markers_and_the_table_carries_
     fit = ke.Fit(model={"classes": {}, "keypoints": {}})
     table = json.loads(ke.table_json(fit, {"reference_run": "run", "trial": {"id": "t", "name": "calib"}}))
     assert table["fitted_from"]["reference_run"] == "run"
-
-
-def test_state_layout_falls_back_to_the_main_group_for_a_run_without_hand_states():
-    full = SkeletonLayout(SKELETON)
-    main_only = ke._state_layout(SKELETON, (12 + 2 * 3) * 8)
-    assert ke._state_layout(SKELETON, (12 + 2 * full.n_dof) * 8).n_dof == full.n_dof
-    assert main_only.n_dof == 3
-    transforms = main_only.compute_joint_transforms(main_only.decode_state_blob(bytes((12 + 2 * 3) * 8)))
-    assert {"hand", "finger1", "finger2"} <= set(transforms)

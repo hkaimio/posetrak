@@ -309,6 +309,7 @@ class SkeletonLayout:
             self._joint_by_name[name] = jinfo
 
         self._n_dof = n_dof
+        self._main_slots = self._main_group_slots(data, joints_data)
 
         # ---- Parse markers ----
         for md in data.get("markers", []):
@@ -325,6 +326,31 @@ class SkeletonLayout:
                 track=md.get("track"),
                 landmark=md.get("landmark"),
             ))
+
+    def _main_group_slots(self, data: dict, joints_data: list) -> np.ndarray:
+        """Full-layout state slots of the ``main`` group's DOFs, in the group layout's order.
+
+        The tracker's group layout (C++ ``SkeletonLayout::from_groups``) walks the joints in
+        skeleton order and keeps those named in the ``main`` group's ``joints`` list, or, when
+        the skeleton has no ``main`` group entry, those whose own ``group`` is ``main``.
+
+        Args:
+            data: Parsed skeleton YAML.
+            joints_data: Its ``joints`` list.
+
+        Returns:
+            Slot indices, ascending; empty when the skeleton defines no ``main`` group.
+        """
+        main = next((g for g in data.get("groups") or [] if g.get("name") == "main"), None)
+        if main is not None:
+            names = set(main.get("joints") or [])
+        else:
+            names = {jd["name"] for jd in joints_data if jd.get("group") == "main"}
+        slots: list[int] = []
+        for ji in self._joints:
+            if ji.name in names and ji.state_index >= 0 and not ji.is_scale_follower:
+                slots.extend(range(ji.state_index, ji.state_index + ji.storage_dof))
+        return np.array(slots, dtype=int)
 
     # -----------------------------------------------------------------------
     # Public properties
@@ -425,16 +451,30 @@ class SkeletonLayout:
           root_vel    : np.ndarray shape (3,)
           root_angvel : np.ndarray shape (3,)
           joint_vels  : dict {joint_name: np.ndarray shape (3,)}
+
+        A run whose hand groups got no observation stores only the ``main`` group's state
+        (``12 + 2 * n_main`` doubles); it is expanded to the full layout with every other joint
+        at rest (zero angle, zero velocity). Any other size is refused.
+
+        Raises:
+            ValueError: The blob is neither a full nor a main-group-only state.
         """
         n = self._n_dof
         expected = (12 + 2 * n) * 8
-        if len(blob) != expected:
+        values = np.frombuffer(blob, dtype="<f8") if len(blob) % 8 == 0 else None
+        m = len(self._main_slots)
+        if len(blob) == (12 + 2 * m) * 8 and 0 < m < n:
+            full = np.zeros(12 + 2 * n)
+            full[:6] = values[:6]
+            full[6 + self._main_slots] = values[6 : 6 + m]
+            full[6 + n : 12 + n] = values[6 + m : 12 + m]
+            full[12 + n + self._main_slots] = values[12 + m :]
+            values = full
+        elif len(blob) != expected:
             raise ValueError(
                 f"State blob size mismatch: got {len(blob)} bytes, "
                 f"expected {expected} (n_dof={n})"
             )
-
-        values = np.frombuffer(blob, dtype="<f8")
 
         pos = values[0:3].copy()
         axis_angle_raw = values[3:6].copy()

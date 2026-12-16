@@ -63,9 +63,11 @@ _SOMA_LIMBS = {
 SOMA_MAPPING = {
     "Hips": ("hips", None),
     "Spine1": ("spine1", "Chest"),   # the skeleton's two spine bones span SOMA's three
-    "Chest": ("spine2", "Neck1"),
-    "Neck1": ("neck1", "Neck2"),
-    "Neck2": ("neck2", "Head"),
+    # The skeleton's chest bone ends where SOMA's Neck2 starts, and its two neck bones together
+    # are about SOMA's Neck2 long: SOMA's Neck1 rides on the chest and its Neck2 spans both
+    # skeleton neck bones. Mapped one to one, SOMA's neck would be squashed to half its height.
+    "Chest": ("spine2", "Neck2"),
+    "Neck2": ("neck1", "Head"),
     "Head": ("head", "HeadEnd"),
 } | _SOMA_LIMBS | _SOMA_FINGERS
 
@@ -211,7 +213,10 @@ class BodyRig:
             fit = np.eye(3)
             if tail is not None and tail in index and joint in tips:
                 d = heads[index[tail]] - heads[b]
-                e = rest[joint][:3, :3] @ tips[joint]
+                # To the joint the tail bone maps to, which may be past the joint's child.
+                end = mapping.get(tail, (None,))[0]
+                e = (rest[end][:3, 3] - rest[joint][:3, 3] if end in joints
+                     else rest[joint][:3, :3] @ tips[joint])
                 u = d / np.linalg.norm(d)
                 # A leaf joint's bone length is only the template's tip offset, not measured.
                 s = np.linalg.norm(e) / np.linalg.norm(d) if joint in has_child else 1.0

@@ -430,23 +430,26 @@ BODY_OPACITY = 0.55  # of the whole mesh
 
 _VERTEX_SHADER = """#version 330 core
 layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
 uniform mat4 world_to_clip;
 out vec3 world;
+out vec3 surface_normal;
 void main() {
     world = position;
+    surface_normal = normal;
     gl_Position = world_to_clip * vec4(position, 1.0);
 }
 """
-# Flat Lambert shading from the face normal (screen-space derivatives of the world position) and
-# the direction to the eye: 35 % ambient + 65 % diffuse. Back faces are culled before it runs.
+# Smooth Lambert shading from the interpolated vertex normal and the direction to the eye: 35 %
+# ambient + 65 % diffuse. Back faces are culled before it runs.
 _FRAGMENT_SHADER = """#version 330 core
 in vec3 world;
+in vec3 surface_normal;
 uniform vec3 eye;
 uniform vec4 colour;
 out vec4 frag;
 void main() {
-    vec3 n = normalize(cross(dFdx(world), dFdy(world)));
-    float facing = abs(dot(n, normalize(eye - world)));
+    float facing = abs(dot(normalize(surface_normal), normalize(eye - world)));
     frag = vec4(colour.rgb * (0.35 + 0.65 * facing), colour.a);
 }
 """
@@ -475,6 +478,22 @@ def gl_clip_matrix(cam: ViewCamera) -> np.ndarray:
     Rt = np.eye(4)
     Rt[:3, :3], Rt[:3, 3] = cam.R, cam.t
     return P @ Rt
+
+
+def vertex_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Unit normals (V, 3) of a triangle mesh's vertices: the area-weighted mean of their faces'.
+
+    Args:
+        vertices: Vertices (V, 3).
+        faces: Triangles (F, 3), counter-clockwise seen from outside.
+
+    Returns:
+        One outward normal per vertex; zero for a vertex no face uses.
+    """
+    t = vertices[faces]
+    face_n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])  # length is twice the area
+    n = np.stack([np.bincount(faces.ravel(), np.repeat(face_n[:, k], 3), len(vertices)) for k in range(3)], 1)
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
 
 
 @functools.lru_cache(maxsize=1)
@@ -649,7 +668,9 @@ class SkeletonView3D(_OrbitView, QOpenGLWidget):
         self._vbo.create()
         self._vbo.bind()
         program.enableAttributeArray(0)
-        program.setAttributeBuffer(0, _GL_FLOAT, 0, 3, 12)
+        program.setAttributeBuffer(0, _GL_FLOAT, 0, 3, 24)  # position, then normal, per corner
+        program.enableAttributeArray(1)
+        program.setAttributeBuffer(1, _GL_FLOAT, 12, 3, 24)
         self._vao.release()
         self._vbo.release()
         self.context().aboutToBeDestroyed.connect(self._release, Qt.ConnectionType.DirectConnection)
@@ -674,7 +695,8 @@ class SkeletonView3D(_OrbitView, QOpenGLWidget):
 
     def _paint_meshes(self, gl, meshes: list[tuple[np.ndarray, np.ndarray]]) -> None:
         """Draw posed meshes, (vertices, faces), see-through, into the cleared frame."""
-        corners = np.concatenate([v[f.ravel()] for v, f in meshes]).astype(np.float32)
+        corners = np.concatenate([np.hstack([v, vertex_normals(v, f)])[f.ravel()]
+                                  for v, f in meshes]).astype(np.float32)
         cam = self.camera()
         program = self._program
         program.bind()

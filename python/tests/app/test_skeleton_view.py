@@ -140,3 +140,12 @@ def test_a_bone_draws_only_the_faces_turned_towards_the_eye():
         painter = Painter()
         paint_scene(painter, orbit_camera(T["hips"][:3, 3] + [0, 0.25, 0], yaw, 0.3, 3.0, (400, 300)), tri)
         assert 0 < painter.__dict__["n"].count("drawPolygon") < 8
+
+
+def test_vertex_normals_point_out_of_a_closed_mesh():
+    from app.ui.skeleton_view import vertex_normals
+    v = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], float)
+    f = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])  # counter-clockwise from outside
+    n = vertex_normals(v, f)
+    assert np.allclose(np.linalg.norm(n, axis=1), 1)
+    assert np.all(((v - v.mean(0)) * n).sum(1) > 0)

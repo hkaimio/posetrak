@@ -14,7 +14,7 @@ export needs the model's own package and torch; this module needs only numpy). T
 - ``bone_names`` (B,), ``bone_parents`` (B,) int (-1 for the root, parents before children) and
   ``bone_rest`` (B, 4, 4) float: each bone's world frame in the bind pose, metres;
 - optionally ``coarse_vertex_ids`` (V', ) int into ``vertices`` and ``coarse_faces`` (F', 3) int
-  into those: a coarser mesh on a subset of the vertices, which is what the views draw.
+  into those: a coarser mesh on a subset of the vertices, for drawing where the full one is too slow.
 
 Posing (:class:`BodyRig`). A table (:data:`MAPPINGS`) ties model bones to Posetrak joints. A mapped
 bone's head is put at its joint's origin, and the bone is turned with its joint's rotation from
@@ -132,7 +132,7 @@ class BodyModel:
     bone_rest: np.ndarray
 
     @classmethod
-    def load(cls, path: str | Path, coarse: bool = True) -> BodyModel:
+    def load(cls, path: str | Path, coarse: bool = False) -> BodyModel:
         """Read a body model file.
 
         Args:

@@ -274,19 +274,19 @@ def paint_mesh(painter: QPainter, cam, vertices: np.ndarray, faces: np.ndarray,
     level = np.round((0.35 + 0.65 * facing[keep]) * 16).astype(int)
     corners = px[faces[keep]].tolist()
 
-    # The layer covers the painter's viewport (the widget) in device pixels and is drawn with
-    # the painter's device transform, which already holds the screen's pixel ratio; the ratio is
-    # given to the layer only for the composite, so it is not applied twice. A widget painted
-    # into a parent's image (a grab) has its offset added by Qt at the composite.
+    # The layer covers the painter's viewport (the widget) in its logical pixels and is drawn with
+    # the painter's world transform only: the device transform also holds the screen's pixel
+    # ratio and, on screen, the widget's offset in its window, which the composite adds again.
     ratio = painter.device().devicePixelRatio()
     viewport = painter.viewport()
     layer = QImage(round(viewport.width() * ratio), round(viewport.height() * ratio),
                    QImage.Format.Format_ARGB32_Premultiplied)
+    layer.setDevicePixelRatio(ratio)
     layer.fill(Qt.GlobalColor.transparent)
     # No antialiasing: neighbouring triangles' half-covered edge pixels would let the faces
     # behind show through every seam.
     lp = QPainter(layer)
-    lp.setTransform(painter.deviceTransform())
+    lp.setWorldTransform(painter.worldTransform())
     lp.setPen(Qt.PenStyle.NoPen)
     last = None
     for lv, c in zip(level.tolist(), corners):
@@ -296,7 +296,6 @@ def paint_mesh(painter: QPainter, cam, vertices: np.ndarray, faces: np.ndarray,
             last = lv
         lp.drawPolygon(QPolygonF([QPointF(x, y) for x, y in c]))
     lp.end()
-    layer.setDevicePixelRatio(ratio)
     painter.save()
     painter.resetTransform()
     painter.setOpacity(painter.opacity() * opacity)

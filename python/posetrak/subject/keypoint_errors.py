@@ -148,36 +148,12 @@ def load_reference(conn: sqlite3.Connection, run_id: str, t0: float | None = Non
         (run_id, person, int(smoothed), -1e18 if t0 is None else t0, 1e18 if t1 is None else t1)).fetchall()[::every]
     if not rows:
         raise ValueError(f"run {run_id} has no states in the range")
-    layout = _state_layout(skeleton_yaml, len(rows[0][1]))
+    layout = SkeletonLayout(skeleton_yaml)
     joints: dict[str, np.ndarray] = {}
     for i, (_, blob) in enumerate(rows):
         for n, T in layout.compute_joint_transforms(layout.decode_state_blob(blob)).items():
             joints.setdefault(n, np.zeros((len(rows), 4, 4)))[i] = T
     return Reference(run_id, run[0], person, skeleton_yaml, layout, np.array([r[0] for r in rows]), joints)
-
-
-def _state_layout(skeleton_yaml: str, blob_bytes: int) -> SkeletonLayout:
-    """Layout whose state blob has *blob_bytes* bytes.
-
-    A run whose hand groups had no observation at all (every keypoint gated off, no dot on the
-    fingers) stores the ``main`` group's state only; its finger joints are then held at rest.
-
-    Args:
-        skeleton_yaml: The run's skeleton.
-        blob_bytes: Size of one of the run's state blobs.
-
-    Returns:
-        The full layout, or one with every joint outside ``main`` fixed.
-    """
-    layout = SkeletonLayout(skeleton_yaml)
-    if (12 + 2 * layout.n_dof) * 8 == blob_bytes:
-        return layout
-    skeleton = yaml.safe_load(skeleton_yaml)
-    main = _main_joints(skeleton)
-    for j in skeleton["joints"]:
-        if j["name"] not in main:
-            j["type"] = "fixed"
-    return SkeletonLayout(yaml.safe_dump(skeleton, sort_keys=False))
 
 
 def _main_joints(skeleton: dict) -> set[str]:

@@ -3572,7 +3572,6 @@ class _ImageCanvas(QWidget):
         # Tracking overlay
         self._joint_xy: dict | None = None    # joint_name → [u, v] full-frame
         self._armature = None                  # (ViewCamera, primitives) of the skeleton, or None
-        self._bodies = None                    # (ViewCamera, [(vertices, faces)]) body meshes, or None
         self._marker_xy = None                 # (N, 2) float32 full-frame
         self._dot_xy = None                    # (N, 2) float32 full-frame -- raw detected
                                                 # reflective-dot candidates (distinct from
@@ -3696,7 +3695,6 @@ class _ImageCanvas(QWidget):
         show_markers: bool = True,
         kp_are_markers: bool = False,
         marker_rows: "_MarkerRows | None" = None,
-        bodies=None,
     ) -> None:
         """Set what is drawn over the image; coordinates are full-frame pixels.
 
@@ -3716,8 +3714,6 @@ class _ImageCanvas(QWidget):
             show_markers: Draw markers.
             kp_are_markers: *obs_kp* are marker corners (an object's), not keypoints.
             marker_rows: What the rows of *marker_xy* are; None: every row a body keypoint.
-            bodies: (camera, [(vertices, faces)]) to draw body meshes with
-                ``body_model.paint_mesh``, or None.
         """
         self._show_keypoints = show_keypoints
         self._show_hands = show_hands
@@ -3727,7 +3723,6 @@ class _ImageCanvas(QWidget):
         self._obs_kp = obs_kp
         self._joint_xy = joint_xy
         self._armature = armature or None
-        self._bodies = bodies or None
         self._marker_xy = marker_xy
         self._dot_xy = dot_xy
         self._dot_status = dot_status
@@ -4235,15 +4230,6 @@ class _ImageCanvas(QWidget):
             painter.scale(scale, scale)
             painter.setOpacity(0.65)  # the subject stays visible under the bones
             paint_scene(painter, *self._armature)
-            painter.restore()
-        if self._bodies is not None:
-            from app.ui.body_model import OVERLAY_COLOUR, paint_mesh
-            painter.save()
-            painter.translate(origin_x, origin_y)
-            painter.scale(scale, scale)
-            camera, meshes = self._bodies
-            for vertices, faces in meshes:
-                paint_mesh(painter, camera, vertices, faces, OVERLAY_COLOUR, 0.45)
             painter.restore()
 
         rows = self._marker_rows
@@ -5554,6 +5540,8 @@ class PersonCropGridWidget(QWidget):
             self._show_body.setChecked(False)
             self._show_body.setEnabled(False)
             self._show_body.setToolTip(f"No body model: ${BODY_MODEL_ENV} names none.")
+        else:
+            self._show_body.setToolTip("The body mesh, in the 3-D view")
         layers_menu.setToolTipsVisible(True)
         layers_menu.addSeparator()
         self._show_keypoints = _layer("Body keypoints")
@@ -5695,9 +5683,9 @@ class PersonCropGridWidget(QWidget):
         top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.setSpacing(4)
         # The 3-D view beside the cameras, shown while a tracking run is loaded.
-        from app.ui.skeleton_view import SkeletonView3D
+        from app.ui.skeleton_view import make_skeleton_view
 
-        self._view3d = SkeletonView3D()
+        self._view3d = make_skeleton_view()
         self._view3d.hide()
         cameras_and_3d = QSplitter(Qt.Orientation.Horizontal)
         cameras_and_3d.addWidget(self._stack)
@@ -7551,7 +7539,7 @@ class PersonCropGridWidget(QWidget):
     _marker_rows: "_MarkerRows" = _MarkerRows()
     _scene = None   # skeleton_view.TrackedScene of the loaded run
     _show_body = None  # the Show menu's Body entry
-    _view3d = None  # skeleton_view.SkeletonView3D beside the cameras
+    _view3d = None  # the 3-D view beside the cameras (skeleton_view.make_skeleton_view)
 
     def _layer_on(self, action: "QAction | None") -> bool:
         """Whether a layer of the Show menu is on; a widget built without the menu shows all."""
@@ -8058,13 +8046,11 @@ class PersonCropGridWidget(QWidget):
                 dot_status = _classify_dot_candidates(
                     dot_xy, resolved, self._cam_intrinsics.get(cam_id)
                 )
-        armature = bodies = None
+        armature = None
         camera = self._scene.cameras.get(cam_id) if self._scene is not None else None
         if camera is not None and tracking_step is not None:
             if self._layer_on(self._show_skeleton):
                 armature = (camera[1], self._scene.primitives(tracking_step))
-            if self._show_body is not None and self._show_body.isChecked():
-                bodies = (camera[1], self._scene.bodies(tracking_step))
         cell.set_overlay(
             obs_kp=obs_kp,
             joint_xy=joint_xy,
@@ -8080,7 +8066,6 @@ class PersonCropGridWidget(QWidget):
             show_markers=self._layer_on(self._show_markers),
             kp_are_markers=self._kp_are_markers,
             marker_rows=self._marker_rows,
-            bodies=bodies,
         )
         cell.set_hidden(frozenset(self._hidden_kp_indices))
         if self._edit_mode:

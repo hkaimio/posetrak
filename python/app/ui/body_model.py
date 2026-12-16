@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""A skinned human body mesh posed by a tracked skeleton, drawn with QPainter.
+"""A skinned human body mesh posed by a tracked skeleton.
 
 The body comes from a small ``.npz`` exported once, offline, from a parametric body model (the
 export needs the model's own package and torch; this module needs only numpy). The file holds:
@@ -28,12 +28,7 @@ length, since the skeleton's is only its template's tip offset. Every unmapped b
 and metacarpal bones) moves rigidly with its parent. The mesh is then skinned with linear
 blend skinning.
 
-Drawing (:func:`paint_mesh`). Every vertex is projected through the view's camera, distortion
-included, so in a camera cell the mesh lands exactly where the tracker's model puts it in the
-raw image; only the straight edges of each small triangle ignore the distortion. Triangles
-turned away are skipped, the rest drawn far to near into an image layer, which is laid over
-the view with an opacity, so the body is uniformly see-through instead of darker where it
-overlaps itself.
+The posed mesh is drawn by the 3-D view (``skeleton_view.SkeletonView3D``).
 """
 
 from __future__ import annotations
@@ -43,9 +38,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPolygonF
-
 from posetrak.db.skeleton_layout import SkeletonLayout
 
 # Model bone -> (Posetrak joint, model bone whose head ends the bone, or None for no direction).
@@ -268,65 +260,3 @@ class BodyRig:
             w = m.weight_value[:, k, None]
             out += w * (np.einsum("vij,vj->vi", Gk[:, :, :3], v) + Gk[:, :, 3])
         return out
-
-
-BODY_COLOUR = QColor(225, 180, 150)
-# Over video a skin tone disappears into the people and the room; a saturated blue does not.
-OVERLAY_COLOUR = QColor(70, 120, 255)
-
-
-def paint_mesh(painter: QPainter, cam, vertices: np.ndarray, faces: np.ndarray,
-               colour: QColor = BODY_COLOUR, opacity: float = 0.55) -> None:
-    """Draw a triangle mesh, shaded and see-through, as camera *cam* sees it.
-
-    Args:
-        painter: Active painter whose coordinates are the camera's image pixels; it may be
-            scaled.
-        cam: A ``skeleton_view.ViewCamera``.
-        vertices: World vertices (V, 3), metres.
-        faces: Triangles (F, 3), counter-clockwise seen from outside.
-        colour: Colour of a face that looks straight at the camera.
-        opacity: Opacity of the whole mesh.
-    """
-    from app.ui.skeleton_view import _NEAR
-
-    px, depth = cam.project(vertices)
-    tri = vertices[faces]
-    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    view = cam.centre() - tri.mean(1)
-    facing = (n * view).sum(1) / (np.linalg.norm(n, axis=1) * np.linalg.norm(view, axis=1) + 1e-12)
-    keep = np.flatnonzero((facing > 0) & (depth[faces].min(1) > _NEAR))
-    if not len(keep):
-        return
-    keep = keep[np.argsort(-depth[faces[keep]].mean(1))]
-    # Shade in a few steps, so the brush changes only where the step does.
-    level = np.round((0.35 + 0.65 * facing[keep]) * 16).astype(int)
-    corners = px[faces[keep]].tolist()
-
-    # The layer covers the painter's viewport (the widget) in its logical pixels and is drawn with
-    # the painter's world transform only: the device transform also holds the screen's pixel
-    # ratio and, on screen, the widget's offset in its window, which the composite adds again.
-    ratio = painter.device().devicePixelRatio()
-    viewport = painter.viewport()
-    layer = QImage(round(viewport.width() * ratio), round(viewport.height() * ratio),
-                   QImage.Format.Format_ARGB32_Premultiplied)
-    layer.setDevicePixelRatio(ratio)
-    layer.fill(Qt.GlobalColor.transparent)
-    # No antialiasing: neighbouring triangles' half-covered edge pixels would let the faces
-    # behind show through every seam.
-    lp = QPainter(layer)
-    lp.setWorldTransform(painter.worldTransform())
-    lp.setPen(Qt.PenStyle.NoPen)
-    last = None
-    for lv, c in zip(level.tolist(), corners):
-        if lv != last:
-            k = lv / 16
-            lp.setBrush(QColor(int(colour.red() * k), int(colour.green() * k), int(colour.blue() * k)))
-            last = lv
-        lp.drawPolygon(QPolygonF([QPointF(x, y) for x, y in c]))
-    lp.end()
-    painter.save()
-    painter.resetTransform()
-    painter.setOpacity(painter.opacity() * opacity)
-    painter.drawImage(QPointF(0, 0), layer)
-    painter.restore()

@@ -149,6 +149,21 @@ def test_hiding_the_skeleton_and_predictions_follows_the_menu_across_runs(panel,
     _assert_run(_drawn(panel, qapp), *_B)
 
 
+def test_camera_cells_draw_no_body_whatever_the_body_layer(panel, qapp):
+    """The body mesh is drawn by the 3-D view only: no camera cell poses or draws one."""
+    canvas = _drawn(panel, qapp)
+    grid = panel._crop_grid
+    grid._view3d.hide()
+    posed = []
+    grid._scene.bodies = lambda step: posed.append(step) or []
+    for on in (True, False, True):
+        grid._show_body.setChecked(on)
+        grid._load_frame(grid._current_t)
+        wait_until(qapp, lambda: not _ACTIVE_LOADERS)
+        canvas.grab()
+    assert posed == []
+
+
 def test_a_keypoint_the_manifest_has_no_slot_for_is_not_predicted(panel, qapp):
     _drawn(panel, qapp)
     conn = panel._crop_grid._conn

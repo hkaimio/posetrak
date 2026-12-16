@@ -8,10 +8,11 @@ import sqlite3
 
 import numpy as np
 from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from app.ui.content_panels import _ImageCanvas
-from app.ui.skeleton_view import (SkeletonView3D, Subject, TrackedScene, ViewCamera, orbit_camera, paint_scene,
-                                  skeleton_primitives)
+from app.ui.skeleton_view import (Subject, TrackedScene, ViewCamera, orbit_camera, paint_scene,
+                                  make_skeleton_view, skeleton_primitives)
 from posetrak.db.load_session import _load_skeleton_yaml_for_run
 from posetrak.db.skeleton_layout import SkeletonLayout
 
@@ -77,19 +78,24 @@ def test_each_joint_has_one_ball_where_one_bone_ends_and_the_next_starts():
     assert {round(b[2], 6) for b in balls if b[1][0][1] == 0.2} == {round(0.07 * 0.3, 6)}
 
 
+def _image(view):
+    """What a 3-D view shows; of an OpenGL one, ``grab()`` leaves out what QPainter draws."""
+    return view.grabFramebuffer() if isinstance(view, QOpenGLWidget) else view.grab().toImage()
+
+
 def test_the_3d_view_draws_the_skeleton_follows_the_step_and_its_layers(qapp):
-    view = SkeletonView3D()
+    view = make_skeleton_view()
     view.resize(400, 300)
     view.set_scene(_scene())
     view.show_step(0)
     view.show()
     qapp.processEvents()
-    first = view.grab().toImage()
+    first = _image(view)
     view.show_step(1)
-    moved = view.grab().toImage()
+    moved = _image(view)
     assert moved != first
     view.set_layers(frozenset({"predicted", "marker"}))
-    assert view.grab().toImage() != moved
+    assert _image(view) != moved
     view.show_step(None)
     assert view.scene.primitives(1, armature=False) == []
     view.close()

@@ -2,17 +2,17 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""A body mesh posed by the skeleton: fitting, skinning, and drawing in the views."""
+"""A body mesh posed by the skeleton: fitting, skinning, and drawing in the 3-D view."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QImage
 
-from app.ui.body_model import BODY_MODEL_ENV, BodyModel, BodyRig, find_body_model, paint_mesh
-from app.ui.content_panels import _ImageCanvas
-from app.ui.skeleton_view import SkeletonView3D, Subject, TrackedScene, ViewCamera
+from app.ui.body_model import BODY_MODEL_ENV, BodyModel, BodyRig, find_body_model
+from app.ui.skeleton_view import (SkeletonView3D, SkeletonViewPlain, Subject, TrackedScene, ViewCamera, gl_available,
+                                 gl_clip_matrix)
 
 _YAML = """
 joints:
@@ -90,47 +90,94 @@ def _scene():
     return TrackedScene([Subject(layout, {0: v.astype("<f8").tobytes()}, {}, body)], {"cam-a": ("front", cam)})
 
 
-def test_a_camera_cell_draws_the_body_over_its_image(qapp):
-    scene = _scene()
-    canvas = _ImageCanvas(min_h=100)
-    canvas.resize(320, 240)
-    black = QPixmap(640, 480)
-    black.fill(QColor(0, 0, 0))
-    canvas.show_image(black, 0.0, 0.0, 1.0)
-    canvas.set_overlay(None, None, None, None, True, True)
-    blank = canvas.grab().toImage()
-    canvas.set_overlay(None, None, None, None, True, True, bodies=(scene.cameras["cam-a"][1], scene.bodies(0)))
-    drawn = canvas.grab().toImage()
-    chest = drawn.pixelColor(160, 105)  # the upper box, at half scale
-    assert drawn != blank and chest.blue() > 40
+def _gl_view(size=(300, 300)):
+    """A 3-D view drawn with OpenGL, or a skipped test where the platform has no OpenGL 3.3.
+
+    Its image is ``grabFramebuffer()``: ``grab()`` leaves out what QPainter draws over the GL frame.
+    """
+    if not gl_available():
+        pytest.skip("no OpenGL 3.3 context (the offscreen platform has none)")
+    view = SkeletonView3D()
+    view.resize(*size)
+    return view
 
 
 def test_the_3d_view_draws_the_body_only_while_its_layer_is_on(qapp):
-    view = SkeletonView3D()
+    view = _gl_view()
+    view.set_scene(_scene())
+    view.show_step(0)
+    view.set_layers(frozenset())
+    bare = view.grabFramebuffer()
+    view.set_layers(frozenset({"mesh"}))
+    assert view.grabFramebuffer() != bare
+
+
+def test_without_opengl_the_3d_view_still_draws_the_skeleton(qapp):
+    view = SkeletonViewPlain()
     view.resize(300, 300)
     view.set_scene(_scene())
     view.show_step(0)
     view.set_layers(frozenset())
     bare = view.grab().toImage()
-    view.set_layers(frozenset({"mesh"}))
+    view.set_layers(frozenset({"skeleton", "mesh"}))
     assert view.grab().toImage() != bare
 
 
+# Off centre in a non-square image, so a wrong principal point, focal length or aspect shows.
+_CAM = ViewCamera(np.eye(3), np.array([0, 0, 2.0]), np.array([[420.0, 0, 130], [0, 400, 85], [0, 0, 1]]),
+                  (300, 200))
+
+
+def _render(view, meshes):
+    """The view's image in its logical pixels' red channel (H, W), drawing only *meshes*."""
+    scene = TrackedScene([], {})
+    scene.bodies = lambda step: meshes
+    view.scene, view.step, view.target = scene, 0, np.zeros(3)
+    view.camera = lambda: _CAM
+    img = view.grabFramebuffer().convertToFormat(QImage.Format.Format_RGB888)
+    ratio = img.width() / view.width()
+    w, h = img.width(), img.height()
+    red = np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine())[:, :3 * w:3]
+    return red.astype(float), ratio
+
+
+def test_the_gl_projection_is_the_view_cameras():
+    X = np.random.default_rng(1).uniform([-1, -1, 0.5], [1, 1, 4], (50, 3))
+    px, depth = _CAM.project(X)
+    clip = np.c_[X, np.ones(len(X))] @ gl_clip_matrix(_CAM).T
+    ndc = clip[:, :3] / clip[:, 3:]
+    w, h = _CAM.size
+    np.testing.assert_allclose(np.c_[(ndc[:, 0] + 1) * w / 2, (1 - ndc[:, 1]) * h / 2], px, atol=1e-6)
+    assert (np.abs(ndc[:, 2]) < 1).all()
+
+
+def test_the_rendered_mesh_lands_where_the_camera_projects_it(qapp):
+    view = _gl_view(_CAM.size)
+    # A square facing the camera, off the image centre, outward (counter-clockwise) towards it.
+    v = np.array([[0.1, -0.2, 0], [0.4, -0.2, 0], [0.4, 0.05, 0], [0.1, 0.05, 0]])
+    f = np.array([[0, 2, 1], [0, 3, 2]])
+    bare, ratio = _render(view, [])
+    drawn, _ = _render(view, [(v, f)])
+    weight = np.abs(drawn - bare)
+    weight /= weight.max()
+    ys, xs = np.mgrid[:weight.shape[0], :weight.shape[1]]
+    centre = np.array([(weight * (xs + 0.5)).sum(), (weight * (ys + 0.5)).sum()]) / weight.sum() / ratio
+    px, _ = _CAM.project(v)
+    assert np.abs(centre - px.mean(0)).max() < 0.5
+    area = weight.sum() / ratio**2
+    assert area == pytest.approx(np.ptp(px[:, 0]) * np.ptp(px[:, 1]), rel=0.03)
+
+
 def test_the_mesh_is_uniformly_see_through_where_it_overlaps_itself(qapp):
+    view = _gl_view(_CAM.size)
     v, f = _box((-0.1, -0.1, -0.1), (0.1, 0.1, 0.1))
-    cam = ViewCamera(np.eye(3), np.array([0, 0, 2.0]), np.array([[400.0, 0, 50], [0, 400, 50], [0, 0, 1]]), (100, 100))
-
-    def centre(vertices, faces):
-        img = QImage(100, 100, QImage.Format.Format_ARGB32_Premultiplied)
-        img.fill(QColor(0, 0, 0))
-        p = QPainter(img)
-        paint_mesh(p, cam, vertices, faces, QColor(200, 200, 200), 0.5)
-        p.end()
-        return img.pixelColor(50, 50).red()
-
-    one = centre(v, f)
-    assert 50 < one < 110  # half opacity
-    assert centre(np.vstack([v, v + [0, 0, 0.05]]), np.vstack([f, f + 8])) == pytest.approx(one, abs=2)
+    x, y = (int(c) for c in _CAM.project(np.zeros((1, 3)))[0][0])
+    bare, ratio = _render(view, [])
+    one, _ = _render(view, [(v, f)])
+    two, _ = _render(view, [(v, f), (v + [0, 0, 0.05], f)])
+    at = round(y * ratio), round(x * ratio)
+    assert 0.3 < (one[at] - bare[at]) / (225 - bare[at]) < 0.7  # about half opacity
+    assert two[at] == pytest.approx(one[at], abs=2)
 
 
 def test_a_real_body_model_fits_the_default_skeleton(monkeypatch):

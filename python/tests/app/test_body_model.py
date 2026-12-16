@@ -142,6 +142,7 @@ def test_a_real_body_model_fits_the_default_skeleton(monkeypatch):
     layout = SkeletonLayout(skeleton.read_text(encoding="utf-8"))
     rig = BodyRig(BodyModel.load(path), layout)
     T = _transforms(layout)
+    assert set(rig.mapped.values()) == set(T)  # every joint has a bone that follows it
     G = rig.bone_matrices(T)
     for b, joint in rig.mapped.items():
         head = G[b, :, :3] @ rig.model.bone_rest[b, :3, 3] + G[b, :, 3]

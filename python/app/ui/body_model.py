@@ -77,7 +77,36 @@ SOMA_MAPPING = {
     "Head": ("head", "HeadEnd"),
 } | _SOMA_LIMBS | _SOMA_FINGERS
 
-MAPPINGS = {"soma": SOMA_MAPPING}
+# Anny (NAVER LABS Europe, ``anny`` rig, exported by tools/export_anny_body.py, which adds a
+# ``<bone>_end`` tail to each leaf bone). Its fingerN-1..3 are the phalanges (finger1 the thumb),
+# its metacarpals ride on the wrist. Five spine bones cover the skeleton's hips segment and two
+# spine bones: spine05 rides on the pelvis, spine03 on spine04 and spine01 on spine02. Of its three
+# neck bones neck02 rides on neck01. Of the five toes only the middle one follows the toe
+# joint; the others ride on the foot.
+_ANNY_FINGERS = {
+    f"finger{n}-{i}.{s}": (f"{pt}.0{i}.{s}", f"finger{n}-{i + 1}.{s}" if i < 3 else f"finger{n}-3.{s}_end")
+    for s in ("L", "R")
+    for n, pt in ((1, "thumb"), (2, "f_index"), (3, "f_middle"), (4, "f_ring"), (5, "f_pinky"))
+    for i in (1, 2, 3)
+}
+_ANNY_LIMBS = {
+    f"{bone}.{s}": (f"{joint}.{s}", f"{tail}.{s}")
+    for s in ("L", "R")
+    for bone, joint, tail in (("clavicle", "shoulder", "upperarm01"), ("upperarm01", "upper_arm", "lowerarm01"),
+                              ("lowerarm01", "forearm", "wrist"), ("wrist", "hand", "finger3-1"),
+                              ("upperleg01", "thigh", "lowerleg01"), ("lowerleg01", "shin", "foot"),
+                              ("foot", "foot", "toe3-1"), ("toe3-1", "toe", "toe3-2"))
+}
+ANNY_MAPPING = {
+    "root": ("hips", None),
+    "spine04": ("spine1", "spine02"),
+    "spine02": ("spine2", "neck01"),
+    "neck01": ("neck1", "neck03"),
+    "neck03": ("neck2", "head"),
+    "head": ("head", "head_end"),
+} | _ANNY_LIMBS | _ANNY_FINGERS
+
+MAPPINGS = {"soma": SOMA_MAPPING, "anny": ANNY_MAPPING}
 
 BODY_MODEL_ENV = "POSETRAK_BODY_MODEL"
 

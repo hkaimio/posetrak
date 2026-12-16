@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import collections
+import functools
 import json
 import logging
 import sqlite3
@@ -3069,6 +3070,33 @@ def _tracked_spans(timestamps: list[tuple[float, int]]) -> list[tuple[float, flo
     return [(a, b) for a, b in spans]
 
 
+@functools.lru_cache(maxsize=2)
+def _body_model(path: str):
+    """The body model in *path*, read once."""
+    from app.ui.body_model import BodyModel
+    return BodyModel.load(path)
+
+
+def _body_rig(layout: "SkeletonLayout"):
+    """A body mesh fitted to *layout*, or None without a body model or a skeleton it maps to.
+
+    Args:
+        layout: The subject's skeleton.
+
+    Returns:
+        A ``body_model.BodyRig``, or None.
+    """
+    from app.ui.body_model import BodyRig, find_body_model
+    path = find_body_model()
+    if path is None:
+        return None
+    try:
+        return BodyRig(_body_model(str(path)), layout)
+    except (OSError, KeyError, ValueError) as exc:
+        _log.warning("Body model %s not used: %s", path, exc)
+        return None
+
+
 def _nearest_tracker_step(t: float, timestamps: list[tuple[float, int]]) -> "int | None":
     """The step of *timestamps* (sorted (timestamp_s, tracker_step)) closest to
     *t*, or None if the run has no step within one step interval of *t*: then
@@ -4901,7 +4929,8 @@ class _TrackingRunLoader(QThread):
 
         row_kinds = tuple(None if name in unfed else _kind(mi, name)
                           for mi, name in enumerate(marker_names))
-        subjects = [Subject(layout, states, {n: k for n, k in zip(marker_names, row_kinds) if k})]
+        subjects = [Subject(layout, states, {n: k for n, k in zip(marker_names, row_kinds) if k},
+                            _body_rig(layout))]
         for (other,) in conn.execute(
                 "SELECT DISTINCT person_id FROM tracking_results WHERE run_id = ? AND person_id != ?",
                 (run_id, person)).fetchall():
@@ -5505,6 +5534,15 @@ class PersonCropGridWidget(QWidget):
             return action
 
         self._show_skeleton = _layer("Skeleton")
+        self._show_body = _layer("Body")
+        from app.ui.body_model import BODY_MODEL_ENV, find_body_model
+        if find_body_model() is None:
+            self._show_body.setChecked(False)
+            self._show_body.setEnabled(False)
+            self._show_body.setToolTip(f"No body model: ${BODY_MODEL_ENV} names none.")
+        else:
+            self._show_body.setToolTip("The body mesh, in the 3-D view")
+        layers_menu.setToolTipsVisible(True)
         layers_menu.addSeparator()
         self._show_keypoints = _layer("Body keypoints")
         self._show_hands = _layer("Hand keypoints")
@@ -5645,9 +5683,9 @@ class PersonCropGridWidget(QWidget):
         top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.setSpacing(4)
         # The 3-D view beside the cameras, shown while a tracking run is loaded.
-        from app.ui.skeleton_view import SkeletonView3D
+        from app.ui.skeleton_view import make_skeleton_view
 
-        self._view3d = SkeletonView3D()
+        self._view3d = make_skeleton_view()
         self._view3d.hide()
         cameras_and_3d = QSplitter(Qt.Orientation.Horizontal)
         cameras_and_3d.addWidget(self._stack)
@@ -7500,7 +7538,8 @@ class PersonCropGridWidget(QWidget):
     _pose_model: PoseModel = COCO17
     _marker_rows: "_MarkerRows" = _MarkerRows()
     _scene = None   # skeleton_view.TrackedScene of the loaded run
-    _view3d = None  # skeleton_view.SkeletonView3D beside the cameras
+    _show_body = None  # the Show menu's Body entry
+    _view3d = None  # the 3-D view beside the cameras (skeleton_view.make_skeleton_view)
 
     def _layer_on(self, action: "QAction | None") -> bool:
         """Whether a layer of the Show menu is on; a widget built without the menu shows all."""
@@ -8008,9 +8047,9 @@ class PersonCropGridWidget(QWidget):
                     dot_xy, resolved, self._cam_intrinsics.get(cam_id)
                 )
         armature = None
-        if self._scene is not None and tracking_step is not None and self._layer_on(self._show_skeleton):
-            camera = self._scene.cameras.get(cam_id)
-            if camera is not None:
+        camera = self._scene.cameras.get(cam_id) if self._scene is not None else None
+        if camera is not None and tracking_step is not None:
+            if self._layer_on(self._show_skeleton):
                 armature = (camera[1], self._scene.primitives(tracking_step))
         cell.set_overlay(
             obs_kp=obs_kp,
@@ -8400,7 +8439,8 @@ class PersonCropGridWidget(QWidget):
             tracking_step = _nearest_tracker_step(global_time, self._tracking_timestamps)
         if self._view3d is not None:
             shown = {name for name, action in (
-                ("skeleton", self._show_skeleton), ("predicted", self._show_tracked),
+                ("skeleton", self._show_skeleton), ("mesh", self._show_body),
+                ("predicted", self._show_tracked),
                 ("body", self._show_keypoints), ("hand", self._show_hands),
                 ("marker", self._show_markers)) if self._layer_on(action)}
             self._view3d.set_layers(frozenset(shown))

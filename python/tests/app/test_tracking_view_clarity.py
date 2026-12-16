@@ -71,7 +71,7 @@ def test_filters_reach_the_canvas(panel, qapp):  # noqa: F811
     assert not canvas._show_keypoints and canvas._show_hands
     panel._crop_grid._show_hands.trigger()
     assert not canvas._show_hands
-    assert panel._crop_grid._view3d.shown == {"skeleton", "predicted"}
+    assert panel._crop_grid._view3d.shown - {"mesh"} == {"skeleton", "predicted"}  # mesh: with a body model
 
 
 def _painted(**flags):

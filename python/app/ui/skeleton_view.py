@@ -13,6 +13,12 @@ which needs no 3-D library and keeps a few hundred primitives per frame well wit
 interactive rates; sorting whole primitives instead of pixels can draw two bones that cut into
 each other in the wrong order where they meet.
 
+A subject may also carry a skinned body mesh (:mod:`app.ui.body_model`), which only the 3-D view
+draws: with OpenGL, see-through, under the armature. Its GL projection (:func:`gl_clip_matrix`)
+is the view camera's pinhole, so the mesh lines up with what QPainter draws over it. Where the
+platform has no OpenGL 3.3 the view is drawn with QPainter alone, without the body
+(:func:`make_skeleton_view`).
+
 The armature has an octahedral bone from each joint to the start of the child that continues
 it (:attr:`SkeletonLayout.bone_tips`), oriented by the joint's frame so it shows the roll, and one
 shaded ball at each joint, where a bone's end meets the next bone's start.
@@ -23,18 +29,26 @@ keypoints and markers (reflective dots, ArUco corners).
 
 from __future__ import annotations
 
+import functools
+import logging
 import math
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
+from PySide6.QtGui import (QColor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QPainter, QPainterPath, QPen,
+                           QPolygonF, QRadialGradient, QSurfaceFormat, QVector3D, QVector4D)
+from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLShader, QOpenGLShaderProgram, QOpenGLVertexArrayObject
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from posetrak.db.skeleton_layout import SkeletonLayout
 
+_log = logging.getLogger(__name__)
+
 _NEAR = 0.05  # m; points closer to a camera than this are not drawn
+_BACKGROUND = QColor(40, 42, 48)
 
 KIND_COLOURS = {
     "body": QColor(255, 200, 0),
@@ -331,11 +345,13 @@ class Subject:
         states: Tracker state blob by ``tracking_results.tracker_step``.
         marker_kinds: Kind (a key of :data:`KIND_COLOURS`) of each marker whose prediction is
             shown, by marker name; markers the run had no observations for are left out.
+        body: A body mesh fitted to the skeleton (``body_model.BodyRig``), or None.
     """
 
     layout: SkeletonLayout
     states: dict[int, bytes]
     marker_kinds: dict[str, str] = field(default_factory=dict)
+    body: object = None
 
     def __post_init__(self):
         self.tips = self.layout.bone_tips
@@ -362,6 +378,21 @@ class TrackedScene:
 
     def __post_init__(self):
         self._cache: tuple | None = None
+        self._body_cache: tuple | None = None
+
+    def bodies(self, step: int) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Posed body meshes, (vertices, faces), of the subjects that have one at step *step*.
+
+        The last call's are reused, since every camera view draws the same step.
+        """
+        if self._body_cache is None or self._body_cache[0] != step:
+            meshes = []
+            for s in self.subjects:
+                T = s.transforms(step) if s.body is not None else None
+                if T is not None:
+                    meshes.append((s.body.skin(T), s.body.model.faces))
+            self._body_cache = (step, meshes)
+        return self._body_cache[1]
 
     def primitives(self, step: int, *, armature: bool = True,
                    kinds: frozenset[str] = frozenset()) -> list[tuple]:
@@ -393,14 +424,125 @@ class TrackedScene:
 # The 3-D view
 # ---------------------------------------------------------------------------
 
-class SkeletonView3D(QWidget):
-    """A tracking run's skeleton, the floor and the cameras, seen from a camera the mouse orbits."""
+_FAR = 1000.0  # m; the GL depth range ends here
+BODY_COLOUR = (225 / 255, 180 / 255, 150 / 255)  # RGB of a face looking straight at the eye
+BODY_OPACITY = 0.55  # of the whole mesh
+
+_VERTEX_SHADER = """#version 330 core
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+uniform mat4 world_to_clip;
+out vec3 world;
+out vec3 surface_normal;
+void main() {
+    world = position;
+    surface_normal = normal;
+    gl_Position = world_to_clip * vec4(position, 1.0);
+}
+"""
+# Smooth Lambert shading from the interpolated vertex normal and the direction to the eye: 35 %
+# ambient + 65 % diffuse. Back faces are culled before it runs.
+_FRAGMENT_SHADER = """#version 330 core
+in vec3 world;
+in vec3 surface_normal;
+uniform vec3 eye;
+uniform vec4 colour;
+out vec4 frag;
+void main() {
+    float facing = abs(dot(normalize(surface_normal), normalize(eye - world)));
+    frag = vec4(colour.rgb * (0.35 + 0.65 * facing), colour.a);
+}
+"""
+# GL enums the drawing uses (PySide6 does not export them).
+_GL_DEPTH_TEST, _GL_CULL_FACE, _GL_BLEND = 0x0B71, 0x0B44, 0x0BE2
+_GL_LESS, _GL_LEQUAL, _GL_SRC_ALPHA, _GL_ONE_MINUS_SRC_ALPHA = 0x0201, 0x0203, 0x0302, 0x0303
+_GL_ZERO, _GL_ONE, _GL_COLOR_BUFFER_BIT, _GL_DEPTH_BUFFER_BIT = 0, 1, 0x4000, 0x0100
+_GL_TRIANGLES, _GL_FLOAT = 0x0004, 0x1406
+
+
+def gl_clip_matrix(cam: ViewCamera) -> np.ndarray:
+    """The matrix (4, 4) from world points to GL clip coordinates for pinhole camera *cam*.
+
+    Normalised device coordinates map to the camera's image as ``ViewCamera.project`` does (x
+    right, y down, the image spanning ``cam.size``), so a viewport of any pixel ratio covering
+    the image draws a point where the camera projects it. Depth runs from :data:`_NEAR` to
+    :data:`_FAR`.
+    """
+    (fx, _, cx), (_, fy, cy), _ = cam.K
+    w, h = cam.size
+    a, b = (_FAR + _NEAR) / (_FAR - _NEAR), -2 * _FAR * _NEAR / (_FAR - _NEAR)
+    P = np.array([[2 * fx / w, 0, 2 * cx / w - 1, 0],
+                  [0, -2 * fy / h, 1 - 2 * cy / h, 0],
+                  [0, 0, a, b],
+                  [0, 0, 1, 0]])
+    Rt = np.eye(4)
+    Rt[:3, :3], Rt[:3, 3] = cam.R, cam.t
+    return P @ Rt
+
+
+def vertex_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Unit normals (V, 3) of a triangle mesh's vertices: the area-weighted mean of their faces'.
+
+    Args:
+        vertices: Vertices (V, 3).
+        faces: Triangles (F, 3), counter-clockwise seen from outside.
+
+    Returns:
+        One outward normal per vertex; zero for a vertex no face uses.
+    """
+    t = vertices[faces]
+    face_n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])  # length is twice the area
+    n = np.stack([np.bincount(faces.ravel(), np.repeat(face_n[:, k], 3), len(vertices)) for k in range(3)], 1)
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+
+
+@functools.lru_cache(maxsize=1)
+def gl_available() -> bool:
+    """Whether an OpenGL 3.3 core context can be made; the first time it cannot, log a warning."""
+    ctx = QOpenGLContext()
+    ctx.setFormat(_gl_format())
+    surface = QOffscreenSurface()
+    surface.setFormat(ctx.format())
+    surface.create()
+    ok = ctx.create() and ctx.makeCurrent(surface) and ctx.format().version() >= (3, 3)
+    if ok:
+        ctx.doneCurrent()
+    else:
+        _log.warning("No OpenGL 3.3 context: the 3-D view draws no body mesh")
+    return bool(ok)
+
+
+def _gl_format() -> QSurfaceFormat:
+    """The surface format the 3-D view asks for: OpenGL 3.3 core, a depth buffer, 4x multisampling."""
+    f = QSurfaceFormat()
+    f.setVersion(3, 3)
+    f.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+    f.setDepthBufferSize(24)
+    f.setSamples(4)  # QPainter's lines and balls drawn over the mesh stay antialiased
+    return f
+
+
+def make_skeleton_view(parent=None) -> QWidget:
+    """The 3-D view: drawn with OpenGL, which shows the body mesh, where the platform has it.
+
+    Args:
+        parent: Parent widget.
+
+    Returns:
+        A :class:`SkeletonView3D`, or without OpenGL 3.3 a :class:`SkeletonViewPlain`.
+    """
+    return SkeletonView3D(parent) if gl_available() else SkeletonViewPlain(parent)
+
+
+class _OrbitView:
+    """What both 3-D views share: the scene, the step, the layers, the orbit camera and the
+    QPainter drawing. A mixin before the Qt widget class."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.scene: TrackedScene | None = None
         self.step: int | None = None
-        self.shown: frozenset[str] = frozenset({"skeleton", "predicted", *KIND_COLOURS})
+        self.shown: frozenset[str] = frozenset({"skeleton", "mesh", "predicted", *KIND_COLOURS})
         self.yaw, self.pitch, self.distance = -2.2, 0.35, 5.0
         self.target: np.ndarray | None = None
         self._floor: list[np.ndarray] = []
@@ -420,7 +562,8 @@ class SkeletonView3D(QWidget):
         self.update()
 
     def set_layers(self, shown: frozenset[str]) -> None:
-        """Draw what *shown* names: ``"skeleton"``, ``"predicted"`` and marker kinds."""
+        """Draw what *shown* names: ``"skeleton"``, ``"mesh"`` (the body mesh), ``"predicted"``
+        and marker kinds."""
         self.shown = shown
         self.update()
 
@@ -437,9 +580,8 @@ class SkeletonView3D(QWidget):
         target = np.array([0.0, 0.0, 1.0]) if self.target is None else self.target
         return orbit_camera(target, self.yaw, self.pitch, self.distance, (self.width(), self.height()))
 
-    def paintEvent(self, _event):
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor(40, 42, 48))
+    def _paint_overlay(self, p: QPainter) -> None:
+        """Draw the floor, the cameras, the armature and the predictions with painter *p*."""
         if self.scene is not None:
             cams = self.scene.cameras.values()
             lines = [(line, QColor(90, 92, 100)) for line in self._floor]
@@ -454,7 +596,6 @@ class SkeletonView3D(QWidget):
                 p.drawText(self.rect().adjusted(6, 6, -6, -6),
                            Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
                            "Not tracked at this time")
-        p.end()
 
     def mousePressEvent(self, e):
         self._drag = (e.position(), e.button())
@@ -483,3 +624,104 @@ class SkeletonView3D(QWidget):
     def wheelEvent(self, e):
         self.distance = float(np.clip(self.distance * 0.999 ** e.angleDelta().y(), 0.5, 50))
         self.update()
+
+
+class SkeletonViewPlain(_OrbitView, QWidget):
+    """The 3-D view drawn with QPainter only, for a platform without OpenGL: no body mesh."""
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.fillRect(self.rect(), _BACKGROUND)
+        self._paint_overlay(p)
+        p.end()
+
+
+class SkeletonView3D(_OrbitView, QOpenGLWidget):
+    """A tracking run's skeleton, body, floor and cameras, seen from a camera the mouse orbits.
+
+    The body meshes are drawn with OpenGL, see-through with one opacity: a first pass writes
+    only their depth, a second draws the colour of the nearest surface alone, so faces behind
+    do not show through each other. Everything else is painted over them with QPainter. Each
+    paint uploads the posed triangles' corners (three vertices per face, drawn with
+    ``glDrawArrays``): PySide6's ``glDrawElements`` takes no offset into a bound index buffer.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFormat(_gl_format())
+        self._program = None   # QOpenGLShaderProgram, or None where it could not be built
+        self._vao = self._vbo = None
+
+    def initializeGL(self):
+        program = QOpenGLShaderProgram(self)
+        Stage = QOpenGLShader.ShaderTypeBit
+        if not (program.addShaderFromSourceCode(Stage.Vertex, _VERTEX_SHADER)
+                and program.addShaderFromSourceCode(Stage.Fragment, _FRAGMENT_SHADER) and program.link()):
+            _log.warning("The 3-D view's body shader failed, no body mesh: %s", program.log())
+            return
+        self._program = program
+        self._vao = QOpenGLVertexArrayObject(self)
+        self._vao.create()
+        self._vao.bind()
+        self._vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+        self._vbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StreamDraw)
+        self._vbo.create()
+        self._vbo.bind()
+        program.enableAttributeArray(0)
+        program.setAttributeBuffer(0, _GL_FLOAT, 0, 3, 24)  # position, then normal, per corner
+        program.enableAttributeArray(1)
+        program.setAttributeBuffer(1, _GL_FLOAT, 12, 3, 24)
+        self._vao.release()
+        self._vbo.release()
+        self.context().aboutToBeDestroyed.connect(self._release, Qt.ConnectionType.DirectConnection)
+
+    def _release(self):
+        self.makeCurrent()
+        self._vbo.destroy()
+        self._vao.destroy()
+        self.doneCurrent()
+
+    def paintGL(self):
+        gl = self.context().functions()
+        gl.glClearColor(_BACKGROUND.redF(), _BACKGROUND.greenF(), _BACKGROUND.blueF(), 1.0)
+        gl.glClear(_GL_COLOR_BUFFER_BIT | _GL_DEPTH_BUFFER_BIT)
+        meshes = ([] if self.scene is None or self.step is None or "mesh" not in self.shown
+                  or self._program is None else self.scene.bodies(self.step))
+        if meshes:
+            self._paint_meshes(gl, meshes)
+        p = QPainter(self)
+        self._paint_overlay(p)
+        p.end()
+
+    def _paint_meshes(self, gl, meshes: list[tuple[np.ndarray, np.ndarray]]) -> None:
+        """Draw posed meshes, (vertices, faces), see-through, into the cleared frame."""
+        corners = np.concatenate([np.hstack([v, vertex_normals(v, f)])[f.ravel()]
+                                  for v, f in meshes]).astype(np.float32)
+        cam = self.camera()
+        program = self._program
+        program.bind()
+        program.setUniformValue("world_to_clip", QMatrix4x4(gl_clip_matrix(cam).ravel().tolist()))
+        program.setUniformValue("eye", QVector3D(*cam.centre()))
+        program.setUniformValue("colour", QVector4D(*BODY_COLOUR, BODY_OPACITY))
+        self._vbo.bind()
+        self._vbo.allocate(corners.tobytes(), corners.nbytes)
+        self._vbo.release()
+        self._vao.bind()
+        gl.glEnable(_GL_DEPTH_TEST)
+        gl.glEnable(_GL_CULL_FACE)  # counter-clockwise seen from outside is front facing
+        gl.glColorMask(False, False, False, False)  # first pass: the nearest surface's depth
+        gl.glDepthFunc(_GL_LESS)
+        gl.glDrawArrays(_GL_TRIANGLES, 0, len(corners))
+        gl.glColorMask(True, True, True, True)  # second: the colour of that surface only
+        gl.glDepthFunc(_GL_LEQUAL)
+        gl.glDepthMask(False)
+        gl.glEnable(_GL_BLEND)
+        # The frame stays opaque: it is composited over the window.
+        gl.glBlendFuncSeparate(_GL_SRC_ALPHA, _GL_ONE_MINUS_SRC_ALPHA, _GL_ZERO, _GL_ONE)
+        gl.glDrawArrays(_GL_TRIANGLES, 0, len(corners))
+        gl.glDisable(_GL_BLEND)
+        gl.glDepthMask(True)
+        gl.glDisable(_GL_CULL_FACE)
+        gl.glDisable(_GL_DEPTH_TEST)
+        self._vao.release()
+        program.release()

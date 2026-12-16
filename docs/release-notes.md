@@ -278,6 +278,10 @@ Manual timing is still available. The following do **not** work on a capture wit
 
 ## Other additions
 
+- `posetrak extrinsics refine` refines a capture's cameras (rotation, centre, focal length) from the
+  dots of a tracking run and stores a new calibration and lens calibrations; see the extrinsics user
+  guide. Session databases are upgraded for it (a new table records each refinement).
+
 - Camera modes can have names and capture settings (`camera-mode add --name/--settings`,
   `camera-mode set`).
 - `posetrak video index` stores a verified frame list of video files.

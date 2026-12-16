@@ -8,7 +8,7 @@ from fractions import Fraction
 import pytest
 
 from posetrak.db import video_indexes as storage
-from posetrak.db.db import create_session, open_session
+from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session, open_session
 
 TABLES = ["capture_video_indexes", "video_index_frames", "video_stream_indexes",
           "video_source_locations", "video_source_assets"]
@@ -102,6 +102,6 @@ def test_migration_installs_the_tables(tmp_path):
     conn.commit()
     conn.close()
     conn = open_session(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 102
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SESSION_SCHEMA_VERSION
     assert columns(conn) == fresh
     conn.close()

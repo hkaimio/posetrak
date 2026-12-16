@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS extrinsic_calibrations (
     calibrated_at TEXT NOT NULL,
     -- how it was made: 'wand-video-candidate', 'wand-positions' (a few resting positions of the
     -- wand and the scene markers), 'moving-box-anchor', 'rig-anchor', 'reanchor',
-    -- 'pose2sim' (imported file), 'auto-sift' (control points and markers) or a name given on
+    -- 'pose2sim' (imported file), 'auto-sift' (control points and markers), 'dot-refinement'
+    -- (another calibration refined from a tracking run's observations, see extrinsic_refinements) or a name given on
     -- the command line; NULL when not recorded
     method        TEXT,
     -- legacy: no current writer fills it; the fit is stored per camera, in fit_px of the entries
@@ -86,6 +87,30 @@ CREATE TABLE IF NOT EXISTS extrinsic_calibrations (
     -- 1: calculated with a lens calibration that is not verified for the camera unit, so using it
     -- needs consent; 0: verified; NULL: not recorded
     provisional          INTEGER CHECK (provisional IN (0, 1))
+);
+
+-- How a calibration was refined from the observations of tracking runs: one row per calibration written by
+-- `posetrak extrinsics refine` (posetrak.calibration.camera_refinement.store_refinement), with the row of
+-- extrinsic_calibrations it describes. The base calibration and its lens calibrations are never changed.
+CREATE TABLE IF NOT EXISTS extrinsic_refinements (
+    -- the refined calibration: extrinsic_calibrations.id
+    extrinsic_calibration_id TEXT PRIMARY KEY REFERENCES extrinsic_calibrations(id) ON DELETE CASCADE,
+    -- the calibration the refinement started from, whose extrinsics the runs used:
+    -- extrinsic_calibrations.id. Provenance only, without a foreign key, so that it may be deleted
+    base_calibration_id      TEXT NOT NULL,
+    -- what the fit used, JSON: the tracking_runs.id of the fitted and held-out runs, lens calibrations
+    -- given on the command line (intrinsics_calibrations.id per camera label), step sampling, marker patterns, wand-corner file and weight, priors (rotation degrees, centre metres, relative
+    -- focal; 0 held fixed), loss scale in pixels and the solver's evaluations
+    inputs_json              TEXT NOT NULL,
+    -- one object per camera, JSON list: label (camera_instances.label), camera_instance_id, base_lens_id
+    -- (intrinsics_calibrations.id the runs were undistorted with), lens_id (the lens calibration to use with this calibration: a new row when focal_scale
+    -- differs from 1, else base_lens_id), focal_scale (new over old focal length), rotation_deg (angle
+    -- of the rotation change) and centre_shift_m (change of the centre in world coordinates, metres)
+    cameras_json             TEXT NOT NULL,
+    -- leave-one-camera-out residuals, JSON: for the fitted points ("fit") and each held-out run (keyed by
+    -- tracking_runs.id), "before" and "after" lists of {label, kind ('run' or 'wand'), n, mean_px [x, y],
+    -- rms_px}; undistorted pixels, observed minus projected, residuals over 30 px left out
+    residuals_json           TEXT NOT NULL
 );
 
 -- The position of one camera in an extrinsic calibration; written with the calibration.

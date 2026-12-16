@@ -28,6 +28,8 @@ NOT_REFERENCES = {
     "range_id",
     # A calibration outlives the capture it was calculated from and keeps naming it.
     "source_capture_id",
+    # A refined calibration keeps naming the one it was refined from; calibrations are never deleted.
+    "base_calibration_id",
 }
 # Referred rows that a deletion always leaves.
 KEPT_PARENTS = {"extrinsic_calibrations"}

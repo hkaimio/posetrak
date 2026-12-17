@@ -371,3 +371,18 @@ class Hands:
         if self.fail and self.calls == 2:
             raise RuntimeError("hands exploded")
         return [[("hand_l", np.full((21, 3), kp[0, 0], np.float32), 1.0)] for _, kp in items]
+
+
+def test_batches_are_full_until_the_streams_end(session):
+    def slow_reader(path, first, last):              # frames arrive one by one, slower than the steps run
+        for frame, img in fake_reader(path, first, last):
+            time.sleep(0.002)
+            yield frame, img
+
+    estimator = StepEstimator()
+    sizes = []
+    original = estimator.prepare_batch
+    estimator.prepare_batch = lambda items: sizes.append(len(items)) or original(items)
+    run_id = new_run(session)
+    DetectionLoop(session, run_id, Boxes(), estimator, reader=slow_reader, batch_frames=4).run(cam_jobs(0, 11))
+    assert sizes == [4] * 5 + [2]                    # 22 frames: five full batches, then the rest

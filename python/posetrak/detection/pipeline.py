@@ -200,24 +200,25 @@ class DetectionLoop:
             self._put_end(out, self._infer_threads[0] if self._infer_threads else None)
 
     def _gather(self, decoded: queue.Queue, out: queue.Queue, n_streams: int, consumer: threading.Thread) -> None:
-        """First infer step: batches of up to ``batch_frames`` decoded frames, of whichever cameras have them."""
+        """First infer step: batches of ``batch_frames`` decoded frames, of whichever cameras have them.
+
+        A batch is always full until the streams end. The GPU kernels a model call uses depend on its batch size,
+        so batches of varying size would make a crop's keypoints differ by a fraction of a pixel (and, at an
+        ambiguous heatmap peak, jump) depending on how fast the steps ran; full batches keep the keypoints the
+        same from run to run. Decoding is several times faster than inference, so waiting for a full batch costs
+        nothing.
+        """
         try:
             ended = 0
             while ended < n_streams:
                 pending: list[FrameWork] = []
-                with st.stage("wait/gather"):
-                    item = decoded.get()
-                while True:
+                while len(pending) < self._batch_frames and ended < n_streams:
+                    with st.stage("wait/gather"):
+                        item = decoded.get()
                     if isinstance(item, _Done):
                         ended += 1
                     else:
                         pending.append(item)
-                    if len(pending) >= self._batch_frames or ended >= n_streams:
-                        break
-                    try:
-                        item = decoded.get_nowait()
-                    except queue.Empty:
-                        break
                 if pending and not self._halted():
                     with st.stage("wait/gather_put"):
                         self._put(out, _Batch(pending))

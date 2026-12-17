@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Source-qualified presentation ordinals with an exact sequential seek fallback."""
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass, replace
 from fractions import Fraction
 import logging
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from typing import Protocol
 
 import av
@@ -18,6 +19,7 @@ from .decoder_configuration import (
     require_decoder_configuration,
 )
 from posetrak.db.video_hashes import FileChanged, verified_sha256
+from posetrak.ffmpeg_log import silent_ffmpeg_log
 from posetrak.sync.identity import frame_ledger_id
 from posetrak.sync.values import FrameLedger, NativeFrame
 
@@ -94,6 +96,43 @@ def source_hash(path, cancelled=lambda: False, expected=None, *, full=False, pro
             f"Source changed while it was being read: {path}", "source_mismatch") from error
 
 
+def expected_frames(path):
+    """The frame count the container states for the first video stream of *path*,
+    estimated from duration and frame rate where it states none; 0 if unknown."""
+    try:
+        with av.open(str(path)) as container, silent_ffmpeg_log():
+            stream = container.streams.video[0]
+            if stream.frames:
+                return stream.frames
+            rate = stream.average_rate
+            if rate and stream.duration:
+                return round(float(stream.duration * stream.time_base * rate))
+            if rate and container.duration:
+                return round(container.duration / av.time_base * float(rate))
+    except (av.FFmpegError, IndexError):
+        pass
+    return 0
+
+
+def percent_reporter(say, step=1):
+    """A ``progress(done, expected)`` callback that calls ``say(text)`` each time the
+    whole percent of *expected* (a multiple of *step*) changes; with no expected
+    count it reports the frames done every 1000 frames."""
+    last = [-1]
+
+    def progress(done, expected):
+        if expected > 0:
+            mark = min(100, 100 * done // expected) // step * step
+            text = f"checking video: {mark} % ({done} of {expected} frames)"
+        else:
+            mark, text = done // 1000, f"checking video: {done} frames"
+        if mark != last[0]:
+            last[0] = mark
+            say(text)
+
+    return progress
+
+
 def ledger_of(source_sha256, identities, transform_id="native-v1"):
     """The frame ledger of a complete native decode, with its content identity."""
     ledger = FrameLedger(
@@ -137,12 +176,14 @@ class NativeSource:
         the file is decoded completely between two checks of its hash
         (:func:`source_hash`), and the provider is offered the result. With a
         provider, *report* receives short texts saying which of these happens,
-        and why.
+        and why. While decoding, *report* also receives the percent of the
+        frames done, whether or not there is a provider.
         """
         index, recording = self._stored_index(report)
         if index is not None:
             return index
-        return self._publish(self._decode_index(recording), recording, report)
+        decoded = self._decode_index(recording, progress=percent_reporter(report))
+        return self._publish(decoded, recording, report)
 
     def _say(self, report, text):
         _log.info("%s: %s", self.path.name, text)
@@ -161,10 +202,13 @@ class NativeSource:
                   else "checking video")
         return None, self.index_provider.record(self.video_id, self.path)
 
-    def _decode_index(self, recording, decoder_config=None):
+    def _decode_index(self, recording, decoder_config=None, progress=None):
         """Decode the whole file; uses neither the provider nor, given a
-        *decoder_config* of its own, anything shared with another file's decode."""
+        *decoder_config* of its own, anything shared with another file's decode.
+        *progress* receives the frames done and the frames the container states
+        (0 if unknown) every 256 frames."""
         before = source_hash(self.path, self.cancelled)
+        expected = expected_frames(self.path) if progress is not None else 0
         source = VideoFrames(self.path, self.video_id, cancelled=self.cancelled,
                              decoder_config=decoder_config or self.decoder_config,
                              own_opencv_pool=decoder_config is None,
@@ -174,6 +218,8 @@ class NativeSource:
             with closing(iter(source)) as frames:
                 for frame in frames:
                     key_frames.append(frame.key_frame)
+                    if progress is not None and not len(key_frames) % 256:
+                        progress(len(key_frames), expected)
         except ValueError as error:
             raise NativeSourceError(str(error), "unsupported_native_view") from error
         if not source.complete or not source.index:
@@ -271,7 +317,8 @@ def scan_all(sources, *, report=lambda source, text: None):
     """``NativeSource.scan`` of several files, decoding those without a stored index
     side by side and sharing the decoder threads of the first one's configuration.
 
-    Providers and *report* are used on the calling thread only.
+    Providers and *report* are used on the calling thread only; the percent of
+    frames done is passed to *report* from there too.
     """
     results, missing = [None] * len(sources), []
     for i, source in enumerate(sources):
@@ -285,10 +332,29 @@ def scan_all(sources, *, report=lambda source, text: None):
     side_by_side = min(len(missing), budget)
     threads = max(1, min(12, budget // side_by_side))
     config = DecoderConfiguration("AUTO", threads, 1, budget) if side_by_side > 1 else None
+    percents = SimpleQueue()  # (index, text) from the decoding threads
     with ThreadPoolExecutor(max_workers=side_by_side) as pool:
-        jobs = {pool.submit(source._decode_index, recording, config): (i, source, recording, say)
-                for i, source, recording, say in missing}
-        for job in as_completed(jobs):
-            i, source, recording, say = jobs[job]
-            results[i] = source._publish(job.result(), recording, say)
+        jobs = {
+            pool.submit(source._decode_index, recording, config,
+                        percent_reporter(lambda text, i=i: percents.put((i, text)))):
+            (i, source, recording, say)
+            for i, source, recording, say in missing}
+        pending = set(jobs)
+        while pending:
+            done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+            _drain(percents, missing)
+            for job in done:
+                i, source, recording, say = jobs[job]
+                results[i] = source._publish(job.result(), recording, say)
     return results
+
+
+def _drain(percents, missing):
+    """Give the percent texts that have arrived to the reports of *missing*."""
+    says = {i: say for i, _, _, say in missing}
+    while True:
+        try:
+            i, text = percents.get_nowait()
+        except Empty:
+            return
+        says[i](text)

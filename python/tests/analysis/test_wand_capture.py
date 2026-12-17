@@ -183,3 +183,26 @@ def test_early_close_authenticates_mutation_and_closes_source(capture):
     assert next(iterator)==1
     with pytest.raises(ValueError,match='source changed'):iterator.close()
     assert closed==[True]
+
+
+def test_the_scan_leaves_the_frame_index_of_each_file_for_the_session(capture, tmp_path):
+    from posetrak.analysis import video_index
+    from posetrak.db import video_indexes
+    from posetrak.db.db import create_session
+    q,s,p=capture
+    conn=create_session(tmp_path/'session.db')
+    conn.execute('PRAGMA foreign_keys = OFF')
+    for v in q['videos']:
+        conn.execute("INSERT INTO capture_videos (id,shot_id,camera_instance_id,file_path,"
+            "first_video_frame,last_video_frame,actual_fps,sha256) VALUES (?,?,?,?,0,11,30,NULL)",
+            (v['video_id'],'capture','camera',v['path']))
+    conn.commit()
+    provider=video_index.SessionIndexProvider(conn)
+    recordings=[provider.record(v['video_id'],Path(v['path'])) for v in q['videos']]
+    indexes=tmp_path/'indexes';indexes.mkdir()
+    run(capture,frame_index_dir=indexes)
+    for i,v in enumerate(q['videos']):
+        assert video_index.publish_pass(recordings[i],indexes/f'video-{i:03}.npz',v['video_id'],
+                                        s[v['video_id']]['sha256'])==''
+        assert video_indexes.load_index(conn,v['video_id']).index==video_index.build_index(Path(v['path'])).index
+    assert not list((p/'video-000').glob('*frame*'))  # the bundle holds no index file

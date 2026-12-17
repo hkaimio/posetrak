@@ -75,6 +75,14 @@ adaptation, a separate noise for edited keypoints and, in multi-person runs, cro
 anchoring. For a skeleton with hand groups, it tracks the hands in separate stages
 (hierarchical). `--use-relative-obs` can switch relative observations on, but not off.
 
+**A person's reflective dots now have a measurement noise of 7 px in the factory defaults**
+(`person_dot_noise_std`), where they took the general 25 px before. Keypoints and objects keep
+25 px. In runs with both dots and keypoints the body now follows the dots more closely: on a
+test capture the joints moved about 0.5 cm (median) towards a dots-only run, with slightly less
+jitter. Databases made before this update keep their stored factory defaults; to use the new
+value there, derive a configuration with `posetrak config edit --id <config>
+--person-dot-noise-std 7`.
+
 With `--config`, settings the stored configuration leaves empty are no longer filled with the
 old command line values; the tracker's own fallbacks apply.
 

@@ -334,6 +334,18 @@ def test_seed_baseline_tracker_config_has_real_values(
     assert row["velocity_mode_camera_ids"] is None
 
 
+def test_baseline_gives_person_dots_their_own_noise(registry_db: sqlite3.Connection) -> None:
+    """A person's dots get a tighter measurement noise than keypoints; objects keep the general one."""
+    row = registry_db.execute(
+        "SELECT measurement_noise_std, person_dot_noise_std, object_dot_noise_std "
+        "FROM tracker_configs WHERE id = ?",
+        (BASELINE_CONFIG_ID,),
+    ).fetchone()
+    assert row["person_dot_noise_std"] == pytest.approx(7.0)
+    assert row["person_dot_noise_std"] < row["measurement_noise_std"]
+    assert row["object_dot_noise_std"] is None
+
+
 def test_refresh_baseline_tracker_config_backfills_existing_null_row(
     registry_db: sqlite3.Connection,
 ) -> None:

@@ -386,3 +386,21 @@ def test_batches_are_full_until_the_streams_end(session):
     run_id = new_run(session)
     DetectionLoop(session, run_id, Boxes(), estimator, reader=slow_reader, batch_frames=4).run(cam_jobs(0, 11))
     assert sizes == [4] * 5 + [2]                    # 22 frames: five full batches, then the rest
+
+
+@pytest.mark.parametrize("slow_camera", [0, 1])
+def test_batches_are_the_same_whichever_camera_decodes_slower(session, slow_camera):
+    def reader(path, first, last):
+        for frame, img in fake_reader(path, first, last):
+            if path.endswith(f"{CAMERAS[slow_camera]}.mp4"):
+                time.sleep(0.003)
+            yield frame, img
+
+    boxes, batches = Boxes(), []
+    original = boxes.detect
+    boxes.detect = lambda works: batches.append([(w.cam.label, w.video_frame) for w in works]) or original(works)
+    jobs = cam_jobs(0, 5)
+    jobs[0] = CameraJob(jobs[0].cam, 0, 3)           # the first camera's video ends early
+    DetectionLoop(session, new_run(session), boxes, StepEstimator(), reader=reader, batch_frames=4).run(jobs)
+    order = [(c, f) for f in range(5) for c in CAMERAS if f < (3 if c == CAMERAS[0] else 5)]
+    assert batches == [order[i:i + 4] for i in range(0, len(order), 4)]

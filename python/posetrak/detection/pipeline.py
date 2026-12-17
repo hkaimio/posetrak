@@ -10,7 +10,7 @@ detection-pipeline-design.md, section 2). It is three stages joined by bounded q
 1. **decode** — one thread per camera video reads frames (on that thread, or in a child process, see
    ``frame_readers``) and asks the box source to prepare them;
 2. **infer** — a chain of threads, one per step, through which batches of frames from all cameras pass in
-   order: *gather* collects up to ``batch_frames`` decoded frames, *boxes* asks the box source for their boxes and
+   order: *gather* takes ``batch_frames`` decoded frames from the cameras in turn, *boxes* asks the box source for their boxes and
    cuts the pose crops, *pose* runs the pose model on the crops of all persons of the batch, *keypoints* decodes the
    heatmaps, and *hands* runs the hand pass if enabled;
 3. **write** — the thread that called :meth:`DetectionLoop.run` writes the rows (the database connection belongs
@@ -200,29 +200,38 @@ class DetectionLoop:
         finally:
             self._put_end(out, self._infer_threads[0] if self._infer_threads else None)
 
-    def _gather(self, decoded: queue.Queue, out: queue.Queue, n_streams: int, consumer: threading.Thread) -> None:
-        """First infer step: batches of ``batch_frames`` decoded frames, of whichever cameras have them.
+    def _gather(self, decoded: list[queue.Queue], out: queue.Queue, consumer: threading.Thread) -> None:
+        """First infer step: batches of ``batch_frames`` decoded frames, taken from the cameras in turn.
 
-        A batch is always full until the streams end. The GPU kernels a model call uses depend on its batch size,
-        so batches of varying size would make a crop's keypoints differ by a fraction of a pixel (and, at an
-        ambiguous heatmap peak, jump) depending on how fast the steps ran; full batches keep the keypoints the
-        same from run to run. Decoding is several times faster than inference, so waiting for a full batch costs
-        nothing.
+        Each camera has its own queue, and the frames are taken one per camera in camera order, skipping the
+        cameras whose video has ended; a batch is always full until the last one. So the same frames always form
+        the same batches, however fast each decoder and step runs. That matters because a model call's numbers
+        depend on its batch size and on the other inputs in it: a crop's keypoints differ by a fraction of a pixel
+        (and, at an ambiguous heatmap peak, jump) with another batch composition, and a run must repeat exactly.
+        Decoding is several times faster than inference, so waiting for a given camera costs nothing.
+
+        Args:
+            decoded: The decoders' queues, in camera order.
+            out: The queue of the next step.
+            consumer: The thread that reads *out*.
         """
         try:
-            ended = 0
-            while ended < n_streams:
-                pending: list[FrameWork] = []
-                while len(pending) < self._batch_frames and ended < n_streams:
+            live, pending = list(decoded), []
+            while live:
+                for q in list(live):
                     with st.stage("wait/gather"):
-                        item = decoded.get()
+                        item = q.get()
                     if isinstance(item, _Done):
-                        ended += 1
-                    else:
-                        pending.append(item)
-                if pending and not self._halted():
-                    with st.stage("wait/gather_put"):
-                        self._put(out, _Batch(pending))
+                        live.remove(q)
+                        continue
+                    pending.append(item)
+                    if len(pending) == self._batch_frames:
+                        if not self._halted():
+                            with st.stage("wait/gather_put"):
+                                self._put(out, _Batch(pending))
+                        pending = []
+            if pending and not self._halted():
+                self._put(out, _Batch(pending))
         except BaseException as exc:
             _log.exception("inference failed")
             self._errors.append(exc)
@@ -295,7 +304,7 @@ class DetectionLoop:
         return [_Written(w, batch.detections.get(id(w), []), pose_of.get(id(w), []), hands.get(id(w), {}))
                 for w in batch.works]
 
-    def _start_infer(self, decoded: queue.Queue, written: queue.Queue, n_streams: int) -> None:
+    def _start_infer(self, decoded: list[queue.Queue], written: queue.Queue) -> None:
         """Start the infer steps, last first so that each knows the thread that reads its output."""
         steps = [("boxes", self._boxes), ("pose", self._pose), ("keypoints", self._keypoints), ("hands", self._hands)]
         threads: list[threading.Thread] = []
@@ -306,7 +315,7 @@ class DetectionLoop:
                                       name=f"detect-{name}", daemon=True)
             threads.insert(0, thread)
             out, consumer = inbox, thread
-        threads.insert(0, threading.Thread(target=self._gather, args=(decoded, out, n_streams, consumer),
+        threads.insert(0, threading.Thread(target=self._gather, args=(decoded, out, consumer),
                                            name="detect-gather", daemon=True))
         self._infer_threads = threads
         for thread in threads:
@@ -331,13 +340,14 @@ class DetectionLoop:
                    for j in jobs}
         totals = {j.cam.shot_video_id: max(1, j.frame_count or j.last_frame - j.first_frame) for j in jobs}
         done = dict.fromkeys(totals, 0)
-        decoded: queue.Queue = queue.Queue(self._queue_frames or max(4, 2 * len(jobs)))
+        per_camera = max(2, (self._queue_frames or 2 * len(jobs)) // len(jobs))
+        decoded = [queue.Queue(per_camera) for _ in jobs]    # one per camera, see _gather
         written: queue.Queue = queue.Queue(2)        # batches: lists of _Written
         self._errors = []
         self._abort.clear()
         self._closed.clear()
-        self._start_infer(decoded, written, len(jobs))
-        decoders = [threading.Thread(target=self._decode, args=(j, decoded), name=f"detect-decode-{i}", daemon=True)
+        self._start_infer(decoded, written)
+        decoders = [threading.Thread(target=self._decode, args=(j, decoded[i]), name=f"detect-decode-{i}", daemon=True)
                     for i, j in enumerate(jobs)]
         for t in decoders:
             t.start()

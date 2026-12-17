@@ -165,15 +165,16 @@ class DetectionLoop:
     def _put_end(self, q: queue.Queue, consumer: threading.Thread | None) -> None:
         """Put an end marker even while stopping: the consumer of *q* keeps draining it until it has them all.
 
-        Gives up when nobody reads *q* any more: *consumer* (the thread that reads it; None for the writer) has
-        ended, or the writer has left.
+        Gives up when nobody reads *q* any more: *consumer* (the thread that reads it) has ended, or, when *q* is
+        the writer's queue (*consumer* None), the writer has left. An infer step still drains its inbox after the
+        writer has left, so it must get its end marker then too.
         """
         while True:
             try:
                 q.put(_Done(), timeout=0.2)
                 return
             except queue.Full:
-                if self._closed.is_set() or (consumer is not None and not consumer.is_alive()):
+                if not consumer.is_alive() if consumer is not None else self._closed.is_set():
                     return
 
     # -- stages ------------------------------------------------------------

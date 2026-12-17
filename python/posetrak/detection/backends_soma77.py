@@ -25,6 +25,7 @@ poses need to account for that.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -175,6 +176,28 @@ class Soma77Onnx:
         return decode((both[0] + flip_heatmaps(both[1])) * 0.5, cx, cy, s)
 
 
+@dataclass
+class _Crop:
+    """One detection's crop: the item it belongs to, the square it was cut from and, until stacked, its input."""
+
+    index: int                       # position of its (frame, detections) item in the batch
+    det: PersonDetection
+    frame_shape: tuple[int, ...]     # (height, width, channels) of the frame, for the mask gate
+    image: np.ndarray | None         # float32 [3, 256, 192] model input; None once stacked into the call inputs
+    cx: float                        # crop square centre and side, frame pixels (crop_square)
+    cy: float
+    s: float
+
+
+@dataclass
+class _Prepared:
+    """A batch ready for the model: its crops, and the stacked input of each model call."""
+
+    n_items: int
+    jobs: list[_Crop]
+    inputs: list[np.ndarray] = field(default_factory=list)   # per call [crops (x2 with flips), 3, 256, 192]
+
+
 class Soma77WeightsMissing(RuntimeError):
     """The GEM-X weights are not on this machine, or their licences have not been accepted."""
 
@@ -229,35 +252,61 @@ class Soma77Estimator:
         return self.estimate_batch([(frame, detections)])[0]
 
     def estimate_batch(self, items: Sequence[tuple[np.ndarray, list[PersonDetection]]]) -> list[list[PoseResult]]:
-        jobs = []                                   # (item index, detection, frame, input, cx, cy, s)
+        prepared = self.prepare_batch(items)
+        return self.finish_batch(prepared, self.infer_batch(prepared))
+
+    # The three steps of estimate_batch, which the detection loop runs on separate threads: the CPU work of one
+    # batch (prepare_batch, finish_batch) overlaps the model call of another (infer_batch).
+
+    def prepare_batch(self, items: Sequence[tuple[np.ndarray, list[PersonDetection]]]) -> _Prepared:
+        """The model inputs of every detection of every ``(frame, detections)`` item (CPU)."""
+        jobs = []
         for index, (frame, detections) in enumerate(items):
             for det in detections:
                 cx, cy, s = crop_square(det.bbox, self.enlarge)
                 with st.stage("crop_preprocess"):
-                    jobs.append((index, det, frame, preprocess(frame, cx, cy, s), cx, cy, s))
-        results: list[list[PoseResult]] = [[] for _ in items]
+                    image = preprocess(frame, cx, cy, s)
+                jobs.append(_Crop(index, det, frame.shape, image, cx, cy, s))
         per_call = max(1, self.batch_crops // (2 if self.flip_test else 1))
-        for lo in range(0, len(jobs), per_call):
-            chunk = jobs[lo:lo + per_call]
-            inputs = [x for job in chunk for x in ((job[3], job[3][:, :, ::-1]) if self.flip_test else (job[3],))]
+        with st.stage("crop_preprocess"):
+            inputs = [np.stack([x for job in jobs[lo:lo + per_call]
+                                for x in ((job.image, job.image[:, :, ::-1]) if self.flip_test else (job.image,))])
+                      for lo in range(0, len(jobs), per_call)]
+        for job in jobs:
+            job.image = None                        # the stacked inputs hold the crops now
+        return _Prepared(len(items), jobs, inputs)
+
+    def infer_batch(self, prepared: _Prepared) -> list[np.ndarray]:
+        """The heatmaps of every model call of *prepared* (GPU): [crops of the call (x2 with flips), 77, 64, 48]."""
+        out = []
+        for batch in prepared.inputs:
             with st.stage("inference"):
-                maps = self._onnx.heatmaps(np.stack(inputs))
-            for i, (index, det, frame, _, cx, cy, s) in enumerate(chunk):
-                with st.stage("heatmap_decode"):
-                    heat = (maps[2 * i] + flip_heatmaps(maps[2 * i + 1])) * 0.5 if self.flip_test else maps[i]
-                found = None
-                if self.candidates is not None:
-                    # The maxima come from the heatmap before the mask gate: the gate would remove exactly the
-                    # off-person alternatives the tracker may need to choose among.
-                    with st.stage("candidates"):
-                        found = extract_candidates(heat, self.candidates, lambda fx, fy: cells_to_frame(fx, fy, cx, cy, s))
-                if self.mask_gate and det.mask is not None:
-                    with st.stage("mask_gate"):
-                        cells = mask_cells(det.mask, frame.shape[1], frame.shape[0], cx, cy, s)
-                        heat = gate_heatmaps(heat, cells, self.mask_gate_floor)
-                with st.stage("heatmap_decode"):
-                    kp = decode(heat, cx, cy, s, self.refine)
-                results[index].append(PoseResult(det.track_id, kp, noise_scale=0.75 * s / INPUT_W, candidates=found))
+                out.append(self._onnx.heatmaps(batch))
+        return out
+
+    def finish_batch(self, prepared: _Prepared, maps: list[np.ndarray]) -> list[list[PoseResult]]:
+        """The poses of the items of *prepared* from the heatmaps of its model calls (CPU)."""
+        results: list[list[PoseResult]] = [[] for _ in range(prepared.n_items)]
+        per_call = max(1, self.batch_crops // (2 if self.flip_test else 1))
+        for n, job in enumerate(prepared.jobs):
+            call, i = divmod(n, per_call)
+            cx, cy, s, det = job.cx, job.cy, job.s, job.det
+            with st.stage("heatmap_decode"):
+                call_maps = maps[call]
+                heat = (call_maps[2 * i] + flip_heatmaps(call_maps[2 * i + 1])) * 0.5 if self.flip_test else call_maps[i]
+            found = None
+            if self.candidates is not None:
+                # The maxima come from the heatmap before the mask gate: the gate would remove exactly the
+                # off-person alternatives the tracker may need to choose among.
+                with st.stage("candidates"):
+                    found = extract_candidates(heat, self.candidates, lambda fx, fy: cells_to_frame(fx, fy, cx, cy, s))
+            if self.mask_gate and det.mask is not None:
+                with st.stage("mask_gate"):
+                    cells = mask_cells(det.mask, job.frame_shape[1], job.frame_shape[0], cx, cy, s)
+                    heat = gate_heatmaps(heat, cells, self.mask_gate_floor)
+            with st.stage("heatmap_decode"):
+                kp = decode(heat, cx, cy, s, self.refine)
+            results[job.index].append(PoseResult(det.track_id, kp, noise_scale=0.75 * s / INPUT_W, candidates=found))
         return results
 
     def options(self) -> dict:

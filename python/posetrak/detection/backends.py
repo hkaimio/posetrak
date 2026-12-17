@@ -69,7 +69,13 @@ class PoseEstimator(Protocol):
         self,
         items: Sequence[tuple[np.ndarray, list[PersonDetection]]],   # (frame, its detections), any cameras
     ) -> list[list[PoseResult]]:
-        """Poses of every detection of every item, the model run on crops of all of them together."""
+        """Poses of every detection of every item, the model run on crops of all of them together.
+
+        An estimator may also offer the three steps of this call, which the detection loop then runs on separate
+        threads so that the CPU work of one batch overlaps the model call of another:
+        ``prepare_batch(items) -> prepared`` (crops, CPU), ``infer_batch(prepared) -> outputs`` (the model calls)
+        and ``finish_batch(prepared, outputs) -> list[list[PoseResult]]`` (decoding, CPU).
+        """
         ...
 
     def options(self) -> dict:

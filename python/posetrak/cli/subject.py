@@ -156,6 +156,11 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
             click.echo("\nkeypoints with the largest view spread:")
             print_table(worst, ["keypoint", "parent_joint", "worst_bin", "worst_bin_spread_mm",
                                 "worst_bin_shift_mm"], json_mode=False)
+            rows = [{"hand": side, "digit": digit, "segments_mm": [round(v * 1000, 1) for v in r["segments_m"]],
+                     "frames": r["frames"]} for side, digits in measured.hands.items() for digit, r in digits.items()]
+            if rows:
+                click.echo("\nfinger segments from the base, straight-digit frames:")
+                print_table(rows, list(rows[0]), json_mode=False)
         result = {"skeleton_id": None, "calibration_id": None, "base_skeleton_id": measured.base_id,
                   "method": "median", "trial_id": who.trial_id, "subject_id": who.person_id, **who.method(),
                   "up": [round(float(v), 3) for v in cal.up], "up_from": "floor" if who.floor_z else "person",
@@ -165,7 +170,7 @@ def cmd_calibrate_body(obj, trial, subject, sequence_ref, base, use_ref, use_ses
                 session, registry, measured, name=name, accept=accept)
         result["seconds"] = round(time.perf_counter() - t_start, 1)
         if json_mode:
-            sys.stdout.write(json.dumps({**result, "dimensions": dims, "keypoints": kps}) + "\n")
+            sys.stdout.write(json.dumps({**result, "dimensions": dims, "keypoints": kps, "hands": measured.hands}) + "\n")
         else:
             click.echo("")
             for k, v in result.items():

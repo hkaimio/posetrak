@@ -223,14 +223,14 @@ class TrialKeypoints:
 
 
 def load_keypoints(conn: sqlite3.Connection, sequence_id: str, person_id: int, cams: Cameras,
-                   t0: float, t1: float, fps: float = 120.0) -> TrialKeypoints:
-    """Body keypoints of one person of a sequence, with its keypoint edits applied.
+                   t0: float, t1: float, fps: float = 120.0, source: str = "body") -> TrialKeypoints:
+    """Keypoints of one person and observation source of a sequence; body keypoint edits are applied.
 
     Each camera's detection nearest to a grid time (step 1/fps from t0) within half a step is used.
     """
     names = [r[0].split(":", 1)[-1] for r in conn.execute(
-        "SELECT name FROM pose_sequence_keypoints WHERE sequence_id = ? AND obs_source = 'body' "
-        "ORDER BY keypoint_idx", (sequence_id,))]
+        "SELECT name FROM pose_sequence_keypoints WHERE sequence_id = ? AND obs_source = ? "
+        "ORDER BY keypoint_idx", (sequence_id, source))]
     if not names:
         raise ValueError(f"sequence {sequence_id} has no keypoint manifest")
     undistorted = conn.execute("SELECT pixels_are_undistorted FROM pose_observation_sequences WHERE id = ?",
@@ -244,9 +244,10 @@ def load_keypoints(conn: sqlite3.Connection, sequence_id: str, person_id: int, c
             "SELECT o.timestamp_s, o.kp_blob, e.kp_blob, e.kp_mask FROM pose_observations o "
             "LEFT JOIN pose_observation_edits e ON e.sequence_id = o.sequence_id "
             "AND e.camera_instance_id = o.camera_instance_id AND e.video_frame = o.video_frame "
-            "WHERE o.sequence_id = ? AND o.camera_instance_id = ? AND o.source = 'body' AND o.person_id = ? "
+            "AND o.source = 'body' "
+            "WHERE o.sequence_id = ? AND o.camera_instance_id = ? AND o.source = ? AND o.person_id = ? "
             "AND o.timestamp_s >= ? AND o.timestamp_s < ? ORDER BY o.timestamp_s",
-            (sequence_id, cam_id, person_id, t0 - 1.0 / fps, t1 + 1.0 / fps)).fetchall()
+            (sequence_id, cam_id, source, person_id, t0 - 1.0 / fps, t1 + 1.0 / fps)).fetchall()
         if not rows:
             continue
         ts = np.array([r[0] for r in rows])

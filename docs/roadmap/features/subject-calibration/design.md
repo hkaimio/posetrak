@@ -347,6 +347,15 @@ is not used: it is the extreme of a dozen values of ordinary pose and view noise
 trials where the half-width is 2-10 mm. Neither sees an error that is constant over a trial; two trials of
 one person differ by up to 23 mm in a keypoint distance.
 
+**Finger segments.** Where the sequence has hand-crop keypoints, each digit's three segments are scaled
+too (`posetrak/subject/hands.py`): the distance between neighbouring hand21 keypoints, the median over the
+frames in which the digit is nearly straight (its ends at least 0.9 of the sum of its segments apart), as
+joint distances, with the digit's markers at the joint centres. A bent or hidden digit is where the
+keypoint model places joints badly; on a 60 s trial 900-1200 of 1800 frames qualified per digit, the two
+hands agreed within 2 mm and the qualifying threshold changed a median by at most 2 mm. A digit with under
+100 such frames keeps the skeleton's lengths. The palm (wrist to the digit's base) is not scaled. The
+template thumb is the part that needs it: its CMC to MCP bone is 5.8 cm against 4.0 cm measured.
+
 **Calibration pose.** For steps 3 and 4, a pose per frame of the trial with the calibrated skeleton:
 per-frame inverse kinematics on the triangulated keypoints (the tracker's initialiser already does
 triangulation and IK), smoothed. This replaces the markerless tracking run that marker calibration,

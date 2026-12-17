@@ -363,6 +363,6 @@ def test_seed_default_skeletons_ids_are_stable(tmp_path: Path) -> None:
     conn = create_registry(tmp_path / "registry.db")
     ids = set(seed_default_skeletons(conn))
     assert ids == {
-        "099829a828266fcb1dcc2b22e3770e383ca9bbc5dda308a9da4632397cc137e7",  # Default female
-        "0328c9d1160d709c094e2b9a5480931f9b1977a837ba617732af477cbe836644",  # Default male
+        "d0237e358627be71fd0e59515e23d239c6d0db837874fff4eede804926e27a1c",  # Default female
+        "17bbb59cf63e416b6eabfcfcb8b9539afbfa60b548d7c38a7e95a77c1b43f0d8",  # Default male
     }

@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 
 from posetrak.analysis.native_video import (
@@ -360,6 +361,36 @@ def _earlier_analyses(session, capture_id):
     return loaded, skipped
 
 
+def _index_recordings(session, request, sources, cancelled):
+    """``{request position: recording}`` for the videos of *request* that the session has
+    no verified frame index for, made before any file is read."""
+    from .video_index import SessionIndexProvider
+
+    provider = SessionIndexProvider(session)
+    recordings = {}
+    for i, video in enumerate(request["videos"]):
+        if provider.load(video["video_id"], Path(video["path"]), cancelled)[0] is None:
+            recordings[i] = provider.record(video["video_id"], Path(video["path"]))
+    return recordings
+
+
+def _publish_indexes(recordings, request, sources, folder, progress):
+    """Store the frame index of each recorded video whose pass was written to *folder*;
+    a refusal only means that the index is built when a detection first needs it."""
+    from .video_index import publish_pass
+
+    for i, recording in recordings.items():
+        saved = Path(folder) / f"video-{i:03}.npz"
+        video_id = request["videos"][i]["video_id"]
+        if not saved.exists():
+            message = "frame list not stored: the analysis did not read the whole file"
+        else:
+            why = publish_pass(recording, saved, video_id, sources[video_id]["sha256"])
+            message = (f"frame list not stored: {why}; the video is checked again next run"
+                       if why else "frame list stored for next time")
+        progress(dict(stage="frame_index", video_id=video_id, message=message))
+
+
 def analyze(
     session,
     capture_id,
@@ -448,18 +479,22 @@ def analyze(
 
             progress(dict(stage="decode"))
             stage = time.monotonic()
-            analyze_reusable_wand_capture(
-                request,
-                sources=sources,
-                output=output / "native",
-                capture_id=capture_id,
-                workers=workers,
-                resource_cap=resource_cap,
-                cache=cache,
-                cancelled=cancelled,
-                progress=progress,
-                first_pass_dir=first_pass_dir,
-            )
+            recordings = _index_recordings(session, request, sources, cancelled)
+            with tempfile.TemporaryDirectory(prefix="frame-index-", dir=output) as indexes:
+                analyze_reusable_wand_capture(
+                    request,
+                    sources=sources,
+                    output=output / "native",
+                    capture_id=capture_id,
+                    workers=workers,
+                    resource_cap=resource_cap,
+                    cache=cache,
+                    cancelled=cancelled,
+                    progress=progress,
+                    first_pass_dir=first_pass_dir,
+                    **(dict(frame_index_dir=indexes) if recordings else {}),
+                )
+                _publish_indexes(recordings, request, sources, indexes, progress)
             times["native_analysis"] = time.monotonic() - stage
             bundle = output / "native"
         if not (bundle / "clock-validation.json").exists():

@@ -104,6 +104,7 @@ class CreateWandSyncDialog(QDialog):
         self._cancelled = False  # a cancel was requested for the running job
         self._close_requested = False
         self._first_pass = {}  # table row -> what happens to its first pass
+        self._decoding = set()  # table rows whose decoder reported its frame count
         self._reused_analysis = False
 
         page = QWidget()
@@ -362,7 +363,7 @@ class CreateWandSyncDialog(QDialog):
             self.video_table.item(r, _PROGRESS).setText("")
         self.support.hide()
         self._cancelled = False
-        self._first_pass, self._reused_analysis = {}, False
+        self._first_pass, self._reused_analysis, self._decoding = {}, False, set()
         self._job = _AnalysisJob(
             self._session_path, self._capture_id, inputs, Path(output), workers, self)
         self._job.event.connect(self._on_event)
@@ -392,14 +393,22 @@ class CreateWandSyncDialog(QDialog):
             if stage in _STAGES and not self._cancelled:
                 self.status.setText(_STAGES[stage])
             return
-        if stage == "first_pass":
-            self._first_pass[row] = event["message"]
-            self.video_table.item(row, _PROGRESS).setText(event["message"])
+        if stage in ("first_pass", "frame_index"):
+            # The frame list note follows the first-pass one.
+            earlier = self._first_pass.get(row) if stage == "frame_index" else None
+            self._first_pass[row] = f"{earlier}; {event['message']}" if earlier else event["message"]
+            self.video_table.item(row, _PROGRESS).setText(self._first_pass[row])
             return
         text = str(stage)
+        if stage == "decode" and event.get("percent") is not None:
+            self._decoding.add(row)  # the decoder's own count replaces the scan's estimate
+        if stage == "scan" and row in self._decoding:
+            return
         if stage == "scan" and "ordinal" in event:
             frames = self._videos[row].last_frame + 1
             text = f"scanning {min(100, 100 * (event['ordinal'] + 1) // frames)} %"
+        elif stage == "decode" and event.get("percent") is not None:
+            text = f"decoding {event['percent']} %"
         elif stage == "tracking" and "frames" in event:
             text = f"tracking, {event['frames']} frames"
         elif stage == "finished":

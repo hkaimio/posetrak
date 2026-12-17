@@ -34,6 +34,7 @@ DOCUMENTED_TABLES = [
     ("session_schema.sql", "wand_extrinsic_candidates"),
     ("session_schema.sql", "extrinsic_calibrations"),
     ("session_schema.sql", "extrinsic_entries"),
+    ("session_schema.sql", "extrinsic_refinements"),
     ("session_schema.sql", "sync_wand_analyses"),
     ("session_schema.sql", "capture_sync_selections"),
     ("session_schema.sql", "camera_recordings"),

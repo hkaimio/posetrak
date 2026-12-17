@@ -38,7 +38,7 @@ REGISTRY_SCHEMA_VERSION: Final[int] = 29
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 102
+SESSION_SCHEMA_VERSION: Final[int] = 103
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -1245,6 +1245,17 @@ def _migrate_session_v101_to_v102(conn: sqlite3.Connection) -> None:
     _add_missing_columns(conn, "tracker_configs", [("keypoint_noise_model", "TEXT")])
     _set_schema_version(conn, 102)
     conn.commit()
+
+
+def _migrate_session_v102_to_v103(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 102 to 103.
+
+    v103 adds extrinsic_refinements. See 057_extrinsic_refinements.sql.
+
+    Args:
+        conn: Open session connection at schema version 102.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "057_extrinsic_refinements.sql").read_text(encoding="utf-8"))
 
 
 def _migrate_session_v98_to_v99(conn: sqlite3.Connection) -> None:
@@ -3568,6 +3579,9 @@ def open_session(
         actual = 101
     if actual == 101:
         _migrate_session_v101_to_v102(conn)
+        actual = 102
+    if actual == 102:
+        _migrate_session_v102_to_v103(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

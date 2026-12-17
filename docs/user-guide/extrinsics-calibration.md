@@ -343,6 +343,49 @@ footage from before the turn. A calibration solved from footage after the touch,
 or one that was already corrected for it, needs no re-anchoring; check how far
 off the camera is before and after.
 
+### 10. Refining the cameras from a tracking run
+
+A wand calibration fits the wand where it was held. Where the subject stood, few
+or no stops may have been, and each camera can be a few pixels off there: the
+tracker then sees a steady per-camera offset between a camera's dots and where
+the other cameras put them. A dots-only tracking run observes the same dots in
+several cameras at thousands of steps, and the cameras can be refined from it:
+
+    posetrak extrinsics refine --capture ID --run RUN [--check-run RUN2]
+
+It fits each camera's rotation, centre and focal length to the points the run's
+inliers observed in three or more cameras, with a prior on each change (by
+default 2 degrees, 5 cm and 2 %; `--rotation-prior`, `--centre-prior`,
+`--focal-prior`, 0 holds a parameter fixed), so a camera that sees little stays
+where it was. The centre priors also keep the world frame and its scale: the
+dots alone do not fix them. `--wand-corners FILE` adds wand corners (raw image
+pixels per camera, `{"groups": [{"LABEL": [u, v], ...}, ...]}`) to tie the
+result to the wand's metric scale. `--marker PATTERN` selects markers by name.
+
+It prints each camera's change and its leave-one-camera-out residuals before
+and after: each point triangulated from the other cameras and projected into
+this one, observed minus projected. The mean is the camera's shift against the
+others, which the refinement takes out; the rms stays dominated by the dots'
+own noise. `--check-run` gives the same for a run held out of the fit, another
+trial for example, and is the check that matters.
+
+The result is a new calibration (method `dot-refinement`) and, for each camera
+whose focal length changed, a new lens calibration (the old one with fx and fy
+scaled). Nothing existing changes. What the fit used and the residuals are
+stored with it. `--use` makes the capture use both at once and asks for the
+usual confirmations; the calibration is provisional because a refined lens is
+not verified. Otherwise the command prints the commands that assign them. Track
+again with the new cameras.
+
+The run's pixels were undistorted with the lens calibrations of the calibration
+it was tracked with. The command takes them from what that calibration records
+(a wand result or an earlier refinement), else from the capture; give them with
+`--lens LABEL=ID` where the capture's lenses have changed since.
+
+The refinement is fitted on the capture's own dots, so its residuals show
+self-consistency rather than accuracy. Body keypoints are not a substitute for
+the dots: their own per-camera bias bends the cameras by a few pixels.
+
 ## Calibrating from a box video
 
 A calibration box (a [rig definition](#calibration-rig-definition-format)
@@ -460,6 +503,8 @@ processing:
   markers, no physical rig needed.
 - `posetrak extrinsics turned-camera` — re-anchor one camera that was turned
   after the calibration (see "One camera was turned").
+- `posetrak extrinsics refine` — refine the cameras from a tracking run's
+  observations (see "Refining the cameras from a tracking run").
 - `posetrak extrinsics box-video` — calibrate all cameras from a video of a
   handheld calibration box; fails with an error table when a camera does not
   fit (see above).

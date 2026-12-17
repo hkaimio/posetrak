@@ -98,6 +98,7 @@ CHILDREN = (
     ("wand_extrinsic_candidates", "extrinsic_calibration_id", "extrinsic_calibrations", "id"),
     # A candidate that was never applied is reachable from its capture only.
     ("wand_extrinsic_candidates", "capture_id", "captures", "id"),
+    ("extrinsic_refinements", "extrinsic_calibration_id", "extrinsic_calibrations", "id"),
     ("scene_marker_bodies", "session_id", "mocap_sessions", "id"),
     ("capture_persons", "capture_id", "captures", "id"),
     ("capture_objects", "capture_id", "captures", "id"),
@@ -168,6 +169,8 @@ SOFT_PARENTS = (
     ("trials", "default_tracker_config_id", "tracker_configs"),
     ("session_cameras", "camera_instance_id", "camera_instances"),
     ("extrinsic_entries", "camera_instance_id", "camera_instances"),
+    # A refined calibration brings the one it was refined from.
+    ("extrinsic_refinements", "base_calibration_id", "extrinsic_calibrations"),
     ("scene_marker_bodies", "marker_body_definition_id", "marker_body_definitions"),
     ("pose_observations", "camera_instance_id", "camera_instances"),
     ("pose_observation_edits", "camera_instance_id", "camera_instances"),
@@ -217,6 +220,9 @@ JSON_PARENTS = (
     # The lenses of the solve; the capture videos may have been given others since.
     ("wand_extrinsic_candidates", "diagnostics_json",
      ("intrinsics", None, "intrinsics_id"), "intrinsics_calibrations"),
+    # The lenses of a refined calibration and of the one it was refined from.
+    ("extrinsic_refinements", "cameras_json", (None, "lens_id"), "intrinsics_calibrations"),
+    ("extrinsic_refinements", "cameras_json", (None, "base_lens_id"), "intrinsics_calibrations"),
 )
 
 

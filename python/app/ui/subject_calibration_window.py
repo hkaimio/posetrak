@@ -673,7 +673,7 @@ class SubjectCalibrationWindow(QDialog):
         self._pending = None
         person = self._person_combo.currentText()
         answer = QMessageBox.question(
-            self, "Use this skeleton?", f"Use this skeleton for {person} in this session?",
+            self, "Use this skeleton?", f"Use this skeleton as the default for {person} in this session?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes)
         if answer == QMessageBox.StandardButton.Yes:
             use_in_session(self._conn, calibration_id)

@@ -104,6 +104,7 @@ def test_the_dialog_builds_the_run_of_the_command_for_a_subject_with_dots(qapp, 
     ui_run, widget = dialog_run(qapp, conn, path, binary, tmp_path / "ui", monkeypatch, start=0, end=3)
     box = widget._markers_box
     assert not box.isHidden() and widget._row_placement_set(0) == set_id
+    assert "no dot slots" not in widget._skeleton_source_label.text()
     assert box.choice() == subjects.DotChoice("dots", "trial")            # decisions on by default
 
     cli_run, _ = command_run(conn, path, binary, tmp_path / "cli", monkeypatch, "--placement-set", set_id[:8],
@@ -120,6 +121,8 @@ def test_a_subject_without_dot_slots_runs_without_markers(qapp, scene, monkeypat
     conn.commit()
     ui_run, widget = dialog_run(qapp, conn, path, binary, tmp_path / "ui", monkeypatch)
     assert widget._markers_box.isHidden() and widget._row_placement_set(0) is None
+    assert widget._skeleton_source_label.text().endswith(
+        "; it has no dot slots, so the tracker will not use the dots of this sequence")
     assert (ui_run["dot"], ui_run["seg_run_id"], ui_run["seg_mask_label"]) == (DotInputs(), None, None)
     cli_run, _ = command_run(conn, path, binary, tmp_path / "cli", monkeypatch, "--skeleton", base[:12])
     assert {k: ui_run[k] for k in RUN} == {k: cli_run[k] for k in RUN}

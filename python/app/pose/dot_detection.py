@@ -12,9 +12,11 @@ shows what the command's ``detect check`` prints.
 """
 from __future__ import annotations
 
+import html
 import queue
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -380,29 +382,38 @@ def counts_text(preview) -> str:
     return " · ".join(groups)
 
 
+CARRY_QUESTION = "Keep your edits of a previous dot detection?"
+NOT_OPENABLE = ("The new run has no dot proposals yet; these open in the dot view once they are made "
+                "(after Keep, or with Make dot proposals).")
+
+
 class CarryPanel(QWidget):
     """The question after a run that overlaps an earlier reviewed one, shown in a small dialog: keep that review on
     the new run's dots (Keep), start without it (Skip), or list the decisions that need a check (Show)? Nothing is
-    stored before Keep."""
+    stored before Keep. The earlier runs are named only in the dropdown. A count is made again for each choice and
+    only the count of the current choice is shown. The decisions to check are links into the dot view only while
+    *openable()* says the new run can be opened there (it has proposals)."""
 
     finished = Signal(str)                      # the status line to leave behind
     working = Signal(str)                       # Keep was pressed: what is being stored; the host closes the dialog
     store_failed = Signal(str)                  # storing failed (the controls are enabled again); why
     show_tracklet = Signal(str, int, int)       # camera id, tracklet id of the new run, video frame
 
-    def __init__(self, session_path: str, trial_id: str, new_run: str, runs: list, parent: QWidget | None = None) -> None:
+    def __init__(self, session_path: str, trial_id: str, new_run: str, runs: list, parent: QWidget | None = None,
+                 openable: Callable[[], bool] = lambda: True) -> None:
         super().__init__(parent)
         self._args = (session_path, trial_id, new_run)
-        self._job: CarryJob | None = None
+        self._job: CarryJob | None = None           # the newest job; the results of older ones are dropped
+        self._storing = False
+        self._openable = openable
         self._runs = {r.run_id: r for r in runs}
         self._preview = None
         self._checks: tuple = ()
-        self.title = QLabel()
+        self.title = QLabel(CARRY_QUESTION)
         self.source = QComboBox()
         for r in runs:
-            self.source.addItem(r.name, r.run_id)
-        self.source.setVisible(len(runs) > 1)
-        self.source.setToolTip("The earlier review to keep")
+            self.source.addItem(f"{r.name} ({r.decisions} decisions)", r.run_id)
+        self.source.setToolTip("The earlier detection whose edits to keep; its decisions in this run's range")
         self.show_btn, self.keep_btn, self.skip_btn = QPushButton("Show"), QPushButton("Keep"), QPushButton("Skip")
         self.show_btn.setToolTip("List the decisions that need a check; a click opens the dot view there")
         self.keep_btn.setToolTip("Store the kept decisions on this run")
@@ -410,6 +421,7 @@ class CarryPanel(QWidget):
         self.counts = QLabel()
         self.rows = QLabel()
         self.rows.setTextFormat(Qt.RichText)
+        self.rows.setWordWrap(True)                 # the note on links that cannot open yet is a long line
         self.rows.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.rows.linkActivated.connect(self._open_row)
         self.scroll = QScrollArea()
@@ -433,25 +445,32 @@ class CarryPanel(QWidget):
         column.addWidget(self.scroll)
         column.addLayout(buttons)
         self.source.currentIndexChanged.connect(lambda _i: self._plan())
-        self.show_btn.clicked.connect(lambda: self.scroll.setVisible(not self.scroll.isVisible()))
+        self.show_btn.clicked.connect(self._toggle_rows)
         self.keep_btn.clicked.connect(lambda: self._start(True))
         self.skip_btn.clicked.connect(self._skip)
         self._plan()
 
     def _start(self, store: bool) -> None:
-        if self._job is not None and self._job.isRunning():
+        """Count (or with *store*, keep) the current choice on a new job; an older count still running is left to
+        end and its result dropped, so the dropdown stays usable while counting."""
+        if self._storing:
             return
         for b in (self.show_btn, self.keep_btn):
             b.setEnabled(False)
         if store:               # nothing may change once the work has started
+            self._storing = True
             self.skip_btn.setEnabled(False)
             self.source.setEnabled(False)
-            self.working.emit(f"Keeping your review from {self.source.currentText()}…")
+            self.working.emit(f"Keeping your review from {self._runs[self.source.currentData()].name}…")
         session_path, trial_id, new_run = self._args
-        self._job = CarryJob(session_path, trial_id, self.source.currentData(), new_run, store)
-        self._job.done.connect(self._on_stored if store else self._on_planned)
-        self._job.failed.connect(self._on_failed)
-        self._job.start()
+        self._job = job = CarryJob(session_path, trial_id, self.source.currentData(), new_run, store)
+        job.done.connect(self._on_stored if store else self._on_planned)
+        job.failed.connect(self._on_failed)
+        job.start()
+
+    def _current(self) -> bool:
+        """Whether the signal being handled comes from the newest job (a stale count is dropped)."""
+        return self.sender() is None or self.sender() is self._job
 
     def _skip(self) -> None:
         for w in (self.show_btn, self.keep_btn, self.skip_btn, self.source):
@@ -459,28 +478,43 @@ class CarryPanel(QWidget):
         self.finished.emit("")
 
     def _plan(self) -> None:
-        run = self._runs[self.source.currentData()]
-        self.title.setText(f"Keep your review from {run.name} ({run.decisions} decisions)?")
         self.counts.setText("Counting…")
         self.scroll.hide()
         self._start(False)
 
     def _on_planned(self, preview) -> None:
-        run = self._runs[self.source.currentData()]
+        if not self._current():
+            return
         self._preview, self._checks = preview, preview.checks
-        self.title.setText(f"Keep your review from {run.name} ({preview.total} decisions)?")
         self.counts.setText(counts_text(preview))
-        self.rows.setText("<br>".join(
-            f'<a href="{i}">{c.kind} · {c.camera} · {c.time_s:.2f} s</a>' for i, c in enumerate(self._checks)))
+        self._fill_rows()
         self.show_btn.setEnabled(bool(self._checks))
         self.keep_btn.setEnabled(preview.kept + preview.merged + preview.split > 0)
 
+    def _fill_rows(self) -> None:
+        """The decisions to check: links where the dot view can open the new run, else plain text and why not."""
+        lines = [html.escape(f"{c.kind} · {c.camera} · {c.time_s:.2f} s") for c in self._checks]
+        if self._openable():
+            self.rows.setText("<br>".join(f'<a href="{i}">{line}</a>' for i, line in enumerate(lines)))
+        else:
+            self.rows.setText("<br>".join([f"<i>{html.escape(NOT_OPENABLE)}</i>", *lines]))
+
+    def _toggle_rows(self) -> None:
+        if not self.scroll.isVisible():
+            self._fill_rows()                       # proposals may have been made meanwhile
+        self.scroll.setVisible(not self.scroll.isVisible())
+
     def _on_stored(self, preview) -> None:
+        if not self._current():
+            return
         run = self._runs[self.source.currentData()]
         self.finished.emit(f"Kept {preview.kept + preview.merged + preview.split} of {preview.total} decisions "
                            f"from {run.name}")
 
     def _on_failed(self, message: str) -> None:
+        if not self._current():
+            return
+        self._storing = False
         self.counts.setText(f"Not kept: {message}")
         self.skip_btn.setEnabled(True)
         self.source.setEnabled(True)

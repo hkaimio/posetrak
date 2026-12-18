@@ -258,6 +258,7 @@ class MarkerSteps(QObject):
         if self._inputs is None:
             return
         window = open_dot_detection(self.w._conn, self.w._session_path, self._inputs.trial_id, self.w)
+        window.auto_propose = False         # the calibration makes its own proposals from the fitted placements
         window.run_finished.connect(lambda _run: self.after_tool())
         self._keep(window)
 

@@ -29,7 +29,7 @@ from typing import Any
 from pipeline.capture import offload_manifest as manifest
 from pipeline.capture import register as registration
 from pipeline.capture.collect import is_video, mark_deleted, offload_camera, recorded_hash, sidecar_path
-from pipeline.capture.devices import CameraDriver, MediaFile, OffloadError
+from pipeline.capture.devices import CameraDriver, LinkState, MediaFile, OffloadError
 from pipeline.capture.events import EventBus
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, open_registry
 from posetrak.db.video_hashes import hash_file
@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 
 #: how often progress of a copy is published at most
 PROGRESS_INTERVAL_S = 0.5
+#: Longest wait for a camera's list of recordings before a capture. A camera that does not answer in
+#: time is left out of the copying of that capture instead of holding the arming back.
+BASELINE_TIMEOUT_S = 20.0
 
 
 @dataclass(frozen=True)
@@ -192,10 +195,15 @@ class CaptureOffloader:
             if not target.driver.supports_offload:
                 self._baseline[target.label] = None
                 return
+            if target.driver.status.link != LinkState.UP:
+                logger.warning("%s: not reachable, its recordings are not listed before the capture", target.label)
+                self._baseline[target.label] = None
+                return
             try:
-                self._baseline[target.label] = {f.path for f in await target.driver.list_media()}
-            except OffloadError as exc:
-                logger.warning("%s: could not list the recordings before the capture: %s", target.label, exc)
+                listing = await asyncio.wait_for(target.driver.list_media(), BASELINE_TIMEOUT_S)
+                self._baseline[target.label] = {f.path for f in listing}
+            except (OffloadError, asyncio.TimeoutError) as exc:
+                logger.warning("%s: could not list the recordings before the capture: %r", target.label, exc)
                 self._baseline[target.label] = None
 
         await asyncio.gather(*(one(t) for t in targets))

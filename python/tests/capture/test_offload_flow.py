@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.capture import register
+from pipeline.capture import offload_flow, register
 from pipeline.capture.config import SetupConfig
 from pipeline.capture.mode_detect import VideoFacts
 from pipeline.capture.modes import ModePlanner, PlannedCamera, load_modes, model_keys
@@ -247,6 +247,26 @@ def test_a_camera_whose_earlier_recordings_were_not_listed_is_skipped(make) -> N
     cams = rig.ctl.snapshot()["offload"]["cameras"]
     assert cams["cam0"]["state"] == "skipped" and cams["cam1"]["state"] == "done"
     assert any(a.camera == "cam0" and a.kind == "offload_failed" for a in rig.ctl.alerts)
+
+
+def test_a_camera_that_does_not_list_its_recordings_in_time_does_not_hold_the_arming_back(make, monkeypatch) -> None:
+    rig = make()
+    monkeypatch.setattr(offload_flow, "BASELINE_TIMEOUT_S", 0.2)
+
+    async def never() -> list:
+        await asyncio.sleep(60)
+        return []
+
+    async def go():
+        await rig.ctl.connect()
+        rig.drivers[0].list_media = never
+        started = asyncio.get_running_loop().time()
+        result = await rig.ctl.arm()
+        return result, asyncio.get_running_loop().time() - started
+
+    result, seconds = run(go())
+    assert result.ready and seconds < 5
+    assert rig.ctl._offloader._baseline["cam0"] is None and rig.ctl._offloader._baseline["cam1"] is not None
 
 
 def test_a_video_in_another_mode_than_armed_raises_an_alert(make) -> None:

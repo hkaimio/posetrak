@@ -164,6 +164,13 @@ posetrak session import-yaml PATH  # bulk import from YAML description file
 posetrak capture create --session-id ID [--label STR]
 posetrak capture list [--session-id ID]
 posetrak capture show ID
+# A folder written by the camera daemon: manifest.json (camera label -> camera instance, mode,
+# files) and a <file>.json sidecar (size, sha256, resolution, fps) per video. Cameras come from
+# the session, else the registry; a null mode is the camera model's mode matching the sidecar's
+# resolution and fps; the lens is the mode's default; every file must match its sidecar hash.
+# The capture gets no calibration; give it one with 'extrinsics use'.
+posetrak capture import FOLDER [--number N] [--label STR] [--add-video CAMERA=PATH]... \
+    [--mode CAMERA=MODE_ID]... [--dry-run]
 
 # Cameras are linked to a capture via their videos, not separately.
 # --camera-mode is required; it records which capture mode was used for this video.

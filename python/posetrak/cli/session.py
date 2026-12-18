@@ -671,8 +671,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
 
     Example:
 
-        posetrak --session S.db capture import D:/captures/capture-031 \
-            --add-video ace2pro=ace2pro/VID_20261218_211713_078.mp4
+        posetrak --session S.db capture import /data/captures/capture-031 \
+            --add-video ace2pro=ace2pro/VID_0001.mp4
     """
     from app.setup.db_context import DBContext
     from posetrak.db.capture_folder import (

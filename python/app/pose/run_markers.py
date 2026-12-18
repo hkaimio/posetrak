@@ -18,10 +18,11 @@ import math
 import sqlite3
 from dataclasses import dataclass
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QWidget
 
 from app.ui.numeric_input import NumericLineEdit
+from posetrak.db.run_names import dot_run_label
 from posetrak.db.manage_subject import label_for_subject_in_run, subject_id_for_sequence
 from posetrak.tracker.subjects import (
     DotChoice,
@@ -33,6 +34,25 @@ from posetrak.tracker.subjects import (
 )
 
 _REVIEW = "review"      # follow the proposals as the review shows them
+
+
+def proposal_set_label(conn: sqlite3.Connection, proposal_set: str) -> str:
+    """Text naming a proposal set, which has no name: the range its passes covered, its size and when it was made.
+
+    Args:
+        conn: The session.
+        proposal_set: ``dot_assignment_proposals.proposal_set``.
+
+    Returns:
+        For example "Proposals 1862\u20131932 s \u00b7 412 \u00b7 2026-12-15 06:30"; a set saved from a review,
+        which has no pass, says so in place of the range.
+    """
+    count, created = conn.execute("SELECT COUNT(*), MAX(created_at) FROM dot_assignment_proposals"
+                                  " WHERE proposal_set = ?", (proposal_set,)).fetchone()
+    start, end = conn.execute("SELECT MIN(time_start_s), MAX(time_end_s) FROM dot_proposal_passes"
+                              " WHERE proposal_set = ?", (proposal_set,)).fetchone()
+    what = f"Proposals {start:.0f}\u2013{end:.0f} s" if start is not None else "Proposals saved from the review"
+    return " \u00b7 ".join([what, f"{count}", (created or "")[:16].replace("T", " ")])
 
 
 @dataclass(frozen=True)
@@ -135,8 +155,13 @@ class MarkersBox(QGroupBox):
         self._dot_run.clear()
         runs = list(dict.fromkeys(r for s in subjects for r in sequence_dot_runs(conn, s.sequence_id)))
         for run in runs:
-            created = conn.execute("SELECT created_at FROM detection_runs WHERE id = ?", (run,)).fetchone()[0]
-            self._dot_run.addItem(f"{run[:8]}  {created[:16]}", run)
+            name, start, end, created = conn.execute(
+                "SELECT name, time_start_s, time_end_s, created_at FROM detection_runs WHERE id = ?", (run,)).fetchone()
+            proposals = conn.execute("SELECT COUNT(*) FROM dot_assignment_proposals WHERE detection_run_id = ?",
+                                     (run,)).fetchone()[0]
+            self._dot_run.addItem(dot_run_label(name, run, start, end, proposals), run)
+            self._dot_run.setItemData(self._dot_run.count() - 1, f"{run}\ncreated {created[:16]}",
+                                      Qt.ItemDataRole.ToolTipRole)
         self._mask.clear()
         self._mask.addItem("None", None)
         segmentations = trial_segmentations(conn, trial_id) if trial_id is not None else []
@@ -171,7 +196,8 @@ class MarkersBox(QGroupBox):
         if run:
             self._proposals.addItem("As the review shows them", _REVIEW)
             for found in proposal_sets_of(self._conn, run):
-                self._proposals.addItem(f"Set {found[:8]}", found)
+                self._proposals.addItem(proposal_set_label(self._conn, found), found)
+                self._proposals.setItemData(self._proposals.count() - 1, found, Qt.ItemDataRole.ToolTipRole)
         self._proposals.blockSignals(False)
         self._emit()
 

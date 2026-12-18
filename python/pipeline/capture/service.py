@@ -297,11 +297,17 @@ class CaptureController:
         (self._ticked.add if done else self._ticked.discard)(item_id)
         self.bus.publish("checklist", item=item_id, done=done)
 
-    def set_enabled(self, label: str, enabled: bool) -> None:
-        """Include or exclude a camera from the next capture."""
+    async def set_enabled(self, label: str, enabled: bool) -> None:
+        """Include or exclude a camera from the next capture.
+
+        A camera whose link keeps it awake is disconnected while it is excluded.
+        """
         if self.phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING):
             raise CaptureStateError("cameras cannot be added or removed during a capture")
-        self._cameras[label].enabled = enabled
+        cam = self._cameras[label]
+        if cam.enabled != enabled and cam.driver.releases_link_when_excluded:
+            await (cam.driver.connect() if enabled else cam.driver.close())
+        cam.enabled = enabled
         self.bus.publish("camera", **self._camera_view(self._cameras[label]))
 
     async def fallback_to_manual(self, label: str) -> None:

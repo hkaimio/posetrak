@@ -300,7 +300,7 @@ def create_app(
     @commands.post("/cameras/{label}/enabled")
     @_guard
     async def enabled(label: str, body: EnabledRequest, request: Request) -> dict[str, Any]:
-        controller_of(request).set_enabled(label, body.enabled)
+        await controller_of(request).set_enabled(label, body.enabled)
         return {"label": label, "enabled": body.enabled}
 
     @commands.post("/cameras/{label}/manual")

@@ -59,6 +59,10 @@ BLE_SETTING_NAMES: tuple[str, ...] = ("resolution", "fps", "lens", "hypersmooth"
 
 NETWORK_NAME = "Bluetooth"
 
+#: Longest pause between connection attempts to a camera that cannot be reached. Every attempt wakes
+#: the camera, so a camera that is away is tried rarely.
+RECONNECT_MAX_PAUSE_S = 60.0
+
 #: ``opener(serial)`` returns an unconnected camera object of the library
 Opener = Callable[[str], Any]
 
@@ -118,6 +122,7 @@ class GoProBleDriver(CameraDriver):
 
     confidence = "confirmed"
     settings_control = "driver"
+    releases_link_when_excluded = True
 
     def __init__(
         self,
@@ -205,7 +210,7 @@ class GoProBleDriver(CameraDriver):
                 if self._camera is None or self._failures >= 2:
                     await self._lose_link()
                     await asyncio.sleep(pause)
-                    pause = min(pause * 2, 30.0)
+                    pause = min(pause * 2, RECONNECT_MAX_PAUSE_S)
                 else:
                     await asyncio.sleep(self._poll_interval)
 
@@ -214,20 +219,33 @@ class GoProBleDriver(CameraDriver):
         try:
             await asyncio.wait_for(camera.open(timeout=15, retries=2), self._connect_timeout)
         except BaseException:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(camera.close(), self._answer_timeout)
+            await self._release(camera)
             raise
         self._camera = camera
         logger.info("%s: connected over Bluetooth", self.label)
 
     async def _drop(self) -> None:
         camera, self._camera = self._camera, None
-        if camera is None:
-            return
+        if camera is not None:
+            await self._release(camera)
+
+    async def _release(self, camera: Any) -> None:
+        """Close a camera object and make sure the Bluetooth connection under it is closed too.
+
+        The library closes the connection only for a link it has finished opening. A connection
+        that was made but failed later (pairing, characteristic discovery) is left open, which
+        keeps the camera awake and answering to nobody; it is closed here directly.
+        """
         try:
             await asyncio.wait_for(camera.close(), self._answer_timeout)
         except Exception as exc:  # noqa: BLE001  (a link that is gone may not close cleanly)
             logger.debug("%s: closing the link failed: %r", self.label, exc)
+        client = getattr(camera, "_ble", None)
+        try:
+            if client is not None and client.is_connected:
+                await asyncio.wait_for(client.close(), self._answer_timeout)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s: closing the half-open connection failed: %r", self.label, exc)
 
     async def _lose_link(self) -> None:
         await self._drop()

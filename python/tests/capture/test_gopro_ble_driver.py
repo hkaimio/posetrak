@@ -159,6 +159,35 @@ def test_a_lost_link_is_reported_and_made_again() -> None:
     assert camera.connections == 2
 
 
+def test_a_connection_that_fails_after_it_was_made_is_closed() -> None:
+    camera = FakeCameraState()
+    camera.fails_after_connecting = True
+
+    async def body(driver):
+        await until(lambda: camera.attempts >= 3)
+        await asyncio.sleep(0.05)
+
+    run(camera, body)
+    assert camera.open_connections == 0
+
+
+def test_excluding_the_camera_releases_the_link_and_including_it_connects_again() -> None:
+    camera = FakeCameraState()
+
+    async def body(driver):
+        await until(lambda: driver.status.link == LinkState.UP)
+        assert driver.releases_link_when_excluded
+        await driver.close()
+        assert camera.open_connections == 0 and driver.status.link == LinkState.DOWN
+        keep_alives = camera.keep_alives
+        await asyncio.sleep(0.2)
+        assert camera.keep_alives == keep_alives
+        await driver.connect()
+        await until(lambda: driver.status.link == LinkState.UP)
+
+    run(camera, body)
+
+
 def test_connect_returns_although_the_camera_is_away() -> None:
     camera = FakeCameraState()
     camera.reachable = False

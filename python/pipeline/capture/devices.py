@@ -163,6 +163,9 @@ class CameraDriver(ABC):
     #: ``"driver"``: :meth:`arm` applies the settings and reads them back. ``"manual"``: the
     #: camera cannot be configured remotely, the operator sets it by hand and confirms it.
     settings_control: str = "driver"
+    #: True when the link keeps the camera awake: excluding the camera from the captures then closes
+    #: the link, so that the camera can sleep and be charged, and including it opens it again.
+    releases_link_when_excluded: bool = False
 
     def __init__(self, label: str) -> None:
         self.label = label

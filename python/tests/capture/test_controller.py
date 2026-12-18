@@ -377,7 +377,7 @@ def test_disabled_camera_is_skipped(make_rig) -> None:
 
     async def scenario():
         await rig.ctl.connect()
-        rig.ctl.set_enabled("cam2", False)
+        await rig.ctl.set_enabled("cam2", False)
         report = await rig.ctl.arm()
         assert report.ready
         return await rig.ctl.start_capture()
@@ -385,6 +385,23 @@ def test_disabled_camera_is_skipped(make_rig) -> None:
     report = run(scenario())
     assert set(report.outcomes) == {"cam0", "cam1"}
     assert "inst-cam2" not in rig.events()
+
+
+def test_excluding_a_camera_whose_link_keeps_it_awake_closes_the_link(make_rig) -> None:
+    rig = make_rig()
+    rig.drivers[2].releases_link_when_excluded = True
+
+    async def scenario():
+        await rig.ctl.connect()
+        await rig.ctl.set_enabled("cam2", False)
+        closed = rig.drivers[2].closed
+        await rig.ctl.set_enabled("cam0", False)
+        other_closed = rig.drivers[0].closed
+        await rig.ctl.set_enabled("cam2", True)
+        return closed, other_closed, rig.drivers[2].status.link
+
+    closed, other_closed, link = run(scenario())
+    assert closed and not other_closed and link == LinkState.UP
 
 
 def test_events_and_snapshot_describe_the_same_state(make_rig) -> None:

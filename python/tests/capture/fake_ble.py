@@ -59,6 +59,11 @@ class FakeCameraState:
         #: commands are answered but the camera does not start recording
         self.ignores_shutter = False
         self.current: FakeBleCamera | None = None
+        #: a connection is made but the link fails afterwards, as when pairing or discovery fails
+        self.fails_after_connecting = False
+        #: connections that were made and not closed
+        self.open_connections = 0
+        self.attempts = 0
 
     def open(self, serial: str) -> FakeBleCamera:
         return FakeBleCamera(self)
@@ -68,6 +73,23 @@ class FakeCameraState:
         self.reachable = False
         if self.current is not None:
             self.current.is_ble_connected = False
+
+
+class FakeBleClient:
+    """The library's Bluetooth client: connected from the moment the connection is made."""
+
+    def __init__(self, state: FakeCameraState) -> None:
+        self.state = state
+        self.is_connected = False
+
+    def connect(self) -> None:
+        self.is_connected = True
+        self.state.open_connections += 1
+
+    async def close(self) -> None:
+        if self.is_connected:
+            self.is_connected = False
+            self.state.open_connections -= 1
 
 
 def _ok(data: Any = None) -> SimpleNamespace:
@@ -80,16 +102,24 @@ class FakeBleCamera:
         self.is_ble_connected = False
         self.ble_status = SimpleNamespace(**{name: self._status(name) for name in state.status})
         self.ble_setting = SimpleNamespace(**{name: self._setting(name) for name in state.settings})
+        self._ble = FakeBleClient(state)
         self.ble_command = SimpleNamespace(set_shutter=self._set_shutter, load_preset_group=self._load_preset_group)
 
     async def open(self, **kwargs: Any) -> None:
+        self.state.attempts += 1
         if not self.state.reachable:
             raise ConnectionError("camera not found")
+        self._ble.connect()
+        if self.state.fails_after_connecting:
+            raise ConnectionError("characteristic not found")
         self.is_ble_connected = True
         self.state.connections += 1
         self.state.current = self
 
     async def close(self) -> None:
+        # Like the library, close only a link that was opened completely.
+        if self.is_ble_connected:
+            await self._ble.close()
         self.is_ble_connected = False
 
     async def keep_alive(self) -> bool:

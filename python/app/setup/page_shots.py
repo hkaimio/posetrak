@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
     QWizardPage,
 )
 
-from app.setup.video_probe import VideoProbeResult, probe_video
+from app.setup.video_probe import VideoProbeResult, mode_matches, probe_video
 
 
 # ---------------------------------------------------------------------------
@@ -371,14 +371,7 @@ class _VideoRow(QWidget):
 
     def _mode_matches(self, probe: VideoProbeResult, mode) -> bool:
         """Return True if *probe* resolution/fps is consistent with *mode*."""
-        if probe.width and probe.height:
-            if mode["width_px"] != probe.width or mode["height_px"] != probe.height:
-                return False
-        fps = probe.capture_fps or probe.container_fps
-        if fps and mode["nominal_fps"]:
-            if abs(mode["nominal_fps"] - fps) > 1.0:
-                return False
-        return True
+        return mode_matches(probe, mode)
 
     def _try_select_by_serial(self, serial: str) -> None:
         """Select camera instance whose serial_number matches *serial*."""

@@ -3,15 +3,18 @@
 """Creating a wand timing from the capture panel, on a synthetic session."""
 
 import json
+from pathlib import Path
 import threading
 
 import pytest
+from click.testing import CliRunner
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
 from app.setup.wand_sync_dialog import CreateWandSyncDialog, estimated_minutes
 from app.ui.content_panels import CapturePanel
 from posetrak.analysis import wand_capture, wand_demonstrator
+from posetrak.cli.main import main
 from posetrak.data.wand import TARGET_PATH
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.wand_analysis import (
@@ -285,6 +288,28 @@ def test_check_windows_follow_the_files_unless_the_request_sets_them(stored_fixt
     request, _ = wand_demonstrator.capture_inputs(
         "capture", videos, _TARGET, {"validation_windows": 3})
     assert request["options"] == {"validation_windows": 3}
+
+
+def test_the_cli_without_a_request_analyzes_what_the_dialog_does(qapp, wand, monkeypatch, tmp_path):
+    dialog, conn, _ = wand
+    seen = []
+
+    def analyze(session, capture_id, *, request, sources, output, **_):
+        seen.append((capture_id, request, sources, Path(output).resolve().parent))
+        raise ValueError("analysis stopped by the test")
+
+    monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+    result = CliRunner().invoke(main, [
+        "wand", "analyze", "--database", str(tmp_path / "session.db"), "--allow-live",
+        "--capture-id", "capture", "--target", str(tmp_path / "target.json")])
+
+    assert result.exit_code == 1 and "analysis stopped by the test" in result.output
+    from_dialog, from_cli = seen
+    assert from_cli == from_dialog
+    assert from_cli[1]["options"] == {"validation_windows": 8}
+    assert from_cli[3] == (tmp_path / "session.wand-analyses").resolve()
 
 
 def test_worker_count_follows_the_free_memory():

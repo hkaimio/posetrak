@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 
 import cv2
 import numpy as np
@@ -253,3 +254,153 @@ def test_pipeline_records_the_run_inputs_and_options(session, monkeypatch):
     config = json.loads(row["config_json"])
     assert config["estimator"] == {"model": "fake-pose"} and config["box_source"]["fake"] is True
     assert config["decode_mode"] == "thread" and config["hand_pass"] is False
+
+
+# -- the infer steps -----------------------------------------------------------
+
+
+class StepEstimator(Estimator):
+    """An estimator with the three steps of ``Soma77Estimator``; *slow* makes the model step take a varying time,
+    and *fail_in* names a step that raises on its second batch."""
+
+    def __init__(self, slow=False, fail_in=None):
+        super().__init__()
+        self.slow, self.fail_in, self.calls = slow, fail_in, {"prepare": 0, "infer": 0, "finish": 0}
+
+    def _count(self, step):
+        self.calls[step] += 1
+        if step == self.fail_in and self.calls[step] == 2:
+            raise RuntimeError(f"{step} exploded")
+
+    def prepare_batch(self, items):
+        self._count("prepare")
+        return [(frame_value(img), [d.track_id for d in dets]) for img, dets in items]
+
+    def infer_batch(self, prepared):
+        self._count("infer")
+        if self.slow:
+            time.sleep(0.001 * (self.calls["infer"] % 5))
+        return [value for value, _ in prepared]
+
+    def finish_batch(self, prepared, maps):
+        self._count("finish")
+        return [[PoseResult(t, np.full((3, 3), value, np.float32)) for t in tracks]
+                for (_, tracks), value in zip(prepared, maps)]
+
+
+class OrderedBoxes(Boxes):
+    """A box source that, like a tracker, needs each camera's frames in order."""
+
+    def __init__(self):
+        super().__init__()
+        self.last: dict[str, int] = {}
+
+    def detect(self, works):
+        for w in works:
+            svid = w.cam.shot_video_id
+            assert w.video_frame > self.last.get(svid, -1), "frames of a camera out of order"
+            self.last[svid] = w.video_frame
+        return super().detect(works)
+
+
+def test_steps_keep_each_cameras_frames_in_order_and_each_pose_with_its_frame(session):
+    run_id, estimator = new_run(session), StepEstimator(slow=True)
+    written = []
+    frames = make_loop(session, run_id, OrderedBoxes(), estimator, batch_frames=3).run(
+        cam_jobs(0, 60), on_progress=lambda d, t, label: written.append((label, d)))
+    assert frames == 120
+    for cam in CAMERAS:
+        assert [d for label, d in written if label == cam] == list(range(1, 61))   # the writer gets them in order
+    rows = session.execute("SELECT video_frame, keypoints FROM detection_keypoints").fetchall()
+    assert len(rows) == 120
+    assert all(np.frombuffer(r["keypoints"], np.float32)[0] == r["video_frame"] for r in rows)
+    assert estimator.calls["prepare"] == estimator.calls["infer"] == estimator.calls["finish"]
+    assert estimator.batches == []                  # the steps were used, not estimate_batch
+
+
+def test_frames_without_persons_pass_every_step_to_the_end_of_the_stream(session):
+    run_id = new_run(session)
+    frames = make_loop(session, run_id, Boxes(skip=set(range(0, 12))), StepEstimator(), hand_pass=Hands()).run(
+        cam_jobs(0, 12))
+    assert frames == 24
+    assert session.execute("SELECT COUNT(*) FROM detection_keypoints").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("step", ["prepare", "infer", "finish", "hands"])
+def test_an_error_in_any_step_surfaces_and_stops_every_thread(session, step):
+    run_id = new_run(session)
+    estimator = StepEstimator(fail_in=None if step == "hands" else step)
+    hands = Hands(fail=step == "hands")
+    loop = make_loop(session, run_id, Boxes(), estimator, hand_pass=hands, batch_frames=2)
+    with pytest.raises(RuntimeError, match="exploded"):
+        loop.run(cam_jobs(0, 200))
+    assert not any(t.is_alive() for t in loop._infer_threads)
+
+
+def test_stopping_while_the_steps_are_busy_ends_every_thread(session):
+    stop = threading.Event()
+    run_id = new_run(session)
+
+    def on_progress(done, total, label):
+        if done == 10:
+            stop.set()
+
+    loop = make_loop(session, run_id, Boxes(), StepEstimator(slow=True), hand_pass=Hands(), stop_event=stop)
+    frames = loop.run(cam_jobs(0, 400), on_progress)
+    assert 10 <= frames < 800
+    assert not any(t.is_alive() for t in loop._infer_threads)
+
+
+def test_hand_rows_are_written_with_their_frame(session):
+    run_id = new_run(session)
+    make_loop(session, run_id, Boxes(), StepEstimator(), hand_pass=Hands()).run(cam_jobs(0, 8)[:1])
+    rows = session.execute(
+        "SELECT video_frame, keypoints FROM detection_keypoints WHERE region_type='hand_l'").fetchall()
+    assert sorted(r["video_frame"] for r in rows) == list(range(8))
+    assert all(np.frombuffer(r["keypoints"], np.float32)[0] == r["video_frame"] for r in rows)
+
+
+class Hands:
+    """A hand pass with one left hand per pose whose x is the pose's first keypoint value."""
+
+    def __init__(self, fail=False):
+        self.fail, self.calls = fail, 0
+
+    def refine(self, items):
+        self.calls += 1
+        if self.fail and self.calls == 2:
+            raise RuntimeError("hands exploded")
+        return [[("hand_l", np.full((21, 3), kp[0, 0], np.float32), 1.0)] for _, kp in items]
+
+
+def test_batches_are_full_until_the_streams_end(session):
+    def slow_reader(path, first, last):              # frames arrive one by one, slower than the steps run
+        for frame, img in fake_reader(path, first, last):
+            time.sleep(0.002)
+            yield frame, img
+
+    estimator = StepEstimator()
+    sizes = []
+    original = estimator.prepare_batch
+    estimator.prepare_batch = lambda items: sizes.append(len(items)) or original(items)
+    run_id = new_run(session)
+    DetectionLoop(session, run_id, Boxes(), estimator, reader=slow_reader, batch_frames=4).run(cam_jobs(0, 11))
+    assert sizes == [4] * 5 + [2]                    # 22 frames: five full batches, then the rest
+
+
+@pytest.mark.parametrize("slow_camera", [0, 1])
+def test_batches_are_the_same_whichever_camera_decodes_slower(session, slow_camera):
+    def reader(path, first, last):
+        for frame, img in fake_reader(path, first, last):
+            if path.endswith(f"{CAMERAS[slow_camera]}.mp4"):
+                time.sleep(0.003)
+            yield frame, img
+
+    boxes, batches = Boxes(), []
+    original = boxes.detect
+    boxes.detect = lambda works: batches.append([(w.cam.label, w.video_frame) for w in works]) or original(works)
+    jobs = cam_jobs(0, 5)
+    jobs[0] = CameraJob(jobs[0].cam, 0, 3)           # the first camera's video ends early
+    DetectionLoop(session, new_run(session), boxes, StepEstimator(), reader=reader, batch_frames=4).run(jobs)
+    order = [(c, f) for f in range(5) for c in CAMERAS if f < (3 if c == CAMERAS[0] else 5)]
+    assert batches == [order[i:i + 4] for i in range(0, len(order), 4)]

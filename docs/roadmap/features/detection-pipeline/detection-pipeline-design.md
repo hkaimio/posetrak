@@ -60,9 +60,16 @@ The loop is split into three stages connected by bounded queues:
 1. **Decode** — one producer per camera video, yielding frames of the range (`frame_readers.py`: a thread per
    camera, or a child process per camera that hands the frames over in shared memory; section 3 has the soak
    test that chooses). Each producer also prepares the frame for the box source, so mask decoding runs here too.
-2. **Infer** — one thread that takes the frames of all producers, asks the box source for their boxes and runs
-   the estimator on the crops of all persons of up to six frames at once, in model calls of a fixed size
-   (16 crops for SOMA, the size measured at 12 ms per crop, the flipped copies counted), then the hand pass.
+2. **Infer** — a chain of threads, one per step, joined by queues of one batch: *gather* takes six frames from
+   the producers in turn (one queue per camera, one frame per camera in camera order, so that the same frames
+   always form the same batches; see "Run-to-run equality" below), *boxes* asks the box source for their boxes
+   and cuts the crops, *pose* runs the estimator's model on the crops of all persons of the batch, in model calls of a fixed size (16 crops for
+   SOMA, the size measured at 12 ms per crop, the flipped copies counted), *keypoints* decodes the heatmaps and
+   *hands* runs the hand pass. Each step works on a different batch at the same time, so the CPU work of one
+   batch overlaps the model calls of others, and the person detector, pose model and hand models can be on the
+   GPU at once. One thread per step keeps the batches in order, so a box source's tracker still sees each
+   camera's frames in order. An estimator offers the steps as `prepare_batch`, `infer_batch` and `finish_batch`
+   (SOMA-77 does); one that offers only `estimate_batch` runs whole in the pose step.
 3. **Write** — the thread that called the loop writes the rows in batches (the database connection belongs to
    it) and encodes the preview crops; the loop reports progress from there.
 
@@ -72,11 +79,15 @@ shows or rules out.
 YOLOX is the exception to batching across cameras: the shipped YOLOX ONNX graphs have batch size 1 baked
 into their reshape nodes (changing the batch dimension of the input makes the first reshape fail), so the YOLOX
 box source makes one model call per frame. Its image resizing moves to the decode threads and all its model calls
-are made by the single inference thread, in the order the frames arrive. A batched YOLOX needs a re-exported
+are made by the boxes step, in the order the frames arrive. A batched YOLOX needs a re-exported
 model.
 
 The hand pass has the same limit: the hand detector (RTMDet-nano) has batch size 1 and runs per hand crop; the
-hand pose model takes any batch and runs once for all detected hands of the batch.
+hand pose model takes any batch and runs once for all detected hands of the batch. Its graph
+(`rtmdet_nano_8xb32-300e_hand-267f9c8f.onnx`, as rtmlib downloads it) has the input fixed at 1 x 3 x 320 x 320 and
+non-maximum suppression inside, with outputs of batch 1; a batched detector needs a new export from the mmdet
+checkpoint with a dynamic batch axis and per-image suppression (mmdeploy), which the repository cannot reproduce
+today.
 
 Decoding is single-threaded per video on purpose: closing a container with threaded decoding before
 the end of the file can hang in FFmpeg (`frame_source.py`). Parallelism comes from decoding several
@@ -301,6 +312,50 @@ Findings:
   between short bursts (31% utilisation) and clocks down. The same model call costs twice as much at the lower
   clock. It is a property of a lightly loaded GPU, not of the code path; it disappears when the GPU is kept busy,
   as the SOMA routes do (2745 MHz).
+
+### Infer steps on their own threads
+
+Six 4K cameras, 20 s (14,393 frames), SOMA-77 with the flip test and the hand pass, decode on threads, an RTX 4080
+SUPER shared with desktop programs holding 3-4.6 GB. Frames per second are over the frame loop; GPU utilisation is
+`nvidia-smi` once a second over the loop; GPU memory is the whole card's peak, the desktop's share included.
+
+| Route | Loop | Frames/s | GPU % | Cores (process) | RSS GB | GPU memory GB |
+|---|---|---|---|---|---|---|
+| Masks (one person) | one infer thread | 20.9-21.5 | 51-56 | 2.1 | 3.2 | 9.2 |
+| Masks (one person) | infer steps | 23.8 | 63 | 2.8 | 4.4 | 8.9 |
+| YOLOX | one infer thread | 14.7 | 62 | 1.7 | 3.4 | 13.2 |
+| YOLOX | infer steps | 18.5 | 74 | 2.8 | 4.7 | 11.8 |
+| Masks (one person) | infer steps, fixed camera order, cameras decoded at once | 21.8-22.1 | 56-57 | 3.0 | 6.2 | 9.8-10.2 |
+| YOLOX | infer steps, fixed camera order, cameras decoded at once | 17.8-17.9 | 71-73 | 3.1 | 6.4 | 10.9 |
+
+The first four rows decoded one camera at a time (see "Cameras decode at the same time" below), so their batches
+held one camera's frames, the cameras in turn. Two runs of each of the last two rows wrote identical rows.
+
+Findings:
+
+- **What bounds the steps.** With masks the hands step is busy the whole loop (hand models 501 s of 604 s,
+  196 s with one infer thread): its many small calls (the hand detector per crop) now share the GPU with the
+  pose model's large ones and queue behind them. With YOLOX the boxes step is busy the whole loop (759 s of 777 s
+  against 345 s with one infer thread), for the same reason: one 640 x 640 call per frame. The pose model itself
+  is compute-bound: 12 ms per image at batch 2 to 32. The CPU is not a bound: under 3 of 24 cores.
+- **A second worker process does not fit.** The process holds about 5 GB of GPU memory with masks and 8-9 GB with
+  YOLOX; a second one next to the desktop's 3-4.6 GB exceeds 16 GB with YOLOX. Threads share the sessions.
+- **The hand detector on the CPU** (RTMDet-nano at 5 ms per crop on four cores, unaffected by GPU load, against
+  140 ms per crop on a GPU saturated by the pose model) gave 1.05 times the throughput, but its boxes differ from
+  the GPU's enough to move a hand keypoint by more than 12 px in one hand of ten. Not adopted.
+- **Run-to-run equality.** A model call's numbers depend on its batch size and on the other inputs in it (one
+  crop alone against the same crop in a batch of 16: 1.3e-4 in the heatmaps); ONNX Runtime gives the same numbers
+  when a session is created or run while another model keeps the GPU busy. The keypoints of a crop therefore
+  depend on which frames form its batch, usually by a fraction of a pixel; where two heatmap or SimCC bins are
+  nearly equal, one keypoint jumps to the other (a hand row with one keypoint moved by up to 200 px, the other 20
+  identical). With batches gathered in arrival order, the rows and frames of two runs were the same but about one
+  hand row in ten and up to 2 % of the body rows differed. The gather therefore takes one frame per camera in camera
+  order: two runs of each route then write identical rows in every detection table.
+- **Cameras decode at the same time.** A native reader that owns OpenCV's thread pool holds a process-wide lock for
+  its whole read, so the loop's readers are created without it; the pool setting applies only on the main thread
+  anyway. With the lock one camera decoded at a time, and a gather in camera order waited forever for the second
+  camera while the first was blocked on its full queue. Decoding all cameras at once costs 1.8 GB more memory and
+  gave 3-8 % fewer frames per second here, against loops whose batches held one camera's frames.
 
 ## 4. Model weights and licence
 

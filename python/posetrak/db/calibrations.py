@@ -225,6 +225,50 @@ def calibrations_of_capture(conn: sqlite3.Connection, capture_id: str) -> list[C
         (capture_id, capture_id))
 
 
+def missing_calibration_text(conn: sqlite3.Connection, capture_id: str, needed_by: str) -> str:
+    """Why a capture without a calibration cannot be used, and the command that gives it one.
+
+    Names the session's calibration when exactly one places every camera of the
+    capture; never assigns it.
+
+    Args:
+        conn: The session database.
+        capture_id: A capture that uses no calibration.
+        needed_by: What needs it, e.g. ``"detect assign"``.
+
+    Returns:
+        The message, several sentences.
+    """
+    number = conn.execute("SELECT capture_number FROM captures WHERE id = ?", (capture_id,)).fetchone()
+    name = f"capture {number[0]} ({capture_id[:8]})" if number and number[0] is not None else (
+        f"capture {capture_id[:8]}")
+    found = calibrations_for_capture(conn, capture_id)
+    fitting = [c for c in found if c.cameras and c.covered == c.cameras]
+    text = (f"{needed_by} needs calibrated cameras, and {name} uses no camera calibration. If its cameras "
+            "did not move since a calibration of the session was made, give the capture that calibration: "
+            f"posetrak --session DB extrinsics use CALIBRATION --capture {capture_id[:8]} --cameras-not-moved"
+            "; otherwise calibrate the cameras from a capture first.")
+    if len(fitting) == 1:
+        c = fitting[0]
+        flags = " --cameras-not-moved" if c.source_capture_id != capture_id else ""
+        flags += " --allow-provisional" if c.provisional else ""
+        source = f", made from capture {c.source_capture}" if c.source_capture else ""
+        text += (f" The session has exactly one calibration that places all {c.cameras} cameras of the "
+                 f"capture: {c.name} ({c.calibration_id}{source}). If the cameras did not move: "
+                 f"posetrak --session DB extrinsics use {c.calibration_id[:8]} --capture {capture_id[:8]}{flags}")
+    elif fitting:
+        text += (f" The session has {len(fitting)} calibrations that place all its cameras: "
+                 + ", ".join(f"{c.name} ({c.calibration_id[:8]})" for c in fitting) + ".")
+    else:
+        text += " No calibration of the session places all the capture's cameras."
+        partial = sorted((c for c in found if c.covered >= 2), key=lambda c: -c.covered)[:3]
+        if partial:
+            text += (" Only the cameras a calibration places are used; these place the most: "
+                     + ", ".join(f"{c.name} ({c.calibration_id[:8]}) {c.covered} of {c.cameras}"
+                                 for c in partial) + ".")
+    return text
+
+
 def keep_origin(conn: sqlite3.Connection, capture_id: str) -> None:
     """Write onto the calibrations of a capture what is read from the capture and from its
     wand solve records, so that it stays when they are deleted. The caller commits."""

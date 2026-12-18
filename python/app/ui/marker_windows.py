@@ -33,6 +33,9 @@ WINDOW_S, STRIDE_S = 6.0, 3.0      # the window and stride calibrate_set uses by
 
 # --- what the capture offers ------------------------------------------------------------------
 
+_NAME_ROLE = Qt.ItemDataRole.UserRole + 1     # a subject's name in the subject list, whose text may add a reason
+
+
 def subjects_of(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, str]]:
     """(id, name, kind) of the capture's persons and objects."""
     return [(r[0], r[1], r[2]) for r in conn.execute(
@@ -518,14 +521,16 @@ class CalibrateWindow(_JobWindow):
         self.not_placed: list[str] = []
         self.placements_window = None
         self.subject_box, self.based_box = QComboBox(), QComboBox()
-        for sid, name, _kind in subjects_of(conn, capture_id):
-            self.subject_box.addItem(name, sid)
-        if subject_id is None:          # the tracked subject, a person before an object
-            subject_id = next((sid for sid, _name, kind in sorted(
-                subjects_of(conn, capture_id), key=lambda s: s[2] != "person")
-                if coverage.pose_candidates(conn, capture_id, sid)), None)
-        if subject_id is not None:
-            self.subject_box.setCurrentIndex(max(0, self.subject_box.findData(subject_id)))
+        persons, tracked = [], set()
+        for sid, name, kind in subjects_of(conn, capture_id):
+            posed = bool(coverage.pose_candidates(conn, capture_id, sid))
+            self.subject_box.addItem(name if posed else f"{name} (no pose data: track {name} first)", sid)
+            self.subject_box.setItemData(self.subject_box.count() - 1, name, _NAME_ROLE)
+            persons += [sid] if kind == "person" else []
+            tracked |= {sid} if posed else set()
+        if subject_id is None:      # the first tracked person, else the first one; an object only when asked for
+            subject_id = next((sid for sid in persons if sid in tracked), persons[0] if persons else None)
+        self.subject_box.setCurrentIndex(self.subject_box.findData(subject_id) if subject_id is not None else -1)
         self.parts_holder, self.parts_row = QWidget(), QHBoxLayout()
         self.parts_row.setContentsMargins(0, 0, 0, 0)
         self.parts_holder.setLayout(self.parts_row)
@@ -559,6 +564,10 @@ class CalibrateWindow(_JobWindow):
     def _subject(self) -> str | None:
         return self.subject_box.currentData()
 
+    def _subject_name(self) -> str:
+        """The chosen subject's name, without the reason the list gives for one that cannot be calibrated."""
+        return self.subject_box.currentData(_NAME_ROLE) or ""
+
     def _subject_changed(self) -> None:
         self._manual.clear()
         self._prefer_dots = None
@@ -586,7 +595,7 @@ class CalibrateWindow(_JobWindow):
         self.based_box.addItem("model only", None)
         for set_id, name in coverage.set_names(conn, sid) if sid else []:
             self.based_box.addItem(name, set_id)
-        subject = self.subject_box.currentText() or "subject"
+        subject = self._subject_name() or "subject"
         taken = {r[0] for r in conn.execute("SELECT name FROM marker_placement_sets WHERE subject_id=?", (sid,))}
         n = 1
         while f"{subject} placements {n}" in taken:
@@ -658,9 +667,10 @@ class CalibrateWindow(_JobWindow):
         self.set_bands(bands)
         self.show_trials(self._needs)
         self.use_frames((dots.sync_id if dots else None) or (pose.sync_id if pose else None), self._camera_labels())
-        name = self.subject_box.currentText()
+        name = self._subject_name()
         if self._subject() is None:
-            return self.block("This capture has no person or object to calibrate.")
+            return self.block("Choose the person or object to calibrate." if self.subject_box.count()
+                              else "This capture has no person or object to calibrate.")
         if not t1 > t0:
             return self.block("The range ends before it starts. Drag its handles or type the times.")
         if dots is None:
@@ -706,26 +716,25 @@ class CalibrateWindow(_JobWindow):
         return run, ""
 
     def finished_ok(self, set_id: str) -> None:
-        """The new set is put in use and shown on the placements screen, which replaces this window."""
+        """Ask whether the new set's skeleton becomes the subject's default, then show the set on the placements
+        screen, which replaces this window."""
         from app.ui.placements_window import open_placements
         from posetrak.markers import placements
 
         self.set_id = set_id
-        used = "not in use"
-        name = self.subject_box.currentText()
-        if QMessageBox.question(
-                self, "Calibrate markers", f"Use the calibrated skeleton for tracking {name} from now on?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
-            try:
+        name = self._subject_name()
+        used, failed = "not used: the set has no usable slot, so no skeleton", True
+        if placements.load_set(self._conn, set_id)[0].skeleton_id is not None:
+            used, failed = f"{name}'s default skeleton is unchanged", False
+            if QMessageBox.question(
+                    self, "Calibrate markers", f"Use this skeleton as the default for {name} in this capture?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
                 placements.use_set(self._conn, set_id)
-            except ValueError as error:
-                used = f"not in use: {error}"
-            else:
-                used = "now in use"
+                used = f"now {name}'s default skeleton; Run tracker preselects it"
         parent = self.parentWidget() and self.parentWidget().window()      # the panel may go, the screen stays
         screen = self.placements_window = open_placements(self._conn, self._capture_id, parent, set_id=set_id)
         lost = f" · not placed, the pose run lost their bone: {', '.join(self.not_placed)}" if self.not_placed else ""
-        screen.set_status(f"Saved as {screen.set_box.currentText()} · {used}{lost}", error=used.startswith("not"))
+        screen.set_status(f"Saved as {screen.set_box.currentText()} · {used}{lost}", error=failed)
         self.close()
 
 

@@ -389,7 +389,7 @@ class MarkerSteps(QObject):
         markers.accept(self.w._conn, row["id"])
         person = self.w._person_combo.currentText()
         answer = QMessageBox.question(
-            self.w, "Use this skeleton?", f"Use this skeleton with its dot slots for {person} in this session?",
+            self.w, "Use this skeleton?", f"Use this skeleton with its dot slots as the default for {person} in this session?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes)
         if answer == QMessageBox.StandardButton.Yes:
             use_in_session(self.w._conn, row["id"])

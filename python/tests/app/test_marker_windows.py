@@ -135,7 +135,9 @@ def test_window_runs_the_command_function_and_names_the_set(world, qapp, monkeyp
     assert seen["modules"] == ["head", "leg", "torso"] and seen["kw"]["seg_run"] == "seg1"
     assert seen["kw"]["parent_set"] is None and seen["kw"]["include_locked"] is False
     screen = w.placements_window                     # the calibrate window ends on the placements screen
-    assert screen.set_id == w.set_id and screen.status.text() == "Saved as Ann placements 1 · now in use"
+    assert asked[0][2] == "Use this skeleton as the default for Ann in this capture?"
+    assert screen.set_id == w.set_id and not screen.status.error
+    assert screen.status.text() == "Saved as Ann placements 1 · now Ann's default skeleton; Run tracker preselects it"
     assert screen.use_label.text() == "This set is in use." and screen.table.rowCount() >= 2
     assert conn.execute("SELECT default_skeleton_id FROM capture_persons WHERE id='person'").fetchone()[0] \
         == placements.load_set(conn, w.set_id)[0].skeleton_id
@@ -369,7 +371,20 @@ def test_declining_the_question_keeps_the_subjects_skeleton(world, qapp, monkeyp
     w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
     w.finished_ok(set_id)
     assert placements.default_skeleton(conn, "person") == before
-    assert w.placements_window.status.text().endswith("· not in use")
+    assert w.placements_window.status.text().endswith("· Ann's default skeleton is unchanged")
+    assert not w.placements_window.status.error
+
+
+def test_a_set_without_a_skeleton_is_not_offered_as_the_default(world, qapp, monkeypatch):
+    conn, base, path = world
+    unusable = [placements.Row("p", "bone", (0.1, 0.0, 0.0), source="nominal", n_samples=1, n_windows=1,
+                               spread_m=0.5)]
+    set_id = placements.write_set(conn, "person", "calibrate", base, unusable, name="bad")
+    monkeypatch.setattr(windows.QMessageBox, "question", lambda *a: pytest.fail("asked about a set with no skeleton"))
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="person", time_range=(111, 219))
+    w.finished_ok(set_id)
+    assert w.placements_window.status.error
+    assert "not used: the set has no usable slot" in w.placements_window.status.text()
 
 
 def test_without_a_subject_given_the_tracked_one_is_selected(world, qapp):
@@ -379,6 +394,20 @@ def test_without_a_subject_given_the_tracked_one_is_selected(world, qapp):
     assert [s[0] for s in windows.subjects_of(conn, "capture")][0] != "person"
     w = windows.CalibrateWindow(conn, path, "capture", time_range=(111, 219))
     assert w.subject_box.currentData() == "person"
+
+
+def test_an_untracked_person_is_preselected_before_a_tracked_object(world, qapp):
+    conn, _, path = world
+    conn.execute("DELETE FROM sequence_persons")                    # the person's pose run is no longer the person's
+    row(conn, "capture_subjects", id="a-thing", capture_id="capture", kind="object", label=3, name="bokken")
+    conn.commit()
+    w = windows.CalibrateWindow(conn, path, "capture", time_range=(111, 219))
+    assert w.subject_box.currentData() == "person"
+    assert w.subject_box.currentText() == "Ann (no pose data: track Ann first)"
+    assert w.windowTitle() == "Calibrate markers · Ann"
+    assert w.status.text() == "Ann has no pose data. Track Ann first." and not w.run_button.isEnabled()
+    w = windows.CalibrateWindow(conn, path, "capture", subject_id="thing", time_range=(111, 219))
+    assert w.subject_box.currentData() == "thing"                  # an object when opened from one
 
 
 def test_the_dot_switch_makes_proposals_for_the_newest_dot_run(world, qapp, monkeypatch):

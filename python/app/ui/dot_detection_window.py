@@ -8,7 +8,8 @@ One tool window on the shell (:class:`app.ui.tool_shell.ToolWindow`). The settin
 ``detect run --type dots`` (:mod:`posetrak.detection.dot_run`); a value is set for all cameras and a camera may
 have its own. Any change checks the playhead frame again 300 ms later on a worker thread, the large camera first.
 A run is the command's run (:class:`app.pose.dot_detection.DotRunJob`) and goes to the trial's timing, which the
-window only shows.
+window only shows. After the run, keeping an earlier review (or a run with none to keep) is followed by the run's
+dot proposals, made as the dot view's "Make dot proposals" makes them, for the subjects the run's dots went to.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.pose.dot_detection import (
-    AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan,
+    CARRY_QUESTION, AttachItem, CarryPanel, DotCheckWorker, DotRunJob, attach_line, attach_plan,
 )
 from app.ui.tool_frames import ToolFrames
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox
@@ -124,6 +125,7 @@ class DotDetectionWindow(ToolWindow):
     """Detect dots in a trial's range with a live check of the frame under the playhead."""
 
     run_finished = Signal(str)          # run id, once it is stored and attached
+    proposals_made = Signal(str)        # run id, once its dot proposals are stored
 
     def __init__(self, conn: sqlite3.Connection, session_path: str | Path, trial_id: str,
                  parent: QWidget | None = None) -> None:
@@ -156,6 +158,11 @@ class DotDetectionWindow(ToolWindow):
         self._carry_panel: CarryPanel | None = None
         self._carry_dialog: QDialog | None = None
         self._dot_view = None
+        self.auto_propose = True             # make the run's dot proposals after Keep or with nothing to keep
+        self._run_attach: list[AttachItem] = []         # where the last run's dots were to go
+        self._carry_run: str | None = None
+        self._propose_job = None
+        self._propose_for: tuple[str, str] = ("", "")   # run id, status line before the proposals
         self._reconfigure = False
         self._ended_line = False             # the status line still says how the last run ended
         self._check_timer = self._timer(self._check_now)
@@ -660,6 +667,7 @@ class DotDetectionWindow(ToolWindow):
         for view in self.stage.views.values():
             view.progress = 0.0
         replace = frozenset(s for s, box in self.replace.items() if box.isChecked())
+        self._run_attach = list(self._attach_items or [])
         self._job = DotRunJob(self._session_path, self._capture_id, self._sync_id, start, end, cameras,
                               self.options(), trial_id=self._trial_id, attach=self._attach_items, replace=replace)
         self._job.camera_frames.connect(self._on_frames)
@@ -725,14 +733,17 @@ class DotDetectionWindow(ToolWindow):
                 return
             if note:
                 self._status(note)
+            self._propose(run_id)
             return
-        panel = self._carry_panel = CarryPanel(self._session_path, self._trial_id, run_id, earlier)
+        self._carry_run = run_id
+        panel = self._carry_panel = CarryPanel(self._session_path, self._trial_id, run_id, earlier,
+                                               openable=lambda: self._has_proposals(run_id))
         panel.finished.connect(self._end_carry)
         panel.working.connect(self._carry_working)
         panel.store_failed.connect(self._carry_failed)
         panel.show_tracklet.connect(lambda cam, tid, frame: self._show_tracklet(run_id, cam, tid, frame))
         dialog = self._carry_dialog = QDialog(self)
-        dialog.setWindowTitle("Keep your review?")
+        dialog.setWindowTitle(CARRY_QUESTION)
         dialog.setMinimumWidth(480)
         QVBoxLayout(dialog).addWidget(panel)
         dialog.rejected.connect(lambda: self._end_carry(""))      # closing the dialog is Skip
@@ -758,8 +769,66 @@ class DotDetectionWindow(ToolWindow):
             dialog.hide()
             dialog.deleteLater()
         self._carry_panel = None
-        if text:
+        if text:                        # Keep stored the decisions; Skip and closing say nothing
             self._status(text)
+            if self._carry_run is not None:
+                self._propose(self._carry_run)
+
+    def _has_proposals(self, run_id: str) -> bool:
+        return self._conn.execute("SELECT 1 FROM dot_assignment_proposals WHERE detection_run_id = ? LIMIT 1",
+                                  (run_id,)).fetchone() is not None
+
+    def _propose(self, run_id: str) -> None:
+        """Make the run's dot proposals on a worker, as "Make dot proposals" does, for the subjects of the sequences
+        the run's dots were to go to; the status line shows the work. Nothing where those subjects have no placement
+        set or tracking run over the dots."""
+        from app.ui.dot_view import _proposal_jobs, proposal_inputs
+        from app.ui.marker_windows import JobThread
+        from posetrak.db.manage_subject import subject_id_for_sequence
+        from posetrak.markers.proposals import propose_from_sets
+
+        if not self.auto_propose or self._propose_job is not None:
+            return
+        subjects = {subject_id_for_sequence(self._conn, item.sequence) for item in self._run_attach} - {None}
+        if not subjects:
+            return
+        try:
+            inputs, why = proposal_inputs(self._conn, self._capture_id, run_id, subjects)
+        except (ValueError, KeyError, sqlite3.Error) as error:
+            inputs, why = None, str(error)
+        before = self.status.text()
+        if inputs is None:
+            if why:
+                self._status(f"{before} · no dot proposals made: {why}" if before else f"No dot proposals made: {why}")
+            return
+
+        def job(conn, _progress, _cancelled):
+            return len(propose_from_sets(conn, inputs["set_ids"], inputs["detection_run"], inputs["pose_runs"],
+                                         inputs["t0"], inputs["t1"])[1])
+
+        self._propose_job = thread = JobThread(Path(self._session_path), job)
+        _proposal_jobs.add(thread)
+        thread.finished.connect(lambda: _proposal_jobs.discard(thread))
+        self._propose_for = (run_id, before)
+        thread.done.connect(self._proposed)
+        thread.failed.connect(self._propose_failed)
+        self._status(f"{before} · making dot proposals…" if before else "Making dot proposals…")
+        self.progress.start()
+        thread.start()
+
+    def _proposed(self, n: int) -> None:
+        run_id, before = self._propose_for
+        self._propose_job = None
+        self.progress.stop()
+        self._status(f"{before} · {n} dot proposals made" if before else f"{n} dot proposals made")
+        self.proposals_made.emit(run_id)
+
+    def _propose_failed(self, message: str) -> None:
+        before = self._propose_for[1]
+        self._propose_job = None
+        self.progress.stop()
+        self._status(f"No dot proposals made: {message}", error=True)
+        self.status.setToolTip(before)
 
     def _show_tracklet(self, run_id: str, camera_id: str, tracklet_id: int, frame: int) -> None:
         """Open the dot view of the new run at a tracklet."""

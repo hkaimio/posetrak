@@ -2147,6 +2147,7 @@ class TrialPanel(QWidget):
         from app.ui.dot_detection_window import open_dot_detection
         window = open_dot_detection(self._conn, self._session_path, self._trial_id, self)
         window.run_finished.connect(lambda _rid: self.data_changed.emit())
+        window.proposals_made.connect(lambda _rid: self.data_changed.emit())
 
     def _on_run_detection(self) -> None:
         if self._session_path is None:

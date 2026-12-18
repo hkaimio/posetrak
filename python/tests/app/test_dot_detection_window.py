@@ -664,8 +664,10 @@ def test_carry_panel_lists_checks_as_links_and_stores_only_on_keep(qapp, monkeyp
     said, shown = [], []
     panel.finished.connect(said.append)
     panel.show_tracklet.connect(lambda *a: shown.append(a))
-    assert panel.title.text() == "Keep your review from Dots 1 (9 decisions)?"
+    assert panel.title.text() == "Keep your edits of a previous dot detection?"     # the name only in the dropdown
+    assert [panel.source.itemText(i) for i in range(2)] == ["Dots 1 (9 decisions)", "Dots 2 (4 decisions)"]
     assert jobs[0].args == ("a", "new", False) and panel.source.isVisibleTo(panel)
+    assert '<a href="0">' in panel.rows.text()
     panel._open_row("0")
     assert shown == [("c1", 7, 12)]
     panel.keep_btn.click()
@@ -674,6 +676,128 @@ def test_carry_panel_lists_checks_as_links_and_stores_only_on_keep(qapp, monkeyp
     assert not panel.show_btn.isEnabled()        # nothing can be changed once the work has started
     panel.skip_btn.click()
     assert said == ["Kept 6 of 9 decisions from Dots 1"]
+
+
+def test_carry_counts_of_a_choice_left_while_counting_are_dropped(qapp, monkeypatch):
+    from app.pose import dot_detection as dd
+    from posetrak.markers.carry import CarryPreview, EarlierRun
+
+    jobs = []
+
+    class SlowJob(QObject):                 # answers only when the test says so
+        done = Signal(object)
+        failed = Signal(str)
+
+        def __init__(self, session, trial, source, new, store):
+            super().__init__()
+            self.source = source
+            jobs.append(self)
+
+        def start(self):
+            pass
+
+        def answer(self, kept):
+            self.done.emit(CarryPreview(kept, 0, 0, 0, 0, ()))
+
+    monkeypatch.setattr(dd, "CarryJob", SlowJob)
+    panel = dd.CarryPanel("s.db", "trial1", "new", [EarlierRun("a", "Dots 4", 9), EarlierRun("b", "Dots 3", 4)])
+    panel.source.setCurrentIndex(1)         # Dots 4 -> Dots 3 -> Dots 4 before any count arrives
+    panel.source.setCurrentIndex(0)
+    assert [j.source for j in jobs] == ["a", "b", "a"] and panel.source.isEnabled()
+    jobs[1].answer(3)                       # Dots 3's count arrives late: not shown under Dots 4
+    assert panel.counts.text() == "Counting…" and not panel.keep_btn.isEnabled()
+    jobs[0].answer(5)                       # so is that of the first Dots 4 count, superseded
+    assert panel.counts.text() == "Counting…"
+    jobs[2].answer(7)
+    assert panel.counts.text() == "kept 7" and panel.keep_btn.isEnabled()
+
+
+def test_carry_checks_are_plain_text_until_the_new_run_has_proposals(qapp, monkeypatch):
+    from app.pose import dot_detection as dd
+    from posetrak.markers.carry import CarryPreview, CheckRow, EarlierRun
+
+    class Job(QObject):
+        done = Signal(object)
+        failed = Signal(str)
+
+        def __init__(self, *args):
+            super().__init__()
+
+        def start(self):
+            self.done.emit(CarryPreview(5, 1, 0, 2, 1, (CheckRow("merged", "c1", "cam_A", 7, 12, 1.2),)))
+
+    monkeypatch.setattr(dd, "CarryJob", Job)
+    has = [False]
+    panel = dd.CarryPanel("s.db", "trial1", "new", [EarlierRun("a", "Dots 1", 9)], openable=lambda: has[0])
+    assert "<a " not in panel.rows.text() and "no dot proposals yet" in panel.rows.text()
+    assert "merged · cam_A · 1.20 s" in panel.rows.text()
+    assert panel.source.isVisibleTo(panel)          # the name is in the dropdown, even with one run
+    has[0] = True
+    panel.show_btn.click()                          # proposals were made meanwhile: links now
+    assert '<a href="0">merged · cam_A · 1.20 s</a>' == panel.rows.text()
+
+
+def test_keep_and_a_run_with_nothing_to_keep_make_the_runs_proposals(window, monkeypatch):
+    from app.ui import dot_detection_window as dw
+    from app.ui import dot_view, marker_windows
+    from posetrak.db import manage_subject
+
+    asked, made = [], []
+    monkeypatch.setattr(manage_subject, "subject_id_for_sequence", lambda conn, seq: {"seq1": "harri"}.get(seq))
+    monkeypatch.setattr(dot_view, "proposal_inputs",
+                        lambda conn, capture, run, subjects: asked.append((run, subjects)) or (
+                            {"set_ids": ["set"], "detection_run": run, "pose_runs": ["pose"], "t0": 1.0, "t1": 2.0},
+                            ""))
+
+    class Thread(QObject):
+        done = Signal(object)
+        failed = Signal(str)
+        finished = Signal()
+
+        def __init__(self, path, job):
+            super().__init__()
+            self.job = job
+
+        def start(self):
+            made.append(self.job)
+            self.done.emit(120)
+
+    monkeypatch.setattr(marker_windows, "JobThread", Thread)
+    heard = []
+    window.proposals_made.connect(heard.append)
+    window._run_attach = [dw.AttachItem("seq1", "Harri", "in_use")]
+    monkeypatch.setattr(dw, "earlier_runs", lambda *a: [])
+    monkeypatch.setattr(dw, "uncarried_review", lambda *a: "")
+    window._status("Done · dots added to Harri")       # the line the run ended with
+    window._offer_carry("new")                      # nothing to keep: proposals at once
+    assert asked == [("new", {"harri"})] and len(made) == 1 and heard == ["new"]
+    assert window.status.text() == "Done · dots added to Harri · 120 dot proposals made"
+
+    from posetrak.markers.carry import EarlierRun
+
+    class Panel(QWidget):
+        finished = Signal(str)
+        working = Signal(str)
+        store_failed = Signal(str)
+        show_tracklet = Signal(str, int, int)
+
+        def __init__(self, *args, **kw):
+            super().__init__()
+
+    monkeypatch.setattr(dw, "CarryPanel", Panel)
+    monkeypatch.setattr(dw, "earlier_runs", lambda *a: [EarlierRun("a", "Dots 4", 2)])
+    window._offer_carry("newer")
+    assert window._carry_dialog.windowTitle() == "Keep your edits of a previous dot detection?"
+    window._carry_panel.finished.emit("")           # Skip: no proposals
+    assert len(made) == 1
+    window._offer_carry("newer")
+    window._carry_panel.finished.emit("Kept 2 of 2 decisions from Dots 4")
+    assert asked[-1] == ("newer", {"harri"}) and len(made) == 2 and heard == ["new", "newer"]
+    assert window.status.text() == "Kept 2 of 2 decisions from Dots 4 · 120 dot proposals made"
+    window.auto_propose = False                     # a window that leaves proposals to its host
+    window._offer_carry("newest")
+    window._carry_panel.finished.emit("Kept 1 of 1 decisions from Dots 4")
+    assert len(made) == 2
 
 
 def test_carry_dialog_opens_only_where_an_earlier_review_overlaps(window, monkeypatch):
@@ -686,7 +810,7 @@ def test_carry_dialog_opens_only_where_an_earlier_review_overlaps(window, monkey
         store_failed = Signal(str)
         show_tracklet = Signal(str, int, int)
 
-        def __init__(self, *args):
+        def __init__(self, *args, **kw):
             super().__init__()
             self.show_btn, self.skip_btn, self.keep_btn = (QPushButton(t) for t in ("Show", "Skip", "Keep"))
 

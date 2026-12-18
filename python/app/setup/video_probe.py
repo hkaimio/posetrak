@@ -94,6 +94,26 @@ def probe_video(path: Path) -> VideoProbeResult:
     return result
 
 
+def mode_matches(probe: VideoProbeResult, mode) -> bool:
+    """Whether a probed resolution and frame rate are consistent with a camera mode.
+
+    Args:
+        probe: The video's probe; a zero width, height or frame rate is not compared.
+        mode: A ``camera_modes`` row with ``width_px``, ``height_px`` and ``nominal_fps``.
+
+    Returns:
+        True if the size is the mode's and the frame rate is within 1 fps of its nominal rate.
+    """
+    if probe.width and probe.height:
+        if mode["width_px"] != probe.width or mode["height_px"] != probe.height:
+            return False
+    fps = probe.capture_fps or probe.container_fps
+    if fps and mode["nominal_fps"]:
+        if abs(mode["nominal_fps"] - fps) > 1.0:
+            return False
+    return True
+
+
 def exiftool_available() -> bool:
     """Return ``True`` if both ``pyexiftool`` and the system ``exiftool``
     binary are available."""

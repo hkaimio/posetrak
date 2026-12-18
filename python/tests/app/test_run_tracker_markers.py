@@ -159,3 +159,30 @@ def test_the_strict_mask_box_changes_the_configuration_as_the_command_options_wo
     box._strict.setChecked(False)
     assert box.strict(was_on=True) == (None, True)                               # --no-strict-mask
     assert box.strict(was_on=False) == (None, False)
+
+
+def test_the_boxes_name_runs_and_sets_with_their_ids_in_the_tooltips(qapp, scene, monkeypatch, tmp_path):
+    from PySide6.QtCore import Qt
+
+    from tests.markers.test_truth_scores import proposals
+
+    conn, base, path, binary = scene
+    set_id = imported(conn, base)
+    stored = proposals(conn, set_id)
+    conn.execute("UPDATE detection_runs SET name = 'Dots 4', time_start_s = 1862, time_end_s = 1932 WHERE id = 'dots'")
+    conn.execute("UPDATE detection_runs SET name = 'Pose 1' WHERE id = 'posedr'")
+    conn.execute("UPDATE capture_persons SET default_skeleton_id = (SELECT skeleton_id FROM marker_placement_sets"
+                 " WHERE id = ?)", (set_id,))
+    conn.commit()
+    _, widget = dialog_run(qapp, conn, path, binary, tmp_path / "ui", monkeypatch)
+    box = widget._markers_box
+    assert box._dot_run.currentText().startswith("Dots 4 \u00b7 1862\u20131932 s \u00b7 ")
+    assert "dots" in box._dot_run.itemData(0, Qt.ItemDataRole.ToolTipRole)
+    texts = [box._proposals.itemText(i) for i in range(box._proposals.count())]
+    assert texts[-1].startswith("Proposals ") and stored[:8] not in texts[-1]
+    assert box._proposals.itemData(len(texts) - 1, Qt.ItemDataRole.ToolTipRole) == stored
+    runs = widget._people_table.cellWidget(0, 1)
+    assert runs.currentText() == "Pose 1  0.0–10.0 s"
+    assert "posedr" in runs.itemData(0, Qt.ItemDataRole.ToolTipRole)
+    placements = widget._people_table.cellWidget(0, 3)
+    assert placements.currentData() == set_id and set_id not in placements.currentText()

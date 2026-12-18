@@ -152,20 +152,11 @@ def warm_clock(data: ReviewData, progress=None) -> None:
         progress(len(cams), len(cams))
 
 
-def _run_label(name: str | None, run_id: str, start: float | None, end: float | None, proposals: int) -> str:
-    """The run box's text of a dot run: its name as the tree shows it, its range and its proposals."""
-    parts = [name or f"detection run {run_id[:8]}"]
-    if start is not None and end is not None:
-        parts.append(f"{start:.0f}\u2013{end:.0f} s")
-    parts.append(f"{proposals} proposals" if proposals else "no proposals yet")
-    return " \u00b7 ".join(parts)
-
-
 def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, int, str]]:
     """(trial id, detection run id, proposals, label) of the dot runs of a capture: those with proposals first,
     newest proposals first, then the complete dot runs without proposals, newest first. The trial is the run's,
     else the one the run's decisions or ranges belong to, else the capture's only trial."""
-    from posetrak.db.run_names import detection_run_kind
+    from posetrak.db.run_names import detection_run_kind, dot_run_label
 
     counts = {r[0]: r[1] for r in conn.execute(
         "SELECT dr.id, COUNT(*) FROM detection_runs dr JOIN dot_assignment_proposals p"
@@ -187,7 +178,7 @@ def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, 
             + [x[0] for x in conn.execute("SELECT id FROM trials WHERE capture_id=?", (capture_id,))]), None)
         if trial is not None:
             n = counts.get(run_id, 0)
-            out.append((trial, run_id, n, _run_label(name, run_id, start, end, n)))
+            out.append((trial, run_id, n, dot_run_label(name, run_id, start, end, n)))
     return out
 
 

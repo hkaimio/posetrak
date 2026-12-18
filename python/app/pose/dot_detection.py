@@ -421,6 +421,7 @@ class CarryPanel(QWidget):
         self.counts = QLabel()
         self.rows = QLabel()
         self.rows.setTextFormat(Qt.RichText)
+        self.rows.setWordWrap(True)                 # the note on links that cannot open yet is a long line
         self.rows.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.rows.linkActivated.connect(self._open_row)
         self.scroll = QScrollArea()

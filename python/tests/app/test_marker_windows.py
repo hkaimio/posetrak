@@ -394,6 +394,11 @@ def test_the_dot_switch_makes_proposals_for_the_newest_dot_run(world, qapp, monk
     placements.write_set(conn, "person", "calibrate", base, _rows((0.1, 0.0, 0.0)), name="set")
     switch.refresh_runs()
     assert not switch.make_button.isHidden()
+    conn.execute("INSERT INTO trials (id, capture_id, name) VALUES ('trial', 'capture', 'moves')")
+    conn.execute("UPDATE detection_runs SET time_end_s=160.0 WHERE id='dots-part'")
+    switch.refresh_runs()
+    assert switch.run_box.itemText(0) == "Dots 1 · 150–160 s · no proposals yet"     # named as in the tree
+    assert not switch.show_dots(True) and switch.notice.text() == "Dots 1 has no proposals yet: Make dot proposals"
     seen = []
     monkeypatch.setattr(proposals, "propose_from_sets", lambda conn_, *a, **k: seen.append(a))
     switch.make_button.click()

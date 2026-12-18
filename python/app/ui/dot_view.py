@@ -152,38 +152,62 @@ def warm_clock(data: ReviewData, progress=None) -> None:
         progress(len(cams), len(cams))
 
 
-def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, int]]:
-    """(trial id, detection run id, proposals) of the runs of a capture that have dot proposals, the
-    newest first; the trial is the run's, else the one the run's decisions or ranges belong to, else the
-    capture's only trial."""
+def _run_label(name: str | None, run_id: str, start: float | None, end: float | None, proposals: int) -> str:
+    """The run box's text of a dot run: its name as the tree shows it, its range and its proposals."""
+    parts = [name or f"detection run {run_id[:8]}"]
+    if start is not None and end is not None:
+        parts.append(f"{start:.0f}\u2013{end:.0f} s")
+    parts.append(f"{proposals} proposals" if proposals else "no proposals yet")
+    return " \u00b7 ".join(parts)
+
+
+def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, int, str]]:
+    """(trial id, detection run id, proposals, label) of the dot runs of a capture: those with proposals first,
+    newest proposals first, then the complete dot runs without proposals, newest first. The trial is the run's,
+    else the one the run's decisions or ranges belong to, else the capture's only trial."""
+    from posetrak.db.run_names import detection_run_kind
+
+    counts = {r[0]: r[1] for r in conn.execute(
+        "SELECT dr.id, COUNT(*) FROM detection_runs dr JOIN dot_assignment_proposals p"
+        " ON p.detection_run_id=dr.id WHERE dr.shot_id=? GROUP BY dr.id ORDER BY MAX(p.created_at) DESC",
+        (capture_id,))}
+    order = list(counts) + [r[0] for r in conn.execute(
+        "SELECT id, detector_type, config_json FROM detection_runs WHERE shot_id=? AND status='complete'"
+        " AND detector_type='aruco' ORDER BY created_at DESC", (capture_id,))
+        if r[0] not in counts and detection_run_kind(r[1], r[2]) == "Dots"]
     out = []
-    for r in conn.execute(
-            "SELECT dr.id, dr.trial_id, COUNT(*) FROM detection_runs dr JOIN dot_assignment_proposals p"
-            " ON p.detection_run_id=dr.id WHERE dr.shot_id=? GROUP BY dr.id ORDER BY MAX(p.created_at) DESC",
-            (capture_id,)):
-        trial = r[1] or next(iter(
+    for run_id in order:
+        name, own_trial, start, end = conn.execute(
+            "SELECT name, trial_id, time_start_s, time_end_s FROM detection_runs WHERE id=?", (run_id,)).fetchone()
+        trial = own_trial or next(iter(
             [x[0] for x in conn.execute("SELECT DISTINCT trial_id FROM dot_assignment_edits WHERE detection_run_id=?",
-                                        (r[0],))]
+                                        (run_id,))]
             + [x[0] for x in conn.execute("SELECT DISTINCT trial_id FROM dot_review_ranges WHERE detection_run_id=?",
-                                          (r[0],))]
+                                          (run_id,))]
             + [x[0] for x in conn.execute("SELECT id FROM trials WHERE capture_id=?", (capture_id,))]), None)
         if trial is not None:
-            out.append((trial, r[0], r[2]))
+            n = counts.get(run_id, 0)
+            out.append((trial, run_id, n, _run_label(name, run_id, start, end, n)))
     return out
 
 
-def proposal_inputs(conn: sqlite3.Connection, capture_id: str) -> tuple[dict | None, str]:
-    """What proposals for the newest dot run of a capture would be made from: the arguments of
-    ``propose_from_sets``, or None with the reason. Both are empty where there is nothing to make."""
+def proposal_inputs(conn: sqlite3.Connection, capture_id: str, run_id: str | None = None,
+                    subjects: set[str] | None = None) -> tuple[dict | None, str]:
+    """What proposals for a dot run of a capture (by default its newest) would be made from: the arguments of
+    ``propose_from_sets``, or None with the reason. Both are empty where there is nothing to make: the run has
+    proposals already, or has no dots. Each subject of the capture (of *subjects* where given) takes its newest
+    placement set and the tracking run that covers most of the dots' time."""
     from app.ui.marker_windows import _intersect, subjects_of
     from posetrak.markers import coverage, placements
 
-    dots = next(iter(coverage.dot_candidates(conn, capture_id)), None)
+    dots = next(iter(c for c in coverage.dot_candidates(conn, capture_id) if run_id in (None, c.id)), None)
     if dots is None or not dots.spans or conn.execute(
             "SELECT 1 FROM dot_assignment_proposals WHERE detection_run_id=? LIMIT 1", (dots.id,)).fetchone():
         return None, ""
     spans, sets, poses = dots.spans, [], []
     for subject, _name, _kind in subjects_of(conn, capture_id):
+        if subjects is not None and subject not in subjects:
+            continue
         set_id = placements.newest_set(conn, subject)
         candidates = coverage.pose_candidates(conn, capture_id, subject, dots.sync_id) if set_id else []
         if not candidates:
@@ -551,6 +575,7 @@ class CameraPane(QWidget):
     def __init__(self, data: ReviewData, service: FrameService, aids: DotAids, camera: str) -> None:
         super().__init__()
         self.data, self.service, self.aids, self.camera = data, service, aids, camera
+        self.setFocusPolicy(Qt.ClickFocus)          # the review's keys (Z among them) are the view's shortcuts
         self.t, self.selection, self.meeting = 0.0, None, {}
         self.focused, self.follow, self.keep, self.playing = False, False, None, False
         self.sheet: DopeSheet | None = None                 # says what the tracking run shown gave each dot
@@ -668,6 +693,21 @@ class CameraPane(QWidget):
         if outline is not None and outline[0] < 26:
             where, slot = outline[1], outline[2]
         return cx + (where.x() - self.width() / 2) / scale, cy + (where.y() - self.height() / 2) / scale, slot
+
+    def take_keys(self) -> None:
+        """Take the keyboard focus unless it is in the dot view already (the dope sheet keeps it, and with it its
+        own keys; the view's shortcuts work from any of its widgets)."""
+        view = self.parentWidget()
+        while view is not None and not isinstance(view, DotView):
+            view = view.parentWidget()
+        held = QApplication.focusWidget()
+        if view is None or held is None or not (held is view or view.isAncestorOf(held)):
+            self.setFocus(Qt.MouseFocusReason)
+
+    def enterEvent(self, e) -> None:
+        super().enterEvent(e)
+        if self.focused:
+            self.take_keys()
 
     def leaveEvent(self, _e) -> None:
         self._cursor = None
@@ -2484,7 +2524,8 @@ class DotView(QWidget):
 class DotSwitch(QWidget):
     """Host of the dot view in a person or object view: a switch "Person tracks | Dots" above the
     host's own widget. The dot view is made when first shown; where the capture has no dot proposals
-    the switch says so instead."""
+    the switch says so instead. The run box lists the capture's dot runs by name, range and proposals;
+    choosing one without proposals offers "Make dot proposals" for it."""
 
     time_changed = Signal(float)         # the dot view's playhead, for the host's panels that follow time
 
@@ -2493,9 +2534,10 @@ class DotSwitch(QWidget):
         super().__init__(parent)
         self.conn, self.own, self.capture_id = conn, own, capture_id
         self.view: DotView | None = None
-        self.runs: list[tuple[str, str, int]] = []
+        self.runs: list[tuple[str, str, int, str]] = []
         self._inputs: dict | None = None
         self._job = None
+        self._made_run: str | None = None           # detection run the proposals being made are for
         self.own_button, self.dots_button = QPushButton(own_title), QPushButton("Dots")
         for b in (self.own_button, self.dots_button):
             b.setCheckable(True)
@@ -2531,40 +2573,55 @@ class DotSwitch(QWidget):
         self.make_button.clicked.connect(self.make_proposals)
         self.refresh_runs()
 
+    def _chosen(self) -> tuple[str, str, int, str] | None:
+        """The run chosen in the run box: (trial id, detection run id, proposals, label)."""
+        data = self.run_box.currentData()
+        return next((r for r in self.runs if (r[0], r[1]) == data), None)
+
     def refresh_runs(self) -> None:
-        """Read which runs have proposals, and whether the newest dot run can be given some."""
+        """Read the dot runs and their proposals, and whether the chosen run (where it has no proposals), else the
+        newest dot run, can be given some."""
         runs = dot_runs(self.conn, self.capture_id)
         if runs != self.runs:
             current = self.run_box.currentData()
             self.runs = runs
             self.run_box.blockSignals(True)
             self.run_box.clear()
-            for trial, run, n in runs:
-                self.run_box.addItem(f"detection run {run[:8]} · {n} proposals", (trial, run))
+            for trial, run, _n, label in runs:
+                self.run_box.addItem(label, (trial, run))
             if current is not None:
                 self.run_box.setCurrentIndex(max(0, self.run_box.findData(current)))
             self.run_box.blockSignals(False)
         self.run_box.setVisible(len(runs) > 1)
+        chosen = self._chosen()
+        target = chosen[1] if chosen is not None and not chosen[2] else None
         busy = self._job is not None
-        self._inputs, why = (None, "") if self.conn is None else proposal_inputs(self.conn, self.capture_id)
+        self._inputs, why = (None, "") if self.conn is None else proposal_inputs(self.conn, self.capture_id, target)
         self.make_button.setVisible(self._inputs is not None)
         self.make_button.setEnabled(not busy)
-        self.dots_button.setEnabled(bool(runs))
-        self.dots_button.setToolTip("" if runs else "This capture has no dot proposals"
-                                    + (f": {why}" if why else ""))
+        with_proposals = any(n for _t, _r, n, _l in runs)
+        self.dots_button.setEnabled(with_proposals and (chosen is None or bool(chosen[2])))
+        if not with_proposals:
+            self.dots_button.setToolTip("This capture has no dot proposals" + (f": {why}" if why else ""))
+        elif chosen is not None and not chosen[2]:
+            self.dots_button.setToolTip(f"{chosen[3]}: make its proposals first" + (f" ({why})" if why else ""))
+        else:
+            self.dots_button.setToolTip("")
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.refresh_runs()             # proposals or a calibration may have been made meanwhile
 
     def make_proposals(self) -> None:
-        """Propose the slots of the newest dot run on a worker thread, then open the dot view on it."""
+        """Propose the slots of the chosen dot run (where it has none, else of the newest) on a worker thread, then
+        open the dot view on it."""
         from app.ui.marker_windows import JobThread, session_path_of
         from posetrak.markers.proposals import propose_from_sets
 
         if self._inputs is None or self._job is not None:
             return
         args = dict(self._inputs)
+        self._made_run = args["detection_run"]
 
         def job(conn, _progress, _cancelled):
             propose_from_sets(conn, args.pop("set_ids"), args.pop("detection_run"), args.pop("pose_runs"),
@@ -2586,7 +2643,10 @@ class DotSwitch(QWidget):
         self.progress.hide()
         self.notice.hide()
         self.refresh_runs()
-        self.run_box.setCurrentIndex(0)             # the newest proposals
+        made = next(((t, r) for t, r, _n, _l in self.runs if r == self._made_run), None)
+        self.run_box.setCurrentIndex(max(0, self.run_box.findData(made)))     # the run just given proposals
+        if self.view is not None and self.view.data.detection_run_id != self._made_run:
+            self._run_changed()
         self.show_dots(True)
 
     def _proposals_failed(self, message: str) -> None:
@@ -2604,11 +2664,15 @@ class DotSwitch(QWidget):
                 and not self.view.confirm_close():
             on = True
         if self.view is not None:
-            self.view.showing.setVisible(on)
+            if on:
+                self.view.showing_box.fill()        # a tracking run or truth set may have been made meanwhile
+            self.view.showing.setVisible(on and self.view.showing_box.count() > 1)     # hidden with one choice
         self._carry_time(on)
         self.stack.setCurrentWidget(self.view if on else self.own)
         self.own_button.setChecked(not on)
         self.dots_button.setChecked(on)
+        if on:
+            self.view.frame.panes[self.view.camera].setFocus(Qt.OtherFocusReason)    # keys work without a click
         return on
 
     def _show_preparing(self, done: int, total: int) -> None:
@@ -2633,6 +2697,12 @@ class DotSwitch(QWidget):
                 self.view.time_changed.emit(self.view.sheet.playhead)
 
     def _make(self) -> bool:
+        chosen = self._chosen()
+        if chosen is not None and not chosen[2]:
+            self.notice.setText(f"{chosen[3].split(' · ')[0]} has no proposals yet"
+                                + (": Make dot proposals" if self._inputs is not None else ""))
+            self.notice.show()
+            return False
         trial, run = self.run_box.currentData()
         try:
             data = data_for(self.conn, trial, run)
@@ -2650,7 +2720,13 @@ class DotSwitch(QWidget):
         return True
 
     def _run_changed(self) -> None:
+        self.refresh_runs()                         # what Make dot proposals and Dots act on
         if self.view is None:
+            chosen = self._chosen()
+            if chosen is not None and not chosen[2]:
+                self._make()                        # says the run has no proposals yet
+            else:
+                self.notice.hide()
             return
         showing = self.stack.currentWidget() is self.view
         if not self.view.confirm_close():

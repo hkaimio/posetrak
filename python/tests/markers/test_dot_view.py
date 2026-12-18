@@ -180,6 +180,48 @@ def test_zoom_and_pan_in_a_camera_are_kept_while_time_changes_and_z_returns_to_t
     assert pane.view is None
 
 
+def test_the_large_camera_takes_the_keys_when_the_pointer_enters_but_not_from_the_dope_sheet(app, monkeypatch):  # noqa: F811
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
+
+    monkeypatch.setattr(dot_view, "FrameService", Frames)
+    host = QWidget()                                    # a window with another widget that has the keys, as the tree
+    other = QLineEdit(host)
+    view = dot_view.DotView(Data())
+    lay = QVBoxLayout(host)
+    lay.addWidget(other)
+    lay.addWidget(view)
+    host.resize(1500, 950)
+    host.show()
+    host.activateWindow()
+    QTest.qWaitForWindowActive(host)
+    heard = []
+    for shortcut in view.shortcuts:
+        shortcut.activated.connect(lambda k=shortcut.key().toString(): heard.append(k))
+    try:
+        _wait_refit(view)
+        pane, small = view.frame.panes[view.camera], next(p for c, p in view.frame.panes.items() if c != view.camera)
+        pane.set_view(900.0, 500.0, 300.0)
+        other.setFocus()
+        QApplication.sendEvent(small, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+        assert QApplication.focusWidget() is other         # a small camera does not take the keys
+        QApplication.sendEvent(pane, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+        assert QApplication.focusWidget() is pane
+        QTest.keyClick(pane, Qt.Key_Z)                      # Z without a click first
+        assert pane.view is None and heard == ["Z"]
+        view.sheet.setFocus()
+        QApplication.sendEvent(pane, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+        assert QApplication.focusWidget() is view.sheet     # the dope sheet keeps the keys
+        for key, modifier in ((Qt.Key_A, Qt.NoModifier), (Qt.Key_O, Qt.NoModifier), (Qt.Key_Delete, Qt.NoModifier),
+                              (Qt.Key_Z, Qt.ControlModifier)):
+            QTest.keyClick(view.sheet, key, modifier)
+        assert heard == ["Z", "A", "O", "Del", "Ctrl+Z"]
+    finally:
+        view.confirm_close = lambda: True
+        view.shutdown()
+        host.close()
+
+
 def test_follow_selection_is_a_toggle_and_zoom_is_not_lost_without_it(view):
     _wait_refit(view)
     t = view.data.tracklets[view.camera][1]
@@ -481,7 +523,7 @@ def test_the_shared_zoom_keeps_the_anchor_in_place_and_stays_inside_the_limits()
 def test_the_host_follows_the_dot_view_playhead_and_the_dot_view_starts_where_the_host_was(app, monkeypatch):  # noqa: F811
     from PySide6.QtWidgets import QWidget
     monkeypatch.setattr(dot_view, "FrameService", Frames)
-    monkeypatch.setattr(dot_view, "dot_runs", lambda *_: [("t", "d", 1)])
+    monkeypatch.setattr(dot_view, "dot_runs", lambda *_: [("t", "d", 1, "Dots 1 · 0–10 s · 1 proposals")])
     monkeypatch.setattr(dot_view, "data_for", lambda *_: Data())
 
     class Own(QWidget):

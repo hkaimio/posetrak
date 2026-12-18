@@ -70,6 +70,12 @@ def build_driver(
         if not cam.gopro_serial:
             raise ConfigError(f"camera {cam.label!r} is not linked to a camera; run `posetrak-capture pair {cam.label}`")
         return GoProBleDriver(cam.label, cam.gopro_serial)
+    if cam.method == "insta360_ble":
+        from pipeline.capture.insta360_remote_driver import Insta360RemoteDriver
+
+        if not cam.serial_port:
+            raise ConfigError(f"camera {cam.label!r}: give serial_port, the port of the board acting as its remote")
+        return Insta360RemoteDriver(cam.label, cam.serial_port)
     raise ConfigError(f"camera {cam.label!r}: the {cam.method} driver is not available")
 
 

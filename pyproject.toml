@@ -99,6 +99,7 @@ capture = [
     "httpx>=0.27",
     "open-gopro>=0.22",
     "bleak>=0.22",
+    "pyserial>=3.5",
     "qrcode>=7.4",
     "zeroconf>=0.132",
 ]

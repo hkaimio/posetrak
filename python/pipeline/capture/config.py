@@ -32,6 +32,11 @@ arm time, the WLANs the cameras may be on, and the cameras themselves::
     [[camera]]
     label = "gopro-13_01"             # camera_instances.label; how it is controlled
                                       # comes from the registry (`provision` links it)
+
+    [[camera]]
+    label = "insta_ace2_pro"
+    method = "insta360_ble"           # through a board acting as the camera's remote
+    serial_port = "COM5"
 """
 
 from __future__ import annotations
@@ -49,7 +54,7 @@ DEFAULT_CONFIG_DIR: Final[Path] = Path.home() / ".posetrak" / "capture"
 DEFAULT_PORT: Final[int] = 8765
 
 DISCOVERY_METHODS: Final[tuple[str, ...]] = ("dhcp_reservation", "mdns", "ble_reported")
-CAMERA_METHODS: Final[tuple[str, ...]] = ("gopro_cohn", "gopro_ble", "manual")
+CAMERA_METHODS: Final[tuple[str, ...]] = ("gopro_cohn", "gopro_ble", "insta360_ble", "manual")
 
 
 class ConfigError(ValueError):
@@ -108,6 +113,8 @@ class CameraConfig:
     method: str | None = None
     #: device identity of a COHN camera; None takes it from the registry
     gopro_serial: str | None = None
+    #: serial port of the board that acts as the camera's remote (``insta360_ble``)
+    serial_port: str | None = None
 
 
 @dataclass(frozen=True)
@@ -250,6 +257,7 @@ def parse_config(data: dict[str, Any]) -> CaptureConfig:
             label=str(_require(c, "label", where)),
             method=method,
             gopro_serial=c.get("gopro_serial"),
+            serial_port=c.get("serial_port"),
         )
         cameras.append(cam)
     _check_unique([c.label for c in cameras], "camera label")

@@ -28,7 +28,7 @@ def test_the_phase_follows_the_tracker_output_and_turns_busy_without_steps(qapp)
 
 
 def test_a_long_name_keeps_its_end_and_shows_whole_on_hover(qapp):
-    name = "capture-027 body (S266 offsets) + dot slots (Harri markers)"
+    name = "first capture body (refitted offsets) + dot slots (marker set A)"
     combo = _ElidedComboBox()
     combo.addItem("short", "a")
     combo.addItem(name, "b")

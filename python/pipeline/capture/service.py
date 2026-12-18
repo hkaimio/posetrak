@@ -199,7 +199,7 @@ class CaptureController:
         wand_workers: int = 3,
         wand_resource_cap: int | None = None,
         checklist: list[ChecklistItem] | None = None,
-        command_timeout_s: float = 5.0,
+        command_timeout_s: float = 10.0,
         arm_timeout_s: float = 30.0,
         bus: EventBus | None = None,
         clock: Callable[[], str] = utc_now_iso,

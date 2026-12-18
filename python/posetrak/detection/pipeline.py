@@ -162,6 +162,22 @@ class DetectionLoop:
                 continue
         return False
 
+    def _get(self, q: queue.Queue) -> Any:
+        """Get with a periodic look at the stop event.
+
+        Args:
+            q: The queue to read.
+
+        Returns:
+            The next item, or None if the loop is stopping.
+        """
+        while not self._halted():
+            try:
+                return q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+        return None
+
     def _put_end(self, q: queue.Queue, consumer: threading.Thread | None) -> None:
         """Put an end marker even while stopping: the consumer of *q* keeps draining it until it has them all.
 
@@ -209,6 +225,9 @@ class DetectionLoop:
         depend on its batch size and on the other inputs in it: a crop's keypoints differ by a fraction of a pixel
         (and, at an ambiguous heatmap peak, jump) with another batch composition, and a run must repeat exactly.
         Decoding is several times faster than inference, so waiting for a given camera costs nothing.
+        Each camera's reader must deliver frames while the other cameras' readers wait on their full queues: readers
+        that take turns would leave the gather waiting for a camera that cannot start. Once the loop is stopping
+        the gather stops waiting.
 
         Args:
             decoded: The decoders' queues, in camera order.
@@ -220,7 +239,9 @@ class DetectionLoop:
             while live:
                 for q in list(live):
                     with st.stage("wait/gather"):
-                        item = q.get()
+                        item = self._get(q)
+                    if item is None:            # stopping: a camera it waits for may never deliver
+                        return
                     if isinstance(item, _Done):
                         live.remove(q)
                         continue
@@ -647,7 +668,10 @@ class DetectionPipeline:
 
         def read(path, first, end):
             source, index, ordinals = sources[path]
-            with closing(source.selected(index, ordinals)) as frames:
+            # One reader per camera runs at the same time on its own thread. A reader that owns OpenCV's pool holds
+            # a process-wide lock for its whole read, which would let one camera decode at a time; the loop gathers
+            # its batches one frame per camera, so it would wait forever for a camera that cannot start.
+            with closing(source.selected(index, ordinals, own_opencv_pool=False)) as frames:
                 for frame in frames:
                     yield frame.reference.ordinal, frame.image.bgr()
         return read

@@ -97,6 +97,7 @@ from posetrak.tracker.subjects import (
     independence_warnings,
     joint_problem,
     pin_segmentation,
+    sequence_dot_runs,
     subject_spec,
 )
 
@@ -1691,6 +1692,7 @@ class RunTrackerWidget(QWidget):
         # Set while the included people's sequences run on a time map.
         self._plan: PolicyRunPlan | None = None
         self._dot_skeletons: dict[str, bool] = {}       # skeleton id -> whether it has dot slots
+        self._sequence_dots: dict[str, bool] = {}       # sequence id -> whether it holds dots
         self._independence: dict[tuple, list[str]] = {}  # warnings of the decisions a subject follows
         # (sequence id, its tracking run ids before the run) of the run in progress.
         self._runs_before: list[tuple[str, set[str]]] = []
@@ -2288,6 +2290,8 @@ class RunTrackerWidget(QWidget):
                 source = f"the skeleton of placement set {placements.currentText().strip()}"
             elif combo.currentData() != preselected:
                 source = "skeleton chosen here"
+            if self._row_dots_ignored(row):
+                source += "; it has no dot slots, so the tracker will not use the dots of this sequence"
             notes.append(f"{name}: {source}")
         self._skeleton_source_label.setText("\n".join(notes))
         self._skeleton_source_label.setVisible(bool(notes))
@@ -2560,6 +2564,22 @@ class RunTrackerWidget(QWidget):
             except (ValueError, TypeError, yaml.YAMLError):
                 self._dot_skeletons[skeleton] = False
         return self._dot_skeletons[skeleton]
+
+    def _row_dots_ignored(self, row: int) -> bool:
+        """Whether the row's sequence holds dots that its skeleton, having no dot slots, leaves unused.
+
+        Args:
+            row: The row of the people table.
+
+        Returns:
+            True when the sequence has dots and neither the skeleton nor a placement set gives it dot slots.
+        """
+        data = self._row_detection_run_data(row)
+        if data is None or self._row_skeleton_id(row) is None or self._row_has_dots(row):
+            return False
+        if data[0] not in self._sequence_dots:
+            self._sequence_dots[data[0]] = bool(sequence_dot_runs(self._conn, data[0]))
+        return self._sequence_dots[data[0]]
 
     def _run_range(self) -> tuple[float | None, float | None]:
         """The time range typed for the run; None where the field is empty."""

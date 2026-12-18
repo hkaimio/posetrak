@@ -8,7 +8,6 @@ own database connection. The service stores a candidate configuration; it never
 selects one for the capture.
 """
 
-from datetime import datetime
 from pathlib import Path
 
 import psutil
@@ -276,9 +275,7 @@ class CreateWandSyncDialog(QDialog):
         self._update()
 
     def _new_output(self):
-        self.output_edit.setText(str(
-            self._session_path.parent / f"{self._session_path.stem}.wand-analyses"
-            / f"{datetime.now():%Y%m%d-%H%M%S}"))
+        self.output_edit.setText(str(wand_demonstrator.default_output(self._session_path)))
 
     def _on_item_changed(self, item):
         if item.column() == 0:
@@ -345,12 +342,12 @@ class CreateWandSyncDialog(QDialog):
             self.status.setText("Give a new analysis directory.")
             return
         chosen = self.chosen_videos()
-        target, options = self._target
-        if self.windows_spin.value():
-            options = {**options, "validation_windows": self.windows_spin.value()}
         try:
-            inputs = wand_demonstrator.capture_inputs(self._capture_id, chosen, target, options)
-        except ValueError as error:
+            inputs = wand_demonstrator.default_inputs(
+                self._conn, self._capture_id, videos=chosen,
+                target_path=self.target_edit.text().strip(),
+                validation_windows=self.windows_spin.value() or None)
+        except (OSError, ValueError) as error:
             self.status.setText(str(error))
             return
         # The memory free now, not when the dialog last looked.

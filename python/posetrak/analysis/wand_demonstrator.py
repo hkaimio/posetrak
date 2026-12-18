@@ -3,6 +3,7 @@
 """Offline, explicitly addressed wand admission on disposable session copies."""
 
 from contextlib import contextmanager
+import datetime
 import json
 import math
 import os
@@ -157,6 +158,54 @@ def capture_inputs(capture_id, videos, target, options):
         videos=rows,
     )
     return request, sources
+
+
+def default_output(session_path, now=None):
+    """A new analysis directory beside the session: ``<stem>.wand-analyses/<YYYYmmdd-HHMMSS>``.
+
+    Args:
+        session_path: The session database.
+        now: The time to name it by; None for the current time.
+
+    Returns:
+        The directory's path; it is not created.
+    """
+    session_path = Path(session_path)
+    stamp = (now or datetime.datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return session_path.parent / f"{session_path.stem}.wand-analyses" / stamp
+
+
+def default_inputs(session, capture_id, *, videos=None, target_path=None, validation_windows=None):
+    """``analyze``'s request and sources as the "Create wand sync" dialog makes them.
+
+    Args:
+        session: The session database.
+        capture_id: The capture.
+        videos: The ``WandVideo`` objects to analyze; None for every video of the
+            capture that :func:`source_problems` finds complete.
+        target_path: The wand target or decode request file; None for the bundled
+            target ``posetrak.data.wand.TARGET_PATH``.
+        validation_windows: Held-out check windows per camera; None for
+            :func:`check_windows` of the files, unless the target file sets them.
+
+    Returns:
+        (request, sources), as :func:`capture_inputs` gives them.
+
+    Raises:
+        ValueError: If no video is complete, or as :func:`capture_inputs`.
+        OSError: If the target file cannot be read.
+    """
+    from posetrak.data.wand import TARGET_PATH
+    from posetrak.db.wand_analysis import list_wand_videos
+
+    if videos is None:
+        videos = [v for v in list_wand_videos(session, capture_id) if not source_problems(v)]
+    if not videos:
+        raise ValueError(f"Capture {capture_id} has no video ready for a wand analysis")
+    target, options = read_target(target_path or TARGET_PATH)
+    if validation_windows:
+        options = {**options, "validation_windows": validation_windows}
+    return capture_inputs(capture_id, videos, target, options)
 
 
 def write_json(path, value):

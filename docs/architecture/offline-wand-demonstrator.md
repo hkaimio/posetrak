@@ -32,6 +32,17 @@ posetrak --json wand analyze --database /scratch/session.db --capture-id CAPTURE
   --workers 3 --resource-cap 24
 ```
 
+Without `--request`, `--sources` and `--bundle` the command builds them as the "Create wand sync"
+dialog does by default (`wand_demonstrator.default_inputs`, which the dialog also calls): every
+video of the capture with a camera mode, lens, absolute file path and recorded hash, the bundled
+wand target, automatic check windows. It first hashes any video of the capture without a recorded
+hash. `--target` and `--check-windows` replace the target and the window count; `--output` defaults
+to a new `<session>.wand-analyses/<time>` directory beside the session.
+
+```sh
+posetrak wand analyze --database /scratch/session.db --capture-id CAPTURE
+```
+
 Request and source JSON use the existing capture-wide native adapter contracts, described in
 [Reusable wand integration](../roadmap/features/wand-analysis-contract.md).
 The request specifies the measured target and decode profile plus native camera models and video

@@ -20,7 +20,7 @@ from app.ui.numeric_input import DecimalSpinBox
 from posetrak.db.capture_status import TimingKind, capture_status, positions_status
 from posetrak.db.db import _connect
 from posetrak.db.deletion import Kind
-from posetrak.db.run_names import detection_run_kind
+from posetrak.db.run_names import detection_run_kind, tracking_run_names
 from posetrak.db.run_status import display_status
 from posetrak.db.seg_revisions import (
     FrameIdentity,
@@ -1912,13 +1912,16 @@ class TrialPanel(QWidget):
             (self._trial_id,),
         ).fetchall()
 
+        # A run belongs to the trial by its own trial_id or, as in the session tree, by the trial of the
+        # detection run its sequence came from: runs made before the tracker runner recorded trial_id have none.
         tracking_runs = self._conn.execute(
             "SELECT tr.id, tr.name, COALESCE(sp.person_name, 'Unnamed') AS person_name, "
             "       tr.ran_at "
             "FROM tracking_runs tr "
             "LEFT JOIN pose_observation_sequences pos ON pos.id = tr.observation_sequence_id "
+            "LEFT JOIN detection_runs dr ON dr.id = pos.detection_run_id "
             "LEFT JOIN sequence_persons sp ON sp.sequence_id = pos.id "
-            "WHERE tr.trial_id = ? "
+            "WHERE tr.trial_id = ?1 OR (tr.trial_id IS NULL AND dr.trial_id = ?1) "
             "ORDER BY tr.ran_at DESC",
             (self._trial_id,),
         ).fetchall()
@@ -2067,12 +2070,10 @@ class TrialPanel(QWidget):
             self._trk_list = QListWidget()
             self._trk_list.setMaximumHeight(140)
             self._trk_list.setAlternatingRowColors(True)
+            names = tracking_run_names(self._conn, [r["id"] for r in tracking_runs])
             for r in tracking_runs:
-                label = (
-                    f"{r['name'] + '  ' if r['name'] else ''}{r['person_name']}"
-                    f"  {_fmt_ts(r['ran_at'])}  ·{r['id'][:8]}·"
-                )
-                item = QListWidgetItem(label)
+                item = QListWidgetItem(f"{names[r['id']]}  {r['person_name']}  {_fmt_ts(r['ran_at'])}")
+                item.setToolTip(r["id"])
                 item.setData(Qt.ItemDataRole.UserRole, r["id"])
                 self._trk_list.addItem(item)
             self._trk_list.itemDoubleClicked.connect(

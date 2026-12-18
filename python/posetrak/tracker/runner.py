@@ -217,6 +217,27 @@ def _record_unversioned_binary(binary: Path, session_path: Path, run_ids: Sequen
                          [(note, run_id) for run_id in ids])
 
 
+def _record_trial(session_path: Path, run_ids: Sequence[str | None]) -> None:
+    """Set ``tracking_runs.trial_id`` of new runs to the trial of the detection run behind their sequence.
+
+    The tracker binary does not know the trial; a sequence from a detection run outside a trial leaves it NULL.
+
+    Args:
+        session_path: The session database the runs were written to.
+        run_ids: ``tracking_runs.id`` of the runs; None entries are skipped.
+    """
+    ids = [run_id for run_id in run_ids if run_id]
+    if not ids or not session_path.is_file():
+        return
+    with closing(sqlite3.connect(session_path, timeout=30)) as conn, conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'detection_runs'").fetchone():
+            return  # not a full session
+        conn.executemany(
+            "UPDATE tracking_runs SET trial_id = (SELECT dr.trial_id FROM pose_observation_sequences pos"
+            " JOIN detection_runs dr ON dr.id = pos.detection_run_id WHERE pos.id = observation_sequence_id)"
+            " WHERE id = ? AND trial_id IS NULL", [(run_id,) for run_id in ids])
+
+
 def binary_build_type(binary: Path) -> tuple[str, str] | None:
     """(meson buildtype, optimization level) of the build directory holding *binary*, or None
     when no meson information is found above it (an installed or copied binary)."""
@@ -477,6 +498,7 @@ def run_tracker(
                 record_dot_inputs(session_path, created.pop(), person_id, dot)
 
     _record_unversioned_binary(binary, session_path, [run_id])
+    _record_trial(session_path, [run_id])
     return TrackerResult(exit_code=proc.returncode, run_id=run_id)
 
 
@@ -666,4 +688,5 @@ def run_multi_person_tracker(
                     record_dot_inputs(session_path, created.pop(), p.person_id, p.dot)
 
     _record_unversioned_binary(binary, session_path, run_ids)
+    _record_trial(session_path, run_ids)
     return MultiPersonResult(exit_code=proc.returncode, run_ids=run_ids)

@@ -302,3 +302,11 @@ Manual timing is still available. The following do **not** work on a capture wit
   `camera-mode set`).
 - `posetrak video index` stores a verified frame list of video files.
 - `posetrak-capture` controls cameras during capture (install with `uv sync --group capture`).
+  - A Hero11 is started and stopped over Bluetooth (`posetrak-capture pair LABEL` links it); its
+    videos are copied by hand. An Insta360 Ace Pro 2 is started and stopped through an ESP32 board
+    on USB that acts as its remote (`method = "insta360_ble"` and `serial_port` in the camera's
+    configuration).
+  - A capture can be given a name and comments in the web UI. A capture whose copy stopped halfway
+    is listed as missing videos, also after a restart, and "Copy the missing videos" finishes it.
+    `delete_after_offload` deletes each recording from its camera once its copy has been checked
+    and registered.

@@ -176,6 +176,8 @@ class CaptureController:
         Replaces the registration of copied videos, for simulated cameras.
     checklist:
         Items the operator must tick before the controller reports ready.
+    wake_timeout_s:
+        How long arming waits for a camera that is connected only when needed to come up.
     command_timeout_s:
         How long a start or stop may take on one camera before it counts as
         unconfirmed.
@@ -201,6 +203,7 @@ class CaptureController:
         checklist: list[ChecklistItem] | None = None,
         command_timeout_s: float = 10.0,
         arm_timeout_s: float = 30.0,
+        wake_timeout_s: float = 75.0,
         bus: EventBus | None = None,
         clock: Callable[[], str] = utc_now_iso,
     ) -> None:
@@ -220,6 +223,7 @@ class CaptureController:
         self._mode_ticks: dict[str, str] = {}
         self._timeout = command_timeout_s
         self._arm_timeout = arm_timeout_s
+        self._wake_timeout = wake_timeout_s
         self.bus = bus or EventBus()
         self._clock = clock
         self.phase = CapturePhase.IDLE
@@ -271,6 +275,8 @@ class CaptureController:
             cam.driver.on_status(self._on_driver_status)
 
         async def one(cam: _Camera) -> None:
+            if cam.driver.link_on_demand:
+                return  # connected when a capture is armed
             try:
                 await asyncio.wait_for(cam.driver.connect(), self._arm_timeout)
             except Exception as exc:  # noqa: BLE001
@@ -300,13 +306,13 @@ class CaptureController:
     async def set_enabled(self, label: str, enabled: bool) -> None:
         """Include or exclude a camera from the next capture.
 
-        A camera whose link keeps it awake is disconnected while it is excluded.
+        A camera that is connected only when needed is disconnected when it is excluded.
         """
         if self.phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING):
             raise CaptureStateError("cameras cannot be added or removed during a capture")
         cam = self._cameras[label]
-        if cam.enabled != enabled and cam.driver.releases_link_when_excluded:
-            await (cam.driver.connect() if enabled else cam.driver.close())
+        if not enabled and cam.driver.link_on_demand:
+            await self._sleep(cam)
         cam.enabled = enabled
         self.bus.publish("camera", **self._camera_view(self._cameras[label]))
 
@@ -389,6 +395,8 @@ class CaptureController:
                 c.state == DeviceState.ARMED for c in cams
             )
             self._set_phase(CapturePhase.ARMED if ready else CapturePhase.IDLE)
+            if not ready:
+                await asyncio.gather(*(self._sleep(c) for c in cams))
             return ArmReport(ready, arm_results, problems, open_items)
         finally:
             self._busy = False
@@ -482,6 +490,8 @@ class CaptureController:
                 if cam.overridden and cam.state == DeviceState.RECORDING:
                     self._set_state(cam, DeviceState.STOPPED)
             self._set_phase(CapturePhase.STOPPED)
+            # a camera whose stop is not confirmed keeps its link, so that the stop can be repeated
+            await asyncio.gather(*(self._sleep(c) for c in participants if c.state == DeviceState.STOPPED))
             if self._offloader.auto:
                 self._start_offload()
             return CaptureReport(self.capture_id, outcomes)
@@ -692,10 +702,21 @@ class CaptureController:
     def _camera_settings(self, cam: _Camera) -> dict[str, Any]:
         return cam.mode.settings if cam.mode is not None else self._settings
 
+    async def _sleep(self, cam: _Camera) -> None:
+        """Close the link of a camera that is connected only when needed."""
+        if not cam.driver.link_on_demand:
+            return
+        try:
+            await asyncio.wait_for(cam.driver.sleep(), self._arm_timeout)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s: closing the link failed: %r", cam.label, exc)
+
     async def _arm_one(self, cam: _Camera) -> ArmResult:
         if cam.mode is not None and cam.mode.problem:
             return ArmResult(False, (cam.mode.problem,))
         try:
+            if cam.driver.link_on_demand:
+                await asyncio.wait_for(cam.driver.wake(), self._wake_timeout)
             return await asyncio.wait_for(cam.driver.arm(self._camera_settings(cam)), self._arm_timeout)
         except Exception as exc:  # noqa: BLE001
             return ArmResult(False, (f"arm failed: {exc!r}",))

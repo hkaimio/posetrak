@@ -163,9 +163,10 @@ class CameraDriver(ABC):
     #: ``"driver"``: :meth:`arm` applies the settings and reads them back. ``"manual"``: the
     #: camera cannot be configured remotely, the operator sets it by hand and confirms it.
     settings_control: str = "driver"
-    #: True when the link keeps the camera awake: excluding the camera from the captures then closes
-    #: the link, so that the camera can sleep and be charged, and including it opens it again.
-    releases_link_when_excluded: bool = False
+    #: True when an open link keeps the camera awake, or trying to open one wakes it. The link is then
+    #: closed while the camera is idle: it is opened by :meth:`wake` when a capture is armed and closed
+    #: by :meth:`sleep` when the capture is over, so that the camera can sleep and be charged.
+    link_on_demand: bool = False
 
     def __init__(self, label: str) -> None:
         self.label = label
@@ -260,6 +261,12 @@ class CameraDriver(ABC):
     @abstractmethod
     async def close(self) -> None:
         """Release the link and stop background work."""
+
+    async def wake(self) -> None:
+        """Open the link of a camera with ``link_on_demand`` and wait until it is up (or gives up)."""
+
+    async def sleep(self) -> None:
+        """Close the link of a camera with ``link_on_demand``; it may be opened again by :meth:`wake`."""
 
 
 class ManualDriver(CameraDriver):

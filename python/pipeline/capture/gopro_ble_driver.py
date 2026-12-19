@@ -118,11 +118,17 @@ class GoProBleDriver(CameraDriver):
         Longest wait for the answer to one request.
     confirm_timeout_s:
         How long start and stop wait for the camera to confirm.
+    wake_timeout_s:
+        How long :meth:`wake` waits for the link to come up.
+    open_timeout_s:
+        How long the library may try to find and connect to the camera in one attempt. The first
+        connection to a camera that has just been woken can take over 20 s; an attempt given up
+        earlier leaves a half-made link behind, and the next one fails to find the camera's services.
     """
 
     confidence = "confirmed"
     settings_control = "driver"
-    releases_link_when_excluded = True
+    link_on_demand = True
 
     def __init__(
         self,
@@ -136,6 +142,8 @@ class GoProBleDriver(CameraDriver):
         connect_wait_s: float = 8.0,
         answer_timeout_s: float = 5.0,
         confirm_timeout_s: float = 4.0,
+        wake_timeout_s: float = 70.0,
+        open_timeout_s: int = 45,
     ) -> None:
         super().__init__(label)
         self.serial = serial
@@ -146,6 +154,8 @@ class GoProBleDriver(CameraDriver):
         self._connect_wait = connect_wait_s
         self._answer_timeout = answer_timeout_s
         self._confirm_timeout = confirm_timeout_s
+        self._wake_timeout = wake_timeout_s
+        self._open_timeout = open_timeout_s
         self._camera: Any = None
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -168,6 +178,17 @@ class GoProBleDriver(CameraDriver):
         # Connecting can take longer than the caller is willing to wait; it goes on by itself.
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._first_attempt.wait(), self._connect_wait)
+
+    async def wake(self) -> None:
+        if self._task is None:
+            await self.connect()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._wake_timeout
+        while self._status.link != LinkState.UP and loop.time() < deadline:
+            await asyncio.sleep(0.1)
+
+    async def sleep(self) -> None:
+        await self.close()
 
     async def close(self) -> None:
         if self._task is not None:
@@ -217,7 +238,7 @@ class GoProBleDriver(CameraDriver):
     async def _open(self) -> None:
         camera = self._opener(self.serial)
         try:
-            await asyncio.wait_for(camera.open(timeout=15, retries=2), self._connect_timeout)
+            await asyncio.wait_for(camera.open(timeout=self._open_timeout, retries=2), self._connect_timeout)
         except BaseException:
             await self._release(camera)
             raise

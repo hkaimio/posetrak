@@ -171,21 +171,43 @@ def test_a_connection_that_fails_after_it_was_made_is_closed() -> None:
     assert camera.open_connections == 0
 
 
-def test_excluding_the_camera_releases_the_link_and_including_it_connects_again() -> None:
+def test_the_link_is_opened_by_waking_the_camera_and_closed_by_letting_it_sleep() -> None:
     camera = FakeCameraState()
 
-    async def body(driver):
-        await until(lambda: driver.status.link == LinkState.UP)
-        assert driver.releases_link_when_excluded
-        await driver.close()
+    async def go():
+        driver = make(camera)
+        assert driver.link_on_demand
+        await driver.wake()
+        assert driver.status.link == LinkState.UP and camera.open_connections == 1
+        await driver.wake()  # already awake
+        assert camera.connections == 1
+        await driver.sleep()
         assert camera.open_connections == 0 and driver.status.link == LinkState.DOWN
-        keep_alives = camera.keep_alives
+        keep_alives, attempts = camera.keep_alives, camera.attempts
         await asyncio.sleep(0.2)
-        assert camera.keep_alives == keep_alives
-        await driver.connect()
-        await until(lambda: driver.status.link == LinkState.UP)
+        assert camera.keep_alives == keep_alives and camera.attempts == attempts
+        await driver.wake()
+        assert driver.status.link == LinkState.UP
+        await driver.close()
 
-    run(camera, body)
+    asyncio.run(go())
+
+
+def test_waking_a_camera_that_is_away_gives_up_after_the_timeout() -> None:
+    camera = FakeCameraState()
+    camera.reachable = False
+
+    async def go():
+        driver = GoProBleDriver(
+            "gopro11", "2268", opener=camera.open, poll_interval_s=0.02, keep_alive_s=0.02,
+            connect_wait_s=0.1, wake_timeout_s=0.3,
+        )
+        await driver.wake()
+        link = driver.status.link
+        await driver.close()
+        return link
+
+    assert asyncio.run(go()) == LinkState.DOWN
 
 
 def test_connect_returns_although_the_camera_is_away() -> None:

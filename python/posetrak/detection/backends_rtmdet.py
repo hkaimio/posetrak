@@ -199,7 +199,24 @@ class YOLOXDetector:
         iou_thr: float = 0.3,
         tracker_config: str | None = None,   # kept for call-site parity with
         # the old YOLOv11Detector's kwarg; unused -- rtmlib has no tracker configs.
+        batched: bool = False,
     ) -> None:
+        """Load the model (downloaded by rtmlib on first use).
+
+        Args:
+            model_name: One of the known YOLOX models.
+            device: ``"cuda"`` or ``"cpu"``; chosen automatically when not given.
+            conf: The detection confidence recorded with the run's detections.
+            iou_thr: IoU at which the tracker continues a track.
+            tracker_config: Unused.
+            batched: Also load the model's batched copy (``batched_detectors``) for :attr:`batched`, so that the
+                box source makes one call per batch of frames. Off by default: in the detection loop its larger
+                calls slowed the hand pass's calls more than they saved (21.4 against 24.1 frames/s).
+
+        Raises:
+            ImportError: rtmlib is not installed.
+            ValueError: *model_name* is not known.
+        """
         if not _RTMLIB_AVAILABLE:
             raise ImportError(
                 "rtmlib is required for YOLOXDetector. "
@@ -227,6 +244,17 @@ class YOLOXDetector:
             checkpoint_url=url,
         )
         self._tracker = self.new_tracker()
+        self._batched = None
+        if batched:
+            from posetrak.detection.batched_detectors import batched_session_for
+
+            # With the suppression inside the graph rtmlib keeps the boxes scored above 0.3, whatever *conf* is.
+            self._batched = batched_session_for(self._model, min_score=0.3)
+
+    @property
+    def batched(self):
+        """The model's batched copy (a ``BatchedDetector``), or None when the model runs one frame per call."""
+        return self._batched
 
     @property
     def model(self):

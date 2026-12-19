@@ -80,9 +80,8 @@ class BoxSource(Protocol):
 class YoloxBoxSource:
     """A :class:`posetrak.detection.backends_rtmdet.YOLOXDetector` as a box source, one tracker per camera.
 
-    The model is exported with a fixed batch size of one, so the frames are not batched into one call; the image
-    is resized to the model input on the decode thread, and the model calls of all cameras are made by the single
-    inference thread.
+    The image is resized to the model input on the decode thread. The frames of a batch go to the model's batched
+    copy in one call when the detector has one (``YOLOXDetector.batched``), otherwise one call per frame.
     """
 
     def __init__(self, detector) -> None:
@@ -101,20 +100,33 @@ class YoloxBoxSource:
             return self._det.model.preprocess(image)
 
     def detect(self, works):
-        out = []
-        for work in works:
-            with st.stage("box_source"):
-                padded, ratio = work.prepared
-                outputs = self._det.model.inference(padded)[0]
-                boxes = self._det.model.postprocess(outputs, ratio)
-                out.append(self._trackers[work.cam.shot_video_id].update(boxes))
-        return out
+        """The persons of each frame of *works*, each camera's tracker updated in frame order.
+
+        Args:
+            works: Frames prepared by :meth:`prepare`.
+
+        Returns:
+            The detections of each frame.
+        """
+        batched = getattr(self._det, "batched", None)
+        with st.stage("box_source"):
+            if batched is not None:
+                found = batched([work.prepared[0] for work in works])
+                boxes = [dets[:, :4] / work.prepared[1] for dets, work in zip(found, works)]
+            else:
+                boxes = []
+                for work in works:
+                    padded, ratio = work.prepared
+                    boxes.append(self._det.model.postprocess(self._det.model.inference(padded)[0], ratio))
+            return [self._trackers[work.cam.shot_video_id].update(b) for work, b in zip(works, boxes)]
 
     def run_inputs(self) -> dict:
         return {}
 
     def options(self) -> dict:
-        return {"detector": self.name, "conf": self.conf, "iou_thr": self._det._iou_thr}
+        """The box source's options, as stored in ``detection_runs.config_json``."""
+        return {"detector": self.name, "conf": self.conf, "iou_thr": self._det._iou_thr,
+                "batched": getattr(self._det, "batched", None) is not None}
 
 
 # ---------------------------------------------------------------------------

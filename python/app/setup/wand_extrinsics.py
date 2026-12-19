@@ -81,13 +81,15 @@ def select_stationary_stop_intersections(
     provisional_guard_s: float = 0.015,
     minimum_run_s: float = 0.10,
     minimum_cameras: int = 3,
-    accepted_support_kinds: Sequence[SupportKind | str] = tuple(SupportKind),
+    accepted_support_kinds: Sequence[SupportKind | str] = (
+        SupportKind.OBSERVED, SupportKind.PREDICTED, SupportKind.UNQUALIFIED),
 ) -> StopSelection:
     """Intersect stationary runs and select nearest native frames on permitted clocks.
 
     Run endpoints and candidate frames are mapped by their native ordinal via the
     immutable typed time map. The caller explicitly chooses eligible support classes;
-    all clock-model-backed classes are accepted by default. Unsupported frames with
+    every class of a fine clock is accepted by default, coarse timing is not: a camera timed
+    only by the wand's code is too loose to intersect stationary runs with the others. Unsupported frames with
     no model remain ineligible. A missing per-camera bound uses the provisional guard.
     """
     if minimum_cameras < 2 or provisional_guard_s < 0 or minimum_run_s < 0:

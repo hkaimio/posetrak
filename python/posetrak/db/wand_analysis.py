@@ -459,6 +459,7 @@ class WandQualification:
     reasons: tuple[str, ...]
     excluded_intervals: int | None  # None when the record does not list them
     bundle: str | None  # analysis directory recorded at admission, if any
+    camera_levels: dict | None = None  # camera id -> fine, coarse or none; None in older records
 
 
 def wand_qualification(session, config_id):
@@ -478,16 +479,27 @@ def wand_qualification(session, config_id):
         tuple(record.get("reasons", ())),
         None if excluded is None else len(excluded),
         stored["manifest"].get("offline_admission", {}).get("bundle"),
+        record.get("camera_levels"),
     )
 
 
+# Timing-level fields derived from the same evidence; a record stored without them still compares equal.
+_LEVEL_FIELDS = {"camera_levels", "level", "coarse_frames"}
+
+
 def _same_qualification(left, right):
-    """Compare admission evidence without the derived limit summary."""
+    """Compare admission evidence without the derived limit summary and timing levels."""
     def admission_fields(record):
         return {
-            **{key: value for key, value in record.items() if key not in {"id", "cameras"}},
+            **{key: value for key, value in record.items()
+               if key not in {"id", "cameras"} | _LEVEL_FIELDS},
             "cameras": {
-                camera: {key: value for key, value in row.items() if key != "tested_limits"}
+                camera: {
+                    **{key: value for key, value in row.items()
+                       if key not in {"tested_limits", "domains"} | _LEVEL_FIELDS},
+                    "domains": [{k: v for k, v in d.items() if k not in _LEVEL_FIELDS}
+                                for d in row.get("domains", ())],
+                }
                 for camera, row in record["cameras"].items()
             },
         }

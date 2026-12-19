@@ -28,12 +28,13 @@ from posetrak.analysis import wand_demonstrator, wand_refinement
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
-from posetrak.sync.qualification_text import explain
+from posetrak.sync.qualification_text import LEVEL_WORDS, explain, level_lines
 from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
 from posetrak.sync.policy_frames import camera_timing, shared_range
 
-_SUPPORT_COLORS = (QColor(60, 160, 80), QColor(230, 170, 40), QColor(210, 50, 50))
+# By SUPPORT_ORDER: observed, predicted, coarse, unqualified.
+_SUPPORT_COLORS = (QColor(60, 160, 80), QColor(230, 170, 40), QColor(70, 120, 210), QColor(210, 50, 50))
 _NO_FRAME_COLOR = QColor(128, 128, 128, 60)
 _LABEL_WIDTH = 120
 _ROW_HEIGHT = 22
@@ -152,7 +153,7 @@ class SupportTimeline(QWidget):
                     painter.fillRect(QRectF(x, top, step, height), _NO_FRAME_COLOR)
                     continue
                 y = top
-                for kind in (2, 1, 0):
+                for kind in reversed(range(len(_SUPPORT_COLORS))):
                     share = kinds[kind, column] / total
                     if share:
                         part = min(max(1.0, share * height), top + height - y)
@@ -163,7 +164,7 @@ class SupportTimeline(QWidget):
         painter.drawText(axis, Qt.AlignmentFlag.AlignLeft, f"{self._range[0]:.2f} s")
         painter.drawText(axis, Qt.AlignmentFlag.AlignRight, f"{self._range[1]:.2f} s")
         painter.drawText(axis, Qt.AlignmentFlag.AlignHCenter,
-                         "green observed · amber predicted · red unqualified")
+                         "green observed · amber predicted · blue coarse · red unqualified")
 
 
 def _support_warnings(timing, labels, selected):
@@ -198,7 +199,8 @@ class SupportView(QWidget):
         self.detail_label = _label()
         layout.addWidget(self.detail_label)
         self.camera_table = _table(
-            ["Camera", "Observed", "Predicted", "Unqualified", "No time", "Clock model"])
+            ["Camera", "Level", "Observed", "Predicted", "Coarse", "Unqualified", "No time",
+             "Clock model"])
         self.camera_table.setMinimumHeight(150)
         layout.addWidget(self.camera_table)
         self.timeline = SupportTimeline()
@@ -254,7 +256,7 @@ class SupportView(QWidget):
                         f"segment {m.pts_segment}: rate {(m.rate - 1) * 1e6:+.2f} ppm, "
                         f"offset {m.offset_s:.6f} s, {m.source_kind}"
                         for m in camera.models) or "unknown"
-                    rows.append((label, *cells, models))
+                    rows.append((label, LEVEL_WORDS[camera.level], *cells, models))
                     bars.append((label, camera))
                 warnings = _support_warnings(timing, self._labels, selected)
                 if selected is not None:
@@ -468,6 +470,7 @@ class SolutionsDialog(QDialog):
                         else record.excluded_intervals)
             text = "\n".join([
                 f"Qualification: {record.status}; excluded intervals: {excluded}",
+                *level_lines(record.camera_levels, camera_names(self._conn)),
                 *explain(record.reasons, camera_names(self._conn))])
         self.qualification_label.setText(text)
         self.qualification_label.setToolTip(", ".join(record.reasons) if record else "")

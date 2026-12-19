@@ -57,7 +57,7 @@ class PolicyFrames:
         return self._ordinals[key]
 
 
-SUPPORT_ORDER = (SupportKind.OBSERVED, SupportKind.PREDICTED, SupportKind.UNQUALIFIED)
+SUPPORT_ORDER = (SupportKind.OBSERVED, SupportKind.PREDICTED, SupportKind.COARSE, SupportKind.UNQUALIFIED)
 
 
 @dataclass(frozen=True, eq=False)
@@ -80,6 +80,13 @@ class CameraTiming:
             kinds = kinds[(self.times_s >= range_s[0]) & (self.times_s < range_s[1])]
             untimed = None
         return tuple(int((kinds == i).sum()) for i in range(len(SUPPORT_ORDER))), untimed
+
+    @property
+    def level(self):
+        """Timing level: "fine", "coarse" (a clock from the wand's code locks only) or "none"."""
+        if not self.models:
+            return "none"
+        return "coarse" if any("coarse_locks" in m.to_dict() for m in self.models) else "fine"
 
 
 def detection_ordinals(timing: CameraTiming, camera_label: str, start_s: float,

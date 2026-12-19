@@ -1635,7 +1635,8 @@ CREATE TABLE IF NOT EXISTS sync_clock_models (
     payload_json TEXT NOT NULL, -- posetrak.sync-model-body.v1 envelope; body excludes SQL id/pts_segment; null uncertainty stays unknown
     PRIMARY KEY (sync_config_id, shot_video_id, model_id)
 );
--- Half-open canonical frame intervals with a candidate clock and observed, predicted or unqualified support.
+-- Half-open canonical frame intervals with a candidate clock and observed, predicted, coarse or unqualified
+-- support. Written with its configuration by the time-map import; never changed after.
 CREATE TABLE IF NOT EXISTS sync_time_intervals (
     sync_config_id TEXT NOT NULL REFERENCES sync_configs(id), -- owning sync configuration
     shot_video_id TEXT NOT NULL REFERENCES capture_videos(id), -- native video domain
@@ -1643,8 +1644,8 @@ CREATE TABLE IF NOT EXISTS sync_time_intervals (
     first_frame INTEGER NOT NULL, -- inclusive canonical native ordinal
     end_frame INTEGER NOT NULL, -- exclusive canonical native ordinal
     model_id TEXT, -- sync_clock_models.model_id; NULL for an interval with no candidate model
-    support TEXT NOT NULL, -- observed, predicted or unqualified support kind
-    payload_json TEXT NOT NULL, -- interval distances, tested limits, anchors, evidence and reason; SQL columns hold bounds/model/support kind
+    support TEXT NOT NULL, -- observed, predicted, coarse (wand code locks only; payload states its tolerance) or unqualified
+    payload_json TEXT NOT NULL, -- interval distances, tested limits, anchors, evidence, reason and a coarse interval's tolerance (s, s per s, reference native s); SQL columns hold bounds/model/support kind
     PRIMARY KEY (sync_config_id, shot_video_id, ordinal)
 );
 -- Explicit producer-index identity for an observation sequence and source video.

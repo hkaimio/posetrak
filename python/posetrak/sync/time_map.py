@@ -202,6 +202,7 @@ class TimeMap:
             bracketing_gap_s=gap,
             tested_distance_limit_s=tested_distance,
             tested_bracketing_gap_limit_s=tested_gap,
+            tolerance_s=interval.tolerance_at(pts_s, model.rate),
         )
 
     def time_for_observation(self, address, location, *, policy=None):

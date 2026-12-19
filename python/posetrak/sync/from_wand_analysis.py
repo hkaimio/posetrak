@@ -69,6 +69,22 @@ V2_WINDOW_MIN_S = 4.0
 V2_TRAINING_FRACTION_RANGE = (0.3, 0.75)
 V2_PATCH_SIZE_MIN = 3
 
+# A domain without a fine clock gets a coarse clock from the wand's code locks in its training windows.
+# The code is read on a 1 ms grid. Measured against fine clocks of the same cameras, single locks lie
+# -2 to +6 ms from the fine clock (a common bias of about +2 ms, partly the mid-image reference row
+# against a 3.8 ms readout), and a clock of the median lock at nominal rate stays within 1.6-6.1 ms of
+# the fine clock over 2.5 min takes. Locks must come from two windows and agree to the 8 ms that already
+# joins banks of one camera. Its stated tolerance is 5 ms near the locks and grows by the clock drift
+# the nominal rate leaves out: measured GoPro clocks run at -2 to -10 ppm and an action camera at
+# +36 to +38 ppm, so the bound is 50 ppm.
+COARSE_MIN_WINDOWS = 2
+COARSE_MAX_SPREAD_S = 0.008
+COARSE_TOLERANCE_S = 0.005
+COARSE_DRIFT_BOUND = 50e-6
+# A lock counted for a coarse clock or its check: the bounds of a confident independent acquisition.
+COARSE_LOCK_AGREEMENT_MIN = 0.9
+COARSE_LOCK_MARGIN_MIN = 0.1
+
 ALGORITHM_CHECKS = MappingProxyType(
     {
         ALGORITHM: MappingProxyType(
@@ -889,6 +905,100 @@ def _compile_model(domain, video, result, epoch_shift_s):
     )
 
 
+def confident_lock(acquisition):
+    """Whether a coarse code acquisition is a lock confident enough to time a camera by.
+
+    Args:
+        acquisition: The producer's coarse acquisition record of one window and bank.
+
+    Returns:
+        True for a locked acquisition at nominal rate with enough agreeing symbols.
+    """
+    return (
+        acquisition.get("locked") is True
+        and acquisition.get("camera_rate") == 1.0
+        and finite(acquisition.get("camera_offset_ms"))
+        and acquisition.get("agreement", 0) >= COARSE_LOCK_AGREEMENT_MIN
+        and acquisition.get("margin", 0) >= COARSE_LOCK_MARGIN_MIN
+        and acquisition.get("used_symbols", 0) >= V2_COARSE_SYMBOLS_MIN
+    )
+
+
+def coarse_clock(domain, video):
+    """The coarse clock of a domain without a fine clock, or None.
+
+    Args:
+        domain: One domain outcome of the decode result.
+        video: The video outcome that holds it, for its training windows and bank attempts.
+
+    Returns:
+        None when the domain has a fine clock or its locks do not qualify; else a dict with
+        ``offset_s`` (median lock, nominal rate, before any epoch shift), ``locks`` (sorted
+        ``(start_s, offset_s, bank)``), ``spread_s`` and ``reference_pts_s`` (mean lock time).
+    """
+    if domain["clock"] is not None:
+        return None
+    train = {(w["start_s"], w["end_s"]) for w in video["windows"]
+             if w["pts_segment"] == domain["pts_segment"] and w["role"] == "train"}
+    locks = []
+    for c in domain.get("coarse_candidates", ()):
+        start, end = c["response_window_s"]
+        attempts = domain["banks"].get(str(c["bank"]), {}).get("attempts", [])
+        # A candidate counts only as the record of its own training attempt.
+        require(any(a["start_s"] == start and a["end_s"] == end and a.get("coarse") == c["acquisition"]
+                    for a in attempts) and (start, end) in train,
+                "Coarse candidate without its training attempt")
+        acquisition = c["acquisition"]
+        if not confident_lock(acquisition):
+            continue
+        offset = acquisition["camera_offset_ms"] / 1000 - start
+        require(math.isclose(offset, c["offset_s"], abs_tol=1e-9), "Coarse candidate offset mismatch")
+        locks.append((start, offset, c["bank"]))
+    locks.sort()
+    if len({start for start, _, _ in locks}) < COARSE_MIN_WINDOWS:
+        return None
+    offsets = [offset for _, offset, _ in locks]
+    spread = max(offsets) - min(offsets)
+    if spread > COARSE_MAX_SPREAD_S + 1e-9:
+        return None
+    return dict(offset_s=float(np.median(offsets)), locks=locks, spread_s=spread,
+                reference_pts_s=float(np.mean([start for start, _, _ in locks])))
+
+
+def _compile_coarse_model(domain, video, result, epoch_shift_s, coarse):
+    """The time-map clock model of a coarse clock (see :func:`coarse_clock`)."""
+    banks = sorted({bank for _, _, bank in coarse["locks"]})
+    orders = {c["bank"]: c["physical_order"] for c in domain["coarse_candidates"]}
+    # The model shares the joint reference identity, so every camera stays in one emission epoch. A
+    # code lock has no image-row reference of its own: its native reference is None.
+    clock = dict(
+        reference=None,
+        contributors=[dict(bank=b, physical_order=orders[b]) for b in banks],
+        rate=1.0,
+        offset_s=coarse["offset_s"],
+        uncertainty=dict(covariance=None, systematic_status="unknown", physical_accuracy_bound_s=None,
+                         reason="Coarse code locks bound the time only to the interval's stated tolerance"),
+        response=None,
+    )
+    model = _compile_model(dict(domain, clock=clock), video, result, epoch_shift_s)
+    model.pop("effective_image_response")
+    model["coarse_locks"] = [dict(start_s=start, offset_s=offset + epoch_shift_s, bank=bank)
+                             for start, offset, bank in coarse["locks"]]
+    return model
+
+
+def _compile_coarse_intervals(domain, frames, coarse):
+    rows = [row for row in frames if row["pts_segment"] == domain["pts_segment"]]
+    if not rows:
+        return []
+    return [dict(first_frame=rows[0]["ordinal"], end_frame=rows[-1]["ordinal"] + 1,
+                 model_id=f"wand-domain-{domain['pts_segment']}", support_kind="coarse",
+                 evidence="optical_coarse",
+                 anchor_pts_s=sorted({start for start, _, _ in coarse["locks"]}),
+                 tolerance_s=COARSE_TOLERANCE_S, tolerance_growth_s_per_s=COARSE_DRIFT_BOUND,
+                 tolerance_reference_pts_s=coarse["reference_pts_s"])]
+
+
 def _held_out_prediction_limits(domain, domain_rows, evidence, *, minimum_banks=2):
     """Return limits from held-out evidence relative to clock-fit anchors.
 
@@ -1078,6 +1188,10 @@ def _compile_video(video, result, source, ledger, epoch_shift_s, evidence):
     for domain in video["domains"]:
         if domain["clock"] is not None:
             models.append(_compile_model(domain, video, result, epoch_shift_s))
+        coarse = coarse_clock(domain, video)
+        if coarse is not None:
+            models.append(_compile_coarse_model(domain, video, result, epoch_shift_s, coarse))
+            spans.extend(_compile_coarse_intervals(domain, ledger["frames"], coarse))
         spans.extend(_compile_domain_intervals(domain, ledger["frames"], evidence[video["video_id"]]))
     intervals = _complete_intervals(spans, video["native_frame_count"])
     return dict(
@@ -1130,13 +1244,17 @@ def compile_wand_candidate(
         indexes_sha256=numeric_fingerprint(indexes),
         evidence_sha256=numeric_fingerprint(evidence),
     )
+    # The identity names the compiler. One that adds coarse clocks has its own name, so the same
+    # analysis compiled with and without them never shares an identity; a map without them keeps
+    # the plain name and the same identity.
+    coarse = any(coarse_clock(d, v) is not None for v in result["videos"] for d in v["domains"])
     identity = fingerprint(
         dict(
             result=result,
             sources=sources,
             capture_id=capture_id,
             epoch_shift_s=epoch_shift_s,
-            compiler="wand-tested-prediction-v3",
+            compiler="wand-tested-prediction-v3" + ("-coarse-v1" if coarse else ""),
             **payloads,
         )
     )

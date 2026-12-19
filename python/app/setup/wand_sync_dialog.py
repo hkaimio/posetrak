@@ -26,7 +26,7 @@ from posetrak.analysis.wand_capture import MEMORY_SHARE, worker_memory_bytes, wo
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.data.wand import TARGET_PATH
 from posetrak.db.wand_analysis import list_wand_videos
-from posetrak.sync.qualification_text import explain
+from posetrak.sync.qualification_text import explain, level_lines
 
 _WORKERS = 3  # camera files decoded at once when memory allows; the service default
 # Analysis time of one camera file as a multiple of its duration.
@@ -437,6 +437,7 @@ class CreateWandSyncDialog(QDialog):
             f"An identical analysis is already stored as {key}; nothing new was added."
             if result["reused"] else f"Stored timing configuration {key}.",
             f"Qualification: {qualification['status']}.",
+            *level_lines(qualification.get("camera_levels"), camera_names(self._conn)),
             *explain(qualification["reasons"], camera_names(self._conn)),
         ]
         if self._reused_analysis:

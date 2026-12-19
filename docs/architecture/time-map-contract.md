@@ -43,9 +43,15 @@ Empirical gap-error budgets are bounds, not covariance or total synchronization 
 
 Frame support intervals are half-open `[first_frame, end_frame)`, nonempty,
 nonoverlapping and bounded by the canonical ledger. Each interval resolves one
-clock model in the same PTS domain and has one support kind: `observed`, `predicted`
-or `unqualified`. Predicted intervals carry ordered observed-anchor PTS and inclusive
-tested distance/gap limits. Unqualified intervals still return the model's candidate
+clock model in the same PTS domain and has one support kind: `observed`, `predicted`,
+`coarse` or `unqualified`. Predicted intervals carry ordered observed-anchor PTS and inclusive
+tested distance/gap limits. A `coarse` interval (evidence `optical_coarse`, and the only
+support that evidence may claim besides `unqualified`) is timed by a clock from the wand's
+code locks alone: offset the median of agreeing locks, nominal rate. It states its tolerance
+as `tolerance_s` at `tolerance_reference_pts_s` growing by `tolerance_growth_s_per_s` per
+second of native time from it (the drift the nominal rate leaves out); a query returns that
+bound as `tolerance_s`. Consumers that need the fine tier (moving-wand or stop extrinsics)
+filter it out. Unqualified intervals still return the model's candidate
 time and nearest-anchor distance; ordinary tracking uses that value with its label.
 Strict consumers filter by support kind. A missing interval means there is no
 candidate model for that frame. Contradictory models, source/epoch mismatches and

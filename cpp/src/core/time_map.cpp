@@ -599,7 +599,8 @@ TimeMap::TimeMap(J document, std::string config_id) try
             end = stop;
             auto support = support_kind(interval.at("support_kind").get<std::string>());
             auto evidence = interval.value("evidence", std::string("none"));
-            if (evidence == "conflicting" || evidence == "optical_coarse")
+            if (evidence == "conflicting" ||
+                ((evidence == "optical_coarse") != (support == SupportKind::Coarse)))
                 require(support == SupportKind::Unqualified,
                         "Contradictory or coarse evidence cannot claim qualified support");
             require(interval.contains("model_id") && interval["model_id"].is_string() &&
@@ -716,6 +717,8 @@ std::string support_name(SupportKind kind) {
             return "observed";
         case SupportKind::Predicted:
             return "predicted";
+        case SupportKind::Coarse:
+            return "coarse";
         case SupportKind::Unqualified:
             return "unqualified";
     }
@@ -726,6 +729,8 @@ SupportKind support_kind(std::string const& value) {
         return SupportKind::Observed;
     if (value == "predicted")
         return SupportKind::Predicted;
+    if (value == "coarse")
+        return SupportKind::Coarse;
     if (value == "unqualified")
         return SupportKind::Unqualified;
     throw SyncLoadError("Unknown support state");

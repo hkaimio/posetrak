@@ -57,7 +57,7 @@ def test_changed_source_binding_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("outcome", ["coarse_only", "ambiguous"])
-def test_nonfine_camera_blocks_group_readiness(tmp_path, outcome):
+def test_camera_without_timing_is_reported_not_fatal(tmp_path, outcome):
     from posetrak.sync.from_wand_analysis import compile_wand_candidate
 
     c, q, r, args = make_bundle(tmp_path)
@@ -75,7 +75,11 @@ def test_nonfine_camera_blocks_group_readiness(tmp_path, outcome):
         record["status"] != "ready"
         and record["cameras"]["camera2"]["observed_frames"] == 0
     )
-    assert "camera2:not_fine_decoded" in record["reasons"]
+    assert record["camera_levels"]["camera2"] == "none"
+    assert "camera2:none_timing" in record["reasons"]
+    # Two timed cameras of three: too few, and that alone blocks selection.
+    assert [r for r in record["reasons"] if not r.startswith("camera2:")] == [
+        "fewer_than_three_timed_cameras"]
 
 
 def test_disconnected_comparison_graph_needs_attention(tmp_path):

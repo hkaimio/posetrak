@@ -63,7 +63,7 @@ _PLAY_MAX_STEP_S = 0.1
 _PLAY_RATE_WINDOW_S = 2.0  # the achieved speed is measured over this long
 PLAY_TEXT, PAUSE_TEXT = "\u25b6 Play", "\u23f8 Pause"
 _SUPPORT_WORDS = {"observed": "wand seen", "predicted": "estimated",
-                  "unqualified": "estimated, long gap"}
+                  "coarse": "wand code only", "unqualified": "estimated, long gap"}
 
 
 def describe_frame(timing, video_id, ordinal, count):

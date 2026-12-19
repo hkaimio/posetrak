@@ -29,8 +29,16 @@ hardware sync signal. The same video also gives camera positions (see
 
 - **Support classes** (to be filled in with the labels shown in the screens):
   *observed* (the wand's LEDs were decoded nearby in time), *predicted* (the clock model is
-  extrapolated across a gap within tested limits), *unqualified* (outside every tested limit;
+  extrapolated across a gap within tested limits), *coarse* (the camera's clock comes from the
+  wand's code alone, to about ±5–10 ms), *unqualified* (outside every tested limit;
   shown, never hidden).
+- **Timing level per camera:** *fine* (the wand's LED phases give the clock, within 1 ms where
+  observed), *coarse* (only the wand's code was read: about ±5 ms near the code readings,
+  growing with the clock drift towards the ends of a long take), *none* (no timing; the camera
+  is left out). Coarse is enough for most movement; fast movement, where the rolling shutter
+  counts, needs fine. A timing can be selected when at least three cameras have one at some
+  level; the dialog and the timing list name each camera's level. Camera positions from the
+  wand use fine cameras only.
 - **Configuration states:** ready, partial, needs attention, and what each one allows.
 - **Selecting a configuration:** nothing is selected automatically; acknowledgements are
   required for partial or unqualified stretches.

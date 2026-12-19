@@ -145,6 +145,65 @@ held-out frames see the same few rows.
   cameras that were given their readout. It cannot recognize a static analysis made from a
   hand-written request without readouts. Such an analysis must not be kept.
 
+
+## Static beacon survey and target choice
+
+A static beacon built without a drawing is surveyed from the capture (`posetrak wand beacon survey`,
+library `posetrak/analysis/beacon_survey.py`). No calibration video and no room markers are needed:
+a marker body of known geometry, normally the unlit T-wand, rests in view for a moment.
+
+- **Static solve.** Per camera, the median ArUco corners over the moment (every sixth frame, a
+  marker counts from three detections). Unknowns: the camera poses (intrinsics as stored) and one
+  pose per beacon tag at its given side; the world is the resting body's frame, so there is no
+  gauge freedom. Cameras that see the body start from PnP on it, tags from IPPE on a posed camera,
+  and further cameras from the tags they see, until nothing grows; one robust least-squares fit
+  (soft L1, 1 px) then refines everything. A second fit with each tag's side free is only reported,
+  as a check of the given size; the target uses the given size. The body links cameras that see
+  different faces and no common tag, and sets the scale.
+- **LED centres.** Every frame of the moment feeds a max-minus-min image (smallest colour channel);
+  the blinking LEDs are what changes. Per camera and bank, the changed pixels within four tag sides
+  of the tag, nearer to it than to any other beacon tag that camera sees and outside the tag
+  itself, are thresholded at half their maximum and fitted with a weighted line. The brightness
+  profile along the line, as the maximum across a narrow band, has one peak per LED; the 14 highest
+  peaks at least 0.6 of the expected pitch apart are refined to the centroid of the bright pixels
+  around them. Blooming LEDs merge into one blob, which is why peaks along the line are used
+  rather than connected components.
+- **Order.** LED 0 is the end on the tag's left seen face on (the side of corners 0 and 3), found by
+  projecting the centres on the image direction of the tag's top edge, so the order needs no image
+  convention and holds for a tilted camera. A bank wired the other way is marked `--reverse`.
+- **Triangulation and refusal.** Each LED is triangulated linearly from undistorted rays and refined
+  on reprojection. A bank is refused when fewer than two cameras find its 14 LEDs, or when an
+  LED's reprojection error in some camera exceeds 0.25 of that camera's LED pitch in pixels. The
+  decoder follows an LED within 0.35 pitch of its predicted place, so this leaves margin; any refused
+  bank refuses the whole target, because a target that silently lacks a bank the firmware drives
+  looks complete. The report gives per bank the cameras, the LED reprojection rms per camera, the
+  worst error over the pitch, the 3-D pitch (min, median, max), the row's length and its straightness
+  (off-line rms), plus the corner rms per camera and marker and the fitted tag sizes.
+- **Target.** The sync-device target format, `"static": true`, one marker per tag and one bank per
+  tag with its firmware bank number; any number of banks. On a two-face beacon (3 and 2 cameras,
+  LED pitch 13-33 px) the survey gave LED rms 0.5-1.0 px and a worst error of 0.13 pitch, and the LED
+  positions agreed with an independent hand survey of the same moment within 4 mm (one LED 6 mm).
+- **Stray pixels.** Single bright pixels away from the strip (noise, reflections) tilt the
+  line and stretch it by a pitch, which shifts every LED index. The thresholded pixels are therefore
+  joined (dilated by 0.3 tag side, which bridges the gap between LEDs) and only the heaviest group,
+  the strip, is fitted.
+
+**Storage.** A surveyed target is a small JSON file in `<session stem>.wand-targets/` beside the
+session, next to `<stem>.wand-analyses/`, with its report as `<id>.survey-report.json`. Not a table:
+a target is a few kilobytes that only the session's own analyses read, an analysis copies the target
+into its request (so a stored timing never depends on the file), and a file keeps the session schema
+and its transfer rules unchanged. A target id is never overwritten.
+
+**Choice by tag ids** (`posetrak/analysis/wand_targets.py`). An analysis started without a target
+(`wand analyze` without `--target` or `--request`; the dialog when it opens) uses the bundled T-wand
+target when the session stores no surveyed target, without reading any video. Otherwise it searches
+five frames spread over each video for tags of the stored targets' dictionaries. A stored target
+with at least one of its tags seen wins, the one with the most tags seen and then the newest; else the
+T-wand. A beacon wins over the T-wand even when the wand's tags are seen, because a beacon is
+surveyed while the wand rests in its view. The dialog fills in the T-wand at once, searches in a
+background job while **Start analysis** waits, then fills in the choice with its reason, unless the
+user changed the target meanwhile, in which case the reason is shown and the user's target is kept.
+
 ## Inspect and select
 
 ```sh

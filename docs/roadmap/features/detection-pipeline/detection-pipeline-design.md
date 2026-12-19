@@ -76,18 +76,13 @@ The loop is split into three stages connected by bounded queues:
 The GPU then waits only when all producers together cannot keep up, which the profiling below
 shows or rules out.
 
-YOLOX is the exception to batching across cameras: the shipped YOLOX ONNX graphs have batch size 1 baked
-into their reshape nodes (changing the batch dimension of the input makes the first reshape fail), so the YOLOX
-box source makes one model call per frame. Its image resizing moves to the decode threads and all its model calls
-are made by the boxes step, in the order the frames arrive. A batched YOLOX needs a re-exported
-model.
-
-The hand pass has the same limit: the hand detector (RTMDet-nano) has batch size 1 and runs per hand crop; the
-hand pose model takes any batch and runs once for all detected hands of the batch. Its graph
-(`rtmdet_nano_8xb32-300e_hand-267f9c8f.onnx`, as rtmlib downloads it) has the input fixed at 1 x 3 x 320 x 320 and
-non-maximum suppression inside, with outputs of batch 1; a batched detector needs a new export from the mmdet
-checkpoint with a dynamic batch axis and per-image suppression (mmdeploy), which the repository cannot reproduce
-today.
+The person detector and the hand detector as rtmlib downloads them (mmdeploy exports of YOLOX and RTMDet-nano) take
+one image per call: the batch size 1 is written into their Reshape targets and the box suppression is inside the
+graph. `batched_detectors.py` makes a batched copy of such a graph on the user's machine (see "Batched detectors"
+below). With mask boxes the hand detector runs once for all hand crops of a batch (with YOLOX boxes once per crop,
+the box source's choice, `batched_hand_detector`), and the hand pose model once for all hands found. The YOLOX box source can use a batched copy too (`YOLOXDetector(batched=True)`), but by default it makes one
+call per frame, on the boxes step, with the image resizing on the decode threads: its larger batched calls slowed
+the hand pass more than they saved.
 
 Decoding is single-threaded per video on purpose: closing a container with threaded decoding before
 the end of the file can hang in FFmpeg (`frame_source.py`). Parallelism comes from decoding several
@@ -419,6 +414,64 @@ FP16 is the default.
 Without the flip test (measured at FP16 with masks) the loop runs at 42.3 frames/s, but the keypoints move about 50
 times more than from the change of precision: body median 2.6 px, 99th percentile 17 px, 2 % of keypoints crossing
 0.5. The flip test stays on.
+
+### Batched detectors
+
+With the pose model at FP16 the loop is bound by the small model calls, not by the pose model: on the masks route
+the hands step was busy the whole loop (hand detector 319 s, hand pose model 65 s of a 421 s loop, the pose model
+178 s). Beside the pose model a batch-1 call takes about as long as one pose model call (75 ms for 12 crops at
+FP16), however small it is: alone, the hand detector takes 5 ms per crop, beside the pose model 48 ms; 120 frames
+of YOLOX take 1.4 s alone and 9.2 s beside it. Neither a high-priority CUDA stream for the small calls, nor
+copying off CUDA's default stream (`do_copy_in_default_stream`), changed this; on this machine (Windows, WDDM) the
+calls of different sessions behave as if run one after another. Fewer calls is what helps.
+
+`batched_detector_path(source)` writes a batched copy of a downloaded detector graph to
+`<model dir>/batched/<source stem>.batched-<first 16 hex digits of the SHA-256 of the source>.onnx`, once, on the
+user's machine (well under a second for the hand detector, a few seconds for YOLOX-x). The copy is the original
+graph up to the tensors the suppression's pre-selection gathers from, the decoded boxes `[batch, anchors, 4]` and
+the scores `[batch, anchors, classes]`; Reshape targets whose first element is the batch size 1 get 0 (copy the
+input's batch); the input's batch axis is free. The suppression's IoU and score thresholds, its maximum per class
+and the final keep count are read from the graph's `NonMaxSuppression` and final `TopK` and stored in the copy's
+metadata. `BatchedDetector` runs the copy and applies that suppression per image in numpy (per class, greedy, in
+order of falling score, as ONNX `NonMaxSuppression`; then the best `keep_top_k`). Only detections scored above 0.3
+are kept, as rtmlib keeps them; within a class a box is suppressed only by higher-scored boxes, so dropping the
+lower ones first leaves the kept ones unchanged. A failure to make or load the copy is logged and the original runs
+per image. The copies are made from the files the user downloaded through rtmlib and never shipped: the hand
+detector (RTMDet-nano, OpenMMLab's RTMPose model zoo, Apache-2.0) and YOLOX-x (the MMPose Human-Art model; the
+Human-Art data has its own non-commercial terms, which apply to the downloaded model as much as to the copy).
+
+Boxes of the copy against the original graph (GPU, real crops of the six cameras): of 1,198 hand crops one got a
+different number of boxes (1,150 against 1,149); the boxes moved by a median of 0.013 px, 99th percentile 0.24 px,
+at most 4.5 px; of 599 frames no YOLOX box count changed, moves at most 0.26 px. The difference is that of another
+convolution algorithm for another batch size. Results depend on the batch contents only by a hundredth of a pixel,
+and a batch's contents are fixed by the gather, so runs repeat exactly.
+
+Detection loop, the 20 s of six cameras above, FP16, flip test, hand pass (same day):
+
+| Route | Hand detector | YOLOX | Frames/s | GPU % | Cores | Hand detector / hand pose / pose model, s |
+|---|---|---|---|---|---|---|
+| Masks | per crop | - | 34.2 | 50 | 3.5 | 319 / 65 / 178 |
+| Masks | **batched** | - | **46.6-46.8** | 55-57 | 4.3-4.5 | 204-208 / 66 / 172-175 |
+| YOLOX | **per crop** | **per frame** | **24.1** | 69 | 3.2 | 319 / 159 / 199 (YOLOX 609) |
+| YOLOX | batched | batched | 21.4 | 49 | 2.7 | 500 / 137 / 336 (YOLOX 358) |
+| YOLOX | batched | per frame | 18.8-19.0 | 54-55 | 2.6 | 332-341 / 103-106 / 203 (YOLOX 562-566) |
+
+On the masks route the loop is now close to the sum of its GPU work (pose model, hand pose model and hand detector
+about 290 s of a 308 s loop), which bounds it until that work shrinks. On the YOLOX route the batched YOLOX calls,
+each as long as a pose model call, slow the hand pass's calls behind them more than they save, so YOLOX stays per
+frame by default; and the batched hand detector's calls slow the per-frame YOLOX calls, which bound this route, so
+with YOLOX boxes the hand detector stays per crop (`YoloxBoxSource.batched_hand_detector`, taken by
+`HandPass.choose_detector` unless the caller chooses). The bold rows are the defaults; the YOLOX route is unchanged. Holding one lock around every model call, or around the hand pass's two calls, so that each runs
+alone, was slower on both routes (40.2 and 18.9 frames/s): the GPU then idles during the CPU work between calls.
+
+Body keypoints on the masks route are bit-identical to the per-crop detector's (the boxes do not depend on the hand
+detector). The hand pass amplifies the small box moves as it does every change of its input: in 23 % of hand rows a
+keypoint moved by more than 2 px and in 11 % by more than 10 px, mostly one or two keypoints of low-confidence hands
+(mean confidence 0.76 against 1.42 over all hands); the median row's largest move is 0.8 px. Tracker runs on the
+two (20 s, the subject's marker placements and dots) do not tell them apart: hand residuals 13.37 / 50.96 px
+(median / 90th percentile) against 13.37 / 50.99 px, dots 7.77 / 23.04 against 7.77 / 23.05 px, the same inlier
+shares and NIS, no step lost, predictions a median of 0.01 px apart. Hence the batched hand detector is the default
+with mask boxes.
 
 ## 4. Model weights and licence
 

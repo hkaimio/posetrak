@@ -1,0 +1,164 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Surveyed wand targets kept with a session, and the target chosen by the tags a capture shows.
+
+A surveyed beacon target is a small JSON file in ``<session stem>.wand-targets/`` beside
+the session database, next to its wand analyses (``<stem>.wand-analyses/``). An analysis
+copies the target it used into its request, so a stored timing does not depend on the file.
+
+When an analysis is started without a target, a few frames of each video are searched
+for ArUco tags. A stored target whose tags are seen is chosen, the one with the most of
+its tags seen and then the newest; otherwise the bundled T-wand target. A beacon wins
+over the T-wand even when the wand's tags are seen too, because a beacon is surveyed
+while the wand rests in view.
+"""
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+
+import cv2
+
+TARGET_SCHEMA = "sync-device.wand-target.v1"
+SAMPLES_PER_VIDEO = 5
+
+
+def targets_dir(session_path):
+    """The folder of a session's surveyed targets: ``<stem>.wand-targets`` beside it."""
+    session_path = Path(session_path)
+    return session_path.parent / f"{session_path.stem}.wand-targets"
+
+
+def stored_targets(session_path):
+    """The session's surveyed targets, newest first.
+
+    Args:
+        session_path: The session database.
+
+    Returns:
+        [(path, target)] of the readable wand target files; other files are ignored.
+    """
+    found = []
+    for path in targets_dir(session_path).glob("*.json"):
+        try:
+            target = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(target, dict) and target.get("schema") == TARGET_SCHEMA:
+            found.append((path.stat().st_mtime, path, target))
+    return [(p, t) for _, p, t in sorted(found, key=lambda r: r[0], reverse=True)]
+
+
+def store_target(session_path, target):
+    """Write a surveyed target into the session's target folder.
+
+    Args:
+        session_path: The session database.
+        target: The target document; its ``id`` names the file.
+
+    Returns:
+        The file's path.
+
+    Raises:
+        ValueError: If a target of that id is already stored.
+    """
+    folder = targets_dir(session_path)
+    folder.mkdir(exist_ok=True)
+    path = folder / f"{target['id']}.json"
+    if path.exists():
+        raise ValueError(f"A target {target['id']} is already stored: {path}")
+    path.write_text(json.dumps(target, indent=1) + "\n", encoding="utf-8")
+    return path
+
+
+def capture_tag_ids(paths, dictionaries, samples=SAMPLES_PER_VIDEO):
+    """The ArUco tag ids seen in a few frames spread over each video.
+
+    Args:
+        paths: The video files; unreadable ones are skipped.
+        dictionaries: ArUco dictionary names to look for; unknown names are ignored.
+        samples: Frames per video.
+
+    Returns:
+        The set of ids seen.
+    """
+    import av
+
+    from posetrak.ffmpeg_log import silent_ffmpeg_log
+
+    detectors = [cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, d)),
+                                         cv2.aruco.DetectorParameters())
+                 for d in sorted(filter(None, dictionaries)) if hasattr(cv2.aruco, d)]
+    seen = set()
+    for path in paths:
+        try:
+            with av.open(str(path)) as container, silent_ffmpeg_log():
+                stream = container.streams.video[0]
+                if not stream.duration:
+                    continue
+                for i in range(samples):
+                    pts = int((stream.start_time or 0) + stream.duration * (i + 0.5) / samples)
+                    container.seek(pts, stream=stream, backward=True)
+                    frame = next(container.decode(stream))
+                    gray = frame.to_ndarray(format="gray")
+                    for detector in detectors:
+                        ids = detector.detectMarkers(gray)[1]
+                        seen.update(() if ids is None else (int(k) for k in ids.ravel()))
+        except (av.FFmpegError, OSError, StopIteration):
+            continue
+    return seen
+
+
+@dataclass(frozen=True)
+class TargetChoice:
+    """The target an analysis without one uses, and why."""
+
+    path: Path
+    reason: str
+
+
+def choose_target(session_path, seen_ids):
+    """The stored target with at least two of its tags seen (all if fewer), else the bundled T-wand target.
+
+    Args:
+        session_path: The session database.
+        seen_ids: Tag ids seen in the capture (``capture_tag_ids``).
+
+    Returns:
+        A ``TargetChoice``.
+    """
+    from posetrak.data.wand import TARGET_PATH
+
+    best = None
+    for path, target in stored_targets(session_path):
+        ids = {m.get("id") for m in target.get("markers", [])}
+        hits = len(ids & set(seen_ids))
+        if hits >= min(2, len(ids)) and hits and (best is None or hits > best[0]):
+            best = (hits, path, target, ids)
+    if best is not None:
+        hits, path, target, ids = best
+        return TargetChoice(path, f"stored target {target.get('id')}: {hits} of its "
+                                  f"{len(ids)} tags ({', '.join(map(str, sorted(ids)))}) seen")
+    shown = ", ".join(map(str, sorted(seen_ids))) or "none"
+    return TargetChoice(Path(TARGET_PATH), f"bundled T-wand target: no stored beacon target's "
+                                           f"tags seen (tags seen: {shown})")
+
+
+def choose_for_capture(session_path, videos):
+    """The target for a capture's videos, searching them for tags only when it matters.
+
+    Args:
+        session_path: The session database.
+        videos: The capture's ``WandVideo`` objects.
+
+    Returns:
+        A ``TargetChoice``.
+    """
+    from posetrak.data.wand import TARGET_PATH
+
+    stored = stored_targets(session_path)
+    if not stored:
+        return TargetChoice(Path(TARGET_PATH), "bundled T-wand target: the session has no "
+                                               "surveyed beacon target")
+    seen = capture_tag_ids([v.path for v in videos], {t.get("dictionary") for _, t in stored})
+    return choose_target(session_path, seen)

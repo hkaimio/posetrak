@@ -17,6 +17,9 @@
 | Video file refuses to open | Incomplete copy (`.part`) | Copy the whole file again |
 | Static target: a camera is skipped with "camera mode … has no readout" | A static target cannot fit the camera's readout, and its camera mode has none stored | Keep it from a moving-wand analysis (`posetrak wand readout keep`) or enter it (`posetrak wand readout set`); see [Static timing targets](wand-sync.md#static-timing-targets-and-the-camera-readout) |
 | Static target: clocks differ by about a millisecond from an earlier result, yet the held-out check passes | The readout was fitted, or a wrong readout is stored for the mode | Check the target file says `"static": true` and the mode's readout with `posetrak wand readout show` |
+| Beacon survey refused: "LEDs found by 1 camera(s), 2 needed" | Fewer than two cameras see that face, or a camera's LED row was not found near its tag (another light changing nearby, LEDs hidden) | Survey only the banks two cameras see, or record a still moment in which nothing else moves near the beacon; see [Setting up a static beacon](wand-sync.md#setting-up-a-static-beacon) |
+| Beacon survey refused: "LED reprojection error … of the pitch" | The cameras disagree about where the LEDs are: the marker body moved during the moment, a wrong tag size, or one camera's intrinsics | Choose a moment in which the body rests in every camera; check the fitted tag sizes in the report against the printed size |
+| An analysis without a target used the T-wand although a beacon is surveyed | None of the beacon's tags were seen in the five frames per video searched, or the target is stored with another session | Give the target with `--target` or the dialog's **Wand target** field |
 | Readout of a phone or action camera looks implausible | Software processing (stabilization, lens correction) changes what an image row means | Turn stabilization off; treat the value as diagnostic only |
 
 See also: [Optical synchronization](wand-sync.md).

@@ -44,7 +44,8 @@ enum class ReasonCode {
     InvalidFrameIndex,
     OtherUnsupported
 };
-enum class SupportKind { Observed, Predicted, Unqualified };
+// Coarse: a clock from the wand's code locks alone, good to the interval's stated tolerance (ms).
+enum class SupportKind { Observed, Predicted, Coarse, Unqualified };
 enum class SourceKind { Optical, Manual, Audio, ExternalClock, Legacy };
 enum class SelectionMode { Nearest, AtOrBefore };
 struct TimingReason {

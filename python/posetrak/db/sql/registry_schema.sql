@@ -40,6 +40,20 @@ CREATE TABLE IF NOT EXISTS camera_modes (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_camera_modes_model_name
     ON camera_modes (camera_model_id, name) WHERE name IS NOT NULL;
 
+-- The effective rolling-shutter readout of a camera mode: the time from the first to the last image row,
+-- as the wand decoder's row-clock model fits it. One row per mode that has a value; a mode without a row
+-- has none. A moving wand fits its own readout; a static timing target covers too few image rows to fit it,
+-- so its analysis takes this value and refuses a camera whose mode has none. Written by
+-- `posetrak wand readout set|keep` into the session and the registry; copied from the registry into a
+-- session with the mode when the session lacks a row for it. The session's row is the one an analysis uses.
+CREATE TABLE IF NOT EXISTS camera_mode_readouts (
+    camera_mode_id TEXT PRIMARY KEY REFERENCES camera_modes(id), -- camera_modes.id the readout belongs to
+    readout_ms     REAL NOT NULL CHECK (readout_ms >= 0 AND readout_ms <= 12), -- effective readout in milliseconds, the decoder's accepted range
+    source         TEXT NOT NULL CHECK (source IN ('user', 'wand-analysis')), -- 'user': entered by hand; 'wand-analysis': kept from a moving-wand fit
+    sync_config_id TEXT, -- for source 'wand-analysis': sync_configs.id of the analysis in the session where it was fitted (not a key in the registry); NULL for 'user'
+    set_at         TEXT NOT NULL -- UTC time the value was written, ISO 8601
+);
+
 -- Individual physical camera units (serial number, user label)
 CREATE TABLE IF NOT EXISTS camera_instances (
     id               TEXT PRIMARY KEY,

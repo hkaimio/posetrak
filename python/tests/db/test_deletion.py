@@ -31,6 +31,11 @@ NOT_REFERENCES = {
     # A refined calibration keeps naming the one it was refined from; calibrations are never deleted.
     "base_calibration_id",
 }
+# The same, for one column of one table.
+NOT_REFERENCE_COLUMNS = {
+    # A camera mode's kept readout keeps naming the analysis it was fitted in, possibly of another session.
+    ("camera_mode_readouts", "sync_config_id"),
+}
 # Referred rows that a deletion always leaves.
 KEPT_PARENTS = {"extrinsic_calibrations"}
 
@@ -71,7 +76,7 @@ def test_every_schema_reference_is_handled(conn):
         for info in conn.execute(f"PRAGMA table_info({child})"):
             name = info[1]
             if (name.endswith(("_id", "_ids")) and name not in referring and name not in NOT_REFERENCES
-                    and not _has_rule(child, name)):
+                    and (child, name) not in NOT_REFERENCE_COLUMNS and not _has_rule(child, name)):
                 missing.append(f"{child}.{name} (no foreign key)")
     for child, column, parent in SOFT_PARENTS:
         if parent in DELETABLE and not _handled(parent, child, [column]):

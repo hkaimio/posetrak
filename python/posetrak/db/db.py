@@ -33,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 29
+REGISTRY_SCHEMA_VERSION: Final[int] = 30
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 103
+SESSION_SCHEMA_VERSION: Final[int] = 104
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -495,6 +495,9 @@ def open_registry(
         actual = 28
     if actual == 28:
         _migrate_registry_v28_to_v29(conn)
+        actual = 29
+    if actual == 29:
+        _migrate_registry_v29_to_v30(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1233,6 +1236,19 @@ def _migrate_registry_v28_to_v29(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_registry_v29_to_v30(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 29 to 30.
+
+    v30 adds camera_mode_readouts (mirroring session v103->v104). See 058_camera_mode_readouts.sql.
+
+    Args:
+        conn: Open registry connection at schema version 29.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "058_camera_mode_readouts.sql").read_text(encoding="utf-8"))
+    _set_schema_version(conn, 30)
+    conn.commit()
+
+
 def _migrate_session_v101_to_v102(conn: sqlite3.Connection) -> None:
     """Migrate a session database from schema version 101 to 102.
 
@@ -1256,6 +1272,19 @@ def _migrate_session_v102_to_v103(conn: sqlite3.Connection) -> None:
         conn: Open session connection at schema version 102.
     """
     conn.executescript((_DB_DIR / "migrations" / "057_extrinsic_refinements.sql").read_text(encoding="utf-8"))
+
+
+def _migrate_session_v103_to_v104(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 103 to 104.
+
+    v104 adds camera_mode_readouts. See 058_camera_mode_readouts.sql.
+
+    Args:
+        conn: Open session connection at schema version 103.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "058_camera_mode_readouts.sql").read_text(encoding="utf-8"))
+    _set_schema_version(conn, 104)
+    conn.commit()
 
 
 def _migrate_session_v98_to_v99(conn: sqlite3.Connection) -> None:
@@ -3582,6 +3611,9 @@ def open_session(
         actual = 102
     if actual == 102:
         _migrate_session_v102_to_v103(conn)
+        actual = 103
+    if actual == 103:
+        _migrate_session_v103_to_v104(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 
@@ -3912,10 +3944,16 @@ def _copy_rows_if_missing(
             f"INSERT OR IGNORE INTO {table} VALUES ({', '.join('?' * len(row))})",
             tuple(row),
         )
-
-
-# ---------------------------------------------------------------------------
-# Session database management
+        if table == "camera_modes":
+            # A mode's readout travels with it, also to a session that already has the mode.
+            readout = src.execute(
+                "SELECT camera_mode_id, readout_ms, source, sync_config_id, set_at "
+                "FROM camera_mode_readouts WHERE camera_mode_id = ?", (row_id,)).fetchone()
+            if readout is not None:
+                dst.execute(
+                    "INSERT OR IGNORE INTO camera_mode_readouts "
+                    "(camera_mode_id, readout_ms, source, sync_config_id, set_at) VALUES (?, ?, ?, ?, ?)",
+                    tuple(readout))
 # ---------------------------------------------------------------------------
 
 

@@ -117,6 +117,28 @@ def test_shows_what_will_be_read_and_excludes_incomplete_videos(
     dialog.close()
 
 
+def test_a_static_target_refuses_cameras_whose_mode_has_no_readout(qapp, wand, tmp_path):
+    from posetrak.db.mode_readouts import set_mode_readout
+
+    dialog, conn, _ = wand
+    assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v1", "v2"]
+    beacon = tmp_path / "beacon.json"
+    beacon.write_text(json.dumps(dict(_TARGET, static=True)), encoding="utf-8")
+    dialog.target_edit.setText(str(beacon))
+    dialog.target_edit.editingFinished.emit()
+
+    assert "WARNING: camera mode(s) mode have no readout" in dialog.target_label.text()
+    assert "has no readout" in dialog.video_table.item(0, 7).text()
+    assert dialog.chosen_videos() == [] and not dialog.start_button.isEnabled()
+
+    set_mode_readout(conn, "mode", 7.6)
+    dialog._refresh_videos()
+    dialog.target_edit.editingFinished.emit()
+    assert "Static target" in dialog.target_label.text()
+    assert "WARNING" not in dialog.target_label.text()
+    assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v1", "v2"]
+
+
 def test_estimate_is_bounded_by_the_longest_file_and_the_workers():
     assert estimated_minutes([60.0]) == (2.5, 4.0)
     assert estimated_minutes([60.0] * 6) == (5.0, 8.0)

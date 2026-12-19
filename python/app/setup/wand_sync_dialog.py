@@ -99,6 +99,7 @@ class CreateWandSyncDialog(QDialog):
         self._labels = camera_labels
         self._videos = list_wand_videos(conn, capture_id)
         self._target = None  # (target, options) of the chosen file
+        self._static = False  # the chosen target stays still: cameras need their mode's readout
         self._job = None
         self._cancelled = False  # a cancel was requested for the running job
         self._close_requested = False
@@ -194,7 +195,7 @@ class CreateWandSyncDialog(QDialog):
         self.video_table.setRowCount(len(self._videos))
         for r, video in enumerate(self._videos):
             path = Path(video.path)
-            problems = wand_demonstrator.source_problems(video)
+            problems = wand_demonstrator.source_problems(video, self._static)
             if not video.sha256:
                 at = problems.index(wand_demonstrator.NO_HASH)
                 problems[at] = hash_text(video_hasher().state(self._conn, video.video_id))
@@ -257,11 +258,13 @@ class CreateWandSyncDialog(QDialog):
     def _load_target(self):
         path = self.target_edit.text().strip()
         self._target = None
+        static = False
         text = ""
         if path:
             try:
                 self._target = wand_demonstrator.read_target(path)
                 target, options = self._target
+                static = wand_demonstrator.is_static(target)
                 text = (f"Target: {target.get('id') or 'unknown'}; dictionary "
                         f"{target.get('dictionary') or 'unknown'}; "
                         f"{len(target.get('markers', []))} markers, "
@@ -271,7 +274,19 @@ class CreateWandSyncDialog(QDialog):
             except (OSError, ValueError, TypeError, AttributeError) as error:
                 self._target = None
                 text = str(error)
+        if static:
+            missing = sorted({(v.mode_id or "?")[:8] for v in self._videos
+                              if v.camera_model is not None and v.readout is None})
+            text += ("\nStatic target: each camera's readout comes from its camera mode; "
+                     "a static target cannot fit it.")
+            if missing:
+                text += (f"\nWARNING: camera mode(s) {', '.join(missing)} have no readout, so their "
+                         "cameras get no timing. Set it with: posetrak wand readout set "
+                         "(or keep it from a moving-wand analysis: posetrak wand readout keep).")
         self.target_label.setText(text)
+        if static != self._static:
+            self._static = static
+            self._refresh_videos()  # the cameras' problems depend on it
         self._update()
 
     def _new_output(self):

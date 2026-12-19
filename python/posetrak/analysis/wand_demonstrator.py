@@ -60,14 +60,51 @@ def read_target(path):
     return document, {}
 
 
+def is_static(target):
+    """Whether a wand target stays still: its file says ``"static": true``.
+
+    A static target covers too few image rows to fit a camera's readout, so its analysis
+    takes each camera's readout from the camera mode instead (``camera_mode_readouts``).
+
+    Args:
+        target: The target, as :func:`read_target` gives it.
+
+    Returns:
+        True for a static target.
+
+    Raises:
+        ValueError: If ``static`` is present and not true or false.
+    """
+    value = target.get("static", False)
+    if not isinstance(value, bool):
+        raise ValueError(f'Wand target "static" must be true or false, not {value!r}')
+    return value
+
+
 NO_HASH = "file hash (SHA-256) not recorded"
 
 
-def source_problems(video):
-    """What the capture lacks to analyze this ``WandVideo``; empty when complete."""
+def no_readout_text(video):
+    """The problem of a camera whose mode has no readout, for a static target."""
+    return (f"camera mode {(video.mode_id or '?')[:8]} has no readout, which a static target "
+            "cannot fit (set it with: posetrak wand readout set)")
+
+
+def source_problems(video, static=False):
+    """What the capture lacks to analyze this ``WandVideo``; empty when complete.
+
+    Args:
+        video: The ``WandVideo``.
+        static: Whether the target is static, which needs the mode's readout.
+
+    Returns:
+        The problems, in words.
+    """
     problems = []
     if video.camera_model is None:
         problems.append("camera mode or intrinsics not recorded")
+    elif static and video.readout is None:
+        problems.append(no_readout_text(video))
     if not video.sha256:
         problems.append(NO_HASH)
     if not Path(video.path).is_absolute():
@@ -126,7 +163,15 @@ def capture_inputs(capture_id, videos, target, options):
     """``analyze``'s request and sources for ``WandVideo`` objects, one per camera.
 
     Options that do not set ``validation_windows`` get ``check_windows`` of the files.
+    For a static target (:func:`is_static`) each camera model carries its mode's readout,
+    and the ``static`` key, which the decoder does not know, is left out of the request.
+
+    Raises:
+        ValueError: If a camera lacks mode, intrinsics or hash, two videos share a camera,
+            or, for a static target, a camera's mode has no readout.
     """
+    static = is_static(target)
+    target = {k: v for k, v in target.items() if k != "static"}
     options = {"validation_windows": check_windows([v.duration_s for v in videos]), **options}
     cameras = [v.camera_id for v in videos]
     if len(set(cameras)) != len(cameras):
@@ -135,9 +180,15 @@ def capture_inputs(capture_id, videos, target, options):
     for v in videos:
         if v.camera_model is None or not v.sha256:
             raise ValueError(f"Video {v.video_id}: camera mode, intrinsics or hash missing")
+        model = v.camera_model
+        if static:
+            if v.readout is None:
+                raise ValueError(f"Video {v.video_id}: {no_readout_text(v)}")
+            model = dict(model, readout_ms=v.readout.readout_ms,
+                         provenance=f"{model['provenance']}; readout {v.readout.describe()}")
         common = dict(camera_id=v.camera_id, chapter_index=0)
         rows.append(
-            dict(common, video_id=v.video_id, path=str(Path(v.path)), camera_model=v.camera_model)
+            dict(common, video_id=v.video_id, path=str(Path(v.path)), camera_model=model)
         )
         view = file_view(v.path)
         if view is not None and view.rotation:
@@ -147,7 +198,7 @@ def capture_inputs(capture_id, videos, target, options):
             sha256=v.sha256,
             mode_id=v.mode_id,
             mode=v.mode,
-            camera_model=v.camera_model,
+            camera_model=model,
         )
     request = dict(
         schema="sync-device.wand-decode-request.v1",
@@ -182,7 +233,7 @@ def default_inputs(session, capture_id, *, videos=None, target_path=None, valida
         session: The session database.
         capture_id: The capture.
         videos: The ``WandVideo`` objects to analyze; None for every video of the
-            capture that :func:`source_problems` finds complete.
+            capture that :func:`source_problems` finds complete for the target.
         target_path: The wand target or decode request file; None for the bundled
             target ``posetrak.data.wand.TARGET_PATH``.
         validation_windows: Held-out check windows per camera; None for
@@ -198,11 +249,12 @@ def default_inputs(session, capture_id, *, videos=None, target_path=None, valida
     from posetrak.data.wand import TARGET_PATH
     from posetrak.db.wand_analysis import list_wand_videos
 
+    target, options = read_target(target_path or TARGET_PATH)
     if videos is None:
-        videos = [v for v in list_wand_videos(session, capture_id) if not source_problems(v)]
+        static = is_static(target)
+        videos = [v for v in list_wand_videos(session, capture_id) if not source_problems(v, static)]
     if not videos:
         raise ValueError(f"Capture {capture_id} has no video ready for a wand analysis")
-    target, options = read_target(target_path or TARGET_PATH)
     if validation_windows:
         options = {**options, "validation_windows": validation_windows}
     return capture_inputs(capture_id, videos, target, options)

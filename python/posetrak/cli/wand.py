@@ -119,6 +119,9 @@ def analyze(
     sources = service.read_json(sources) if sources else None
     output = output or service.default_output(database)
     with service.connect(database, allow_live=allow_live) as conn:
+        from posetrak.db.db import resolve_id_prefix
+
+        capture_id = resolve_id_prefix(conn, "captures", capture_id)
         if bundle is None and request is None and sources is None:
             if target is None:
                 from posetrak.analysis.wand_targets import choose_for_capture

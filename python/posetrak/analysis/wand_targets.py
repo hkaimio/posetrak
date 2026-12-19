@@ -118,7 +118,7 @@ class TargetChoice:
 
 
 def choose_target(session_path, seen_ids):
-    """The stored target whose tags are seen, else the bundled T-wand target.
+    """The stored target with at least two of its tags seen (all if fewer), else the bundled T-wand target.
 
     Args:
         session_path: The session database.
@@ -133,7 +133,7 @@ def choose_target(session_path, seen_ids):
     for path, target in stored_targets(session_path):
         ids = {m.get("id") for m in target.get("markers", [])}
         hits = len(ids & set(seen_ids))
-        if hits and (best is None or hits > best[0]):
+        if hits >= min(2, len(ids)) and hits and (best is None or hits > best[0]):
             best = (hits, path, target, ids)
     if best is not None:
         hits, path, target, ids = best

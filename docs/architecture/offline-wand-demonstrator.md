@@ -198,8 +198,8 @@ and its transfer rules unchanged. A target id is never overwritten.
 (`wand analyze` without `--target` or `--request`; the dialog when it opens) uses the bundled T-wand
 target when the session stores no surveyed target, without reading any video. Otherwise it searches
 five frames spread over each video for tags of the stored targets' dictionaries. A stored target
-with at least one of its tags seen wins, the one with the most tags seen and then the newest; else the
-T-wand. A beacon wins over the T-wand even when the wand's tags are seen, because a beacon is
+with at least two of its tags seen (all of them if it has fewer) wins, the one with the most tags seen and
+then the newest; else the T-wand. One tag is not enough because a fixed room marker may share its id. A beacon wins over the T-wand even when the wand's tags are seen, because a beacon is
 surveyed while the wand rests in its view. The dialog fills in the T-wand at once, searches in a
 background job while **Start analysis** waits, then fills in the choice with its reason, unless the
 user changed the target meanwhile, in which case the reason is shown and the user's target is kept.

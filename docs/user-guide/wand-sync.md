@@ -152,7 +152,9 @@ target's description:
 - A target you typed or browsed to before the search ended is kept, and the line says which target
   the tags suggest.
 
-A stored beacon whose tags are seen wins over the T-wand even when the wand's tags are seen too,
+A stored beacon counts as seen when at least two of its tags are seen (all of them if it has only one):
+one tag alone may be a fixed room marker with the same id, so give beacon tags ids that no room marker
+uses. A seen beacon wins over the T-wand even when the wand's tags are seen too,
 because the wand rests in view of a surveyed beacon. Among several, the one with the most of its
 tags seen wins, then the newest. The analysis copies the target into its own record, so a stored
 timing does not depend on the file. Survey again whenever the beacon has been moved or rebuilt; cameras may move freely.

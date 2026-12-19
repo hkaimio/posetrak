@@ -41,7 +41,10 @@ def test_a_beacon_whose_tags_are_seen_wins_over_the_wand(tmp_path):
 
     choice = choose_target(session, {50, 51, 52, 53, 70, 71})
     assert choice.path == first and "2 of its 2 tags (70, 71) seen" in choice.reason
-    assert choose_target(session, {70}).path.name == "one.json"  # a tie goes to the newest
+    assert choose_target(session, {70, 71, 99}).path.name == "one.json"  # a tie goes to the newest
+    assert choose_target(session, {70}).path == TARGET_PATH  # one tag may be a room marker of that id
+    store_target(session, _target("single", [80]))
+    assert choose_target(session, {80}).path.name == "single.json"
     wand = choose_target(session, {51})
     assert wand.path == TARGET_PATH and "tags seen: 51" in wand.reason
 

@@ -78,7 +78,8 @@ def database_options(function):
 @click.option("--request", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--sources", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--target", type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              help="Without --request: the wand target file (default: the bundled T-wand target).")
+              help="Without --request: the wand target file (default: chosen from the tags seen in "
+                   "the capture, a stored beacon target or the bundled T-wand target).")
 @click.option("--check-windows", type=click.IntRange(1), default=None,
               help="Without --request: held-out check windows per camera (default: automatic).")
 @click.option("--workers", type=click.IntRange(1, 4), default=3, show_default=True)
@@ -105,8 +106,10 @@ def analyze(
 
     With neither --bundle nor --request and --sources, the capture's videos are
     analyzed as the "Create wand sync" dialog does by default: every video with
-    a camera mode, lens and file, the bundled wand target, automatic check
-    windows. A video without a recorded file hash is hashed first.
+    a camera mode, lens and file, automatic check windows, and without --target
+    the target chosen from the tags seen in the capture: a beacon target stored
+    with the session (wand beacon survey) whose tags are seen, else the bundled
+    T-wand target. A video without a recorded file hash is hashed first.
     Use --bundle to reuse retained numeric artifacts instead of decoding videos.
     Analysis never selects. Progress is JSONL on stderr; final output follows --json.
     """
@@ -117,9 +120,15 @@ def analyze(
     output = output or service.default_output(database)
     with service.connect(database, allow_live=allow_live) as conn:
         if bundle is None and request is None and sources is None:
-            from posetrak.data.wand import TARGET_PATH
+            if target is None:
+                from posetrak.analysis.wand_targets import choose_for_capture
+                from posetrak.db.wand_analysis import list_wand_videos
 
-            static = service.is_static(service.read_target(target or TARGET_PATH)[0])
+                choice = choose_for_capture(database, list_wand_videos(conn, capture_id))
+                target = choice.path
+                click.echo(f"Target chosen from the capture's tags: {choice.reason} ({target})",
+                           err=True)
+            static = service.is_static(service.read_target(target)[0])
             _prepare_videos(conn, database, capture_id, static)
             request, sources = service.default_inputs(
                 conn, capture_id, target_path=target, validation_windows=check_windows)
@@ -411,3 +420,105 @@ def readout_keep(ctx, database, allow_live, config_id):
             kept += 1
     if not kept:
         raise click.ClickException("No readout kept")
+
+
+@wand_group.group("beacon")
+def beacon_group():
+    """Static timing beacons: boards of LED banks that stay still for the whole take."""
+
+
+def _bank_option(value):
+    """BANK=TAG -> (bank id, tag id)."""
+    try:
+        bank, tag = (int(part) for part in value.split("="))
+    except ValueError:
+        raise click.BadParameter(f"{value!r}: give BANK=TAG, such as 1=58") from None
+    return bank, tag
+
+
+@beacon_group.command("survey")
+@click.option("--database", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@click.option("--capture-id", required=True)
+@click.option("--start", type=float, required=True,
+              help="Start of the still moment, seconds from the start of each video.")
+@click.option("--end", type=float, required=True, help="Its end; 1-2 s is enough.")
+@click.option("--bank", "banks", multiple=True, required=True,
+              help="BANK=TAG: the firmware's bank number and the ArUco tag it is bound to; once per bank.")
+@click.option("--tag-size", type=float, required=True, help="Side of the beacon tags, metres.")
+@click.option("--reverse", "reversed_banks", type=int, multiple=True,
+              help="A bank whose LED 0 is on its tag's right (seen face on); once per bank.")
+@click.option("--body", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="The marker body resting in view (default: the bundled T-wand body).")
+@click.option("--id", "target_id", help="The target's identity (default: beacon-<tags>-<time>).")
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path),
+              help="Target file (default: stored with the session, where wand analyze finds it).")
+@click.pass_context
+@guarded
+def beacon_survey(ctx, database, capture_id, start, end, banks, tag_size, reversed_banks, body,
+                  target_id, output):
+    """Survey a static beacon from a moment in which a known marker body rests in view.
+
+    The cameras and the beacon tags are solved from the median ArUco corners of the
+    moment, and each bank's LEDs triangulated from a max-minus-min image of it. Writes
+    a static target file with a report; refuses when a bank is found by fewer than two
+    cameras or its LEDs disagree by more than a quarter of the LED pitch.
+    """
+    import datetime
+
+    import numpy as np
+    import yaml
+
+    from posetrak.analysis import beacon_survey as bs
+    from posetrak.analysis.wand_targets import store_target
+    from posetrak.data.wand import BODY_PATH
+    from posetrak.db.db import resolve_id_prefix
+    from posetrak.db.wand_analysis import list_wand_videos
+
+    if not 0 <= start < end:
+        raise click.BadParameter("give 0 <= --start < --end")
+    pairs = [_bank_option(b) for b in banks]
+    banks = dict(pairs)
+    if len(banks) != len(pairs) or len(set(banks.values())) != len(pairs):
+        raise click.BadParameter("each bank once, each with its own tag")
+    doc = yaml.safe_load((body or BODY_PATH).read_text(encoding="utf-8"))
+    markers = {int(m["id"]): np.array(m["corners"], float) for m in doc["markers"]}
+    dictionary = doc["markers"][0].get("dictionary", "DICT_4X4_1000")
+    with service.connect(database, readonly=True) as conn:
+        capture_id = resolve_id_prefix(conn, "captures", capture_id)
+        labels = dict(conn.execute("SELECT id, label FROM camera_instances"))
+        videos = list_wand_videos(conn, capture_id)
+    views = []
+    for video in videos:
+        name = labels.get(video.camera_id, video.camera_id)
+        if video.camera_model is None or not Path(video.path).is_file():
+            click.echo(f"Skipping {name}: intrinsics or file missing", err=True)
+            continue
+        click.echo(f"Reading {name}: {Path(video.path).name}", err=True)
+        offset = video.first_frame / video.fps if video.fps else 0.0
+        corners, lit, frames = bs.read_still(video.path, start + offset, end + offset, dictionary)
+        model = video.camera_model
+        views.append(bs.StillView(name, np.array(model["K"], float), np.array(model["distortion"], float),
+                                  corners, lit, frames))
+    tags = sorted(banks.values())
+    target_id = target_id or (f"beacon-{'-'.join(map(str, tags))}-"
+                              f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
+    provenance = (f"Static beacon surveyed by posetrak wand beacon survey from capture {capture_id}, "
+                  f"{start:g}-{end:g} s, resting marker body {doc.get('name', 'unknown')}; "
+                  f"tags {tag_size:g} m; LEDs triangulated from max-minus-min centres")
+    target, report = bs.survey(views, markers, banks, tag_size, dictionary=dictionary,
+                               reversed_banks=set(reversed_banks), target_id=target_id,
+                               provenance=provenance)
+    click.echo(json.dumps(report) if ctx.obj.get("json_mode") else bs.render_report(report))
+    if target is None:
+        raise click.ClickException("Survey refused; no target written")
+    target["provenance"] += "; bank cameras: " + "; ".join(
+        f"{b['bank']}: {', '.join(b['cameras'])}" for b in report["banks"])
+    if output is None:
+        output = store_target(database, target)
+    else:
+        if output.exists():
+            raise click.ClickException(f"{output} exists")
+        output.write_text(json.dumps(target, indent=1) + "\n", encoding="utf-8")
+    output.with_suffix(".survey-report.json").write_text(json.dumps(report, indent=1) + "\n",
+                                                         encoding="utf-8")
+    click.echo(f"Target {target_id} written to {output}")

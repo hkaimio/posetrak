@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+"""Surveyed targets kept with a session, and the target chosen by the tags a capture shows."""
+
+import os
+
+import cv2
+import numpy as np
+import pytest
+
+from posetrak.analysis.wand_targets import (
+    capture_tag_ids, choose_for_capture, choose_target, store_target, stored_targets,
+)
+from posetrak.data.wand import TARGET_PATH
+
+
+def _target(target_id, tags):
+    return dict(schema="sync-device.wand-target.v1", id=target_id, dictionary="DICT_4X4_1000",
+                markers=[dict(id=k, corners=[]) for k in tags], banks=[], static=True)
+
+
+def test_targets_are_stored_beside_the_session_and_listed_newest_first(tmp_path):
+    session = tmp_path / "s.db"
+    old = store_target(session, _target("old", [70]))
+    os.utime(old, (1, 1))
+    store_target(session, _target("new", [72]))
+    (old.parent / "new.survey-report.json").write_text("{}", encoding="utf-8")
+
+    assert old == tmp_path / "s.wand-targets" / "old.json"
+    assert [t["id"] for _, t in stored_targets(session)] == ["new", "old"]
+    with pytest.raises(ValueError, match="already stored"):
+        store_target(session, _target("old", [70]))
+
+
+def test_a_beacon_whose_tags_are_seen_wins_over_the_wand(tmp_path):
+    session = tmp_path / "s.db"
+    assert choose_target(session, {51, 52}).path == TARGET_PATH
+    first = store_target(session, _target("two", [70, 71]))
+    os.utime(first, (1, 1))
+    store_target(session, _target("one", [70, 99]))
+
+    choice = choose_target(session, {50, 51, 52, 53, 70, 71})
+    assert choice.path == first and "2 of its 2 tags (70, 71) seen" in choice.reason
+    assert choose_target(session, {70}).path.name == "one.json"  # a tie goes to the newest
+    wand = choose_target(session, {51})
+    assert wand.path == TARGET_PATH and "tags seen: 51" in wand.reason
+
+
+def test_videos_are_searched_only_when_a_beacon_is_stored(tmp_path):
+    path = tmp_path / "tag.avi"
+    tag = cv2.aruco.generateImageMarker(
+        cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_1000), 70, 120)
+    frame = np.full((240, 320, 3), 255, np.uint8)
+    frame[60:180, 100:220] = tag[..., None]
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (320, 240))
+    for _ in range(20):
+        writer.write(frame)
+    writer.release()
+
+    assert capture_tag_ids([path, tmp_path / "missing.mp4"], {"DICT_4X4_1000"}) == {70}
+
+    class Video:
+        pass
+
+    video = Video()
+    video.path = str(path)
+    session = tmp_path / "s.db"
+    assert "no surveyed beacon" in choose_for_capture(session, [video]).reason
+    store_target(session, _target("beacon", [70]))
+    assert choose_for_capture(session, [video]).path.name == "beacon.json"

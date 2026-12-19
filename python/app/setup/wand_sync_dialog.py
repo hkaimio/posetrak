@@ -24,6 +24,7 @@ from posetrak.analysis import wand_demonstrator
 from posetrak.analysis.wand_demonstrator import check_windows
 from posetrak.analysis.wand_capture import MEMORY_SHARE, worker_memory_bytes, workers_for_memory
 from posetrak.analysis.wand_first_pass import first_pass_dir
+from posetrak.analysis import wand_targets
 from posetrak.data.wand import TARGET_PATH
 from posetrak.db.wand_analysis import list_wand_videos
 from posetrak.sync.qualification_text import explain, level_lines
@@ -87,6 +88,17 @@ class _AnalysisJob(BackgroundJob):
         self.finished.emit(result)
 
 
+class _TagSearchJob(BackgroundJob):
+    """Search a few frames of each video for ArUco tags, to choose the target by them."""
+
+    def __init__(self, paths, dictionaries, parent=None):
+        super().__init__(parent)
+        self._paths, self._dictionaries = paths, dictionaries
+
+    def run(self):
+        self.finished.emit(wand_targets.capture_tag_ids(self._paths, self._dictionaries))
+
+
 class CreateWandSyncDialog(QDialog):
     def __init__(self, conn, session_path, capture_id, camera_labels, parent=None):
         """*camera_labels* maps capture_videos.id to the camera's display label."""
@@ -101,6 +113,7 @@ class CreateWandSyncDialog(QDialog):
         self._target = None  # (target, options) of the chosen file
         self._static = False  # the chosen target stays still: cameras need their mode's readout
         self._job = None
+        self._tag_search = None  # the running search for tags that chooses the target
         self._cancelled = False  # a cancel was requested for the running job
         self._close_requested = False
         self._first_pass = {}  # table row -> what happens to its first pass
@@ -118,6 +131,8 @@ class CreateWandSyncDialog(QDialog):
         self.browse_button = _button("Browse…", self._browse_target)
         row.addWidget(self.browse_button)
         layout.addLayout(row)
+        self.choice_label = _label()
+        layout.addWidget(self.choice_label)
         self.target_label = _label()
         layout.addWidget(self.target_label)
 
@@ -186,10 +201,56 @@ class CreateWandSyncDialog(QDialog):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._show_elapsed)
         video_hasher().changed.connect(self._refresh_videos)
-        self.target_edit.setText(str(TARGET_PATH))
-        self._load_target()
+        self._choose_target()
 
     # -- inputs ----------------------------------------------------------
+
+    def _choose_target(self):
+        """Fill in the bundled T-wand target, then, when the session stores surveyed beacon
+        targets, search the videos for tags and fill in the beacon whose tags are seen."""
+        self.target_edit.setText(str(TARGET_PATH))
+        self._load_target()
+        stored = wand_targets.stored_targets(self._session_path)
+        if not stored:
+            self.choice_label.setText(
+                "Target: the bundled T-wand (the session has no surveyed beacon target).")
+            return
+        self.choice_label.setText("Looking for the tags of the session's surveyed beacon "
+                                  "targets in the capture…")
+        self._tag_search = _TagSearchJob(
+            [v.path for v in self._videos], {t.get("dictionary") for _, t in stored}, self)
+        self._tag_search.finished.connect(self._on_tags_found)
+        self._tag_search.error.connect(self._on_tag_search_failed)
+        self._tag_search.start()
+        self._update()
+
+    def _end_tag_search(self):
+        """Forget the finished search; False when the dialog has stopped waiting for it."""
+        if self._tag_search is None:
+            return False
+        self._tag_search.wait()
+        self._tag_search = None
+        self._update()
+        return True
+
+    def _on_tags_found(self, seen):
+        if not self._end_tag_search():
+            return
+        choice = wand_targets.choose_target(self._session_path, seen)
+        if self.target_edit.text().strip() == str(TARGET_PATH):  # not changed meanwhile
+            self.target_edit.setText(str(choice.path))
+            self._load_target()
+            self.choice_label.setText(f"Target chosen from the tags seen in the capture: "
+                                      f"{choice.reason}.")
+        else:
+            self.choice_label.setText(f"Tags seen in the capture suggest the {choice.reason}; "
+                                      "the target you entered is kept.")
+
+    def _on_tag_search_failed(self, message):
+        if not self._end_tag_search():
+            return
+        self.choice_label.setText(f"Tag search failed ({message}); the bundled T-wand target "
+                                  "is filled in.")
 
     def _fill_videos(self):
         self.video_table.setRowCount(len(self._videos))
@@ -325,7 +386,8 @@ class CreateWandSyncDialog(QDialog):
         if checking:
             text += f" {checking} file(s) are still being checked and are not included yet."
         self.notice_label.setText(text)
-        self.start_button.setEnabled(bool(idle and chosen and self._target))
+        self.start_button.setEnabled(bool(idle and chosen and self._target
+                                          and self._tag_search is None))
         if chosen and not workers_for_memory(_sizes(chosen), _available_memory(), _WORKERS):
             self.start_button.setEnabled(False)
         self.cancel_button.setEnabled(not idle)
@@ -488,6 +550,9 @@ class CreateWandSyncDialog(QDialog):
     def done(self, result):
         """Closing during a run asks first, then cancels it; the dialog closes when the job
         has ended."""
+        if self._tag_search is not None:  # a few frames per video: wait for it
+            self._tag_search.wait()
+            self._tag_search = None  # its queued result is then ignored
         if self._job is not None:
             if self._close_requested or not confirm_stop_and_close(self):
                 return

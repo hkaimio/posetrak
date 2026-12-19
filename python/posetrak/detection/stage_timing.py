@@ -14,7 +14,8 @@ Times are exclusive: while a nested stage runs, its parent stops counting, so th
 spent in stages. :func:`section` prefixes the names of the stages entered inside it (for example the
 ``hand_pass`` section's decode is reported as ``hand_pass/decode``). Stage names used by the detection
 loop: ``decode``, ``box_source``, ``crop_preprocess``, ``inference``, ``heatmap_decode``, ``mask_gate``,
-``hand_model``, ``preview_encode``, ``db_write``.
+``hands/detect`` (the hand detector), ``hands/inference`` (the hand pose model), ``preview_encode``,
+``db_write``.
 """
 from __future__ import annotations
 

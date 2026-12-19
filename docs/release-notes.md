@@ -157,6 +157,10 @@ when neither the trial nor the capture has a default of its own.
   differ from full precision by a median of 0.05 px. The first run makes the FP16 model from the downloaded weights
   (about half a minute, 7 GB of memory, 1.7 GB on disk in the model folder). `detect run --pose-precision fp32`
   keeps full precision; runs on the CPU always use it. Run `uv sync`: the conversion needs the `onnx` package.
+- The hand pass runs its hand detector once for all hand crops of a batch, through a copy of the downloaded detector
+  made on the first run (in the model folder under `batched/`). Pose detection with segmentation boxes is about a
+  third faster again (runs with YOLOX boxes keep one detector call per crop); hand boxes move by hundredths of a pixel, which moves some hand keypoints of low-confidence
+  hands.
 - The marker catalog expects the front shoulder markers (`clavicle_R`/`clavicle_L`) half way
   along the collarbone, not at its inner end.
 - Reflective dots: `detect run --dot-mask-segmentation <segmentation>` builds the background of

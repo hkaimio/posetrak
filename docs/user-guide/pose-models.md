@@ -50,6 +50,14 @@ FP32 model and says why in the log; on the CPU, runs always use FP32. To choose 
 posetrak -s session.db detect run ... --pose-precision fp32
 ```
 
+### Batched hand detector
+
+The hand pass finds the hands with a small detector that, as downloaded, takes one image at a time. The first run
+makes a copy of it that takes many images per call and stores it in the model folder under `batched/`; it is made
+from the file you downloaded, in well under a second. Pose detection with segmentation boxes is then about a third
+faster. With YOLOX boxes the original detector stays, because there the copy's larger calls slowed the person detector down more than they saved. The hand boxes differ from the original detector's by hundredths of a pixel. A run records whether it used
+the copy in its options; if the copy cannot be made, the run uses the original detector and says why in the log.
+
 ## Notices
 
 Licensed by NVIDIA Corporation under the NVIDIA Open Model License.

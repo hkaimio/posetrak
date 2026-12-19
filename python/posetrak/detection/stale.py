@@ -211,11 +211,13 @@ def refresh_run(
             return video_frame in wanted[cam.shot_video_id]
 
     hand_pass = None
-    if json.loads(run["config_json"] or "{}").get("hand_pass"):
+    if config.get("hand_pass"):
         from posetrak.detection.hand_refinement import HandPass
 
         if HandPass.supports(run["pose_model"]):
-            hand_pass = HandPass(pose_model=run["pose_model"])
+            # Like the precision: the old run's hand detector; runs that do not record it ran it per crop.
+            batched = config.get("hand_pass_options", {}).get("batched_detector", False)
+            hand_pass = HandPass(pose_model=run["pose_model"], batched_detector=batched)
     config = run_config(box_source, estimator, hand_pass, DEFAULT_DECODE_MODE, 6)
     config["refreshed_from"] = run_id
     new_id = create_detection_run(

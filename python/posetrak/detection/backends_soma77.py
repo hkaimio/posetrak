@@ -24,6 +24,7 @@ poses need to account for that.
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -207,9 +208,14 @@ class Soma77Estimator:
     """SOMA-77 as a pose estimator of the detection loop: batched, with the options the spike validated.
 
     The options (``options()``, recorded in ``detection_runs.config_json``): the flip test, the crop enlargement,
-    the sub-cell refinement, decoding at cell centres, and the mask gate, which multiplies a person's heatmaps by
-    the person's mask (``PersonDetection.mask``) when the box source provides one. *batch_crops* counts the
-    crops of one model call including the flipped copies (16 is the measured 12 ms per crop).
+    the sub-cell refinement, decoding at cell centres, the mask gate, which multiplies a person's heatmaps by
+    the person's mask (``PersonDetection.mask``) when the box source provides one, and the precision the model ran
+    at. *batch_crops* counts the crops of one model call including the flipped copies (16 is the measured 12 ms per
+    crop at FP32).
+
+    *precision* ``"fp16"`` runs an FP16 copy of the model (``model_weights.soma77_fp16_path``), about twice as fast
+    on the GPU; it falls back to ``"fp32"`` when the copy cannot be made or the GPU is not used, and ``options()``
+    records the precision that ran.
     """
 
     name = "soma77-vitpose-h"
@@ -229,21 +235,38 @@ class Soma77Estimator:
         batch_crops: int = 16,
         candidates: CandidateOptions | None = None,
         onnx: Soma77Onnx | None = None,
+        precision: str = "fp16",
     ) -> None:
+        if precision not in ("fp16", "fp32"):
+            raise ValueError(f"unknown precision {precision!r}")
         self.candidates = candidates
         self.flip_test, self.enlarge, self.refine = flip_test, enlarge, refine
         self.mask_gate, self.mask_gate_floor, self.batch_crops = mask_gate, mask_gate_floor, batch_crops
         if onnx is None:
-            from posetrak.detection.model_weights import soma77_model_path
+            from posetrak.detection.model_weights import soma77_fp16_path, soma77_model_path
 
             path = Path(model_path) if model_path else soma77_model_path()
             if path is None:
                 raise Soma77WeightsMissing("The SOMA-77 weights are not downloaded or their licences not accepted.")
             providers = ("CPUExecutionProvider",) if device == "cpu" else None
-            onnx = Soma77Onnx(path, providers)
-            self._model_file = path.name
+            fp16 = soma77_fp16_path(path) if precision == "fp16" and device != "cpu" else None
+            try:
+                onnx = Soma77Onnx(fp16, providers) if fp16 else None
+            except Exception:  # noqa: BLE001 - a copy ONNX Runtime refuses leaves the FP32 model usable
+                logging.getLogger(__name__).warning("The FP16 SOMA-77 model %s did not load; running FP32", fp16,
+                                                    exc_info=True)
+                onnx = fp16 = None
+            if onnx is not None and "CUDAExecutionProvider" not in onnx.session.get_providers():
+                onnx = fp16 = None                               # FP16 is slow on the CPU
+            if onnx is None:
+                onnx = Soma77Onnx(path, providers)
+            self.precision = "fp16" if fp16 else "fp32"
+            self._model_file = (fp16 or path).name
         else:
+            self.precision = precision
             self._model_file = "injected"
+        if self.precision == "fp16":
+            self.version = "gem-x onnx fp16"
         session = getattr(onnx, "session", None)
         self.device = "cuda" if session is not None and "CUDAExecutionProvider" in session.get_providers() else "cpu"
         self._onnx = onnx
@@ -314,4 +337,5 @@ class Soma77Estimator:
             "model": self.name, "model_file": self._model_file, "flip_test": self.flip_test,
             "box_enlarge": self.enlarge, "refine": self.refine, "decoding": "cell-centre",
             "mask_gate": self.mask_gate, "mask_gate_floor": self.mask_gate_floor, "batch_crops": self.batch_crops,
+            "precision": self.precision,
         }

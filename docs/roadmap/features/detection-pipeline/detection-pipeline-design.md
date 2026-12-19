@@ -357,6 +357,69 @@ Findings:
   camera while the first was blocked on its full queue. Decoding all cameras at once costs 1.8 GB more memory and
   gave 3-8 % fewer frames per second here, against loops whose batches held one camera's frames.
 
+### SOMA-77 at half precision
+
+The pose model is compute-bound in FP32, so it runs at FP16 by default on the GPU
+(`Soma77Estimator(precision="fp16")`, `detect run --pose-precision`). The FP16 model is made on the user's machine from
+the weights the user downloaded and accepted (`model_weights.convert_soma77_fp16`, about 30 s and 7 GB of memory once),
+with `onnxruntime.transformers.float16` (the `onnx` package is a dependency for it), and stored beside them as
+`gem-x/onnx/vitpose.fp16-<first 16 hex digits of the SHA-256 of the source graph and data files>.onnx` (1.7 GB);
+a changed source gets a new copy. Inputs and outputs stay float32, so the rest of the pipeline is unchanged. When the
+copy cannot be made or loaded, or the session does not get the GPU, the FP32 model runs and the log says why;
+`config_json` records the precision that ran (`estimator.precision`; runs without it ran FP32) and `pose_version`
+reads `gem-x onnx fp16`. Refreshing stale frames of a run uses that run's precision. Hashing the source costs about
+2 s per model load.
+
+Two parts of the graph need FP32. The 65 LayerNormalization nodes: converted to FP16, a body keypoint moved by up to
+0.25 heatmap cell from the FP32 model's (99th percentile, real crops) and a confidence by up to 0.05; kept in FP32 they
+cost no measurable time. And the rotary position embedding's Sin and Cos, whose input is a constant table of angles up
+to about 100 rad, where FP16 steps are 0.06 rad; they are evaluated in FP32 and stored as constants before the
+conversion. ONNX Runtime reads the constant inputs of shape operators (Slice, Reshape) from the graph, so small tensors
+must stay in the graph file rather than the data file.
+
+Model alone (RTX 4080 SUPER, CUDA execution provider, ms per call; GPU memory over the card's use before loading):
+
+| Precision | batch 1 | 8 | 16 | 32 | GPU memory |
+|---|---|---|---|---|---|
+| FP32 | 23.7 | 92.6 | 189.9 | 393.4 | 8.4 GB |
+| FP16 (LayerNormalization FP32) | 19.5 | 52.3 | 92.8 | 190.4 | 4.3 GB |
+
+The gain is 2.0x from batch 8 on (a same-shape PyTorch model gives 2.8x; ONNX Runtime's FP16 kernels are the limit).
+
+Detection loop, the same 20 s of six 4K cameras as above (14,393 frames), flip test, hand pass:
+
+| Route | FP32 frames/s | FP16 frames/s | Pose model calls, s (FP32 / FP16) | GPU % | GPU memory GB (card) |
+|---|---|---|---|---|---|
+| Masks (one person) | 21.5 | 29.2 | 415 / 258 | 55 / 39 | 10.7 / 8.7 |
+| YOLOX | 16.9 | 22.8 | 551 / 366 | 72 / 69 | 12.1 / 9.8 |
+
+Two FP16 runs of each route gave 29.2 / 33.3 and 22.8 / 24.9 frames/s (the machine's load varies between runs) and
+identical rows in every detection table. The pose step no longer bounds the loop: with masks the hands step and the
+frame gather wait on each other, with YOLOX the per-frame YOLOX calls.
+
+Keypoints against the FP32 model on the same frames and boxes (one heatmap cell is 31 px with masks, 40 px with
+YOLOX, at these 4K crops):
+
+| Route | Body keypoints moved, median / 99th percentile | Same, in cells | Confidence change, 99th percentile | Keypoints crossing 0.3 / 0.5 |
+|---|---|---|---|---|
+| Masks | 0.05 / 0.30 px (face 0.22, feet 0.54, fingers 0.66) | 0.009 | 0.0014 | 7e-5 / 3e-4 |
+| YOLOX | 0.06 / 0.47 px (face 0.36, feet 0.77, fingers 0.83) | 0.012 | 0.0013 | 6e-5 / 2e-4 |
+
+About one keypoint in 2,500 jumps by more than 10 px, at near-ties between two heatmap peaks (the mechanism of
+"Run-to-run equality" above). The hand pass amplifies the sub-pixel shifts: its crop and detector box follow the body
+keypoints, so 8-10 % of its hand rows have a keypoint moved by more than 10 px, nearly all of them low-confidence
+hands moved as a whole (mean confidence 0.9 against 1.4 over all hands).
+
+Tracker runs on these detections (20 s, the subject's marker placements and reflective dots, the same inputs for both
+precisions) do not tell the two apart: per group of keypoints and for the dots, the median and 90th-percentile
+reprojection residuals agree to 0.1 px (dots 7.78 / 23.07 px with FP32, 7.77 / 23.04 px with FP16), inlier shares
+and NIS are equal and no step is lost; the two runs' predicted marker positions differ by a median of 0.03 px. Hence
+FP16 is the default.
+
+Without the flip test (measured at FP16 with masks) the loop runs at 42.3 frames/s, but the keypoints move about 50
+times more than from the change of precision: body median 2.6 px, 99th percentile 17 px, 2 % of keypoints crossing
+0.5. The flip test stays on.
+
 ## 4. Model weights and licence
 
 The GEM-X model weights are not in the repository and must not be: the repository is Apache-2.0 and

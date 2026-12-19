@@ -30,6 +30,8 @@ dependencies = [
     # (same import namespace). Pin to <1.26 while the system has CUDA 12.x;
     # 1.26+ requires CUDA 13 (cublasLt64_13.dll).
     "onnxruntime-gpu>=1.19,<1.26",
+    # Converts the downloaded SOMA-77 model to FP16 on the user's machine (onnxruntime.transformers.float16).
+    "onnx>=1.16",
 ]
 
 [project.scripts]

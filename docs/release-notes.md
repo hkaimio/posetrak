@@ -153,6 +153,10 @@ when neither the trial nor the capture has a default of its own.
 
 ## Video files and detection
 
+- SOMA-77 runs at half precision (FP16) on the GPU: pose detection is about a third faster, and its keypoints
+  differ from full precision by a median of 0.05 px. The first run makes the FP16 model from the downloaded weights
+  (about half a minute, 7 GB of memory, 1.7 GB on disk in the model folder). `detect run --pose-precision fp32`
+  keeps full precision; runs on the CPU always use it. Run `uv sync`: the conversion needs the `onnx` package.
 - The marker catalog expects the front shoulder markers (`clavicle_R`/`clavicle_L`) half way
   along the collarbone, not at its inner end.
 - Reflective dots: `detect run --dot-mask-segmentation <segmentation>` builds the background of

@@ -36,6 +36,20 @@ posetrak -s session.db detect run ... --pose-model rtmpose-l-133kp
 If you obtained the model file yourself under its licences, point `POSETRAK_SOMA77_MODEL` at its
 `onnx/vitpose.onnx`; the download and the licence prompt are skipped.
 
+### Half precision (FP16)
+
+On a GPU, SOMA-77 runs at half precision (FP16): the model is about twice as fast as at full precision (FP32), and
+pose detection as a whole about a third faster. The first run makes the FP16 model from the weights you downloaded and
+accepted, which takes about half a minute and 7 GB of memory, and stores it (about 1.7 GB) in the model folder as
+`gem-x/onnx/vitpose.fp16-<hash>.onnx`; the hash identifies the model it was made from. The keypoints differ from the
+FP32 model's by a median of 0.05 px (99th percentile under 1 px) at 4K, and tracking results do not change
+measurably. A run records the precision it used in its options. If the FP16 model cannot be made, the run uses the
+FP32 model and says why in the log; on the CPU, runs always use FP32. To choose FP32:
+
+```
+posetrak -s session.db detect run ... --pose-precision fp32
+```
+
 ## Notices
 
 Licensed by NVIDIA Corporation under the NVIDIA Open Model License.

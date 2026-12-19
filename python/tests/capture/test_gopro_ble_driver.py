@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,12 @@ from posetrak.db.db import (
     open_registry,
 )
 from tests.capture.fake_ble import FakeCameraState, Fps, Hypersmooth, Lens, Resolution
+
+#: Switching to video mode and the shutter take their command values from open_gopro, which is
+#: installed with the capture dependency group only.
+needs_open_gopro = pytest.mark.skipif(
+    importlib.util.find_spec("open_gopro") is None, reason="open_gopro is not installed (uv sync --group capture)"
+)
 
 MODE = ModeSpec("m", "4K 120 linear", 3840, 2160, 119.88, {"lens": "linear"})
 
@@ -71,6 +78,7 @@ def test_connecting_reports_the_camera_and_keeps_it_awake() -> None:
     assert status.detail == {"network": "Bluetooth"}
 
 
+@needs_open_gopro
 def test_arming_applies_the_mode_and_switches_to_video() -> None:
     camera = FakeCameraState()
     camera.status["flatmode"] = 13
@@ -101,6 +109,7 @@ def test_arming_reports_a_refused_setting_and_one_that_cannot_be_set() -> None:
     assert not unsupported.ok and "cannot be set over Bluetooth: bit_rate" in unsupported.problems[0]
 
 
+@needs_open_gopro
 def test_start_and_stop_are_confirmed_by_the_camera() -> None:
     camera = FakeCameraState()
 
@@ -131,6 +140,7 @@ def test_start_is_refused_when_the_camera_is_not_as_armed() -> None:
     assert not already.ok and "already recording" in already.error
 
 
+@needs_open_gopro
 def test_a_start_the_camera_does_not_act_on_is_not_confirmed() -> None:
     camera = FakeCameraState()
     camera.ignores_shutter = True

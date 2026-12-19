@@ -99,11 +99,51 @@ takes a wand target file (or a decode request, whose target and options are used
 request and sources from the capture's videos, camera modes, intrinsics and stored hashes, so no
 JSON is written by hand. A video lacking one of these is listed with the reason and cannot be
 chosen; one file per camera is supported. Files are read completely, because the analysis takes no
-time range. No effective sensor readout time is passed, as the session stores none. The analysis
+time range. A moving wand fits each camera's readout; for a static target the stored readout of each
+camera's mode is passed (see [Static targets](#static-targets-and-the-camera-readout)). The analysis
 directory is created beside the session and must be kept: selecting the result needs it. The
 result is listed under **Details…** of the Timing step; analysis never selects it. An earlier analysis that was not
 compared is named in the result. To keep the application away from the user's registry, set
 `POSETRAK_REGISTRY` as described under [Analyze](#analyze).
+
+## Static targets and the camera readout
+
+The decoder's row-clock model has an effective readout per camera (`camera_model.readout_ms` of the
+request): fitted when it is `null`, held fixed otherwise. A moving wand spans enough image rows to
+fit it. A static target does not: free fits on static targets spread over 0-6 ms and moved clocks by
+0.2-1.7 ms (readout error × (target row − 0.5) for targets at 0.27-0.39 of the image height), while
+the held-out residuals passed and even shrank. The held-out gate cannot catch this, because the
+held-out frames see the same few rows.
+
+- **Static flag.** A target file marks itself `"static": true`. The flag belongs to the target, which
+  is the thing that does not move, so a request cannot be built for it with the wrong setting.
+  Inferring it from the geometry or the target id would not survive the next board. The
+  decoder does not know the key and echoes the target it parsed, which the admission compares with
+  the request's, so `capture_inputs` leaves the key out of the request. The decoder needs no change.
+- **Storage.** `camera_mode_readouts` (registry schema, so in the registry and every session) holds
+  one readout per camera mode with its source: `user`, or `wand-analysis` with the analysis id.
+  It is a table of its own and not columns of `camera_modes`: a stored wand analysis snapshots the
+  whole mode row in its host binding and refuses to load when that row changes. A readout set after
+  the analysis would otherwise invalidate it. The session's row is the one an analysis reads.
+  `posetrak wand readout set|keep` writes the session and, when it holds the mode, the registry.
+  Copying a mode from the registry into a session copies its readout when the session has none.
+  Session transfers leave the table out. A stored timing keeps its readout in its own time map, and
+  a differing value in the destination must not block an import.
+- **Use.** For a static target each camera model gets its mode's readout and a provenance suffix
+  naming the value and its source. The value is part of the request, the candidate identity and the
+  stored time map. A moving target's request is unchanged whether or not readouts are stored.
+- **Missing value.** A camera whose mode has no readout is refused: `source_problems` lists it, the
+  dialog cannot select it and warns, the command line prints a warning and skips it, and
+  `capture_inputs` raises for an explicit list. A warning with a marked result would still store a
+  fine-looking clock that extrinsics and tracking use without seeing the mark, off by up to the
+  1.7 ms above, against a held-out p95 of 0.1-0.3 ms.
+- **Keeping a fit** is one explicit command, not automatic. Fits of one mode differ between moving
+  analyses by up to 5 ms (single-camera fits of 4.8-9.6 ms for one mode). Keeping the latest automatically
+  would make a static clock depend on which analysis ran last, also on scratch copies. `keep`
+  takes, per mode, the median of the fits of cameras with all domains fine. Each fit must lie
+  strictly inside the decoder's 0-12 ms bounds, and the fits must agree within 2 ms. It skips
+  cameras that were given their readout. It cannot recognize a static analysis made from a
+  hand-written request without readouts. Such an analysis must not be kept.
 
 ## Inspect and select
 

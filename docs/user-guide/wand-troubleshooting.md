@@ -15,6 +15,8 @@
 | Extrinsics solve refused | Too few usable stops or poor geometry | See the refusal text; record more stops |
 | Ground frame not built | No floor-reference stop, or no measured floor offset | Record the reference stop; store the floor offset |
 | Video file refuses to open | Incomplete copy (`.part`) | Copy the whole file again |
+| Static target: a camera is skipped with "camera mode … has no readout" | A static target cannot fit the camera's readout, and its camera mode has none stored | Keep it from a moving-wand analysis (`posetrak wand readout keep`) or enter it (`posetrak wand readout set`); see [Static timing targets](wand-sync.md#static-timing-targets-and-the-camera-readout) |
+| Static target: clocks differ by about a millisecond from an earlier result, yet the held-out check passes | The readout was fitted, or a wrong readout is stored for the mode | Check the target file says `"static": true` and the mode's readout with `posetrak wand readout show` |
 | Readout of a phone or action camera looks implausible | Software processing (stabilization, lens correction) changes what an image row means | Turn stabilization off; treat the value as diagnostic only |
 
 See also: [Optical synchronization](wand-sync.md).

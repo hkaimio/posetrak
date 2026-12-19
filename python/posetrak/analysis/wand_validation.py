@@ -9,12 +9,13 @@ import shutil
 import time
 import uuid
 import numpy as np
-from posetrak.sync.from_wand_analysis import compile_wand_candidate
+from posetrak.sync.from_wand_analysis import coarse_clock, compile_wand_candidate
 from posetrak.sync.wand_clock_validation import (
     SCHEMA,
     METHOD,
     NEIGHBORHOOD_METHOD,
     binding,
+    coarse_check_banks,
     fitting_exclusions,
 )
 
@@ -77,6 +78,12 @@ def compute_clock_validation(
             prefix = f"domain{dom}_"
             take = tr["domains"] == dom
             if prefix + "ordinals" not in old:
+                # A domain with no fine fit has no evidence arrays; a coarse clock is still checked.
+                if coarse_clock(d, video) is not None:
+                    domains[vid][str(dom)] = dict(
+                        excluded_training_ordinals=[],
+                        coarse_checks=_coarse_checks(tr, take, video["windows"], dom,
+                                                     coarse_check_banks(d), acquire_cold, clean))
                 continue
             if not np.array_equal(
                 tr["ordinals"][take], old[prefix + "ordinals"]
@@ -145,40 +152,7 @@ def compute_clock_validation(
                 )
             ] = clean(refit)
             out_evidence[vid].update({prefix + k: v for k, v in ev.items()})
-            checks = []
-            if d["clock"] is not None:
-                contributors = {x["bank"] for x in d["clock"]["contributors"]}
-                for w in video["windows"]:
-                    if w["pts_segment"] != dom or w["end_s"] - w["start_s"] < 1:
-                        continue
-                    for j, bank in enumerate(tr["bank_ids"]):
-                        if int(bank) not in contributors:
-                            continue
-                        mask = (
-                            take
-                            & tr["available"][:, j]
-                            & (tr["times"] >= w["start_s"])
-                            & (tr["times"] < w["end_s"])
-                        )
-                        if mask.sum() < 30:
-                            continue
-                        order = d["banks"][str(bank)]["physical_order"]
-                        raw = tr["values"][mask, j, :, 2]
-                        acquisition = acquire_cold(
-                            (tr["times"][mask] - w["start_s"]) * 1000,
-                            raw[:, order[12]],
-                            raw[:, order[13]],
-                        )
-                        checks.append(
-                            dict(
-                                bank=int(bank),
-                                start_s=w["start_s"],
-                                end_s=w["end_s"],
-                                role=w["role"],
-                                ordinals=tr["ordinals"][mask].tolist(),
-                                acquisition=clean(acquisition),
-                            )
-                        )
+            checks = _coarse_checks(tr, take, video["windows"], dom, _check_orders(d, video), acquire_cold, clean)
             domains[vid][str(dom)] = dict(
                 excluded_training_ordinals=ordinals.tolist(), coarse_checks=checks
             )
@@ -203,6 +177,51 @@ def compute_clock_validation(
     return dict(
         manifest=manifest, evidence=out_evidence, trace_file_sha256=trace_file_sha256
     )
+
+
+def _check_orders(domain, video):
+    """``{bank: LED order}`` of the banks whose code locks check this domain's clock; empty for none."""
+    if domain["clock"] is not None:
+        return {x["bank"]: domain["banks"][str(x["bank"])]["physical_order"]
+                for x in domain["clock"]["contributors"]}
+    if coarse_clock(domain, video) is not None:
+        return coarse_check_banks(domain)
+    return {}
+
+
+def _coarse_checks(tr, take, windows, dom, orders, acquire_cold, clean):
+    """Independent code acquisitions of each bank in *orders* in every window of the domain.
+
+    Args:
+        tr: The video's LED traces.
+        take: Mask of the trace rows of this domain.
+        windows: The video's training and check windows.
+        dom: The PTS domain.
+        orders: Bank id to physical LED order; banks not named are not acquired.
+        acquire_cold: The decoder's cold code acquisition.
+        clean: The decoder's JSON cleaner for its records.
+
+    Returns:
+        One record per window and bank with at least 30 frames.
+    """
+    checks = []
+    for w in windows:
+        if w["pts_segment"] != dom or w["end_s"] - w["start_s"] < 1:
+            continue
+        for j, bank in enumerate(tr["bank_ids"]):
+            if int(bank) not in orders:
+                continue
+            mask = (take & tr["available"][:, j] & (tr["times"] >= w["start_s"])
+                    & (tr["times"] < w["end_s"]))
+            if mask.sum() < 30:
+                continue
+            order = orders[int(bank)]
+            raw = tr["values"][mask, j, :, 2]
+            acquisition = acquire_cold((tr["times"][mask] - w["start_s"]) * 1000,
+                                       raw[:, order[12]], raw[:, order[13]])
+            checks.append(dict(bank=int(bank), start_s=w["start_s"], end_s=w["end_s"], role=w["role"],
+                               ordinals=tr["ordinals"][mask].tolist(), acquisition=clean(acquisition)))
+    return checks
 
 
 def augment_bundle(source, destination, *, training_exclusion_margin_s=0.0):

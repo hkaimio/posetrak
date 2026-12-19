@@ -178,7 +178,7 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     assert not dialog.support.isHidden()
     table = dialog.support.camera_table
     assert [table.item(r, 0).text() for r in range(table.rowCount())] == list(_LABELS.values())
-    assert all("%" in table.item(r, c).text() for r in range(3) for c in (1, 2, 3))
+    assert all("%" in table.item(r, c).text() for r in range(3) for c in (2, 3, 4, 5))
 
 
 def test_skipped_earlier_analysis_is_shown_while_running(wand):

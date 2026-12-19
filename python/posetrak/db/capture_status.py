@@ -34,6 +34,7 @@ class SupportShares:
     observed: float     # the wand was decoded nearby
     predicted: float    # bridged within tested limits
     unqualified: float  # estimated beyond them
+    coarse: float = 0.0  # timed by the wand's code alone, to a few milliseconds
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,7 @@ def timing_status(conn: sqlite3.Connection, capture_id: str) -> TimingStatus:
         "WHERE sync_config_id = ? GROUP BY support", (config_id,)).fetchall())
     total = sum(frames.values())
     support = SupportShares(*(
-        frames.get(name, 0) / total for name in ("observed", "predicted", "unqualified")
+        frames.get(name, 0) / total for name in ("observed", "predicted", "unqualified", "coarse")
     )) if total else None
     timed = conn.execute(
         "SELECT COUNT(*) FROM sync_map_videos WHERE sync_config_id = ?",

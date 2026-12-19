@@ -20,6 +20,7 @@ from .values import (
     IndexSpace,
     model_value,
     emission_epoch,
+    COARSE_TOLERANCE_FIELDS,
     interval_value,
     policy_value,
     opaque,
@@ -28,7 +29,7 @@ from .values import (
 
 SCHEMA = "posetrak.time-map.v2"
 CAPABILITIES = {"frame-ledger-v1", "support-intervals-v2", "spatial-reference-v1"}
-SUPPORTS = {"observed", "predicted", "unqualified"}
+SUPPORTS = {"observed", "predicted", "coarse", "unqualified"}
 SOURCES = {"optical", "manual", "audio", "external-clock", "legacy"}
 
 
@@ -277,11 +278,16 @@ class _WireValidator:
                 )
                 end = stop
                 require(interval["support_kind"] in SUPPORTS, "Unknown support kind")
-                if interval.get("evidence") in ("conflicting", "optical_coarse"):
+                if interval.get("evidence") == "conflicting" or (
+                        interval.get("evidence") == "optical_coarse") != (interval["support_kind"] == "coarse"):
                     require(
                         interval["support_kind"] == "unqualified",
                         "Contradictory or coarse evidence cannot claim qualified support",
                     )
+                if interval["support_kind"] == "coarse":
+                    require(all(finite(interval.get(k)) and interval[k] >= 0 for k in COARSE_TOLERANCE_FIELDS[:2])
+                            and finite(interval.get(COARSE_TOLERANCE_FIELDS[2])),
+                            "Coarse support requires a finite stated tolerance")
                 model_id = interval.get("model_id")
                 require(isinstance(model_id, str) and model_id in models,
                         "A candidate-time interval requires a clock model")

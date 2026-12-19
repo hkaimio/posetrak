@@ -324,7 +324,7 @@ def timed(qapp, dialog_inputs, monkeypatch):
     _add_camera(dialog_inputs[0], 2)
     _add_camera(dialog_inputs[0], 3)
     timing = CameraTiming(
-        (), np.array([10.0, 11.0, 12.0, 13.0]), np.array([0, 1, 2, 2], dtype=np.int8))
+        (), np.array([10.0, 11.0, 12.0, 13.0]), np.array([0, 1, 3, 3], dtype=np.int8))  # 3: unqualified
     monkeypatch.setattr(
         wand_extrinsics_dialog.SupportView, "timing",
         lambda self, config_id: {"video1": timing, "video2": timing})
@@ -367,10 +367,10 @@ def test_typed_range_reaches_the_service_with_either_decimal_separator(timed, mo
 def test_support_shares_follow_the_range_and_show_the_core_refusal(timed):
     dialog, _ = timed
     table = dialog._support.camera_table
-    assert table.item(0, 3).text() == "50.00 % (2)"  # unqualified, all frames
+    assert table.item(0, 5).text() == "50.00 % (2)"  # unqualified, all frames
     _enter(dialog._start_edit, "10")
     _enter(dialog._end_edit, "12")
-    assert [table.item(0, c).text() for c in (1, 2, 3)] == [
+    assert [table.item(0, c).text() for c in (2, 3, 5)] == [
         "50.00 % (1)", "50.00 % (1)", "0.00 % (0)"]
     for start, end in _UNUSABLE:
         _enter(dialog._start_edit, start)

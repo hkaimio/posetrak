@@ -7,11 +7,15 @@ from dataclasses import asdict
 from .values import emission_epoch
 import numpy as np
 from .from_analysis import fingerprint
-from .from_wand_analysis import compile_wand_candidate
+from .from_wand_analysis import coarse_clock, compile_wand_candidate
 from .time_map import TimeMap
 from .wand_clock_validation import validate_clock_validation
 
 SCHEMA = "posetrak.wand-qualification.v2"
+# Timing level of a camera: fine (wand phase, within 1 ms where observed), coarse (wand code locks
+# only, within the stated tolerance of its intervals) or none (no time in the map).
+LEVELS = ("fine", "coarse", "none")
+MIN_TIMED_CAMERAS = 3
 
 
 def _intersect(left, right):
@@ -43,6 +47,27 @@ def qualify_wand_candidate(
     and independent coarse evidence can qualify the remaining clock. Pair edges
     use held-out observed frames only; the two-millisecond limit follows from
     the existing one-millisecond bound on each side, not a new relaxed fit gate.
+
+    Each camera gets a level (``LEVELS``). A camera with no time in the map is
+    reported, not fatal: the capture is selectable when at least three cameras
+    have a time, the fine cameras form one comparison graph and share an
+    observed span, and no clock in the map is contradicted. A clock the checks
+    contradict blocks selection, since the map would hand its times to consumers.
+
+    Args:
+        candidate: The immutable diagnostic candidate.
+        request: Decode request the result answers.
+        result: Decode result.
+        sources: Host source bindings by video id.
+        indexes: Native frame indexes by video id.
+        evidence: Numeric evidence by video id.
+        clock_validation: Optional producer-computed refit and coarse checks.
+
+    Returns:
+        The qualification record, with ``id`` its own fingerprint.
+
+    Raises:
+        ValueError: The candidate does not follow from the evidence, or is not diagnostic.
     """
     rebuilt = compile_wand_candidate(
         request,
@@ -68,10 +93,12 @@ def qualify_wand_candidate(
     samples = {}
     spans = {}
     issues = []
+    notes = []
+    levels = {}
     local_rejections = []
     excluded_intervals = []
     requested = sorted({v["camera_id"] for v in request["videos"]})
-    if len(requested) < 3:
+    if len(requested) < MIN_TIMED_CAMERAS:
         issues.append("at_least_three_requested_cameras_required")
     if len(requested) != len(request["videos"]):
         raise ValueError(
@@ -85,7 +112,7 @@ def qualify_wand_candidate(
         cam = video["camera_id"]
         n = video["native_frame_count"]
         reasons = {}
-        counts = {"observed": 0, "predicted": 0, "unqualified": 0}
+        counts = {"observed": 0, "predicted": 0, "coarse": 0, "unqualified": 0}
         runs = {kind: {"count": 0, "longest_frames": 0, "longest_s": 0.0}
                 for kind in counts}
         previous_kind = None
@@ -122,6 +149,8 @@ def qualify_wand_candidate(
             b = timeline.time_for_frame(timeline.address(vid, n - 1))
             if a.time_s is not None and b.time_s is not None:
                 runs[previous_kind]["longest_s"] = max(runs[previous_kind]["longest_s"], b.time_s - a.time_s)
+        if not counts["coarse"]:
+            del runs["coarse"]  # present only with coarse frames: records without them compare equal
         contradictions = sum(
             int(
                 np.count_nonzero(
@@ -173,6 +202,7 @@ def qualify_wand_candidate(
             if a.usable and b.usable:
                 camera_spans.append([a.time_s, b.time_s])
         domain_outcomes = []
+        domain_levels = []
         for d in video["domains"]:
             dom = d["pts_segment"]
             prefix = f"domain{dom}_"
@@ -182,11 +212,27 @@ def qualify_wand_candidate(
             blocked = []
             validation_record = None
             if d["status"] != "fine_decoded" or d["clock"] is None:
-                blocked.append(
-                    "insufficient_calibration"
-                    if d["status"] == "not_found"
-                    else "unresolved_clock_or_coarse_only"
-                )
+                level = "coarse" if coarse_clock(d, video) is not None else "none"
+                domain_levels.append(level)
+                if checked is not None and level == "coarse":
+                    validation_record = checked["records"].get((vid, dom))
+                    if validation_record is None:
+                        blocked.append(f"missing:clock-validation.domains.{vid}.{dom}")
+                    else:
+                        blocked.extend(validation_record["reasons"])
+                elif level == "coarse":
+                    blocked.append("missing:clock-validation.json/coarse_checks")
+                else:
+                    notes.append(f"{cam}:domain{dom}:" + (
+                        "insufficient_calibration" if d["status"] == "not_found"
+                        else "unresolved_clock_or_coarse_only"))
+                domain_outcomes.append(dict(pts_segment=dom, level=level,
+                                            classification="coarse" if level == "coarse" else "no_timing",
+                                            reasons=blocked, rejected_intervals=[],
+                                            validation=validation_record))
+                issues.extend(f"{cam}:domain{dom}:{reason}" for reason in blocked)
+                continue
+            domain_levels.append("fine")
             if any(
                 b.get("status") == "epoch_contradiction" for b in d["banks"].values()
             ):
@@ -215,6 +261,7 @@ def qualify_wand_candidate(
             domain_outcomes.append(
                 dict(
                     pts_segment=dom,
+                    level="fine",
                     classification=classification,
                     reasons=blocked,
                     rejected_intervals=rejected,
@@ -226,8 +273,6 @@ def qualify_wand_candidate(
                 local_rejections.append(f"{cam}:domain{dom}:local_rejection")
             clock = d["clock"]
             prefix = f"domain{d['pts_segment']}_"
-            if clock is None:
-                continue
             ev = evidence[vid]
             ords = ev[prefix + "ordinals"]
             mask = ~ev[prefix + "training"] & (ev[prefix + "support_code"] == 1)
@@ -248,6 +293,9 @@ def qualify_wand_candidate(
         fine = video["status"] == "fine_decoded" and all(
             d["status"] == "fine_decoded" for d in video["domains"]
         )
+        timed = [level for level in domain_levels if level != "none"]
+        level = "none" if not timed else "coarse" if "coarse" in timed else "fine"
+        levels[cam] = level
         mapped_times = [timeline.time_for_frame(timeline.address(vid, i)).time_s for i in range(n)]
         observed_spans = sorted(spans[cam])
         spans_unanchored = []
@@ -276,10 +324,12 @@ def qualify_wand_candidate(
         limits = list(limit_rows.values())
         cameras[cam] = dict(
             video_id=vid,
+            level=level,
             outcome=video["status"],
             native_frames=n,
             observed_frames=counts["observed"],
             predicted_frames=counts["predicted"],
+            coarse_frames=counts["coarse"],
             unqualified_frames=counts["unqualified"],
             unsupported_frames=counts["unqualified"],
             support_runs=runs,
@@ -291,25 +341,30 @@ def qualify_wand_candidate(
             observed_spans_s=spans[cam],
             domains=domain_outcomes,
         )
-        if not fine:
-            issues.append(f"{cam}:not_fine_decoded")
-        if not counts["observed"]:
+        if level != "fine":
+            notes.append(f"{cam}:{level}_timing")
+        elif not counts["observed"]:
             issues.append(f"{cam}:no_observed_support")
         for interval in wire["intervals"]:
             if interval["support_kind"] == "unqualified":
                 excluded_intervals.append(dict(camera_id=cam, video_id=vid, **interval))
-    pairs, connected = _comparison_graph(requested, samples)
+    # The phase comparison and the common observed span are over the fine cameras; a coarse camera
+    # is checked by its own held-out code locks instead.
+    fine_cameras = [c for c in requested if levels.get(c) == "fine"]
+    if sum(levels.get(c, "none") != "none" for c in requested) < MIN_TIMED_CAMERAS:
+        issues.append("fewer_than_three_timed_cameras")
+    pairs, connected = _comparison_graph(fine_cameras, samples)
     refit_pairs = None
     refit_connected = None
     if checked is not None:
         refit_samples = _refit_samples(clock_validation, indexes, samples, shift)
-        refit_pairs, refit_connected = _comparison_graph(requested, refit_samples)
+        refit_pairs, refit_connected = _comparison_graph(fine_cameras, refit_samples)
         if not refit_connected:
             issues.append("held_out_refit_comparison_graph_disconnected")
     if not connected:
         issues.append("held_out_comparison_graph_disconnected")
-    sets = list(combinations(requested, 2)) + (
-        [tuple(requested)] if len(requested) > 2 else []
+    sets = list(combinations(fine_cameras, 2)) + (
+        [tuple(fine_cameras)] if len(fine_cameras) > 2 else []
     )
     common = []
     for camera_set in sets:
@@ -325,13 +380,14 @@ def qualify_wand_candidate(
             )
         )
     full_common = next(
-        (r["observed_spans_s"] for r in common if r["cameras"] == requested), []
+        (r["observed_spans_s"] for r in common if r["cameras"] == fine_cameras),
+        spans[fine_cameras[0]] if len(fine_cameras) == 1 else [],
     )
-    if not full_common:
+    if fine_cameras and not full_common:
         issues.append("no_common_observed_span")
     if len(epochs) != 1 or len(references) != 1:
         issues.append("incompatible_emission_epoch_or_reference")
-    status = "needs-attention" if issues else "partial" if local_rejections else "ready"
+    status = "needs-attention" if issues else "partial" if local_rejections or notes else "ready"
     record = dict(
         schema=SCHEMA,
         policy="interval-tested-prediction-v2",
@@ -346,7 +402,8 @@ def qualify_wand_candidate(
         sources_sha256=fingerprint(sources),
         requested_cameras=requested,
         status=status,
-        reasons=issues or local_rejections,
+        reasons=issues + notes if issues else local_rejections + notes,
+        camera_levels={c: levels.get(c, "none") for c in requested},
         cameras=cameras,
         pairs=pairs,
         refit_pairs=refit_pairs,
@@ -415,7 +472,7 @@ def _comparison_graph(requested, samples):
         if c not in seen:
             seen.add(c)
             todo.extend(adj[c] - seen)
-    connected = len(seen) == len(requested) and len(requested) >= 3
+    connected = len(seen) == len(requested)
     return pairs, connected
 
 

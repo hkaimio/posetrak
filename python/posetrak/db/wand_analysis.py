@@ -161,6 +161,7 @@ class WandVideo:
     mode: dict | None  # "mode" of an analysis source; None without mode and intrinsics
     camera_model: dict | None  # "camera_model" of an analysis source; None likewise
     calibration_size: tuple | None = None  # (width, height) the intrinsics calibration states
+    readout: object = None  # the mode's stored ``ModeReadout``; None when it has none
 
     @property
     def duration_s(self):
@@ -206,10 +207,13 @@ def list_wand_videos(session, capture_id):
         "FROM capture_videos WHERE shot_id=? ORDER BY camera_instance_id,id",
         (capture_id,),
     ).fetchall()
+    from posetrak.db.mode_readouts import mode_readout
+
     sizes = {r[0]: (r[1], r[2]) for r in session.execute(
         "SELECT id,image_width,image_height FROM intrinsics_calibrations")}
     return [
-        WandVideo(*tuple(row)[:9], *_analysis_camera(session, row[8], row[9]), sizes.get(row[9]))
+        WandVideo(*tuple(row)[:9], *_analysis_camera(session, row[8], row[9]), sizes.get(row[9]),
+                  mode_readout(session, row[8]))
         for row in rows
     ]
 

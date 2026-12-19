@@ -112,6 +112,8 @@ def prepare(database, capture_id, requested, target_path, settling_s=0.25):
             stats[str(path)] = [s.st_size, s.st_mtime_ns, s.st_ino]
             if video.camera_model is None:
                 raise NotAnalyzed("Mode or intrinsics are missing")
+            if demo.is_static(target) and video.readout is None:
+                raise NotAnalyzed(demo.no_readout_text(video))
         request, sources = demo.capture_inputs(
             capture_id, videos, target, template.get("options", {})
         )

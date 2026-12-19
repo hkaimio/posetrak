@@ -1089,3 +1089,31 @@ TEST_CASE("NIS feedback and adaptive process noise compose multiplicatively",
     REQUIRE_THAT(ukf_ab.covariance()(joint2_idx, joint2_idx),
                  WithinAbs(ukf_a.covariance()(joint2_idx, joint2_idx), 1e-12));
 }
+
+TEST_CASE("UKF prediction at a joint limit does not inflate the velocity variance",
+          "[ukf][joint-limits]") {
+    Skeleton skeleton;
+    skeleton.add_joint("root", std::nullopt, JointType::FIXED, Eigen::Vector3d::Zero());
+    uint32_t joint = skeleton.add_joint("joint1", 0, JointType::REVOLUTE, Eigen::Vector3d(0, 0, 1));
+    std::array<Eigen::Vector2d, 3> limits;
+    limits.fill(Eigen::Vector2d(-0.5, 0.5));
+    skeleton.set_joint_limits(joint, limits, 1);
+
+    auto layout = SkeletonLayout::from_full_skeleton(std::make_shared<const Skeleton>(skeleton));
+    UnscentedKalmanFilter ukf(layout, 0.01);
+
+    // At the upper limit and moving fast into it: the predicted velocity is zeroed.
+    Eigen::VectorXd angles(1);
+    angles << 0.5;
+    Eigen::VectorXd joint_vels(1);
+    joint_vels << 20.0;
+    ukf.set_state(State(Eigen::Vector3d::Zero(), Eigen::Quaterniond::Identity(), angles,
+                        Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), joint_vels));
+    ukf.set_covariance(Eigen::MatrixXd::Identity(14, 14) * 0.01);
+
+    ukf.predict(0.01);
+
+    REQUIRE(ukf.state().joint_velocities()(0) == 0.0);
+    // Prior variance plus process noise, not the square of the zeroed velocity.
+    REQUIRE(ukf.covariance()(13, 13) < 0.1);
+}

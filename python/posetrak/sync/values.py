@@ -5,6 +5,7 @@
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
+from functools import lru_cache
 import json
 import math
 
@@ -58,9 +59,17 @@ class TimingReason:
         return hash(self.wire_reason)
 
 
+# Wire fields of a coarse interval: tolerance at the reference time (s), its growth with distance from
+# it (s per s, the clock drift the nominal rate leaves out), and the reference native time (s).
+COARSE_TOLERANCE_FIELDS = ("tolerance_s", "tolerance_growth_s_per_s", "tolerance_reference_pts_s")
+
+
 class SupportKind(StrEnum):
     OBSERVED = "observed"
     PREDICTED = "predicted"
+    # A clock from the wand's coarse code alone: offset from agreeing code locks, nominal rate. Usable to
+    # within the interval's stated tolerance (milliseconds), not to the fine tier's one millisecond.
+    COARSE = "coarse"
     UNQUALIFIED = "unqualified"
 
 
@@ -95,6 +104,14 @@ class Fields:
         return getattr(self, key, default)
 
 
+_parse_time_base = lru_cache(maxsize=64)(Fraction)
+
+
+def time_base_fraction(value):
+    """``Fraction(value)``; a video has one time base on hundreds of thousands of rows and parsing it is slow."""
+    return _parse_time_base(value) if type(value) is str else Fraction(value)
+
+
 @dataclass(frozen=True, slots=True)
 class NativeFrame(Fields):
     ordinal: int
@@ -104,11 +121,13 @@ class NativeFrame(Fields):
 
     @property
     def exact_seconds(self):
-        return self.pts * Fraction(self.time_base)
+        return self.pts * time_base_fraction(self.time_base)
 
     @property
     def seconds(self):
-        return float(self.exact_seconds)
+        # Integer true division is correctly rounded: the same float as float(exact_seconds).
+        base = time_base_fraction(self.time_base)
+        return self.pts * base.numerator / base.denominator
 
     def to_dict(self):
         return dict(
@@ -332,9 +351,18 @@ class SupportInterval(Fields):
     tested_distance_limit_s: float | None
     tested_bracketing_gap_limit_s: float | None
     wire_json: str = field(repr=False)
+    # Coarse support only: (tolerance at the reference time s, growth s per s, reference pts s).
+    coarse_tolerance: tuple[float, float, float] | None = None
 
     def to_dict(self):
         return json.loads(self.wire_json)
+
+    def tolerance_at(self, pts_s, rate):
+        """Stated timing tolerance in seconds of a coarse interval at native time *pts_s*, else None."""
+        if self.coarse_tolerance is None:
+            return None
+        base, growth, reference = self.coarse_tolerance
+        return base + growth * abs(pts_s - reference) * rate
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,6 +425,7 @@ class TimeEstimate:
     bracketing_gap_s: float | None = None
     tested_distance_limit_s: float | None = None
     tested_bracketing_gap_limit_s: float | None = None
+    tolerance_s: float | None = None  # stated bound of a coarse time, seconds; None for other support
 
     def __post_init__(self):
         if not isinstance(self.reason, TimingReason):
@@ -450,7 +479,7 @@ class TimeEstimate:
             bracketing_gap_s=self.bracketing_gap_s,
             tested_distance_limit_s=self.tested_distance_limit_s,
             tested_bracketing_gap_limit_s=self.tested_bracketing_gap_limit_s,
-        )
+        ) | ({} if self.tolerance_s is None else dict(tolerance_s=self.tolerance_s))
 
 @dataclass(frozen=True, slots=True)
 class ParsedTimeMap:
@@ -520,4 +549,5 @@ def interval_value(interval):
         interval.get("tested_distance_limit_s"),
         interval.get("tested_bracketing_gap_limit_s"),
         opaque(interval),
+        tuple(interval[k] for k in COARSE_TOLERANCE_FIELDS) if interval["support_kind"] == "coarse" else None,
     )

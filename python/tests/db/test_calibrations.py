@@ -12,7 +12,8 @@ import pytest
 from posetrak.cli.main import main
 from posetrak.db.calibrations import (
     CalibrationOrigin, CameraPosition, UseRefused, calibration_for_capture,
-    calibrations_for_capture, insert_calibration, local_time, plan_use, rename_calibration,
+    calibrations_for_capture, insert_calibration, local_time, missing_calibration_text, plan_use,
+    rename_calibration,
     use_calibration,
 )
 from posetrak.db.capture_status import positions_status
@@ -307,3 +308,20 @@ def test_the_command_asks_for_each_confirmation(conn, path):
         "SELECT extrinsic_calibration_id FROM captures WHERE id='b'").fetchone()[0] == key
     listed = CliRunner().invoke(main, ["--session", str(path), "extrinsics", "list"])
     assert listed.exit_code == 0 and "Capture A" in listed.output, listed.output
+
+
+def test_a_capture_without_a_calibration_is_told_which_one_fits(conn):
+    text = missing_calibration_text(conn, "b", "detect assign")
+    assert "capture 2 (b) uses no camera calibration" in text
+    assert "extrinsics use CALIBRATION --capture b --cameras-not-moved" in text
+    assert "No calibration of the session places all" in text
+
+    partial = _wand(conn)
+    text = missing_calibration_text(conn, "b", "detect assign")
+    assert f"({partial[:8]}) 2 of 3" in text
+
+    full = _imported(conn, capture_id="a")
+    text = missing_calibration_text(conn, "b", "detect assign")
+    assert "exactly one calibration that places all 3 cameras of the capture" in text
+    assert f"extrinsics use {full[:8]} --capture b --cameras-not-moved" in text
+    assert conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id = 'b'").fetchone()[0] is None

@@ -740,6 +740,8 @@ class TestDetectCheck:
         assert (round(blob["x"]), round(blob["y"]), blob["rejected"]) == (50, 60, "")
         (blob,) = self._check(seeded_session_db_path, *where, "--dot-min-area-by-camera", "cam1=200")
         assert blob["rejected"] != ""
+        (blob,) = self._check(seeded_session_db_path, *where, "--dot-max-area-by-camera", "cam1=2")
+        assert blob["rejected"] == "too_large"
         (why,) = self._check(seeded_session_db_path, *where, "--point", "50,60", "--dot-threshold", "252")
         assert why["reason"] == "below_threshold"
         assert why["passes"] == [{"threshold": 247}]

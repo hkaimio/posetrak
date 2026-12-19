@@ -216,9 +216,10 @@ environment variables naming them are missing. `scripts/worktree_suite.sh
 [BUILD_DIR]` finds them in a release meson build directory (default
 `$POSETRAK_BUILD`, else `optbuild/`), sets the registry and verified-file stores
 to scratch files, puts the sync-device package on `PYTHONPATH` and runs
-`scripts/run_python_tests.py`; with `HEAVY_LOG` set it waits for the shared
-heavy-job slot and writes the start and end lines. Build the directory from the
-same worktree, since stale readers fail tests for the current sources.
+`scripts/run_python_tests.py`. With `HEAVY_LOCK_DIR` set it holds that lock
+directory for the run, so heavy jobs of one machine do not run at once (see the
+script's header). Build the directory from the same worktree, since stale readers
+fail tests for the current sources.
 
 ### Writing tests
 

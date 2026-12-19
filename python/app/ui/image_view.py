@@ -49,5 +49,7 @@ def wheel_view(extent: tuple, size: tuple, view: tuple, fit: float, pos: tuple, 
     new = min(max(across * wheel_zoom_factor(angle_y), MIN_ACROSS), fit)
     ux, uy = cx + (pos[0] - size[0] / 2) / scale, cy + (pos[1] - size[1] / 2) / scale
     k = new / across
-    moved = slid_view(extent, size, ux - (ux - cx) * k, uy - (uy - cy) * k, new, current)
+    # A widget taller than the picture's aspect never fits the pan-margin test; the zoom is then taken as asked,
+    # not kept at the old view (which would make every turn after the first a no-op).
+    moved = slid_view(extent, size, ux - (ux - cx) * k, uy - (uy - cy) * k, new, None)
     return None if new >= fit else moved

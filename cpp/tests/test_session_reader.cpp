@@ -241,7 +241,8 @@ static void create_fixture_db() {
             person_dot_outlier_threshold REAL, object_dot_noise_std REAL,
             object_dot_gate_mahalanobis REAL, object_dot_outlier_threshold REAL,
             object_corner_noise_std REAL, object_corner_outlier_threshold REAL,
-            hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT, explain TEXT
+            hand_wrist_min_confidence REAL, dot_seg_mask_tracklet_share REAL, smoother_limits TEXT, explain TEXT,
+            keypoint_noise_model TEXT
         );
     )");
 
@@ -468,6 +469,17 @@ static void create_fixture_db() {
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,explain) "
              "VALUES ('tc_bad_explain','unknown topic','2024-01-01',120.0,'dots,hands');");
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,keypoint_noise_model) "
+             "VALUES ('tc_kp_noise','noise table','2024-01-01',120.0,'{\"classes\": {\"body\": "
+             "{\"confidence_edges\": [3], \"sigma_scale_px\": [null, 4.0], "
+             "\"sigma_const_px\": [0, 2.0], \"min_confidence\": 2.5}}, \"keypoints\": "
+             "{\"soma77:LeftHand\": {\"class\": \"body\", \"factor\": 1.5}}, "
+             "\"fitted_from\": {\"trial\": \"t\"}}');");
+    exec_sql(db,
+             "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,keypoint_noise_model) "
+             "VALUES ('tc_bad_kp_noise','bad table','2024-01-01',120.0,'{\"classes\": {}, "
+             "\"keypoints\": {\"soma77:LeftHand\": {\"class\": \"body\"}}}');");
     exec_sql(db,
              "INSERT INTO tracker_configs (id,name,created_at,tracker_fps,object_dot_noise_std) "
              "VALUES ('tc_bad_dots','zero noise','2024-01-01',120.0,0.0);");
@@ -783,13 +795,27 @@ static void create_fixture_db() {
                          "', '" + model + "')");
         }
     };
-    for (char const* id : {"seq_soma", "seq_soma_bare", "seq_soma_body_edit", "seq_soma_wide_edit",
-                           "seq_coco_manifest", "seq_unbound", "seq_kpc", "seq_soma_wrist_rejected",
-                           "seq_soma_wrist_placed", "seq_soma_no_body"})
+    for (char const* id :
+         {"seq_soma", "seq_soma_bare", "seq_soma_body_edit", "seq_soma_wide_edit",
+          "seq_coco_manifest", "seq_unbound", "seq_kpc", "seq_soma_wrist_rejected",
+          "seq_soma_wrist_placed", "seq_soma_no_body", "seq_roots_apart", "seq_roots_collapsed"})
         exec_sql(db, std::string("INSERT INTO pose_observation_sequences "
                                  "(id,shot_id,sync_config_id,time_start_s,time_end_s) "
                                  "VALUES ('") +
                          id + "','shot1','sc1',0.0,1.0)");
+    // Both hand rows, their roots 100 px and 5 px apart.
+    for (auto const& [seq, right_x] : {std::pair<std::string, float>{"seq_roots_apart", 2100.f},
+                                       {"seq_roots_collapsed", 2005.f}}) {
+        insert_blob_row(seq, "body", 77, 1000.f, 500.f);
+        insert_blob_row(seq, "hand_l", 21, 2000.f, 600.f);
+        insert_blob_row(seq, "hand_r", 21, right_x, 600.f);
+        insert_manifest(seq, "body", 77, "soma77",
+                        {{14, "soma77:LeftHand"},
+                         {16, "soma77:LeftHandThumb2"},
+                         {19, "soma77:LeftHandIndex1"}});
+        insert_manifest(seq, "hand_l", 21, "hand21", {{0, "hand21:left_hand_root"}});
+        insert_manifest(seq, "hand_r", 21, "hand21", {{5, "hand21:left_index_1"}});
+    }
     // A SOMA-77 body blob (x = 1000 + slot) with refined left-hand rows (x = 2000 + slot).
     insert_blob_row("seq_soma", "body", 77, 1000.f, 500.f);
     insert_blob_row("seq_soma", "hand_l", 21, 2000.f, 600.f);
@@ -1050,6 +1076,13 @@ TEST_CASE("SessionReader load_tracker_config reads the dot settings of each subj
     REQUIRE(plain.explain.empty());
     REQUIRE_FALSE(plain.object_corner_noise_std.has_value());
     REQUIRE_FALSE(plain.object_corner_outlier_threshold.has_value());
+
+    REQUIRE_FALSE(plain.keypoint_noise_model.has_value());
+    auto const table = reader.load_tracker_config("tc_kp_noise").tracker.keypoint_noise_model;
+    REQUIRE(table.has_value());
+    REQUIRE(table->find("soma77:LeftHand")->factor == 1.5);
+    REQUIRE_THROWS_WITH(reader.load_tracker_config("tc_bad_kp_noise"),
+                        Catch::Matchers::ContainsSubstring("unknown class 'body'"));
 
     REQUIRE_THROWS(reader.load_tracker_config("tc_bad_dots"));
     REQUIRE_THROWS_WITH(reader.load_tracker_config("tc_bad_explain"),
@@ -1750,6 +1783,35 @@ TEST_CASE("Hand rows are ignored where the body wrist is below hand_wrist_min_co
     CHECK(coco.total_observations() == 10);
 }
 
+TEST_CASE("Both hand rows are ignored where the two hand roots coincide",
+          "[session_reader][pose_model]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+    auto skeleton = make_dual_set_skeleton();
+    skeleton.add_marker("LeftHandThumb2", 0, Eigen::Vector3d::Zero(), std::nullopt, "",
+                        "soma77:LeftHandThumb2");
+    auto load = [&](std::string const& seq) {
+        auto cameras = reader.load_cameras_for_sequence(seq);
+        return x_by_marker(reader.load_observations(seq, cameras, skeleton, 0.1, 0), skeleton);
+    };
+
+    // An applied hand row replaces the body model's finger keypoints of its side, but not the
+    // palm bases.
+    auto apart = load("seq_roots_apart");
+    CHECK(apart.at("hand_l_root") == Catch::Approx(2000.0));
+    CHECK(apart.at("hand_l_index") == Catch::Approx(2105.0));
+    CHECK(apart.count("LeftHandThumb2") == 0);
+    CHECK(apart.at("LeftHandIndex1") == Catch::Approx(1019.0));
+
+    // Ignored hand rows leave the body model's finger keypoints in their place.
+    auto collapsed = load("seq_roots_collapsed");
+    CHECK(collapsed.count("hand_l_root") == 0);
+    CHECK(collapsed.count("hand_l_index") == 0);
+    CHECK(collapsed.at("LeftHand") == Catch::Approx(1014.0));
+    CHECK(collapsed.at("LeftHandThumb2") == Catch::Approx(1016.0));
+    CHECK(collapsed.at("LeftHandIndex1") == Catch::Approx(1019.0));
+}
+
 TEST_CASE("A bare SOMA manifest name binds the model-qualified landmark",
           "[session_reader][pose_model]") {
     auto db_path = ensure_fixture();
@@ -2047,4 +2109,60 @@ TEST_CASE("Recording policies refuse chapter-specific segmentation mapping", "[s
         CHECK_THROWS_AS(reader.load_camera_shot_video_ids("recording"), UnsupportedSyncFormat);
     }
     fs::remove(path);
+}
+
+TEST_CASE("A keypoint noise table sets the noise and minimum confidence of the keypoints it names",
+          "[session_reader][pose_model][keypoint_noise]") {
+    auto db_path = ensure_fixture();
+    SessionReader reader(db_path.string());
+    auto skeleton = make_dual_set_skeleton();
+    auto cameras = reader.load_cameras_for_sequence("seq_soma");
+    auto job = reader.build_sync_job("seq_soma", cameras);
+    double const ep = 13.0, ec = 25.0;
+    // Every detected keypoint of the SOMA fixtures has confidence 1 and crop scale 1.
+    auto read = [&](KeypointNoiseModel const* table) {
+        LabelledReadOptions options{0.1, false, 0.5, ep};
+        options.keypoint_noise = table;
+        options.calib_noise_std = ec;
+        std::map<std::string, Observation> out;
+        auto set = reader
+                       .read_observations({"seq_soma", 0, {}, ObservationSource::Labelled},
+                                          job.get(), cameras, skeleton, options)
+                       .payload;
+        for (auto const& [id, seq] : set.sequences())
+            for (auto const& o : seq.observations)
+                out[skeleton.markers()[static_cast<size_t>(o.marker_id)].name] = o;
+        return out;
+    };
+    auto table = [](double min_confidence) {
+        return KeypointNoiseModel::from_json(nlohmann::json::parse(
+            R"({"classes": {"body": {"confidence_edges": [0.5], "sigma_scale_px": [null, 4.0],
+                                     "sigma_const_px": [0, 2.0], "min_confidence": )" +
+            std::to_string(min_confidence) +
+            R"(}}, "keypoints": {"soma77:LeftHand": {"class": "body", "factor": 2.0}}})"));
+    };
+
+    auto const plain = read(nullptr);
+    // A table that names none of the markers reads exactly what no table reads.
+    auto const unnamed = KeypointNoiseModel::from_json(nlohmann::json::parse(R"({"classes": {}})"));
+    auto const same = read(&unnamed);
+    REQUIRE(same.size() == plain.size());
+    for (auto const& [name, o] : plain) {
+        CHECK(same.at(name).position == o.position);
+        CHECK(same.at(name).noise_std_override == o.noise_std_override);
+        CHECK(same.at(name).measurement_noise_std(ep, ec) == o.measurement_noise_std(ep, ec));
+    }
+    CHECK(plain.at("LeftHand").measurement_noise_std(ep, ec) == Catch::Approx(ep + ec));
+
+    auto const loose = table(0.5);
+    auto const with_table = read(&loose);
+    CHECK(with_table.at("LeftHand").measurement_noise_std(ep, ec) ==
+          Catch::Approx(2.0 * (4.0 * 1.0 + 2.0)));
+    CHECK(with_table.at("LeftHandIndex1").measurement_noise_std(ep, ec) ==
+          Catch::Approx(ep + ec));  // not in the table: the default formula
+
+    auto const strict = table(1.5);
+    auto const floored = read(&strict);
+    CHECK(floored.count("LeftHand") == 0);
+    CHECK(floored.count("LeftHandIndex1") == 1);
 }

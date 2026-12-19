@@ -42,8 +42,13 @@ The view is in the person and object views, behind the switch "Person tracks | D
   the focused one first, and the previous ones stay until the new are ready. The mask filter shows only the dots on, or off, the subject's mask. Selecting a bar centres
   the zoomed camera crops on the dot (on the dots that meet it in the other cameras) unless it is in them
   already; panning a crop stops at the image edge with a black margin;
-* the line under the view says what is known of the selected tracklet: proposal, distance, margin,
-  check reason, mask, flags, the changes the refit made.
+* the line under the view says what can be done with the selected tracklet: its likely slots,
+  flags, the changes the refit made;
+* the box above that line says what is known about the tracklet: the mask screen and each fact with its mark
+  (:mod:`app.ui.dot_model`);
+* the "Showing" selector: proposals and decisions, a tracking run or a frozen truth set. The cameras, the
+  dope sheet, the box and the hover texts all ask :class:`app.ui.dot_model.TrackletView` about the source
+  chosen, so they say the same; a source that has nothing to say says so.
 
 Edits are stored per trial (:mod:`posetrak.markers.review`). "Assign to" begins with the numbered
 likely slots (:func:`app.ui.dot_timeline.likely_slots`), followed by every slot under its bone.
@@ -88,22 +93,26 @@ from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Sign
 from PySide6.QtGui import QColor, QCursor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QScrollBar, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QToolTip,
+    QMenu, QMessageBox, QProgressBar, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QToolTip,
     QVBoxLayout, QWidget,
 )
 
 from app.pose.frame_service import FrameService
 from app.setup.policy_scrub import PLAY_WIDTH
-from app.ui.image_view import area_radius_img, slid_view, wheel_view
+from app.ui.image_view import area_radius_img, fit_across, slid_view, wheel_view
 from posetrak.detection.dot_check import WHY_LINE_CHARS
 
 WHY_REST_MS = 400               # the pointer rests this long over a detail before the detector is asked
 from app.ui.timeline_nav import STEP_FRAMES, STEP_FRAMES_SHIFT, ZOOM_IN, ZOOM_OUT, fmt_time
 from app.ui.dot_timeline import (
-    CHECK_REASONS, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS, SECTION_OF, UNSEEN,
+    DISAGREE_COLOUR, EDIT_COLOUR, EMPTY_COLOUR, FAR, MISSED, PROPOSAL_COLOURS, RANGE_COLOURS,
+    RUN_COLOUR, SECTION_OF, TRUTH_COLOUR, UNSEEN,
     DopeSheet, Groups, RefitThread, ReviewData, SlotPicker, TimeStrip, Tracklet,
 )
-from posetrak.markers import dotview, fit
+from app.ui.dot_model import CALIBRATION_NAME, NOT_RECORDED, REVIEW_NAME
+from posetrak.markers import dot_outcomes, dotview, fit
+from posetrak.markers.review import Edit, load_proposals
+from posetrak.subject.markers import calibration_proposal_sets
 from posetrak.markers.ranges import Range
 from posetrak.markers.tracklets import SubjectMasks
 
@@ -131,7 +140,7 @@ def data_for(conn: sqlite3.Connection, trial_id: str, detection_run_id: str) -> 
 
 def warm_clock(data: ReviewData, progress=None) -> None:
     """Make every camera's clock answer ``frame_at`` quickly: the first one builds the camera's table of
-    frame times (about a second a camera on a time map). The table belongs to the thread that made the time
+    frame times. The table belongs to the thread that made the time
     map and cannot be built on another, so this runs on the calling thread; *progress(done, total)* is
     called between the cameras so that the caller can show it and keep the window alive."""
     cams = list(data.tracklets)
@@ -143,24 +152,71 @@ def warm_clock(data: ReviewData, progress=None) -> None:
         progress(len(cams), len(cams))
 
 
-def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, int]]:
-    """(trial id, detection run id, proposals) of the runs of a capture that have dot proposals, the
-    newest first; the trial is the run's, else the one the run's decisions or ranges belong to, else the
-    capture's only trial."""
+def dot_runs(conn: sqlite3.Connection, capture_id: str) -> list[tuple[str, str, int, str]]:
+    """(trial id, detection run id, proposals, label) of the dot runs of a capture: those with proposals first,
+    newest proposals first, then the complete dot runs without proposals, newest first. The trial is the run's,
+    else the one the run's decisions or ranges belong to, else the capture's only trial."""
+    from posetrak.db.run_names import detection_run_kind, dot_run_label
+
+    counts = {r[0]: r[1] for r in conn.execute(
+        "SELECT dr.id, COUNT(*) FROM detection_runs dr JOIN dot_assignment_proposals p"
+        " ON p.detection_run_id=dr.id WHERE dr.shot_id=? GROUP BY dr.id ORDER BY MAX(p.created_at) DESC",
+        (capture_id,))}
+    order = list(counts) + [r[0] for r in conn.execute(
+        "SELECT id, detector_type, config_json FROM detection_runs WHERE shot_id=? AND status='complete'"
+        " AND detector_type='aruco' ORDER BY created_at DESC", (capture_id,))
+        if r[0] not in counts and detection_run_kind(r[1], r[2]) == "Dots"]
     out = []
-    for r in conn.execute(
-            "SELECT dr.id, dr.trial_id, COUNT(*) FROM detection_runs dr JOIN dot_assignment_proposals p"
-            " ON p.detection_run_id=dr.id WHERE dr.shot_id=? GROUP BY dr.id ORDER BY MAX(p.created_at) DESC",
-            (capture_id,)):
-        trial = r[1] or next(iter(
+    for run_id in order:
+        name, own_trial, start, end = conn.execute(
+            "SELECT name, trial_id, time_start_s, time_end_s FROM detection_runs WHERE id=?", (run_id,)).fetchone()
+        trial = own_trial or next(iter(
             [x[0] for x in conn.execute("SELECT DISTINCT trial_id FROM dot_assignment_edits WHERE detection_run_id=?",
-                                        (r[0],))]
+                                        (run_id,))]
             + [x[0] for x in conn.execute("SELECT DISTINCT trial_id FROM dot_review_ranges WHERE detection_run_id=?",
-                                          (r[0],))]
+                                          (run_id,))]
             + [x[0] for x in conn.execute("SELECT id FROM trials WHERE capture_id=?", (capture_id,))]), None)
         if trial is not None:
-            out.append((trial, r[0], r[2]))
+            n = counts.get(run_id, 0)
+            out.append((trial, run_id, n, dot_run_label(name, run_id, start, end, n)))
     return out
+
+
+def proposal_inputs(conn: sqlite3.Connection, capture_id: str, run_id: str | None = None,
+                    subjects: set[str] | None = None) -> tuple[dict | None, str]:
+    """What proposals for a dot run of a capture (by default its newest) would be made from: the arguments of
+    ``propose_from_sets``, or None with the reason. Both are empty where there is nothing to make: the run has
+    proposals already, or has no dots. Each subject of the capture (of *subjects* where given) takes its newest
+    placement set and the tracking run that covers most of the dots' time."""
+    from app.ui.marker_windows import _intersect, subjects_of
+    from posetrak.markers import coverage, placements
+
+    dots = next(iter(c for c in coverage.dot_candidates(conn, capture_id) if run_id in (None, c.id)), None)
+    if dots is None or not dots.spans or conn.execute(
+            "SELECT 1 FROM dot_assignment_proposals WHERE detection_run_id=? LIMIT 1", (dots.id,)).fetchone():
+        return None, ""
+    spans, sets, poses = dots.spans, [], []
+    for subject, _name, _kind in subjects_of(conn, capture_id):
+        if subjects is not None and subject not in subjects:
+            continue
+        set_id = placements.newest_set(conn, subject)
+        candidates = coverage.pose_candidates(conn, capture_id, subject, dots.sync_id) if set_id else []
+        if not candidates:
+            continue
+        pose = coverage.choose(candidates, dots.spans[0][0], dots.spans[-1][1])[0]
+        both = _intersect(spans, pose.spans)
+        if both:
+            spans = both
+            sets.append(set_id)
+            poses.append(pose.id)
+    if not sets:
+        return None, ("proposals need calibrated markers (Calibrate markers…) and a tracking run over the "
+                      "time of the dots")
+    t0, t1 = coverage.covered_part(spans, spans[0][0], spans[-1][1], minimum_s=0.0)
+    return {"set_ids": sets, "detection_run": dots.id, "pose_runs": poses, "t0": t0, "t1": t1}, ""
+
+
+_proposal_jobs: set = set()         # keeps a job's thread alive when its panel is closed
 
 
 def nearest_position(tr: Tracklet, frame: int, extend: bool = False):
@@ -444,6 +500,57 @@ class MaskFlagThread(QThread):
             self.done.emit(False)
 
 
+class ShowingBox(QComboBox):
+    """The "Showing" selector: *sources* gives (text, source) pairs, read again each time the list is opened, so
+    that a run or truth set made meanwhile is there."""
+
+    def __init__(self, sources, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.sources = sources
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(24)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setToolTip("What the camera views, the dope sheet and the box below them show")
+        self.fill()
+
+    def fill(self) -> None:
+        current = self.currentData()
+        self.blockSignals(True)
+        self.clear()
+        for text, source in self.sources():
+            self.addItem(text, source)
+        self.setCurrentIndex(max(0, next((i for i in range(self.count()) if self.itemData(i) == current), 0)))
+        self.blockSignals(False)
+
+    def showPopup(self) -> None:
+        self.fill()
+        super().showPopup()
+
+
+class RunLoadThread(QThread):
+    """Reads a tracking run's outcome rows off the GUI thread."""
+
+    done = Signal(str, object)          # run id, RunOutcomes or the exception
+
+    def __init__(self, path: str, run_id: str, subjects: set, parent=None) -> None:
+        super().__init__(parent)
+        self.path, self.run_id, self.subjects = path, run_id, subjects
+
+    def run(self) -> None:
+        try:
+            conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
+            try:
+                found = dot_outcomes.load_run(conn, self.run_id, self.subjects)
+            finally:
+                conn.close()
+        except Exception as error:      # said in the box; the review goes on without the run
+            traceback.print_exc()
+            found = error
+        self.done.emit(self.run_id, found)
+
+
+
+
 class CameraPane(QWidget):
     """One camera's frame at the playhead with the dots of the camera as rings; its own zoom and pan."""
 
@@ -451,6 +558,7 @@ class CameraPane(QWidget):
     context_requested = Signal(object, object)
     hovered = Signal(str, float, float, object)                 # camera, x, y (picture pixels), slot of an outline or None
     clicked = Signal()                                          # a left click anywhere in the picture
+    dot_hovered = Signal()                                      # the pointer is on a dot's ring: no "why" question
     focus_requested = Signal(str)
     view_changed = Signal()
     FOLLOW_VIEW = 360.0          # source pixels across when following the selection with no zoom set
@@ -458,12 +566,16 @@ class CameraPane(QWidget):
     def __init__(self, data: ReviewData, service: FrameService, aids: DotAids, camera: str) -> None:
         super().__init__()
         self.data, self.service, self.aids, self.camera = data, service, aids, camera
+        self.setFocusPolicy(Qt.ClickFocus)          # the review's keys (Z among them) are the view's shortcuts
         self.t, self.selection, self.meeting = 0.0, None, {}
         self.focused, self.follow, self.keep, self.playing = False, False, None, False
+        self.sheet: DopeSheet | None = None                 # says what the tracking run shown gave each dot
         self.show_none, self.show_empties = True, True      # see DotView.none_box, DotView.empties_box
         self.view: list[float] | None = None        # [centre x, centre y, source pixels across]; None: whole frame
         self.looking: tuple[str, float, float] | None = None     # slot, x, y of a place to look at
         self._rings: list[tuple[QPointF, Tracklet]] = []
+        #: tracklet id -> (label, label of a differing decision or None) drawn at the last paint
+        self.drawn: dict[int, tuple[str, str | None]] = {}
         self._outlines: list[tuple[QPointF, str]] = []
         self._press: QPointF | None = None
         self._moved = False
@@ -477,10 +589,14 @@ class CameraPane(QWidget):
     def _frame(self) -> tuple | None:
         return self.service.get(self.data.svid_by_cam[self.camera], self.data.frame_at(self.camera, self.t))
 
+    def _fit(self, got) -> float:
+        """Source pixels across the pane when the whole frame is aspect-fitted into it, whatever its shape."""
+        return fit_across(got[5], got[6], self.width(), self.height())
+
     def _geometry(self, got) -> tuple[float, float, float, float]:
         """(centre x, centre y, source pixels across, widget pixels per source pixel) of what is drawn."""
         _, _, _, sx, sy, sw, sh = got
-        cx, cy, across = sx + sw / 2, sy + sh / 2, sw
+        cx, cy, across = sx + sw / 2, sy + sh / 2, self._fit(got)
         if self.view is not None:
             cx, cy, across = self.view
         if self.follow and self.focused and self.selection is not None:
@@ -488,7 +604,7 @@ class CameraPane(QWidget):
             if xy is not None:
                 cx, cy = xy
                 if self.view is None:
-                    across = min(self.FOLLOW_VIEW, sw)
+                    across = min(self.FOLLOW_VIEW, across)
         return cx, cy, across, self.width() / across
 
     def query_radius(self) -> float | None:
@@ -520,12 +636,12 @@ class CameraPane(QWidget):
 
     def wheelEvent(self, e) -> None:
         got = self._frame()
-        if got is None:
+        if got is None or not self.focused:
             return
         cx, cy, across, _scale = self._geometry(got)
         _, _, _, sx, sy, sw, sh = got
         pos = e.position()
-        self.view = wheel_view((sx, sy, sx + sw, sy + sh), (self.width(), self.height()), (cx, cy, across), sw,
+        self.view = wheel_view((sx, sy, sx + sw, sy + sh), (self.width(), self.height()), (cx, cy, across), self._fit(got),
                                (pos.x(), pos.y()), e.angleDelta().y(), self.view)
         self.update()
         self.view_changed.emit()
@@ -547,6 +663,8 @@ class CameraPane(QWidget):
 
     def mousePressEvent(self, e) -> None:
         self._press, self._moved = e.position(), False
+        if not self.focused:                  # a small view is only looked at; the release makes it the large one
+            return
         if e.button() == Qt.RightButton:
             tr = self._ring_at(e.position())
             if tr is not None:
@@ -567,15 +685,37 @@ class CameraPane(QWidget):
             where, slot = outline[1], outline[2]
         return cx + (where.x() - self.width() / 2) / scale, cy + (where.y() - self.height() / 2) / scale, slot
 
+    def take_keys(self) -> None:
+        """Take the keyboard focus unless it is in the dot view already (the dope sheet keeps it, and with it its
+        own keys; the view's shortcuts work from any of its widgets)."""
+        view = self.parentWidget()
+        while view is not None and not isinstance(view, DotView):
+            view = view.parentWidget()
+        held = QApplication.focusWidget()
+        if view is None or held is None or not (held is view or view.isAncestorOf(held)):
+            self.setFocus(Qt.MouseFocusReason)
+
+    def enterEvent(self, e) -> None:
+        super().enterEvent(e)
+        if self.focused:
+            self.take_keys()
+
     def leaveEvent(self, _e) -> None:
         self._cursor = None
         self.update()
 
     def mouseMoveEvent(self, e) -> None:
+        if not self.focused:
+            return
         if self._press is None or not (e.buttons() & Qt.LeftButton):
             self._cursor = e.position()
             self.update()
-            if self._ring_at(e.position()) is None and (place := self._query_place(e.position())) is not None:
+            if (tr := self._ring_at(e.position())) is not None:
+                self.dot_hovered.emit()
+                if self.sheet is not None:
+                    QToolTip.showText(e.globalPosition().toPoint(),
+                                      "\n".join(self.sheet.model.facts(tr, self.data.frame_at(self.camera, self.t))), self)
+            elif (place := self._query_place(e.position())) is not None:
                 self.hovered.emit(self.camera, *place)
             return
         got = self._frame()
@@ -586,7 +726,7 @@ class CameraPane(QWidget):
             return
         self._moved = True
         cx, cy, across, scale = self._geometry(got)
-        if across >= got[5]:
+        if across >= self._fit(got):
             return
         self.view = self._slid(got, cx - d.x() / scale, cy - d.y() / scale, across)
         self.follow = False
@@ -599,12 +739,13 @@ class CameraPane(QWidget):
         self._press = None
         if not was_click:
             return
+        if not self.focused:
+            self.focus_requested.emit(self.camera)
+            return
         self.clicked.emit()
         tr = self._ring_at(e.position())
         if tr is not None:
             self.tracklet_picked.emit(tr)
-        elif not self.focused:
-            self.focus_requested.emit(self.camera)
 
     def _slot_shown(self, slot: str | None) -> bool:
         """Whether a dot with this slot is drawn: one without a slot of a subject (unassigned, not a marker,
@@ -626,7 +767,7 @@ class CameraPane(QWidget):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#101010"))
-        self._rings, self._outlines = [], []
+        self._rings, self._outlines, self.drawn = [], [], {}
         svid = self.data.svid_by_cam[self.camera]
         frame = self.data.frame_at(self.camera, self.t)
         got = self.service.get(svid, frame)
@@ -637,7 +778,7 @@ class CameraPane(QWidget):
             return
         cx, cy, across, scale = self._geometry(got)
         sw = got[5]
-        if across < sw * 0.95 and not self.playing:               # zoomed in: a sharper crop of what is shown
+        if across < self._fit(got) * 0.95 and not self.playing:               # zoomed in: a sharper crop of what is shown
             h = self.height() / scale
             sx0, sy0 = got[3], got[4]
             self.service.request_region(svid, frame, (max(cx - across / 2, sx0), max(cy - h / 2, sy0),
@@ -664,10 +805,11 @@ class CameraPane(QWidget):
             pt = at(xy)
             if not (-radius <= pt.x() <= self.width() + radius and -radius <= pt.y() <= self.height() + radius):
                 continue
-            slot, origin = self.data.slot_at(tr, frame)
-            if not self._slot_shown(slot):
+            seg = self.sheet.model.at(tr, frame)
+            if not self._slot_shown(seg.slot):
                 continue
-            colour = QColor(EDIT_COLOUR if origin == "edit" else PROPOSAL_COLOURS[tr.proposal.confidence])
+            colour = QColor({"H": EDIT_COLOUR, "R": RUN_COLOUR, "T": TRUTH_COLOUR}.get(
+                seg.mark, PROPOSAL_COLOURS[self.sheet.model.confidence(tr) if seg.mark in "PC" else "none"]))
             chosen = tr is self.selection
             agree = self.meeting.get((tr.camera_id, tr.tracklet_id), 0)
             met, weak = agree >= 3, agree == 2
@@ -680,9 +822,17 @@ class CameraPane(QWidget):
                 p.drawEllipse(pt, radius + 3, radius + 3)
             if not small or chosen or met:
                 p.setPen(QColor("#ffffff"))
-                p.drawText(int(pt.x()) + radius + 3, int(pt.y()) - 6, SECTION_OF[slot] if slot in SECTION_OF else slot)
+                p.drawText(int(pt.x()) + radius + 3, int(pt.y()) - 6, seg.label)
+            if seg.human is not None:                     # the decision says otherwise: its own dashed ring
+                p.setPen(QPen(QColor(EDIT_COLOUR), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
+                p.drawEllipse(pt, radius + 3, radius + 3)
+                if not small or chosen:
+                    p.setPen(QColor(DISAGREE_COLOUR))
+                    p.drawText(int(pt.x()) + radius + 3, int(pt.y()) + 8, seg.human_label)
+            self.drawn[tr.tracklet_id] = (seg.label, seg.human_label)
             self._rings.append((pt, tr))
-        for slot, xy in (self.aids.empty_at(self.camera, frame) if self.show_empties else ()):
+        outlines = self.show_empties and self.sheet.model.is_review
+        for slot, xy in (self.aids.empty_at(self.camera, frame) if outlines else ()):
             if not self.data.visible(slot):
                 continue
             pt = at(xy)
@@ -692,13 +842,17 @@ class CameraPane(QWidget):
             p.drawEllipse(pt, radius + 3, radius + 3)
             if not small or looked:
                 p.drawText(int(pt.x()) + radius + 6, int(pt.y()) + 14, f"{slot}?")
-        if self._cursor is not None and not self.playing:
+        if self._cursor is not None and self.focused and not self.playing and self._ring_at(self._cursor) is None:
             reach = area_radius_img(scale) * scale
             p.setPen(QPen(QColor("#ffffff"), 1))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self._cursor, reach, reach)
-        p.setPen(QColor("#ffffff" if self.focused else "#c0c0c0"))
-        p.drawText(6, 14, label)
+        text = f"{label} · {self.sheet.source_label}" if self.focused else label
+        p.fillRect(p.fontMetrics().boundingRect(text).adjusted(-4, -2, 4, 2).translated(6, 14), QColor(0, 0, 0, 160))
+        p.setPen(QColor("#ffffff" if self.focused else "#e0e0e0"))
+        p.drawText(6, 14, text)
+        if self.sheet.model.unavailable:
+            p.setPen(QColor("#a0a0a0")); p.drawText(6, 28, self.sheet.model.unavailable)
         if self.focused:
             p.setPen(QPen(QColor("#ffe040"), 2)); p.setBrush(Qt.NoBrush)
             p.drawRect(self.rect().adjusted(1, 1, -1, -1))
@@ -711,6 +865,7 @@ class CameraGrid(QWidget):
     context_requested = Signal(object, object)
     hovered = Signal(str, float, float, object)
     clicked = Signal()
+    dot_hovered = Signal()
     camera_picked = Signal(str)
     view_changed = Signal()
 
@@ -727,8 +882,14 @@ class CameraGrid(QWidget):
             pane.context_requested.connect(self.context_requested)
             pane.hovered.connect(self.hovered)
             pane.clicked.connect(self.clicked)
+            pane.dot_hovered.connect(self.dot_hovered)
             pane.focus_requested.connect(self.camera_picked)
             pane.view_changed.connect(self.view_changed)
+        # Holds the column place of the camera shown large, so every camera keeps its place in the column.
+        self.here = QLabel()
+        self.here.setAlignment(Qt.AlignCenter)
+        self.here.setStyleSheet("background: #202020; color: #ffe040;")
+        self.here.setMinimumSize(120, 90)            # a camera pane's minimum, so it shrinks no further than they do
         self.big = QVBoxLayout()
         self.side = QVBoxLayout()
         lay = QHBoxLayout(self)
@@ -744,7 +905,12 @@ class CameraGrid(QWidget):
                 lay.takeAt(0)
         for cam, pane in self.panes.items():
             pane.focused = cam == camera
-            (self.big if pane.focused else self.side).addWidget(pane)
+            if pane.focused:
+                self.big.addWidget(pane)
+                self.here.setText(f"◀ {self.data.labels.get(cam, cam)}")
+                self.side.addWidget(self.here, 1)
+            else:
+                self.side.addWidget(pane, 1)
         self.setMinimumSize(420, 300)
 
     def show_at(self, camera: str, t: float, selection: Tracklet | None) -> None:
@@ -853,6 +1019,8 @@ class DotView(QWidget):
         self.empties_again = False                   # a decision was made while the outlines were being found
         self.mask_thread = None
         self.frame = CameraGrid(data, self.service, self.aids)
+        for pane in self.frame.panes.values():
+            pane.sheet = self.sheet
         self.transport = QWidget()
         transport = QHBoxLayout(self.transport)
         transport.setContentsMargins(0, 0, 0, 0)
@@ -944,12 +1112,29 @@ class DotView(QWidget):
         detect_btn.clicked.connect(self.detect_dots)
         mask_btn.clicked.connect(lambda: self.marker_job("mask"))
         bar.addWidget(QLabel("<b>Tools</b>"))
+        screens_btn = QPushButton("Placements ▾")
+        screens_btn.setToolTip("Placements, freeze a range, refit from truth, scores")
+        screens_menu = QMenu(screens_btn)
+        from app.ui.truth_windows import SCREENS
+        for which, text in SCREENS:
+            screens_menu.addAction(text).triggered.connect(lambda _=False, which=which: self.marker_screen(which))
+        screens_btn.setMenu(screens_menu)
         for w in (next_btn, row_btn, check_btn, unassigned_btn, self.by_time_box, accept_btn, reject_btn, accept_all,
-                  detect_btn, calibrate_btn, mask_btn):
+                  detect_btn, calibrate_btn, mask_btn, screens_btn):
             w.setFocusPolicy(Qt.NoFocus)           # the keys belong to the review
             bar.addWidget(w)
         self.mask_status = QLabel()
+        # "Showing": the one choice of what the cameras, the dope sheet and the box say. The host view puts it in its
+        # top bar (see DotSwitch); on its own the view keeps it in the View row.
+        self.showing_box = ShowingBox(self._sources)
+        self.showing_box.currentIndexChanged.connect(self._showing_changed)
         view_bar.addWidget(QLabel("<b>View</b>"))
+        self.showing = QWidget()
+        showing_bar = QHBoxLayout(self.showing)
+        showing_bar.setContentsMargins(0, 0, 0, 0)
+        showing_bar.addWidget(QLabel("Showing:"))
+        showing_bar.addWidget(self.showing_box)
+        view_bar.addWidget(self.showing)
         view_bar.addWidget(QLabel("Camera:"))
         for w in (self.camera_box, none_box, self.empties_box, self.follow_box, reset_btn, self.mask_box,
                   self.share_box):
@@ -997,6 +1182,12 @@ class DotView(QWidget):
                 box.toggled.connect(lambda on, subject=subject: self._show_subject(subject, on))
                 view_bar.insertWidget(view_bar.count() - 3, box)
         self.hint, self.status, self.why_line = QLabel(), QLabel(), QLabel()
+        self.selected_box = QLabel()                  # why the selected tracklet is what it is
+        self.selected_box.setWordWrap(True)
+        self.selected_box.setStyleSheet("QLabel { border: 1px solid palette(mid); padding: 3px 6px; }")
+        self.selected_box.hide()
+        self.run_outcomes: dot_outcomes.RunOutcomes | Exception | None = None
+        self.run_threads: dict[str, RunLoadThread] = {}
         self.notice = ""                              # what the last action on several parts did
         self.hint.setWordWrap(True)
         self.table = QTableWidget()
@@ -1014,6 +1205,7 @@ class DotView(QWidget):
         lay.addLayout(self.body, 1)
         lay.addWidget(self.found)
         lay.addWidget(self.table)
+        lay.addWidget(self.selected_box)
         lay.addWidget(self.hint)
         lay.addWidget(self.why_line)
         lay.addWidget(self.status)
@@ -1067,6 +1259,7 @@ class DotView(QWidget):
         self.frame.context_requested.connect(self.context_menu)
         self.frame.hovered.connect(self.why_hover)
         self.frame.clicked.connect(self._hide_why)
+        self.frame.dot_hovered.connect(self._hide_why)
         self.why_worker = None
         self._why_seq = 0                           # counts pointer moves; an answer shows only if none came since
         self._why_asked: tuple | None = None        # the question the worker is answering: camera, slot
@@ -1084,8 +1277,8 @@ class DotView(QWidget):
                 ("Shift+Left", lambda: self.step(-STEP_FRAMES_SHIFT)), ("Shift+Right", lambda: self.step(STEP_FRAMES_SHIFT)),
                 ("Return", self.toggle_play_on)]
         keys += [(str(n), lambda n=n: self.assign_likely(n)) for n in range(1, 9)]
-        for key, fn in keys:
-            QShortcut(QKeySequence(key), self, activated=fn, context=Qt.WidgetWithChildrenShortcut)
+        self.shortcuts = [QShortcut(QKeySequence(key), self, activated=fn, context=Qt.WidgetWithChildrenShortcut)
+                          for key, fn in keys]
         self.sheet_window: SheetWindow | None = None
         self._holders: list[QWidget] = []
         self.sheet.show_empties = self.frame.show_empties = self.empties_box.isChecked()
@@ -1107,6 +1300,100 @@ class DotView(QWidget):
     @property
     def camera(self) -> str:
         return self.camera_box.currentData()
+
+    def subject_ids(self) -> set:
+        """capture_subjects.id of whose dots are reviewed."""
+        return set(self.data.subject_names) or {self.data.subject_id}
+
+    # --- the source shown ---------------------------------------------------------------------
+
+    def _sources(self) -> list[tuple[str, tuple | None]]:
+        """(text, source) of the choices under "Showing": the review, the tracking runs given these dots and the
+        trial's truth sets of this detection run."""
+        found: list = [(REVIEW_NAME, None)]
+        data = self.data
+        try:
+            runs = dot_outcomes.runs_of(data.conn, data.detection_run_id, data.trial_id, self.subject_ids())
+            sets = data.conn.execute("SELECT id, name FROM dot_truth_sets WHERE trial_id=? AND detection_run_id=?"
+                                     " ORDER BY created_at DESC", (data.trial_id, data.detection_run_id)).fetchall()
+        except (AttributeError, sqlite3.Error):       # no session behind the data, or one without the columns
+            return found
+        found += [(CALIBRATION_NAME, ("calibration", proposal_set))
+                  for proposal_set in calibration_proposal_sets(data.conn, data.trial_id, data.detection_run_id)[:1]]
+        found += [(f"Tracking run {name}", ("run", run_id)) for run_id, name in runs]
+        return found + [(f"Truth set {name}", ("truth", truth_id)) for truth_id, name in sets]
+
+    def show_source(self, kind: str) -> bool:
+        """Choose the first source of *kind* (``calibration``, ``run``, ``truth``) under "Showing"; False if
+        there is none."""
+        box = self.showing_box
+        box.fill()
+        for i in range(box.count()):
+            if box.itemData(i) is not None and box.itemData(i)[0] == kind:
+                box.setCurrentIndex(i)
+                return True
+        return False
+
+    def _showing_changed(self) -> None:
+        source = self.showing_box.currentData()
+        self.run_outcomes = None
+        self._show_source()
+        if source is not None and source[0] == "run" and source[1] not in self.run_threads:
+            path = self.data.conn.execute("PRAGMA database_list").fetchone()[2]
+            thread = self.run_threads[source[1]] = RunLoadThread(path, source[1], self.subject_ids(), self)
+            thread.done.connect(self._run_loaded)
+            thread.start()
+
+    def _run_loaded(self, run_id: str, found) -> None:
+        self.run_threads.pop(run_id).wait()
+        if self.showing_box.currentData() == ("run", run_id):
+            self.run_outcomes = found
+            self._show_source()
+
+    def _show_source(self) -> None:
+        """Have the model say what the chosen source says, and every view draw it."""
+        source, name = self.showing_box.currentData(), self.showing_box.currentText()
+        model = self.sheet.model
+        if source is None:
+            model.show_review()
+        elif source[0] == "run":
+            model.show_run(name, self.run_outcomes)
+        elif source[0] == "calibration":
+            model.show_calibration(name, load_proposals(self.data.conn, self.data.detection_run_id, source[1]))
+        else:
+            try:
+                model.show_truth(name, source[1])
+            except (ValueError, sqlite3.Error) as error:
+                self.showing_box.setCurrentIndex(0)
+                self.notice = f"{name} cannot be read: {error}"
+        self.empties_box.setEnabled(model.is_review)
+        self.sheet.refresh()
+        self.frame.refresh()
+        self._refresh_hint()
+
+    def _refresh_selected_box(self) -> None:
+        t = self.sheet.selection
+        self.selected_box.setVisible(t is not None)
+        self.selected_box.setToolTip("")
+        if t is None:
+            return
+        part = self.sheet.chosen_part()
+        frame = min(max(self.data.frame_at(self.camera, self.sheet.playhead), part[0]), part[1])
+        facts = self.sheet.model.facts(t, frame)
+        if self.sheet.model.unavailable == NOT_RECORDED:
+            self.selected_box.setToolTip("Track again with dot explanations on to see it")
+        self.selected_box.setText("\n".join([self.sheet.source_label, self._screen_text(t), *facts]))
+
+    def _screen_text(self, t: Tracklet) -> str:
+        if not self.aids.has_mask:
+            return "Screen: listed as a dot near the subject; no mask was used"
+        if not self.aids.flags_ready:
+            return "Screen: checking the mask…"
+        hits, seen = self.aids._flags.get((t.camera_id, t.tracklet_id)) or (0, 0)
+        if not seen:
+            return "Screen: no mask on its frames"
+        where = "on" if self.aids.on_mask(t) else "off"
+        return f"Screen: {where} the subject's mask ({round(100 * hits / seen)} % of its frames on it)"
 
     def _start_empties(self) -> None:
         """Find the empty outlines of the cameras whose are out of date in a worker, the focused camera
@@ -1248,6 +1535,10 @@ class DotView(QWidget):
         self._stop_play()
         if self.sheet_window is not None:
             self.sheet_window.hide()
+        for thread in self.run_threads.values():
+            thread.done.disconnect()
+            thread.wait()
+        self.run_threads = {}
         if self.mask_thread is not None:
             self.mask_thread.done.disconnect()
             self.mask_thread.progress.disconnect()
@@ -1307,6 +1598,7 @@ class DotView(QWidget):
         self.mask_status.setText("" if ok else "mask flags could not be computed")
         if ok:
             self._apply_mask_filter()
+            self._refresh_selected_box()
 
     def _apply_mask_filter(self) -> None:
         keep = self.aids.keep(self.mask_box.currentIndex())
@@ -1368,6 +1660,8 @@ class DotView(QWidget):
         self._refresh_refit()
 
     def _selected(self, t: Tracklet | None) -> None:
+        if t is not None and self.aids.has_mask and not self.aids.flags_ready:
+            self._start_mask_flags()
         self._stop_play()
         self.notice = ""
         self._hold(t)
@@ -1503,6 +1797,7 @@ class DotView(QWidget):
         self._refresh_refit()
 
     def _refresh_hint(self) -> None:
+        self._refresh_selected_box()
         target = self._target()
         if target is None:
             marked = self.sheet.marked
@@ -1517,11 +1812,9 @@ class DotView(QWidget):
         found = self.data.parts_of(t)
         name = f"#{t.tracklet_id}" + (f" part {found.index(part) + 1} of {len(found)}" if len(found) > 1 else "")
         slots = "   ".join(f"{i}: {s}" for i, s in enumerate(self.likely(), 1))
-        text = f"{name}, proposed {t.proposal.slot or 'nothing'} ({t.proposal.confidence})     {slots}"
-        reason = self.data.check_reason(t, *part)
-        if reason and not self.data.decided(t, part):
-            why = CHECK_REASONS[reason][1].format(cost=t.proposal.cost_px, margin=t.proposal.margin_px)
-            text += f"\ncheck: {why}"
+        said = self.sheet.model.headline(t, min(max(self.data.frame_at(self.camera, self.sheet.playhead),
+                                                     part[0]), part[1]))
+        text = f"{name}   {said}     {slots}"
         if self._slot_in(t, part) is None and not self.data.decided(t, part):
             text += self._group_text(t) + "\nDelete: not a marker     U: next without a slot"
         stretch = self.data.suspect_stretch(t)
@@ -1534,7 +1827,7 @@ class DotView(QWidget):
                      f"\nW: cut the tracklet at the ends of that stretch and assign those frames to {slot};"
                      " the other frames stay as they are")
         key = t.camera_id, t.tracklet_id
-        change = self.data.changed.get(key)
+        change = self.data.changed.get(key) if self.sheet.model.is_review else None
         if change is not None:
             settled = self.data.settled_as(key)
             if settled is None:
@@ -1550,9 +1843,6 @@ class DotView(QWidget):
             text += "".join(f"\nflag: {evidence}" for _, evidence in flag.reasons)
         if found:
             text += "\nF: clear the flag; the assignment stays"
-        on_mask = self.aids.on_mask(t)
-        if on_mask is not None:
-            text += "\nmask: " + ("the dot lies on the subject's mask" if on_mask else "the dot lies off the subject's mask")
         if self.walk and self.walk[2]:
             text += f"\nN goes on along {self.walk[2]}"
         self.hint.setText(text)
@@ -1576,10 +1866,33 @@ class DotView(QWidget):
                      f"{100 * c.distance_m:.0f} cm from {c.slot}     right-click to assign them together")
         return text
 
+    def run_menu(self, menu: QMenu, pos):
+        """Show one of the view's menus at *pos* until it closes, with the view's keys off meanwhile.
+
+        While a menu is open, Qt keeps the keyboard focus on the view's widget it was opened from, so the
+        view's shortcuts (the digits, Space, Delete...) would act on the selection behind the menu and leave
+        the menu open over a changed review, instead of choosing the menu's entry. The menus are made
+        without a parent so that each is freed when its caller returns, not kept until the view goes.
+
+        Args:
+            menu: The menu to show.
+            pos: Where, in global coordinates.
+
+        Returns:
+            The action chosen, or None.
+        """
+        for shortcut in self.shortcuts:
+            shortcut.setEnabled(False)
+        try:
+            return menu.exec(pos)
+        finally:
+            for shortcut in self.shortcuts:
+                shortcut.setEnabled(True)
+
     def section_menu(self, title: str, pos) -> None:
         if title != FAR:
             return
-        menu = QMenu(self)
+        menu = QMenu()                          # freed on return; see run_menu
         scopes = [("of this camera", None)] + [(f"of this camera in range {r.name}", r)
                                                for r in self.data.ranges if r.role == "learn"]
         for text, span in scopes:
@@ -1587,7 +1900,7 @@ class DotView(QWidget):
             action = menu.addAction(f"Mark all {n} {text} as not a subject's marker",
                                     lambda span=span: self.mark_far(span))
             action.setEnabled(n > 0)
-        menu.exec(pos)
+        self.run_menu(menu, pos)
 
     def mark_far(self, span: Range | None = None) -> None:
         marked, left = self.data.mark_far(self.camera, span)
@@ -1619,6 +1932,8 @@ class DotView(QWidget):
 
     def _refit_done(self, result) -> None:
         thread, self.refit_thread = self.refit_thread, None
+        if thread is None:                      # the view was shut down after the pass ended
+            return
         thread.wait()
         thread.deleteLater()
         if isinstance(result, Exception):
@@ -1852,6 +2167,22 @@ class DotView(QWidget):
         else:
             self.job_window = jobs.open_mask_from_pose(conn, capture, self, **preset)
 
+    def marker_screen(self, which: str) -> None:
+        """Open the placements, freeze, refit or scores screen for this run's subject."""
+        from app.ui.truth_windows import marker_screen
+        conn = self.data.conn
+        capture = conn.execute("SELECT capture_id FROM trials WHERE id=?", (self.data.trial_id,)).fetchone()[0]
+        self.screen_window = marker_screen(which, conn, capture, self.data.trial_id, self.window(),
+                                           subject_id=self.data.subject_id, detection_run=self.data.detection_run_id)
+        if which == "freeze" and self.screen_window is not None:
+            self.screen_window.show_tracklet.connect(self.show_tracklet)
+
+    def show_tracklet(self, detection_run_id: str, camera_id: str, tracklet_id: int, first: int, last: int) -> None:
+        t = self.data.tracklets.get(camera_id, {}).get(tracklet_id)
+        if detection_run_id == self.data.detection_run_id and t is not None:
+            self.go_to(t, (first, last))
+            self.window().raise_()
+
     def detect_dots(self, time_range: tuple[float, float] | None = None) -> None:
         """Open the dot detection window on this run's trial, at the dragged range (else the run's own), the playhead
         and the focused camera."""
@@ -1866,13 +2197,13 @@ class DotView(QWidget):
 
     def range_dragged(self, t0: float, t1: float, pos) -> None:
         self.last_range = (t0, t1)
-        menu = QMenu(self)
+        menu = QMenu()                          # freed on return; see run_menu
         roles = {menu.addAction(f"New {role} range, {t0:g}-{t1:g} s"): role for role in RANGE_COLOURS}
         menu.addSeparator()
         detect = menu.addAction(f"Detect dots in {t0:g}-{t1:g} s…")
         calibrate = menu.addAction(f"Calibrate markers in {t0:g}-{t1:g} s…")
         mask = menu.addAction(f"Mask from the tracked pose in {t0:g}-{t1:g} s…")
-        chosen = menu.exec(pos)
+        chosen = self.run_menu(menu, pos)
         if chosen is detect:
             self.detect_dots((t0, t1))
             return
@@ -1915,11 +2246,11 @@ class DotView(QWidget):
         self.reject_marked()
 
     def range_menu(self, r: Range, pos) -> None:
-        menu = QMenu(self)
+        menu = QMenu()                          # freed on return; see run_menu
         if r.role == "learn":
             self.rest_menu(menu, r)
         delete = menu.addAction(f"Delete range {r.name} ({r.role}); decisions stay")
-        if menu.exec(pos) is delete:
+        if self.run_menu(menu, pos) is delete:
             self.data.remove_range(r.id)
             self._changed()
 
@@ -1963,15 +2294,25 @@ class DotView(QWidget):
         self.data.decide(*target, "assign", slot)
         self._changed()
 
-    def accept_selected(self) -> None:
-        target = self._target()
-        if target is not None and self.data.accept(*target):
+    def _each(self, act) -> None:
+        """Apply *act* (tracklet, part) -> bool to every selected part, as one undo step; the parts selected
+        together when there are several, else the single selection."""
+        if self.sheet.marked:
+            targets = [(t, part) for (_, part), t in self.sheet.marked.items() if part in self.data.parts_of(t)]
+        else:
+            target = self._target()
+            targets = [] if target is None else [target]
+        start = len(self.data.undo)
+        changed = [act(t, part) for t, part in targets]
+        self.data._as_one_action(start)
+        if any(changed):
             self._changed()
 
+    def accept_selected(self) -> None:
+        self._each(self.data.accept)
+
     def revert_selected(self) -> None:
-        target = self._target()
-        if target is not None and self.data.revert(*target):
-            self._changed()
+        self._each(self.data.revert)
 
     def assign_likely(self, n: int) -> None:
         target, likely = self._target(), self.likely()
@@ -1983,7 +2324,7 @@ class DotView(QWidget):
         if target is None:
             return
         self._stop_play()
-        picker = SlotPicker(self, self.likely(), self.data.groups)
+        picker = SlotPicker(self, self.likely(), self.data.groups, self.data.not_placed)
         if picker.exec() and picker.slot:
             self._assign(target, picker.slot)
 
@@ -2034,10 +2375,10 @@ class DotView(QWidget):
         self._decide_selected("other")
 
     def _decide_selected(self, kind: str) -> None:
-        target = self._target()
-        if target is not None:
-            self.data.decide(*target, kind, None)
-            self._changed()
+        def act(t, part) -> bool:
+            self.data.decide(t, part, kind, None)
+            return True
+        self._each(act)
 
     def accept_all_high(self) -> None:
         left = self.data.accept_all_high(self.camera)
@@ -2061,6 +2402,8 @@ class DotView(QWidget):
 
     def _hide_why(self) -> None:
         self._why_seq += 1
+        self.why_timer.stop()
+        self._why_next = None
         QToolTip.hideText()
         self.why_line.clear()
 
@@ -2101,11 +2444,13 @@ class DotView(QWidget):
     def _show_why(self, result: dict) -> None:
         line, details = result["why"]
         asked = self._why_answered()
+        if asked and asked[2] != self._why_seq:            # the pointer has moved on since the question
+            return
         slot = asked[1] if asked else None
         text = f"{slot}: {line}"[:WHY_LINE_CHARS] if slot else line
         self.why_line.setText(text)
         self.why_line.setToolTip(details)
-        if asked and asked[2] == self._why_seq and self.frame.underMouse():
+        if asked and self.frame.underMouse():
             QToolTip.showText(QCursor.pos(), text, self.frame)
 
     def _why_failed(self, message: str) -> None:
@@ -2119,7 +2464,7 @@ class DotView(QWidget):
         part = self.sheet.chosen_part()
         current = self._slot_in(t, part)
         split_apart = len(self.data.parts_of(t)) > 1
-        menu = QMenu(self)
+        menu = QMenu()                          # freed on return; see run_menu
 
         def act(to: QMenu, text: str, fn) -> None:
             to.addAction(text, lambda: (fn(), self._changed()))
@@ -2163,42 +2508,47 @@ class DotView(QWidget):
             act(menu, "Clear my edits on this part", lambda: self.data.clear(t, part))
         if any(e.kind != "split" for e in self.data.edits_of(t)):
             act(menu, "Clear my edits on all parts" if split_apart else "Clear my edits", lambda: self.data.clear(t))
-        menu.exec(pos)
+        self.run_menu(menu, pos)
 
 
 
 class DotSwitch(QWidget):
     """Host of the dot view in a person or object view: a switch "Person tracks | Dots" above the
     host's own widget. The dot view is made when first shown; where the capture has no dot proposals
-    the switch says so instead."""
+    the switch says so instead. The run box lists the capture's dot runs by name, range and proposals;
+    choosing one without proposals offers "Make dot proposals" for it."""
 
     time_changed = Signal(float)         # the dot view's playhead, for the host's panels that follow time
 
     def __init__(self, conn: sqlite3.Connection, capture_id: str, own: QWidget, own_title: str,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.conn, self.own = conn, own
+        self.conn, self.own, self.capture_id = conn, own, capture_id
         self.view: DotView | None = None
-        self.runs = dot_runs(conn, capture_id)
+        self.runs: list[tuple[str, str, int, str]] = []
+        self._inputs: dict | None = None
+        self._job = None
+        self._made_run: str | None = None           # detection run the proposals being made are for
         self.own_button, self.dots_button = QPushButton(own_title), QPushButton("Dots")
         for b in (self.own_button, self.dots_button):
             b.setCheckable(True)
             b.setFocusPolicy(Qt.NoFocus)
         self.own_button.setChecked(True)
         self.run_box = QComboBox()
-        for trial, run, n in self.runs:
-            self.run_box.addItem(f"detection run {run[:8]} · {n} proposals", (trial, run))
-        self.run_box.setVisible(len(self.runs) > 1)
+        self.make_button = QPushButton("Make dot proposals")
+        self.make_button.setFocusPolicy(Qt.NoFocus)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)            # the pass reports no steps
+        self.progress.setMaximumWidth(120)
+        self.progress.hide()
         self.notice = QLabel()
         self.notice.setWordWrap(True)
         self.notice.hide()
-        if not self.runs:
-            self.dots_button.setEnabled(False)
-            self.dots_button.setToolTip("This capture has no dot proposals: 'posetrak markers propose' makes them")
         bar = QHBoxLayout()
         bar.setContentsMargins(4, 2, 4, 2)
-        for w in (self.own_button, self.dots_button, self.run_box):
+        for w in (self.own_button, self.dots_button, self.run_box, self.make_button, self.progress):
             bar.addWidget(w)
+        self.top_bar = bar
         bar.addWidget(self.notice, 1)
         bar.addStretch()
         self.stack = QStackedWidget()
@@ -2211,6 +2561,91 @@ class DotSwitch(QWidget):
         self.own_button.clicked.connect(lambda: self.show_dots(False))
         self.dots_button.clicked.connect(lambda: self.show_dots(True))
         self.run_box.currentIndexChanged.connect(self._run_changed)
+        self.make_button.clicked.connect(self.make_proposals)
+        self.refresh_runs()
+
+    def _chosen(self) -> tuple[str, str, int, str] | None:
+        """The run chosen in the run box: (trial id, detection run id, proposals, label)."""
+        data = self.run_box.currentData()
+        return next((r for r in self.runs if (r[0], r[1]) == data), None)
+
+    def refresh_runs(self) -> None:
+        """Read the dot runs and their proposals, and whether the chosen run (where it has no proposals), else the
+        newest dot run, can be given some."""
+        runs = dot_runs(self.conn, self.capture_id)
+        if runs != self.runs:
+            current = self.run_box.currentData()
+            self.runs = runs
+            self.run_box.blockSignals(True)
+            self.run_box.clear()
+            for trial, run, _n, label in runs:
+                self.run_box.addItem(label, (trial, run))
+            if current is not None:
+                self.run_box.setCurrentIndex(max(0, self.run_box.findData(current)))
+            self.run_box.blockSignals(False)
+        self.run_box.setVisible(len(runs) > 1)
+        chosen = self._chosen()
+        target = chosen[1] if chosen is not None and not chosen[2] else None
+        busy = self._job is not None
+        self._inputs, why = (None, "") if self.conn is None else proposal_inputs(self.conn, self.capture_id, target)
+        self.make_button.setVisible(self._inputs is not None)
+        self.make_button.setEnabled(not busy)
+        with_proposals = any(n for _t, _r, n, _l in runs)
+        self.dots_button.setEnabled(with_proposals and (chosen is None or bool(chosen[2])))
+        if not with_proposals:
+            self.dots_button.setToolTip("This capture has no dot proposals" + (f": {why}" if why else ""))
+        elif chosen is not None and not chosen[2]:
+            self.dots_button.setToolTip(f"{chosen[3]}: make its proposals first" + (f" ({why})" if why else ""))
+        else:
+            self.dots_button.setToolTip("")
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.refresh_runs()             # proposals or a calibration may have been made meanwhile
+
+    def make_proposals(self) -> None:
+        """Propose the slots of the chosen dot run (where it has none, else of the newest) on a worker thread, then
+        open the dot view on it."""
+        from app.ui.marker_windows import JobThread, session_path_of
+        from posetrak.markers.proposals import propose_from_sets
+
+        if self._inputs is None or self._job is not None:
+            return
+        args = dict(self._inputs)
+        self._made_run = args["detection_run"]
+
+        def job(conn, _progress, _cancelled):
+            propose_from_sets(conn, args.pop("set_ids"), args.pop("detection_run"), args.pop("pose_runs"),
+                              args.pop("t0"), args.pop("t1"))
+
+        self._job = thread = JobThread(session_path_of(self.conn), job)
+        _proposal_jobs.add(thread)
+        thread.finished.connect(lambda: _proposal_jobs.discard(thread))
+        thread.done.connect(self._proposals_made)
+        thread.failed.connect(self._proposals_failed)
+        self.make_button.setEnabled(False)
+        self.progress.show()
+        self.notice.setText("Making dot proposals…")
+        self.notice.show()
+        thread.start()
+
+    def _proposals_made(self, _result) -> None:
+        self._job = None
+        self.progress.hide()
+        self.notice.hide()
+        self.refresh_runs()
+        made = next(((t, r) for t, r, _n, _l in self.runs if r == self._made_run), None)
+        self.run_box.setCurrentIndex(max(0, self.run_box.findData(made)))     # the run just given proposals
+        if self.view is not None and self.view.data.detection_run_id != self._made_run:
+            self._run_changed()
+        self.show_dots(True)
+
+    def _proposals_failed(self, message: str) -> None:
+        self._job = None
+        self.progress.hide()
+        self.refresh_runs()
+        self.notice.setText(f"No proposals were made: {message}")
+        self.notice.show()
 
     def show_dots(self, on: bool) -> bool:
         """Switch to the dot view (made on first use) or back; False if the dot view could not be made."""
@@ -2219,10 +2654,16 @@ class DotSwitch(QWidget):
         if not on and self.view is not None and self.stack.currentWidget() is self.view \
                 and not self.view.confirm_close():
             on = True
+        if self.view is not None:
+            if on:
+                self.view.showing_box.fill()        # a tracking run or truth set may have been made meanwhile
+            self.view.showing.setVisible(on and self.view.showing_box.count() > 1)     # hidden with one choice
         self._carry_time(on)
         self.stack.setCurrentWidget(self.view if on else self.own)
         self.own_button.setChecked(not on)
         self.dots_button.setChecked(on)
+        if on:
+            self.view.frame.panes[self.view.camera].setFocus(Qt.OtherFocusReason)    # keys work without a click
         return on
 
     def _show_preparing(self, done: int, total: int) -> None:
@@ -2247,6 +2688,12 @@ class DotSwitch(QWidget):
                 self.view.time_changed.emit(self.view.sheet.playhead)
 
     def _make(self) -> bool:
+        chosen = self._chosen()
+        if chosen is not None and not chosen[2]:
+            self.notice.setText(f"{chosen[3].split(' · ')[0]} has no proposals yet"
+                                + (": Make dot proposals" if self._inputs is not None else ""))
+            self.notice.show()
+            return False
         trial, run = self.run_box.currentData()
         try:
             data = data_for(self.conn, trial, run)
@@ -2258,17 +2705,25 @@ class DotSwitch(QWidget):
             return False
         self.notice.hide()
         self.view = view
+        self.top_bar.insertWidget(self.top_bar.indexOf(self.run_box) + 1, view.showing)
         view.time_changed.connect(self.time_changed)
         self.stack.addWidget(view)
         return True
 
     def _run_changed(self) -> None:
+        self.refresh_runs()                         # what Make dot proposals and Dots act on
         if self.view is None:
+            chosen = self._chosen()
+            if chosen is not None and not chosen[2]:
+                self._make()                        # says the run has no proposals yet
+            else:
+                self.notice.hide()
             return
         showing = self.stack.currentWidget() is self.view
         if not self.view.confirm_close():
             return
         self.stack.removeWidget(self.view)
+        self.view.showing.deleteLater()
         self.view.shutdown()
         self.view.deleteLater()
         self.view = None

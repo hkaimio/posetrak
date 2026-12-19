@@ -16,12 +16,15 @@ a sequential read only, not that decoding can start anywhere but the beginning.
 from contextlib import closing
 from dataclasses import dataclass
 from enum import StrEnum
+from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 import sqlite3
 import struct
 import time
 
 import av
+import numpy as np
 
 from posetrak.db import video_indexes as storage
 from posetrak.db.video_hashes import file_state
@@ -459,6 +462,103 @@ class _SessionRecording:
         except _NOT_STORABLE as error:
             return str(error)
         return ""
+
+
+class PassRecorder:
+    """What a reader that decodes a file for another purpose can keep of its first
+    complete sequential pass, so that the file's index need not be decoded again.
+
+    Give :meth:`start` 's result to ``VideoFrames`` as ``on_packet`` and call
+    :meth:`finish` with the reader after every frame was consumed. Later passes
+    are not recorded, and a pass that ends early (a window, a seek, an error)
+    leaves nothing: :attr:`complete` is False until a full pass has finished.
+    The recording is not an index. It is proved only by :func:`publish_pass`,
+    with the rules of :func:`build_index`.
+    """
+
+    def __init__(self):
+        self.packets, self.keys, self.rows, self.transform_id = [], [], None, None
+        self._started = False
+
+    @property
+    def complete(self):
+        return self.rows is not None
+
+    def start(self):
+        """The ``on_packet`` callback of the next pass, or None if this recorder
+        has a pass already or is recording one."""
+        if self._started:
+            return None
+        self._started = True
+        return self._on_packet
+
+    def _on_packet(self, p):
+        self.packets.append(
+            (p.pts, p.time_base, p.is_keyframe, p.pos, p.is_discard, p.is_corrupt))
+
+    def reset(self):
+        """Forget an unfinished pass, so that the next one is recorded instead."""
+        if not self.complete:
+            self.packets, self.keys, self._started = [], [], False
+
+    def key(self, frame):
+        """Note the key-frame flag of the next decoded *frame* of the recorded pass."""
+        self.keys.append(frame.key_frame)
+
+    def finish(self, source):
+        """The recorded pass has consumed *source*, a finished ``VideoFrames``."""
+        if source.complete and source.index and len(self.keys) == len(source.index):
+            self.rows, self.transform_id = tuple(source.index), source.transform_id
+
+    def save(self, path, sha256):
+        """Write a complete recording to *path* (an ``.npz``); False if there is none
+        or a packet lacks the PTS the proof needs."""
+        if not self.complete or any(p[0] is None or p[1] is None for p in self.packets):
+            return False
+        rows, packets = self.rows, self.packets
+        np.savez_compressed(
+            path, sha256=sha256, transform_id=self.transform_id,
+            row_pts=[r.pts for r in rows],
+            row_time_base=[(r.time_base.numerator, r.time_base.denominator) for r in rows],
+            row_size=[(r.width, r.height) for r in rows],
+            row_segment=[r.pts_segment for r in rows], keys=self.keys,
+            packet_pts=[p[0] for p in packets],
+            packet_time_base=[(p[1].numerator, p[1].denominator) for p in packets],
+            packet_flags=[(p[2], p[4], p[5]) for p in packets],
+            packet_pos=[-1 if p[3] is None else p[3] for p in packets])
+        return True
+
+
+def publish_pass(recording, saved, video_id, expected_sha256):
+    """Store the index of a pass that :meth:`PassRecorder.save` wrote to *saved*.
+
+    *recording* is ``SessionIndexProvider.record`` 's result, made before the file
+    was first read, and *expected_sha256* the hash the file was authenticated
+    against before and after the pass. The index must pass the checks of a
+    decode made for the index. Returns why it was not stored, or "".
+    """
+    try:
+        with np.load(saved, allow_pickle=False) as z:
+            if str(z["sha256"]) != expected_sha256:
+                return "the recorded pass is of another file content"
+            rows = tuple(
+                FrameIdentity(video_id, n, int(pts), Fraction(int(b[0]), int(b[1])),
+                              int(size[0]), int(size[1]), pts_segment=int(segment))
+                for n, (pts, b, size, segment) in enumerate(zip(
+                    z["row_pts"], z["row_time_base"], z["row_size"], z["row_segment"])))
+            keys = [bool(k) for k in z["keys"]]
+            transform_id = str(z["transform_id"])
+            for pts, base, (key, discard, corrupt), pos in zip(
+                    z["packet_pts"], z["packet_time_base"], z["packet_flags"], z["packet_pos"]):
+                recording.on_packet(SimpleNamespace(
+                    pts=int(pts), time_base=Fraction(int(base[0]), int(base[1])),
+                    is_keyframe=bool(key), pos=int(pos), is_discard=bool(discard),
+                    is_corrupt=bool(corrupt)))
+    except (OSError, KeyError, ValueError) as error:
+        return f"the recorded pass is unreadable: {error}"
+    if len(keys) != len(rows):
+        return "the recorded pass lists a different number of key-frame flags and frames"
+    return recording.publish(expected_sha256, rows, keys, transform_id)
 
 
 def check_parity(session, stored: storage.StoredIndex, *, cancelled=lambda: False,

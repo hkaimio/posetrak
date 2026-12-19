@@ -6,6 +6,9 @@ import re
 
 WAND_SYNC = "Wand sync"
 PERSON_TRACKING = "Person tracking"
+# `tracking_runs.posetrak_version` of a calibration pose: poses fitted without the tracker, with no observation
+# results. Whatever picks the newest tracking run by itself passes over these.
+CALIBRATION_POSE_VERSION = "calibration pose"
 
 
 def detection_run_kind(detector_type, config_json):
@@ -18,6 +21,26 @@ def detection_run_kind(detector_type, config_json):
         except ValueError:
             return "Markers"
     return "Detection"
+
+
+def dot_run_label(name, run_id, start, end, proposals):
+    """Text naming a dot detection run in a run box: its name as the tree shows it, its range and its proposals.
+
+    Args:
+        name: ``detection_runs.name``; None for an unnamed run, shown by its id.
+        run_id: ``detection_runs.id``.
+        start: Start of the run's range in seconds, or None.
+        end: End of the run's range in seconds, or None.
+        proposals: Number of dot assignment proposals on the run.
+
+    Returns:
+        For example "Dots 4 \u00b7 1862\u20131932 s \u00b7 12 proposals".
+    """
+    parts = [name or f"detection run {run_id[:8]}"]
+    if start is not None and end is not None:
+        parts.append(f"{start:.0f}\u2013{end:.0f} s")
+    parts.append(f"{proposals} proposals" if proposals else "no proposals yet")
+    return " \u00b7 ".join(parts)
 
 
 def _next_name(names, kind):

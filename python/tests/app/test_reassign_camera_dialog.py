@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from app.ui.reassign_camera_dialog import ReassignCameraDialog
+from app.ui.reassign_camera_dialog import ReassignCameraDialog, SetIntrinsicsDialog
 from posetrak.db.db import create_session
 
 
@@ -44,3 +44,23 @@ def test_exchange_cameras(qapp, conn):
     assert dlg.changed
     assert dict(conn.execute("SELECT id, camera_instance_id FROM capture_videos")) == {"v1": "c2", "v2": "c1"}
     assert dict(conn.execute("SELECT id, file_path FROM capture_videos")) == {"v1": "/x/v1.mp4", "v2": "/x/v2.mp4"}
+
+
+def test_set_intrinsics_dialog_lists_the_registry_calibrations_and_applies_one(qapp, conn):
+    conn.execute("INSERT INTO camera_modes (id, camera_model_id, width_px, height_px, nominal_fps) "
+                 "VALUES ('mode', 'm', 1920, 1080, 30.0)")
+    for calib, when in (("old", "2026-01-01"), ("new", "2026-02-01")):
+        conn.execute(
+            "INSERT INTO intrinsics_calibrations (id, camera_mode_id, calibrated_at, calibration_tool, "
+            "distortion_model, fx, fy, cx, cy, dist_coeffs) VALUES (?, 'mode', ?, 't', 'radtan', 1, 1, 1, 1, X'')",
+            (calib, when))
+    conn.execute("UPDATE capture_videos SET camera_mode_id = 'mode', intrinsics_calibration_id = 'old'")
+    conn.commit()
+
+    dlg = SetIntrinsicsDialog(conn, conn, "cap")
+    assert dlg._calibration.currentData() == "old"
+    dlg._calibration.setCurrentIndex(dlg._calibration.findData("new"))
+    dlg._apply()
+
+    assert dlg.changed
+    assert dict(conn.execute("SELECT id, intrinsics_calibration_id FROM capture_videos")) == {"v1": "new", "v2": "old"}

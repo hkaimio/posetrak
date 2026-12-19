@@ -11,12 +11,14 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QPoint, QProcess, QRect, QThread, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QProcess, QRect, QSettings, QThread, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -38,6 +40,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QStyle,
+    QStyleOptionComboBox,
     QStyleOptionTab,
     QStylePainter,
     QTabBar,
@@ -48,6 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.pose.run_markers import DotSubject, MarkersBox
 from app.ui.numeric_input import DecimalSpinBox, IntSpinBox, NumericLineEdit, parse_decimal
 from posetrak.cli.track import (
     RunTiming,
@@ -64,6 +68,7 @@ from posetrak.db.manage_config import (
     edit_config,
     list_configs,
     resolve_default_tracker_config,
+    run_anchor_config,
     set_default_tracker_config,
 )
 from posetrak.db.manage_person import list_persons
@@ -75,11 +80,26 @@ from posetrak.db.trial_sync import (
     last_tracked_skeleton,
     sequence_run_info,
 )
+from posetrak.db.manage_subject import subject_id_for_sequence
+from posetrak.markers.placements import has_dot_slots, load_set
 from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
-from posetrak.tracker.runner import MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
+from posetrak.subject.calibrations import calibration_in_use
+from posetrak.tracker.runner import DotInputs, MultiPersonResult, PersonRunSpec, TrackerResult, default_binary_path
 from posetrak.tracker.runner import binary_build_type, binary_problem, describe_version, is_debug_build
+from posetrak.tracker.runner import known_binaries, newest_binary
 from posetrak.tracker.runner import run_multi_person_tracker as _run_multi_person_tracker
 from posetrak.tracker.runner import run_tracker as _run_tracker
+from posetrak.tracker.subjects import (
+    DotChoice,
+    apply_strict_mask,
+    default_placement_set,
+    dot_inputs,
+    independence_warnings,
+    joint_problem,
+    pin_segmentation,
+    sequence_dot_runs,
+    subject_spec,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _TOOLS_DIR = _REPO_ROOT / "python" / "tools"
@@ -204,6 +224,41 @@ def _numeric(mn: float, mx: float, decimals: int) -> NumericLineEdit:
 # ---------------------------------------------------------------------------
 # Horizontal-text tab bar (for a West-positioned QTabWidget)
 # ---------------------------------------------------------------------------
+
+
+class _ElidedComboBox(QComboBox):
+    """Combo box of a table cell whose long names, many alike at the start, elide in the middle.
+
+    The box keeps the distinctive end of the chosen name, shows the whole name (and the item's own tooltip) on
+    hover, and opens a list wide enough for its longest name.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(14)
+
+    def paintEvent(self, _event) -> None:
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        field = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                            QStyle.SubControl.SC_ComboBoxEditField, self)
+        option.currentText = self.fontMetrics().elidedText(option.currentText, Qt.TextElideMode.ElideMiddle,
+                                                           field.width())
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            text, own = self.currentText(), self.currentData(Qt.ItemDataRole.ToolTipRole)
+            self.setToolTip(text if not own or own == text else f"{text}\n{own}")
+        return super().event(event)
+
+    def showPopup(self) -> None:
+        widest = max((self.fontMetrics().horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0)
+        self.view().setMinimumWidth(widest + 40)  # room for the scroll bar and the item margins
+        super().showPopup()
 
 
 class _HorizontalTabBar(QTabBar):
@@ -1393,9 +1448,98 @@ def _binary_info_text(binary: Path) -> str:
     return f"{kind} · {describe_version(binary)}"
 
 
+_BINARY_KEY = "tracker/binary"          # the tracker the last run was started with
+
+
+def _settings() -> QSettings:
+    from app.ui.main_window import _SETTINGS_APP, _SETTINGS_ORG
+    return QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+
+
+def _offered_binary(session_path: str) -> Path:
+    """The tracker to put in the binary field: the newest of those known here."""
+    remembered = _settings().value(_BINARY_KEY, "")
+    found = newest_binary([remembered, _DEFAULT_BINARY, *known_binaries(Path(session_path))])
+    return found if found.is_file() else _DEFAULT_BINARY
+
+
 # ---------------------------------------------------------------------------
 # Background thread
 # ---------------------------------------------------------------------------
+
+
+_PROGRESS_LINE = re.compile(r"\s*Progress:\s*(\d+)/(\d+)\s*\(([0-9.]+)%\)")
+# Lines the tracker prints at the start of a phase without step progress, and the phase they start.
+_PHASE_LINES = (
+    ("Initializing tracker", "Initialising the tracker"),
+    ("Running RTS backward smoother", "Smoothing"),
+    ("Smoothed ", "Writing results"),
+    ("tracking_run_id:", "Writing statistics"),
+)
+# The tracker prints its step progress every 10 steps.
+_PROGRESS_EVERY = 10
+
+
+class _RunPhase:
+    """What a tracker run is doing, in words beside its progress bar, with the seconds spent on it.
+
+    The bar shows the step progress while the tracker steps and turns busy in the phases without one, so a
+    run that smooths or writes its results after the last step still shows it is alive. The tracker's
+    output is buffered, so after the last step the phase lines may come late: the last progress line
+    already starts "Finishing".
+    """
+
+    def __init__(self, bar: QProgressBar, label: QLabel) -> None:
+        self._bar, self._label = bar, label
+        self._timer = QTimer(label)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._show)
+        self._key, self._text, self._since, self._range = "", "", 0.0, ""
+
+    def start(self, start_s: float | None, end_s: float | None) -> None:
+        """Show a run starting on the range *start_s* to *end_s* seconds (None: the sequences' range)."""
+        self._range = f" {start_s:.1f}–{end_s:.1f} s" if start_s is not None and end_s is not None else ""
+        self._key = ""
+        self.set("Starting")
+        self._timer.start()
+
+    def set(self, text: str, value: float | None = None, key: str | None = None) -> None:
+        """Show the phase *text*; *value* is its percent done, None for a busy bar. The seconds count from
+        when the phase *key* (default *text*) began."""
+        key = key or text
+        if key != self._key:
+            self._key, self._since = key, time.monotonic()
+        self._text = text
+        if value is None:
+            self._bar.setRange(0, 0)
+        else:
+            self._bar.setRange(0, 100)
+            self._bar.setValue(int(value))
+        self._show()
+
+    def line(self, line: str) -> bool:
+        """Follow a line of tracker output; True when it is a progress line, which is not logged."""
+        if m := _PROGRESS_LINE.match(line):
+            step, total = int(m.group(1)), int(m.group(2))
+            if step + _PROGRESS_EVERY >= total:
+                self.set("Finishing (smoothing and writing results)")
+            else:
+                self.set(f"Tracking{self._range}: step {step}/{total}", float(m.group(3)), key="tracking")
+            return True
+        for start, phase in _PHASE_LINES:
+            if line.strip().startswith(start):
+                self.set(phase)
+        return False
+
+    def stop(self, text: str, value: int) -> None:
+        """End the display with *text* and the bar at *value* percent."""
+        self._timer.stop()
+        self._bar.setRange(0, 100)
+        self._bar.setValue(value)
+        self._label.setText(text)
+
+    def _show(self) -> None:
+        self._label.setText(f"{self._text}… {time.monotonic() - self._since:.0f} s")
 
 
 class _CancellableThread(QThread):
@@ -1442,12 +1586,20 @@ class _TrackerThread(_CancellableThread):
         sync_config_id: str | None = None,
         kp_choice_model_path: Path | None = None,
         kp_confidence_scale: float | None = None,
+        seg_run_id: str | None = None,
+        seg_mask_label: int | None = None,
+        seg_revision: int | None = None,
+        dot: DotInputs = DotInputs(),
     ) -> None:
         super().__init__()
         self._kwargs = dict(
             sync_config_id=sync_config_id,
             kp_choice_model_path=kp_choice_model_path,
             kp_confidence_scale=kp_confidence_scale,
+            seg_run_id=seg_run_id,
+            seg_mask_label=seg_mask_label,
+            seg_revision=seg_revision,
+            dot=dot,
             session_path=Path(session_path),
             sequence_id=sequence_id,
             skeleton_id=skeleton_id,
@@ -1489,10 +1641,14 @@ class _MultiPersonTrackerThread(_CancellableThread):
         end_time: float | None,
         smooth: bool,
         sync_config_id: str | None = None,
+        seg_run_id: str | None = None,
+        seg_revision: int | None = None,
     ) -> None:
         super().__init__()
         self._kwargs = dict(
             sync_config_id=sync_config_id,
+            seg_run_id=seg_run_id,
+            seg_revision=seg_revision,
             session_path=Path(session_path),
             persons=persons,
             output_dir=output_dir,
@@ -1535,6 +1691,9 @@ class RunTrackerWidget(QWidget):
         self._multi_run_labels: list[str] | None = None
         # Set while the included people's sequences run on a time map.
         self._plan: PolicyRunPlan | None = None
+        self._dot_skeletons: dict[str, bool] = {}       # skeleton id -> whether it has dot slots
+        self._sequence_dots: dict[str, bool] = {}       # sequence id -> whether it holds dots
+        self._independence: dict[tuple, list[str]] = {}  # warnings of the decisions a subject follows
         # (sequence id, its tracking run ids before the run) of the run in progress.
         self._runs_before: list[tuple[str, set[str]]] = []
 
@@ -1557,15 +1716,19 @@ class RunTrackerWidget(QWidget):
         trial_form = QFormLayout()
         trial_form.addRow("Trial:", self._trial_combo)
 
-        self._people_table = QTableWidget(0, 4)
+        self._people_table = QTableWidget(0, 5)
         self._people_table.setHorizontalHeaderLabels(
-            ["Person", "Detection run", "Skeleton", ""]
+            ["Person", "Detection run", "Skeleton", "Placements", ""]
         )
         header = self._people_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        # The name columns share the width; their boxes elide long names in the middle.
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self._people_table.horizontalHeaderItem(3).setToolTip(
+            "Marker placement set of a subject with dots: the run tracks with the skeleton\n"
+            "composed from it (choosing one selects it) and records the set.")
         self._people_table.verticalHeader().setVisible(False)
         self._people_table.setMinimumHeight(90)
         self._people_table.setMaximumHeight(120)
@@ -1591,9 +1754,16 @@ class RunTrackerWidget(QWidget):
         add_person_row.addStretch()
         add_person_row.addWidget(self._add_person_btn)
         people_layout.addLayout(add_person_row)
+        # The time range, which every run is given, stays in view above the tall configuration tabs.
+        range_form = QFormLayout()
+        people_layout.addLayout(range_form)
         self._skeleton_source_label = QLabel()  # where each preselected skeleton came from
         self._skeleton_source_label.setWordWrap(True)
         people_layout.addWidget(self._skeleton_source_label)
+        self._markers_box = MarkersBox()
+        self._markers_box.setVisible(False)
+        self._markers_box.changed.connect(self._show_independence)
+        people_layout.addWidget(self._markers_box)
 
         people_box = QGroupBox("People")
         people_box.setLayout(people_layout)
@@ -1620,6 +1790,19 @@ class RunTrackerWidget(QWidget):
         self._binary_edit.textChanged.connect(self._show_binary_info)
         self._show_binary_info()
 
+        self._start_edit = NumericLineEdit(None)
+        self._end_edit = NumericLineEdit(None)
+        for edit in (self._start_edit, self._end_edit):
+            edit.setToolTip("Seconds on the run's timing; empty: the range of the sequences.")
+            edit.editingFinished.connect(self._show_independence)
+        range_row = QHBoxLayout()
+        range_row.addWidget(self._start_edit)
+        range_row.addWidget(QLabel("to"))
+        range_row.addWidget(self._end_edit)
+        range_row.addWidget(QLabel("s"))
+        range_row.addStretch()
+
+        range_form.addRow("Time range:", range_row)
         run_form = QFormLayout()
         run_form.addRow("Output directory:", out_row)
         run_form.addRow("Tracker binary:", bin_row)
@@ -1658,6 +1841,7 @@ class RunTrackerWidget(QWidget):
         self._progress_bar = QProgressBar()
         self._progress_bar.setRange(0, 100)
         self._status_label = QLabel("")
+        self._phase = _RunPhase(self._progress_bar, self._status_label)
         self._log = QPlainTextEdit()
         self._log.setReadOnly(True)
         self._log.setMaximumBlockCount(2000)
@@ -1730,6 +1914,7 @@ class RunTrackerWidget(QWidget):
         """Supply open session connection and the path to its .db file."""
         self._conn = conn
         self._session_path = session_path
+        self._binary_edit.setText(str(_offered_binary(session_path)))
         self._config_widget.set_connection(conn)
         self._refresh_skeletons()
         self._refresh_trials()
@@ -1748,7 +1933,7 @@ class RunTrackerWidget(QWidget):
         if thread is None:
             return
         self._cancel_btn.setEnabled(False)
-        self._status_label.setText("Cancelling…")
+        self._phase.set("Cancelling")
         thread.cancel()
         if wait:
             thread.tracking_finished.disconnect()
@@ -1861,10 +2046,9 @@ class RunTrackerWidget(QWidget):
         include.setChecked(True)
         include.setEnabled(False)
         self._people_table.setCellWidget(0, 0, include)
-        runs = QComboBox()
-        runs.addItem(self._detection_run_label(sequence),
-                     (data["sequence_id"], sequence["time_start_s"], sequence["time_end_s"],
-                      sequence["detection_run_id"]))
+        runs = _ElidedComboBox()
+        self._add_detection_run(runs, sequence, (data["sequence_id"], sequence["time_start_s"],
+                                                 sequence["time_end_s"], sequence["detection_run_id"]))
         runs.setEnabled(False)
         self._people_table.setCellWidget(0, 1, runs)
         skeletons = self._make_skeleton_combo()
@@ -1873,6 +2057,7 @@ class RunTrackerWidget(QWidget):
             data["person_name"], sequence["default_skeleton_id"])
         skeletons.currentIndexChanged.connect(self._update_run_btn)
         self._people_table.setCellWidget(0, 2, skeletons)
+        self._people_table.setCellWidget(0, 3, self._make_placement_combo(skeletons, data["sequence_id"]))
 
     def _show_binary_info(self) -> None:
         self._binary_info.setText(_binary_info_text(Path(self._binary_edit.text())))
@@ -2030,15 +2215,29 @@ class RunTrackerWidget(QWidget):
             (trial_id, capture_person_id, name),
         ).fetchall())
 
-    @staticmethod
-    def _detection_run_label(r: sqlite3.Row) -> str:
-        label = f"{r['created_at'][:19]}  ({r['detector_model']}/{r['pose_model']})"
+    def _add_detection_run(self, combo: QComboBox, r: sqlite3.Row, data: tuple) -> None:
+        """Add a detection run to *combo* under its name and range as the session tree shows them.
+
+        Args:
+            combo: The row's detection run box.
+            r: The run's ``detection_run_id``, ``created_at``, ``detector_model``, ``pose_model`` and ``status``.
+            data: The item's data: (sequence id, start, end, detection run id).
+        """
+        name, start, end = self._conn.execute(
+            "SELECT name, time_start_s, time_end_s FROM detection_runs WHERE id = ?",
+            (r["detection_run_id"],)).fetchone()
+        label = name or "Detection"
+        if start is not None and end is not None:
+            label += f"  {start:.1f}–{end:.1f} s"
         if r["status"] != "complete":
             label += f"  ⚠ {r['status']}"
-        return label
+        combo.addItem(label, data)
+        combo.setItemData(combo.count() - 1,
+                          f"{r['detection_run_id']}\ncreated {r['created_at'][:19]}\n"
+                          f"{r['detector_model']}/{r['pose_model']}", Qt.ItemDataRole.ToolTipRole)
 
     def _make_skeleton_combo(self) -> QComboBox:
-        combo = QComboBox()
+        combo = _ElidedComboBox()
         for skel_id, name in self._all_skeletons:
             combo.addItem(name, skel_id)
         return combo
@@ -2047,19 +2246,30 @@ class RunTrackerWidget(QWidget):
         self, combo: QComboBox, capture_id: str, person_id: str | None, name: str,
         default_id: str | None,
     ) -> None:
-        """Select the skeleton of the person's newest tracking run, else their default,
+        """Select the person's default skeleton, else that of their newest tracking run,
         else a "(choose)" entry without a skeleton: never merely the first one listed."""
         if combo.itemText(0) != _CHOOSE_SKELETON:
             combo.insertItem(0, _CHOOSE_SKELETON, None)
         index, source = 0, ""
         last = last_tracked_skeleton(self._conn, capture_id, person_id, name)
+        ran_at = None
         if last is not None:
             ran_at = datetime.fromisoformat(last["ran_at"].replace("Z", "+00:00")).astimezone()
+        # A person of a capture added after the calibration has no default yet.
+        calibration = None
+        if default_id is None and person_id is not None:
+            calibration = calibration_in_use(self._conn, person_id)
+            default_id = calibration and calibration["skeleton_id"]
+        if default_id is not None and combo.findData(default_id) > 0:
+            index = combo.findData(default_id)
+            source = (f"the skeleton calibrated on trial {calibration['trial_name']}" if calibration
+                      else "the person's default skeleton")
+            if last is not None and last["skeleton_id"] != default_id:
+                used = dict(self._all_skeletons).get(last["skeleton_id"], "another one")
+                source += f"; the last tracking run, {ran_at:%Y-%m-%d %H:%M}, used {used}"
+        elif last is not None:
             index = combo.findData(last["skeleton_id"])
             source = f"skeleton of the last tracking run, {ran_at:%Y-%m-%d %H:%M}"
-        elif default_id is not None and combo.findData(default_id) > 0:
-            index = combo.findData(default_id)
-            source = "the person's default skeleton"
         combo.setProperty("preselected", (combo.itemData(index), source))
         combo.setCurrentIndex(index)
 
@@ -2075,8 +2285,13 @@ class RunTrackerWidget(QWidget):
                 missing.append(name)
                 continue
             preselected, source = combo.property("preselected") or (None, "")
-            if combo.currentData() != preselected:
+            placements = self._people_table.cellWidget(row, 3)
+            if self._row_placement_set(row) is not None:
+                source = f"the skeleton of placement set {placements.currentText().strip()}"
+            elif combo.currentData() != preselected:
                 source = "skeleton chosen here"
+            if self._row_dots_ignored(row):
+                source += "; it has no dot slots, so the tracker will not use the dots of this sequence"
             notes.append(f"{name}: {source}")
         self._skeleton_source_label.setText("\n".join(notes))
         self._skeleton_source_label.setVisible(bool(notes))
@@ -2129,11 +2344,13 @@ class RunTrackerWidget(QWidget):
             person_combo.addItem(n, n)
         self._people_table.setCellWidget(row, 0, person_combo)
 
-        dr_combo = QComboBox()
+        dr_combo = _ElidedComboBox()
         dr_combo.currentIndexChanged.connect(self._update_run_btn)
         self._people_table.setCellWidget(row, 1, dr_combo)
         skeleton_combo = self._make_skeleton_combo()
         self._people_table.setCellWidget(row, 2, skeleton_combo)
+        placement_combo = self._make_placement_combo(skeleton_combo, None)
+        self._people_table.setCellWidget(row, 3, placement_combo)
         capture_id = self._capture_id_for_trial(trial_id)
 
         def _person_changed() -> None:
@@ -2143,6 +2360,8 @@ class RunTrackerWidget(QWidget):
                     self._preselect_skeleton(
                         skeleton_combo, capture_id, None, person_combo.currentData(), None)
                     self._refresh_detection_run_combo(r)
+                    data = self._row_detection_run_data(r)
+                    self._fill_placements(placement_combo, data[0] if data else None)
 
         person_combo.currentIndexChanged.connect(_person_changed)
         skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
@@ -2152,7 +2371,7 @@ class RunTrackerWidget(QWidget):
             remove_btn.setFixedWidth(28)
             remove_btn.setToolTip("Remove this person")
             remove_btn.clicked.connect(self._make_remove_handler(remove_btn))
-            self._people_table.setCellWidget(row, 3, remove_btn)
+            self._people_table.setCellWidget(row, 4, remove_btn)
 
         _person_changed()
         return row
@@ -2167,16 +2386,14 @@ class RunTrackerWidget(QWidget):
         dr_combo.clear()
         if trial_id is not None and person_name is not None:
             for r in self._detection_runs_for_person(trial_id, person_name):
-                dr_combo.addItem(
-                    self._detection_run_label(r),
-                    (r["seq_id"], r["time_start_s"], r["time_end_s"], r["detection_run_id"]),
-                )
+                self._add_detection_run(
+                    dr_combo, r, (r["seq_id"], r["time_start_s"], r["time_end_s"], r["detection_run_id"]))
         self._update_run_btn()
 
     def _make_remove_handler(self, button: QPushButton):
         def _remove() -> None:
             for r in range(self._people_table.rowCount()):
-                if self._people_table.cellWidget(r, 3) is button:
+                if self._people_table.cellWidget(r, 4) is button:
                     self._people_table.removeRow(r)
                     break
             self._update_run_btn()
@@ -2228,12 +2445,10 @@ class RunTrackerWidget(QWidget):
             include_chk.toggled.connect(self._update_run_btn)
             self._people_table.setCellWidget(row, 0, include_chk)
 
-            dr_combo = QComboBox()
+            dr_combo = _ElidedComboBox()
             for r in detection_runs:
-                dr_combo.addItem(
-                    self._detection_run_label(r),
-                    (r["seq_id"], r["time_start_s"], r["time_end_s"], r["detection_run_id"]),
-                )
+                self._add_detection_run(
+                    dr_combo, r, (r["seq_id"], r["time_start_s"], r["time_end_s"], r["detection_run_id"]))
             dr_combo.setEnabled(len(detection_runs) > 1)
             dr_combo.currentIndexChanged.connect(self._update_run_btn)
             self._people_table.setCellWidget(row, 1, dr_combo)
@@ -2244,6 +2459,166 @@ class RunTrackerWidget(QWidget):
                 person["default_skeleton_id"])
             skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
             self._people_table.setCellWidget(row, 2, skeleton_combo)
+            self._people_table.setCellWidget(
+                row, 3, self._make_placement_combo(skeleton_combo, detection_runs[0]["seq_id"]))
+
+    def _insert_object_rows(self, trial_id: str) -> None:
+        """One row per capture object with a sequence in the trial, not included until ticked: an
+        object is tracked together with the persons, its dots assigned jointly with theirs."""
+        capture_id = self._capture_id_for_trial(trial_id)
+        for obj in self._conn.execute(
+                "SELECT id, name, default_skeleton_id FROM capture_objects WHERE capture_id = ? ORDER BY name",
+                (capture_id,)).fetchall():
+            runs = self._conn.execute(
+                "SELECT dr.id AS detection_run_id, dr.created_at, dr.detector_model, dr.pose_model, dr.status,"
+                "       pos.id AS seq_id, pos.time_start_s, pos.time_end_s"
+                " FROM detection_runs dr JOIN pose_observation_sequences pos ON pos.detection_run_id = dr.id"
+                " WHERE dr.trial_id = ? AND dr.capture_object_id = ? ORDER BY dr.created_at DESC",
+                (trial_id, obj["id"])).fetchall()
+            if not runs:
+                continue
+            row = self._people_table.rowCount()
+            self._people_table.insertRow(row)
+            include_chk = QCheckBox(obj["name"])
+            include_chk.setProperty("object", True)
+            include_chk.setToolTip("An object: tracked together with the persons ticked here.")
+            include_chk.toggled.connect(self._update_run_btn)
+            self._people_table.setCellWidget(row, 0, include_chk)
+            dr_combo = _ElidedComboBox()
+            for r in runs:
+                self._add_detection_run(
+                    dr_combo, r, (r["seq_id"], r["time_start_s"], r["time_end_s"], r["detection_run_id"]))
+            dr_combo.setEnabled(len(runs) > 1)
+            dr_combo.currentIndexChanged.connect(self._update_run_btn)
+            self._people_table.setCellWidget(row, 1, dr_combo)
+            skeleton_combo = self._make_skeleton_combo()
+            self._preselect_skeleton(skeleton_combo, capture_id, None, obj["name"], obj["default_skeleton_id"])
+            skeleton_combo.currentIndexChanged.connect(self._update_run_btn)
+            self._people_table.setCellWidget(row, 2, skeleton_combo)
+            self._people_table.setCellWidget(row, 3, self._make_placement_combo(skeleton_combo, runs[0]["seq_id"]))
+
+    def _make_placement_combo(self, skeletons: QComboBox, sequence_id: str | None) -> QComboBox:
+        """The placement sets of the subject of *sequence_id*; choosing one selects its skeleton in
+        *skeletons*, and choosing another skeleton there leaves the set."""
+        combo = _ElidedComboBox()
+
+        def chosen() -> None:
+            set_id = combo.currentData()
+            if set_id is not None:
+                skeleton = load_set(self._conn, set_id)[0].skeleton_id
+                if skeletons.findData(skeleton) < 0:
+                    skeletons.addItem(self._skeleton_name(skeleton) or skeleton[:12], skeleton)
+                skeletons.setCurrentIndex(skeletons.findData(skeleton))
+            self._update_run_btn()
+
+        def skeleton_changed() -> None:
+            set_id = combo.currentData()
+            if set_id is not None and load_set(self._conn, set_id)[0].skeleton_id != skeletons.currentData():
+                combo.setCurrentIndex(0)
+
+        self._fill_placements(combo, sequence_id)
+        combo.currentIndexChanged.connect(chosen)
+        skeletons.currentIndexChanged.connect(skeleton_changed)
+        chosen()
+        return combo
+
+    def _fill_placements(self, combo: QComboBox, sequence_id: str | None) -> None:
+        """List the subject's placement sets that composed a skeleton, newest first, and select the
+        one it is tracked with by default (see ``default_placement_set``)."""
+        subject = subject_id_for_sequence(self._conn, sequence_id) if sequence_id else None
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("(none)", None)
+        if subject is not None:
+            sets = self._conn.execute(
+                "SELECT id, name, created_at FROM marker_placement_sets WHERE subject_id = ?"
+                " AND skeleton_id IS NOT NULL ORDER BY created_at DESC, rowid DESC", (subject,)).fetchall()
+            repeated = Counter(r["name"] for r in sets)
+            for r in sets:
+                when = r["created_at"][:16].replace("T", " ")
+                # The time tells apart sets saved under one name.
+                combo.addItem(f"{r['name']}  {when}" if repeated[r["name"]] > 1 else r["name"], r["id"])
+                combo.setItemData(combo.count() - 1, f"{r['name']}\n{r['id']}\ncreated {when}",
+                                  Qt.ItemDataRole.ToolTipRole)
+        default = default_placement_set(self._conn, subject) if subject is not None else None
+        combo.setCurrentIndex(max(combo.findData(default), 0) if default else 0)
+        combo.blockSignals(False)
+
+    def _row_placement_set(self, row: int) -> str | None:
+        combo = self._people_table.cellWidget(row, 3)
+        return combo.currentData() if isinstance(combo, QComboBox) else None
+
+    def _row_is_object(self, row: int) -> bool:
+        return bool(self._people_table.cellWidget(row, 0).property("object"))
+
+    def _row_has_dots(self, row: int) -> bool:
+        """Whether the row's subject is tracked with dot slots."""
+        skeleton = self._row_skeleton_id(row)
+        if self._row_placement_set(row) is not None:
+            return True
+        if skeleton is None:
+            return False
+        if skeleton not in self._dot_skeletons:
+            try:
+                self._dot_skeletons[skeleton] = has_dot_slots(self._conn, skeleton)
+            except (ValueError, TypeError, yaml.YAMLError):
+                self._dot_skeletons[skeleton] = False
+        return self._dot_skeletons[skeleton]
+
+    def _row_dots_ignored(self, row: int) -> bool:
+        """Whether the row's sequence holds dots that its skeleton, having no dot slots, leaves unused.
+
+        Args:
+            row: The row of the people table.
+
+        Returns:
+            True when the sequence has dots and neither the skeleton nor a placement set gives it dot slots.
+        """
+        data = self._row_detection_run_data(row)
+        if data is None or self._row_skeleton_id(row) is None or self._row_has_dots(row):
+            return False
+        if data[0] not in self._sequence_dots:
+            self._sequence_dots[data[0]] = bool(sequence_dot_runs(self._conn, data[0]))
+        return self._sequence_dots[data[0]]
+
+    def _run_range(self) -> tuple[float | None, float | None]:
+        """The time range typed for the run; None where the field is empty."""
+        return tuple(None if not e.text().strip() or e.error() else e.value()
+                     for e in (self._start_edit, self._end_edit))
+
+    def _refresh_markers(self) -> None:
+        """Offer the Markers group for the included subjects with dot slots."""
+        subjects = [DotSubject(self._row_person_name(r), data[0]) for r in range(self._people_table.rowCount())
+                    if self._row_included(r) and (data := self._row_detection_run_data(r)) is not None
+                    and self._row_has_dots(r)]
+        config = self._conn.execute(
+            "SELECT * FROM tracker_configs WHERE id = ?",
+            (self._config_widget.loaded_config_id or BASELINE_CONFIG_ID,)).fetchone() if self._conn else None
+        self._markers_box.follow(self._conn, self._current_trial_id(), subjects, config)
+        self._show_independence()
+
+    def _show_independence(self) -> None:
+        """Say which score ranges and truth sets the followed decisions make the run's score dependent on."""
+        if self._conn is None or self._markers_box.isHidden():
+            return
+        choice = self._markers_box.choice()
+        lines: list[str] = []
+        if choice.edits_trial is not None:
+            start, end = self._run_range()
+            for r in range(self._people_table.rowCount()):
+                data = self._row_detection_run_data(r)
+                if not (self._row_included(r) and data is not None and self._row_has_dots(r)):
+                    continue
+                key = (choice.detection_run, choice.edits_trial, data[0], start, end)
+                if key not in self._independence:
+                    try:
+                        dot = dot_inputs(self._conn, DotChoice(choice.detection_run, choice.edits_trial),
+                                         subject_id_for_sequence(self._conn, data[0]))
+                        self._independence[key] = independence_warnings(self._conn, dot, start, end)
+                    except (ValueError, sqlite3.Error) as exc:
+                        self._independence[key] = [str(exc)]
+                lines += [f"{self._row_person_name(r)}: {w}" for w in self._independence[key]]
+        self._markers_box.show_warnings(lines)
 
     def _current_skeleton_ids(self) -> list[str]:
         return [
@@ -2262,6 +2637,7 @@ class RunTrackerWidget(QWidget):
         missing = self._show_skeleton_notes()
         self._run_btn.setEnabled(ok and not blocked and not missing and self._thread is None)
         self._config_widget.set_skeleton_ids(self._current_skeleton_ids())
+        self._refresh_markers()
 
     def _on_trial_changed(self) -> None:
         trial_id = self._current_trial_id()
@@ -2269,6 +2645,7 @@ class RunTrackerWidget(QWidget):
         without_trial = isinstance(data, dict) and "sequence_id" in data
         self._config_widget.forget_default()
         self._config_widget.clear_velocity_cameras()
+        self._independence.clear()
         self._people_table.setRowCount(0)
         self._set_trial_default_chk.setEnabled(not without_trial)
         if without_trial:
@@ -2279,6 +2656,7 @@ class RunTrackerWidget(QWidget):
             persons = list_persons(self._conn, capture_id) if capture_id else []
             if persons:
                 self._insert_capture_person_rows(trial_id, persons)
+                self._insert_object_rows(trial_id)
                 self._add_person_btn.setVisible(False)
             else:
                 # No capture_persons defined for this capture yet (not
@@ -2294,6 +2672,7 @@ class RunTrackerWidget(QWidget):
                 capture_id=data["capture_id"], skeleton_ids=self._current_skeleton_ids())
         else:
             self._load_trial_default_config(trial_id)
+        self._refresh_markers()
 
     def _load_trial_default_config(self, trial_id: str | None) -> None:
         """Load *trial_id*'s default tracker config for the included people's
@@ -2341,6 +2720,7 @@ class RunTrackerWidget(QWidget):
             return
 
         people: list[tuple[str, str, float, float, str]] = []
+        rows: list[int] = []
         for row in range(self._people_table.rowCount()):
             if not self._row_included(row):
                 continue
@@ -2356,16 +2736,12 @@ class RunTrackerWidget(QWidget):
             person_name = self._row_person_name(row)
             dr_label = self._people_table.cellWidget(row, 1).currentText()
             people.append((seq_id, skel_id, t0, t1, f"{person_name} — {dr_label}"))
+            rows.append(row)
 
         if not people:
             QMessageBox.critical(
                 self, "Cannot run tracker", "Include at least one person to track."
             )
-            return
-
-        problem = binary_problem(binary, Path(self._session_path), [p[0] for p in people])
-        if problem:
-            QMessageBox.critical(self, "Cannot run tracker", problem)
             return
 
         primary_seq_id, primary_skel_id, time_start_s, time_end_s, _ = people[0]
@@ -2380,8 +2756,26 @@ class RunTrackerWidget(QWidget):
                 QMessageBox.critical(self, "Cannot run tracker", "\n".join(refusals))
                 return
             time_start_s, time_end_s = plan.timing.start_s, plan.timing.end_s
+        if len(people) > 1:
+            # Subjects are stepped together: the overlap of their sequences, as track run-persons takes
+            # it; left to the tracker when the run is pinned to another timing than they were built on.
+            built = plan is None or sync_config_argument(
+                self._conn, plan.timing.sync_config_id, [p[0] for p in people]) is None
+            time_start_s = max(p[2] for p in people) if built else None
+            time_end_s = min(p[3] for p in people) if built else None
+        start, end = self._run_range()
+        time_start_s = time_start_s if start is None else start
+        time_end_s = time_end_s if end is None else end
+        markers = not self._markers_box.isHidden()
+        seg_run_id = self._markers_box.seg_run_id() if markers else None
         sync_config_id = sync_config_argument(
             self._conn, plan.timing.sync_config_id, [p[0] for p in people]) if plan else None
+        problem = (self._markers_box.error() if markers else None) or binary_problem(
+            binary, Path(self._session_path), [p[0] for p in people],
+            tuple(f for f, v in (("--sync-config", sync_config_id), ("--seg-run-id", seg_run_id)) if v))
+        if problem:
+            QMessageBox.critical(self, "Cannot run tracker", problem)
+            return
 
         err = self._check_sequence_ready(primary_seq_id)
         if err:
@@ -2401,11 +2795,24 @@ class RunTrackerWidget(QWidget):
             self._conn, base, is_named=False, **self._config_widget.collect_overrides()
         )
         self._config_widget.sync_stage_overrides(config_id)
+        if markers:
+            was_on = self._conn.execute("SELECT dot_seg_mask_enabled FROM tracker_configs WHERE id = ?",
+                                        (config_id,)).fetchone()[0]
+            strict, off = self._markers_box.strict(bool(was_on))
+            apply_strict_mask(self._conn, config_id, strict, off=off)
+        if len(people) > 1:
+            config_id, _ = run_anchor_config(self._conn, config_id, has_object=any(map(self._row_is_object, rows)),
+                                             switch=None)
+        try:
+            persons, seg_revision = self._subject_specs(people, rows, config_id, seg_run_id, plan)
+        except ValueError as exc:
+            QMessageBox.critical(self, "Cannot run tracker", str(exc))
+            return
 
         choice_model_path, confidence_scale = None, None
         if plan is not None and len(people) == 1:
             if _uses_window_choice(self._conn, config_id):
-                problem = window_choice_problem(self._conn, config_id, seg_run=None)
+                problem = window_choice_problem(self._conn, config_id, seg_run=seg_run_id)
                 if problem:
                     QMessageBox.critical(self, "Cannot run tracker", problem)
                     return
@@ -2413,12 +2820,12 @@ class RunTrackerWidget(QWidget):
                     self._conn, primary_seq_id, out_dir)
 
         self._maybe_set_trial_default(config_id)
+        _settings().setValue(_BINARY_KEY, str(binary))
         self._runs_before = [(p[0], tracking_run_ids(self._conn, p[0])) for p in people]
         self._run_id = None
         self._multi_run_labels = None
 
-        self._progress_bar.setValue(0)
-        self._status_label.setText("Starting…")
+        self._phase.start(time_start_s, time_end_s)
         self._log.clear()
         self._prog_box.setVisible(True)
         self._results_box.setVisible(False)
@@ -2427,10 +2834,6 @@ class RunTrackerWidget(QWidget):
 
         if len(people) > 1:
             self._multi_run_labels = [label for _, _, _, _, label in people]
-            persons = [
-                PersonRunSpec(seq_id, skel_id, config_id, 0)
-                for seq_id, skel_id, _, _, _ in people
-            ]
             thread = _MultiPersonTrackerThread(
                 session_path=self._session_path,
                 persons=persons,
@@ -2440,6 +2843,8 @@ class RunTrackerWidget(QWidget):
                 end_time=time_end_s,
                 smooth=True,
                 sync_config_id=sync_config_id,
+                seg_run_id=seg_run_id,
+                seg_revision=seg_revision,
             )
             thread.line_output.connect(self._on_output)
             thread.tracking_finished.connect(self._on_multi_finished)
@@ -2458,12 +2863,41 @@ class RunTrackerWidget(QWidget):
                 sync_config_id=sync_config_id,
                 kp_choice_model_path=choice_model_path,
                 kp_confidence_scale=confidence_scale,
+                seg_run_id=seg_run_id,
+                seg_mask_label=persons[0].seg_mask_label,
+                seg_revision=seg_revision,
+                dot=persons[0].dot,
             )
             thread.line_output.connect(self._on_output)
             thread.tracking_finished.connect(self._on_finished)
 
         self._thread = thread
         thread.start()
+
+    def _subject_specs(self, people: list[tuple], rows: list[int], config_id: str, seg_run_id: str | None,
+                       plan: PolicyRunPlan | None) -> tuple[list[PersonRunSpec], int | None]:
+        """The run's subjects and mask revision, built as ``track run`` and ``track run-persons`` build
+        them (``posetrak.tracker.subjects``). Raises ValueError with what blocks the run."""
+        markers = not self._markers_box.isHidden()
+        revision = None
+        if seg_run_id is not None:
+            configs = [plan.timing.sync_config_id] if plan else [
+                sequence_run_info(self._conn, p[0])["sync_config_id"] for p in people]
+            revision = pin_segmentation(self._conn, seg_run_id, self._markers_box.seg_revision(), configs)
+        choice = self._markers_box.choice() if markers else DotChoice()
+        specs = []
+        for (seq_id, skel_id, *_), row in zip(people, rows):
+            name = self._row_person_name(row)
+            try:
+                specs.append(subject_spec(
+                    self._conn, seq_id, skel_id, config_id, choice, placement_set=self._row_placement_set(row),
+                    seg_run_id=seg_run_id, seg_label=self._markers_box.label_of(name) if markers else None))
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}") from exc
+        names = [self._row_person_name(r) for r in rows]
+        if problem := joint_problem(self._conn, list(zip(names, specs)), seg_run_id):
+            raise ValueError(problem)
+        return specs, revision
 
     def _check_sequence_ready(self, seq_id: str) -> str | None:
         """Return an error message if the sequence is missing sync or extrinsics, else None."""
@@ -2512,11 +2946,7 @@ class RunTrackerWidget(QWidget):
         return db_dir / "posetrak_results" / shot / skel_name / "tracking"
 
     def _on_output(self, line: str) -> None:
-        m = re.match(r"\s*Progress:\s*(\d+)/(\d+)\s*\(([0-9.]+)%\)", line)
-        if m:
-            self._progress_bar.setValue(int(float(m.group(3))))
-            self._status_label.setText(line)
-        else:
+        if not self._phase.line(line):
             self._log.appendPlainText(line)
 
     def _finish_cancelled(self) -> None:
@@ -2525,8 +2955,7 @@ class RunTrackerWidget(QWidget):
         thread.wait()
         for sequence_id, earlier in self._runs_before:
             fail_cancelled_runs(self._conn, sequence_id, earlier)
-        self._progress_bar.setValue(0)
-        self._status_label.setText("Cancelled. A partly written run is kept, marked as failed.")
+        self._phase.stop("Cancelled. A partly written run is kept, marked as failed.", 0)
         self._cancel_btn.setEnabled(False)
         self._update_run_btn()
 
@@ -2546,15 +2975,13 @@ class RunTrackerWidget(QWidget):
         self._run_id = run_id or None
 
         if exit_code != 0:
-            self._progress_bar.setValue(0)
-            self._status_label.setText(f"Tracker exited with code {exit_code}.")
+            self._phase.stop(f"Tracker exited with code {exit_code}.", 0)
             detail = _describe_windows_exit_code(exit_code)
             if detail:
                 QMessageBox.critical(self, "Tracker failed to start", detail)
             return
 
-        self._progress_bar.setValue(100)
-        self._status_label.setText("Tracking complete.")
+        self._phase.stop("Tracking complete.", 100)
         self._show_results()
         if self._run_id:
             self.run_finished.emit(self._run_id)
@@ -2564,15 +2991,13 @@ class RunTrackerWidget(QWidget):
             return
 
         if exit_code != 0:
-            self._progress_bar.setValue(0)
-            self._status_label.setText(f"Tracker exited with code {exit_code}.")
+            self._phase.stop(f"Tracker exited with code {exit_code}.", 0)
             detail = _describe_windows_exit_code(exit_code)
             if detail:
                 QMessageBox.critical(self, "Tracker failed to start", detail)
             return
 
-        self._progress_bar.setValue(100)
-        self._status_label.setText("Tracking complete.")
+        self._phase.stop("Tracking complete.", 100)
         self._show_multi_results(run_ids)
         # Emit run_finished for the primary person's run only -- e.g. so a
         # PersonPanel embedding this widget can select the new run for the
@@ -2720,7 +3145,8 @@ class RunTrackerDialog(QDialog):
         # button without needing an immediate manual resize.
         self.setMinimumWidth(900)
         self.setMinimumHeight(700)
-        self.resize(980, min(920, self.screen().availableGeometry().height() - 40))
+        screen = self.screen().availableGeometry()
+        self.resize(min(1200, screen.width() - 40), min(920, screen.height() - 40))
 
         self._widget = RunTrackerWidget()
         self._widget.set_session(conn, session_path)
@@ -2866,6 +3292,7 @@ class ObjectRunTrackerDialog(QDialog):
         self._progress_bar = QProgressBar()
         self._progress_bar.setRange(0, 100)
         self._status_label = QLabel("")
+        self._phase = _RunPhase(self._progress_bar, self._status_label)
         self._log = QPlainTextEdit()
         self._log.setReadOnly(True)
         self._log.setMaximumBlockCount(2000)
@@ -2958,6 +3385,7 @@ class ObjectRunTrackerDialog(QDialog):
         if problem:
             QMessageBox.critical(self, "Cannot run tracker", problem)
             return
+        _settings().setValue(_BINARY_KEY, str(binary))
 
         config_err = self._config_widget.validation_error()
         if config_err:
@@ -2974,8 +3402,7 @@ class ObjectRunTrackerDialog(QDialog):
         self._config_widget.sync_stage_overrides(config_id)
 
         self._run_id = None
-        self._progress_bar.setValue(0)
-        self._status_label.setText("Starting…")
+        self._phase.start(self._start_spin.value(), self._end_spin.value())
         self._log.clear()
         self._prog_box.setVisible(True)
         self._run_btn.setEnabled(False)
@@ -2998,11 +3425,7 @@ class ObjectRunTrackerDialog(QDialog):
         self._thread = thread
 
     def _on_output(self, line: str) -> None:
-        m = re.match(r"\s*Progress:\s*(\d+)/(\d+)\s*\(([0-9.]+)%\)", line)
-        if m:
-            self._progress_bar.setValue(int(float(m.group(3))))
-            self._status_label.setText(line)
-        else:
+        if not self._phase.line(line):
             self._log.appendPlainText(line)
 
     def _on_finished(self, exit_code: int, run_id: str) -> None:
@@ -3011,17 +3434,13 @@ class ObjectRunTrackerDialog(QDialog):
         self._run_btn.setEnabled(True)
 
         if exit_code != 0:
-            self._progress_bar.setValue(0)
-            self._status_label.setText(f"Tracker exited with code {exit_code}.")
+            self._phase.stop(f"Tracker exited with code {exit_code}.", 0)
             detail = _describe_windows_exit_code(exit_code)
             if detail:
                 QMessageBox.critical(self, "Tracker failed to start", detail)
             return
 
-        self._progress_bar.setValue(100)
-        self._status_label.setText(
-            f"Tracking complete. Run id: {self._run_id}" if self._run_id else "Tracking complete."
-        )
+        self._phase.stop(f"Tracking complete. Run id: {self._run_id}" if self._run_id else "Tracking complete.", 100)
 
 
 class DefaultConfigDialog(QDialog):

@@ -34,6 +34,7 @@ DOCUMENTED_TABLES = [
     ("session_schema.sql", "wand_extrinsic_candidates"),
     ("session_schema.sql", "extrinsic_calibrations"),
     ("session_schema.sql", "extrinsic_entries"),
+    ("session_schema.sql", "extrinsic_refinements"),
     ("session_schema.sql", "sync_wand_analyses"),
     ("session_schema.sql", "capture_sync_selections"),
     ("session_schema.sql", "camera_recordings"),
@@ -56,6 +57,7 @@ DOCUMENTED_TABLES = [
     ("session_schema.sql", "sync_index_translations"),
 
     ("registry_schema.sql", "camera_modes"),
+    ("registry_schema.sql", "camera_mode_readouts"),
     ("registry_private_schema.sql", "control_credentials"),
     ("verified_files_schema.sql", "verified_files"),
     ("registry_schema.sql", "control_endpoints"),
@@ -93,6 +95,10 @@ DOCUMENTED_TABLES = [
     ("session_schema.sql", "tracking_dot_outcomes"),
     ("session_schema.sql", "tracking_kp_picks"),
     ("registry_schema.sql", "tracker_configs"),
+    ("session_schema.sql", "trials"),
+    ("session_schema.sql", "capture_persons"),
+    ("session_schema.sql", "subject_calibrations"),
+    ("session_schema.sql", "subject_keypoint_models"),
 ]
 
 _COLUMN = re.compile(r"^(\w+)\s+(TEXT|INTEGER|REAL|BLOB|NUMERIC)\b", re.IGNORECASE)

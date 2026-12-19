@@ -456,7 +456,9 @@ posetrak --session session.db config edit --id factory-defaults     --object-dot
 # new tracker_config_id: <config>
 ```
 
-A setting you leave out takes the general one.
+A setting you leave out takes the general one. The factory defaults set one of them: a
+person's dots have a measurement noise of 7 px (`person_dot_noise_std`), against the general
+25 px that keypoints use, because a detected dot is far more precise than a keypoint.
 
 | Setting | Replaces |
 |---|---|

@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import numpy as np
 import pytest
-from posetrak.db.db import create_session
+from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session
 from posetrak.db.wand_analysis import (
     store_wand_candidate,
     load_wand_analysis,
@@ -426,7 +426,7 @@ def test_public_open_upgrades_manifest_storage_without_legacy_selection(
     conn.commit()
     reopened = open_session(tmp_path / "session.db")
     try:
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 100
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == SESSION_SCHEMA_VERSION
         assert reopened.execute("SELECT count(*) FROM trial_sync_config_pointers").fetchone()[0] == 0
         assert selected_wand_config_id(reopened, "capture") is None
         assert reopened.execute(

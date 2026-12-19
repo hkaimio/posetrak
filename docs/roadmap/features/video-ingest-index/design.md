@@ -81,6 +81,12 @@ A first pass is a cache file, `<session name>.wand-analyses/first-pass/<source h
 
 An analysis made with a coverage profile and a refinement of it, which drops the profile, have different options and each scan once.
 
+### Frame index from the wand scan
+
+The scan reads every frame of the file in order, which is what the index decode does, so it also builds the file's index. `PassRecorder` (`posetrak/analysis/video_index.py`) keeps the demuxed packets, the key-frame flags and the decoded frame list of the first pass that reads the whole file; a pass that ends early, or a later one, records nothing. The worker writes the recording beside the analysis (not into the bundle) and the process that owns the session stores it with `publish_pass`, which gives it to the same `_Observation` proof as a decode made for the index: the packet times must equal the decoded frame times, the container's frame count must match, PTS must increase, and the file must have the state it had before the analysis started. The source hash is the one every pass of the analysis was authenticated against, before and after. A refusal only means that the index is built, as before, when a detection first needs it; the analysis never fails for it.
+
+A stored first pass makes no scan, so an analysis that reuses one stores no index. The index of a first-start decode reports its percent (`checking video: 37 % (16000 of 43711 frames)`), and the wand workers send `decode` events with `frames_done`, `frames_expected` and `percent`.
+
 ### Seeking in the selected pass
 
 Not enabled. Seeking to a stored key frame, or to the one before it, and decoding forward matched sequential decode in ordinal, PTS, time base, size, key-frame flag and plane bytes in all 224 cases on four HEVC files with a fixed 120-frame key-frame interval and an identity edit list (first and last frames, selected window starts, positions at and beside key frames, random positions, including the end flush). Reaching a position and 30 frames beyond it took 0.1–0.3 s against up to 170 s sequentially.

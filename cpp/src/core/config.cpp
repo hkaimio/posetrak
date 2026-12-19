@@ -82,6 +82,7 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
         result.dot_reacquire_max_px = tracking["dot_reacquire_max_px"].value_or(30.0);
         result.dot_cross_view_corroboration_px =
             tracking["dot_cross_view_corroboration_px"].value_or(0.0);
+        result.dot_backface_cull_deg = tracking["dot_backface_cull_deg"].value_or(0.0);
         result.dot_corroboration_gate_multiplier =
             tracking["dot_corroboration_gate_multiplier"].value_or(1.0);
         // dot_camera_noise_scale = { "2" = 1.3, "3" = 0.7, ... }: TOML keys are always
@@ -195,6 +196,9 @@ TrackerAppConfig TrackerAppConfig::load(std::filesystem::path const& config_path
 
         result.edited_kp_noise_std = tracking["edited_kp_noise_std"].value_or(0.0);
         result.hand_wrist_min_confidence = tracking["hand_wrist_min_confidence"].value_or(0.0);
+        // The keypoint noise table, as the JSON text a tracker_configs row stores.
+        result.keypoint_noise_model =
+            KeypointNoiseModel::parse(tracking["keypoint_noise_model"].value_or(std::string{}));
         result.smoother_limits = tracking["smoother_limits"].value_or(std::string("off"));
         result.explain = tracking["explain"].value_or(std::string());
 
@@ -349,6 +353,11 @@ void TrackerAppConfig::validate() const {
         throw std::runtime_error(
             fmt::format("Invalid dot_cross_view_corroboration_px: {} (must be >= 0)",
                         dot_cross_view_corroboration_px));
+    }
+
+    if (dot_backface_cull_deg < 0.0 || dot_backface_cull_deg > 180.0) {
+        throw std::runtime_error(fmt::format(
+            "Invalid dot_backface_cull_deg: {} (must be in [0, 180])", dot_backface_cull_deg));
     }
 
     if (dot_corroboration_gate_multiplier < 1.0) {

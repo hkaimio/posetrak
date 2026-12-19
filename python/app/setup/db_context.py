@@ -181,18 +181,24 @@ class DBContext:
     # Writes
     # ------------------------------------------------------------------
 
-    def create_shot(self, label: str) -> str:
+    def create_shot(self, label: str, capture_number: int | None = None) -> str:
         """Insert a ``captures`` row and return its ID.
 
-        ``capture_number`` is assigned automatically as one past the highest
-        existing number in this session (starting at 1).
+        Args:
+            label: The capture's label.
+            capture_number: Its number; None assigns one past the highest
+                existing number in this session (starting at 1).
+
+        Returns:
+            The new ``captures.id``.
         """
         shot_id = generate_id()
-        max_num = self._conn.execute(
-            "SELECT MAX(capture_number) FROM captures WHERE session_id = ?",
-            (self._session_id,),
-        ).fetchone()[0]
-        capture_number = 1 if max_num is None else max_num + 1
+        if capture_number is None:
+            max_num = self._conn.execute(
+                "SELECT MAX(capture_number) FROM captures WHERE session_id = ?",
+                (self._session_id,),
+            ).fetchone()[0]
+            capture_number = 1 if max_num is None else max_num + 1
         self._conn.execute(
             "INSERT INTO captures (id, session_id, capture_number, label) VALUES (?, ?, ?, ?)",
             (shot_id, self._session_id, capture_number, label),
@@ -210,8 +216,12 @@ class DBContext:
         height: int,  # noqa: ARG002 — not persisted in current schema
         camera_mode_id: str | None = None,
         intrinsics_calibration_id: str | None = None,
+        sha256: str | None = None,
     ) -> str:
         """Insert a ``capture_videos`` row and return its ID.
+
+        *sha256* is the file's content hash when the caller has checked it;
+        None leaves it to the file check of the wand analysis.
 
         Raises ValueError for a file with an unsupported picture orientation.
         """
@@ -223,10 +233,10 @@ class DBContext:
             "INSERT INTO capture_videos "
             "(id, shot_id, camera_instance_id, file_path, "
             "first_video_frame, last_video_frame, actual_fps, "
-            "camera_mode_id, intrinsics_calibration_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "camera_mode_id, intrinsics_calibration_id, sha256) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (video_id, shot_id, cam_instance_id, path, 0, frame_count - 1, fps,
-             camera_mode_id, intrinsics_calibration_id),
+             camera_mode_id, intrinsics_calibration_id, sha256),
         )
         return video_id
 

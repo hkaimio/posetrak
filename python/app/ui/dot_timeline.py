@@ -98,7 +98,8 @@ Delete it marks false detections one after another without the mouse.
 Several parts are selected at once by dragging a box over the bars (every part whose bar the box
 touches), and Ctrl+click adds or removes one. Delete then marks the undecided ones as not a marker,
 in bulk and as one action; decided ones and those with time in a score range are left, and the
-line under the view says how many. The other keys act on a single selection only.
+line under the view says how many. A, R and O decide every selected part as one action; the other keys act
+on a single selection only.
 
 Deciding leaves the selection and the playhead where they are, so that the decision can be
 checked on the frames around it; N, M and C move on.
@@ -139,6 +140,7 @@ from posetrak.markers.review import (
 )
 from posetrak.markers.tracklets import collect_tracklets
 from posetrak.markers.unassigned import Group, Groups, open_frames
+from posetrak.subject.markers import module_slots
 
 ROW_H = 18
 LABEL_W = 170
@@ -161,6 +163,9 @@ PROPOSAL_COLOURS = {"high": "#46a05a", "medium": "#c8aa32", "review": "#d25a3c",
 EDIT_COLOUR = "#2f6fe0"
 EMPTY_COLOUR = "#f0b030"
 SELECTION_COLOUR = "#d070ff"        # border of the selected parts; no bar state or other mark uses it
+RUN_COLOUR = "#8a4fd0"              # a slot given by the tracking run shown
+TRUTH_COLOUR = "#c2508c"            # a slot of the frozen truth set shown
+DISAGREE_COLOUR = DUPLICATE_COLOUR  # thin stripe: the human decision says otherwise there
 RANGE_COLOURS = {"learn": "#3c8cd2", "score": "#e07a1f"}
 #: proposal check reason -> (letter on the bar, text under the view); see posetrak.markers.autolabel
 CHECK_REASONS = {
@@ -272,6 +277,7 @@ class ReviewData:
     subject_id: str | None = None              # capture_subjects.id of whose markers are reviewed
     placement_set: str | None = None           # the set the review started from; None: from files
     rows: dict = {}                            # slot -> placements.Row the review started from
+    unplaced: frozenset = frozenset()          # slots without a placement to start from
     subject_names: dict = {}                   # capture_subjects.id -> name, where several are reviewed
 
     def __init__(self, conn, trial_id: str, detection_run_id: str, attachment: str,
@@ -314,7 +320,8 @@ class ReviewData:
         for m in markers:
             self.groups.setdefault(m["parent_joint"], []).append(m["name"])
         self.group_of = {s: g for g, slots in self.groups.items() for s in slots}
-        self.positions = rest_positions(self.conn, self.detection_run_id, self.group_of) or rigid_positions(markers)
+        self.unplaced = frozenset(self.group_of) - frozenset(self.rows)
+        self.positions = rest_positions(self.conn, self.detection_run_id, self.group_of) or rigid_positions([m for m in markers if "offset" in m])
 
     def _shown_proposals(self, ranges: list[Range], clock) -> list[Proposal]:
         return shown_proposals(self.conn, self.detection_run_id, ranges, clock, pin=True)
@@ -348,7 +355,9 @@ class ReviewData:
             raise ValueError("the subject has no placement set: import one first (posetrak markers import)")
         listed = {} if self.attachment is None else {m["name"]: m for m in read(self.attachment)}
         if self.placement_set is not None:
-            rows = load_set(self.conn, self.placement_set)[1]
+            head, rows = load_set(self.conn, self.placement_set)
+            for name, bone in module_slots(self.conn, head.base_skeleton_id).items():
+                listed.setdefault(name, {"name": name, "parent_joint": bone})
         else:
             found = {**listed, **({m["name"]: m for m in read(self.placements)} if self.placements else {})}
             listed = {**found, **listed}       # a slot only the placements name can be assigned too
@@ -368,6 +377,10 @@ class ReviewData:
             if len(found) == 1:
                 return found[0]
         return None
+
+    def not_placed(self, slot: str) -> bool:
+        """Whether *slot* has no place yet, from the placements or the last refit."""
+        return slot in self.unplaced and (self.refit is None or slot not in self.refit.placements)
 
     def _saved_changes(self) -> dict:
         """The changes that were unsettled when the stored proposals were saved, and still are."""
@@ -998,6 +1011,11 @@ class DopeSheet(QWidget):
         self._empty_hits: list[tuple[QRectF, object]] = []
         #: which tracklets are drawn (the mask filter); None: all
         self.keep = None
+        from app.ui.dot_model import TrackletView
+        #: what the chosen source says about each tracklet; the camera views and the box read it too
+        self.model = TrackletView(data)
+        #: (tracklet id, first frame of segment) -> the text drawn on its bar
+        self.drawn: dict[tuple[int, int], str] = {}
         # (tracklet id, first frame of segment) -> (section or slot, lane)
         self._lane_of: dict[tuple[int, int], tuple[str, int]] = {}
         self._section_count: dict[str, int] = {}
@@ -1013,13 +1031,30 @@ class DopeSheet(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.set_camera(next(iter(data.tracklets)))
 
+    @property
+    def source_label(self) -> str:
+        return f"Showing: {self.model.name}"
+
     def set_camera(self, cam: str) -> None:
+        """Show the tracklets of one camera.
+
+        The first camera shown starts at its first tracklet. A later one keeps the time window in
+        view, which moves only if the camera has nothing at all in it.
+
+        Args:
+            cam: Camera to show, a key of ``self.data.tracklets``.
+        """
+        first = self.camera is None
         self.camera = cam
         self.marked, self._box = {}, None
         starts = [self.data.time_of(cam, t.first_frame) for t in self.data.tracklets[cam].values()]
-        self.t_left = min(starts) - 0.5 if starts else 0.0
+        lo = min(starts) - 0.5 if starts else 0.0
         ends = [self.data.time_of(cam, t.last_frame + 1) for t in self.data.tracklets[cam].values()]
-        self.extent = (self.t_left, max(ends) + 0.5 if ends else self.t_left + 1.0)
+        self.extent = (lo, max(ends) + 0.5 if ends else lo + 1.0)
+        if first or self.t_left + self.visible_span() <= lo:
+            self.t_left = lo
+        elif self.t_left >= self.extent[1]:
+            self.t_left = max(lo, self.extent[1] - self.visible_span())
         self.view_changed.emit()
         self._build_rows()
         self.update()
@@ -1027,7 +1062,7 @@ class DopeSheet(QWidget):
     def _build_rows(self) -> None:
         self._rows = []
         lanes = self._pack_segments()
-        self._dups = self.data.duplicates(self.camera)
+        self._dups = self.model.overlaps(self.camera)
         self._dup_groups = {self.data.group_of.get(slot) for slot, _, _ in self._dups}
         for group, slots in self.data.groups.items():
             if not self.data.group_visible(group):
@@ -1054,8 +1089,12 @@ class DopeSheet(QWidget):
         Returns the lanes per slot or section."""
         found: dict[str, list] = {title: [] for title in SECTIONS}
         for t in self.data.tracklets[self.camera].values():
-            for f0, f1, slot, _ in self.data.segments_of(t):
-                name = self.data.section_for(t) if slot is None else SECTION_OF.get(slot, slot)
+            for seg in self.model.segments(t):
+                f0, f1, slot = seg.first, seg.last, seg.slot
+                if slot is not None:
+                    name = SECTION_OF.get(slot, slot)
+                else:           # the sections of the unassigned come from the review; another source has one
+                    name = self.data.section_for(t) if self.model.is_review else UNASSIGNED
                 cluster = self.data.group_for(t).cluster if name == CLUSTERS else 0
                 found.setdefault(name, []).append(
                     (cluster, self.data.time_of(self.camera, f0), self.data.time_of(self.camera, f1 + 1),
@@ -1109,7 +1148,7 @@ class DopeSheet(QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#1e1f22"))
         font = QFont(self.font()); font.setPointSize(8); p.setFont(font)
-        self._hits, self._empty_hits = [], []
+        self._hits, self._empty_hits, self.drawn = [], [], {}
         top = RULER_H
         for i, (kind, name) in enumerate(self._rows):
             y = top + i * ROW_H - self.y_off
@@ -1133,8 +1172,10 @@ class DopeSheet(QWidget):
                 p.drawText(6, y, LABEL_W + 60, ROW_H, Qt.AlignVCenter, label)
             else:
                 p.setPen(QColor("#2f3136")); p.drawLine(LABEL_W, y + ROW_H, self.width(), y + ROW_H)
-                p.setPen(QColor("#a0a0a0")); p.drawText(18, y, LABEL_W - 18, ROW_H, Qt.AlignVCenter, name)
-        for span in (self.empties if self.show_empties else ()):
+                p.setPen(QColor("#a0a0a0")); p.drawText(18, y, LABEL_W - 18, ROW_H, Qt.AlignVCenter,
+                           f"{name} (not placed)" if self.data.not_placed(name) else name)
+        # the predicted places follow the decisions, so they belong to the review alone
+        for span in (self.empties if self.show_empties and self.model.is_review else ()):
             row = self._row_of(span.slot)
             if row is None:
                 continue
@@ -1151,7 +1192,8 @@ class DopeSheet(QWidget):
             if self.keep is not None and not self.keep(t):
                 continue
             chosen = self.chosen_part() if t is self.selection else None
-            for f0, f1, slot, origin in self.data.segments_of(t):
+            for seg in self.model.segments(t):
+                f0, f1, slot = seg.first, seg.last, seg.slot
                 part = self.data.part_at(t, f0)
                 row = self._row_of(slot, t, f0)
                 if row is None:
@@ -1163,31 +1205,45 @@ class DopeSheet(QWidget):
                 if f0 == part[0] != t.first_frame:                    # a split shows as a gap
                     x0 += 2
                 rect = QRectF(max(x0, LABEL_W), y + 2, max(x1 - max(x0, LABEL_W), 3.0), ROW_H - 4)
-                colour = EDIT_COLOUR if origin == "edit" else PROPOSAL_COLOURS[t.proposal.confidence]
+                # a decision, a run and a truth set are filled; what a program only proposes is an outline
+                solid = seg.mark in "HRT"
+                colour = {"H": EDIT_COLOUR, "R": RUN_COLOUR, "T": TRUTH_COLOUR}.get(
+                    seg.mark, PROPOSAL_COLOURS[self.model.confidence(t) if seg.mark in "PC" else "none"])
                 picked = part == chosen or (t.tracklet_id, part) in self.marked
                 fill = QColor(colour)
+                if not solid:
+                    fill.setAlpha(60)
                 if picked:                                   # lighter fill, dark halo, thick border
-                    fill = QColor.fromRgbF(*(0.55 * c + 0.45 for c in fill.getRgbF()[:3]))
+                    fill = QColor.fromRgbF(*(0.55 * c + 0.45 for c in QColor(colour).getRgbF()[:3]))
                     p.setPen(QPen(QColor("#000000"), 6)); p.setBrush(Qt.NoBrush)
                     p.drawRect(rect)
                 p.setBrush(QBrush(fill))
                 if picked:
                     p.setPen(QPen(QColor(SELECTION_COLOUR), 3))
-                elif self.data.decisions(t, part):
+                elif solid and self.data.decisions(t, part):
                     p.setPen(QPen(QColor("#ffffff"), 2))
                 else:
-                    p.setPen(QPen(QColor("#101010"), 1))
+                    p.setPen(QPen(QColor("#101010" if solid else colour), 1 if solid else 2))
                 p.drawRect(rect)
+                if seg.human is not None:                        # the decision says otherwise
+                    # on white edges: magenta alone does not show on a red bar
+                    for half, stripe in ((3.0, "#ffffff"), (1.5, DISAGREE_COLOUR)):
+                        p.fillRect(QRectF(rect.left(), rect.center().y() - half, rect.width(), 2 * half),
+                                   QColor(stripe))
+                review = self.model.is_review and seg.mark != "H"
+                reason = self.data.check_reason(t, f0, f1) if review else None
+                text = seg.mark
                 if rect.width() > 36:
-                    p.setPen(QColor("#ffffff")); p.drawText(rect, Qt.AlignCenter, str(t.tracklet_id))
-                if origin != "edit" and self.data.open_change(t, part) is not None:
+                    text += f" {t.tracklet_id}"
+                if reason:
+                    text += f" {CHECK_REASONS[reason][0]}"
+                if rect.width() >= 10:
+                    p.setPen(QColor("#ffffff")); p.drawText(rect, Qt.AlignCenter, text)
+                    self.drawn[t.tracklet_id, f0] = text
+                if review and self.data.open_change(t, part) is not None:
                     p.setPen(QPen(QColor("#101010"), 1)); p.setBrush(QBrush(QColor("#ffffff")))
                     p.drawEllipse(QPointF(rect.right() - 1, rect.top() + 1), 3.5, 3.5)
-                reason = None if origin == "edit" else self.data.check_reason(t, f0, f1)
-                if reason and rect.width() >= 10:
-                    p.setPen(QColor("#ffffff"))
-                    p.drawText(rect.adjusted(2, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, CHECK_REASONS[reason][0])
-                stretch = self.data.suspect_stretch(t)
+                stretch = self.data.suspect_stretch(t) if self.model.is_review else None
                 if stretch and stretch[0] <= f1 and f0 <= stretch[1]:
                     xa = max(self.x_of(self.data.time_of(self.camera, max(stretch[0], f0))), rect.left())
                     xb = min(self.x_of(self.data.time_of(self.camera, min(stretch[1], f1) + 1)), rect.right())
@@ -1229,6 +1285,11 @@ class DopeSheet(QWidget):
             for x in (x0, x1):
                 p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
         p.setPen(QColor("#c0c0c0"))
+        p.drawText(6, 0, LABEL_W - 6, RULER_H, Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(self.source_label, Qt.ElideRight, LABEL_W - 8))
+        if self.model.unavailable:
+            p.setPen(QColor("#a0a0a0"))
+            p.drawText(QRectF(LABEL_W, RULER_H, self.width() - LABEL_W, ROW_H), Qt.AlignCenter, self.model.unavailable)
         cam = self.camera
         frames = None if cam is None else (lambda a, b: frames_between(
             lambda t: self.data.frame_at(cam, t), lambda f: self.data.time_of(cam, f), a, b))
@@ -1254,13 +1315,22 @@ class DopeSheet(QWidget):
             if empty is not None:
                 QToolTip.showText(e.globalPos(), f"{empty.slot} should be seen here and no tracklet is on it; "
                                                  "click to look for the dot where it is expected", self)
-            elif key in self.data.changed and self.data.settled_as(key) is None:
-                QToolTip.showText(e.globalPos(), f"#{t.tracklet_id}: the refit changed the proposal, "
-                                                 f"it was {self.data.changed[key].previous or 'nothing'}", self)
+            elif t is not None:
+                QToolTip.showText(e.globalPos(), "\n".join(self.tip(t, e.pos())), self)
             else:
                 QToolTip.hideText()
             return True
         return super().event(e)
+
+    def tip(self, t: Tracklet, pos) -> list[str]:
+        """The hover text of the bar at *pos*."""
+        first, last = self._hit_at(pos)[1]
+        frame = min(max(self.data.frame_at(self.camera, self.t_of(pos.x())), first), last)
+        lines = self.model.facts(t, frame)
+        key = (t.camera_id, t.tracklet_id)
+        if self.model.is_review and key in self.data.changed and self.data.settled_as(key) is None:
+            lines.append(f"the refit changed the proposal, it was {self.data.changed[key].previous or 'nothing'}")
+        return lines
 
     def chosen_part(self) -> tuple[int, int] | None:
         """The selected tracklet's part under the playhead."""
@@ -1483,10 +1553,11 @@ class SlotPicker(QDialog):
     """Every slot, the numbered likely ones first, with a box that filters them by name. A digit
     typed into the empty box picks the likely slot of that number."""
 
-    def __init__(self, parent, likely: list[str], groups: dict[str, list[str]]) -> None:
+    def __init__(self, parent, likely: list[str], groups: dict[str, list[str]], not_placed=lambda s: False) -> None:
         super().__init__(parent)
         self.setWindowTitle("Assign to")
         self.likely, self.groups, self.slot = likely, groups, None
+        self.not_placed = not_placed
         self.box, self.list = QLineEdit(), QListWidget()
         self.box.setPlaceholderText("filter by name")
         lay = QVBoxLayout(self)
@@ -1520,7 +1591,7 @@ class SlotPicker(QDialog):
             if found:
                 self._entry(group, None)
                 for s in found:
-                    self._entry(f"    {s}", s)
+                    self._entry(f"    {s}  (not placed)" if self.not_placed(s) else f"    {s}", s)
         self.list.setCurrentRow(next((i for i in range(self.list.count())
                                       if self.list.item(i).data(Qt.UserRole)), -1))
 

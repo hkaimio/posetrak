@@ -24,6 +24,7 @@ File shape::
         lateral: 0.045            #   fraction of the bone, metres, metres
         anterior: 0.005
         normal: [0.0, 1.0, 0.1]   # (long, lateral, anterior)
+        marker_type: ball         # optional: the physical marker (flat, ball); a ball has no normal
 
 A marker with ``mirror: true`` is written for the right side: its name ends in
 ``_R`` and its joint in ``.R``. The left twin swaps both suffixes and reflects
@@ -35,9 +36,10 @@ where on the parent bone the marker sits (0 at the bone's joint, 1 at its far en
 and is enough for a calibration to tell the markers of one bone apart. ``lateral``
 and ``anterior`` refine it and come together with ``along``. A module authored
 without nominal geometry still fixes the slot names, their order and their parent
-joints. ``reach`` (metres) says how far from the ``along`` point on the bone axis the
-marker may lie: a few centimetres for a marker on a limb, more for one on the chest or
-back, where the skin is far from the bone.
+joints. ``marker_type`` names the physical marker; a ``ball`` reflects towards every side,
+so it is placed without a normal whatever the entry gives. ``reach`` (metres) says how far
+from the ``along`` point on the bone axis the marker may lie: a few centimetres for a marker
+on a limb, more for one on the chest or back, where the skin is far from the bone.
 """
 from __future__ import annotations
 
@@ -68,6 +70,7 @@ class Slot:
     anterior: float | None = None
     normal: tuple[float, float, float] | None = None
     reach: float | None = None   # how far from the `along` point on the bone axis the marker may be, metres
+    marker_type: str | None = None   # the physical marker (flat, ball); None: not recorded
 
 
 @dataclass(frozen=True)
@@ -218,12 +221,13 @@ def _slot(entry: dict, source: str) -> Slot:
             f"{source}: marker {name!r} gives {', '.join(given)} but needs all of {', '.join(_GEOMETRY)} "
             "(or only along)"
         )
-    normal = entry.get("normal")
+    marker_type = entry.get("marker_type")
+    normal = None if marker_type == "ball" else entry.get("normal")
     return Slot(
         name=str(name), parent_joint=str(joint),
         along=_float(entry.get("along")), lateral=_float(entry.get("lateral")), anterior=_float(entry.get("anterior")),
         normal=tuple(float(v) for v in normal) if normal else None,
-        reach=_float(entry.get("reach")),
+        reach=_float(entry.get("reach")), marker_type=None if marker_type is None else str(marker_type),
     )
 
 
@@ -241,6 +245,7 @@ def _mirrored(slot: Slot, source: str) -> Slot:
         anterior=slot.anterior,
         normal=None if slot.normal is None else (slot.normal[0], -slot.normal[1], slot.normal[2]),
         reach=slot.reach,
+        marker_type=slot.marker_type,
     )
 
 

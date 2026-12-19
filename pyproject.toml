@@ -19,6 +19,8 @@ dependencies = [
     "numpy>=1.26",
     "opencv-python>=4.13.0.92",
     "pandas>=3.0.0",
+    # Free memory, for sizing heavy jobs before they start.
+    "psutil>=5.9",
     "PySide6>=6.7",
     "pyyaml>=6.0",
     "rtmlib>=0.0.15",
@@ -28,6 +30,8 @@ dependencies = [
     # (same import namespace). Pin to <1.26 while the system has CUDA 12.x;
     # 1.26+ requires CUDA 13 (cublasLt64_13.dll).
     "onnxruntime-gpu>=1.19,<1.26",
+    # Converts the downloaded SOMA-77 model to FP16 on the user's machine (onnxruntime.transformers.float16).
+    "onnx>=1.16",
 ]
 
 [project.scripts]
@@ -52,6 +56,7 @@ where = ["python"]
 "posetrak.db.sql" = ["*.sql", "migrations/*.sql"]
 "pipeline.capture" = ["web/*", "web/vendor/*"]
 "posetrak.data.licences" = ["*.txt"]
+"posetrak.data.wand" = ["*.json", "*.yaml"]
 
 [dependency-groups]
 dev = [

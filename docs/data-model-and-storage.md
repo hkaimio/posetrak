@@ -675,6 +675,15 @@ CREATE TABLE camera_modes (
     nominal_fps REAL NOT NULL, codec TEXT, notes TEXT
 );
 
+-- Effective rolling-shutter readout of a mode, for wand analyses of static timing targets.
+CREATE TABLE camera_mode_readouts (
+    camera_mode_id TEXT PRIMARY KEY REFERENCES camera_modes(id),
+    readout_ms REAL NOT NULL,            -- 0-12 ms
+    source TEXT NOT NULL,                -- "user" | "wand-analysis"
+    sync_config_id TEXT,                 -- the analysis a kept value was fitted in
+    set_at TEXT NOT NULL
+);
+
 CREATE TABLE intrinsics_calibrations (
     id TEXT PRIMARY KEY,
     camera_mode_id TEXT NOT NULL REFERENCES camera_modes(id),

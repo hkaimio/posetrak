@@ -14,9 +14,11 @@ else ``~/.posetrak/registry.db``. Without that file either, it is asked for.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import logging
 import logging.handlers
 import sys
+import threading
 from pathlib import Path
 
 _LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
@@ -46,6 +48,30 @@ for _name in (
 
 print(f"Logging to {_LOG_PATH}", file=sys.stderr)
 
+_crash_file = None
+
+
+def install_crash_diagnostics(log_dir: Path = _LOG_DIR) -> Path:
+    """Leave a trace of a crash: native faults (and a hang, on request) dump every Python thread's stack to
+    ``posetrak-ui-crash.log`` beside the UI log, and an exception no code caught, in a Qt slot or a thread,
+    goes to the UI log with its traceback. Returns the crash file's path."""
+    global _crash_file
+    path = log_dir / "posetrak-ui-crash.log"
+    if _crash_file is not None:
+        _crash_file.close()
+    _crash_file = open(path, "a", buffering=1, encoding="utf-8")
+    faulthandler.enable(file=_crash_file, all_threads=True)
+    log = logging.getLogger("app.ui.crash")
+
+    def uncaught(kind, value, tb) -> None:
+        log.error("uncaught exception", exc_info=(kind, value, tb))
+        sys.__excepthook__(kind, value, tb)
+
+    sys.excepthook = uncaught
+    threading.excepthook = lambda a: log.error("uncaught exception in thread %s", a.thread and a.thread.name,
+                                               exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    return path
+
 
 def _parser(prog: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -59,6 +85,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 def main() -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
+    install_crash_diagnostics()
     from app.ui.main_window import MainWindow, follow_registry, startup_registry
     from app.ui.upgrade_notice import backup_text, show_upgrade_notice
 

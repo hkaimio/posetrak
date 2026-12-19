@@ -214,7 +214,7 @@ def set_default_skeleton(
     """
     with session:
         cur = session.execute(
-            "UPDATE capture_persons SET default_skeleton_id = ? WHERE id = ?",
+            "UPDATE capture_persons SET default_skeleton_id = ?, default_calibration_id = NULL WHERE id = ?",
             (skeleton_id, person_id),
         )
         if cur.rowcount == 0:

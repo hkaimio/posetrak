@@ -14,6 +14,7 @@ import json
 import sqlite3
 from pathlib import Path
 from posetrak.db.db import _connect
+from posetrak.db.intrinsics import resolve_intrinsics
 import warnings
 from typing import Optional
 
@@ -39,18 +40,28 @@ def _open_db(path: str) -> sqlite3.Connection:
 # Skeleton loading
 # ---------------------------------------------------------------------------
 
-def _load_skeleton_yaml_for_run(conn: sqlite3.Connection, run_id: str) -> str:
-    """Return skeleton YAML string for the given run.
+def _load_skeleton_yaml_for_run(conn: sqlite3.Connection, run_id: str, person_id: int = 0) -> str:
+    """Return the skeleton YAML string of one subject of a run.
 
     Checks tracking_run_persons first (per-person override), then falls back
     to tracking_runs.skeleton_id.
+
+    Args:
+        conn: Session database, with ``sqlite3.Row`` rows.
+        run_id: ``tracking_runs.id``.
+        person_id: Subject index within the run (``tracking_run_persons.person_id``).
+
+    Returns:
+        The skeleton's YAML.
+
+    Raises:
+        ValueError: The run does not exist or its skeleton has no YAML.
     """
-    # Try per-person overrides — for person_id 0
     row = conn.execute(
         "SELECT s.yaml_content FROM tracking_run_persons trp "
         "JOIN skeletons s ON s.id = trp.skeleton_id "
-        "WHERE trp.run_id = ? AND trp.person_id = 0",
-        (run_id,),
+        "WHERE trp.run_id = ? AND trp.person_id = ?",
+        (run_id, person_id),
     ).fetchone()
     if row and row["yaml_content"]:
         return row["yaml_content"]
@@ -113,7 +124,7 @@ def load_tracking_run_data(
         run_dict = dict(run_row)
         marker_names: list[str] = json.loads(run_dict.get("marker_names") or "[]")
 
-        skeleton_yaml = _load_skeleton_yaml_for_run(conn, run_id)
+        skeleton_yaml = _load_skeleton_yaml_for_run(conn, run_id, person_id)
         layout = SkeletonLayout(skeleton_yaml)
 
         is_smoothed_val = 1 if smoothed else 0
@@ -239,11 +250,15 @@ def load_cameras_from_session(
       camera_id           : int  (0-based index in alphabetical label order)
       camera_instance_id  : str  (camera_instances.id -- for joining back to
                                   pose_observations.camera_instance_id)
-      K                   : np.ndarray (3, 3)
+      K                   : np.ndarray (3, 3)  matrix of the undistorted image
+      K_orig              : np.ndarray (3, 3)  matrix of the raw image
       R                   : np.ndarray (3, 3)
       t                   : np.ndarray (3,)
-      dist                : np.ndarray (4,)
-      P                   : np.ndarray (3, 4)
+      dist                : np.ndarray (n,)  every stored coefficient
+      fisheye             : bool
+      P                   : np.ndarray (3, 4)  to undistorted pixels
+
+    Raw pixels are undistorted with `posetrak.db.intrinsics.undistort_pixels`.
     """
     conn = _open_db(session_db)
     try:
@@ -259,7 +274,7 @@ def load_cameras_from_session(
                 sc.label,
                 ci.label AS instance_label,
                 ic.fx, ic.fy, ic.cx, ic.cy,
-                ic.dist_coeffs AS dist_blob
+                ic.dist_coeffs, ic.matrix_original, ic.distortion_model
             FROM extrinsic_entries ee
             LEFT JOIN session_cameras sc
                 ON sc.camera_instance_id = ee.camera_instance_id
@@ -298,17 +313,8 @@ def load_cameras_from_session(
             label = row["label"] or row["instance_label"] or row["camera_instance_id"]
             R = np.frombuffer(bytes(row["R_blob"]), "<f8").reshape(3, 3).copy()
             t = np.frombuffer(bytes(row["t_blob"]), "<f8").copy()
-            fx, fy = float(row["fx"]), float(row["fy"])
-            cx, cy = float(row["cx"]), float(row["cy"])
-            K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])
-            dist_blob = row["dist_blob"]
-            if dist_blob:
-                dist = np.frombuffer(bytes(dist_blob), "<f8").copy()
-                if len(dist) < 4:
-                    dist = np.pad(dist, (0, 4 - len(dist)))
-                dist = dist[:4]
-            else:
-                dist = np.zeros(4)
+            intr = resolve_intrinsics(row)
+            K = intr["K"]
             instance_label = row["instance_label"] or label
             P = K @ np.hstack([R, t.reshape(3, 1)])
             cams.append({
@@ -316,9 +322,11 @@ def load_cameras_from_session(
                 "instance_label": instance_label,
                 "camera_instance_id": row["camera_instance_id"],
                 "K": K,
+                "K_orig": intr["K_orig"],
+                "fisheye": intr["fisheye"],
                 "R": R,
                 "t": t,
-                "dist": dist,
+                "dist": intr["dist"].ravel(),
                 "P": P,
             })
 

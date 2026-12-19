@@ -241,23 +241,56 @@ def hand_wrists(
 
 
 class HandBatchModel:
-    """``rtmlib.Hand`` with the pose stage run once for the hands found in many crops.
+    """``rtmlib.Hand`` with each of its two models run once for the hand crops of many frames.
 
-    The hand detector takes one image per call (its ONNX graph has batch size 1) and runs per crop; the pose
-    model takes any batch and runs on every detected hand of every crop together. A crop in which the detector
-    finds nothing goes to the pose model whole, as ``rtmlib.Hand`` does.
+    The pose model takes any batch and runs on every detected hand of every crop together. The hand detector's
+    downloaded graph takes one image per call; with *batched_detector* (the default) a batched copy of it
+    (``batched_detectors``) runs on all crops in one call, and without one, or when no copy can be made, the
+    original runs per crop. A crop in which the detector finds nothing goes to the pose model whole, as
+    ``rtmlib.Hand`` does.
+
+    Args:
+        hand: The ``rtmlib.Hand`` to use; one on the automatic device is made when not given.
+        batched_detector: Run the hand detector's batched copy.
     """
 
-    def __init__(self, hand=None) -> None:
+    #: Crops per call of the batched hand detector (320 x 320 inputs: about 1.2 MB each).
+    DETECT_BATCH = 64
+
+    def __init__(self, hand=None, batched_detector: bool = True) -> None:
         if hand is None:
             device = _rtmpose_backend._auto_device()
             hand = _Hand(to_openpose=False, backend="onnxruntime", device=device)
         self._hand = hand
+        self._det_batched = None
+        if batched_detector:
+            from posetrak.detection.batched_detectors import batched_session_for
+
+            # rtmlib keeps the hand detector's boxes scored above 0.3.
+            self._det_batched = batched_session_for(hand.det_model, min_score=0.3)
+
+    @property
+    def batched_detector(self) -> bool:
+        """True if the hand detector runs as its batched copy."""
+        return self._det_batched is not None
+
+    def _detect(self, crops: list[np.ndarray]) -> list[np.ndarray]:
+        """The hand boxes (x1, y1, x2, y2 in crop pixels) found in each crop."""
+        det = self._hand.det_model
+        if self._det_batched is None:
+            return [det(crop) for crop in crops]
+        out = []
+        for lo in range(0, len(crops), self.DETECT_BATCH):
+            prepared = [det.preprocess(crop) for crop in crops[lo:lo + self.DETECT_BATCH]]
+            found = self._det_batched([image for image, _ in prepared])
+            out.extend(dets[:, :4] / ratio for dets, (_, ratio) in zip(found, prepared))
+        return out
 
     def __call__(self, crops: list[np.ndarray]) -> list[tuple[np.ndarray, np.ndarray]]:
         """``(keypoints[n, 21, 2], scores[n, 21])`` per crop."""
-        with st.stage("hand_model"):
-            boxes = [self._hand.det_model(crop) for crop in crops]
+        with st.section("hands"):
+            with st.stage("detect"):
+                boxes = self._detect(crops)
             counts = [max(len(found), 1) for found in boxes]
             jobs = [(crop, np.asarray(box, dtype=np.float32))
                     for crop, found in zip(crops, boxes)
@@ -273,18 +306,42 @@ class HandBatchModel:
 class HandPass:
     """Refined hand keypoints for the poses of a batch of frames, the hand crops batched.
 
-    *pose_model* is the stored model name of the poses (COCO-133 when not given); it says which keypoints are
-    the wrists and elbows.
-
     Used inside the detection loop on the frames already decoded; ``HandRefinementPipeline`` is the same
     refinement as a second pass over a stored run.
+
+    Args:
+        model: The hand models; a :class:`HandBatchModel` is made on first use when not given.
+        pose_model: The stored model name of the poses (COCO-133 when not given); it says which keypoints are the
+            wrists and elbows.
+        batched_detector: Passed to the :class:`HandBatchModel` made when *model* is not given; stored in the
+            run's options (``options``). None leaves the choice to the box source (:meth:`choose_detector`), and
+            means batched if nothing chooses.
     """
 
-    def __init__(self, model: HandBatchModel | None = None, pose_model: str | None = None) -> None:
+    def __init__(self, model: HandBatchModel | None = None, pose_model: str | None = None,
+                 batched_detector: bool | None = None) -> None:
         self._model = model
+        self.batched_detector = batched_detector
         spec = spec_for_pose_model(pose_model) if pose_model else COCO133
         self._arms = spec.arm_indices() if spec is not None else {}
         self._width = len(spec.keypoint_names) if spec is not None else 0
+
+    def choose_detector(self, box_source) -> None:
+        """Take the box source's choice of hand detector unless the caller made one.
+
+        The batched hand detector waits less behind the pose model, but on a route whose own per-frame model calls
+        bound the loop (YOLOX) its larger calls delay those calls more than it saves. A box source says which it
+        prefers with ``batched_hand_detector`` (batched when it does not say).
+
+        Args:
+            box_source: The run's box source.
+        """
+        if self.batched_detector is None:
+            self.batched_detector = bool(getattr(box_source, "batched_hand_detector", True))
+
+    def options(self) -> dict:
+        """The pass's options, as stored in ``detection_runs.config_json`` under ``hand_pass_options``."""
+        return {"batched_detector": self.batched_detector}
 
     @staticmethod
     def supports(pose_model: str | None) -> bool:
@@ -295,7 +352,7 @@ class HandPass:
     @property
     def model(self) -> HandBatchModel:
         if self._model is None:
-            self._model = HandBatchModel()
+            self._model = HandBatchModel(batched_detector=self.batched_detector is not False)
         return self._model
 
     def refine(self, items: list[tuple[np.ndarray, np.ndarray]]) -> list[list[tuple[str, np.ndarray, float]]]:

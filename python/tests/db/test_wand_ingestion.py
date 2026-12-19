@@ -46,6 +46,8 @@ def rig(tmp_path, monkeypatch):
         request = prepared["request"]
         result["request_sha256"] = fingerprint(request)
         result["emission_group_id"] = request["emission_group_id"]
+        # A decoder reports the options it ran with.
+        result["options"].update(request["options"])
         result["videos"] = [
             dict(v, camera_model=camera_model(rv["camera_model"]))
             for v, rv in zip(result["videos"], request["videos"])
@@ -70,6 +72,7 @@ def rig(tmp_path, monkeypatch):
         )
         proof["refit_result"]["request_sha256"] = result["request_sha256"]
         proof["refit_result"]["emission_group_id"] = result["emission_group_id"]
+        proof["refit_result"]["options"].update(request["options"])
         for v, rv in zip(proof["refit_result"]["videos"], request["videos"]):
             v["camera_model"] = camera_model(rv["camera_model"])
         output = folder / "bundle"
@@ -140,6 +143,7 @@ def test_stores_never_selects_and_idempotent(rig, tmp_path):
         "heterogeneous",
         "few",
         "partial",
+        "static",
     ],
 )
 def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
@@ -154,6 +158,10 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         monkeypatch.setattr(hook.demo, "_decoder_required", absent)
     if case == "few":
         requested = dict(list(requested.items())[:2])
+    if case == "static":  # a static target, and the mode has no readout
+        document = json.loads(target.read_text())
+        document["target"]["static"] = True
+        target.write_text(json.dumps(document))
     if case in ("missing", "mode", "heterogeneous"):
         with sqlite3.connect(db) as conn:
             if case == "missing":
@@ -201,6 +209,8 @@ def test_not_analyzed_inputs_do_not_publish(rig, tmp_path, monkeypatch, case):
         assert not calls
         if case == "heterogeneous":
             assert "Heterogeneous" in job.records["capture"]["reason"]
+        if case == "static":
+            assert "has no readout" in job.records["capture"]["reason"]
         await job.close()
 
     run(go())

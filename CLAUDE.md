@@ -136,7 +136,7 @@ builddir/cpp/cli/posetrak-tracker scale config.toml
 builddir/cpp/cli/posetrak-tracker --version
 ```
 
-The Python CLI, GUI and MCP server choose the tracker binary in this order: an explicit choice (`--binary`, the dialog's "Tracker binary" field), `$POSETRAK_TRACKER`, the repository's `optbuild/cpp/cli/posetrak-tracker`, the installed `~/.posetrak/posetrak-tracker`. A binary too old to read a sequence's dot or keypoint-candidate rows is refused before it starts. Each run's binary (version, build time, path) is in `tracking_runs.posetrak_version`. Session DB ids given to the tracker or the CLI resolve as: exact id, else exact name, else unique id prefix.
+The Python CLI, GUI and MCP server choose the tracker binary in this order: an explicit choice (`--binary`, the dialog's "Tracker binary" field), `$POSETRAK_TRACKER`, the repository's `optbuild/cpp/cli/posetrak-tracker`, the installed `~/.posetrak/posetrak-tracker`. The GUI's Run tracker offers `$POSETRAK_TRACKER` where set, else the binary built last among the one it last ran, the repository's, the installed one and those the session's runs name. A binary too old to read a sequence's dot or keypoint-candidate rows, or lacking an option the run passes, is refused before it starts. Each run's binary (version, build time, path) is in `tracking_runs.posetrak_version`. Session DB ids given to the tracker or the CLI resolve as: exact id, else exact name, else unique id prefix.
 
 Performacne between debug & optimized builds is big; therefore before executing actual tracking tests with posetrak CLI create another meson build environmnet to `optbuild/` directory and use it. For unit testing and debugging it is ok to use the debug build in `builddir/`.
 
@@ -303,6 +303,9 @@ for a worked example of both the failed first approach and why it failed.
 ## Code Style
 
 C++20, enforced via clang-format (pre-commit hook). All linear algebra uses Eigen. All string formatting uses `fmt`. Use `std::optional`, concepts, and ranges where natural.
+
+Python docstrings are Google style (summary, `Args:`, `Returns:`, `Raises:` where they apply), required
+for every new or changed function (not on click commands, whose docstring is the `--help` text, or tests).
 
 ### Comments and design documents
 

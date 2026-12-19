@@ -102,7 +102,7 @@ def _drawn(panel, qapp):
 def _assert_run(canvas, root_u, n_markers, statuses, outlier):
     assert canvas._show_tracked
     assert canvas._joint_xy["root"][0] == pytest.approx(root_u)
-    assert canvas._bone_pairs == [("root", "head")]
+    assert canvas._armature is not None
     assert canvas._marker_xy.shape == (n_markers, 2)
     assert canvas._marker_xy[0, 0] == pytest.approx(root_u)
     assert canvas._dot_status == statuses
@@ -136,13 +136,32 @@ def test_only_steps_on_screen_are_posed(panel, qapp):
         assert len(by_camera["cam-a"]) == 1
 
 
-def test_hiding_the_skeleton_follows_the_checkbox_across_runs(panel, qapp):
+def test_hiding_the_skeleton_and_predictions_follows_the_menu_across_runs(panel, qapp):
     _drawn(panel, qapp)
-    panel._crop_grid._show_tracked.click()
+    panel._crop_grid._show_tracked.trigger()
+    panel._crop_grid._show_skeleton.trigger()
     _select(panel, "run-b")
-    assert not _drawn(panel, qapp)._show_tracked
-    panel._crop_grid._show_tracked.click()
+    canvas = _drawn(panel, qapp)
+    assert not canvas._show_tracked and canvas._armature is None
+    assert not panel._crop_grid._view3d.shown & {"skeleton", "predicted"}
+    panel._crop_grid._show_tracked.trigger()
+    panel._crop_grid._show_skeleton.trigger()
     _assert_run(_drawn(panel, qapp), *_B)
+
+
+def test_camera_cells_draw_no_body_whatever_the_body_layer(panel, qapp):
+    """The body mesh is drawn by the 3-D view only: no camera cell poses or draws one."""
+    canvas = _drawn(panel, qapp)
+    grid = panel._crop_grid
+    grid._view3d.hide()
+    posed = []
+    grid._scene.bodies = lambda step: posed.append(step) or []
+    for on in (True, False, True):
+        grid._show_body.setChecked(on)
+        grid._load_frame(grid._current_t)
+        wait_until(qapp, lambda: not _ACTIVE_LOADERS)
+        canvas.grab()
+    assert posed == []
 
 
 def test_a_keypoint_the_manifest_has_no_slot_for_is_not_predicted(panel, qapp):

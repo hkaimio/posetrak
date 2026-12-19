@@ -110,9 +110,9 @@ def test_camera_timing_counts_stored_support(stored_fixture):  # noqa: F811
 
     assert timing.counts() == (expected, untimed)
     assert sum(expected) + untimed == len(timing.times_s)
-    assert expected[0] and (expected[2] or untimed)
+    assert expected[0] and (expected[-1] or untimed)
 
     times = timing.times_s[np.isfinite(timing.times_s)]
     inside, unplaced = timing.counts((times[3], times[7]))
     assert sum(inside) == 4 and unplaced is None  # half-open range
-    assert timing.counts((times.max() + 1, times.max() + 2)) == ((0, 0, 0), None)
+    assert timing.counts((times.max() + 1, times.max() + 2)) == ((0,) * len(SUPPORT_ORDER), None)

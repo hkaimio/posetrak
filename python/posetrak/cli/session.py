@@ -24,6 +24,7 @@ from posetrak.db.db import (
     open_session,
     resolve_id_prefix,
     seed_bundled_defaults,
+    set_capture_video_intrinsics,
     update_mocap_session,
 )
 from posetrak.db.import_extrinsics import import_extrinsics
@@ -593,8 +594,8 @@ def capture_show(obj: dict, capture_id: str) -> None:
 
 @capture_group.command("create")
 @click.option("--session", required=True, metavar="UUID")
-@click.option("--extrinsics", required=True, metavar="UUID",
-              help="extrinsic_calibrations.id")
+@click.option("--extrinsics", default=None, metavar="UUID",
+              help="extrinsic_calibrations.id; leave out to calibrate the capture later")
 @click.option("--number", type=int, default=None, metavar="N")
 @click.option("--label", default="", metavar="S")
 @click.option("--notes", default="", metavar="S")
@@ -602,7 +603,7 @@ def capture_show(obj: dict, capture_id: str) -> None:
 def capture_create(
     obj: dict,
     session: str,
-    extrinsics: str,
+    extrinsics: str | None,
     number: int | None,
     label: str,
     notes: str,
@@ -624,6 +625,117 @@ def capture_create(
         conn.close()
 
     click.echo(f"capture_id: {shot_id}")
+
+
+def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
+    """Split repeated ``KEY=VALUE`` option values."""
+    out = []
+    for v in values:
+        key, sep, val = v.partition("=")
+        if not sep or not key or not val:
+            raise click.UsageError(f"{option} must be CAMERA=VALUE, got {v!r}")
+        out.append((key, val))
+    return out
+
+
+@capture_group.command("import")
+@click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--session", "mocap_session_id", default=None, metavar="UUID",
+              help="mocap_sessions.id; only needed when the database has more than one")
+@click.option("--number", type=int, default=None, metavar="N",
+              help="Capture number. Default: the number ending the folder name (capture-031 -> 31), "
+                   "else the next free one.")
+@click.option("--label", default=None, metavar="S", help="Capture label. Default: the folder name.")
+@click.option("--add-video", "add_videos", multiple=True, metavar="CAMERA=PATH",
+              help="A video the manifest does not list, with its camera (label or camera_instances.id, "
+                   "in the session or the registry). PATH may be relative to FOLDER. Repeatable.")
+@click.option("--mode", "modes", multiple=True, metavar="CAMERA=MODE_ID",
+              help="Camera mode of CAMERA's videos, where the manifest records none and the file's "
+                   "resolution and frame rate match several. Repeatable.")
+@click.option("--dry-run", is_flag=True, help="Resolve and check everything; write nothing.")
+@click.pass_obj
+def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number: int | None,
+                   label: str | None, add_videos: tuple[str, ...], modes: tuple[str, ...],
+                   dry_run: bool) -> None:
+    """Register a capture folder copied by the camera daemon.
+
+    Reads FOLDER/manifest.json (camera label -> camera instance, mode, files)
+    and each video's sidecar <file>.json. Cameras are found in the session,
+    else in the registry. A camera mode the manifest leaves out is the camera
+    model's mode that matches the resolution and frame rate in the sidecar;
+    the lens is the mode's default calibration. Every file is hashed and must
+    match its sidecar. Nothing is written unless every video resolves.
+
+    The capture gets no camera calibration: solve one from it, or give it one
+    of the session with 'extrinsics use'.
+
+    Example:
+
+        posetrak --session S.db capture import /data/captures/capture-031 \
+            --add-video ace2pro=ace2pro/VID_0001.mp4
+    """
+    from app.setup.db_context import DBContext
+    from posetrak.db.capture_folder import (
+        FolderProblem, folder_capture_number, plan_videos, read_manifest, register_videos,
+    )
+
+    folder = folder.resolve()
+    conn = _open_session_required(obj)
+    registry = None
+    try:
+        registry_path = obj.get("registry")
+        if registry_path and Path(registry_path).is_file():
+            registry = _open_registry(obj)
+        if mocap_session_id is not None:
+            session_id = _resolve(conn, "mocap_sessions", mocap_session_id)
+        else:
+            rows = conn.execute("SELECT id FROM mocap_sessions").fetchall()
+            if len(rows) != 1:
+                raise click.ClickException(
+                    f"The database has {len(rows)} mocap sessions; pass --session UUID.")
+            session_id = rows[0][0]
+        ctx = DBContext(conn, session_id, registry)
+        try:
+            videos, unlisted = read_manifest(folder, _pairs(add_videos, "--add-video"))
+            for path in unlisted:
+                click.echo(f"WARNING: {path} is not in the manifest and is not registered; add it with "
+                           f"--add-video CAMERA={path.relative_to(folder).as_posix()}", err=True)
+            planned = plan_videos(ctx, conn, registry, videos, dict(_pairs(modes, "--mode")),
+                                  progress=lambda text: click.echo(text, err=True))
+        except FolderProblem as exc:
+            raise click.ClickException(f"{folder} was not registered:\n{exc}") from exc
+        number = number if number is not None else folder_capture_number(folder)
+        if number is not None and conn.execute(
+                "SELECT 1 FROM captures WHERE session_id = ? AND capture_number = ?",
+                (session_id, number)).fetchone():
+            raise click.ClickException(f"The session has a capture number {number} already; pass --number.")
+        rows = [{"camera": p.camera_label, "file": p.path.as_posix(), "frames": str(p.frame_count),
+                 "fps": f"{p.fps:.3f}", "mode": p.mode_id[:8], "lens": (p.intrinsics_id or "NONE")[:8],
+                 "sha256": p.sha256[:12]} for p in planned]
+        print_table(rows, columns=["camera", "file", "frames", "fps", "mode", "lens", "sha256"],
+                    json_mode=obj["json_mode"])
+        for p in planned:
+            if p.intrinsics_id is None:
+                click.echo(f"WARNING: {p.camera_label}'s mode {p.mode_id} has no default lens calibration; "
+                           "set one with: posetrak capture set-intrinsics CAPTURE CAMERA CALIBRATION", err=True)
+        if dry_run:
+            click.echo("Dry run: nothing written.", err=True)
+            return
+        try:
+            capture_id, _ = register_videos(ctx, planned, label=folder.name if label is None else label,
+                                            capture_number=number)
+            conn.commit()
+        except (ValueError, sqlite3.Error) as exc:
+            conn.rollback()
+            raise click.ClickException(f"{folder} was not registered: {exc}") from exc
+    finally:
+        conn.close()
+        if registry is not None:
+            registry.close()
+    click.echo(f"capture_id: {capture_id}")
+    click.echo("The capture has no camera calibration yet. If the cameras did not move since a calibration of "
+               "the session, give it that one: posetrak --session DB extrinsics use CALIBRATION --capture "
+               f"{capture_id[:8]} --cameras-not-moved", err=True)
 
 
 @capture_group.command("add-video")
@@ -664,6 +776,36 @@ def capture_add_video(
         conn.close()
 
     click.echo(f"capture_video_id: {video_id}")
+
+
+@capture_group.command("set-intrinsics")
+@click.argument("capture_id", metavar="CAPTURE")
+@click.argument("camera", metavar="CAMERA")
+@click.argument("calibration_id", metavar="CALIBRATION")
+@click.pass_obj
+def capture_set_intrinsics(obj: dict, capture_id: str, camera: str, calibration_id: str) -> None:
+    """Set the lens calibration of CAMERA's videos in CAPTURE.
+
+    CAMERA is a camera label or camera_instances.id; CALIBRATION is an
+    intrinsics_calibrations.id of the registry. Ids may be unique prefixes.
+    """
+    registry = _open_registry(obj)
+    conn = _open_session_required(obj)
+    try:
+        capture = _resolve(conn, "captures", capture_id)
+        row = conn.execute("SELECT id FROM camera_instances WHERE label = ?", (camera,)).fetchone()
+        camera_id = row[0] if row else _resolve(conn, "camera_instances", camera)
+        calibration = _resolve(registry, "intrinsics_calibrations", calibration_id)
+        try:
+            warnings = set_capture_video_intrinsics(conn, registry, capture, camera_id, calibration)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    finally:
+        conn.close()
+        registry.close()
+    click.echo(f"intrinsics_id: {calibration}")
+    for w in warnings:
+        click.echo(f"WARNING: {w}", err=True)
 
 
 @capture_group.command("reassign-camera")

@@ -12,6 +12,8 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass, field
 
+from posetrak.db.run_names import CALIBRATION_POSE_VERSION
+
 TOLERANCE_S = 0.1       # a window may overhang the covered time by this much (frame spacing, rounding)
 DOT_GAP_S = 0.5         # dot rows further apart than this leave a gap in the coverage
 POSE_GAP_S = 0.2        # states further apart than this leave a gap
@@ -69,8 +71,13 @@ def covered_part(spans: Spans, t0: float, t1: float, minimum_s: float = 6.0) -> 
 
 
 def choose(candidates: list[Candidate], t0: float, t1: float) -> list[Candidate]:
-    """The candidates, the one to use first: most of the range covered, then the newest."""
-    return sorted(candidates, key=lambda c: (share(c.spans, t0, t1), c.created), reverse=True)
+    """The candidates, the one to use first: most of the range covered, then the newest. A calibration pose
+    comes first only where no other candidate covers any of the range."""
+    def rank(c: Candidate):
+        covered = share(c.spans, t0, t1)
+        return covered > 0 and not c.extra.get("calibration_pose"), covered, c.created
+
+    return sorted(candidates, key=rank, reverse=True)
 
 
 # --- what each kind of run covers -------------------------------------------------------------
@@ -160,17 +167,20 @@ def dot_candidates(conn: sqlite3.Connection, capture_id: str, sync_id: str | Non
 
 def pose_candidates(conn: sqlite3.Connection, capture_id: str, subject_id: str,
                     sync_id: str | None = None) -> list[Candidate]:
-    """The complete tracking runs of the capture that track *subject_id*; with *sync_id*, those on that timing."""
+    """The complete tracking runs of the capture that track *subject_id*; with *sync_id*, those on that timing.
+    The newest first, calibration poses after the others."""
     from posetrak.db.manage_subject import subject_id_for_sequence
     from posetrak.db.run_names import tracking_run_names
 
     names = tracking_run_names(conn)
     out = []
     for r in conn.execute(
-            "SELECT tr.id, tr.ran_at, tr.sync_config_id, tr.observation_sequence_id, tr.skeleton_id FROM tracking_runs tr"
+            "SELECT tr.id, tr.ran_at, tr.sync_config_id, tr.observation_sequence_id, tr.skeleton_id,"
+            " tr.posetrak_version FROM tracking_runs tr"
             " JOIN pose_observation_sequences s ON s.id=tr.observation_sequence_id"
             " JOIN detection_runs dr ON dr.id=s.detection_run_id"
-            " WHERE dr.shot_id=? AND tr.status='complete' ORDER BY tr.ran_at DESC", (capture_id,)):
+            " WHERE dr.shot_id=? AND tr.status='complete' ORDER BY tr.posetrak_version IS ?, tr.ran_at DESC",
+            (capture_id, CALIBRATION_POSE_VERSION)):
         owners = {x[0] for x in conn.execute("SELECT subject_id FROM tracking_run_persons WHERE run_id=?", (r["id"],))}
         owners.add(subject_id_for_sequence(conn, r["observation_sequence_id"]))
         if subject_id not in owners:
@@ -179,7 +189,9 @@ def pose_candidates(conn: sqlite3.Connection, capture_id: str, subject_id: str,
         if sync_id is not None and run_sync is not None and run_sync != _resolved(conn, sync_id):
             continue
         out.append(Candidate(r["id"], names.get(r["id"], "Person tracking"), r["ran_at"] or "",
-                             pose_spans(conn, r["id"]), run_sync, {"skeleton_id": r["skeleton_id"]}))
+                             pose_spans(conn, r["id"]), run_sync,
+                             {"skeleton_id": r["skeleton_id"],
+                              "calibration_pose": r["posetrak_version"] == CALIBRATION_POSE_VERSION}))
     return out
 
 

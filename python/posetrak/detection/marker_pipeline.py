@@ -92,6 +92,28 @@ ProgressCallback = Callable[[int, int, str], None]  # done, total, camera_id
 FrameSource = Callable[[int], Iterator[tuple[int, "np.ndarray"]]]
 
 
+FRAME_PIXELS = 3840 * 2160           # the largest frame a camera is assumed to record
+DECODE_WORKING_BYTES = 400 * 2 ** 20   # decoded frames, detection images and the writer, per camera in flight
+MEMORY_SHARE = 0.7                     # of the memory available when the run starts, for the cameras in flight
+
+
+def camera_bytes(bg_sample_count: int, masked: bool, pixels: int = FRAME_PIXELS) -> int:
+    """Peak memory of one camera's dot detection: the grayscale background samples, the same number of
+    subject masks when the background is made around the subject, a band of the median, and the working
+    memory of the frame loop. The samples are held until the background is made, so this is the peak
+    of the camera's whole run."""
+    return bg_sample_count * pixels * (2 if masked else 1) + DECODE_WORKING_BYTES
+
+
+def cameras_in_memory(wanted: int, per_camera: int, available: int | None = None) -> int:
+    """How many of *wanted* cameras to run at a time so that they fit in *available* bytes of memory
+    (default: what is free now) times MEMORY_SHARE; at least one, whatever it costs."""
+    if available is None:
+        import psutil
+        available = psutil.virtual_memory().available
+    return max(1, min(wanted, int(available * MEMORY_SHARE // max(per_camera, 1))))
+
+
 @dataclass
 class MarkerCameraInfo:
     shot_video_id: str
@@ -137,6 +159,10 @@ class DotDetectionConfig:
     min_area_by_camera: dict[str, float] = field(default_factory=dict)
     # 'blacklist' mode vetoes only where the bright background is still bright in the frame
     blacklist_unchanged: bool = True
+    max_area: float = 400.0
+    max_area_by_camera: dict[str, float] = field(default_factory=dict)
+    # blobs grow from the threshold down to this level (hysteresis); None: one threshold
+    grow_threshold: int | None = None
 
     @classmethod
     def from_record(cls, record: dict) -> "DotDetectionConfig":
@@ -156,11 +182,13 @@ class DotDetectionConfig:
         return {
             "threshold": self.threshold_by_camera.get(camera_id, self.threshold),
             "min_area": self.min_area_by_camera.get(camera_id, self.min_area),
+            "max_area": self.max_area_by_camera.get(camera_id, self.max_area),
             "background_mode": self.background_mode,
             "blacklist_frac": self.blacklist_frac_by_camera.get(camera_id, self.blacklist_frac),
             "blacklist_radius_px": self.blacklist_radius_px,
             "blacklist_unchanged": self.blacklist_unchanged,
             "max_saturation": self.max_saturation_by_camera.get(camera_id, self.max_saturation),
+            "grow_threshold": self.grow_threshold,
         }
 
 
@@ -439,6 +467,9 @@ class MarkerDetectionPipeline:
         dot_mask_margin_px: float = 40.0,
         dot_min_area: float = 4.0,
         dot_min_area_by_camera: dict[str, float] | None = None,
+        dot_max_area: float = 400.0,
+        dot_max_area_by_camera: dict[str, float] | None = None,
+        dot_grow_threshold: int | None = None,
     ) -> None:
         """See the class docstring for the two ways to drive this pipeline.
 
@@ -480,6 +511,10 @@ class MarkerDetectionPipeline:
             The smallest blob, as contour area in pixels, that is accepted, with
             per-camera overrides: a camera may render a small dot as only a few
             pixels above the threshold.
+        dot_max_area, dot_max_area_by_camera:
+            The largest round blob, as contour area in pixels, that is accepted, with
+            per-camera overrides: a ball near a camera covers several hundred pixels.
+            It also bounds the width of an accepted motion-blur streak.
         dot_threshold_by_camera, dot_background_mode, dot_blacklist_frac,
         dot_blacklist_radius_px:
             'subtract' (the default) has a failure mode on person-worn
@@ -579,6 +614,9 @@ class MarkerDetectionPipeline:
         self._dot_bg_sample_count = dot_bg_sample_count
         self._dot_min_area = dot_min_area
         self._dot_min_area_by_camera = dot_min_area_by_camera or {}
+        self._dot_max_area = dot_max_area
+        self._dot_max_area_by_camera = dot_max_area_by_camera or {}
+        self._dot_grow_threshold = dot_grow_threshold
         self._dot_mask_seg_run = dot_mask_seg_run
         self._dot_mask_margin_px = dot_mask_margin_px
         self._dot_mask_revision = None
@@ -798,6 +836,9 @@ class MarkerDetectionPipeline:
             mask_margin_px=self._dot_mask_margin_px,
             min_area=self._dot_min_area,
             min_area_by_camera=self._dot_min_area_by_camera,
+            max_area=self._dot_max_area,
+            max_area_by_camera=self._dot_max_area_by_camera,
+            grow_threshold=self._dot_grow_threshold,
         )
 
     def _detector_spec(self) -> _DetectorSpec | None:
@@ -909,6 +950,9 @@ class MarkerDetectionPipeline:
 
         result = MarkerPipelineResult(detection_run_id=run_id)
         try:
+            if max_workers is None and dot_cfg.uses_background():
+                max_workers = cameras_in_memory(len(jobs), camera_bytes(dot_cfg.bg_sample_count,
+                                                                        bool(dot_cfg.mask_seg_run)))
             with ProcessPoolExecutor(max_workers=max_workers) as pool:
                 futures = [pool.submit(_run_camera_job, job) for job in jobs]
                 for future in as_completed(futures):
@@ -952,6 +996,9 @@ def load_pipeline_for_capture_object(
     dot_mask_margin_px: float = 40.0,
     dot_min_area: float = 4.0,
     dot_min_area_by_camera: dict[str, float] | None = None,
+    dot_max_area: float = 400.0,
+    dot_max_area_by_camera: dict[str, float] | None = None,
+    dot_grow_threshold: int | None = None,
 ) -> MarkerDetectionPipeline:
     """Build a ``MarkerDetectionPipeline`` for an existing ``capture_objects``
     row -- resolves its marker body definition, loads the resolved rig
@@ -963,7 +1010,7 @@ def load_pipeline_for_capture_object(
     dot_threshold_by_camera, dot_background_mode, dot_blacklist_frac,
     dot_blacklist_frac_by_camera, dot_blacklist_radius_px, dot_max_saturation,
     dot_max_saturation_by_camera, dot_bg_sample_count, dot_min_area,
-    dot_min_area_by_camera, detect_coded:
+    dot_min_area_by_camera, dot_max_area, dot_max_area_by_camera, detect_coded:
         forwarded to ``MarkerDetectionPipeline`` unchanged -- see its own
         docstring. The GUI's run-detection dialog does not yet expose a way
         to set any of these (no UI wiring exists for it yet); a caller
@@ -1022,4 +1069,7 @@ def load_pipeline_for_capture_object(
         dot_mask_margin_px=dot_mask_margin_px,
         dot_min_area=dot_min_area,
         dot_min_area_by_camera=dot_min_area_by_camera,
+        dot_max_area=dot_max_area,
+        dot_max_area_by_camera=dot_max_area_by_camera,
+        dot_grow_threshold=dot_grow_threshold,
     )

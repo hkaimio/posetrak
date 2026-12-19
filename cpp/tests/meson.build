@@ -12,6 +12,7 @@ test_sources = files(
   # Phase 1: Core models
   'test_state.cpp',
   'test_skeleton.cpp',
+  'test_keypoint_noise.cpp',
   'test_camera.cpp',
   'test_typed_time_map.cpp',
   'test_timing_source_boundary.cpp',

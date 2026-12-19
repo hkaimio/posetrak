@@ -141,3 +141,25 @@ confirmation showing the provisional flags; applying calls
 the dialog does not store or apply anything. Synthetic offscreen screenshots
 cover the empty, running, refused, proposal, reviewed, excluded/re-solved and
 apply-confirmation states; UI state transitions are covered by widget tests.
+
+## Camera positions from a few wand positions
+
+A take recorded for timing often rests the wand in only a few places. The solve above holds
+wand positions out to check itself and needs ten or more, so `posetrak.calibration.wand_positions`
+offers a second route for that case, over a range of shared time given by the user:
+
+- One resting position that every ticked camera sees is the world frame and the scale: its
+  corners are fixed points, placed with the body's `ground_reference` (wand lying flat, Z up).
+- The corners of the other resting positions, and of every marker other than the wand's that
+  stays in place, are free points of the ordinary bundle adjustment (`run_calibration`).
+- The other wand positions are triangulated afterwards; their tilt and height above the floor
+  show whether the first one lay flat. Over 2 degrees or 20 mm is warned about.
+
+The result is stored directly as a calibration (`method` `wand-positions`, provisional because
+the lens calibrations are unverified). Nothing is held out, so the reprojection errors are
+fit errors and do not measure accuracy. On a six-camera 4K take with three positions and
+eight scene markers the camera centres agreed with an independently adjusted calibration to
+about 3-5 cm, 6-12 cm for the one camera whose lens calibration is known to be off.
+
+The standard wand (`posetrak/data/wand/`) holds the optical target and the matching marker
+body with its floor offset; both dialogs offer it without an import.

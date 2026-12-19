@@ -5,7 +5,14 @@
 import math
 import numpy as np
 from .from_analysis import fingerprint
-from .from_wand_analysis import numeric_fingerprint, validate_wand_bundle
+from .from_wand_analysis import (
+    COARSE_DRIFT_BOUND,
+    COARSE_MAX_SPREAD_S,
+    coarse_clock,
+    confident_lock,
+    numeric_fingerprint,
+    validate_wand_bundle,
+)
 
 SCHEMA = "posetrak.wand-clock-validation.v1"
 METHOD = "drop-original-contradictory-training-frames-v1"
@@ -61,6 +68,13 @@ def _validate_clock_validation(
             dom = d["pts_segment"]
             prefix = f"domain{dom}_"
             old, new = evidence[vid], alt_evidence[vid]
+            coarse = coarse_clock(d, v)
+            if coarse is not None:
+                # A missing entry leaves the coarse clock unchecked; qualification names it.
+                entry = m["domains"][vid].get(str(dom))
+                if entry is not None:
+                    records[(vid, dom)] = _coarse_record(v, d, dom, entry, indexes[vid], coarse)
+                continue
             if prefix + "ordinals" not in old:
                 continue
             for key in ("ordinals", "domains", "times", "training"):
@@ -213,6 +227,65 @@ def _validate_clock_validation(
         id=fingerprint(
             dict(manifest=m, evidence_sha256=numeric_fingerprint(alt_evidence))
         ),
+    )
+
+
+def coarse_check_banks(domain):
+    """``{bank: physical LED order}`` of the banks a coarse domain is checked with.
+
+    Args:
+        domain: A domain outcome without a fine clock.
+
+    Returns:
+        Every bank with a training attempt, by the LED order that attempt read it in.
+    """
+    return {int(bank): b["attempts"][0]["order"]
+            for bank, b in domain["banks"].items() if b.get("attempts")}
+
+
+def _coarse_record(video, domain, dom, entry, index, coarse):
+    """Check record of a coarse clock against the coarse locks of its check windows.
+
+    A lock in a held-out window that misses the coarse clock by more than the bank-join limit plus the
+    drift bound since the training locks contradicts it. A coarse clock needs one agreeing held-out
+    lock and no contradicting lock.
+    """
+    banks = coarse_check_banks(domain)
+    take = index["domains"] == dom
+    ordinals = index["ordinals"][take]
+    times = (index["pts"] * index["time_base_numerators"] / index["time_base_denominators"])[take]
+    locked, unlocked, reasons = [], [], []
+    for c in entry["coarse_checks"]:
+        windows = [w for w in video["windows"] if w["pts_segment"] == dom
+                   and (w["start_s"], w["end_s"], w["role"]) == (c["start_s"], c["end_s"], c["role"])]
+        if len(windows) != 1 or c["bank"] not in banks:
+            raise ValueError("Coarse validation window/bank mismatch")
+        ords = np.asarray(c["ordinals"])
+        allowed = ordinals[(times >= c["start_s"]) & (times < c["end_s"])]
+        if len(ords) < 30 or len(set(ords.tolist())) != len(ords) or not np.isin(ords, allowed).all():
+            raise ValueError("Invalid independent coarse sample addresses")
+        ac = c["acquisition"]
+        if not confident_lock(ac):
+            unlocked.append(dict(bank=c["bank"], start_s=c["start_s"], end_s=c["end_s"], role=c["role"],
+                                 reason=ac.get("reason", "unqualified")))
+            continue
+        diff = ac["camera_offset_ms"] - 1000 * (c["start_s"] + coarse["offset_s"])
+        limit = 1000 * (COARSE_MAX_SPREAD_S + COARSE_DRIFT_BOUND * abs(c["start_s"] - coarse["reference_pts_s"]))
+        agrees = abs(diff) <= limit + 1e-9
+        if c["role"] == "validation" and not agrees:
+            reasons.append("coarse_held_out_contradiction")
+        locked.append(dict(bank=c["bank"], start_s=c["start_s"], role=c["role"], offset_delta_ms=diff,
+                           limit_ms=limit, agrees=agrees))
+    if not any(r["role"] == "validation" and r["agrees"] for r in locked):
+        reasons.append("no_coarse_held_out_lock")
+    return dict(
+        level="coarse",
+        reasons=sorted(set(reasons)),
+        coarse_offset_s=coarse["offset_s"],
+        coarse_lock_spread_ms=1000 * coarse["spread_s"],
+        locked_coarse_checks=locked,
+        unqualified_coarse_checks=unlocked,
+        excluded_training_ordinals=entry["excluded_training_ordinals"],
     )
 
 

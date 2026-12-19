@@ -31,14 +31,24 @@ TABLE_EXCEPTIONS = {
     "frame_cache_entries": "Optional image-cache rows are selected only by include_cache.",
     "session_cameras": "Membership is selected by the session/camera intersection in build_plan.",
     "sync_index_translations": "Qualified translations are selected through typed policy ledgers, not SQL FKs.",
+    "camera_mode_readouts": "A machine's readout setting; stored timings keep their own, and a mode copied from the registry brings it.",
     **{table: "Index rows of the transferred capture videos are merged by content (copy_indexes)."
        for table in ("video_source_assets", "video_source_locations", "video_stream_indexes",
                      "video_index_frames", "capture_video_indexes")},
 }
 
-OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections"})
+OMITTED_TABLES = frozenset({"trial_sync_config_pointers", "control_endpoints", "settings", "run_progress", "capture_sync_selections",
+                            "camera_mode_readouts"})
 
 COLUMN_EXCEPTIONS = {
+    ("camera_mode_readouts", "sync_config_id"): "Provenance of a readout, possibly of another session; the table is not transferred.",
+    ("capture_persons", "default_calibration_id"): "Back-reference to a result that travels with its trial.",
+    ("capture_objects", "default_calibration_id"): "Back-reference to a result that travels with its trial.",
+    ("subject_calibrations", "parent_id"): "A result of the same trial, copied with it.",
+    ("subject_calibrations", "source_calibration_id"): "Provenance, possibly of another session; not followed.",
+    ("extrinsic_calibrations", "method"): "Names the table that records a refinement, not a row.",
+    ("extrinsic_refinements", "inputs_json"): "Provenance only: the fitted runs need not travel with the calibration.",
+    ("extrinsic_refinements", "residuals_json"): "Held-out run ids are provenance only, not followed.",
     ("camera_recordings", "index_space_id"): "Immutable complete-file recording map digest validated by RecordingRepository, not a separate relational owner.",
     ("detection_video_spaces", "image_transform_id"): "Native image-view transform fingerprint, validated by the producer repository, not a relational row key.",
     ("video_stream_indexes", "ledger_id"): "Content identity of the equivalent time map ledger, which need not exist.",

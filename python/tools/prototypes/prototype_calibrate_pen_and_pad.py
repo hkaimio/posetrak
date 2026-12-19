@@ -42,7 +42,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import struct
 import sys
 from pathlib import Path
 
@@ -52,27 +51,11 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.setup.fiducial_markers import ArucoDetector  # noqa: E402
+from posetrak.db.intrinsics import resolve_intrinsics  # noqa: E402
 from posetrak.detection.dot_blob_detector import detect_blobs  # noqa: E402
 from tools.prototype_multi_camera_fusion import triangulate_multiview  # noqa: E402
 
 import sqlite3  # noqa: E402
-
-
-def _resolve_intrinsics(ic) -> dict:
-    """Same as calibrate_rigid_marker_body.py's own private helper -- K_orig
-    + raw distortion, used directly in solvePnP so no separate undistort
-    pass is needed."""
-    fx, fy, cx, cy = ic["fx"], ic["fy"], ic["cx"], ic["cy"]
-    K_orig = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])
-    if ic["matrix_original"]:
-        vals = struct.unpack("<9d", bytes(ic["matrix_original"]))
-        K_orig = np.array(vals).reshape(3, 3)
-    if ic["dist_coeffs"]:
-        n = len(bytes(ic["dist_coeffs"])) // 8
-        dist = np.array(struct.unpack(f"<{n}d", bytes(ic["dist_coeffs"]))).reshape(1, -1)
-    else:
-        dist = np.zeros((1, 4))
-    return {"K_orig": K_orig, "dist": dist}
 
 
 def load_gopro13_02_intrinsics(conn: sqlite3.Connection, shot_id: str) -> dict:
@@ -93,7 +76,7 @@ def load_gopro13_02_intrinsics(conn: sqlite3.Connection, shot_id: str) -> dict:
     if calib_id is None:
         raise ValueError("gopro13_02 has no intrinsics calibration")
     ic = conn.execute("SELECT * FROM intrinsics_calibrations WHERE id = ?", (calib_id,)).fetchone()
-    return _resolve_intrinsics(ic)
+    return resolve_intrinsics(ic)
 
 
 def solve_pnp(detection, K: np.ndarray, dist: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:

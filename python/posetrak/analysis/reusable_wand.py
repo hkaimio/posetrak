@@ -13,6 +13,7 @@ from pathlib import Path
 import tempfile
 import os
 
+from .native_source import expected_frames
 from .native_video import VideoFrames
 from .wand_first_pass import FirstPassKey, FirstPassStore, analyze_with_first_pass, software_digest
 from .decoder_configuration import DecoderConfiguration, require_decoder_configuration
@@ -40,9 +41,16 @@ class NativeWandFrames:
 
     Each invocation owns one sequential decode. The decoder's complete scan
     supplies its ledger; a selected-window pass does not need an indexing pass.
+
+    A *recorder* (:class:`~posetrak.analysis.video_index.PassRecorder`) keeps what
+    the first complete pass shows of the file's frame list. *on_progress* receives
+    the video id, the frames decoded and the frames the container states (0 if
+    unknown) every 240 frames of a pass.
     """
 
-    def __init__(self, paths, *, decoder_config=None, native_frames=None, cancelled=lambda: False):
+    def __init__(self, paths, *, decoder_config=None, native_frames=None, cancelled=lambda: False,
+                 recorder=None, on_progress=None):
+        self.recorder, self.on_progress = recorder, on_progress
         self.paths = paths
         self.configuration = require_decoder_configuration(
             decoder_config if decoder_config is not None else DecoderConfiguration.for_machine())
@@ -51,14 +59,20 @@ class NativeWandFrames:
 
     def __call__(self, video):
         _, _, contract = _decoder_api()
+        recorded = self.recorder.start() if self.recorder and not self.native_frames else None
         source = self.native_frames(video) if self.native_frames else VideoFrames(
             self.paths[video.video_id], video.video_id, decoder_config=self.configuration,
-            metrics=self.metrics, cancelled=self.cancelled)
+            metrics=self.metrics, cancelled=self.cancelled, on_packet=recorded)
+        expected = expected_frames(self.paths[video.video_id]) if self.on_progress else 0
         iterator = iter(source)
         try:
-            for frame in iterator:
+            for done, frame in enumerate(iterator, 1):
                 if self.cancelled():
                     raise InterruptedError("Native wand analysis cancelled")
+                if recorded is not None:
+                    self.recorder.key(frame)
+                if self.on_progress and not done % 240:
+                    self.on_progress(video.video_id, done, expected)
                 # The clock model reads sensor rows through the rotation the request states.
                 rotation = getattr(source, "rotation", None)  # known for a decoded file
                 if rotation is not None and rotation != video.image_rotation_deg:
@@ -68,8 +82,12 @@ class NativeWandFrames:
                 ref = contract.FrameReference(r.video_id, r.ordinal, r.pts, Fraction(r.time_base),
                     r.width, r.height, r.pixel_format, r.pts_segment)
                 yield contract.FrameInput(ref, frame.image)
+            if recorded is not None:
+                self.recorder.finish(source)
         finally:
             getattr(iterator, "close", lambda: None)()
+            if recorded is not None:
+                self.recorder.reset()
 
 
 class NativeWandMarkers:

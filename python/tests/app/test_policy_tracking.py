@@ -238,3 +238,10 @@ def test_result_panels_open_on_a_time_map_sequence(sequence, tmp_path, qapp, mon
     assert exported == [True, False]
     # The overlay loader threads must have finished before the process can exit.
     wait_until(qapp, lambda: not _ACTIVE_LOADERS)
+
+
+def test_a_run_without_filter_statistics_says_so_in_one_line():
+    from app.mcp.tools.diagnostics import RunStats
+    from app.ui.content_panels import _run_stats_text
+
+    assert _run_stats_text(RunStats(5, None, 0, None, None, ())) == "No filter statistics for this run."

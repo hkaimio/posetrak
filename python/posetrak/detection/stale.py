@@ -178,7 +178,7 @@ def refresh_run(
     from posetrak.detection.pipeline import (
         DEFAULT_DECODE_MODE, CameraInfo, CameraJob, DetectionLoop, recompute_track_spans, run_config,
     )
-    from posetrak.detection.pose_model_choice import create_estimator
+    from posetrak.detection.pose_model_choice import create_estimator, is_soma
     run = _run_row(conn, run_id)
     if timing_identity(conn, run["sync_config_id"]) != FrameIdentity.VIDEO_INDEX:
         raise ValueError("Refreshing stale frames is not available on wand timing; run detection again with the "
@@ -189,8 +189,11 @@ def refresh_run(
 
     # A run with candidates is refreshed with candidates: the copied frames keep theirs, the re-run frames get new
     # ones with tracklet ids after the copied ones (a tracklet does not continue across a re-run frame).
-    candidates = CandidateOptions.from_config(json.loads(run["config_json"] or "{}"))
-    estimator = estimator or create_estimator(run["pose_model"], device=None, candidates=candidates)
+    config = json.loads(run["config_json"] or "{}")
+    candidates = CandidateOptions.from_config(config)
+    # The re-run frames use the precision of the old run's model; runs that do not record one ran FP32.
+    precision = {"precision": config.get("estimator", {}).get("precision", "fp32")} if is_soma(run["pose_model"]) else {}
+    estimator = estimator or create_estimator(run["pose_model"], device=None, candidates=candidates, **precision)
     labels = _person_labels(conn, run_id, seg_id)
     persons = ["person" if label in labels else "" for label in range(1, max(labels, default=0) + 1)]
     box_source = MaskBoxSource(conn, seg_id, persons, revision=revision)
@@ -208,11 +211,13 @@ def refresh_run(
             return video_frame in wanted[cam.shot_video_id]
 
     hand_pass = None
-    if json.loads(run["config_json"] or "{}").get("hand_pass"):
+    if config.get("hand_pass"):
         from posetrak.detection.hand_refinement import HandPass
 
         if HandPass.supports(run["pose_model"]):
-            hand_pass = HandPass(pose_model=run["pose_model"])
+            # Like the precision: the old run's hand detector; runs that do not record it ran it per crop.
+            batched = config.get("hand_pass_options", {}).get("batched_detector", False)
+            hand_pass = HandPass(pose_model=run["pose_model"], batched_detector=batched)
     config = run_config(box_source, estimator, hand_pass, DEFAULT_DECODE_MODE, 6)
     config["refreshed_from"] = run_id
     new_id = create_detection_run(

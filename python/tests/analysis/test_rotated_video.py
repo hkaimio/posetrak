@@ -357,3 +357,19 @@ def test_wand_preflight_needs_both_sizes_upright(plain, tmp_path, mode, calibrat
         assert problems == [] and "rotated 90" in source_note(video)
     else:
         assert len(problems) == 1 and problem in problems[0] and source_note(video) is None
+
+
+def test_reading_the_rotation_frees_each_picture_at_once(plain, tmp_path):
+    """Decoded pictures are freed as the reader advances, not by the cyclic collector."""
+    import gc
+
+    path = retag(plain, tmp_path / "turned.mp4", MATRICES[90])
+    gc.collect()
+    gc.disable()
+    try:
+        for frame in VideoFrames(path, "video"):
+            frame.image.bgr()
+        waiting = sum(isinstance(o, av.VideoFrame) for o in gc.get_objects())
+    finally:
+        gc.enable()
+    assert waiting < FRAMES // 2  # the codec keeps one or two

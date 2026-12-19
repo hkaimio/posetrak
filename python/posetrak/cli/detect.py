@@ -27,7 +27,7 @@ from posetrak.detection.backends_rtmdet import YOLOXDetector
 from posetrak.detection.pipeline import DetectionPipeline
 from posetrak.detection.dot_run import dot_arguments, resolve_camera
 from posetrak.detection.kp_candidates import CandidateOptions
-from posetrak.detection.pose_model_choice import POSE_MODELS, create_estimator, resolve_pose_model
+from posetrak.detection.pose_model_choice import POSE_MODELS, create_estimator, is_soma, resolve_pose_model
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +49,7 @@ def detect_group() -> None:
 # rather than ignoring them silently. --trial is shared by pose and marker runs, so it is not
 # in either tuple.
 _POSE_OPTIONS = ("detector", "pose_model", "conf", "segmentation", "from_run", "refine_hands", "accept_licences",
-                 "decode", "candidates", "mask_gate_margin")
+                 "decode", "candidates", "mask_gate_margin", "pose_precision")
 _MARKER_OPTIONS = ("object_ref", "frame_step", "min_marker_perimeter_rate", "parallel", "max_workers")
 _CODED_OPTIONS = ("marker_ids", "dictionary")
 _DOT_OPTIONS = (
@@ -57,6 +57,7 @@ _DOT_OPTIONS = (
     "dot_blacklist_frac", "dot_blacklist_frac_by_camera", "dot_blacklist_radius_px",
     "dot_max_saturation", "dot_max_saturation_by_camera", "dot_bg_sample_count",
     "dot_mask_segmentation", "dot_mask_margin_px", "dot_min_area", "dot_min_area_by_camera",
+    "dot_max_area", "dot_max_area_by_camera", "dot_grow_threshold",
 )
 
 
@@ -77,8 +78,16 @@ _DOT_SETTING_OPTIONS = (
                        "pixels has no area and is never accepted."),
     click.option("--dot-min-area-by-camera", multiple=True, metavar="LABEL=AREA",
                   help="Per-camera --dot-min-area; a camera may render a small dot as only a few pixels."),
+    click.option("--dot-max-area", type=click.FloatRange(min=0.0), default=400.0, show_default=True,
+                  help="Largest round blob, as contour area in pixels, that is accepted; also bounds the "
+                       "width of a motion-blur streak."),
+    click.option("--dot-max-area-by-camera", multiple=True, metavar="LABEL=AREA",
+                  help="Per-camera --dot-max-area; a dot near a camera covers many pixels."),
     click.option("--dot-threshold-by-camera", multiple=True, metavar="LABEL=THRESHOLD",
                   help="Per-camera --dot-threshold; cameras differ in the peak brightness of a real marker."),
+    click.option("--dot-grow-threshold", type=int, default=None,
+                  help="Grow each blob that reaches --dot-threshold over its connected pixels down to this "
+                       "level, so that a marker with a slightly darker crease stays one dot."),
     click.option("--dot-background-mode", type=click.Choice(["subtract", "blacklist"]), default="subtract",
                   show_default=True,
                   help="subtract: threshold the background-subtracted residual. blacklist: threshold raw "
@@ -129,6 +138,10 @@ def _dot_settings(command):
 @click.option("--pose-model", type=click.Choice(POSE_MODELS), default=POSE_MODELS[0], show_default=True,
               help="Pose estimation model (--type pose). The SOMA-77 weights are downloaded on first use "
                    "after you accept their licences; without them the run uses rtmpose-l-133kp and says why.")
+@click.option("--pose-precision", "pose_precision", type=click.Choice(["fp16", "fp32"]), default="fp16",
+              show_default=True,
+              help="Precision of the SOMA-77 model on the GPU. fp16 runs a copy of the model converted on first use, "
+                   "about twice as fast; the run falls back to fp32 when the copy cannot be made.")
 @click.option("--conf", default=0.3, show_default=True, type=float,
               help="Person detector confidence threshold (--type pose).")
 @click.option("--object", "object_ref", default=None,
@@ -200,6 +213,7 @@ def cmd_run(
     refine_hands: bool | None,
     candidates: bool,
     mask_gate_margin: float,
+    pose_precision: str,
     accept_licences: bool,
     decode: str | None,
     marker_ids: str | None,
@@ -288,7 +302,7 @@ def cmd_run(
             session, capture_id, sync_id, start, end, detector, pose_model, conf,
             trial_id=trial_id, segmentation=segmentation, from_run=from_run, refine_hands=refine_hands,
             accept_licences=accept_licences, decode=decode, candidates=candidates,
-            mask_gate_margin=mask_gate_margin,
+            mask_gate_margin=mask_gate_margin, pose_precision=pose_precision,
         )
         return
 
@@ -570,6 +584,7 @@ def _run_pose_detection(
     detector: str, pose_model: str, conf: float,
     trial_id: str | None, segmentation: str | None, from_run: str | None, refine_hands: bool | None,
     accept_licences: bool, decode: str | None, candidates: bool = False, mask_gate_margin: float = 40.0,
+    pose_precision: str = "fp16",
 ) -> None:
     """Run person detection and pose estimation; print the run ID to stdout."""
     click.echo(f"Capture:     {capture_id}", err=True)
@@ -612,9 +627,12 @@ def _run_pose_detection(
     click.echo("", err=True)
 
     try:
-        estimator = create_estimator(model, device=None, candidates=CandidateOptions() if candidates else None)
+        estimator = create_estimator(model, device=None, candidates=CandidateOptions() if candidates else None,
+                                     **({"precision": pose_precision} if is_soma(model) else {}))
     except ValueError as exc:
         fail(str(exc))
+    if getattr(estimator, "precision", pose_precision) != pose_precision:
+        click.echo(f"Precision:   {estimator.precision} ({pose_precision} not available, see the log)", err=True)
     if refine_hands is None:
         # The default skeletons track no SOMA-77 finger keypoints, so SOMA-77 runs need the pass for any
         # finger pose (docs/roadmap/features/hand-detection-refinement/hand-refinement-without-segmentation-design.md).

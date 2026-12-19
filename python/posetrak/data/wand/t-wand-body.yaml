@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+name: t-wand-six-marker
+units: meters
+markers:
+- name: aruco_51
+  type: aruco
+  dictionary: DICT_4X4_1000
+  id: '51'
+  size: 0.145
+  corners:
+  - - -0.0725
+    - 0.0725
+    - 0.0
+  - - 0.0725
+    - 0.0725
+    - 0.0
+  - - 0.0725
+    - -0.0725
+    - 0.0
+  - - -0.0725
+    - -0.0725
+    - 0.0
+- name: aruco_50
+  type: aruco
+  dictionary: DICT_4X4_1000
+  id: '50'
+  size: 0.145
+  corners:
+  - - 0.065872
+    - 0.073209
+    - -0.001063
+  - - -0.079109
+    - 0.072472
+    - 0.001174
+  - - -0.078372
+    - -0.072526
+    - 0.001185
+  - - 0.066609
+    - -0.071789
+    - -0.001053
+- name: aruco_52
+  type: aruco
+  dictionary: DICT_4X4_1000
+  id: '52'
+  size: 0.145
+  corners:
+  - - 0.428155
+    - 0.093259
+    - 0.201973
+  - - 0.425529
+    - 0.092866
+    - 0.056998
+  - - 0.430503
+    - -0.052048
+    - 0.0573
+  - - 0.43313
+    - -0.051656
+    - 0.202275
+- name: aruco_53
+  type: aruco
+  dictionary: DICT_4X4_1000
+  id: '53'
+  size: 0.145
+  corners:
+  - - 0.42156
+    - 0.09479
+    - 0.060027
+  - - 0.424988
+    - 0.09232
+    - 0.204966
+  - - 0.430299
+    - -0.052559
+    - 0.202371
+  - - 0.42687
+    - -0.050089
+    - 0.057433
+- name: aruco_54
+  type: aruco
+  dictionary: DICT_4X4_1000
+  id: '54'
+  size: 0.145
+  corners:
+  - - 0.427229
+    - 0.091605
+    - -0.061333
+  - - 0.424495
+    - 0.08965
+    - -0.206294
+  - - 0.425971
+    - -0.055329
+    - -0.204367
+  - - 0.428705
+    - -0.053375
+    - -0.059406
+- name: aruco_55
+  type: aruco
+  dictionary: DICT_4X4_1000
+  id: '55'
+  size: 0.145
+  corners:
+  - - 0.421166
+    - 0.090773
+    - -0.203442
+  - - 0.423136
+    - 0.09167
+    - -0.058458
+  - - 0.425091
+    - -0.053314
+    - -0.057588
+  - - 0.42312
+    - -0.054211
+    - -0.202572
+ground_reference:
+  schema: posetrak.wand-ground-reference.v1
+  join_definition: 'approximate T junction: body X of the centroid of hat markers
+    52-55, Y=0, Z=0; not a surveyed LED-centreline intersection'
+  join_body_xyz_m:
+  - 0.4262
+  - 0.0
+  - 0.0
+  leg_axis_body:
+  - 1.0
+  - 0.0
+  - 0.0
+  hat_axis_body:
+  - 0.0
+  - 0.0
+  - -1.0
+  join_to_floor_m: 0.1152
+  uncertainty_m: 0.0038
+  method: 'mean over the six markers of the fitted lower-corner body Y minus the measured
+    height of that corner above the floor, wand lying flat; body +Y taken as vertical'

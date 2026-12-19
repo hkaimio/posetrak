@@ -14,13 +14,18 @@ from __future__ import annotations
 
 import sqlite3
 from collections import OrderedDict, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 
 import cv2
 import numpy as np
 
 from app.pose.db_cache import decode_dot_candidates
 from posetrak.db.seg_revisions import mask_at, newest_closed_revision
+
+DECODE_THREADS = 4
+PREFETCH_FRAMES = 64      # no more than a mask cache holds
 
 Tracklets = dict[int, dict[int, tuple[float, float]]]  # {tracklet_id: {video_frame: (x, y)}}
 
@@ -67,7 +72,26 @@ class SubjectMasks:
         if key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
-        blob = mask_at(self._conn, self._run, shot_video_id, frame, self.revision)
+        return self._keep(key, self._grow(shot_video_id,
+                                          mask_at(self._conn, self._run, shot_video_id, frame, self.revision)))
+
+    def prefetch(self, shot_video_id: str, frames: list[int]) -> None:
+        """Decode the masks of *frames* (no more than the cache holds) on several threads; decoding takes
+        most of the time of reading a mask, and runs outside Python."""
+        missing = [f for f in frames if (shot_video_id, f) not in self._cache]
+        # the connection is of this thread: read here, decode there
+        blobs = [mask_at(self._conn, self._run, shot_video_id, f, self.revision) for f in missing]
+        with ThreadPoolExecutor(DECODE_THREADS) as pool:
+            for frame, grown in zip(missing, pool.map(partial(self._grow, shot_video_id), blobs)):
+                self._keep((shot_video_id, frame), grown)
+
+    def _keep(self, key: tuple[str, int], grown: np.ndarray | None) -> np.ndarray | None:
+        self._cache[key] = grown
+        while len(self._cache) > self._cache_size:
+            self._cache.popitem(last=False)
+        return grown
+
+    def _grow(self, shot_video_id: str, blob) -> np.ndarray | None:
         grown = None
         if blob is not None:
             mask = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_UNCHANGED)
@@ -76,12 +100,10 @@ class SubjectMasks:
                     mask = mask[:, :, 0]
                 width, height = self._native[shot_video_id]
                 size = (self._work_width, max(1, round(self._work_width * height / width)))
-                small = cv2.resize(np.isin(mask, self._label).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
+                on = mask == self._label if np.ndim(self._label) == 0 else np.isin(mask, self._label)
+                small = cv2.resize(on.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
                 radius = max(1, round(self._margin * self._work_width / width))
                 grown = cv2.dilate(small, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2))
-        self._cache[key] = grown
-        while len(self._cache) > self._cache_size:
-            self._cache.popitem(last=False)
         return grown
 
     def contains(self, shot_video_id: str, frame: int, x: float, y: float) -> bool | None:
@@ -121,7 +143,11 @@ def filter_tracklets(
             if frame % frame_step == 0:
                 by_frame[frame].append((tid, xy))
     hits: dict[int, list[int]] = defaultdict(lambda: [0, 0])
-    for frame in sorted(by_frame):
+    ordered = sorted(by_frame)
+    prefetch = getattr(masks, "prefetch", None)
+    for i, frame in enumerate(ordered):
+        if prefetch is not None and i % PREFETCH_FRAMES == 0:
+            prefetch(shot_video_id, ordered[i:i + PREFETCH_FRAMES])
         for tid, (x, y) in by_frame[frame]:
             inside = masks.contains(shot_video_id, frame, x, y)
             if inside is not None:

@@ -362,24 +362,6 @@ def _(math, np):
             cameras[cam_id] = {"K": K, "dist": dist, "P": P}
         return cameras
 
-    def undistort_point(px, py, K, dist):
-        k1, k2, p1, p2 = dist[0], dist[1], dist[2], dist[3]
-        fx, fy = K[0, 0], K[1, 1]
-        cx, cy = K[0, 2], K[1, 2]
-        if abs(k1) < 1e-9 and abs(k2) < 1e-9 and abs(p1) < 1e-9 and abs(p2) < 1e-9:
-            return px, py
-        xn = (px - cx) / fx
-        yn = (py - cy) / fy
-        x0, y0 = xn, yn
-        for _ in range(5):
-            r2 = xn*xn + yn*yn
-            radial = 1.0 + k1*r2 + k2*r2*r2
-            dx = 2.0*p1*xn*yn + p2*(r2 + 2.0*xn*xn)
-            dy = p1*(r2 + 2.0*yn*yn) + 2.0*p2*xn*yn
-            xn = (x0 - dx) / radial
-            yn = (y0 - dy) / radial
-        return xn*fx + cx, yn*fy + cy
-
     def triangulate_dlt(observations, Ps):
         rows = []
         for (u, v), P in zip(observations, Ps):
@@ -391,7 +373,7 @@ def _(math, np):
         pos = X[:3] / X[3]
         cond = float(s[0] / s[-2]) if s[-2] > 1e-12 else float("inf")
         return pos, cond
-    return load_cameras, triangulate_dlt, undistort_point
+    return load_cameras, triangulate_dlt
 
 
 @app.cell(hide_code=True)
@@ -477,7 +459,7 @@ def _(cameras, load_cameras, mo, output_dir, source_selector, tomllib):
 
 
 @app.cell
-def _(cameras, mo, np, output_dir, pd, source_selector, triangulate_dlt, undistort_point, wide_df):
+def _(cameras, mo, np, output_dir, pd, source_selector, triangulate_dlt, wide_df):
     # In DB mode, wide_df is already computed in the source-switching cell above.
     # In TOML mode, load from observations.csv.
     if source_selector.value == "db":
@@ -507,9 +489,8 @@ def _(cameras, mo, np, output_dir, pd, source_selector, triangulate_dlt, undisto
                     cam_id = int(row.camera_id)
                     if cam_id not in cameras:
                         continue
-                    cam = cameras[cam_id]
-                    u, v = undistort_point(row.pixel_x, row.pixel_y, cam["K"], cam["dist"])
-                    cam_obs[cam_id] = (u, v)
+                    # The tracker writes observations.csv in undistorted pixels.
+                    cam_obs[cam_id] = (row.pixel_x, row.pixel_y)
 
                 if len(cam_obs) < 2:
                     continue

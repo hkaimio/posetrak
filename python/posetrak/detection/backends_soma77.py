@@ -10,7 +10,7 @@ centres of the SOMA skeleton (``pose_models.SOMA77_NAMES``), not surface landmar
 
 Pre- and post-processing follow GEM-X's ``VitPoseExtractor``: the person box becomes a square of side
 ``s`` around its centre, warped to 256 x 256 of which the central 192 columns are the model input
-(the model sees a window 0.75 s wide and s high); heatmaps of the image and of its mirror are
+(the model sees a window 192/255 s wide and 256/255 s high); heatmaps of the image and of its mirror are
 averaged (mirrored through ``FLIP_PAIRS``) and decoded by the peak cell with a parabolic sub-cell refinement
 (GEM-X's own quarter-cell step is available as ``refine="sign"``); the confidence is the heatmap peak.
 
@@ -19,12 +19,14 @@ keypoint half a cell (about 1.3% of the person's box height) left of and above w
 places it. The difference is the same in every camera and does not matter for a single camera, but it is a
 systematic triangulation error with several. It is independent of the crop size and of the refinement.
 
-A box much wider than tall is clipped by the 0.75 window; callers that track people in horizontal
+A box much wider than tall is clipped by the 192/255 window; callers that track people in horizontal
 poses need to account for that.
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -41,6 +43,7 @@ HEATMAP_H, HEATMAP_W = 64, 48
 BOX_ENLARGE = 1.6         # box side = BOX_ENLARGE * the longer side of the person box; at 1.2 the model
                           # sometimes returns the whole pose at half scale about the crop centre when the
                           # person fills the crop, which a larger crop avoids (spike notes)
+CROP_SPAN = 255.0         # the box side spans pixel indices 0..255 of the 256 x 256 crop: one crop pixel is s / 255
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
@@ -55,7 +58,7 @@ def preprocess(frame_bgr: np.ndarray, cx: float, cy: float, s: float) -> np.ndar
     """float32 [3, 256, 192] model input for the square of side *s* centred on (cx, cy)."""
     half = s / 2
     src = np.array([[cx - half, cy - half], [cx + half, cy - half], [cx, cy]], dtype=np.float32)
-    dst = np.array([[0, 0], [255, 0], [127.5, 127.5]], dtype=np.float32)
+    dst = np.array([[0, 0], [CROP_SPAN, 0], [CROP_SPAN / 2, CROP_SPAN / 2]], dtype=np.float32)
     crop = cv2.warpAffine(frame_bgr, cv2.getAffineTransform(src, dst), (256, 256), flags=cv2.INTER_LINEAR)
     rgb = (crop[..., ::-1].astype(np.float32) / 255.0 - _MEAN) / _STD
     return np.ascontiguousarray(rgb.transpose(2, 0, 1)[:, :, 32:224])
@@ -72,12 +75,16 @@ def flip_heatmaps(heatmaps: np.ndarray) -> np.ndarray:
 def cells_to_frame(px, py, cx: float, cy: float, s: float):
     """Frame pixels of heatmap positions (*px*, *py*), given in cells with the cell index at its left edge.
 
-    The window the model sees is 0.75 s wide and s high around (cx, cy); a position is placed at the centre of its
-    cell, so index ``i`` maps to ``i + 0.5``.
+    The window the model sees is 192 x 256 crop pixels of s / 255 frame pixels each, around (cx, cy); a position
+    is placed at the centre of its cell, so index ``i`` maps to ``i + 0.5``.
     """
-    window_w, window_h = 0.75 * s, s
-    return ((np.asarray(px) + 0.5) / HEATMAP_W * window_w + cx - window_w / 2,
-            (np.asarray(py) + 0.5) / HEATMAP_H * window_h + cy - window_h / 2)
+    # Cell i covers input pixels 4i..4i+3 of the window, whose first column is crop column 32; its centre in crop
+    # pixel indices (pixel centres at integers) is 32 + 4i + 1.5 horizontally and 4i + 1.5 vertically, and the
+    # crop centre 127.5 is the box centre.
+    step = s / CROP_SPAN
+    cell = INPUT_H / HEATMAP_H
+    return (cx + ((np.asarray(px) + 0.5) * cell + 32 - 0.5 - CROP_SPAN / 2) * step,
+            cy + ((np.asarray(py) + 0.5) * cell - 0.5 - CROP_SPAN / 2) * step)
 
 
 def decode(heatmaps: np.ndarray, cx: float, cy: float, s: float, refine: str = "parabolic") -> np.ndarray:
@@ -127,8 +134,7 @@ def mask_cells(inside: np.ndarray, native_w: float, native_h: float, cx: float, 
     frame of native size *native_w* x *native_h*; cells outside the frame count as off the mask.
     """
     mask_h, mask_w = inside.shape
-    xs = cx - 0.375 * s + (np.arange(HEATMAP_W) + 0.5) / HEATMAP_W * 0.75 * s
-    ys = cy - 0.5 * s + (np.arange(HEATMAP_H) + 0.5) / HEATMAP_H * s
+    xs, ys = cells_to_frame(np.arange(HEATMAP_W) + 0.0, np.arange(HEATMAP_H) + 0.0, cx, cy, s)
     gx = np.clip((xs / native_w * mask_w).astype(int), 0, mask_w - 1)
     gy = np.clip((ys / native_h * mask_h).astype(int), 0, mask_h - 1)
     cells = inside[np.ix_(gy, gx)].astype(np.float32)
@@ -171,6 +177,28 @@ class Soma77Onnx:
         return decode((both[0] + flip_heatmaps(both[1])) * 0.5, cx, cy, s)
 
 
+@dataclass
+class _Crop:
+    """One detection's crop: the item it belongs to, the square it was cut from and, until stacked, its input."""
+
+    index: int                       # position of its (frame, detections) item in the batch
+    det: PersonDetection
+    frame_shape: tuple[int, ...]     # (height, width, channels) of the frame, for the mask gate
+    image: np.ndarray | None         # float32 [3, 256, 192] model input; None once stacked into the call inputs
+    cx: float                        # crop square centre and side, frame pixels (crop_square)
+    cy: float
+    s: float
+
+
+@dataclass
+class _Prepared:
+    """A batch ready for the model: its crops, and the stacked input of each model call."""
+
+    n_items: int
+    jobs: list[_Crop]
+    inputs: list[np.ndarray] = field(default_factory=list)   # per call [crops (x2 with flips), 3, 256, 192]
+
+
 class Soma77WeightsMissing(RuntimeError):
     """The GEM-X weights are not on this machine, or their licences have not been accepted."""
 
@@ -180,9 +208,14 @@ class Soma77Estimator:
     """SOMA-77 as a pose estimator of the detection loop: batched, with the options the spike validated.
 
     The options (``options()``, recorded in ``detection_runs.config_json``): the flip test, the crop enlargement,
-    the sub-cell refinement, decoding at cell centres, and the mask gate, which multiplies a person's heatmaps by
-    the person's mask (``PersonDetection.mask``) when the box source provides one. *batch_crops* counts the
-    crops of one model call including the flipped copies (16 is the measured 12 ms per crop).
+    the sub-cell refinement, decoding at cell centres, the mask gate, which multiplies a person's heatmaps by
+    the person's mask (``PersonDetection.mask``) when the box source provides one, and the precision the model ran
+    at. *batch_crops* counts the crops of one model call including the flipped copies (16 is the measured 12 ms per
+    crop at FP32).
+
+    *precision* ``"fp16"`` runs an FP16 copy of the model (``model_weights.soma77_fp16_path``), about twice as fast
+    on the GPU; it falls back to ``"fp32"`` when the copy cannot be made or the GPU is not used, and ``options()``
+    records the precision that ran.
     """
 
     name = "soma77-vitpose-h"
@@ -202,21 +235,38 @@ class Soma77Estimator:
         batch_crops: int = 16,
         candidates: CandidateOptions | None = None,
         onnx: Soma77Onnx | None = None,
+        precision: str = "fp16",
     ) -> None:
+        if precision not in ("fp16", "fp32"):
+            raise ValueError(f"unknown precision {precision!r}")
         self.candidates = candidates
         self.flip_test, self.enlarge, self.refine = flip_test, enlarge, refine
         self.mask_gate, self.mask_gate_floor, self.batch_crops = mask_gate, mask_gate_floor, batch_crops
         if onnx is None:
-            from posetrak.detection.model_weights import soma77_model_path
+            from posetrak.detection.model_weights import soma77_fp16_path, soma77_model_path
 
             path = Path(model_path) if model_path else soma77_model_path()
             if path is None:
                 raise Soma77WeightsMissing("The SOMA-77 weights are not downloaded or their licences not accepted.")
             providers = ("CPUExecutionProvider",) if device == "cpu" else None
-            onnx = Soma77Onnx(path, providers)
-            self._model_file = path.name
+            fp16 = soma77_fp16_path(path) if precision == "fp16" and device != "cpu" else None
+            try:
+                onnx = Soma77Onnx(fp16, providers) if fp16 else None
+            except Exception:  # noqa: BLE001 - a copy ONNX Runtime refuses leaves the FP32 model usable
+                logging.getLogger(__name__).warning("The FP16 SOMA-77 model %s did not load; running FP32", fp16,
+                                                    exc_info=True)
+                onnx = fp16 = None
+            if onnx is not None and "CUDAExecutionProvider" not in onnx.session.get_providers():
+                onnx = fp16 = None                               # FP16 is slow on the CPU
+            if onnx is None:
+                onnx = Soma77Onnx(path, providers)
+            self.precision = "fp16" if fp16 else "fp32"
+            self._model_file = (fp16 or path).name
         else:
+            self.precision = precision
             self._model_file = "injected"
+        if self.precision == "fp16":
+            self.version = "gem-x onnx fp16"
         session = getattr(onnx, "session", None)
         self.device = "cuda" if session is not None and "CUDAExecutionProvider" in session.get_providers() else "cpu"
         self._onnx = onnx
@@ -225,35 +275,61 @@ class Soma77Estimator:
         return self.estimate_batch([(frame, detections)])[0]
 
     def estimate_batch(self, items: Sequence[tuple[np.ndarray, list[PersonDetection]]]) -> list[list[PoseResult]]:
-        jobs = []                                   # (item index, detection, frame, input, cx, cy, s)
+        prepared = self.prepare_batch(items)
+        return self.finish_batch(prepared, self.infer_batch(prepared))
+
+    # The three steps of estimate_batch, which the detection loop runs on separate threads: the CPU work of one
+    # batch (prepare_batch, finish_batch) overlaps the model call of another (infer_batch).
+
+    def prepare_batch(self, items: Sequence[tuple[np.ndarray, list[PersonDetection]]]) -> _Prepared:
+        """The model inputs of every detection of every ``(frame, detections)`` item (CPU)."""
+        jobs = []
         for index, (frame, detections) in enumerate(items):
             for det in detections:
                 cx, cy, s = crop_square(det.bbox, self.enlarge)
                 with st.stage("crop_preprocess"):
-                    jobs.append((index, det, frame, preprocess(frame, cx, cy, s), cx, cy, s))
-        results: list[list[PoseResult]] = [[] for _ in items]
+                    image = preprocess(frame, cx, cy, s)
+                jobs.append(_Crop(index, det, frame.shape, image, cx, cy, s))
         per_call = max(1, self.batch_crops // (2 if self.flip_test else 1))
-        for lo in range(0, len(jobs), per_call):
-            chunk = jobs[lo:lo + per_call]
-            inputs = [x for job in chunk for x in ((job[3], job[3][:, :, ::-1]) if self.flip_test else (job[3],))]
+        with st.stage("crop_preprocess"):
+            inputs = [np.stack([x for job in jobs[lo:lo + per_call]
+                                for x in ((job.image, job.image[:, :, ::-1]) if self.flip_test else (job.image,))])
+                      for lo in range(0, len(jobs), per_call)]
+        for job in jobs:
+            job.image = None                        # the stacked inputs hold the crops now
+        return _Prepared(len(items), jobs, inputs)
+
+    def infer_batch(self, prepared: _Prepared) -> list[np.ndarray]:
+        """The heatmaps of every model call of *prepared* (GPU): [crops of the call (x2 with flips), 77, 64, 48]."""
+        out = []
+        for batch in prepared.inputs:
             with st.stage("inference"):
-                maps = self._onnx.heatmaps(np.stack(inputs))
-            for i, (index, det, frame, _, cx, cy, s) in enumerate(chunk):
-                with st.stage("heatmap_decode"):
-                    heat = (maps[2 * i] + flip_heatmaps(maps[2 * i + 1])) * 0.5 if self.flip_test else maps[i]
-                found = None
-                if self.candidates is not None:
-                    # The maxima come from the heatmap before the mask gate: the gate would remove exactly the
-                    # off-person alternatives the tracker may need to choose among.
-                    with st.stage("candidates"):
-                        found = extract_candidates(heat, self.candidates, lambda fx, fy: cells_to_frame(fx, fy, cx, cy, s))
-                if self.mask_gate and det.mask is not None:
-                    with st.stage("mask_gate"):
-                        cells = mask_cells(det.mask, frame.shape[1], frame.shape[0], cx, cy, s)
-                        heat = gate_heatmaps(heat, cells, self.mask_gate_floor)
-                with st.stage("heatmap_decode"):
-                    kp = decode(heat, cx, cy, s, self.refine)
-                results[index].append(PoseResult(det.track_id, kp, noise_scale=0.75 * s / INPUT_W, candidates=found))
+                out.append(self._onnx.heatmaps(batch))
+        return out
+
+    def finish_batch(self, prepared: _Prepared, maps: list[np.ndarray]) -> list[list[PoseResult]]:
+        """The poses of the items of *prepared* from the heatmaps of its model calls (CPU)."""
+        results: list[list[PoseResult]] = [[] for _ in range(prepared.n_items)]
+        per_call = max(1, self.batch_crops // (2 if self.flip_test else 1))
+        for n, job in enumerate(prepared.jobs):
+            call, i = divmod(n, per_call)
+            cx, cy, s, det = job.cx, job.cy, job.s, job.det
+            with st.stage("heatmap_decode"):
+                call_maps = maps[call]
+                heat = (call_maps[2 * i] + flip_heatmaps(call_maps[2 * i + 1])) * 0.5 if self.flip_test else call_maps[i]
+            found = None
+            if self.candidates is not None:
+                # The maxima come from the heatmap before the mask gate: the gate would remove exactly the
+                # off-person alternatives the tracker may need to choose among.
+                with st.stage("candidates"):
+                    found = extract_candidates(heat, self.candidates, lambda fx, fy: cells_to_frame(fx, fy, cx, cy, s))
+            if self.mask_gate and det.mask is not None:
+                with st.stage("mask_gate"):
+                    cells = mask_cells(det.mask, job.frame_shape[1], job.frame_shape[0], cx, cy, s)
+                    heat = gate_heatmaps(heat, cells, self.mask_gate_floor)
+            with st.stage("heatmap_decode"):
+                kp = decode(heat, cx, cy, s, self.refine)
+            results[job.index].append(PoseResult(det.track_id, kp, noise_scale=0.75 * s / INPUT_W, candidates=found))
         return results
 
     def options(self) -> dict:
@@ -261,4 +337,5 @@ class Soma77Estimator:
             "model": self.name, "model_file": self._model_file, "flip_test": self.flip_test,
             "box_enlarge": self.enlarge, "refine": self.refine, "decoding": "cell-centre",
             "mask_gate": self.mask_gate, "mask_gate_floor": self.mask_gate_floor, "batch_crops": self.batch_crops,
+            "precision": self.precision,
         }

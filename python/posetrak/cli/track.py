@@ -8,8 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import click
@@ -22,24 +21,29 @@ from posetrak.db.manage_config import (
     run_anchor_config,
     resolve_sequence_default_tracker_config,
 )
-from posetrak.db.manage_subject import subject_id_for_sequence
 from posetrak.db.wand_candidates import unknown_up_warning
 from posetrak.export.bvh import export_bvh
 from posetrak.export.gltf import export_gltf
 from posetrak.export.usd import export_usd
 from posetrak.markers.placements import load_set
-from posetrak.markers.ranges import RunClock, followed_proposals, load_ranges, resolve_proposal_set
-from posetrak.markers.review import tracklet_rules
-from posetrak.markers.scores import rules_reaching
 from posetrak.skeleton.binding import missing_pose_model_message, missing_pose_models
 from posetrak.tracker.runner import (
-    DotInputs,
     MultiPersonResult,
     PersonRunSpec,
     TrackerResult,
     default_binary_path,
     run_multi_person_tracker,
     run_tracker,
+)
+from posetrak.tracker.subjects import (
+    DotChoice,
+    StrictMask,
+    apply_strict_mask,
+    independence_warnings,
+    joint_problem,
+    pin_segmentation,
+    placement_skeleton,
+    subject_spec,
 )
 
 
@@ -271,7 +275,7 @@ def _apply_assignment_options(
     config_id: str,
     *,
     candidates: bool | None,
-    strict_mask: bool,
+    strict_mask: bool | None,
     mask_min_fraction: float | None,
     mask_window: int | None,
     multi_view_agreement: bool,
@@ -297,14 +301,8 @@ def _apply_assignment_options(
     if kp_tracklet_multiplier is not None:
         changes["kp_candidate_tracklet_multiplier"] = kp_tracklet_multiplier
     changes.update(choice or {})
-    if strict_mask:
-        changes["dot_seg_mask_enabled"] = 1
-        changes["dot_seg_mask_min_tracklet_fraction"] = (
-            mask_min_fraction if mask_min_fraction is not None else row["dot_seg_mask_min_tracklet_fraction"] or 0.5)
-        if mask_window is not None:
-            changes["dot_seg_mask_tracklet_window"] = mask_window
-        if mask_tracklet_share is not None:
-            changes["dot_seg_mask_tracklet_share"] = mask_tracklet_share
+    apply_strict_mask(conn, config_id, StrictMask(mask_min_fraction, mask_window, mask_tracklet_share)
+                      if strict_mask else None, off=strict_mask is False)
     if multi_view_agreement:
         changes["dot_cross_view_corroboration_px"] = (
             agreement_px if agreement_px is not None else row["dot_cross_view_corroboration_px"] or 12.0)
@@ -315,92 +313,6 @@ def _apply_assignment_options(
             conn.execute(
                 f"UPDATE tracker_configs SET {', '.join(f'{c} = ?' for c in changes)} WHERE id = ?",
                 (*changes.values(), config_id))
-
-
-def _placement_skeleton(conn: sqlite3.Connection, set_id: str, sequence_id: str, person_id: int) -> str:
-    """The skeleton composed from a placement set, for a run on a sequence."""
-    head, _ = load_set(conn, set_id)
-    if head.skeleton_id is None:
-        raise ValueError(f"Placement set '{head.name}' has no usable slot, so no skeleton.")
-    subject = subject_id_for_sequence(conn, sequence_id, person_id)
-    if subject is not None and subject != head.subject_id:
-        raise ValueError(f"Placement set '{head.name}' is of another subject than the sequence tracks.")
-    return head.skeleton_id
-
-
-def _dot_inputs(conn: sqlite3.Connection, detection_run: str | None, edits_trial: str | None,
-                proposals: bool, proposal_sets: tuple[str, ...], subject_id: str | None = None) -> DotInputs:
-    """The dot rules the ``track run`` options ask for, reported to stderr."""
-    if edits_trial is None and not proposals and not proposal_sets:
-        return DotInputs()
-    run = None if detection_run is None else resolve_id_prefix(conn, "detection_runs", detection_run)
-    sets = []
-    for prefix in proposal_sets:
-        found, of_run = resolve_proposal_set(conn, prefix)
-        if run is not None and of_run != run:
-            raise ValueError(f"Proposal set {found} is of detection run {of_run}, not {run}.")
-        run = of_run
-        sets.append(found)
-    if run is None:
-        raise ValueError("--dot-edits-trial and --dot-proposals need --dot-detection-run.")
-    trial = None if edits_trial is None else resolve_id_prefix(conn, "trials", edits_trial)
-    followed = []
-    if proposals or sets:
-        of_trial = trial or conn.execute("SELECT trial_id FROM detection_runs WHERE id=?", (run,)).fetchone()[0]
-        followed = followed_proposals(conn, run, of_trial, sets or None)
-    rules = tracklet_rules(conn, trial, run, followed, subject_id)
-    click.echo(f"Tracklet decisions: {len(rules)} rules of detection run {run}", err=True)
-    for set_id, n in Counter(r.proposal_set for r in rules if r.origin == "proposal").items():
-        click.echo(f"  {n} from proposal set {set_id}", err=True)
-    if edits := [r for r in rules if r.origin == "edit"]:
-        click.echo(f"  {len(edits)} from the decisions of trial {trial}", err=True)
-        clock = RunClock(conn, run)
-        for r in load_ranges(conn, trial, run):
-            if r.role == "score" and (n := len(rules_reaching(conn, clock, run, edits, r.time_start_s, r.time_end_s))):
-                click.echo(f"Warning: {n} decisions reach into score range '{r.name}': the run's score there"
-                           " will not be independent.", err=True)
-    return DotInputs(run, trial, tuple(rules))
-
-
-def _pin_segmentation(conn: sqlite3.Connection, seg_run_id: str, revision: int | None,
-                      sync_config_ids: list[str | None]) -> int:
-    """The mask revision a run reads: *revision*, else the newest saved one, fixed at the start so that
-    a save made in the segmentation panel meanwhile does not change what the run reads. Fails for a
-    segmentation whose frames are numbered unlike one of the run's timing configs."""
-    from posetrak.db.seg_revisions import identity_refusal, newest_closed_revision, timing_identity
-
-    for config_id in sync_config_ids:
-        if refusal := identity_refusal(conn, seg_run_id, timing_identity(conn, config_id)):
-            fail(refusal)
-    newest = newest_closed_revision(conn, seg_run_id)
-    if newest is None:
-        fail(f"Segmentation {seg_run_id} has no saved mask revision.")
-    if revision is None:
-        return newest
-    if not 0 <= revision <= newest:
-        # An open revision is above every saved one; reading it would see an unsaved edit.
-        fail(f"--seg-revision {revision}: the saved revisions of {seg_run_id} go up to {newest}.")
-    return revision
-
-
-def _dot_source_problem(conn: sqlite3.Connection, subjects: list["ResolvedPerson"], rules_run: str | None) -> str | None:
-    """Why the subjects' dots cannot be assigned jointly: the sequences hold a camera's dots from
-    different detection runs, so one dot would be two candidates; or not from the run the rules name."""
-    held: dict[str, tuple[str, str]] = {}              # camera -> (detection run, subject)
-    for s in subjects:
-        for camera, run in conn.execute(
-                "SELECT DISTINCT o.camera_instance_id, COALESCE(o.detection_run_id, q.detection_run_id)"
-                " FROM pose_observations o JOIN pose_observation_sequences q ON q.id = o.sequence_id"
-                " WHERE o.sequence_id = ? AND o.source = 'dots'", (s.sequence_id,)):
-            other_run, other = held.setdefault(camera, (run, s.name))
-            if other_run != run:
-                return (f"{other} and {s.name} hold dots of camera {camera} from different detection runs"
-                        f" ({other_run}, {run}), so one dot would be a candidate twice. Give each subject a"
-                        " sequence with the dots of one run (--sequence NAME=ID).")
-            if rules_run is not None and run != rules_run:
-                return (f"{s.name} holds the dots of detection run {run}, but the tracklet decisions are of"
-                        f" {rules_run}: their tracklet numbers mean other dots.")
-    return None
 
 
 def _by_subject(items: tuple[str, ...], option: str, names: list[str]) -> dict[str, str]:
@@ -464,7 +376,7 @@ def _by_subject(items: tuple[str, ...], option: str, names: list[str]) -> dict[s
 @click.option("--kp-mask-classes", "kp_mask_classes", default=None, help="With --kp-mask-weight: comma-separated keypoint classes the term applies to (body, hands, feet). Default: the base config's, else body.")
 @click.option("--kp-choice-model", "kp_choice_model", default=None, type=click.Path(exists=True, dir_okay=False), help="With --kp-choice window: use this choice model file (neighbour limits and keypoint classes, see posetrak.detection.kp_choice_model) instead of the pose model's shipped table.")
 @click.option("--kp-choice-dump", "kp_choice_dump", default=None, type=click.Path(), help="Diagnostics: write every keypoint candidate of the windowed choice, with its consensus flag and whether it was picked, to this CSV file.")
-@click.option("--strict-mask", "strict_mask", is_flag=True, default=False, help="Use a candidate or dot only if its tracklet lies on the tracked subject's own mask for enough of the recent steps (needs --seg-run).")
+@click.option("--strict-mask/--no-strict-mask", "strict_mask", default=None, help="Use a candidate or dot only if its tracklet lies on the tracked subject's own mask for enough of the recent steps (needs --seg-run); --no-strict-mask turns off a base config's. Default: the base config's setting.")
 @click.option("--mask-min-fraction", "mask_min_fraction", default=None, type=float, help="With --strict-mask: smallest share of recent steps a tracklet must lie on the subject's mask. Default: the base config's, else 0.5.")
 @click.option("--mask-window", "mask_window", default=None, type=int, help="With --strict-mask: number of recent steps the share is taken over. Default: the base config's, else 60.")
 @click.option("--mask-tracklet-share", "mask_tracklet_share", default=None, type=click.FloatRange(0, 1), help="With --strict-mask: judge each tracklet once, over the whole run, instead of frame by frame: it is on the mask when at least this share of its frames that have a mask lie on it (within the mask margin), and the whole tracklet is then used or not. For a thin prop whose mask is right in only some frames; about 0.33. Default: the base config's, else 0 (frame by frame).")
@@ -528,7 +440,7 @@ def cmd_run(
     kp_strict_classes: str | None,
     kp_switch_penalty: float | None,
     kp_jump_box: float | None,
-    strict_mask: bool,
+    strict_mask: bool | None,
     mask_min_fraction: float | None,
     mask_window: int | None,
     mask_tracklet_share: float | None,
@@ -583,7 +495,7 @@ def cmd_run(
             skeleton_id = resolve_id_prefix(conn, "skeletons", skeleton)
         else:
             placement_set_id = resolve_id_prefix(conn, "marker_placement_sets", placement_set)
-            skeleton_id = _placement_skeleton(conn, placement_set_id, sequence_id, person_id)
+            skeleton_id = placement_skeleton(conn, placement_set_id, sequence_id, person_id)
     except ValueError as exc:
         fail(str(exc))
 
@@ -685,32 +597,27 @@ def cmd_run(
         out_path = Path(session_path).parent / "posetrak_results" / capture_label / skel_name / "tracking"
 
     seg_run_id: str | None = None
-    if seg_run is not None:
-        try:
-            seg_run_id = resolve_id_prefix(conn, "seg_quality_runs", seg_run)
-        except ValueError as exc:
-            fail(str(exc))
-        seg_revision = _pin_segmentation(conn, seg_run_id, seg_revision, [run_sync_config_id])
-        if seg_label is None:
-            from posetrak.db.manage_subject import seg_mask_label_for_sequence
-
-            seg_label = seg_mask_label_for_sequence(conn, seg_run_id, sequence_id, person_id)
-            if seg_label is None:
-                fail(
-                    "The tracked subject has no mask label in segmentation "
-                    f"{seg_run_id}; pass --seg-label, or map the label to the subject "
-                    "in the segmentation panel."
-                )
-        click.echo(f"Segmentation: {seg_run_id} (label {seg_label}, revision {seg_revision})", err=True)
-    elif seg_label is not None or seg_revision is not None:
+    if seg_run is None and (seg_label is not None or seg_revision is not None):
         fail("--seg-label and --seg-revision need --seg-run.")
-
+    notes: list[str] = []
     try:
-        dot = _dot_inputs(conn, dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets,
-                          subject_id_for_sequence(conn, sequence_id, person_id))
+        if seg_run is not None:
+            seg_run_id = resolve_id_prefix(conn, "seg_quality_runs", seg_run)
+            seg_revision = pin_segmentation(conn, seg_run_id, seg_revision, [run_sync_config_id])
+        spec = subject_spec(
+            conn, sequence_id, skeleton_id, config_id,
+            DotChoice(dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets),
+            placement_set=placement_set_id, seg_run_id=seg_run_id, seg_label=seg_label, person_id=person_id,
+            notes=notes)
+        notes += [f"Warning: {w}" for w in independence_warnings(conn, spec.dot, timing.start_s, timing.end_s)]
     except ValueError as exc:
         fail(str(exc))
-    dot = replace(dot, placement_set_id=placement_set_id)
+    if problem := joint_problem(conn, [("The tracked subject", spec)], seg_run_id):
+        fail(problem)
+    if seg_run_id is not None:
+        notes.insert(0, f"Segmentation: {seg_run_id} (label {spec.seg_mask_label}, revision {seg_revision})")
+    for line in notes:
+        click.echo(line, err=True)
 
     out_path.mkdir(parents=True, exist_ok=True)
     choice_model_path: Path | None = None
@@ -750,9 +657,9 @@ def cmd_run(
         end_time=timing.end_s,
         smooth=not no_smooth,
         seg_run_id=seg_run_id,
-        seg_mask_label=seg_label,
+        seg_mask_label=spec.seg_mask_label,
         seg_revision=seg_revision,
-        dot=dot,
+        dot=spec.dot,
         kp_choice_model_path=choice_model_path,
         kp_confidence_scale=kp_confidence_scale,
         kp_choice_dump_path=Path(kp_choice_dump) if kp_choice_dump else None,
@@ -988,6 +895,10 @@ def _anchor_text(mm: float | None) -> str:
 @click.option("--dot-edits-trial", "dot_edits_trial", default=None, help="Trial whose dot-assignment review decisions the tracker follows, each subject its own and the others' as not its dots.")
 @click.option("--dot-proposals", "dot_proposals", is_flag=True, default=False, help="Also use the automatic dot-to-slot proposals, as in 'track run'.")
 @click.option("--proposal-set", "proposal_sets", multiple=True, help="Use the proposals of this set instead, as in 'track run'. Repeatable.")
+@click.option("--strict-mask/--no-strict-mask", "strict_mask", default=None, help="Use a candidate or dot only if its tracklet lies on the tracked subject's own mask for enough of the recent steps (needs --seg-run); --no-strict-mask turns off a base config's. Default: the base config's setting.")
+@click.option("--mask-min-fraction", "mask_min_fraction", default=None, type=float, help="With --strict-mask: smallest share of recent steps a tracklet must lie on the subject's mask. Default: the base config's, else 0.5.")
+@click.option("--mask-window", "mask_window", default=None, type=int, help="With --strict-mask: number of recent steps the share is taken over. Default: the base config's, else 60.")
+@click.option("--mask-tracklet-share", "mask_tracklet_share", default=None, type=click.FloatRange(0, 1), help="With --strict-mask: judge each tracklet once, over the whole run, instead of frame by frame: it is on the mask when at least this share of its frames that have a mask lie on it (within the mask margin), and the whole tracklet is then used or not. For a thin prop whose mask is right in only some frames; about 0.33. Default: the base config's, else 0 (frame by frame).")
 @click.option("--explain", "explain", default=None, metavar="TOPICS", callback=explain_option, help="Record the tables that explain the run's decisions, as a comma list of topics (all = every topic; default none, the tables are large). Topics: dots = what the dot assignment did with each dot candidate (tracking_dot_outcomes).")
 @click.option("--trace-steps", "trace_steps", nargs=2, type=int, default=None, metavar="FIRST LAST", help="Record the dot-assignment decision trace of tracker steps FIRST..LAST, each subject's slots with its own run.")
 @click.option("--cross-subject-anchors/--no-cross-subject-anchors", "anchors", default=None, help="Couple the subjects through anchors between their markers (the config's cross-person distance). Default: the config's own setting, but off when a subject is an object. The run's config records the effective setting.")
@@ -1013,6 +924,10 @@ def cmd_run_persons(
     dot_edits_trial: str | None,
     dot_proposals: bool,
     proposal_sets: tuple[str, ...],
+    strict_mask: bool | None,
+    mask_min_fraction: float | None,
+    mask_window: int | None,
+    mask_tracklet_share: float | None,
     trace_steps: tuple[int, int] | None,
     explain: str | None,
     anchors: bool | None,
@@ -1086,7 +1001,7 @@ def cmd_run_persons(
         resolved += resolve_trial_objects(conn, trial_id, object_specs, chosen)
         for r in resolved:
             if r.name in set_ids:
-                r.skeleton_id = _placement_skeleton(conn, set_ids[r.name], r.sequence_id, 0)
+                r.skeleton_id = placement_skeleton(conn, set_ids[r.name], r.sequence_id, 0)
                 yaml = conn.execute("SELECT yaml_content FROM skeletons WHERE id = ?", (r.skeleton_id,)).fetchone()[0]
                 if models := missing_pose_models(conn, r.sequence_id, yaml):
                     raise ValueError(f"{r.name!r}: {missing_pose_model_message(models)}")
@@ -1107,6 +1022,14 @@ def cmd_run_persons(
     config_id, anchor_mm = run_anchor_config(conn, config_id, has_object=bool(object_specs), switch=anchors)
     if explain is not None:
         config_id = edit_config(conn, config_id, explain=explain)
+    if strict_mask is not None:
+        if strict_mask and seg_run is None:
+            fail("--strict-mask needs --seg-run: the masks of the segmentation to hold the tracklets against.")
+        config_id = edit_config(conn, config_id)
+        apply_strict_mask(conn, config_id, StrictMask(mask_min_fraction, mask_window, mask_tracklet_share)
+                          if strict_mask else None, off=not strict_mask)
+    elif mask_min_fraction is not None or mask_window is not None or mask_tracklet_share is not None:
+        fail("--mask-min-fraction, --mask-window and --mask-tracklet-share need --strict-mask.")
     conn.commit()
 
     from posetrak.db.trial_sync import trial_effective_config
@@ -1166,42 +1089,33 @@ def cmd_run_persons(
                           (r.sequence_id,)).fetchone()[0] for r in resolved]
 
     seg_run_id: str | None = None
-    mask_labels: dict[str, int] = {}
-    if seg_run is not None:
-        from posetrak.db.manage_subject import seg_mask_label_for_sequence
-
-        try:
-            seg_run_id = resolve_id_prefix(conn, "seg_quality_runs", seg_run)
-        except ValueError as exc:
-            fail(str(exc))
-        seg_revision = _pin_segmentation(conn, seg_run_id, seg_revision,
-                                         [run_sync_config_id] if run_sync_config_id else built)
-        for r in resolved:
-            label = (int(labels[r.name]) if r.name in labels
-                     else seg_mask_label_for_sequence(conn, seg_run_id, r.sequence_id, 0))
-            if label:
-                mask_labels[r.name] = label
-            click.echo(f"Segmentation {seg_run_id} revision {seg_revision}, {r.name}: "
-                       + (f"label {label}" if label else "no mask"), err=True)
-        if not mask_labels:
-            fail(f"No subject of the run has a mask label in segmentation {seg_run_id}; map one in the"
-                 " segmentation panel or pass --seg-label NAME=LABEL.")
-
-    dots: dict[str, DotInputs] = {}
+    choice = DotChoice(dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets)
+    person_specs: list[PersonRunSpec] = []
     try:
-        for r in resolved:
-            subject_id = subject_id_for_sequence(conn, r.sequence_id, 0)
-            if dot_edits_trial or dot_proposals or proposal_sets:
-                if subject_id is None:
-                    fail(f"{r.name!r}: its sequence names no subject, so its slots cannot be told from the others'.")
-                click.echo(f"{r.name}:", err=True)
-            dots[r.name] = replace(
-                _dot_inputs(conn, dot_detection_run, dot_edits_trial, dot_proposals, proposal_sets, subject_id),
-                placement_set_id=set_ids.get(r.name))
+        if seg_run is not None:
+            seg_run_id = resolve_id_prefix(conn, "seg_quality_runs", seg_run)
+            seg_revision = pin_segmentation(conn, seg_run_id, seg_revision,
+                                            [run_sync_config_id] if run_sync_config_id else built)
     except ValueError as exc:
         fail(str(exc))
-    rules_run = next((d.detection_run_id for d in dots.values() if d.rules), None)
-    if problem := _dot_source_problem(conn, resolved, rules_run):
+    for r in resolved:
+        notes: list[str] = []
+        try:
+            spec = subject_spec(conn, r.sequence_id, r.skeleton_id, config_id, choice,
+                                placement_set=set_ids.get(r.name), seg_run_id=seg_run_id,
+                                seg_label=int(labels[r.name]) if r.name in labels else None,
+                                seed=r.seed_position, notes=notes)
+            notes += [f"Warning: {w}" for w in independence_warnings(conn, spec.dot, range_start, range_end)]
+        except ValueError as exc:
+            fail(f"{r.name!r}: {exc}")
+        if seg_run_id is not None:
+            label = spec.seg_mask_label
+            notes.insert(0, f"Segmentation {seg_run_id} revision {seg_revision}: "
+                         + (f"label {label}" if label else "no mask"))
+        for line in [f"{r.name}:", *notes] if notes else []:
+            click.echo(line, err=True)
+        person_specs.append(spec)
+    if problem := joint_problem(conn, list(zip(names, person_specs)), seg_run_id):
         fail(problem)
     out_path.mkdir(parents=True, exist_ok=True)
     conn.close()
@@ -1212,12 +1126,6 @@ def cmd_run_persons(
             f"Tracker binary not found: {binary_path}\n"
             "Build with: meson setup optbuild --buildtype=release && meson compile -C optbuild"
         )
-
-    person_specs = [
-        PersonRunSpec(r.sequence_id, r.skeleton_id, config_id, 0, r.seed_position,
-                      mask_labels.get(r.name), dots[r.name])
-        for r in resolved
-    ]
 
     click.echo(f"Trial:      {trial_id}", err=True)
     for r in resolved:

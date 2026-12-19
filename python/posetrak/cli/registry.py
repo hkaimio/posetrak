@@ -32,7 +32,7 @@ from posetrak.db.db import (
 from posetrak.db.import_calib_toml import import_calib_toml
 from posetrak.db.import_calib_h5 import import_calib_h5
 
-from posetrak.calibration.session_cameras import _resolve_intrinsics
+from posetrak.db.intrinsics import resolve_intrinsics
 from posetrak.cli._output import abbrev_id, print_record, print_table
 
 
@@ -837,7 +837,7 @@ def calib_show(obj: dict, calibration_id: str) -> None:
         raise click.ClickException(f"Prefix {calibration_id!r} matches {len(rows)} calibrations; give more of the id.")
 
     row = rows[0]
-    decoded = _resolve_intrinsics(row)
+    decoded = resolve_intrinsics(row)
     coefficients = [float(v) for v in decoded["dist"].ravel()]
     names = (_FISHEYE_NAMES if decoded["fisheye"] else _RADTAN_NAMES)[: len(coefficients)]
     record = {

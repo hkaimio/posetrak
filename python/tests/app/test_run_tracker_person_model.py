@@ -374,9 +374,20 @@ def test_person_default_skeleton_is_preselected_and_named(qapp, session_db) -> N
     assert w._run_btn.isEnabled()
 
 
-@pytest.mark.parametrize("subject_recorded", [True, False])
-def test_newest_tracking_run_wins_over_the_default(qapp, session_db, subject_recorded) -> None:
+def test_the_default_wins_over_the_last_run_and_the_difference_is_said(qapp, session_db) -> None:
     person_id = _alice(session_db, "skel-f")
+    _make_tracking_run(session_db, "new", "seq1", "skel-m", "2026-02-02T12:00:00Z", person_id)
+    w = _widget(session_db)
+
+    assert w._people_table.cellWidget(0, 2).currentData() == "skel-f"
+    note = w._skeleton_source_label.text()
+    assert note.startswith("Alice: the person's default skeleton; the last tracking run, 2026-02-02 ")
+    assert "\n" not in note
+
+
+@pytest.mark.parametrize("subject_recorded", [True, False])
+def test_newest_tracking_run_is_used_without_a_default(qapp, session_db, subject_recorded) -> None:
+    person_id = _alice(session_db)
     subject = person_id if subject_recorded else None
     _make_tracking_run(session_db, "new", "seq1", "skel-m", "2026-02-02T12:00:00Z", subject)
     _make_tracking_run(session_db, "old", "seq1", "skel-f", "2026-01-02T12:00:00Z", subject)

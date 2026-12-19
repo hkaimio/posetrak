@@ -309,6 +309,11 @@ BASELINE_CONFIG_VALUES: dict[str, object] = {
     "soft_limit_margin_rad": 0.1222,
     "soft_limit_noise_std": 0.03,
     "edited_kp_noise_std": 28.178,
+    # A person's reflective dots are measured to a few pixels (leave-one-camera-out rms 5-7 px on
+    # refined cameras), far tighter than the general 25 px that keypoints are tuned around. With
+    # 25 px the keypoints pull the body about 2 cm off the dots; 7 px brings it closest to them
+    # without the jitter that 4 px adds.
+    "person_dot_noise_std": 7.0,
     "cross_person_max_world_mm": 400.0,
     "cross_person_min_confidence": 0.5,
     "cross_person_max_n": 30,

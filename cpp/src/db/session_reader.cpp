@@ -583,7 +583,8 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
         "       person_dot_noise_std, person_dot_gate_mahalanobis, person_dot_outlier_threshold,"
         "       object_dot_noise_std, object_dot_gate_mahalanobis, object_dot_outlier_threshold,"
         "       object_corner_noise_std, object_corner_outlier_threshold,"
-        "       hand_wrist_min_confidence, dot_seg_mask_tracklet_share, smoother_limits, explain"
+        "       hand_wrist_min_confidence, dot_seg_mask_tracklet_share, smoother_limits, explain,"
+        "       keypoint_noise_model"
         " FROM tracker_configs WHERE id = ?");
     sqlite3_bind_text(stmt.ptr, 1, config_id.c_str(), -1, SQLITE_STATIC);
 
@@ -924,6 +925,16 @@ DbTrackerConfig SessionReader::load_tracker_config(std::string const& config_id)
             out.tracker.explain = reinterpret_cast<char const*>(sqlite3_column_text(stmt.ptr, col));
         ++col;
         (void)ExplainTopics::parse(out.tracker.explain);  // refuse an unknown topic before tracking
+        if (sqlite3_column_type(stmt.ptr, col) != SQLITE_NULL) {
+            try {
+                out.tracker.keypoint_noise_model = KeypointNoiseModel::parse(
+                    reinterpret_cast<char const*>(sqlite3_column_text(stmt.ptr, col)));
+            } catch (std::invalid_argument const& e) {
+                throw std::runtime_error(std::string("tracker_configs.keypoint_noise_model: ") +
+                                         e.what());
+            }
+        }
+        ++col;
     }
 
     // active_joint_groups: stored as a JSON string array, e.g. ["main"]; NULL or [] tracks the
@@ -1399,7 +1410,8 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     auto const& [min_confidence, use_relative_obs, relative_min_conf, pose_noise_std,
                  cross_pair_max_px, cross_pair_max_n, edited_kp_noise_std,
                  confidence_threshold_marker_names, confidence_threshold_override,
-                 hand_wrist_min_confidence, row_overrides] = options;
+                 hand_wrist_min_confidence, row_overrides, keypoint_noise, calib_noise_std] =
+        options;
     if (query.source != ObservationSource::Labelled && query.source != ObservationSource::Body)
         throw std::invalid_argument("Invalid source or person selection for this reader");
     int const person_id = resolve_observation_person(query);
@@ -1424,6 +1436,29 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
             coco_to_marker_idx[markers[i].coco_id.value()] = static_cast<int>(i);
         }
     }
+
+    // Step 2.0: Each marker's entry in the keypoint noise table, by its landmark.
+    std::vector<KeypointNoiseModel::Keypoint const*> marker_noise(markers.size(), nullptr);
+    if (keypoint_noise != nullptr)
+        for (size_t i = 0; i < markers.size(); ++i)
+            marker_noise[i] = keypoint_noise->find(markers[i].landmark);
+    // Position noise of an observation built below, as Observation::measurement_noise_std()
+    // will give it; for the pair differences of table keypoints.
+    auto const position_sigma = [&](Observation const& o) {
+        return o.measurement_noise_std(pose_noise_std, calib_noise_std);
+    };
+    auto const uses_table = [&](Observation const& o) {
+        return marker_noise[static_cast<size_t>(o.marker_id)] != nullptr && !o.force_inlier;
+    };
+    // Noise of a pair difference: the default formula unless a table keypoint takes part.
+    auto const pair_noise_override = [&](Observation const& a, Observation const& b) {
+        double const conf = std::min(a.confidence, b.confidence);
+        if (!uses_table(a) && !uses_table(b))
+            return pose_noise_std * std::sqrt(2.0) * a.crop_scale;
+        return pair_diff_sigma_px(position_sigma(a), position_sigma(b), a.crop_scale,
+                                  pose_noise_std, calib_noise_std) *
+               std::max(conf, 0.1);
+    };
 
     // Step 2.1: Bind the slots of each keypoint blob to skeleton markers.
     //
@@ -1463,6 +1498,17 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     // COCO-numbered one.
     constexpr int kSomaLeftWrist = 14, kSomaRightWrist = 42;
     constexpr int kCocoLeftWrist = 9, kCocoRightWrist = 10;
+    // Two hand roots of one camera frame closer than this mean a hand crop locked onto the other
+    // hand (overlapping hands give roots a few pixels apart). Neither row can be told to be the
+    // right one, so both are ignored.
+    constexpr double kHandRootCollapsePx = 8.0;
+    // Finger slots of a SOMA-77 primary row (LeftHandThumb1..LeftHandPinkyEnd and the right
+    // hand's), which the body model reports from the body crop. Those at a hand21 point (all but
+    // the palm bases Index1, Middle1, Ring1, Pinky1) give way to a hand row of the same side where
+    // one is applied; elsewhere (no hand row, or one ignored by a gate) they stand in for it. Hand
+    // crops of overlapping hands collapse onto one hand, while the body model keeps the two hands
+    // apart (wrist 3-4 cm from its dot against 8-11 cm).
+    constexpr int kSomaLeftFingersBegin = 15, kSomaRightFingersBegin = 43, kSomaFingersN = 24;
     auto coco_base = [&](int layer) {
         return layer == kHandLeftLayer    ? kHandBaseIdxLeft
                : layer == kHandRightLayer ? kHandBaseIdxRight
@@ -1755,6 +1801,8 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
     int rows_skipped_coco = 0;
     // (camera name, hand layer) -> hand rows read, and of those ignored by the wrist gate.
     std::map<std::pair<std::string, int>, std::pair<int, int>> hand_row_counts;
+    // camera name -> frames whose hand rows were ignored because the two roots coincide.
+    std::map<std::string, int> collapsed_counts;
 
     // Processes one buffered (camera, frame) group: merges its source rows
     // into one dense array ('body' as the base layer, hand_l/hand_r
@@ -1885,10 +1933,26 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
             return wrist >= primary_width || merged[static_cast<size_t>(wrist)].confidence <
                                                  static_cast<float>(hand_wrist_min_confidence);
         };
+        // The root (slot 0) of each hand as merged below: the '.refined' row over the plain one.
+        std::array<db::Keypoint, 2> roots{};
+        for (bool want_refined : {false, true}) {
+            for (auto const& r : group_rows) {
+                auto [base_source, is_refined] = split_source(r.source);
+                int const layer = hand_layer(base_source);
+                if (is_refined == want_refined && layer >= 0 && !r.kps.empty())
+                    roots[layer == kHandRightLayer] = r.kps.front();
+            }
+        }
+        bool const collapsed =
+            roots[0].confidence >= static_cast<float>(min_confidence) &&
+            roots[1].confidence >= static_cast<float>(min_confidence) &&
+            std::hypot(roots[0].x - roots[1].x, roots[0].y - roots[1].y) < kHandRootCollapsePx;
+        collapsed_counts[camera->name()] += collapsed;
         // Two explicit passes -- plain sources, then '.refined' sources on
         // top -- rather than a single loop over group_rows in fetch order:
         // the SQL query has no ORDER BY on source, so nothing guarantees a
         // '.refined' row is seen after its plain counterpart otherwise.
+        std::array<bool, 2> hand_applied{};
         for (bool want_refined : {false, true}) {
             for (auto const& r : group_rows) {
                 auto [base_source, is_refined] = split_source(r.source);
@@ -1904,17 +1968,19 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                                      ? coco_base(layer)
                                      : primary_width + (layer == kHandRightLayer ? kHandNKp : 0);
                 int const n = std::min(kHandNKp, static_cast<int>(r.kps.size()));
-                bool const ignored = ignores_hand(layer);
+                bool const low_wrist = ignores_hand(layer);
+                bool const ignored = low_wrist || collapsed;
                 if (hand_wrist_min_confidence > 0.0) {
                     auto& count = hand_row_counts[{camera->name(), layer}];
                     ++count.first;
-                    count.second += ignored;
+                    count.second += low_wrist;
                 }
                 if (base + n > static_cast<int>(merged.size())) {
                     merged.resize(static_cast<size_t>(base + n));
                     merged_crop_scale.resize(merged.size(), base_crop_scale);
                     slot_marker.resize(merged.size());
                 }
+                hand_applied[layer == kHandRightLayer] |= !ignored;
                 for (int k = 0; k < n; ++k) {
                     // An ignored row still carries the keypoints edited by hand.
                     if (ignored && !is_edited(base + k))
@@ -1922,6 +1988,20 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                     merged[static_cast<size_t>(base + k)] = r.kps[static_cast<size_t>(k)];
                     merged_crop_scale[static_cast<size_t>(base + k)] = r.crop_scale;
                     slot_marker[static_cast<size_t>(base + k)] = resolve_marker_idx(layer, k);
+                }
+            }
+        }
+
+        if (primary_width == kSomaNKp) {
+            for (int side = 0; side < 2; ++side) {
+                if (!hand_applied[side])
+                    continue;
+                int const begin = side == 0 ? kSomaLeftFingersBegin : kSomaRightFingersBegin;
+                for (int k = begin; k < begin + kSomaFingersN; ++k) {
+                    int const r = k - begin;  // 0-3 thumb, then five slots per finger
+                    bool const palm_base = r >= 4 && (r - 4) % 5 == 0;
+                    if (!palm_base && !is_edited(k))
+                        slot_marker[static_cast<size_t>(k)].reset();
                 }
             }
         }
@@ -2004,6 +2084,15 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                                  static_cast<int>(active_edit->mask.size()), i)) {
                 obs.force_inlier = true;
                 obs.noise_std_override = edited_kp_noise_std;
+            } else if (auto const* noise = marker_noise[static_cast<size_t>(obs.marker_id)]) {
+                // The table's noise, stored the way measurement_noise_std() reads an override
+                // (divided by the confidence).
+                auto const sigma = keypoint_noise->sigma_px(*noise, obs.confidence, obs.crop_scale);
+                if (!sigma) {
+                    ++rows_skipped_confidence;
+                    continue;
+                }
+                obs.noise_std_override = *sigma * std::max(obs.confidence, 0.1);
             }
             frame_obs.push_back(obs);
         }
@@ -2047,7 +2136,7 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                 rel.crop_scale = child_obs.crop_scale;
                 // Noise = pose_noise_std * sqrt(2) * crop_scale (calib error cancels in diff).
                 // Baked into noise_std_override so the confidence scaling still applies.
-                rel.noise_std_override = pose_noise_std * std::sqrt(2.0) * child_obs.crop_scale;
+                rel.noise_std_override = pair_noise_override(child_obs, parent_obs);
                 dest.push_back(rel);
             }
         }
@@ -2098,7 +2187,7 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                 rel.confidence = std::min(oa.confidence, ob.confidence);
                 rel.mode = MeasurementMode::PAIR_DIFF;
                 rel.crop_scale = oa.crop_scale;
-                rel.noise_std_override = pose_noise_std * std::sqrt(2.0) * oa.crop_scale;
+                rel.noise_std_override = pair_noise_override(oa, ob);
                 dest.push_back(rel);
             }
         }
@@ -2175,6 +2264,14 @@ SessionReader::read_observations_impl(ObservationQuery const& query, SyncJobCont
                    "hand={} ignored={} of {}\n",
                    hand_wrist_min_confidence, sequence_id, key.first,
                    key.second == kHandLeftLayer ? "left" : "right", count.second, count.first);
+    }
+
+    for (auto const& [camera_name, frames] : collapsed_counts) {
+        if (frames > 0)
+            fmt::print(stderr,
+                       "Hand rows ignored for coinciding hand roots: sequence={} camera={} "
+                       "frames={}\n",
+                       sequence_id, camera_name, frames);
     }
 
     if (seq_observations.empty() && rows_total > 0) {

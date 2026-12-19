@@ -44,7 +44,9 @@ def native_refinement_ranges(clock, start_s, end_s):
             stamp = estimate.time_s
             earliest = min(earliest, stamp)
             latest = max(latest, stamp)
-            if not start_s <= stamp < end_s:
+            # A refinement adds observed frames to a fine clock; a camera timed by coarse code
+            # locks has none to add to.
+            if not start_s <= stamp < end_s or estimate.support_kind == "coarse":
                 continue
             segment = frame.pts_segment
             ordinal = frame.ordinal

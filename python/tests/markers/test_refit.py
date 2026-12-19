@@ -5,6 +5,7 @@
 import os
 import re
 import sqlite3
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ from posetrak.db.db import _SESSION_SCHEMA_SQL  # noqa: E402
 from posetrak.markers import fit  # noqa: E402
 from posetrak.markers.autolabel import SlotPlacement  # noqa: E402
 from posetrak.markers.bones import BodyPose  # noqa: E402
+from posetrak.markers.placements import Row  # noqa: E402
 from posetrak.markers.ranges import Range  # noqa: E402
 from posetrak.markers.review import Edit, Proposal, load_edits, load_flag_dismissals  # noqa: E402
 
@@ -407,3 +409,20 @@ def test_decisions_made_during_a_pass_share_the_next_and_the_selection_does_not_
     assert window.flags_btn.text() == "Flags (0)" and data.edits == decided
     window.unsaved = False
     window.close()
+
+
+def test_a_slot_the_placements_lack_is_offered_and_placed_after_a_decision(monkeypatch):
+    from app.ui import dot_timeline
+
+    row = Row("p", "bone", tuple(TRUE["p"]), source="fitted")
+    monkeypatch.setattr(dot_timeline, "load_set", lambda conn, set_id: (SimpleNamespace(base_skeleton_id="k"), [row]))
+    monkeypatch.setattr(dot_timeline, "module_slots", lambda conn, skeleton_id: {"p": "bone", "q": "bone"})
+    data = ReviewData.__new__(ReviewData)
+    data.conn, data.placement_set = None, "set"
+    assert [m["name"] for m in data._markers()] == ["p", "q"] and data._placements()[1].keys() == {"p"}
+
+    slots, saved, _ = data._placements()
+    r = fit.Refitter(Clock(), STATES, Pose(), listed(SCENE), slots, saved)
+    result = r.run(edits(("a", 2, "q"), ("b", 2, "q")))
+    assert np.allclose(result.placements["q"].placement.offset, TRUE["q"], atol=1e-6)
+    assert [x.marker_name for x in fit.rows_after(result, data.rows, r.names)] == ["p", "q"]

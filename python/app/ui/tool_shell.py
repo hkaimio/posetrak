@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen
@@ -133,6 +133,7 @@ class Band:
     name: str
     spans: list[tuple[float, float]]
     colour: str = "#5090d0"
+    others: list[tuple[float, float]] = field(default_factory=list)     # where other runs have data, drawn faintly
 
 
 class ElidedLabel(QLabel):
@@ -256,33 +257,57 @@ class TimeStrip(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.limits = (0.0, 1.0)
+        self._base = (0.0, 1.0)
         self.range = (0.0, 1.0)
         self.playhead = 0.0
         self.bands: list[Band] = []
+        self.marks: list[tuple[str, float, float]] = []     # named stretches shown above the bands (the trials)
         self.start_box, self.end_box = QDoubleSpinBox(), QDoubleSpinBox()
         for box in (self.start_box, self.end_box):
             box.setDecimals(3)
             box.setSuffix(" s")
             box.setMaximum(1e9)
+            box.setButtonSymbols(QAbstractSpinBox.NoButtons)
+            box.setFixedWidth(box.fontMetrics().horizontalAdvance("9999,999 s") + 20)    # room for what is typed
             box.editingFinished.connect(self._typed)
         self.canvas = _StripCanvas(self)
         self.choice = QComboBox()           # the ranges worth choosing (the trials), then Custom
         self.choice.setToolTip("Range: a trial, or Custom for the times typed or dragged")
         self.choice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.choice.setMinimumContentsLength(30)
+        self.choice.setMinimumContentsLength(20)
+        self.choice.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.choice.addItem(CUSTOM_RANGE, None)
         self.choice.activated.connect(self._picked)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(self.canvas, 1)
-        row.addWidget(self.choice)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        column.addWidget(self.canvas)
+        row = QHBoxLayout()                 # under the strip, so the strip has the whole width
+        row.addWidget(self.choice, 1)
         row.addWidget(self.start_box)
         row.addWidget(QLabel("–"))
         row.addWidget(self.end_box)
+        column.addLayout(row)
+
+    @property
+    def limits(self) -> tuple[float, float]:
+        """The time the strip shows: what the tool gave, widened to hold every mark and band."""
+        times = [t for _n, a, b in self.marks for t in (a, b)] + [t for band in self.bands for sp in band.spans
+                                                                 for t in sp]
+        return min([self._base[0], *times]), max([self._base[1], *times])
 
     def set_limits(self, t0: float, t1: float) -> None:
-        self.limits = (t0, t1)
+        self._base = (t0, t1)
+        self.canvas.update()
+
+    def set_marks(self, marks: list[tuple[str, float, float]]) -> None:
+        """Name stretches of the time (the trials) in a row above the bands."""
+        self.marks = list(marks)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        rows = max(len(self.bands), 1) + bool(self.marks)
+        self.canvas.setFixedHeight(self.RULER_H + self.ROW_H * rows + 2)
         self.canvas.update()
 
     def set_range(self, t0: float, t1: float, emit: bool = False) -> None:
@@ -336,8 +361,7 @@ class TimeStrip(QWidget):
 
     def set_bands(self, bands: list[Band]) -> None:
         self.bands = list(bands)
-        self.canvas.setFixedHeight(self.RULER_H + self.ROW_H * max(len(bands), 1) + 2)
-        self.canvas.update()
+        self._fit_height()
 
     def _typed(self) -> None:
         # a box still showing the rounded current value keeps the exact one (focus leaving a field must not round it)
@@ -403,21 +427,35 @@ class _StripCanvas(QWidget):
                 x = (t - t0) * px
                 p.drawLine(int(x), 0, int(x), 6)
                 p.drawText(int(x) + 3, 13, f"{t:g}")
+        top = s.RULER_H + (s.ROW_H if s.marks else 0)       # the marks take the row under the ruler
+        font = p.font()
+        font.setPointSizeF(max(font.pointSizeF() - 1, 7))
+        p.setFont(font)
+        for name, a, b in s.marks:
+            box = QRectF((a - t0) * px, s.RULER_H, max((b - a) * px, 1.0), s.ROW_H - 1)
+            p.fillRect(box, QColor("#3a3a52"))
+            p.setPen(QColor("#8888b0"))
+            p.drawRect(box.adjusted(0, 0, -1, 0))
+            p.setPen(QColor("#d8d8f0"))
+            p.drawText(box.adjusted(3, 0, -2, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                       p.fontMetrics().elidedText(name, Qt.ElideRight, max(int(box.width()) - 5, 0)))
         for row in range(len(s.bands)):         # a faint track under every band, so a gap reads as a gap
-            p.fillRect(QRectF(0, s.RULER_H + row * s.ROW_H, self.width(), s.ROW_H - 1), QColor("#262626"))
+            p.fillRect(QRectF(0, top + row * s.ROW_H, self.width(), s.ROW_H - 1), QColor("#262626"))
+        for row, band in enumerate(s.bands):
+            faint = QColor(band.colour)
+            faint.setAlphaF(0.3)
+            for rect, _b in band_rects([Band(band.name, band.others)], t0, t1, self.width(), s.ROW_H):
+                p.fillRect(rect.translated(0, top + row * s.ROW_H).adjusted(0, 0, 0, -1), faint)
         for rect, band in band_rects(s.bands, t0, t1, self.width(), s.ROW_H):
-            p.fillRect(rect.translated(0, s.RULER_H).adjusted(0, 0, 0, -1), QColor(band.colour))
+            p.fillRect(rect.translated(0, top).adjusted(0, 0, 0, -1), QColor(band.colour))
         a, b = ((s.range[0] - t0) * px, (s.range[1] - t0) * px)
         shade = QColor(0, 0, 0, 140)             # outside the chosen range is dimmed, the range itself stays bright
         p.fillRect(QRectF(0, 0, max(a, 0), self.height()), shade)
         p.fillRect(QRectF(b, 0, max(self.width() - b, 0), self.height()), shade)
-        font = p.font()
-        font.setPointSizeF(max(font.pointSizeF() - 1, 7))
-        p.setFont(font)
         for row, band in enumerate(s.bands):     # the band's name on it, on a dark chip, in the band's colour
             text = f"{band.name}  "
             w = p.fontMetrics().horizontalAdvance(text) + 8
-            chip = QRectF(2, s.RULER_H + row * s.ROW_H, w, s.ROW_H - 1)
+            chip = QRectF(2, top + row * s.ROW_H, w, s.ROW_H - 1)
             p.fillRect(chip, QColor(0, 0, 0, 200))
             p.setPen(QColor(band.colour).lighter(150))
             p.drawText(chip.adjusted(4, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, band.name)

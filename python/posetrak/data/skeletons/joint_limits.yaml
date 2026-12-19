@@ -10,6 +10,9 @@
 # (radial and ulnar deviation) and z the axis across the palm (flexion and extension). A limit of [0, 0] locks
 # the axis.
 #
+# The thumb's carpometacarpal joint (thumb.01) is a saddle joint: opposition is mostly an axial rotation of the
+# metacarpal, so it has twist (y, +-30 degrees) besides a wide side bend (z, +-45 degrees).
+#
 # Hinge joints (knee, elbow, the interphalangeal joints of the fingers) bend about x only: their y and z are
 # locked, and tests/skeleton/test_joint_limits.py fails when one gains off-axis range. The twist of the forearm
 # (pronation and supination) is not at the elbow but at the wrist joint (hand.*), where the markers on the wrist
@@ -42,7 +45,7 @@ joints:
   f_index.01.L: {x: [-0.69813168, 1.57079637], y: [0, 0], z: [-0.34906584, 0.34906584]}
   f_index.02.L: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
   f_index.03.L: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
-  thumb.01.L: {x: [-0.261799395, 0.52359879], y: [0, 0], z: [-0.34906584, 0.34906584]}
+  thumb.01.L: {x: [-0.261799395, 0.52359879], y: [-0.52359879, 0.52359879], z: [-0.78539816, 0.78539816]}
   thumb.02.L: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
   thumb.03.L: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
   f_middle.01.L: {x: [-0.69813168, 1.57079637], y: [0, 0], z: [-0.34906584, 0.34906584]}
@@ -61,7 +64,7 @@ joints:
   f_index.01.R: {x: [-0.69813168, 1.57079637], y: [0, 0], z: [-0.34906584, 0.34906584]}
   f_index.02.R: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
   f_index.03.R: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
-  thumb.01.R: {x: [-0.261799395, 0.52359879], y: [0, 0], z: [-0.34906584, 0.34906584]}
+  thumb.01.R: {x: [-0.261799395, 0.52359879], y: [-0.52359879, 0.52359879], z: [-0.78539816, 0.78539816]}
   thumb.02.R: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
   thumb.03.R: {x: [0, 1.57079637], y: [0, 0], z: [0, 0]}
   f_middle.01.R: {x: [-0.69813168, 1.57079637], y: [0, 0], z: [-0.34906584, 0.34906584]}

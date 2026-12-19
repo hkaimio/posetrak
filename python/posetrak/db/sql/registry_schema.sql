@@ -40,6 +40,20 @@ CREATE TABLE IF NOT EXISTS camera_modes (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_camera_modes_model_name
     ON camera_modes (camera_model_id, name) WHERE name IS NOT NULL;
 
+-- The effective rolling-shutter readout of a camera mode: the time from the first to the last image row,
+-- as the wand decoder's row-clock model fits it. One row per mode that has a value; a mode without a row
+-- has none. A moving wand fits its own readout; a static timing target covers too few image rows to fit it,
+-- so its analysis takes this value and refuses a camera whose mode has none. Written by
+-- `posetrak wand readout set|keep` into the session and the registry; copied from the registry into a
+-- session with the mode when the session lacks a row for it. The session's row is the one an analysis uses.
+CREATE TABLE IF NOT EXISTS camera_mode_readouts (
+    camera_mode_id TEXT PRIMARY KEY REFERENCES camera_modes(id), -- camera_modes.id the readout belongs to
+    readout_ms     REAL NOT NULL CHECK (readout_ms >= 0 AND readout_ms <= 12), -- effective readout in milliseconds, the decoder's accepted range
+    source         TEXT NOT NULL CHECK (source IN ('user', 'wand-analysis')), -- 'user': entered by hand; 'wand-analysis': kept from a moving-wand fit
+    sync_config_id TEXT, -- for source 'wand-analysis': sync_configs.id of the analysis in the session where it was fitted (not a key in the registry); NULL for 'user'
+    set_at         TEXT NOT NULL -- UTC time the value was written, ISO 8601
+);
+
 -- Individual physical camera units (serial number, user label)
 CREATE TABLE IF NOT EXISTS camera_instances (
     id               TEXT PRIMARY KEY,
@@ -363,7 +377,20 @@ CREATE TABLE IF NOT EXISTS tracker_configs (
     -- list of the topics known to posetrak.tracker.explain ('dots' = what the dot assignment did with each
     -- dot candidate, one row per candidate and step); 'all' = every topic. NULL or empty = none: the run records
     -- no explanation tables, so a configuration from before the column writes none that it did not write.
-    explain                           TEXT
+    explain                           TEXT,
+    -- Added in schema migration v102 (session)/v29 (registry): measurement noise of detected keypoints learned
+    -- from marker runs, a JSON object (C++ KeypointNoiseModel). "classes" maps a class name (keypoints sharing
+    -- one confidence scale, such as the body or the hand crop) to "confidence_edges" (increasing; n edges make
+    -- n + 1 bins), per bin "sigma_scale_px" (px per unit of the observation's crop scale; null = the
+    -- bin's keypoints are not used) and "sigma_const_px" (px), and "min_confidence" (keypoints below are not
+    -- used). "keypoints" maps a model-qualified landmark (skeleton marker landmark, e.g. 'soma77:Chest') to its
+    -- "class" and "factor". Noise std = factor * (sigma_scale_px * crop_scale + sigma_const_px) in undistorted
+    -- px; a pair difference takes the pose part of the larger of its two points. "fitted_from" records where a
+    -- fitted table came from (trials, sequences, reference run, time ranges) and is not read by the tracker.
+    -- Keypoints the table does not name, and keypoints edited by hand, keep the default formula
+    -- (pose_noise_std * crop_scale + measurement_noise_std) / confidence. NULL = that formula for every
+    -- keypoint.
+    keypoint_noise_model              TEXT
 );
 
 -- Added in schema migration v37: hierarchical body/hand solver -- per-stage

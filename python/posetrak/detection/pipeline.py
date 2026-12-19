@@ -9,10 +9,20 @@ detection-pipeline-design.md, section 2). It is three stages joined by bounded q
 
 1. **decode** — one thread per camera video reads frames (on that thread, or in a child process, see
    ``frame_readers``) and asks the box source to prepare them;
-2. **infer** — one thread takes frames from all cameras, asks the box source for their boxes and runs the pose
-   estimator on the crops of all persons of all those frames in batches, then the hand pass if enabled;
+2. **infer** — a chain of threads, one per step, through which batches of frames from all cameras pass in
+   order: *gather* takes ``batch_frames`` decoded frames from the cameras in turn, *boxes* asks the box source for their boxes and
+   cuts the pose crops, *pose* runs the pose model on the crops of all persons of the batch, *keypoints* decodes the
+   heatmaps, and *hands* runs the hand pass if enabled;
 3. **write** — the thread that called :meth:`DetectionLoop.run` writes the rows (the database connection belongs
    to it) and reports progress.
+
+The infer steps are separate threads so that the CPU work of one batch (crops, heatmap decoding, hand crop
+planning) runs while the GPU computes another, and so that the model calls of different steps (person detector,
+pose model, hand models) can be on the GPU at the same time: with one thread doing all of it in turn the GPU idles
+during every CPU step and every call's launch and copy overhead. Each step is one thread, so batches leave every
+step, and reach the writer, in the order they were gathered, and a box source's per-camera state (a tracker) sees
+each camera's frames in order. Threads, not processes: the model calls and OpenCV release the GIL, and a frame
+(25 MB at 4K) is shared instead of copied.
 
 Coordinates are in original (distorted) pixel space throughout.
 """
@@ -99,6 +109,18 @@ class _Written:
     hands: dict[int, list]           # track_id -> (region_type, hand_kp, noise_scale) rows
 
 
+@dataclass
+class _Batch:
+    """Frames of all cameras passing through the infer steps together, and what each step has added."""
+
+    works: list[FrameWork]
+    detections: dict[int, list[PersonDetection]] = field(default_factory=dict)  # id(work) -> its persons
+    todo: list[tuple[FrameWork, list[PersonDetection]]] = field(default_factory=list)  # frames with persons
+    prepared: Any = None             # the estimator's prepared crops (``prepare_batch``), or None
+    maps: Any = None                 # the estimator's model outputs (``infer_batch``)
+    poses: list[list[PoseResult]] = field(default_factory=list)  # per entry of ``todo``
+
+
 class DetectionLoop:
     """The three-stage frame loop over a list of cameras, writing into an existing detection run."""
 
@@ -117,13 +139,15 @@ class DetectionLoop:
     ) -> None:
         self._session, self._run_id = session, run_id
         self._box_source, self._estimator, self._hand_pass = box_source, estimator, hand_pass
+        if callable(getattr(hand_pass, "choose_detector", None)):
+            hand_pass.choose_detector(box_source)
         self._reader = reader or get_reader(DEFAULT_DECODE_MODE)
         self._batch_frames, self._queue_frames = batch_frames, queue_frames
         self._stop = stop_event or threading.Event()
         self._abort = threading.Event()      # an error in one stage: the others stop too
         self._closed = threading.Event()     # the writer has left: nobody reads the write queue any more
         self._errors: list[BaseException] = []
-        self._infer_thread: threading.Thread | None = None
+        self._infer_threads: list[threading.Thread] = []   # the infer steps, first (gather) to last
 
     # -- queues ------------------------------------------------------------
 
@@ -140,14 +164,35 @@ class DetectionLoop:
                 continue
         return False
 
-    def _put_end(self, q: queue.Queue) -> None:
-        """Put an end marker even while stopping: the consumer of *q* keeps draining it until it has them all."""
+    def _get(self, q: queue.Queue) -> Any:
+        """Get with a periodic look at the stop event.
+
+        Args:
+            q: The queue to read.
+
+        Returns:
+            The next item, or None if the loop is stopping.
+        """
+        while not self._halted():
+            try:
+                return q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+        return None
+
+    def _put_end(self, q: queue.Queue, consumer: threading.Thread | None) -> None:
+        """Put an end marker even while stopping: the consumer of *q* keeps draining it until it has them all.
+
+        Gives up when nobody reads *q* any more: *consumer* (the thread that reads it) has ended, or, when *q* is
+        the writer's queue (*consumer* None), the writer has left. An infer step still drains its inbox after the
+        writer has left, so it must get its end marker then too.
+        """
         while True:
             try:
                 q.put(_Done(), timeout=0.2)
                 return
             except queue.Full:
-                if self._closed.is_set() or self._infer_thread is None or not self._infer_thread.is_alive():
+                if not consumer.is_alive() if consumer is not None else self._closed.is_set():
                     return
 
     # -- stages ------------------------------------------------------------
@@ -171,50 +216,133 @@ class DetectionLoop:
             self._errors.append(exc)
             self._abort.set()
         finally:
-            self._put_end(out)
+            self._put_end(out, self._infer_threads[0] if self._infer_threads else None)
 
-    def _infer(self, decoded: queue.Queue, written: queue.Queue, n_streams: int) -> None:
+    def _gather(self, decoded: list[queue.Queue], out: queue.Queue, consumer: threading.Thread) -> None:
+        """First infer step: batches of ``batch_frames`` decoded frames, taken from the cameras in turn.
+
+        Each camera has its own queue, and the frames are taken one per camera in camera order, skipping the
+        cameras whose video has ended; a batch is always full until the last one. So the same frames always form
+        the same batches, however fast each decoder and step runs. That matters because a model call's numbers
+        depend on its batch size and on the other inputs in it: a crop's keypoints differ by a fraction of a pixel
+        (and, at an ambiguous heatmap peak, jump) with another batch composition, and a run must repeat exactly.
+        Decoding is several times faster than inference, so waiting for a given camera costs nothing.
+        Each camera's reader must deliver frames while the other cameras' readers wait on their full queues: readers
+        that take turns would leave the gather waiting for a camera that cannot start. Once the loop is stopping
+        the gather stops waiting.
+
+        Args:
+            decoded: The decoders' queues, in camera order.
+            out: The queue of the next step.
+            consumer: The thread that reads *out*.
+        """
         try:
-            ended = 0
-            while ended < n_streams:
-                pending: list[FrameWork] = []
-                item = decoded.get()
-                while True:
+            live, pending = list(decoded), []
+            while live:
+                for q in list(live):
+                    with st.stage("wait/gather"):
+                        item = self._get(q)
+                    if item is None:            # stopping: a camera it waits for may never deliver
+                        return
                     if isinstance(item, _Done):
-                        ended += 1
-                    else:
-                        pending.append(item)
-                    if len(pending) >= self._batch_frames or ended >= n_streams:
-                        break
-                    try:
-                        item = decoded.get_nowait()
-                    except queue.Empty:
-                        break
-                if pending and not self._halted():
-                    for result in self._process(pending):
-                        if not self._put(written, result):
-                            break
+                        live.remove(q)
+                        continue
+                    pending.append(item)
+                    if len(pending) == self._batch_frames:
+                        if not self._halted():
+                            with st.stage("wait/gather_put"):
+                                self._put(out, _Batch(pending))
+                        pending = []
+            if pending and not self._halted():
+                self._put(out, _Batch(pending))
         except BaseException as exc:
             _log.exception("inference failed")
             self._errors.append(exc)
             self._abort.set()
         finally:
-            self._put_end(written)
+            self._put_end(out, consumer)
 
-    def _process(self, works: list[FrameWork]) -> list[_Written]:
-        wanted = [w for w in works if w.image is not None]
-        detections = dict(zip((id(w) for w in wanted), self._box_source.detect(wanted))) if wanted else {}
-        todo = [(w, detections[id(w)]) for w in wanted if detections[id(w)]]
-        poses = self._estimator.estimate_batch([(w.image, d) for w, d in todo]) if todo else []
-        pose_of = {id(w): p for (w, _), p in zip(todo, poses)}
+    def _step(self, name: str, fn: Callable[[_Batch], Any], inbox: queue.Queue, out: queue.Queue,
+              consumer: threading.Thread | None) -> None:
+        """An infer step: applies *fn* to every batch of *inbox* in order and passes the result on.
+
+        Once the loop is stopping it takes the batches without working on them, until the end marker. After an
+        error it ends; the step before it then stops waiting on the full queue (see :meth:`_put_end`).
+        """
+        try:
+            while True:
+                with st.stage(f"wait/{name}"):
+                    item = inbox.get()
+                if isinstance(item, _Done):
+                    break
+                if not self._halted():
+                    result = fn(item)
+                    with st.stage(f"wait/{name}_put"):
+                        self._put(out, result)
+        except BaseException as exc:
+            _log.exception("inference step %s failed", name)
+            self._errors.append(exc)
+            self._abort.set()
+        finally:
+            self._put_end(out, consumer)
+
+    def _boxes(self, batch: _Batch) -> _Batch:
+        """The persons of each frame of *batch*, and the estimator's crops of them."""
+        wanted = [w for w in batch.works if w.image is not None]
+        if wanted:
+            batch.detections = dict(zip((id(w) for w in wanted), self._box_source.detect(wanted)))
+        batch.todo = [(w, batch.detections[id(w)]) for w in wanted if batch.detections[id(w)]]
+        prepare = getattr(self._estimator, "prepare_batch", None)
+        if batch.todo and prepare is not None:
+            batch.prepared = prepare([(w.image, d) for w, d in batch.todo])
+        return batch
+
+    def _pose(self, batch: _Batch) -> _Batch:
+        """The model outputs of the crops of *batch*; the poses themselves for an estimator without steps."""
+        if not batch.todo:
+            return batch
+        if batch.prepared is not None:
+            batch.maps = self._estimator.infer_batch(batch.prepared)
+        else:
+            batch.poses = self._estimator.estimate_batch([(w.image, d) for w, d in batch.todo])
+        return batch
+
+    def _keypoints(self, batch: _Batch) -> _Batch:
+        """The poses of *batch* from its model outputs."""
+        if batch.prepared is not None:
+            batch.poses = self._estimator.finish_batch(batch.prepared, batch.maps)
+            batch.prepared = batch.maps = None
+        return batch
+
+    def _hands(self, batch: _Batch) -> list[_Written]:
+        """The hand rows of the poses of *batch*, and the rows of every frame for the writer."""
+        pose_of = {id(w): p for (w, _), p in zip(batch.todo, batch.poses)}
         hands: dict[int, dict[int, list]] = {}
-        if self._hand_pass is not None and todo:
-            jobs = [(w.image, r.keypoints, id(w), r.track_id) for (w, _), p in zip(todo, poses) for r in p]
+        if self._hand_pass is not None and batch.todo:
+            jobs = [(w.image, r.keypoints, id(w), r.track_id) for (w, _), p in zip(batch.todo, batch.poses) for r in p]
             rows = self._hand_pass.refine([(img, kp) for img, kp, _, _ in jobs])
             for (_, _, key, track_id), hand_rows in zip(jobs, rows):
                 if hand_rows:
                     hands.setdefault(key, {})[track_id] = hand_rows
-        return [_Written(w, detections.get(id(w), []), pose_of.get(id(w), []), hands.get(id(w), {})) for w in works]
+        return [_Written(w, batch.detections.get(id(w), []), pose_of.get(id(w), []), hands.get(id(w), {}))
+                for w in batch.works]
+
+    def _start_infer(self, decoded: list[queue.Queue], written: queue.Queue) -> None:
+        """Start the infer steps, last first so that each knows the thread that reads its output."""
+        steps = [("boxes", self._boxes), ("pose", self._pose), ("keypoints", self._keypoints), ("hands", self._hands)]
+        threads: list[threading.Thread] = []
+        out, consumer = written, None
+        for name, fn in reversed(steps):
+            inbox: queue.Queue = queue.Queue(1)
+            thread = threading.Thread(target=self._step, args=(name, fn, inbox, out, consumer),
+                                      name=f"detect-{name}", daemon=True)
+            threads.insert(0, thread)
+            out, consumer = inbox, thread
+        threads.insert(0, threading.Thread(target=self._gather, args=(decoded, out, consumer),
+                                           name="detect-gather", daemon=True))
+        self._infer_threads = threads
+        for thread in threads:
+            thread.start()
 
     # -- run ---------------------------------------------------------------
 
@@ -235,44 +363,47 @@ class DetectionLoop:
                    for j in jobs}
         totals = {j.cam.shot_video_id: max(1, j.frame_count or j.last_frame - j.first_frame) for j in jobs}
         done = dict.fromkeys(totals, 0)
-        decoded: queue.Queue = queue.Queue(self._queue_frames or max(4, 2 * len(jobs)))
-        written: queue.Queue = queue.Queue(2 * self._batch_frames)
+        per_camera = max(2, (self._queue_frames or 2 * len(jobs)) // len(jobs))
+        decoded = [queue.Queue(per_camera) for _ in jobs]    # one per camera, see _gather
+        written: queue.Queue = queue.Queue(2)        # batches: lists of _Written
         self._errors = []
         self._abort.clear()
         self._closed.clear()
-        self._infer_thread = threading.Thread(target=self._infer, args=(decoded, written, len(jobs)),
-                                              name="detect-infer", daemon=True)
-        decoders = [threading.Thread(target=self._decode, args=(j, decoded), name=f"detect-decode-{i}", daemon=True)
+        self._start_infer(decoded, written)
+        decoders = [threading.Thread(target=self._decode, args=(j, decoded[i]), name=f"detect-decode-{i}", daemon=True)
                     for i, j in enumerate(jobs)]
-        self._infer_thread.start()
         for t in decoders:
             t.start()
         cameras_done, frames = 0, 0
         try:
             while True:
-                item = written.get()
-                if isinstance(item, _Done):
+                with st.stage("wait/write"):
+                    batch = written.get()
+                if isinstance(batch, _Done):
                     break
-                work = item.work
-                svid = work.cam.shot_video_id
-                writer = writers[svid]
-                if item.detections:
-                    writer.add_frame(work.video_frame, item.detections, item.poses, self._box_source.name, work.image)
-                    for track_id, rows in item.hands.items():
-                        writer.add_hand_rows(work.video_frame, track_id, rows)
-                done[svid] += 1
-                frames += 1
-                if on_progress:
-                    on_progress(done[svid], totals[svid], work.cam.label or work.cam.camera_instance_id)
-                if done[svid] == totals[svid] and on_camera_done:
-                    cameras_done += 1
-                    on_camera_done(cameras_done, len(jobs))
+                for item in batch:
+                    work = item.work
+                    svid = work.cam.shot_video_id
+                    writer = writers[svid]
+                    if item.detections:
+                        writer.add_frame(work.video_frame, item.detections, item.poses, self._box_source.name,
+                                         work.image)
+                        for track_id, rows in item.hands.items():
+                            writer.add_hand_rows(work.video_frame, track_id, rows)
+                    done[svid] += 1
+                    frames += 1
+                    if on_progress:
+                        on_progress(done[svid], totals[svid], work.cam.label or work.cam.camera_instance_id)
+                    if done[svid] == totals[svid] and on_camera_done:
+                        cameras_done += 1
+                        on_camera_done(cameras_done, len(jobs))
         finally:
             self._abort.set()
             self._closed.set()
             for t in decoders:
                 t.join(10.0)
-            self._infer_thread.join(10.0)
+            for t in self._infer_threads:
+                t.join(10.0)
             for writer in writers.values():
                 writer.finalise()
             recompute_track_spans(self._session, self._run_id, list(writers))
@@ -297,7 +428,19 @@ def recompute_track_spans(session: sqlite3.Connection, run_id: str, shot_video_i
 
 
 def run_config(box_source: BoxSource, estimator: PoseEstimator, hand_pass, decode_mode: str, batch_frames: int) -> dict:
-    """The options of a run, as stored in ``detection_runs.config_json``."""
+    """The options of a run, as stored in ``detection_runs.config_json``.
+
+    Args:
+        box_source: The run's box source.
+        estimator: The run's pose estimator.
+        hand_pass: The hand pass, or None; it takes the box source's choice of hand detector
+            (``choose_detector``), and its ``options()``, when it has them, go under ``hand_pass_options``.
+        decode_mode: How the frames are decoded (``frame_readers``).
+        batch_frames: Frames per batch of the infer steps.
+
+    Returns:
+        The options, JSON-serialisable.
+    """
     config = {
         "box_source": {"name": box_source.name, **box_source.options()},
         "estimator": estimator.options(),
@@ -305,6 +448,11 @@ def run_config(box_source: BoxSource, estimator: PoseEstimator, hand_pass, decod
         "decode_mode": decode_mode,
         "batch_frames": batch_frames,
     }
+    if callable(getattr(hand_pass, "choose_detector", None)):
+        hand_pass.choose_detector(box_source)
+    hand_options = getattr(hand_pass, "options", None)
+    if callable(hand_options):
+        config["hand_pass_options"] = hand_options()
     candidates = getattr(estimator, "candidates", None)
     if candidates is not None:
         config["candidates"] = candidates.to_config()
@@ -539,7 +687,10 @@ class DetectionPipeline:
 
         def read(path, first, end):
             source, index, ordinals = sources[path]
-            with closing(source.selected(index, ordinals)) as frames:
+            # One reader per camera runs at the same time on its own thread. A reader that owns OpenCV's pool holds
+            # a process-wide lock for its whole read, which would let one camera decode at a time; the loop gathers
+            # its batches one frame per camera, so it would wait forever for a camera that cannot start.
+            with closing(source.selected(index, ordinals, own_opencv_pool=False)) as frames:
                 for frame in frames:
                     yield frame.reference.ordinal, frame.image.bgr()
         return read

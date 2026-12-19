@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.resources
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
@@ -85,6 +86,21 @@ def test_the_soma_finger_set_puts_each_finger_keypoint_where_the_hand21_marker_s
     assert not skipped and len(yaml.safe_load(added)["markers"]) == len(default) + 40
 
 
+def test_with_soma_fingers_adds_the_finger_markers_where_the_skeletons_hand_markers_are():
+    doc = yaml.safe_load(c.compose_default("male"))
+    moved = next(m for m in doc["markers"] if m["landmark"] == "hand21:left_index_1")
+    moved["offset"] = [0.0, 0.05, 0.0]
+    skeleton = yaml.safe_dump(doc)
+    added = {m["name"]: m for m in yaml.safe_load(c.with_soma_fingers(skeleton))["markers"]}
+    assert len(added) == len(doc["markers"]) + 40
+    assert added["LeftHandIndex2"]["offset"] == [0.0, 0.05, 0.0]
+    assert added["LeftHandIndex2"]["landmark"] == "soma77:LeftHandIndex2"
+    fingered = c.with_soma_fingers(skeleton)
+    assert c.with_soma_fingers(fingered) == fingered
+    no_soma = c.compose_default("male", ("coco133", "hand21"))
+    assert c.with_soma_fingers(no_soma) == no_soma
+
+
 def test_every_marker_sits_on_an_existing_joint_and_group_lists_name_existing_markers():
     doc = yaml.safe_load(c.compose_default("female"))
     joints = {j["name"] for j in doc["joints"]}
@@ -131,3 +147,22 @@ def test_soma77_arm_and_hand_offsets_are_mirror_images():
     for part in ("Shoulder", "Arm", "ForeArm", "Hand", "HandIndex1", "HandPinky1"):
         left, right = offsets["Left" + part], offsets["Right" + part]
         assert right == pytest.approx([-left[0], left[1], left[2]], abs=1e-4), part
+
+
+def test_soma77_trunk_head_and_leg_offsets_have_no_common_sideways_part():
+    """In the rest pose, midline points sit on their joint's midline and the eye and leg pairs are mirror images."""
+    from posetrak.subject import body as bc
+
+    doc = yaml.safe_load(c.compose_default("male"))
+    names = {m["landmark"].split(":")[1] for m in doc["markers"] if str(m.get("landmark", "")).startswith("soma77:")}
+    model = bc.BodyModel(doc, "soma77", names)
+    joints, points = model.rest(np.ones(len(model.dims)), model.moffset)
+    k = {n: i for i, n in enumerate(model.names)}
+
+    def rel(name):
+        return points[k[name]] - joints[model.mparent[k[name]]]
+
+    for name in bc.MIDLINE_KEYPOINTS:
+        assert abs(rel(name)[0]) < 2e-4, name
+    for left, right in bc.SIDE_PAIRS:
+        assert rel(right) == pytest.approx(rel(left) * [-1, 1, 1], abs=2e-4), left

@@ -1084,7 +1084,7 @@ def _config_with_options(tmp_path, base_columns="", **options):
         velocity_half_life_s=None, measurement_noise_std=None, pose_noise_std=None, outlier_threshold=None,
         tracker_fps=None, use_relative_obs=False, relative_min_conf=None, cross_pair_radius=None,
         cross_pair_max_n=None, velocity_cam_labels=None, sequence_cameras=[])
-    defaults = dict(candidates=None, strict_mask=False, mask_min_fraction=None, mask_window=None,
+    defaults = dict(candidates=None, strict_mask=None, mask_min_fraction=None, mask_window=None,
                     multi_view_agreement=False, agreement_px=None, agreement_factor=None)
     _apply_assignment_options(conn, new_id, **{**defaults, **options})
     return conn.execute("SELECT * FROM tracker_configs WHERE id = ?", (new_id,)).fetchone()
@@ -1250,7 +1250,9 @@ def test_sequence_camera_indices_skip_noncontributing_capture_cameras():
 
 
 def test_joint_subjects_must_take_a_camera_s_dots_from_one_detection_run():
-    from posetrak.cli.track import ResolvedPerson, _dot_source_problem
+    from posetrak.markers.review import Rule
+    from posetrak.tracker.runner import DotInputs, PersonRunSpec
+    from posetrak.tracker.subjects import joint_problem
 
     conn = sqlite3.connect(":memory:")
     conn.executescript(
@@ -1258,11 +1260,15 @@ def test_joint_subjects_must_take_a_camera_s_dots_from_one_detection_run():
         "CREATE TABLE pose_observations (sequence_id TEXT, camera_instance_id TEXT, source TEXT, detection_run_id TEXT);"
         "INSERT INTO pose_observation_sequences VALUES ('a', 'pose'), ('b', 'dots');"
         "INSERT INTO pose_observations VALUES ('a', 'cam', 'dots', 'dots'), ('b', 'cam', 'dots', NULL);")
-    subjects = [ResolvedPerson("Alice", "a", "k", 0.0, 1.0), ResolvedPerson("stick", "b", "k", 0.0, 1.0)]
-    assert _dot_source_problem(conn, subjects, "dots") is None
-    assert "decisions are of other" in _dot_source_problem(conn, subjects, "other")
+    def subjects(rules_run):
+        dot = DotInputs(rules_run, None, (Rule("cam", 1, None, None, "assign", "p", "edit"),) if rules_run else ())
+        return [("Alice", PersonRunSpec("a", "k", "c", 0, dot=dot)), ("stick", PersonRunSpec("b", "k", "c", 0))]
+
+    assert joint_problem(conn, subjects("dots"), None) is None
+    assert "decisions are of other" in joint_problem(conn, subjects("other"), None)
+    assert "no subject of the run has a mask label" in joint_problem(conn, subjects(None), "seg").lower()
     conn.execute("UPDATE pose_observations SET detection_run_id = 'older' WHERE sequence_id = 'a'")
-    assert "candidate twice" in _dot_source_problem(conn, subjects, None)
+    assert "candidate twice" in joint_problem(conn, subjects(None), None)
 
 
 @patch("posetrak.cli.track.run_multi_person_tracker")

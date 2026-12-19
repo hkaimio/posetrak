@@ -25,6 +25,8 @@ DOT_DEFAULTS: dict[str, object] = {
     "dot_threshold": 235,
     "dot_min_area": 4.0,
     "dot_min_area_by_camera": (),
+    "dot_max_area": 400.0,
+    "dot_max_area_by_camera": (),
     "dot_threshold_by_camera": (),
     "dot_background_mode": "subtract",
     "dot_bg_subtract": False,
@@ -36,6 +38,7 @@ DOT_DEFAULTS: dict[str, object] = {
     "dot_bg_sample_count": 40,
     "dot_mask_segmentation": None,
     "dot_mask_margin_px": 40.0,
+    "dot_grow_threshold": None,
 }
 
 # option name -> MarkerDetectionPipeline argument, where they differ
@@ -74,7 +77,8 @@ def dot_arguments(session: sqlite3.Connection, options: Mapping[str, object]) ->
     """``MarkerDetectionPipeline`` arguments for the values of the dot setting options."""
     out = {_ARGUMENTS.get(name, name): value for name, value in options.items()}
     for name, kind in (("dot_threshold_by_camera", int), ("dot_blacklist_frac_by_camera", float),
-                       ("dot_max_saturation_by_camera", float), ("dot_min_area_by_camera", float)):
+                       ("dot_max_saturation_by_camera", float), ("dot_min_area_by_camera", float),
+                       ("dot_max_area_by_camera", float)):
         if name in out:
             out[name] = per_camera(session, out[name], "--" + name.replace("_", "-"), kind)
     if out.get("dot_mask_seg_run"):

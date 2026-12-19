@@ -376,7 +376,8 @@ KeypointChoiceReport run_keypoint_choice_phase(PersonContext& ctx, KeypointChoic
             {ctx.observation_min_confidence, tc.use_relative_observations,
              tc.relative_min_confidence, tc.pose_noise_std, tc.cross_pair_max_px,
              tc.cross_pair_max_n, tc.edited_kp_noise_std, tc.confidence_threshold_marker_names,
-             tc.confidence_threshold_override, tc.hand_wrist_min_confidence, &overrides});
+             tc.confidence_threshold_override, tc.hand_wrist_min_confidence, &overrides,
+             tc.keypoint_noise_model ? &*tc.keypoint_noise_model : nullptr, tc.calib_noise_std});
     });
 
     report.total_s = seconds_since(t_phase);

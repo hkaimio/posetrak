@@ -12,36 +12,17 @@ depends on the GUI.
 from __future__ import annotations
 
 import sqlite3
-from fractions import Fraction
-import struct
+from contextlib import contextmanager
+from contextvars import ContextVar
 import sys
 from typing import NamedTuple
 
 import numpy as np
 
 from posetrak.db.db import matching_ids
+from posetrak.db.intrinsics import resolve_intrinsics
 from posetrak.sync.legacy import SyncPoint, SyncTable
 from app.setup.extrinsics_solver import CamCalibState
-
-
-def _resolve_intrinsics(ic: sqlite3.Row) -> dict:
-    """Build the K/K_orig/dist/fisheye dict a CamCalibState needs from an
-    ``intrinsics_calibrations`` row."""
-    fx, fy, cx, cy = ic["fx"], ic["fy"], ic["cx"], ic["cy"]
-    K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]])
-    K_orig = K.copy()
-    if ic["matrix_original"]:
-        vals = struct.unpack("<9d", bytes(ic["matrix_original"]))
-        K_orig = np.array(vals).reshape(3, 3)
-    if ic["dist_coeffs"]:
-        n = len(bytes(ic["dist_coeffs"])) // 8
-        dist = np.array(struct.unpack(f"<{n}d", bytes(ic["dist_coeffs"]))).reshape(1, -1)
-    else:
-        dist = np.zeros((1, 4))
-    return {
-        "K": K, "K_orig": K_orig, "dist": dist,
-        "fisheye": ic["distortion_model"] == "fisheye",
-    }
 
 
 def load_camera_states(conn: sqlite3.Connection, shot_id: str) -> dict[str, CamCalibState]:
@@ -116,7 +97,7 @@ def load_camera_states(conn: sqlite3.Connection, shot_id: str) -> dict[str, CamC
         states[cam_id] = CamCalibState(
             video_id=cam_id, label=cam_id, R=R, t=t,
             file_path=r["file_path"], first_frame=r["first_video_frame"],
-            last_frame=r["last_video_frame"], **_resolve_intrinsics(ic),
+            last_frame=r["last_video_frame"], **resolve_intrinsics(ic),
         )
     return states
 
@@ -158,7 +139,7 @@ def load_intrinsics(conn: sqlite3.Connection, calibration_id: str) -> Intrinsics
     if len(rows) > 1:
         raise ValueError(f"intrinsics calibration prefix {calibration_id!r} is ambiguous ({len(rows)} matches)")
     ic = rows[0]
-    state = CamCalibState(video_id=ic["id"], label=ic["id"], **_resolve_intrinsics(ic))
+    state = CamCalibState(video_id=ic["id"], label=ic["id"], **resolve_intrinsics(ic))
     return Intrinsics(state, ic["image_width"], ic["image_height"], ic["id"])
 
 
@@ -178,15 +159,44 @@ def load_run_timing(conn: sqlite3.Connection, detection_run_id: str):
     ValueError
         If the run does not exist.
     """
-    from posetrak.db.sync_repository import POLICY, SyncConfigRepository
-    from posetrak.sync.policy_frames import PolicyFrames
-
     row = conn.execute(
         "SELECT shot_id, sync_config_id FROM detection_runs WHERE id = ?", (detection_run_id,)
     ).fetchone()
     if row is None:
         raise ValueError(f"no detection_runs row with id {detection_run_id!r}")
-    shot_id, sync_id = row[0], row[1]
+    return load_timing(conn, row[0], row[1])
+
+
+# Timings loaded inside a :func:`reused_timings` block, by (connection, capture, configuration)
+_reused: ContextVar[dict | None] = ContextVar("reused_timings", default=None)
+
+
+@contextmanager
+def reused_timings():
+    """Within the block, load each timing once: reading a time map takes seconds, and a job of several
+    stages would read it in each. Nothing is kept after the block, so a later job reads the session anew."""
+    token = _reused.set({})
+    try:
+        yield
+    finally:
+        _reused.reset(token)
+
+
+def load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
+    """The timing of a capture's configuration *sync_id*, as :func:`load_run_timing` returns it for a run made on it."""
+    kept = _reused.get()
+    if kept is None:
+        return _load_timing(conn, shot_id, sync_id)
+    key = conn, shot_id, sync_id
+    if key not in kept:
+        kept[key] = _load_timing(conn, shot_id, sync_id)
+    return kept[key]
+
+
+def _load_timing(conn: sqlite3.Connection, shot_id: str, sync_id: str):
+    from posetrak.db.sync_repository import POLICY, SyncConfigRepository
+    from posetrak.sync.policy_frames import PolicyFrames
+
     repository = SyncConfigRepository(conn)
     if repository._header(sync_id)[1] != POLICY:
         return load_sync_table(conn, shot_id, sync_id)
@@ -196,12 +206,10 @@ def load_run_timing(conn: sqlite3.Connection, detection_run_id: str):
 
 def frame_range(timing, video_id: str, t0: float, t1: float) -> tuple[int, int] | None:
     """The first and last frame of a video between two shared times, None if there is none."""
-    from posetrak.sync.policy_frames import PolicyFrames, camera_timing
+    from posetrak.sync.policy_frames import PolicyFrames
 
     if isinstance(timing, PolicyFrames):
-        times = camera_timing(timing.policy.clock(), video_id).times_s
-        inside = np.flatnonzero((times >= t0) & (times <= t1))
-        return (int(inside[0]), int(inside[-1])) if inside.size else None
+        return timing.frame_range(video_id, t0, t1)
     first, last = timing.lookup(t0, video_id), timing.lookup(t1, video_id)
     return None if first is None or last is None else (first, last)
 
@@ -227,13 +235,14 @@ def require_file_numbering(timing, camera_names: dict[str, str]) -> dict[str, in
     counts = {}
     for video in timing.policy.configuration.videos:
         name = camera_names.get(video.camera_id, video.camera_id)
-        times = np.array([float(f.pts * Fraction(f.time_base)) for f in video.ledger.frames])
+        times = np.array([f.seconds for f in video.ledger.frames])
         numbers = file_frame_numbers(times)
         if (numbers - numbers[0] != np.arange(len(numbers))).any():
             raise ValueError(
                 f"camera {name}: the time stamps of its video are not evenly spaced, so its frames "
                 "cannot be shown by frame number")
-        if any(timing.frame_to_global_time(n, video.video_id) is None for n in range(len(times))):
+        # A frame has a shared time exactly when it is in a support interval (they do not overlap).
+        if sum(r.end_frame - r.first_frame for r in video.intervals) != len(times):
             raise ValueError(f"camera {name}: some frames of its video have no shared time")
         counts[video.video_id] = len(times)
     return counts

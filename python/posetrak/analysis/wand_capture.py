@@ -16,9 +16,31 @@ import time
 
 from .decoder_configuration import DecoderConfiguration, opencv_thread_budget
 from .native_source import source_hash
+from .video_index import PassRecorder
 from .reusable_wand import NativeWandFrames, NativeWandMarkers, analyze_reusable_wand_video, _decoder_api
 
 PRODUCER = 'posetrak.pyav-native-order.v1'
+
+# Memory of one worker: an interpreter with NumPy, OpenCV and PyAV, plus the pictures the decoder
+# and the analysis hold at once. Six 7-8 min 4K HEVC files measured 0.55-0.65 GiB a worker, the
+# same for a 60 s and a 7 min file: nothing grows with the length. The picture count is about
+# twice what that measurement implies, for codecs that keep more reference pictures.
+WORKER_BASE_BYTES = 400 * 2**20
+PICTURES_IN_FLIGHT = 16
+# Share of the free memory an analysis may plan to use; the rest is for the other programs.
+MEMORY_SHARE = 0.8
+
+
+def worker_memory_bytes(width, height):
+    """Planned peak memory of one worker decoding a *width* x *height* video."""
+    return WORKER_BASE_BYTES + PICTURES_IN_FLIGHT * width * height * 3
+
+
+def workers_for_memory(sizes, available, wanted=3):
+    """How many workers, up to *wanted*, fit in *available* bytes for videos of these
+    ``(width, height)`` sizes; 0 when not even one does. Any worker may get the largest."""
+    need = max(worker_memory_bytes(w, h) for w, h in sizes)
+    return max(0, min(wanted, len(sizes), int(available * MEMORY_SHARE // need)))
 
 
 def authenticate(path, expected, cancelled=lambda: False):
@@ -62,20 +84,28 @@ def _worker(task, event, messages):
         config = DecoderConfiguration(**task['configuration'])
         video, target = task['video'], task['target']
         folder = Path(task['folder']); folder.mkdir()
-        frames = NativeWandFrames({video['video_id']: task['path']}, decoder_config=config, cancelled=cancelled)
+        def progress(value):
+            messages.put(('progress', task['index'], value))
+        def decoded(video_id, done, expected):
+            progress(dict(stage='decode', video_id=video_id, frames_done=done, frames_expected=expected,
+                          percent=min(100, 100*done//expected) if expected else None))
+        recorder = PassRecorder() if task['frame_index'] else None
+        frames = NativeWandFrames({video['video_id']: task['path']}, decoder_config=config, cancelled=cancelled,
+                                  recorder=recorder, on_progress=decoded)
         guarded = AuthenticatedFrames(frames, task['path'], video['source_sha256'], cancelled)
         markers = NativeWandMarkers(target['dictionary'], video['video_id'], video['source_sha256'])
         cache = Path(task['cache']) if task['cache'] else None
         if cache and cache.exists():
             markers.load(cache)
-        def progress(value):
-            messages.put(('progress', task['index'], value))
         with opencv_thread_budget(config):
             analysis = analyze_reusable_wand_video(video, target, guarded, markers,
                 options=task['options'], cancelled=cancelled, progress=progress,
                 first_pass_dir=task['first_pass_dir'])
         if cancelled():
             raise InterruptedError('Wand worker cancelled')
+        if recorder is not None:
+            # Every pass was authenticated against this hash before and after it.
+            recorder.save(task['frame_index'], video['source_sha256'])
         np.savez_compressed(folder/'index.npz',
             ordinals=np.array([r.ordinal for r in analysis.native_index]),
             pts=np.array([r.pts for r in analysis.native_index]),
@@ -157,13 +187,19 @@ def _run_workers(tasks, workers, cancelled, progress):
 
 def analyze_reusable_wand_capture(request, *, sources, output, capture_id, workers=3,
                                   resource_cap=None, cache=None, cancelled=lambda: False,
-                                  progress=lambda event: None, first_pass_dir=None):
+                                  progress=lambda event: None, first_pass_dir=None,
+                                  frame_index_dir=None):
     """Authenticate finalized host sources and publish one diagnostic-only directory.
 
     `sources` binds each video to its hash, camera/chapter, mode and intrinsics.
     Partial directories are diagnostic scratch only; their names are never a
     publication. Existing destinations and selected configurations are untouched.
     ``first_pass_dir`` holds reusable first passes; no result depends on it.
+    ``frame_index_dir`` is an existing directory, outside the bundle, that receives
+    ``video-NNN.npz`` (NNN the video's position in the request) for each video one of
+    whose passes read the whole file; ``posetrak.analysis.video_index.publish_pass``
+    stores it as the video's index. Progress events of stage ``decode`` carry
+    ``frames_done``, ``frames_expected`` and ``percent`` (None if unknown).
     """
     started = time.monotonic();decoder,models,contract = _decoder_api()
     from posetrak.sync.from_wand_analysis import compile_wand_candidate
@@ -210,7 +246,8 @@ def analyze_reusable_wand_capture(request, *, sources, output, capture_id, worke
             tasks.append(dict(index=i,video=dict(video,source_sha256=sha),path=str(path),target=target.to_dict(),
                 options=options.to_dict(),folder=str(stage/f'video-{i:03}'),configuration=asdict(configuration),
                 cache=str(Path(cache)/f'{key}.json') if cache else None,
-                first_pass_dir=str(first_pass_dir) if first_pass_dir else None))
+                first_pass_dir=str(first_pass_dir) if first_pass_dir else None,
+                frame_index=str(Path(frame_index_dir)/f'video-{i:03}.npz') if frame_index_dir else None))
         worker_start=time.monotonic()
         outcomes=_run_workers(tasks,workers,cancelled,progress)
         workers_s=time.monotonic()-worker_start

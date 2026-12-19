@@ -26,6 +26,7 @@ import numpy as np
 from posetrak.sync.policy_frames import PolicyFrames, load_frame_timing, require_detection_sources
 from app.setup.extrinsics_solver import _proj_matrix, _undistort_pts
 from posetrak.calibration.session_cameras import load_camera_states
+from posetrak.db.calibrations import missing_calibration_text
 from posetrak.db.manage_person import find_or_create_person, list_persons
 from posetrak.detection import track_assignment as ta
 from posetrak.detection.pose_models import spec_for_pose_model
@@ -179,6 +180,9 @@ def assign_run(
         raise AssignmentsExist(
             f"the run has {len(prior)} track assignment rows already (hand-made or earlier); use --fill-only to "
             "keep them and assign the rest, or --replace to rewrite them")
+    if conn.execute("SELECT extrinsic_calibration_id FROM captures WHERE id = ?",
+                    (run["shot_id"],)).fetchone()[0] is None:
+        raise AssignError(missing_calibration_text(conn, run["shot_id"], "detect assign"))
     try:
         states = load_camera_states(conn, run["shot_id"])
     except ValueError as exc:

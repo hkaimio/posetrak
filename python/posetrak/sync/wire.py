@@ -7,6 +7,7 @@ from fractions import Fraction
 import hashlib
 import json
 import math
+import operator
 from .identity import frame_ledger_id
 from .values import (
     SyncLoadError,
@@ -19,14 +20,16 @@ from .values import (
     IndexSpace,
     model_value,
     emission_epoch,
+    COARSE_TOLERANCE_FIELDS,
     interval_value,
     policy_value,
     opaque,
+    time_base_fraction,
 )
 
 SCHEMA = "posetrak.time-map.v2"
 CAPABILITIES = {"frame-ledger-v1", "support-intervals-v2", "spatial-reference-v1"}
-SUPPORTS = {"observed", "predicted", "unqualified"}
+SUPPORTS = {"observed", "predicted", "coarse", "unqualified"}
 SOURCES = {"optical", "manual", "audio", "external-clock", "legacy"}
 
 
@@ -137,7 +140,11 @@ class _WireValidator:
                 )
             rows = ledger["frames"]
             typed_rows = []
-            previous, domain = None, -1
+            # Float seconds of each row as NativeFrame.seconds gives them; None where not representable.
+            seconds = []
+            previous, domain = None, -1  # previous: (pts, time base) of the row before, in this domain
+            # A ledger repeats one time base string on every row: parse and check it once per change.
+            time_base, base = None, None
             for ordinal, row in enumerate(rows):
                 require(
                     type(row["ordinal"]) is int
@@ -148,16 +155,25 @@ class _WireValidator:
                 )
                 require(-(2**63) < row["pts"] < 2**63, "Native PTS outside signed integer range")
                 require(row["pts_segment"] >= 0, "Invalid native PTS domain")
-                require(Fraction(row["time_base"]) > 0, "Invalid native time base")
-                current = Fraction(row["pts"]) * Fraction(row["time_base"])
+                if type(row["time_base"]) is not str or row["time_base"] != time_base:
+                    base = time_base_fraction(row["time_base"])
+                    require(base > 0, "Invalid native time base")
+                    time_base = row["time_base"]
                 if row["pts_segment"] != domain:
                     require(row["pts_segment"] == domain + 1, "Invalid PTS-domain sequence")
                     previous, domain = None, row["pts_segment"]
                 require(
-                    previous is None or current > previous, "Non-increasing PTS inside a domain"
+                    previous is None
+                    or (row["pts"] > previous[0] if base is previous[1]
+                        else row["pts"] * base > previous[0] * previous[1]),
+                    "Non-increasing PTS inside a domain",
                 )
-                previous = current
+                previous = row["pts"], base
                 typed_rows.append(NativeFrame(**row))
+                try:
+                    seconds.append(row["pts"] * base.numerator / base.denominator)
+                except OverflowError:
+                    seconds.append(None)
             require(len(rows) >= 2, "Ledger requires at least two native frames")
             translations = {}
             for translation in ledger.get("translations", []):
@@ -262,21 +278,28 @@ class _WireValidator:
                 )
                 end = stop
                 require(interval["support_kind"] in SUPPORTS, "Unknown support kind")
-                if interval.get("evidence") in ("conflicting", "optical_coarse"):
+                if interval.get("evidence") == "conflicting" or (
+                        interval.get("evidence") == "optical_coarse") != (interval["support_kind"] == "coarse"):
                     require(
                         interval["support_kind"] == "unqualified",
                         "Contradictory or coarse evidence cannot claim qualified support",
                     )
+                if interval["support_kind"] == "coarse":
+                    require(all(finite(interval.get(k)) and interval[k] >= 0 for k in COARSE_TOLERANCE_FIELDS[:2])
+                            and finite(interval.get(COARSE_TOLERANCE_FIELDS[2])),
+                            "Coarse support requires a finite stated tolerance")
                 model_id = interval.get("model_id")
                 require(isinstance(model_id, str) and model_id in models,
                         "A candidate-time interval requires a clock model")
                 model = models[model_id]
+                rate, offset_s, segment = model["rate"], model["offset_s"], model["pts_segment"]
                 previous_mapped = None
-                for row in typed_rows[first:stop]:
-                    require(row.pts_segment == model["pts_segment"],
-                            "Clock interval crosses native PTS domains")
+                for row, pts_s in zip(typed_rows[first:stop], seconds[first:stop]):
+                    require(row.pts_segment == segment, "Clock interval crosses native PTS domains")
                     try:
-                        mapped = model["rate"] * row.seconds + model["offset_s"]
+                        if pts_s is None:
+                            raise OverflowError("Frame time is not representable")
+                        mapped = rate * pts_s + offset_s
                     except OverflowError as error:
                         raise SyncLoadError("Mapped time is not representable",
                             code="numeric_precision", path=f"$.videos.{video_id}.models.{model['id']}") from error
@@ -285,10 +308,12 @@ class _WireValidator:
                             code="numeric_precision", path=f"$.videos.{video_id}.models.{model['id']}")
                     previous_mapped = mapped
                 anchors = interval.get("anchor_pts_s", [])
-                require(isinstance(anchors, list) and all(finite(t) for t in anchors),
+                require(isinstance(anchors, list) and (
+                            all(map(math.isfinite, anchors)) if set(map(type, anchors)) <= {int, float}
+                            else all(finite(t) for t in anchors)),
                         "Invalid support anchor times")
                 require(
-                    all(left < right for left, right in zip(anchors, anchors[1:])),
+                    all(map(operator.lt, anchors, anchors[1:])),
                     "Support anchors must be strictly increasing",
                 )
                 for key in ("tested_distance_limit_s", "tested_bracketing_gap_limit_s"):
@@ -299,8 +324,7 @@ class _WireValidator:
                     require(bool(anchors) and interval.get("tested_distance_limit_s") is not None,
                             "Predicted intervals require tested anchors and a distance limit")
                     if interval.get("tested_bracketing_gap_limit_s") is None:
-                        for row in typed_rows[first:stop]:
-                            pts = row.seconds
+                        for pts in seconds[first:stop]:
                             high = bisect_left(anchors, pts)
                             require(
                                 high == 0 or high == len(anchors) or anchors[high] == pts,

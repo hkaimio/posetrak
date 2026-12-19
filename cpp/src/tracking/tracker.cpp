@@ -1021,8 +1021,32 @@ Tracker::predict_dot_slot_predictions(int camera_id) const {
                               candidate_slot_markers_.end());
         result = ukf_->predict_marker_slots(dot_marker_ids, camera_id, *pending_prior_state_,
                                             pending_prior_cov_, cameras_, *fk_);
+        if (config_.dot_backface_cull_deg > 0.0) {
+            cull_backfacing(result, camera_id, fk_->compute(*pending_prior_state_));
+        }
     }
     return result;
+}
+
+void Tracker::cull_backfacing(
+    std::unordered_map<int, MarkerPrediction>& predictions, int camera_id,
+    std::unordered_map<std::string, Eigen::Vector3d> const& positions) const {
+    double const min_cos = std::cos(config_.dot_backface_cull_deg * M_PI / 180.0);
+    Eigen::Vector3d const camera_position = cameras_.at(camera_id).position();
+    auto const& markers = skeleton_->markers();
+    for (auto it = predictions.begin(); it != predictions.end();) {
+        Marker const& marker = markers[static_cast<size_t>(it->first)];
+        auto pos = positions.find(marker.name);
+        if (marker.normal.has_value() && pos != positions.end()) {
+            Eigen::Vector3d const normal = fk_->marker_rotation(marker.name) * *marker.normal;
+            Eigen::Vector3d const to_camera = (camera_position - pos->second).normalized();
+            if (normal.dot(to_camera) < min_cos) {
+                it = predictions.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
 }
 
 std::unordered_map<int, std::unordered_map<int, MarkerPrediction>>
@@ -1069,8 +1093,15 @@ Tracker::predict_dot_slot_predictions_all_cameras(std::vector<int> const& camera
     }
     dot_marker_ids.insert(dot_marker_ids.end(), candidate_slot_markers_.begin(),
                           candidate_slot_markers_.end());
-    return ukf_->predict_marker_slots_all_cameras(dot_marker_ids, camera_ids, *pending_prior_state_,
-                                                  pending_prior_cov_, cameras_, *fk_);
+    result = ukf_->predict_marker_slots_all_cameras(
+        dot_marker_ids, camera_ids, *pending_prior_state_, pending_prior_cov_, cameras_, *fk_);
+    if (config_.dot_backface_cull_deg > 0.0) {
+        auto const positions = fk_->compute(*pending_prior_state_);
+        for (auto& [camera_id, predictions] : result) {
+            cull_backfacing(predictions, camera_id, positions);
+        }
+    }
+    return result;
 }
 
 TrackingResult Tracker::update_step(std::vector<Observation> const& observations,

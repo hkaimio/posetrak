@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <tuple>
 
 using namespace posetrak;
@@ -2220,5 +2221,57 @@ TEST_CASE("resolve_dot_assignment: a subject's dot noise and outlier limit mark 
         double const expected = obs.marker_id == 2 ? 10.0 : 2.0 * (5.0 + 6.0 / std::sqrt(12.0));
         CHECK(obs.noise_std_override == Catch::Approx(expected));
         CHECK(obs.outlier_threshold_override == 20.0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backface culling of an articulated subject's dot slots
+// (TrackerConfig::dot_backface_cull_deg).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Tracker: a dot slot facing away from the camera is predicted only when culling is off",
+          "[dot_assignment][backface]") {
+    auto skeleton = std::make_shared<Skeleton>();
+    uint32_t const root = skeleton->add_joint("root", std::nullopt, JointType::FIXED);
+    skeleton->add_joint("arm", root, JointType::REVOLUTE, Eigen::Vector3d(0.3, 0.0, 0.0));
+    skeleton->add_input_track("dots", "unlabeled_points");
+    // The camera sits at z = -2 looking along +z: a normal along -z faces it.
+    uint32_t const front = skeleton->add_marker("front", root, Eigen::Vector3d(0.05, 0.0, 0.0),
+                                                std::nullopt, "dots", "front");
+    uint32_t const back = skeleton->add_marker("back", root, Eigen::Vector3d(0.05, 0.1, 0.0),
+                                               std::nullopt, "dots", "back");
+    skeleton->markers()[front].normal = Eigen::Vector3d(0.0, 0.0, -1.0);
+    skeleton->markers()[back].normal = Eigen::Vector3d(0.0, 0.0, 1.0);
+    REQUIRE_FALSE(skeleton->is_rigid_body());
+
+    std::unordered_map<int, Camera> cameras;
+    cameras.emplace(0, make_test_camera(0, 0.0));
+
+    auto const predicted = [&](double cull_deg, bool all_cameras) {
+        TrackerConfig config;
+        config.dot_backface_cull_deg = cull_deg;
+        Tracker tracker(skeleton, cameras, config);
+        State state(Eigen::Vector3d::Zero(), Eigen::Quaterniond::Identity(),
+                    Eigen::VectorXd::Zero(1), Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(),
+                    Eigen::VectorXd::Zero(1));
+        tracker.initialize_from_state(state, 0.0);
+        tracker.predict_step(1.0 / 30.0);
+        auto const per_camera = all_cameras
+                                    ? tracker.predict_dot_slot_predictions_all_cameras({0}).at(0)
+                                    : tracker.predict_dot_slot_predictions(0);
+        std::set<int> ids;
+        for (auto const& entry : per_camera) {
+            ids.insert(entry.first);
+        }
+        return ids;
+    };
+
+    for (bool const all_cameras : {false, true}) {
+        CHECK(predicted(0.0, all_cameras) ==
+              std::set<int>{static_cast<int>(front), static_cast<int>(back)});
+        CHECK(predicted(90.0, all_cameras) == std::set<int>{static_cast<int>(front)});
+        // Wide enough to keep a slot facing straight away.
+        CHECK(predicted(180.0, all_cameras) ==
+              std::set<int>{static_cast<int>(front), static_cast<int>(back)});
     }
 }

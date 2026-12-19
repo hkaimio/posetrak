@@ -48,6 +48,7 @@ import cv2
 import numpy as np
 import sqlite3
 
+from posetrak.db.intrinsics import resolve_intrinsics
 from posetrak.detection.frame_source import iter_frames
 
 
@@ -63,25 +64,17 @@ def _load_undistort_maps(
         mapy = np.frombuffer(zlib.decompress(bytes(row["undistort_mapy"])), dtype=np.float32).reshape(h, w)
         return mapx, mapy
 
-    # No maps stored for this calibration (seen for pixel9) -- compute fresh
-    # from fx/fy/cx/cy/dist_coeffs, same as calibrate_intrinsics.py's own
-    # K_new/initUndistortRectifyMap step.
+    # No maps stored for this calibration: build them from the two matrices and the coefficients.
     print(f"  (no stored undistort maps for {calib_id}, computing fresh from K/dist)")
     w = row["image_width"] or fallback_width
     h = row["image_height"] or fallback_height
-    K = np.array([[row["fx"], 0.0, row["cx"]], [0.0, row["fy"], row["cy"]], [0.0, 0.0, 1.0]])
-    if row["dist_coeffs"]:
-        n = len(bytes(row["dist_coeffs"])) // 8
-        import struct
-        dist = np.array(struct.unpack(f"<{n}d", bytes(row["dist_coeffs"]))).reshape(1, -1)
+    intr = resolve_intrinsics(row)
+    if intr["fisheye"]:
+        mapx, mapy = cv2.fisheye.initUndistortRectifyMap(
+            intr["K_orig"], intr["dist"], np.eye(3), intr["K"], (w, h), cv2.CV_32FC1)
     else:
-        dist = np.zeros((1, 4))
-    if row["distortion_model"] == "fisheye":
-        K_new = K.copy()
-        mapx, mapy = cv2.fisheye.initUndistortRectifyMap(K, dist, np.eye(3), K_new, (w, h), cv2.CV_32FC1)
-    else:
-        K_new, _ = cv2.getOptimalNewCameraMatrix(K, dist, (w, h), 0, (w, h))
-        mapx, mapy = cv2.initUndistortRectifyMap(K, dist, None, K_new, (w, h), cv2.CV_32FC1)
+        mapx, mapy = cv2.initUndistortRectifyMap(
+            intr["K_orig"], intr["dist"], None, intr["K"], (w, h), cv2.CV_32FC1)
     return mapx, mapy
 
 

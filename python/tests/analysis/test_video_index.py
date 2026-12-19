@@ -429,3 +429,125 @@ def test_scan_all_equals_one_scan_per_file_and_stores_each(good_video, tmp_path)
         assert (f"video{i}", "frame list stored for next time") in said
         assert storage.load_index(conn, f"video{i}").index == service.build_index(paths[i]).index
     assert scan_all(sources) == found
+
+
+def record_pass(path, *, stop=None):
+    """What a reader that decodes *path* for another purpose records of its pass;
+    the reader stops after *stop* frames, or reads it all."""
+    recorder = service.PassRecorder()
+    source = VideoFrames(path, "video0", on_packet=recorder.start())
+    frames = iter(source)
+    for n, frame in enumerate(frames):
+        recorder.key(frame)
+        if stop is not None and n + 1 >= stop:
+            frames.close()
+            break
+    else:
+        recorder.finish(source)
+    return recorder
+
+
+def recorded_and_published(conn, path, recorder, tmp_path, *, published_sha256=None, change=None):
+    sha256 = service.source_hash(path)
+    recording = service.SessionIndexProvider(conn).record("video0", path)
+    saved = tmp_path / "pass.npz"
+    assert recorder.save(saved, sha256)
+    if change:
+        with np.load(saved) as z:
+            arrays = {k: z[k] for k in z.files}
+        change(arrays)
+        np.savez_compressed(saved, **arrays)
+    return service.publish_pass(recording, saved, "video0", published_sha256 or sha256)
+
+
+@pytest.mark.parametrize("options", [{"use_editlist": "0"}, {}], ids=["b-frames", "edit-list"])
+def test_index_of_a_reader_pass_equals_the_one_the_index_decode_builds(tmp_path, options):
+    path = write_video(tmp_path / "v.mp4", options=options)
+    conn = session_with(tmp_path, path)
+    recorder = record_pass(path)
+    assert recorder.complete
+    assert recorded_and_published(conn, path, recorder, tmp_path) == ""
+    stored = service.verified_index(conn, "video0", evidence=True)
+    assert stored.status == IndexStatus.VERIFIED
+    assert stored.stored.index == service.build_index(path).index
+
+
+def test_a_pass_that_ended_early_records_nothing_and_the_next_one_is_recorded(good_video):
+    recorder = record_pass(good_video, stop=10)
+    assert not recorder.complete and not recorder.save("unused.npz", "0" * 64)
+    recorder.reset()
+    assert recorder.start() is not None  # the next pass may be recorded
+    recorder.reset()
+    assert record_pass(good_video).complete
+    full = service.PassRecorder()
+    full.start()
+    assert full.start() is None  # one recorded pass at a time
+
+
+@pytest.mark.parametrize("change", [
+    lambda a: a.update(packet_pts=a["packet_pts"][:-1], packet_time_base=a["packet_time_base"][:-1],
+                       packet_flags=a["packet_flags"][:-1], packet_pos=a["packet_pos"][:-1]),
+    lambda a: a.update(keys=a["keys"][:-1]),
+    lambda a: a.update(row_pts=a["row_pts"] + 1),
+], ids=["packet-missing", "key-flags-missing", "times-differ"])
+def test_a_refused_pass_stores_nothing_and_the_scan_builds_the_index(
+        good_video, tmp_path, change):
+    path = copy(good_video, tmp_path / "v.mp4")
+    conn = session_with(tmp_path, path)
+    why = recorded_and_published(conn, path, record_pass(path), tmp_path, change=change)
+    assert why
+    assert service.verified_index(conn, "video0").status == IndexStatus.ABSENT
+    built, said = scan_with_provider(conn, path)
+    assert said[-1] == "frame list stored for next time"
+    assert built == NativeSource(path, "video0").scan()
+    assert service.verified_index(conn, "video0").status == IndexStatus.VERIFIED
+
+
+def test_a_pass_of_another_file_content_is_refused(good_video, tmp_path):
+    path = copy(good_video, tmp_path / "v.mp4")
+    conn = session_with(tmp_path, path)
+    why = recorded_and_published(conn, path, record_pass(path), tmp_path,
+                                published_sha256="1" * 64)
+    assert "another file content" in why
+    assert service.verified_index(conn, "video0").status == IndexStatus.ABSENT
+
+
+def test_scan_reports_the_percent_of_the_frames_decoded(tmp_path):
+    path = write_video(tmp_path / "long.mkv", codec="ffv1", pts=range(700))
+    said = []
+    NativeSource(path, "video0").scan(report=said.append)
+    assert said == ["checking video: 36 % (256 of 700 frames)",
+                    "checking video: 73 % (512 of 700 frames)"]
+
+
+def test_scan_all_reports_each_file_percent_on_the_calling_thread(tmp_path):
+    import threading
+    paths = [write_video(tmp_path / f"long{i}.mkv", codec="ffv1", pts=range(520)) for i in range(2)]
+    sources = [NativeSource(p, f"video{i}") for i, p in enumerate(paths)]
+    said = []
+    scan_all(sources, report=lambda source, text:
+             said.append((source.video_id, text, threading.current_thread())))
+    assert {t for _, _, t in said} == {threading.current_thread()}
+    for video in ("video0", "video1"):
+        assert [t for v, t, _ in said if v == video] == [
+            "checking video: 49 % (256 of 520 frames)", "checking video: 98 % (512 of 520 frames)"]
+
+
+def test_wand_reader_reports_progress_and_records_only_its_first_complete_pass(
+        tmp_path, monkeypatch):
+    from posetrak.analysis import reusable_wand
+
+    path = write_video(tmp_path / "long.mkv", codec="ffv1", pts=range(500))
+    contract = SimpleNamespace(FrameReference=lambda *args: args,
+                               FrameInput=lambda reference, image: reference)
+    monkeypatch.setattr(reusable_wand, "_decoder_api", lambda: (None, None, contract))
+    progress, recorder = [], service.PassRecorder()
+    reader = reusable_wand.NativeWandFrames(
+        {"video0": path}, recorder=recorder, on_progress=lambda *args: progress.append(args))
+    video = SimpleNamespace(video_id="video0", image_rotation_deg=0)
+    assert len(list(reader(video))) == 500
+    assert progress == [("video0", 240, 500), ("video0", 480, 500)]
+    assert recorder.complete and len(recorder.rows) == len(recorder.keys) == 500
+    first = recorder.packets
+    list(reader(video))
+    assert recorder.packets is first  # the second pass is not recorded

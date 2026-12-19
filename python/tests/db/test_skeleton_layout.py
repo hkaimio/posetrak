@@ -381,3 +381,76 @@ class TestForwardKinematics:
             "l_elbow_marker", "l_wrist_marker",
         }
         assert set(positions.keys()) == expected_names
+
+
+GROUPED_YAML = """\
+name: grouped
+joints:
+  - name: root
+    type: root
+    parent: null
+  - name: spine
+    type: ball
+    parent: root
+    offset: [0.0, 0.1, 0.0]
+  - name: hand
+    type: ball
+    parent: spine
+    offset: [0.0, 0.2, 0.0]
+  - name: finger
+    type: revolute
+    parent: hand
+    offset: [0.0, 0.05, 0.0]
+  - name: head
+    type: revolute
+    parent: spine
+    offset: [0.0, 0.1, 0.0]
+groups:
+  - name: main
+    joints: [spine, head]
+  - name: Hand
+    joints: [hand, finger]
+markers: []
+"""
+
+
+class TestMainGroupOnlyBlob:
+    """A run whose hand groups got no observation stores only the main group's state."""
+
+    def test_full_and_main_only_blobs_decode_alike(self):
+        layout = SkeletonLayout(GROUPED_YAML)
+        assert layout.n_dof == 8
+        # Full blob: spine 0-2, hand 3-5, finger 6, head 7.
+        full = np.zeros(12 + 2 * 8)
+        full[:6] = [1, 2, 3, 0, 0, 0.5]
+        full[6:14] = np.arange(1, 9)
+        full[14:17] = [7, 8, 9]
+        full[20:28] = np.arange(11, 19)
+        # Main-only blob: spine and head (4 DOFs) in the same order.
+        main = np.zeros(12 + 2 * 4)
+        main[:6] = full[:6]
+        main[6:10] = [1, 2, 3, 8]
+        main[10:16] = full[14:20]
+        main[16:20] = [11, 12, 13, 18]
+        a = layout.decode_state_blob(full.tobytes())
+        b = layout.decode_state_blob(main.tobytes())
+        assert np.allclose(b["joint_angles"]["spine"], [1, 2, 3])
+        assert np.allclose(b["joint_angles"]["head"], [8, 0, 0])
+        assert np.allclose(b["joint_vels"]["head"], [18, 0, 0])
+        assert np.allclose(b["root_vel"], [7, 8, 9])
+        assert np.allclose(b["pos"], a["pos"]) and np.allclose(b["quat"], a["quat"])
+        # The joints outside main are at rest.
+        assert np.allclose(b["joint_angles"]["hand"], 0) and np.allclose(b["joint_vels"]["finger"], 0)
+
+    def test_other_sizes_are_refused(self):
+        layout = SkeletonLayout(GROUPED_YAML)
+        for n in (0, 3, 5, 7):
+            with pytest.raises(ValueError, match="size mismatch"):
+                layout.decode_state_blob(bytes((12 + 2 * n) * 8))
+        with pytest.raises(ValueError, match="size mismatch"):
+            layout.decode_state_blob(bytes(12 * 8 + 5))
+
+    def test_skeleton_without_a_proper_main_subset_accepts_only_full_blobs(self):
+        layout = SkeletonLayout(MINIMAL_YAML)
+        with pytest.raises(ValueError):
+            layout.decode_state_blob(_make_blob(1))

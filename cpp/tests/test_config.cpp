@@ -17,6 +17,10 @@
 
 #include "posetrak/core/config.hpp"
 #include "posetrak/core/explain.hpp"
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
 
 using namespace posetrak;
 using Catch::Approx;
@@ -100,6 +104,32 @@ TEST_CASE("TrackerAppConfig to_tracker_config threads smoother_limits through", 
     auto cfg = make_valid_base_config();
     cfg.smoother_limits = "project";
     REQUIRE(cfg.to_tracker_config().smoother_limits == "project");
+}
+
+TEST_CASE("TrackerAppConfig reads and threads the keypoint noise table",
+          "[config][keypoint_noise]") {
+    auto plain = TrackerAppConfig::load("cpp/tests/data/minimal_config_test.toml");
+    REQUIRE_FALSE(plain.keypoint_noise_model.has_value());
+
+    auto const path =
+        std::filesystem::temp_directory_path() / "posetrak_keypoint_noise_config.toml";
+    {
+        std::ifstream in("cpp/tests/data/minimal_config_test.toml");
+        std::stringstream text;
+        text << in.rdbuf();
+        std::string toml = text.str();
+        toml.append(
+            "\n[tracking]\nkeypoint_noise_model = '{\"classes\": {\"b\": {\"sigma_scale_px\": "
+            "[2.0], "
+            "\"sigma_const_px\": [1.0]}}, \"keypoints\": {\"soma77:Chest\": {\"class\": "
+            "\"b\", \"factor\": 1.5}}}'\n");
+        std::ofstream(path) << toml;
+    }
+    auto cfg = TrackerAppConfig::load(path);
+    std::filesystem::remove(path);
+    REQUIRE(cfg.keypoint_noise_model.has_value());
+    auto const tc = cfg.to_tracker_config();
+    REQUIRE(tc.keypoint_noise_model->find("soma77:Chest")->factor == Approx(1.5));
 }
 
 TEST_CASE("explain topics: parse, all, none and unknown", "[config][explain]") {

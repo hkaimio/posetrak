@@ -98,6 +98,7 @@ CHILDREN = (
     ("wand_extrinsic_candidates", "extrinsic_calibration_id", "extrinsic_calibrations", "id"),
     # A candidate that was never applied is reachable from its capture only.
     ("wand_extrinsic_candidates", "capture_id", "captures", "id"),
+    ("extrinsic_refinements", "extrinsic_calibration_id", "extrinsic_calibrations", "id"),
     ("scene_marker_bodies", "session_id", "mocap_sessions", "id"),
     ("capture_persons", "capture_id", "captures", "id"),
     ("capture_objects", "capture_id", "captures", "id"),
@@ -150,6 +151,8 @@ CHILDREN = (
     ("dot_truth_segments", "truth_id", "dot_truth_sets", "id"),
     ("dot_scores", "truth_id", "dot_truth_sets", "id"),
     ("dot_score_counts", "score_id", "dot_scores", "id"),
+    ("subject_calibrations", "trial_id", "trials", "id"),
+    ("subject_keypoint_models", "calibration_id", "subject_calibrations", "id"),
 )
 SOFT_PARENTS = (
     ("camera_recordings", "camera_instance_id", "camera_instances"),
@@ -166,6 +169,8 @@ SOFT_PARENTS = (
     ("trials", "default_tracker_config_id", "tracker_configs"),
     ("session_cameras", "camera_instance_id", "camera_instances"),
     ("extrinsic_entries", "camera_instance_id", "camera_instances"),
+    # A refined calibration brings the one it was refined from.
+    ("extrinsic_refinements", "base_calibration_id", "extrinsic_calibrations"),
     ("scene_marker_bodies", "marker_body_definition_id", "marker_body_definitions"),
     ("pose_observations", "camera_instance_id", "camera_instances"),
     ("pose_observation_edits", "camera_instance_id", "camera_instances"),
@@ -200,6 +205,11 @@ SOFT_PARENTS = (
     ("dot_scores", "subject_id", "capture_subjects"),
     ("tracking_dot_rules", "camera_instance_id", "camera_instances"),
     ("dot_proposal_passes", "subject_id", "capture_subjects"),
+    ("subject_calibrations", "subject_id", "capture_subjects"),
+    ("subject_calibrations", "pose_detection_run_id", "detection_runs"),
+    ("subject_calibrations", "dot_detection_run_id", "detection_runs"),
+    ("subject_calibrations", "skeleton_id", "skeletons"),
+    ("subject_calibrations", "placement_set_id", "marker_placement_sets"),
 )
 # Row ids inside JSON columns: (child, column, path of keys, parent). None in a path
 # takes every element of a list.
@@ -210,13 +220,16 @@ JSON_PARENTS = (
     # The lenses of the solve; the capture videos may have been given others since.
     ("wand_extrinsic_candidates", "diagnostics_json",
      ("intrinsics", None, "intrinsics_id"), "intrinsics_calibrations"),
+    # The lenses of a refined calibration and of the one it was refined from.
+    ("extrinsic_refinements", "cameras_json", (None, "lens_id"), "intrinsics_calibrations"),
+    ("extrinsic_refinements", "cameras_json", (None, "base_lens_id"), "intrinsics_calibrations"),
 )
 
 
 # Capture-level data that belongs to detection; a narrower table copy leaves it out.
 DETECTION_CHILDREN = frozenset({"seg_quality_runs", "dot_assignment_edits", "dot_review_ranges",
                                 "dot_flag_dismissals", "dot_truth_sets",
-                                "dot_proposal_passes"})
+                                "dot_proposal_passes", "subject_calibrations"})
 # Left in the source on purpose: the destination makes these choices itself.
 CHOICES = (
     ("capture_sync_selections", "capture_id", "captures"),
@@ -385,8 +398,9 @@ class _Closure:
                         self.refer(table, parent, targets, values)
         for child, field, parent in SOFT_PARENTS:
             values = self.values(child, field)
-            if (child, field) == ("frame_cache_entries", "detection_run_id"):
-                # Unlinked cache entries use an empty-string sentinel, not NULL.
+            if (child, field) in (("frame_cache_entries", "detection_run_id"),
+                                  ("tracking_runs", "tracker_config_id")):
+                # Unlinked cache entries and calibration poses use an empty-string sentinel, not NULL.
                 values.discard("")
             for value in sorted(values, key=repr):
                 self.refer(child, parent, ("id",), (value,))

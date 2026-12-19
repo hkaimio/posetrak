@@ -7,7 +7,7 @@
 _MeasWorker's actual DB-driven flow needs a real tracking run (DLT
 triangulation from raw pose_observations, camera calibration, a skeleton
 YAML) to exercise meaningfully -- these tests cover the pure building blocks
-it's made of instead: robust triangulation, undistortion, and reading marker
+it's made of instead: robust triangulation and reading marker
 keypoint indices / raw detections back out of the DB, matching
 docs/roadmap/features/observation-results-semantics.md's fix.
 """
@@ -26,7 +26,6 @@ from app.ui.skeleton_scaling_panel import (
     _nearest_raw_keypoint,
     _reprojection_error_px,
     _robust_triangulate,
-    _undistort_point,
 )
 
 
@@ -107,27 +106,6 @@ def test_reprojection_error_zero_for_exact_projection():
     P = _camera_P(np.array([1.0, 1.0, 1.0]), point)
     pt = _project(P, point)
     assert _reprojection_error_px(point, pt, P) == pytest.approx(0.0, abs=1e-6)
-
-
-# ---------------------------------------------------------------------------
-# _undistort_point
-# ---------------------------------------------------------------------------
-
-
-def test_undistort_point_is_noop_for_zero_distortion():
-    K = np.array([[1000.0, 0, 640], [0, 1000.0, 480], [0, 0, 1]])
-    dist = np.zeros(4)
-    assert _undistort_point(700.0, 500.0, K, dist) == (700.0, 500.0)
-
-
-def test_undistort_point_moves_off_center_pixel_with_real_distortion():
-    K = np.array([[1000.0, 0, 640], [0, 1000.0, 480], [0, 0, 1]])
-    dist = np.array([0.05, -0.01, 0.0, 0.0])  # mild barrel distortion
-    px, py = _undistort_point(900.0, 480.0, K, dist)
-    # Off-center along x, on the horizontal centerline -- undistortion should
-    # shift x noticeably and leave y untouched by symmetry.
-    assert px != pytest.approx(900.0)
-    assert py == pytest.approx(480.0, abs=1e-6)
 
 
 # ---------------------------------------------------------------------------

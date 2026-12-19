@@ -91,7 +91,8 @@ on the dragged range (else the run's), the playhead and the large camera; from a
   names the test that rejected the nearest blob, or says that no pixel there is above the threshold, and names the one
   setting that lets the dot pass, if any. Moving the pointer removes it. The dot view answers the same way, with the
   settings its run recorded; the answer then also says what the run has at the place: its tracklet, how long it is,
-  and whether it is on the mask.
+  and whether it is on the mask. In the dot view the question is only for places without a dot: over a dot's ring
+  there is no circle and no answer.
 * **Busy pictures.** A picture that is being redone is dimmed and says what is awaited: *Loading frame…*,
   *Checking…* or *Background 40 %*. A picture shown before its background is ready says *No background yet*; the
   dots it shows are those of a detection without the background veto, and it is replaced when the background is made
@@ -107,10 +108,59 @@ on the dragged range (else the run's), the playhead and the large camera; from a
   runs (an estimate from fixed speeds before the first run). While it runs the strip below shows
   `1:42 elapsed · about 1:10 left` and each camera has a thin progress bar. **Stop** ends the run after the frame each camera
   is on; the unfinished run stays in the session marked as failed and nothing is attached.
-* **Carry decisions:** after a run for a trial that has an earlier dot run with decisions, a second window offers to carry
-  the decisions over to the new run. **Show what would be carried** lists, per camera, how many decisions are
-  carried, joined, divided or lost, and the decisions that are lost or joined; **Carry decisions** stores them. Nothing is
-  stored before that. The new run's candidates are matched to the decided ones by position (within 3 px, same camera and frame).
+* **Keep your edits:** after a run for a trial that has an earlier dot run with decisions on the same videos, a small
+  window asks **Keep your edits of a previous dot detection?** The dropdown names the earlier detection, with the
+  number of its decisions in the new run's range (`Dots 4 (11 decisions)`); the one with most decisions is chosen
+  first. The line under it counts what would happen, for example `kept 11 · not in this run's range 5`; it is counted
+  again for each choice, and only the count of the detection chosen now is shown. **Show** lists the decisions to
+  check (merged or split tracklets). While the new run has no dot proposals the list is plain text, because the dot view
+  cannot open the run yet; once it has proposals each line is a link that opens the dot view there. **Keep** stores the
+  decisions on the new run and the status line says `Kept N of M decisions from Dots 4`; **Skip**, or closing the
+  window, stores nothing. The new run's dots are matched to the decided ones by position (within 3 px, same camera and
+  frame).
+* **Proposals after the run:** after **Keep**, and after a run with no earlier decisions to keep, the window makes the
+  new run's dot proposals by itself, for the persons the run's dots went to (the lines above **Run**), with each
+  person's newest marker placements and the tracking run that covers most of the dots' time, as **Make dot
+  proposals** does. The status line shows `making dot proposals…` and then how many were made. Where a person has no
+  calibrated markers or no tracking run over the dots, it says so and makes none. After **Skip** nothing is made; the
+  **Make dot proposals** button in the person view does it.
+
+## The bar above the dot view
+
+The bar above the dot view has the switch **Person tracks | Dots**, the dot run, and **Showing**.
+
+* **The dot run** lists the capture's dot runs by the names the tree uses, with their range and proposals:
+  `Dots 6 · 1862–1872 s · 120 proposals`. Runs without proposals come last as `Dots 7 · no proposals yet`; choosing one
+  shows **Make dot proposals**, which makes them and opens the dot view on the run. The list is hidden while the
+  capture has one dot run.
+* **Showing** (next section) is hidden while it has only one choice.
+* When the dot view opens, the large camera has the keyboard, and it takes it again when the pointer moves onto it, so
+  **Z** and the other keys work without a click first. Where the dope sheet has the keyboard it keeps it; the keys
+  work from there too.
+
+## Showing: one source for every view
+
+**Showing**, in the bar above the dot view, chooses what the camera views, the dope sheet, the box under the view and
+the hover texts say. It is the only such choice:
+
+* **Proposals and decisions** (the default): your decisions, and the proposals where you have made none.
+* **Calibration** (on a calibration trial whose markers have been fitted in the Subject calibration window): the
+  slots the newest marker calibration proposes, fitted on the calibration pose, with your decisions over them. Opened
+  from the window's Markers step, the view starts on it; each decision you make there is picked up by the window,
+  which refits the markers in the background and shows the new score and unsure slots.
+* **Tracking run …**: what that run did with each dot. A tracklet the run never assigned has no slot here, even where
+  there is a proposal for it, and so has one the run assigned on fewer than 10 % of its steps (the box and the hover
+  text give the share). A run made without dot explanations is *not recorded by this run*.
+* **Truth set …**: the labels frozen in that set. Outside what it covers a tracklet is *not in this truth set*.
+
+Every slot is written with a letter saying where it comes from: **D** detection only (no slot), **P** proposal,
+**C** calibration fit, **H** your decision, **R** tracking run, **T** frozen truth. Bars of **H**, **R** and **T** are filled (blue, purple,
+pink); a **P**, **C** or **D** bar is an outline in the colour of its confidence. Where the chosen run or truth set and your
+decision differ, the bar has a magenta stripe, the dot has a second, dashed ring labelled **H** with your slot, and
+the box names both, for example `R: elbow_med_L · H: shoulder_L`. Hovering a dot or a bar shows the lines of the box.
+
+With a run or truth set chosen you can still decide; the predicted places and the marks of the review (check letters,
+changed proposals, duplicate slots on a run) are shown for proposals and decisions only.
 
 ## The View row of the dot view
 
@@ -173,6 +223,9 @@ and **Stop** ends it after the window it is on without storing anything.
 Ranges can be deleted from the right-click menu of the range in the ruler, and the
 learn-range menu also offers to mark everything left over in it as "not a marker" after
 the real dots are accepted.
+
+Dots on a calibration trial are fitted in the Subject calibration window: see
+[Calibrating a subject](calibrating-a-subject.md).
 
 For the command-line side of the same workflow, including how scores are stored, see
 [Marker-based capture](marker-based-capture.md).

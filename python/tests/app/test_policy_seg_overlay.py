@@ -16,7 +16,7 @@ from app.pose.cutie_init_panel import CutieInitPanel
 from app.pose.finalise import _make_dot_mask_filter
 from app.ui.content_panels import CapturePanel
 from posetrak.db import seg_revisions as sr
-from posetrak.db.db import create_session, open_session
+from posetrak.db.db import SESSION_SCHEMA_VERSION, create_session, open_session
 from posetrak.detection.box_sources import MaskBoxSource
 from posetrak.detection.pipeline import DetectionPipeline
 from tests.app.conftest import REVIEW_VIDEO_RATE as _RATE
@@ -69,7 +69,7 @@ def test_migration_marks_existing_segmentations_as_video_index(tmp_path, has_col
     conn.commit()
     conn.close()
     conn = open_session(tmp_path / "s.db")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 100
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SESSION_SCHEMA_VERSION
     assert sr.identity_refusal(conn, "old", VIDEO) is None
     assert "video frame index" in sr.identity_refusal(conn, "old", NATIVE)
     with pytest.raises(sqlite3.IntegrityError):

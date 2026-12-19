@@ -3,12 +3,15 @@
 """Offline, explicitly addressed wand admission on disposable session copies."""
 
 from contextlib import contextmanager
+import datetime
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 
 from posetrak.analysis.native_video import (
@@ -57,14 +60,51 @@ def read_target(path):
     return document, {}
 
 
+def is_static(target):
+    """Whether a wand target stays still: its file says ``"static": true``.
+
+    A static target covers too few image rows to fit a camera's readout, so its analysis
+    takes each camera's readout from the camera mode instead (``camera_mode_readouts``).
+
+    Args:
+        target: The target, as :func:`read_target` gives it.
+
+    Returns:
+        True for a static target.
+
+    Raises:
+        ValueError: If ``static`` is present and not true or false.
+    """
+    value = target.get("static", False)
+    if not isinstance(value, bool):
+        raise ValueError(f'Wand target "static" must be true or false, not {value!r}')
+    return value
+
+
 NO_HASH = "file hash (SHA-256) not recorded"
 
 
-def source_problems(video):
-    """What the capture lacks to analyze this ``WandVideo``; empty when complete."""
+def no_readout_text(video):
+    """The problem of a camera whose mode has no readout, for a static target."""
+    return (f"camera mode {(video.mode_id or '?')[:8]} has no readout, which a static target "
+            "cannot fit (set it with: posetrak wand readout set)")
+
+
+def source_problems(video, static=False):
+    """What the capture lacks to analyze this ``WandVideo``; empty when complete.
+
+    Args:
+        video: The ``WandVideo``.
+        static: Whether the target is static, which needs the mode's readout.
+
+    Returns:
+        The problems, in words.
+    """
     problems = []
     if video.camera_model is None:
         problems.append("camera mode or intrinsics not recorded")
+    elif static and video.readout is None:
+        problems.append(no_readout_text(video))
     if not video.sha256:
         problems.append(NO_HASH)
     if not Path(video.path).is_absolute():
@@ -98,8 +138,41 @@ def _check_orientation(video):
     return note
 
 
+# The decoder's defaults, on which the rule below depends.
+_WINDOW_S = 6.0
+_HELD_OUT_FRACTION = 0.4
+_MINIMUM_CHECK_WINDOWS = 8
+
+
+def check_windows(durations_s):
+    """Held-out windows per camera for files of these durations (None where unknown).
+
+    Each camera takes its windows from its own file, so two cameras are compared only
+    where the windows of both fall on the same stretch of the take. They need enough of
+    them to cover the cameras' different start times and the stretches where one of them
+    loses sight of the wand: at least 48 s, and a quarter of the held-out part of a long
+    file. Time and memory grow with the number of windows; on six 4K files of seven to
+    eight minutes, eight instead of the decoder's two added about a fifth of the time.
+    """
+    longest = max((d for d in durations_s if d), default=0.0)
+    return max(_MINIMUM_CHECK_WINDOWS,
+               math.ceil(longest * _HELD_OUT_FRACTION / _WINDOW_S / 4))
+
+
 def capture_inputs(capture_id, videos, target, options):
-    """``analyze``'s request and sources for ``WandVideo`` objects, one per camera."""
+    """``analyze``'s request and sources for ``WandVideo`` objects, one per camera.
+
+    Options that do not set ``validation_windows`` get ``check_windows`` of the files.
+    For a static target (:func:`is_static`) each camera model carries its mode's readout,
+    and the ``static`` key, which the decoder does not know, is left out of the request.
+
+    Raises:
+        ValueError: If a camera lacks mode, intrinsics or hash, two videos share a camera,
+            or, for a static target, a camera's mode has no readout.
+    """
+    static = is_static(target)
+    target = {k: v for k, v in target.items() if k != "static"}
+    options = {"validation_windows": check_windows([v.duration_s for v in videos]), **options}
     cameras = [v.camera_id for v in videos]
     if len(set(cameras)) != len(cameras):
         raise ValueError("One video file per camera; chaptered cameras are not supported")
@@ -107,9 +180,15 @@ def capture_inputs(capture_id, videos, target, options):
     for v in videos:
         if v.camera_model is None or not v.sha256:
             raise ValueError(f"Video {v.video_id}: camera mode, intrinsics or hash missing")
+        model = v.camera_model
+        if static:
+            if v.readout is None:
+                raise ValueError(f"Video {v.video_id}: {no_readout_text(v)}")
+            model = dict(model, readout_ms=v.readout.readout_ms,
+                         provenance=f"{model['provenance']}; readout {v.readout.describe()}")
         common = dict(camera_id=v.camera_id, chapter_index=0)
         rows.append(
-            dict(common, video_id=v.video_id, path=str(Path(v.path)), camera_model=v.camera_model)
+            dict(common, video_id=v.video_id, path=str(Path(v.path)), camera_model=model)
         )
         view = file_view(v.path)
         if view is not None and view.rotation:
@@ -119,7 +198,7 @@ def capture_inputs(capture_id, videos, target, options):
             sha256=v.sha256,
             mode_id=v.mode_id,
             mode=v.mode,
-            camera_model=v.camera_model,
+            camera_model=model,
         )
     request = dict(
         schema="sync-device.wand-decode-request.v1",
@@ -130,6 +209,55 @@ def capture_inputs(capture_id, videos, target, options):
         videos=rows,
     )
     return request, sources
+
+
+def default_output(session_path, now=None):
+    """A new analysis directory beside the session: ``<stem>.wand-analyses/<YYYYmmdd-HHMMSS>``.
+
+    Args:
+        session_path: The session database.
+        now: The time to name it by; None for the current time.
+
+    Returns:
+        The directory's path; it is not created.
+    """
+    session_path = Path(session_path)
+    stamp = (now or datetime.datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return session_path.parent / f"{session_path.stem}.wand-analyses" / stamp
+
+
+def default_inputs(session, capture_id, *, videos=None, target_path=None, validation_windows=None):
+    """``analyze``'s request and sources as the "Create wand sync" dialog makes them.
+
+    Args:
+        session: The session database.
+        capture_id: The capture.
+        videos: The ``WandVideo`` objects to analyze; None for every video of the
+            capture that :func:`source_problems` finds complete for the target.
+        target_path: The wand target or decode request file; None for the bundled
+            target ``posetrak.data.wand.TARGET_PATH``.
+        validation_windows: Held-out check windows per camera; None for
+            :func:`check_windows` of the files, unless the target file sets them.
+
+    Returns:
+        (request, sources), as :func:`capture_inputs` gives them.
+
+    Raises:
+        ValueError: If no video is complete, or as :func:`capture_inputs`.
+        OSError: If the target file cannot be read.
+    """
+    from posetrak.data.wand import TARGET_PATH
+    from posetrak.db.wand_analysis import list_wand_videos
+
+    target, options = read_target(target_path or TARGET_PATH)
+    if videos is None:
+        static = is_static(target)
+        videos = [v for v in list_wand_videos(session, capture_id) if not source_problems(v, static)]
+    if not videos:
+        raise ValueError(f"Capture {capture_id} has no video ready for a wand analysis")
+    if validation_windows:
+        options = {**options, "validation_windows": validation_windows}
+    return capture_inputs(capture_id, videos, target, options)
 
 
 def write_json(path, value):
@@ -334,6 +462,36 @@ def _earlier_analyses(session, capture_id):
     return loaded, skipped
 
 
+def _index_recordings(session, request, sources, cancelled):
+    """``{request position: recording}`` for the videos of *request* that the session has
+    no verified frame index for, made before any file is read."""
+    from .video_index import SessionIndexProvider
+
+    provider = SessionIndexProvider(session)
+    recordings = {}
+    for i, video in enumerate(request["videos"]):
+        if provider.load(video["video_id"], Path(video["path"]), cancelled)[0] is None:
+            recordings[i] = provider.record(video["video_id"], Path(video["path"]))
+    return recordings
+
+
+def _publish_indexes(recordings, request, sources, folder, progress):
+    """Store the frame index of each recorded video whose pass was written to *folder*;
+    a refusal only means that the index is built when a detection first needs it."""
+    from .video_index import publish_pass
+
+    for i, recording in recordings.items():
+        saved = Path(folder) / f"video-{i:03}.npz"
+        video_id = request["videos"][i]["video_id"]
+        if not saved.exists():
+            message = "frame list not stored: the analysis did not read the whole file"
+        else:
+            why = publish_pass(recording, saved, video_id, sources[video_id]["sha256"])
+            message = (f"frame list not stored: {why}; the video is checked again next run"
+                       if why else "frame list stored for next time")
+        progress(dict(stage="frame_index", video_id=video_id, message=message))
+
+
 def analyze(
     session,
     capture_id,
@@ -381,6 +539,8 @@ def analyze(
         bindings = _bindings(session, capture_id, sources)
     except (ValueError, OSError) as error:
         raise StaleInputs(str(error)) from error
+    # Not the worker count or resource cap: they change how fast the analysis runs, never its
+    # result, so an analysis run with fewer workers for lack of memory is still reused.
     input_id = fingerprint(
         dict(
             capture_id=capture_id,
@@ -388,8 +548,6 @@ def analyze(
             sources=sources,
             bindings=bindings,
             artifacts=files,
-            workers=workers,
-            resource_cap=resource_cap,
         )
     )
     times["authenticate"] = time.monotonic() - started
@@ -422,18 +580,22 @@ def analyze(
 
             progress(dict(stage="decode"))
             stage = time.monotonic()
-            analyze_reusable_wand_capture(
-                request,
-                sources=sources,
-                output=output / "native",
-                capture_id=capture_id,
-                workers=workers,
-                resource_cap=resource_cap,
-                cache=cache,
-                cancelled=cancelled,
-                progress=progress,
-                first_pass_dir=first_pass_dir,
-            )
+            recordings = _index_recordings(session, request, sources, cancelled)
+            with tempfile.TemporaryDirectory(prefix="frame-index-", dir=output) as indexes:
+                analyze_reusable_wand_capture(
+                    request,
+                    sources=sources,
+                    output=output / "native",
+                    capture_id=capture_id,
+                    workers=workers,
+                    resource_cap=resource_cap,
+                    cache=cache,
+                    cancelled=cancelled,
+                    progress=progress,
+                    first_pass_dir=first_pass_dir,
+                    **(dict(frame_index_dir=indexes) if recordings else {}),
+                )
+                _publish_indexes(recordings, request, sources, indexes, progress)
             times["native_analysis"] = time.monotonic() - stage
             bundle = output / "native"
         if not (bundle / "clock-validation.json").exists():

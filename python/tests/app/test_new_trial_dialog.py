@@ -135,9 +135,9 @@ def test_shows_the_shares_of_exactly_the_range_and_warns(qapp, wand):
 
     counts, _ = timing["v2"].counts((start, end))
     table = dialog._support.camera_table
-    assert table.item(2, 3).text() == f"{100 * counts[2] / sum(counts):.2f} % ({counts[2]})"
-    assert counts[2]
-    assert f"camera2: {counts[2]} unqualified frames" in dialog._support.warning_label.text()
+    assert table.item(2, 5).text() == f"{100 * counts[3] / sum(counts):.2f} % ({counts[3]})"
+    assert counts[3]
+    assert f"camera2: {counts[3]} unqualified frames" in dialog._support.warning_label.text()
     columns = dialog._support.timeline.column_counts(600)
     assert tuple(columns[2].sum(axis=1)) == counts
 
@@ -234,7 +234,7 @@ def test_trial_panel_shows_the_pinned_config_and_shares(qapp, wand):
     view = panel.findChild(SupportView)
     wait_until(qapp, lambda: view.camera_table.rowCount() == len(timing))
     counts, _ = timing["v0"].counts((start, end))
-    assert view.camera_table.item(0, 1).text() == (
+    assert view.camera_table.item(0, 2).text() == (
         f"{100 * counts[0] / sum(counts):.2f} % ({counts[0]})")
     assert np.isfinite(view.timeline.column_counts(600)).all()
 
@@ -250,3 +250,13 @@ def test_limits_named_by_a_range_refusal_are_accepted(qapp, wand):
     _create(dialog)
 
     assert conn.execute("SELECT COUNT(*) FROM trials").fetchone()[0] == 1
+
+
+def test_the_chosen_role_is_stored(qapp, wand):
+    conn, _, _, _ = wand
+    dialog = _NewTrialDialog(conn, "capture", *_inner_range(_timing(conn, wand[1])))
+    dialog._role.setCurrentIndex(1)
+
+    _create(dialog)
+
+    assert [row[0] for row in conn.execute("SELECT role FROM trials")] == ["calibration"]

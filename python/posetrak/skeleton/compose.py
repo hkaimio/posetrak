@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import copy
 import importlib.resources
+import re
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -230,6 +231,37 @@ def add_pose_model(skeleton_yaml: str, pose_model: str, marker_set: dict | None 
     if isinstance(doc.get("layers"), dict):
         doc["layers"].setdefault("marker_sets", []).append(pose_model)
     return dump_skeleton_yaml(doc), skipped
+
+
+def with_soma_fingers(skeleton_yaml: str) -> str:
+    """A skeleton with SOMA-77 body markers, with the ``soma77-fingers`` markers added.
+
+    Each finger marker takes the parent joint and offset of the skeleton's hand21 marker at the same
+    anatomical point, so that it follows the hand as that skeleton has it; without such a marker it takes
+    those of the marker set.
+
+    Args:
+        skeleton_yaml: The skeleton's YAML.
+
+    Returns:
+        The YAML with the finger markers, or *skeleton_yaml* unchanged when it has no SOMA-77 markers,
+        has some of the finger markers already, or has no finger joints.
+    """
+    markers = yaml.safe_load(skeleton_yaml).get("markers") or []
+    fingers = bundled_marker_set("soma77-fingers")
+    if (not any(str(m.get("landmark", "")).startswith("soma77:") for m in markers)
+            or {m["name"] for m in markers} & {m["name"] for m in fingers["markers"]}):
+        return skeleton_yaml
+    by_landmark = {m.get("landmark"): m for m in markers}
+    for marker in fingers["markers"]:
+        side, finger, segment = re.fullmatch(r"(Left|Right)Hand([A-Za-z]+?)(\d|End)", marker["name"]).groups()
+        # SOMA numbers the thumb as hand21 does; segment 1 of the other fingers is the base in the palm.
+        number = 4 if segment == "End" else int(segment) - (finger != "Thumb")
+        source = by_landmark.get(f"hand21:{side.lower()}_{finger.lower()}_{number}")
+        if source:
+            marker["parent"], marker["offset"] = source["parent"], source["offset"]
+    text, skipped = add_pose_model(skeleton_yaml, "soma77-fingers", fingers)
+    return skeleton_yaml if len(skipped) == len(fingers["markers"]) else text
 
 
 def write_default_skeletons(out_dir: Path | None = None) -> list[Path]:

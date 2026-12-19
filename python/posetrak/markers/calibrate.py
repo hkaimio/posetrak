@@ -19,8 +19,11 @@ are not told apart here: they come out as an unordered set for review.
 """
 from __future__ import annotations
 
+import os
 import sqlite3
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Callable
 
 import numpy as np
@@ -37,8 +40,9 @@ from posetrak.markers.bones import (
     marker_track_with_cameras,
 )
 from posetrak.markers.catalog import MarkerModule, Slot
+from posetrak.markers.placements import Row
 from posetrak.markers.reference import bone_frame, rest_bones
-from posetrak.markers.grouping import build_groups
+from posetrak.markers.grouping import PairErrors, build_groups
 from posetrak.markers.tracklets import SubjectMasks, collect_tracklets, filter_tracklets
 
 MAX_SPREAD_M = 0.03      # a track this loose in a bone's frame is not rigid on that bone
@@ -49,6 +53,28 @@ MIN_VISIBLE_COSINE = -0.2  # a camera this far behind the way a marker faces can
 # the next one's too, so keep enough (about 130 kB each) for two windows of six cameras.
 MASK_CACHE_FRAMES = 1024
 MAX_VIOLATIONS = 0.5       # a track seen mostly from behind its normal is not that slot
+# A fitted slot is checked against its bone, its mirror slot and the other slots (check_placements). Legitimate
+# fits of a person reach 6 cm past the joint at the near end of their bone (a shoulder marker on the acromion
+# above the upper arm's joint, knee markers 4 cm above the knee's on the shin), 9 cm from their mirror slot (the
+# body stands a few cm off the skeleton's midline, which moves the lateral part of both sides the same way) and
+# 5 cm from the nearest other slot on the rest pose; two slots on one marker sit 1-3.5 cm apart, and a misplaced
+# slot 10 cm or more from its mirror. The mirror gap is the weakest of these: a skeleton whose pelvis sits 3-4 cm
+# beside the dots across the body (as the calibration pose can place it) puts every lower-body pair 6-9 cm
+# from its mirror, and a 1 cm real difference on top reaches the limit. So a pair seen well on both sides is
+# only listed for review (``mirror_seen``); the less-seen side of any other pair is put back.
+BEYOND_BONE_M = 0.08       # past an end of its bone (or of its catalog place) by more than this
+MIRROR_M = 0.10            # from its mirror slot, in the bone's frame, by more than this
+WELL_SEEN_SAMPLES = 1000   # a slot fitted from this many samples ...
+WELL_SEEN_VIEWS = 3        # ... in this many windows (window fit) or cameras (refit) is well seen
+NEAR_SLOT_M = 0.04         # two slots this close on the rest pose are on one marker
+GUARD_REASONS = {
+    "beyond_bone": "lies past an end of its bone",
+    "mirror": "far from its mirror slot",
+    "mirror_seen": "far from its mirror slot, though both are well seen: check it",
+    "on_neighbour": "on another slot's marker: its own was not found",
+    "seen_little": "seen too little to be placed: its marker was not found",
+}
+REVIEW_ONLY = {"mirror_seen"}  # reasons that list a slot for review and keep its fitted place
 
 
 class Cancelled(Exception):
@@ -146,11 +172,18 @@ def _init_worker(path: str, args: tuple, steps=None) -> None:
     _worker_ctx = open_context(conn, *args)
 
 
-def _worker_window(span: tuple[float, float]) -> list[GroupTrack]:
+def _worker_windows(spans: list[tuple[float, float]]) -> list[GroupTrack]:
     def step() -> None:
         with _worker_steps.get_lock():
             _worker_steps.value += 1
-    return window_tracks(_worker_ctx, *span, step=step if _worker_steps is not None else None)
+    reuse = PairErrors()
+    return [track for span in spans
+            for track in window_tracks(_worker_ctx, *span, step=step if _worker_steps is not None else None, reuse=reuse)]
+
+
+def default_workers() -> int:
+    """A third of the processors, from 4 to 8: a process takes about 250 MB, more with segmentation masks."""
+    return min(8, max(4, (os.cpu_count() or 4) // 3))
 
 
 WINDOW_STEPS = 3        # calls of the *step* callback of :func:`window_tracks` per window
@@ -158,11 +191,12 @@ WINDOW_SHARE = 0.65     # the part of a calibration's time the windows take; the
 
 
 def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples: int = 30,
-                  step: Callable[[], None] | None = None) -> list[GroupTrack]:
+                  step: Callable[[], None] | None = None, reuse: PairErrors | None = None) -> list[GroupTrack]:
     """Group the person's tracklets of [t0, t1] and triangulate each group.
 
     *step* is called :data:`WINDOW_STEPS` times: after the tracklets are read, after they are grouped, and
-    after the groups are triangulated, so a caller can show progress inside a window.
+    after the groups are triangulated, so a caller can show progress inside a window. *reuse* carries the
+    tracklet pair errors from the window before it, which must overlap this one (see :class:`PairErrors`).
     """
     filtered = {}
     for cam_id, svid in ctx.svid_by_cam.items():
@@ -175,7 +209,7 @@ def window_tracks(ctx: CalibrationContext, t0: float, t1: float, *, min_samples:
         filtered[cam_id], _ = filter_tracklets(tracklets, svid, ctx.masks)
     if step:
         step()
-    groups, _ = build_groups(filtered, ctx.states, ctx.sync_table, ctx.svid_by_cam, 5, 3.0, 6.0, 1.5)
+    groups, _ = build_groups(filtered, ctx.states, ctx.sync_table, ctx.svid_by_cam, 5, 3.0, 6.0, 1.5, reuse)
     if step:
         step()
     out = []
@@ -209,6 +243,12 @@ class SlotTest:
         return self.spread_m / 0.01 + self.anchor_dist_m / 0.05
 
 
+def joints_without_pose(pose: BodyPose, joints: set[str], samples: int = 200) -> set[str]:
+    """Those of *joints* the pose run has no usable frame for in most of its time."""
+    seen = [f for t in pose.times[::max(1, len(pose.times) // samples)] if (f := pose.joint_frames(float(t))) is not None]
+    return {j for j in joints if sum(j in f for f in seen) < len(seen) / 2}
+
+
 def nominal_placement(ctx: CalibrationContext, slot: Slot) -> tuple[np.ndarray, np.ndarray | None]:
     """Where the slot is expected, and the way it faces, in its parent bone's frame.
 
@@ -226,37 +266,165 @@ def nominal_placement(ctx: CalibrationContext, slot: Slot) -> tuple[np.ndarray, 
     return offset, normal
 
 
+def rest_context(pose: BodyPose) -> SimpleNamespace:
+    """What :func:`nominal_placement` and :func:`check_placements` need of a pose run: the pose and its
+    skeleton's rest pose (:func:`posetrak.markers.reference.rest_bones`)."""
+    bones, frames = rest_bones(pose.layout, pose.layout.decode_state_blob(pose._blobs[0]))
+    return SimpleNamespace(pose=pose, rest_bones=bones, rest_frames=frames)
+
+
+def prior_row(ctx, slot: Slot) -> Row:
+    """The slot at its catalog place (:func:`nominal_placement`), as a row that is not measured.
+
+    Args:
+        ctx: A :class:`CalibrationContext` or :func:`rest_context`.
+        slot: The catalog slot.
+
+    Returns:
+        A ``nominal`` row, which the composed skeleton leaves out until it is accepted.
+    """
+    offset, normal = nominal_placement(ctx, slot)
+    return Row(slot.name, slot.parent_joint, tuple(float(v) for v in offset),
+               None if normal is None else tuple(round(float(v), 3) for v in normal / np.linalg.norm(normal)),
+               marker_type=slot.marker_type, source="nominal")
+
+
+def well_seen(row: Row) -> bool:
+    """Whether a row was fitted from at least :data:`WELL_SEEN_SAMPLES` samples in at least
+    :data:`WELL_SEEN_VIEWS` windows or cameras.
+
+    Args:
+        row: A row of a placement set.
+
+    Returns:
+        True for a well-seen row.
+    """
+    return (row.n_samples or 0) >= WELL_SEEN_SAMPLES and max(row.n_windows or 0, row.n_cameras or 0) >= WELL_SEEN_VIEWS
+
+
+def check_placements(ctx, rows: list[Row], slots: dict[str, Slot]) -> dict[str, list[str]]:
+    """The fitted slots that cannot be where they were fitted, with the reasons (keys of :data:`GUARD_REASONS`).
+
+    Only rows fitted from dots, not locked and not rejected are judged; other measured rows (imported, manual)
+    are references. On the skeleton's rest pose a slot is flagged when
+
+    * ``beyond_bone``: it lies more than :data:`BEYOND_BONE_M` past either end of its bone, the bone being
+      taken to reach as far as the slot's catalog place where that lies past an end (a knuckle marker on the
+      palm);
+    * ``mirror``: it lies more than :data:`MIRROR_M` from its mirror slot (``_R`` / ``_L``) in the bone's
+      frame, lateral part reflected. Of the two the side fitted from fewer samples is flagged: the side seen
+      more is the reference. When both sides are well seen (:func:`well_seen`) the reason is ``mirror_seen``
+      instead, which lists the slot for review but does not put it back (:data:`REVIEW_ONLY`);
+    * ``on_neighbour``: it lies within :data:`NEAR_SLOT_M` of another slot, so both hold one marker. The
+      one further from its catalog place is flagged, a slot near the place of a different marker having
+      taken that marker's dots;
+    * ``seen_little``: the window fit gave it ``low`` confidence (few samples, or a close runner-up with
+      few), so what it took is as likely a stray cluster as its marker.
+
+    Args:
+        ctx: A :class:`CalibrationContext` or :func:`rest_context`.
+        rows: The rows of a placement set.
+        slots: The catalog slots by name.
+
+    Returns:
+        Slot name -> reasons; slots without a reason are left out.
+    """
+    bones, frames = ctx.rest_bones, ctx.rest_frames
+    up, front = np.array([0.0, 0.0, 1.0]), np.array([0.0, 1.0, 0.0])
+    known = {r.marker_name: r for r in rows
+             if r.review != "rejected" and r.source != "nominal" and r.parent_joint in bones}
+    judged = {n for n, r in known.items() if r.source == "fitted" and not r.locked}
+    where = {}                          # name -> (along in metres, lateral, anterior), world point, bone length
+    for name, r in known.items():
+        head, tail = bones[r.parent_joint]
+        world = (frames[r.parent_joint] @ np.append(np.asarray(r.offset, float), 1.0))[:3]
+        where[name] = (bone_frame(head, tail, front, up).T @ (world - head), world, float(np.linalg.norm(tail - head)))
+
+    def from_catalog(name: str) -> float:
+        slot = slots.get(name)
+        if slot is None or slot.parent_joint != known[name].parent_joint:
+            return np.inf
+        return float(np.linalg.norm(np.asarray(known[name].offset, float) - nominal_placement(ctx, slot)[0]))
+
+    out: dict[str, list[str]] = defaultdict(list)
+    for name in judged:
+        local, _, length = where[name]
+        slot = slots.get(name)
+        along = slot.along if slot is not None and slot.along is not None else 0.5
+        if known[name].confidence == "low":
+            out[name].append("seen_little")
+        if not min(0.0, along) * length - BEYOND_BONE_M <= local[0] <= max(1.0, along) * length + BEYOND_BONE_M:
+            out[name].append("beyond_bone")
+        twin = {"_R": name[:-2] + "_L", "_L": name[:-2] + "_R"}.get(name[-2:])
+        if twin in where and np.linalg.norm(local - where[twin][0] * [1.0, -1.0, 1.0]) > MIRROR_M and (
+                twin not in judged or (known[name].n_samples or 0) <= (known[twin].n_samples or 0)):
+            out[name].append("mirror_seen" if well_seen(known[name]) and well_seen(known[twin]) else "mirror")
+    names = sorted(where)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if (a in judged or b in judged) and np.linalg.norm(where[a][1] - where[b][1]) < NEAR_SLOT_M:
+                loser = a if b not in judged or (a in judged and from_catalog(a) >= from_catalog(b)) else b
+                out[loser].append("on_neighbour")
+    return {n: list(dict.fromkeys(v)) for n, v in out.items()}
+
+
+def keep_at_prior(ctx, rows: list[Row], flagged, slots: dict[str, Slot]) -> list[Row]:
+    """Put flagged slots back at their catalog place.
+
+    Args:
+        ctx: A :class:`CalibrationContext` or :func:`rest_context`.
+        rows: The rows of a placement set.
+        flagged: Slot name -> reasons, as :func:`check_placements` returns them. A slot whose reasons are
+            all in :data:`REVIEW_ONLY` keeps its row.
+        slots: The catalog slots by name.
+
+    Returns:
+        *rows*, each flagged one replaced by :func:`prior_row`, or rejected where the catalog does not
+        place that slot on that bone.
+    """
+    out = []
+    for r in rows:
+        slot = slots.get(r.marker_name)
+        if REVIEW_ONLY.issuperset(flagged.get(r.marker_name, ())):
+            out.append(r)
+        elif slot is not None and slot.parent_joint == r.parent_joint and slot.along is not None:
+            out.append(prior_row(ctx, slot))
+        else:
+            out.append(replace(r, review="rejected"))
+    return out
+
+
 def visibility_violations(ctx: CalibrationContext, track: GroupTrack, joint: str, normal_local: np.ndarray) -> float:
     """Fraction of the sightings of the marker made from a camera behind the way it faces."""
-    bad = total = 0
+    centres = {cam: -s.R.T @ s.t.ravel() for cam, s in ctx.states.items()}
+    sightings = []                          # (joint's rotation, point, camera centre)
     for t, X, cams in zip(track.times, track.points, track.cameras):
         frames = ctx.pose.joint_frames(float(t))
-        if frames is None:
+        if frames is None or joint not in frames:
             continue
-        n = frames[joint][:3, :3] @ normal_local
-        for cam in cams:
-            state = ctx.states[cam]
-            to_camera = -state.R.T @ state.t.ravel() - X
-            total += 1
-            if (n @ to_camera) / (np.linalg.norm(n) * np.linalg.norm(to_camera)) < MIN_VISIBLE_COSINE:
-                bad += 1
-    return bad / total if total else 0.0
+        sightings += [(frames[joint][:3, :3], X, centres[cam]) for cam in cams]
+    if not sightings:
+        return 0.0
+    R, X, C = (np.array(v) for v in zip(*sightings))
+    n, to_camera = R @ normal_local, C - X
+    cosine = (n * to_camera).sum(1) / (np.linalg.norm(n, axis=1) * np.linalg.norm(to_camera, axis=1))
+    return float(np.mean(cosine < MIN_VISIBLE_COSINE))
 
 
 def test_track(ctx: CalibrationContext, track: GroupTrack) -> list[SlotTest]:
     """The slots the track could be, best first."""
-    by_joint: dict[str, object] = {}
+    joints = list(dict.fromkeys(slot.parent_joint for slot in ctx.slots))
+    by_joint = {f.joint: f for f in fit_bones(track.times, track.points, ctx.pose, joints)}
     tests = []
     for slot in ctx.slots:
-        if slot.parent_joint not in by_joint:
-            fits = fit_bones(track.times, track.points, ctx.pose, [slot.parent_joint])
-            by_joint[slot.parent_joint] = fits[0] if fits else None
-        fit = by_joint[slot.parent_joint]
+        fit = by_joint.get(slot.parent_joint)
         if fit is None or fit.spread_m > MAX_SPREAD_M:
             continue
         expected, normal = nominal_placement(ctx, slot)
         dist = float(np.linalg.norm(fit.offset - expected))
-        if dist > (MAX_NOMINAL_DIST_M if normal is not None else (slot.reach or MAX_ANCHOR_DIST_M)):
+        # a full place on the reference body is as exact with a normal as without one (a ball has none)
+        full = slot.lateral is not None and ctx.rest_bones is not None
+        if dist > (MAX_NOMINAL_DIST_M if full else (slot.reach or MAX_ANCHOR_DIST_M)):
             continue
         violations = 0.0
         if normal is not None and track.cameras:
@@ -355,7 +523,9 @@ def assign_slots(ctx: CalibrationContext, fits: list[ChainFit], offset_tol_m: fl
     Chains are clustered by the bone and offset of their best slot; the clusters are then
     matched to slots by cost (rigidity on the slot's bone plus distance from its expected
     place), best overall, so that one marker cannot fill two slots and two markers on one
-    bone take different slots. *extra_cost*, if given, is called as ``extra_cost(slot, joint,
+    bone take different slots. Both a cluster's slot costs and the cost of leaving it without a
+    slot are weighted by its support (samples), so a well-seen cluster is placed in preference to
+    a rarely seen one. *extra_cost*, if given, is called as ``extra_cost(slot, joint,
     offset)`` and added to a cluster's cost for a slot (see naming.direction_penalty). Returns
     the placements and the clusters left without a slot.
     """
@@ -385,12 +555,17 @@ def assign_slots(ctx: CalibrationContext, fits: list[ChainFit], offset_tol_m: fl
     big = 1e6
     cost = np.full((n_c, n_s + n_c), big)
     for i, (cand, tests, _) in enumerate(clusters):
+        support = 1.0 + 0.3 * np.log10(max(cand.samples, 100) / 100.0)
         for j, name in enumerate(slot_names):
             if name in tests:
                 t = tests[name]
                 extra = extra_cost(ctx.slots[j], t.joint, t.offset) if extra_cost else 0.0
-                cost[i, j] = (t.cost + extra) / (1.0 + 0.3 * np.log10(max(cand.samples, 100) / 100.0))
-        cost[i, n_s + i] = unassigned_cost            # left without a slot
+                cost[i, j] = (t.cost + extra) / support
+        # Left without a slot. Leaving out a well-seen cluster costs more than leaving out a rarely seen one:
+        # with one price for all, a slot takes whichever candidate is a little nearer its catalog place, and a
+        # marker seen in most windows loses its slot to a stray cluster of a few windows when the subject wore
+        # it a few cm off that place.
+        cost[i, n_s + i] = unassigned_cost * support
     rows, cols = linear_sum_assignment(cost)
     placements, leftover = [], []
     for i, j in zip(rows, cols):
@@ -427,8 +602,10 @@ def windows(t0: float, t1: float, length_s: float = 6.0, stride_s: float = 3.0) 
 
 
 def _normal(ctx: CalibrationContext, slot: Slot, joint: str, offset: np.ndarray) -> tuple[float, float, float] | None:
-    """The slot's outward normal in its bone's frame: the catalog's, else the direction from the bone's
-    axis, if the marker is far enough from it for that to mean anything."""
+    """The slot's outward normal in its bone's frame: none for a ball, the catalog's, else the direction from
+    the bone's axis, if the marker is far enough from it for that to mean anything."""
+    if slot.marker_type == "ball":
+        return None
     nominal = nominal_placement(ctx, slot)[1] if slot.parent_joint == joint else None
     if nominal is None:
         across = np.array([offset[0], 0.0, offset[2]])      # a bone runs along its local y
@@ -443,7 +620,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
                   mask_label: int | None = None, parent_set: str | None = None, include_locked: bool = False,
                   name: str | None = None, window_s: float = 6.0, stride_s: float = 3.0,
                   progress: Callable[[int, int], None] | None = None,
-                  cancelled: Callable[[], bool] | None = None, workers: int = 4) -> tuple[str, list[dict]]:
+                  cancelled: Callable[[], bool] | None = None, workers: int | None = None) -> tuple[str, list[dict]]:
     """Find where the subject's markers sit on its skeleton and store the result as a placement set.
 
     The dot tracklets of each window are grouped into markers, tested against the slots of
@@ -451,12 +628,18 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     are locked are copied; what the dots say about them goes to ``locked_disagreement_m``, and
     moves them only with *include_locked*. Clusters no slot took are stored beside the set.
 
+    A fitted slot that :func:`check_placements` flags is stored at its catalog place, not measured
+    (:func:`keep_at_prior`), and its report row's note says why; one flagged only for review keeps its place
+    and its note starts with ``check:``.
+
     Returns the set's id and a report row per slot (``slot``, ``bone``, ``samples``, ``windows``,
-    ``spread_mm``, ``confidence``, ``note``) followed by one per unplaced cluster.
+    ``spread_mm``, ``confidence``, ``note``) followed by one per unplaced cluster. A slot on a bone
+    the pose run has no usable frames for gets a row whose note starts with ``not placed``.
 
     The windows are independent and take nearly all the time, so with a session file and
     *workers* > 1 they are worked on by that many processes (each with a connection of its own);
-    the result does not depend on the number.
+    the result does not depend on the number. By default a third of the processors, from 4 to 8;
+    a process takes about 250 MB, more with segmentation masks.
 
     *progress* is called with (done, total) in thousandths of the work, from (0, 1000) to (1000, 1000), as
     the windows are worked on (each in :data:`WINDOW_STEPS` steps) and then as the tracks are tested against the
@@ -506,7 +689,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     spans = windows(t0, t1, window_s, stride_s)
     tracks = []
     path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
-    workers = min(workers, len(spans))
+    workers = min(workers or default_workers(), len(spans))
     units = {"last": -1}
 
     def report(share: float) -> None:
@@ -527,7 +710,9 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
         steps = context.Value("i", 0)
         args = (capture, detection_run, pose_run, seg_run, mask_label or 0, modules)
         with ProcessPoolExecutor(workers, context, initializer=_init_worker, initargs=(path, args, steps)) as pool:
-            futures = [pool.submit(_worker_window, span) for span in spans]
+            # consecutive windows overlap and share their pair errors, so each process takes a run of them
+            runs = [spans[len(spans) * i // workers:len(spans) * (i + 1) // workers] for i in range(workers)]
+            futures = [pool.submit(_worker_windows, run) for run in runs]
             try:
                 for future in futures:
                     while True:
@@ -550,10 +735,11 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
             done_steps += 1
             report(windows_share(done_steps))
 
+        reuse = PairErrors()
         for t0_, t1_ in spans:
             if cancelled and cancelled():
                 raise Cancelled()
-            tracks += window_tracks(ctx, t0_, t1_, step=step)
+            tracks += window_tracks(ctx, t0_, t1_, step=step, reuse=reuse)
     report(WINDOW_SHARE)
     if cancelled and cancelled():
         raise Cancelled()
@@ -577,7 +763,7 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
             continue
         rows.append(placements.Row(
             marker_name=p.slot, parent_joint=p.joint, offset=offset, normal=_normal(ctx, slots[p.slot], p.joint, p.offset),
-            source="fitted", fit_method="window", locked=old is not None, n_samples=p.samples, n_windows=p.chains,
+            marker_type=slots[p.slot].marker_type, source="fitted", fit_method="window", locked=old is not None, n_samples=p.samples, n_windows=p.chains,
             spread_m=p.spread_m, runner_up=p.runner_up, runner_up_margin=p.runner_up_margin, confidence=confidence(p)))
         report.append({"slot": p.slot, "bone": p.joint, "samples": p.samples, "windows": p.chains,
                        "spread_mm": round(1000 * p.spread_m, 1), "confidence": confidence(p), "note": ""})
@@ -585,6 +771,13 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
     rows += [r for n, r in locked.items() if n not in placed]
     if not rows:
         raise ValueError("no marker found in the range")
+    flagged = check_placements(ctx, rows, slots)
+    rows = keep_at_prior(ctx, rows, flagged, slots)
+    for entry in report:
+        if entry["slot"] in flagged:
+            kept = REVIEW_ONLY.issuperset(flagged[entry["slot"]])
+            entry["note"] = ("check: " if kept else "kept at its catalog place: ") + "; ".join(
+                GUARD_REASONS[k] for k in flagged[entry["slot"]])
     set_id = placements.write_set(conn, subject_id, "calibrate", base, rows, name=name or "calibration",
                                   parent_id=parent_set, pose_run_id=pose_run, detection_run_id=detection_run,
                                   time_range=(t0, t1))
@@ -596,6 +789,10 @@ def calibrate_set(conn: sqlite3.Connection, subject_id: str, detection_run: str,
             "INSERT INTO marker_unplaced_clusters (set_id, cluster_idx, parent_joint, offset_x, offset_y, offset_z,"
             " n_samples, n_windows) VALUES (?,?,?,?,?,?,?,?)",
             [(set_id, i, c.joint, *map(float, c.offset), c.samples, len(c.windows)) for i, c in enumerate(leftover)])
+    broken = joints_without_pose(ctx.pose, {s.parent_joint for s in ctx.slots})
+    report += [{"slot": s.name, "bone": s.parent_joint, "samples": 0, "windows": 0, "spread_mm": None,
+                "confidence": None, "note": f"not placed: the pose run has no valid {s.parent_joint}"}
+               for s in ctx.slots if s.parent_joint in broken and s.name not in placed]
     report += [{"slot": f"cluster:{i}", "bone": c.joint, "samples": c.samples, "windows": len(c.windows),
                 "spread_mm": None, "confidence": None, "note": "unplaced"} for i, c in enumerate(leftover)]
     return set_id, report

@@ -123,6 +123,15 @@ class ForwardKinematics {
     std::pair<Eigen::Vector3d, Eigen::Quaterniond>
     world_transform(std::string const& joint_name) const;
 
+    /**
+     * @brief World-frame rotation of a marker's frame after compute(); the marker frame has its
+     * parent joint's orientation, so this rotates a Marker::normal into the world.
+     * @throws std::out_of_range if marker_name is not a known marker.
+     */
+    Eigen::Matrix3d marker_rotation(std::string const& marker_name) const {
+        return data_.oMf[marker_frame_map_.at(marker_name)].rotation();
+    }
+
     // Accessors for constructing thread-local copies with a separate Data
     pinocchio::Model const& model() const { return model_; }
     std::map<std::string, pinocchio::FrameIndex> const& marker_frame_map() const {

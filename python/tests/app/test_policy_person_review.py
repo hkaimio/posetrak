@@ -193,3 +193,31 @@ def test_camera_grid_holds_one_cell_per_camera_and_nothing_else(sequence, tmp_pa
         assert grid._grid.count() == len(grid._cameras) == len(grid._cells)
     finally:
         panel.shutdown()
+
+
+def test_timeline_inlier_counts_are_computed_once_and_match_a_per_camera_refresh(
+        sequence, tmp_path, qapp, monkeypatch):  # noqa: F811
+    import app.ui.content_panels as content_panels
+
+    real = content_panels.compute_inlier_camera_counts
+    calls = []
+    monkeypatch.setattr(content_panels, "compute_inlier_camera_counts",
+                        lambda obs: calls.append(1) or real(obs))
+    conn, _, sequence_id = sequence
+    panel, grid = _grid(conn, sequence_id, tmp_path, qapp)
+    try:
+        assert len(grid._cameras) > 1
+        assert len(calls) == 1
+        built = {frame: counts.copy() for frame, counts in grid._timeline_inlier_counts.items()}
+        statuses = dict(grid._timeline_status_by_cam)
+        assert built
+        for cam in grid._cameras:  # an edit refresh recounts every camera
+            grid._refresh_timeline_status(cam["camera_instance_id"])
+        def same(a, b):
+            return a.keys() == b.keys() and all(np.array_equal(a[k], b[k]) for k in a)
+
+        assert same(grid._timeline_inlier_counts, built)
+        assert statuses.keys() == grid._timeline_status_by_cam.keys()
+        assert all(same(grid._timeline_status_by_cam[c], statuses[c]) for c in statuses)
+    finally:
+        panel.shutdown()

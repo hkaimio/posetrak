@@ -75,6 +75,14 @@ adaptation, a separate noise for edited keypoints and, in multi-person runs, cro
 anchoring. For a skeleton with hand groups, it tracks the hands in separate stages
 (hierarchical). `--use-relative-obs` can switch relative observations on, but not off.
 
+**A person's reflective dots now have a measurement noise of 7 px in the factory defaults**
+(`person_dot_noise_std`), where they took the general 25 px before. Keypoints and objects keep
+25 px. In runs with both dots and keypoints the body now follows the dots more closely: on a
+test capture the joints moved about 0.5 cm (median) towards a dots-only run, with slightly less
+jitter. Databases made before this update keep their stored factory defaults; to use the new
+value there, derive a configuration with `posetrak config edit --id <config>
+--person-dot-noise-std 7`.
+
 With `--config`, settings the stored configuration leaves empty are no longer filled with the
 old command line values; the tracker's own fallbacks apply.
 
@@ -145,6 +153,14 @@ when neither the trial nor the capture has a default of its own.
 
 ## Video files and detection
 
+- SOMA-77 runs at half precision (FP16) on the GPU: pose detection is about a third faster, and its keypoints
+  differ from full precision by a median of 0.05 px. The first run makes the FP16 model from the downloaded weights
+  (about half a minute, 7 GB of memory, 1.7 GB on disk in the model folder). `detect run --pose-precision fp32`
+  keeps full precision; runs on the CPU always use it. Run `uv sync`: the conversion needs the `onnx` package.
+- The hand pass runs its hand detector once for all hand crops of a batch, through a copy of the downloaded detector
+  made on the first run (in the model folder under `batched/`). Pose detection with segmentation boxes is about a
+  third faster again (runs with YOLOX boxes keep one detector call per crop); hand boxes move by hundredths of a pixel, which moves some hand keypoints of low-confidence
+  hands.
 - The marker catalog expects the front shoulder markers (`clavicle_R`/`clavicle_L`) half way
   along the collarbone, not at its inner end.
 - Reflective dots: `detect run --dot-mask-segmentation <segmentation>` builds the background of
@@ -157,6 +173,9 @@ when neither the trial nor the capture has a default of its own.
   many candidates.
 - Reflective dots: `detect run --dot-min-area` and `--dot-min-area-by-camera` set the smallest blob
   that is accepted.
+- Reflective dots: `detect run --dot-max-area` and `--dot-max-area-by-camera`, and "Max. size" in the
+  detection window, set the largest blob that is accepted (400 px² by default). Dots near a camera
+  can be larger than that.
 - New command `detect check`: tries dot settings on single frames without storing anything, lists
   the candidates and every rejected blob with the test it failed, says with `--point` why a dot is
   missed and which setting would let it pass, and with `--compare-run` counts the labelled dots of
@@ -274,6 +293,10 @@ Manual timing is still available. The following do **not** work on a capture wit
 - segmentations painted before the capture had wand timing: paint them again.
 
 ## Other additions
+
+- `posetrak extrinsics refine` refines a capture's cameras (rotation, centre, focal length) from the
+  dots of a tracking run and stores a new calibration and lens calibrations; see the extrinsics user
+  guide. Session databases are upgraded for it (a new table records each refinement).
 
 - Camera modes can have names and capture settings (`camera-mode add --name/--settings`,
   `camera-mode set`).

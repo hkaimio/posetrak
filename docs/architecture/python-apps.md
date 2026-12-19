@@ -46,7 +46,8 @@ The main window shows a session tree on the left (sessions → captures → tria
 | `TrialPanel` | `content_panels.py` | Selected trial; detection run list, tracking run list, segmentation button |
 | `StandaloneRunPanel` | `content_panels.py` | Selected detection run; track-to-person assignment editor |
 | `PersonPanel` | `content_panels.py` | Selected person; multi-camera crop grid, keypoint overlays, edit mode |
-| `PersonCropGridWidget` | `content_panels.py` | Crop grid inside `PersonPanel` |
+| `PersonCropGridWidget` | `content_panels.py` | Crop grid inside `PersonPanel`; with a tracking run, the armature over each camera and a 3-D view beside them, one "Show" menu of layers for both |
+| `SkeletonView3D` | `skeleton_view.py` | Orbitable 3-D view of a run's skeletons, floor and cameras; shares `paint_scene` with the camera cells |
 | `CropBackfillWorker` | `content_panels.py` | QThread: synthesises crops for ghost frames (no detection) |
 
 #### Navigation flow

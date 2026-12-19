@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("cv2")
 
 from posetrak.markers.bones import camera_residuals, marker_observations  # noqa: E402
-from posetrak.markers.grouping import build_groups, pairwise_stats, partner_frames  # noqa: E402
+from posetrak.markers.grouping import PairErrors, build_groups, pairwise_stats, partner_frames  # noqa: E402
 
 from .test_marker_bones import _camera, _project  # noqa: E402
 
@@ -89,3 +89,35 @@ def test_a_precomputed_frame_partner_map_gives_the_pair_statistics_of_the_sync_t
     a, b = _tracklet("a", _marker, range(0, 50)), _tracklet("b", _marker, range(10, 60))
     args = (_Sync(), "a", "b", _STATES["a"], _STATES["b"], 5)
     assert pairwise_stats(a, b, *args) == pairwise_stats(a, b, *args, partner_frames(a, _Sync(), "a", "b"))
+
+
+def test_the_pair_statistics_of_a_trial_are_those_of_each_pair_alone():
+    tracklets = {
+        "a": {1: _tracklet("a", _marker, range(0, 40)), 2: _tracklet("a", _behind, range(0, 40)),
+              3: _tracklet("a", _marker, range(38, 60)), 9: _tracklet("a", _marker, range(0, 3))},
+        "b": {1: _tracklet("b", _marker, range(5, 60)), 2: _tracklet("b", _behind, range(0, 30))},
+        "c": {1: _tracklet("c", _marker)},
+    }
+    _, pairs = build_groups(tracklets, _STATES, _Sync(), _SVIDS, 5, 3.0, 6.0, 1.5)
+    alone = {}
+    for cam_a, cam_b in (("a", "b"), ("a", "c"), ("b", "c")):
+        for tid_a, a in tracklets[cam_a].items():
+            for tid_b, b in tracklets[cam_b].items():
+                stats = pairwise_stats(a, b, _Sync(), cam_a, cam_b, _STATES[cam_a], _STATES[cam_b], 5)
+                if stats is not None:
+                    alone[tuple(sorted([(cam_a, tid_a), (cam_b, tid_b)]))] = stats
+    assert pairs.keys() == alone.keys() and len(pairs) > 5
+    assert pairs == alone
+
+
+def test_windows_that_overlap_give_the_same_pair_statistics_when_they_share_errors():
+    def window(lo, hi):
+        return {cam: {1: _tracklet(cam, _marker, range(lo, hi)), 2: _tracklet(cam, _behind, range(lo, hi))}
+                for cam in _STATES}
+
+    reuse = PairErrors()
+    args = (_STATES, _Sync(), _SVIDS, 5, 3.0, 6.0, 1.5)
+    for lo, hi in ((0, 40), (20, 60), (40, 60)):
+        groups, pairs = build_groups(window(lo, hi), *args, reuse)
+        alone_groups, alone = build_groups(window(lo, hi), *args)
+        assert pairs == alone and groups == alone_groups and len(pairs) > 5

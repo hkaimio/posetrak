@@ -48,28 +48,11 @@ lands.
 | `calibrate_harness_from_orbit.py` | Recalibrating a rigid body from one moving camera orbiting the stationary rig, anchored by static markers | Absorbed by `posetrak marker-body calibrate-video` (`posetrak/calibration/video_marker_body.py`), which needs no old body for its dots; delete once it has been used on a second prop |
 | `decode_soak.py` | Whether decoding several camera videos in parallel hangs, with decode threads and with decode processes (random 10 s windows opened, decoded and closed over and over, a watchdog counting hangs per step) | The result chooses `DEFAULT_DECODE_MODE` in `posetrak/detection/pipeline.py` (detection pipeline design section 3); delete once the soak has been run on the release candidate |
 | `gemx/` | The GEM-X decoder convention measured against multi-camera consistency and free-hand labels, and GEM-X Body Pose scored as a candidate cue, an occlusion cue, a 3D pose and a body shape (`docs/roadmap/features/pose-model-spike/gemx-body-pose-spike-report.md`) | Body Pose is not used; the scripts reproduce the report. `bodypose_run.py` and `bodypose_smoke.py` need a separate environment with PyTorch and the GEM package |
+| `subject_calibration/` | Bone lengths from per-frame keypoint triangulation against the UKF-gated method; view- and pose-dependence of keypoints; staged against joint (bundle adjustment) fit of leg dimensions and dot offsets under injected wrong detections; learn/score split options (`docs/roadmap/features/subject-calibration/design.md`, appendix); robustness of the body calibration library (`e_body_library_robustness.py`: medians under injected left/right swaps, dropped cameras, shorter trials). Run as `PYTHONPATH=python python python/tools/prototypes/subject_calibration/<name>.py ...` | The subject calibration cards of that design |
 
 ## Superseded
 
-`superseded/` holds the person-marker assignment experiments that the marker
-catalog and assignment redesign replaced
-(`marker-catalog-and-assignment-redesign.md` §0), plus the Cutie-based ball
-localization that the imported-2D-track path replaced. They are kept while
-their replacement is built, and **each is deleted in the change that
-completes the workstream in the last column** — this table is that checklist.
-
-| Script | Retired by |
-|---|---|
-| `prototype_hybrid_person_marker_assignment.py` | WS1 item 3: `marker-set group-tracklets` / `fit` |
-| `prototype_fused_person_marker_assignment.py` | WS1 item 3 |
-| `prototype_marker_normal_assignment.py` | WS1 item 3 (backface culling in tracking-time assignment: WS2 item 1) |
-| `prototype_marker_person_filter.py` | WS1 item 3 |
-| `prototype_tracklet_smoothed_assignment.py` | WS1 item 3 |
-| `render_person_marker_assignment_video.py` | WS1 item 3 |
-| `render_hybrid_assignment_video.py` | WS1 item 3 |
-| `render_marker_normal_debug_frame.py` | WS1 item 3 |
-| `prototype_ball_cutie_segmentation.py` | WS1 item 2: `posetrak detect import-2d` |
-| `cutie_segment_ball_all_cameras.py` | WS1 item 2 |
-
-The retiring workstream for each row is a reading of the plan, not something
-the plan states per file; correct it here if the mapping is wrong.
+The person-marker assignment experiments (tracklet grouping, fusing and smoothing, marker-normal
+assignment, their videos and debug frames) and the Cutie-based ball localization are deleted:
+`posetrak markers`, `posetrak marker-set` and `posetrak detect import-2d` replace them.
+`posetrak/markers/autolabel.py` carries the backface test the marker-normal prototype introduced.

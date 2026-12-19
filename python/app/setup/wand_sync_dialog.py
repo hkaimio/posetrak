@@ -8,23 +8,27 @@ own database connection. The service stores a candidate configuration; it never
 selects one for the capture.
 """
 
-from datetime import datetime
 from pathlib import Path
 
+import psutil
 from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
-    QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget,
+    QScrollArea, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from app.setup.job_runner import BackgroundJob, confirm_stop_and_close
-from app.setup.solutions_dialog import SupportView, _button, _label, _table
+from app.setup.solutions_dialog import SupportView, _button, _label, _table, camera_names
 from app.setup.video_hash import HashStatus, VideoHashRow, hash_text, video_hasher
 from posetrak.analysis import wand_demonstrator
+from posetrak.analysis.wand_demonstrator import check_windows
+from posetrak.analysis.wand_capture import MEMORY_SHARE, worker_memory_bytes, workers_for_memory
 from posetrak.analysis.wand_first_pass import first_pass_dir
+from posetrak.data.wand import TARGET_PATH
 from posetrak.db.wand_analysis import list_wand_videos
+from posetrak.sync.qualification_text import explain, level_lines
 
-_WORKERS = 3  # camera files decoded at once; the service default
+_WORKERS = 3  # camera files decoded at once when memory allows; the service default
 # Analysis time of one camera file as a multiple of its duration.
 _REAL_TIME_FACTOR = (2.5, 4)
 _COLUMNS = ("Camera", "Progress", "File", "Frames", "Duration", "Size", "Mode check", "Problem")
@@ -47,6 +51,15 @@ def estimated_minutes(durations_s, workers=_WORKERS):
     return tuple(factor * work / 60 for factor in _REAL_TIME_FACTOR)
 
 
+def _available_memory():
+    """Bytes of memory free for a new job now."""
+    return psutil.virtual_memory().available
+
+
+def _sizes(videos):
+    return [(v.camera_model["width"], v.camera_model["height"]) for v in videos]
+
+
 def _skipped_text(note):
     return f"Earlier analysis {note['sync_config_id']} not compared: {note['reason']}"
 
@@ -54,8 +67,9 @@ def _skipped_text(note):
 class _AnalysisJob(BackgroundJob):
     event = Signal(object)  # one progress event of the service
 
-    def __init__(self, session_path, capture_id, inputs, output, parent=None):
+    def __init__(self, session_path, capture_id, inputs, output, workers, parent=None):
         super().__init__(parent)
+        self._workers = workers
         self._session_path = session_path
         self._capture_id = capture_id
         self._inputs = inputs
@@ -67,7 +81,7 @@ class _AnalysisJob(BackgroundJob):
         with wand_demonstrator.connect(self._session_path, allow_live=True) as conn:
             result = wand_demonstrator.analyze(
                 conn, self._capture_id, request=request, sources=sources,
-                output=self.output, workers=_WORKERS,
+                output=self.output, workers=self._workers,
                 cancelled=self.isInterruptionRequested, progress=self.event.emit,
                 first_pass_dir=first_pass_dir(self._session_path))
         self.finished.emit(result)
@@ -85,10 +99,12 @@ class CreateWandSyncDialog(QDialog):
         self._labels = camera_labels
         self._videos = list_wand_videos(conn, capture_id)
         self._target = None  # (target, options) of the chosen file
+        self._static = False  # the chosen target stays still: cameras need their mode's readout
         self._job = None
         self._cancelled = False  # a cancel was requested for the running job
         self._close_requested = False
         self._first_pass = {}  # table row -> what happens to its first pass
+        self._decoding = set()  # table rows whose decoder reported its frame count
         self._reused_analysis = False
 
         page = QWidget()
@@ -104,6 +120,19 @@ class CreateWandSyncDialog(QDialog):
         layout.addLayout(row)
         self.target_label = _label()
         layout.addWidget(self.target_label)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Check windows per camera"))
+        self.windows_spin = QSpinBox()
+        self.windows_spin.setRange(0, 200)
+        self.windows_spin.setToolTip(
+            "Stretches of 6 s held out to compare the cameras' clocks. Automatic follows the "
+            "length of the videos. Raise it when the result says the cameras do not share "
+            "enough check footage; more windows take more time and memory.")
+        self.windows_spin.valueChanged.connect(lambda _: self._update())
+        row.addWidget(self.windows_spin)
+        row.addStretch()
+        layout.addLayout(row)
 
         layout.addWidget(QLabel(
             "Cameras to analyze. Each file is read completely; a time range cannot be chosen."))
@@ -157,7 +186,8 @@ class CreateWandSyncDialog(QDialog):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._show_elapsed)
         video_hasher().changed.connect(self._refresh_videos)
-        self._update()
+        self.target_edit.setText(str(TARGET_PATH))
+        self._load_target()
 
     # -- inputs ----------------------------------------------------------
 
@@ -165,7 +195,7 @@ class CreateWandSyncDialog(QDialog):
         self.video_table.setRowCount(len(self._videos))
         for r, video in enumerate(self._videos):
             path = Path(video.path)
-            problems = wand_demonstrator.source_problems(video)
+            problems = wand_demonstrator.source_problems(video, self._static)
             if not video.sha256:
                 at = problems.index(wand_demonstrator.NO_HASH)
                 problems[at] = hash_text(video_hasher().state(self._conn, video.video_id))
@@ -228,11 +258,13 @@ class CreateWandSyncDialog(QDialog):
     def _load_target(self):
         path = self.target_edit.text().strip()
         self._target = None
+        static = False
         text = ""
         if path:
             try:
                 self._target = wand_demonstrator.read_target(path)
                 target, options = self._target
+                static = wand_demonstrator.is_static(target)
                 text = (f"Target: {target.get('id') or 'unknown'}; dictionary "
                         f"{target.get('dictionary') or 'unknown'}; "
                         f"{len(target.get('markers', []))} markers, "
@@ -242,13 +274,23 @@ class CreateWandSyncDialog(QDialog):
             except (OSError, ValueError, TypeError, AttributeError) as error:
                 self._target = None
                 text = str(error)
+        if static:
+            missing = sorted({(v.mode_id or "?")[:8] for v in self._videos
+                              if v.camera_model is not None and v.readout is None})
+            text += ("\nStatic target: each camera's readout comes from its camera mode; "
+                     "a static target cannot fit it.")
+            if missing:
+                text += (f"\nWARNING: camera mode(s) {', '.join(missing)} have no readout, so their "
+                         "cameras get no timing. Set it with: posetrak wand readout set "
+                         "(or keep it from a moving-wand analysis: posetrak wand readout keep).")
         self.target_label.setText(text)
+        if static != self._static:
+            self._static = static
+            self._refresh_videos()  # the cameras' problems depend on it
         self._update()
 
     def _new_output(self):
-        self.output_edit.setText(str(
-            self._session_path.parent / f"{self._session_path.stem}.wand-analyses"
-            / f"{datetime.now():%Y%m%d-%H%M%S}"))
+        self.output_edit.setText(str(wand_demonstrator.default_output(self._session_path)))
 
     def _on_item_changed(self, item):
         if item.column() == 0:
@@ -258,20 +300,24 @@ class CreateWandSyncDialog(QDialog):
         idle = self._job is None
         chosen = self.chosen_videos()
         durations = [v.duration_s for v in chosen]
+        self.windows_spin.setSpecialValueText(f"automatic ({check_windows(durations)})")
         if not chosen:
             text = "No camera chosen."
         else:
+            workers = workers_for_memory(_sizes(chosen), _available_memory(), _WORKERS)
             if None in durations:
                 time_text = "Estimated time unknown."
                 total = "unknown"
             else:
-                low, high = estimated_minutes(durations)
+                low, high = estimated_minutes(durations, max(workers, 1))
                 total = f"{sum(durations) / 60:.1f} min"
                 time_text = (
                     f"Estimated time {low:.0f}–{high:.0f} min ({_REAL_TIME_FACTOR[0]:g}–"
-                    f"{_REAL_TIME_FACTOR[1]:g} × real time per file, up to {_WORKERS} at once).")
+                    f"{_REAL_TIME_FACTOR[1]:g} × real time per file, up to {max(workers, 1)} "
+                    "at once).")
             text = (f"Heavy job: decodes {len(chosen)} file(s) completely, {total} of video. "
-                    f"{time_text} Do not run another video job at the same time.")
+                    f"{time_text} {self._memory_text(chosen, workers)}"
+                    "Do not run another video job at the same time.")
         states = [video_hasher().state(self._conn, v.video_id)
                   for v in self._videos if not v.sha256]
         checking = sum(bool(s) and s.status in (HashStatus.QUEUED, HashStatus.CHECKING)
@@ -280,9 +326,25 @@ class CreateWandSyncDialog(QDialog):
             text += f" {checking} file(s) are still being checked and are not included yet."
         self.notice_label.setText(text)
         self.start_button.setEnabled(bool(idle and chosen and self._target))
+        if chosen and not workers_for_memory(_sizes(chosen), _available_memory(), _WORKERS):
+            self.start_button.setEnabled(False)
         self.cancel_button.setEnabled(not idle)
-        for widget in (self.target_edit, self.browse_button, self.output_edit, self.video_table):
+        for widget in (self.target_edit, self.browse_button, self.output_edit, self.video_table,
+                       self.windows_spin):
             widget.setEnabled(idle)
+
+    @staticmethod
+    def _memory_text(chosen, workers):
+        """What the free memory allows, in words; empty when it allows the usual workers."""
+        free = _available_memory() / 2**30
+        if not workers:
+            need = max(worker_memory_bytes(w, h) for w, h in _sizes(chosen)) / MEMORY_SHARE
+            return (f"Not enough free memory: one file needs about {need / 2**30:.1f} GiB, "
+                    f"{free:.1f} GiB is free. Close other programs to start. ")
+        if workers < min(_WORKERS, len(chosen)):
+            return (f"Only {workers} file(s) at once fit in the free memory ({free:.1f} GiB), "
+                    "so this takes longer; closing other programs allows more. ")
+        return ""
 
     # -- job -------------------------------------------------------------
 
@@ -296,17 +358,26 @@ class CreateWandSyncDialog(QDialog):
             return
         chosen = self.chosen_videos()
         try:
-            inputs = wand_demonstrator.capture_inputs(self._capture_id, chosen, *self._target)
-        except ValueError as error:
+            inputs = wand_demonstrator.default_inputs(
+                self._conn, self._capture_id, videos=chosen,
+                target_path=self.target_edit.text().strip(),
+                validation_windows=self.windows_spin.value() or None)
+        except (OSError, ValueError) as error:
             self.status.setText(str(error))
+            return
+        # The memory free now, not when the dialog last looked.
+        workers = workers_for_memory(_sizes(chosen), _available_memory(), _WORKERS)
+        if not workers:
+            self.status.setText(self._memory_text(chosen, workers).strip())
+            self._update()
             return
         for r in range(len(self._videos)):
             self.video_table.item(r, _PROGRESS).setText("")
         self.support.hide()
         self._cancelled = False
-        self._first_pass, self._reused_analysis = {}, False
+        self._first_pass, self._reused_analysis, self._decoding = {}, False, set()
         self._job = _AnalysisJob(
-            self._session_path, self._capture_id, inputs, Path(output), self)
+            self._session_path, self._capture_id, inputs, Path(output), workers, self)
         self._job.event.connect(self._on_event)
         self._job.finished.connect(self._on_done)
         self._job.error.connect(self._on_failed)
@@ -334,14 +405,22 @@ class CreateWandSyncDialog(QDialog):
             if stage in _STAGES and not self._cancelled:
                 self.status.setText(_STAGES[stage])
             return
-        if stage == "first_pass":
-            self._first_pass[row] = event["message"]
-            self.video_table.item(row, _PROGRESS).setText(event["message"])
+        if stage in ("first_pass", "frame_index"):
+            # The frame list note follows the first-pass one.
+            earlier = self._first_pass.get(row) if stage == "frame_index" else None
+            self._first_pass[row] = f"{earlier}; {event['message']}" if earlier else event["message"]
+            self.video_table.item(row, _PROGRESS).setText(self._first_pass[row])
             return
         text = str(stage)
+        if stage == "decode" and event.get("percent") is not None:
+            self._decoding.add(row)  # the decoder's own count replaces the scan's estimate
+        if stage == "scan" and row in self._decoding:
+            return
         if stage == "scan" and "ordinal" in event:
             frames = self._videos[row].last_frame + 1
             text = f"scanning {min(100, 100 * (event['ordinal'] + 1) // frames)} %"
+        elif stage == "decode" and event.get("percent") is not None:
+            text = f"decoding {event['percent']} %"
         elif stage == "tracking" and "frames" in event:
             text = f"tracking, {event['frames']} frames"
         elif stage == "finished":
@@ -372,8 +451,9 @@ class CreateWandSyncDialog(QDialog):
         lines = [
             f"An identical analysis is already stored as {key}; nothing new was added."
             if result["reused"] else f"Stored timing configuration {key}.",
-            f"Qualification: {qualification['status']}; reasons: "
-            f"{', '.join(qualification['reasons']) or 'none recorded'}.",
+            f"Qualification: {qualification['status']}.",
+            *level_lines(qualification.get("camera_levels"), camera_names(self._conn)),
+            *explain(qualification["reasons"], camera_names(self._conn)),
         ]
         if self._reused_analysis:
             lines.append("The stored analysis of the same inputs was used; "

@@ -15,6 +15,7 @@ import h5py
 import click
 import numpy as np
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from dataclasses import dataclass, asdict
 from typing import Optional, Tuple, List
@@ -31,6 +32,9 @@ class CalibrationResult:
         distortion: Distortion coefficients [k1, k2, p1, p2, k3, ...]
         size: Image size as (width, height)
         model_type: Calibration model type ('standard' or 'fisheye')
+        rejected_views: views left out of the solve because their corners fix no
+            homography of the board (ChArUco only)
+        warning: why the result should not be trusted as it is; "" if nothing was found
     """
     error: float
     matrix: np.ndarray
@@ -38,6 +42,8 @@ class CalibrationResult:
     distortion: np.ndarray
     size: Tuple[int, int]
     model_type: str = 'standard'
+    rejected_views: int = 0
+    warning: str = ""
 
     def to_dict(self) -> dict:
         """Convert to dictionary with lists instead of numpy arrays."""
@@ -345,6 +351,59 @@ def process_images_for_checkerboards(
     return checkerboards
 
 
+def _calibrate_pinhole(object_points, image_points, image_size, flags: int = 0):
+    """Run cv2.calibrateCamera from two starting values; the solve with the lower RMS wins.
+
+    From its own starting value alone OpenCV can stop in a local minimum: half of
+    a good 4K recording gave a focal length 14 % too long, at an RMS only 13 %
+    above the right one. The second start is a focal length of half the image width.
+
+    Args:
+        object_points: Board points of each view.
+        image_points: Matching image points of each view, pixels.
+        image_size: (width, height) of the images.
+        flags: cv2.calibrateCamera flags used by both solves.
+
+    Returns:
+        (rms, K, dist, warning). The warning is set when the two solves disagree by
+        more than 1 % in focal length, and is "" otherwise.
+
+    Raises:
+        cv2.error: If OpenCV cannot solve from the given points.
+    """
+    width, height = image_size
+    guess = np.array([[width / 2, 0, width / 2], [0, width / 2, height / 2], [0, 0, 1]], dtype=np.float64)
+
+    def solve(start):
+        """Calibrate from one starting camera matrix.
+
+        Args:
+            start: Initial camera matrix, or None for OpenCV's own estimate.
+
+        Returns:
+            (rms, K, dist).
+        """
+        rms, k, dist, _, _ = cv2.calibrateCamera(
+            object_points, image_points, image_size,
+            None if start is None else start.copy(), None,
+            flags=flags if start is None else flags | cv2.CALIB_USE_INTRINSIC_GUESS,
+        )
+        return rms, k, dist
+
+    # calibrateCamera releases the GIL, so the two solves run side by side.
+    with ThreadPoolExecutor(2) as pool:
+        solves = sorted(pool.map(solve, (None, guess)), key=lambda r: r[0])
+    (rms, k, dist), other = solves
+    warning = ""
+    if abs(other[1][0, 0] / k[0, 0] - 1) > 0.01:
+        warning = (
+            f"Two starting values gave focal lengths {k[0, 0]:.0f} px (RMS {rms:.3f}) and "
+            f"{other[1][0, 0]:.0f} px (RMS {other[0]:.3f}). The first was kept, but the views do not "
+            "pin the focal length down well: add views with the board tilted and at different distances."
+        )
+    return rms, k, dist, warning
+
+
 def calibrate_camera(
     image_points: List[np.ndarray],
     object_points: List[np.ndarray],
@@ -355,13 +414,17 @@ def calibrate_camera(
     """Perform camera calibration using detected checkerboard corners.
 
     Args:
-        image_points: List of detected corner arrays (one per image)
-        object_points: List of corresponding 3D object point arrays
-        image_size: Size of images as (width, height)
-        use_fisheye: Use fisheye calibration model instead of standard pinhole model
+        image_points: List of detected corner arrays (one per image).
+        object_points: List of corresponding 3D object point arrays.
+        image_size: Size of images as (width, height).
+        use_fisheye: Use the fisheye model instead of the standard pinhole model.
+        log_fn: Called with each log message; print if None.
 
     Returns:
-        Tuple of (calibration_result, undistortion_maps)
+        Tuple of (calibration_result, undistortion_maps).
+
+    Raises:
+        cv2.error: If OpenCV cannot solve from the given points.
     """
     if use_fisheye:
         # Fisheye calibration
@@ -413,15 +476,11 @@ def calibrate_camera(
         # Store original mtx (not newcameramat!)
         original_mtx = mtx.copy()
         model_type = 'fisheye'
+        warning = ""
     else:
         # Standard pinhole calibration
-        ret, mtx, dist, rvecs, tvecs = cv2.calibrateCamera(
-            object_points,
-            image_points,
-            image_size,
-            None,
-            None,
-            flags=cv2.CALIB_RATIONAL_MODEL
+        ret, mtx, dist, warning = _calibrate_pinhole(
+            object_points, image_points, image_size, flags=cv2.CALIB_RATIONAL_MODEL
         )
 
         newcameramat, roi = cv2.getOptimalNewCameraMatrix(
@@ -442,13 +501,16 @@ def calibrate_camera(
         matrix_undistorted=newcameramat,
         distortion=dist,
         size=image_size,
-        model_type=model_type
+        model_type=model_type,
+        warning=warning,
     )
 
     undistort_maps = UndistortionMaps(mapx=mapx, mapy=mapy)
 
     log = log_fn or print
     log(f"Calibration done ({model_type}): RMS error = {ret:.3f} px")
+    if warning:
+        log(f"WARNING: {warning}")
 
     return calib_result, undistort_maps
 
@@ -753,18 +815,54 @@ def process_images_for_charuco(
     return results
 
 
+def _determines_homography(points: np.ndarray) -> bool:
+    """Tell whether board points fix a homography of the board plane.
+
+    They do not when they lie on one line, or all but one of them do: cv2 then
+    fails in its initial estimate of the camera matrix.
+
+    Args:
+        points: Board points, shape (N, 2).
+
+    Returns:
+        True if the points fix a homography.
+    """
+    if len(points) < 4:
+        return False
+    xy = points - points.mean(axis=0)
+    xy = xy / max(float(np.abs(xy).max()), 1e-12)
+    x, y = xy[:, 0], xy[:, 1]
+    zero, one = np.zeros_like(x), np.ones_like(x)
+    # Direct linear transform of the points onto themselves: the identity is the
+    # only solution (rank 8) exactly when the points fix a homography.
+    a = np.vstack([
+        np.column_stack([-x, -y, -one, zero, zero, zero, x * x, x * y, x]),
+        np.column_stack([zero, zero, zero, -x, -y, -one, y * x, y * y, y]),
+    ])
+    s = np.linalg.svd(a, compute_uv=False)
+    return bool(s[7] > 1e-4 * s[0])
+
+
 def _charuco_object_image_points(
     all_corners: List[np.ndarray],
     all_ids: List[np.ndarray],
     board,
 ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
-    """Extract per-view 3D object / 2D image point correspondences from ChArUco
-    detections.
+    """Extract per-view 3D object / 2D image point correspondences from ChArUco detections.
 
     OpenCV 4.9+ removed `cv2.aruco.calibrateCameraCharuco()` (and the older
     ChArUco free-function API generally) in favor of `Board.matchImagePoints()`
-    plus the plain `cv2.calibrateCamera()`/`cv2.fisheye.calibrate()` -- this is
-    the shared extraction step both calibration paths below need.
+    plus the plain `cv2.calibrateCamera()`/`cv2.fisheye.calibrate()`; this is
+    the shared extraction step both calibration paths need.
+
+    Args:
+        all_corners: ChArUco corner arrays, one per view.
+        all_ids: ChArUco id arrays, one per view.
+        board: The cv2.aruco.CharucoBoard used for detection.
+
+    Returns:
+        (object_points, image_points), one (N, 3) and one (N, 2) array per kept view.
+        Views whose corners fix no homography of the board are left out.
     """
     object_points: List[np.ndarray] = []
     image_points: List[np.ndarray] = []
@@ -777,7 +875,7 @@ def _charuco_object_image_points(
             flat_ids = ids.flatten()
             obj_pts = board.chessboardCorners[flat_ids]          # (N, 3)
             img_pts = corners.reshape(-1, 2)                      # (N, 2)
-        if obj_pts is None or len(obj_pts) < 4:
+        if obj_pts is None or not _determines_homography(obj_pts.reshape(-1, 3)[:, :2].astype(np.float64)):
             continue
         object_points.append(obj_pts.reshape(-1, 3).astype(np.float64))
         image_points.append(img_pts.reshape(-1, 2).astype(np.float64))
@@ -796,21 +894,31 @@ def calibrate_camera_charuco(
 
     Args:
         all_corners: List of charuco_corners arrays (one per image).
-        all_ids:     List of charuco_ids arrays (one per image).
-        board:       The cv2.aruco.CharucoBoard used for detection.
-        image_size:  (width, height) of the images.
-        use_fisheye: Use fisheye calibration model.
+        all_ids: List of charuco_ids arrays (one per image).
+        board: The cv2.aruco.CharucoBoard used for detection.
+        image_size: (width, height) of the images.
+        use_fisheye: Use the fisheye calibration model.
+        log_fn: Called with each log message; print if None.
 
     Returns:
-        (CalibrationResult, UndistortionMaps)
+        (CalibrationResult, UndistortionMaps).
+
+    Raises:
+        RuntimeError: If no view is usable.
+        cv2.error: If OpenCV cannot solve from the usable views.
     """
     log = log_fn or print
 
-    if use_fisheye:
-        # cv2.aruco.calibrateCameraCharuco doesn't support fisheye, so we extract
-        # the 3D-2D correspondences manually and call cv2.fisheye.calibrate directly.
-        object_points, image_points = _charuco_object_image_points(all_corners, all_ids, board)
+    # cv2.aruco.calibrateCameraCharuco() was removed in OpenCV 4.9+ (the whole
+    # ChArUco free-function API was replaced by CharucoDetector/matchImagePoints),
+    # and never supported fisheye: extract the 3D-2D correspondences and call the
+    # plain calibration functions.
+    object_points, image_points = _charuco_object_image_points(all_corners, all_ids, board)
+    rejected = len(all_corners) - len(object_points)
+    if rejected:
+        log(f"Left out {rejected} views whose corners do not span two rows and two columns of the board.")
 
+    if use_fisheye:
         if not object_points:
             raise RuntimeError("No valid ChArUco frames for fisheye calibration.")
 
@@ -900,23 +1008,17 @@ def calibrate_camera_charuco(
             distortion=dist,
             size=image_size,
             model_type="fisheye",
+            rejected_views=rejected,
         )
         log(f"ChArUco fisheye calibration done: RMS error = {ret:.3f} px")
         return result, UndistortionMaps(mapx=mapx, mapy=mapy)
 
-    # cv2.aruco.calibrateCameraCharuco() was removed in OpenCV 4.9+ (the whole
-    # ChArUco free-function API was replaced by CharucoDetector/matchImagePoints)
-    # -- extract correspondences the same way the fisheye branch above does, then
-    # calibrate with the plain (non-aruco-specific) cv2.calibrateCamera().
-    object_points, image_points = _charuco_object_image_points(all_corners, all_ids, board)
     if not object_points:
         raise RuntimeError("No valid ChArUco frames for calibration.")
     obj_pts = [p.reshape(-1, 1, 3).astype(np.float32) for p in object_points]
     img_pts = [p.reshape(-1, 1, 2).astype(np.float32) for p in image_points]
 
-    ret, K, dist, rvecs, tvecs = cv2.calibrateCamera(
-        obj_pts, img_pts, image_size, None, None
-    )
+    ret, K, dist, warning = _calibrate_pinhole(obj_pts, img_pts, image_size)
 
     K_new, _ = cv2.getOptimalNewCameraMatrix(K, dist, image_size, 0, image_size)
     mapx, mapy = cv2.initUndistortRectifyMap(K, dist, None, K_new, image_size, cv2.CV_32FC1)
@@ -928,8 +1030,12 @@ def calibrate_camera_charuco(
         distortion=dist,
         size=image_size,
         model_type="standard",
+        rejected_views=rejected,
+        warning=warning,
     )
     log(f"ChArUco calibration done: RMS error = {ret:.3f} px")
+    if warning:
+        log(f"WARNING: {warning}")
     return result, UndistortionMaps(mapx=mapx, mapy=mapy)
 
 

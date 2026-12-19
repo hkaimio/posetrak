@@ -31,6 +31,8 @@ _MANUAL_WORK = {
     "dot_assignment_edits": "reviewed dot assignments",
     "dot_review_ranges": "dot review ranges",
     "dot_flag_dismissals": "cleared dot review flags",
+    "subject_calibrations": "subject calibration results",
+    "subject_keypoint_models": "calibrated keypoint offsets",
     "marker_placement_sets": "marker placement sets",
     "dot_truth_sets": "frozen dot truth sets",
     "dot_scores": "dot scores",

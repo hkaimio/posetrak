@@ -388,8 +388,8 @@ def test_a_tracklet_that_goes_on_along_another_dot_is_found():
         def __init__(self):
             self.names = ["own", "next"]
 
-        def pixels(self, t, cam):
-            return np.array([[100.0, 100.0], [120.0, 100.0]]), np.array([True, True])
+        def pixels_many(self, times, cam):
+            return [(np.array([[100.0, 100.0], [120.0, 100.0]]), np.array([True, True]))] * len(times)
 
     class Sync:
         def frame_to_global_time(self, frame, svid):
@@ -539,3 +539,16 @@ def test_calibration_windows_overlap_and_a_short_range_is_one_window():
 
     assert windows(0, 12) == [(0, 6), (3, 9), (6, 12)]
     assert windows(10, 14) == [(10, 14)]
+
+
+def test_a_bone_with_a_pose_in_only_a_few_moments_takes_no_marker():
+    class Pose:
+        def joint_frames(self, t):
+            frames = {"good": np.eye(4)}
+            if t < 3:                       # as a pose whose filter diverged and lost the bone
+                frames["lost"] = np.eye(4)
+            return frames
+
+    times = np.arange(20.0)
+    points = np.tile([0.1, 0.2, 0.3], (20, 1))
+    assert [f.joint for f in fit_bones(times, points, Pose(), ["good", "lost"])] == ["good"]

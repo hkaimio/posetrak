@@ -29,8 +29,16 @@ hardware sync signal. The same video also gives camera positions (see
 
 - **Support classes** (to be filled in with the labels shown in the screens):
   *observed* (the wand's LEDs were decoded nearby in time), *predicted* (the clock model is
-  extrapolated across a gap within tested limits), *unqualified* (outside every tested limit;
+  extrapolated across a gap within tested limits), *coarse* (the camera's clock comes from the
+  wand's code alone, to about ±5–10 ms), *unqualified* (outside every tested limit;
   shown, never hidden).
+- **Timing level per camera:** *fine* (the wand's LED phases give the clock, within 1 ms where
+  observed), *coarse* (only the wand's code was read: about ±5 ms near the code readings,
+  growing with the clock drift towards the ends of a long take), *none* (no timing; the camera
+  is left out). Coarse is enough for most movement; fast movement, where the rolling shutter
+  counts, needs fine. A timing can be selected when at least three cameras have one at some
+  level; the dialog and the timing list name each camera's level. Camera positions from the
+  wand use fine cameras only.
 - **Configuration states:** ready, partial, needs attention, and what each one allows.
 - **Selecting a configuration:** nothing is selected automatically; acknowledgements are
   required for partial or unqualified stretches.
@@ -38,6 +46,51 @@ hardware sync signal. The same video also gives camera positions (see
   runs stay tied to the configuration they were run with.
 - **What the numbers mean and do not mean:** offsets and residuals are internal consistency;
   physical timing uncertainty is reported as unknown unless it was measured.
+
+## Static timing targets and the camera readout
+
+Besides the hand-held wand, the LEDs can sit on a **static target**: a board that stays in one
+place, each LED row with its ArUco tag, facing the cameras. Its target file says `"static": true`.
+Choose that file as the wand target (the dialog's **Wand target** field, or `--target` of
+`posetrak wand analyze`).
+
+A camera's rows are read out one after another, so each row is exposed at a slightly different
+time. A moving wand crosses many rows, and the analysis fits that **readout** (the time from the
+first row to the last) for every camera. A static target covers only a few rows, which cannot
+show the readout. Left free, the fit lands anywhere between 0 and 6 ms, and the camera's clock moves
+by readout error × (target row − middle row): up to about 1.7 ms for a target a third of the way
+down the picture. The held-out check does not notice this.
+
+A static analysis therefore takes the readout stored for each camera's **camera mode**. A camera
+whose mode has no readout is left out: the dialog lists it with the reason and a warning above
+the table, and the command line prints a warning and skips it. Store the readout once per mode,
+in either of two ways:
+
+- **Keep it from a moving-wand analysis.** Run a lit, moving wand capture with the same camera
+  modes, then
+
+  ```sh
+  posetrak wand readout show --database session.db --config-id CONFIG
+  posetrak wand readout keep --database session.db --config-id CONFIG
+  ```
+
+  `show` lists each mode's stored readout and the readouts the analysis fitted. `keep` keeps a
+  mode's fit when its cameras reached a fine clock, each fit lies inside the decoder's range and
+  the cameras of the mode agree within 2 ms. It keeps their median. Fits of one camera mode can
+  differ by a few milliseconds between analyses. Look at them with `show` and keep the analysis
+  you trust. Never keep an analysis of a static target.
+- **Enter it by hand**, for example from a bench measurement:
+
+  ```sh
+  posetrak wand readout set --database session.db --mode MODE --ms 7.6
+  ```
+
+Both commands write the session and, when the registry holds the mode, the registry. A mode
+added to another session from the registry brings its readout along. `show` without
+`--config-id` lists the session's modes with their readouts and where each came from.
+
+An error of 0.5 ms in the readout moves the clock of a camera whose target sits at 0.3 to 0.4 of
+the picture height by 0.06 to 0.12 ms.
 
 ## Names of runs and timings
 

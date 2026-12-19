@@ -3,15 +3,19 @@
 """Creating a wand timing from the capture panel, on a synthetic session."""
 
 import json
+from pathlib import Path
 import threading
 
 import pytest
+from click.testing import CliRunner
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
 from app.setup.wand_sync_dialog import CreateWandSyncDialog, estimated_minutes
 from app.ui.content_panels import CapturePanel
 from posetrak.analysis import wand_capture, wand_demonstrator
+from posetrak.cli.main import main
+from posetrak.data.wand import TARGET_PATH
 from posetrak.db.sync_repository import SyncConfigRepository
 from posetrak.db.wand_analysis import (
     _bindings,
@@ -91,7 +95,11 @@ def test_shows_what_will_be_read_and_excludes_incomplete_videos(
     assert not table.item(1, 0).flags() & Qt.ItemFlag.ItemIsEnabled
     assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v2"]
     assert "decodes 2 file(s)" in dialog.notice_label.text()
-    assert not dialog.start_button.isEnabled()  # no target yet
+    assert dialog.target_edit.text() == str(TARGET_PATH)  # the standard wand is filled in
+    assert "t-wand-six-marker" in dialog.target_label.text()
+    dialog.target_edit.setText("")
+    dialog.target_edit.editingFinished.emit()
+    assert not dialog.start_button.isEnabled()  # no target
 
     dialog.target_edit.setText(str(_target_file(tmp_path)))
     dialog.target_edit.editingFinished.emit()
@@ -107,6 +115,28 @@ def test_shows_what_will_be_read_and_excludes_incomplete_videos(
     dialog.target_edit.editingFinished.emit()
     assert "missing.json" in dialog.target_label.text()
     dialog.close()
+
+
+def test_a_static_target_refuses_cameras_whose_mode_has_no_readout(qapp, wand, tmp_path):
+    from posetrak.db.mode_readouts import set_mode_readout
+
+    dialog, conn, _ = wand
+    assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v1", "v2"]
+    beacon = tmp_path / "beacon.json"
+    beacon.write_text(json.dumps(dict(_TARGET, static=True)), encoding="utf-8")
+    dialog.target_edit.setText(str(beacon))
+    dialog.target_edit.editingFinished.emit()
+
+    assert "WARNING: camera mode(s) mode have no readout" in dialog.target_label.text()
+    assert "has no readout" in dialog.video_table.item(0, 7).text()
+    assert dialog.chosen_videos() == [] and not dialog.start_button.isEnabled()
+
+    set_mode_readout(conn, "mode", 7.6)
+    dialog._refresh_videos()
+    dialog.target_edit.editingFinished.emit()
+    assert "Static target" in dialog.target_label.text()
+    assert "WARNING" not in dialog.target_label.text()
+    assert [v.video_id for v in dialog.chosen_videos()] == ["v0", "v1", "v2"]
 
 
 def test_estimate_is_bounded_by_the_longest_file_and_the_workers():
@@ -170,7 +200,7 @@ def test_stored_candidate_is_reported_with_shares_and_not_selected(
     assert not dialog.support.isHidden()
     table = dialog.support.camera_table
     assert [table.item(r, 0).text() for r in range(table.rowCount())] == list(_LABELS.values())
-    assert all("%" in table.item(r, c).text() for r in range(3) for c in (1, 2, 3))
+    assert all("%" in table.item(r, c).text() for r in range(3) for c in (2, 3, 4, 5))
 
 
 def test_skipped_earlier_analysis_is_shown_while_running(wand):
@@ -267,3 +297,83 @@ def test_progress_says_whether_the_stored_first_pass_is_used(qapp, wand, monkeyp
         "using stored first-pass result; tracking, 600 frames")
     assert dialog.video_table.item(1, column).text() == "analysing video (first time only)"
     assert dialog._reused_analysis
+
+
+def test_check_windows_follow_the_files_unless_the_request_sets_them(stored_fixture):  # noqa: F811
+    assert wand_demonstrator.check_windows([4.0, None]) == 8
+    assert wand_demonstrator.check_windows([408.0, 471.0]) == 8
+    assert wand_demonstrator.check_windows([1200.0]) == 20
+    videos = list_wand_videos(stored_fixture[0], "capture")
+
+    request, _ = wand_demonstrator.capture_inputs("capture", videos, _TARGET, {})
+    assert request["options"] == {"validation_windows": 8}
+    request, _ = wand_demonstrator.capture_inputs(
+        "capture", videos, _TARGET, {"validation_windows": 3})
+    assert request["options"] == {"validation_windows": 3}
+
+
+def test_the_cli_without_a_request_analyzes_what_the_dialog_does(qapp, wand, monkeypatch, tmp_path):
+    dialog, conn, _ = wand
+    seen = []
+
+    def analyze(session, capture_id, *, request, sources, output, **_):
+        seen.append((capture_id, request, sources, Path(output).resolve().parent))
+        raise ValueError("analysis stopped by the test")
+
+    monkeypatch.setattr(wand_demonstrator, "analyze", analyze)
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+    result = CliRunner().invoke(main, [
+        "wand", "analyze", "--database", str(tmp_path / "session.db"), "--allow-live",
+        "--capture-id", "capture", "--target", str(tmp_path / "target.json")])
+
+    assert result.exit_code == 1 and "analysis stopped by the test" in result.output
+    from_dialog, from_cli = seen
+    assert from_cli == from_dialog
+    assert from_cli[1]["options"] == {"validation_windows": 8}
+    assert from_cli[3] == (tmp_path / "session.wand-analyses").resolve()
+
+
+def test_worker_count_follows_the_free_memory():
+    four_k = [(3840, 2160)] * 6
+    one = wand_capture.worker_memory_bytes(3840, 2160)
+    assert 0.6 * 2**30 < one < 1 * 2**30
+    assert wand_capture.workers_for_memory(four_k, 32 * 2**30) == 3
+    assert wand_capture.workers_for_memory(four_k, 2 * one / wand_capture.MEMORY_SHARE) == 2
+    assert wand_capture.workers_for_memory(four_k, one) == 0
+    assert wand_capture.workers_for_memory(four_k[:1], 32 * 2**30) == 1
+
+
+def test_short_memory_runs_fewer_files_at_once(qapp, wand, monkeypatch):
+    dialog, _, _ = wand
+    sizes = [(v.camera_model["width"], v.camera_model["height"]) for v in dialog.chosen_videos()]
+    one = max(wand_capture.worker_memory_bytes(*size) for size in sizes)
+    monkeypatch.setattr("app.setup.wand_sync_dialog._available_memory",
+                        lambda: 2 * one / wand_capture.MEMORY_SHARE)
+    seen = {}
+
+    def run(request, *, workers, **_):
+        seen["workers"] = workers
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(wand_demonstrator, "_decoder_required", lambda: None)
+    monkeypatch.setattr(wand_capture, "analyze_reusable_wand_capture", run)
+    dialog._update()
+    assert "Only 2 file(s) at once fit in the free memory" in dialog.notice_label.text()
+
+    dialog.start_button.click()
+    _finish(qapp, dialog)
+    assert seen["workers"] == 2
+
+
+def test_no_start_without_memory_for_one_file(qapp, wand, monkeypatch):
+    dialog, conn, _ = wand
+    monkeypatch.setattr("app.setup.wand_sync_dialog._available_memory", lambda: 2**20)
+    dialog._update()
+    assert "Not enough free memory" in dialog.notice_label.text()
+    assert not dialog.start_button.isEnabled()
+
+    before = _configs(conn)
+    dialog._start()  # memory may run short between the last look and the click
+    assert dialog._job is None and "Not enough free memory" in dialog.status.text()
+    assert _configs(conn) == before

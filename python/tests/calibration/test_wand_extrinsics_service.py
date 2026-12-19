@@ -176,3 +176,24 @@ def test_refuse_empty_or_invalid_solve_range(start, end):
 
     with pytest.raises(WandCalibrationRefusal, match="start before end"):
         _validate_solve_range(start, end)
+
+
+def test_camera_seeing_only_coplanar_markers_is_initialised_from_several_stops():
+    cameras, body, poses, positions = _fixture()
+    coplanar = []
+    for pose in poses:
+        obs = dict(pose.observations)
+        obs["cam-3"] = {"51": obs["cam-3"]["51"]}
+        coplanar.append(WandPoseInput(pose.pose_id, pose.time_s, obs,
+                                      pose.frame_ordinals, pose.support_kinds))
+    _, geometry = _anchor_pose(coplanar, [camera.label for camera in cameras], body)
+    assert not geometry["cam-3"]["conditioned"]
+
+    result = solve_wand_observations(cameras, body, coplanar)
+    primary = result.diagnostics["splits"][0]
+    assert primary["anchor_geometry_by_camera"]["cam-3"]["initialisation"] == "multi_stop"
+    solved = result.calibration.cameras["cam-3"]
+    expected_t = positions[3][1] - positions[0][1]
+    assert solved.R == pytest.approx(np.eye(3), abs=1e-5)
+    assert solved.t.reshape(3) == pytest.approx(expected_t, abs=1e-4)
+    assert primary["held_out"]["reprojection_px"]["cam-3"]["p95"] < 0.01

@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
 from pathlib import Path
 
 import numpy as np
+import yaml
 from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtGui import QImage, QPixmap, QFontDatabase
 from PySide6.QtWidgets import (
@@ -41,6 +43,11 @@ from posetrak.calibration.wand_extrinsics import (
     analyze_wand_capture,
 )
 from posetrak.calibration.wand_ground_frame import floor_check_coverage, validate_ground_reference
+from posetrak.calibration.wand_positions import analyze_wand_positions
+from posetrak.data.wand import BODY_PATH as STANDARD_WAND_BODY
+from app.setup.extrinsics_solver import write_extrinsics_to_db
+from posetrak.db.calibrations import CalibrationOrigin
+from posetrak.db.manage_marker_body import copy_marker_body_to_session, import_marker_body_str
 from app.ui.calibration_panel import use_with_question
 from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import ApplyRefused, apply_wand_candidate, store_wand_candidate
@@ -181,6 +188,60 @@ class WandExtrinsicsWorker(QThread):
                 session.close()
             if registry is not None:
                 registry.close()
+
+
+class _PositionsWorker(QThread):
+    """The solve from a few resting positions of the wand and the scene markers."""
+
+    progress = Signal(str)
+    completed = Signal(object)
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, session_path, registry_path, parent=None, **inputs):
+        super().__init__(parent)
+        self._paths, self._inputs = (session_path, registry_path), inputs
+        self._cancel_event = threading.Event()
+
+    def cancel(self):
+        self._cancel_event.set()
+
+    def run(self):
+        session = registry = None
+        try:
+            session, registry = (_read_only(path) for path in self._paths)
+            self.completed.emit(analyze_wand_positions(
+                session, registry, cancel_event=self._cancel_event,
+                progress=self.progress.emit, **self._inputs))
+        except Exception as exc:  # noqa: BLE001 -- the UI displays actionable diagnostics
+            if self._cancel_event.is_set():
+                self.cancelled.emit()
+            else:
+                self.failed.emit(str(exc))
+        finally:
+            for conn in (session, registry):
+                if conn is not None:
+                    conn.close()
+
+
+def _positions_text(solve) -> str:
+    anchor = solve.rests[solve.anchor]
+    lines = [f"Wand resting positions: {len(solve.rests)}; the floor and the scale are from "
+             f"{anchor.start_s:.1f}-{anchor.end_s:.1f} s."]
+    lines.append("Scene markers used: " + (", ".join(solve.scene_markers) or "none"))
+    lines.append("Mean reprojection error per camera:")
+    lines += [f"  {label}: {error:.1f} px" for label, error in sorted(solve.fit_px.items())]
+    if not solve.floor_check:
+        lines.append("Warning: no second wand position was available to check that the floor "
+                     "position lay flat.")
+    for index, tilt, height in solve.floor_check:
+        rest = solve.rests[index]
+        lines.append(f"Floor check, wand at {rest.start_s:.1f}-{rest.end_s:.1f} s: tilted "
+                     f"{tilt:.1f} deg, {height * 1000:+.0f} mm from the floor")
+        if tilt > 2 or abs(height) > 0.02:
+            lines.append("  Warning: this position and the floor position disagree. Check that "
+                         "the wand lay flat on a level floor in both.")
+    return "\n".join(lines)
 
 
 class _PreviewWorker(QThread):
@@ -349,6 +410,16 @@ class WandExtrinsicsDialog(QDialog):
         self._sync = QComboBox()
         self._body = QComboBox()
         self._run_button = QPushButton("Run wand analysis")
+        self._positions_button = QPushButton("Solve from a few wand positions…")
+        self._positions_button.setToolTip(
+            "For a take where the wand only rests in a few places (fewer than ten): uses those "
+            "positions and the scene markers that never move. Give the range of shared time that "
+            "holds them, with the wand lying flat on the floor.")
+        self._positions_button.clicked.connect(self._run_positions)
+        self._save_positions_button = QPushButton("Save calibration and use…")
+        self._save_positions_button.clicked.connect(self._save_positions)
+        self._save_positions_button.setEnabled(False)
+        self._positions = None  # (solve, label -> camera instance, capture id, (start, end))
         self._body_status = QLabel("Choose a marker-body revision.")
         self._body_status.setWordWrap(True)
         self._tape = QLineEdit()
@@ -449,6 +520,8 @@ class WandExtrinsicsDialog(QDialog):
 
         action_row = QHBoxLayout()
         action_row.addWidget(self._run_button)
+        action_row.addWidget(self._positions_button)
+        action_row.addWidget(self._save_positions_button)
         action_row.addWidget(self._cancel_button)
         action_row.addStretch()
         action_row.addWidget(self._store_button)
@@ -532,16 +605,31 @@ class WandExtrinsicsDialog(QDialog):
             ).fetchall()
         finally:
             self._conn.row_factory = old_factory
-        for row in rows:
+        have = {row["id"] for row in rows}
+        offered = [(row["id"], row["name"], row["yaml_content"], "") for row in rows]
+        if self._registry_conn is not None:
+            offered += [
+                (key, name, text, ", from the registry") for key, name, text in
+                self._registry_conn.execute(
+                    "SELECT id,name,yaml_content FROM marker_body_definitions ORDER BY name,id")
+                if key not in have]
+        standard = STANDARD_WAND_BODY.read_text(encoding="utf-8")
+        key = hashlib.sha256(standard.encode("utf-8")).hexdigest()
+        if key not in {row[0] for row in offered}:
+            offered.append((key, "Standard T-wand", standard, ", built in"))
+        preferred = None
+        for key, name, text, origin in offered:
             try:
-                import yaml
-                payload = yaml.safe_load(row["yaml_content"]) or {}
-                validate_ground_reference(payload.get("ground_reference"))
+                validate_ground_reference((yaml.safe_load(text) or {}).get("ground_reference"))
                 floor_label = "measured floor offset"
+                if preferred is None:
+                    preferred = self._body.count()
             except Exception:  # display revisions with missing or incomplete metadata too
                 floor_label = "no validated floor offset"
-            self._body.addItem(f"{row['name'] or row['id'][:12]} — {floor_label}", row["id"])
-            self._body.setItemData(self._body.count() - 1, row["yaml_content"], Qt.ItemDataRole.UserRole + 1)
+            self._body.addItem(f"{name or key[:12]} — {floor_label}{origin}", key)
+            self._body.setItemData(self._body.count() - 1, text, Qt.ItemDataRole.UserRole + 1)
+        if preferred is not None:
+            self._body.setCurrentIndex(preferred)
         self._refresh_body_status()
 
     def _refresh_capture_inputs(self, *_):
@@ -620,12 +708,83 @@ class WandExtrinsicsDialog(QDialog):
             recorded and self._analysis is not None and self._proposals.currentData() is not None)
 
     def _update_run_enabled(self, *_):
-        self._run_button.setEnabled(bool(
+        ready = bool(
             self._capture.currentData() and self._sync.currentData() and self._body.currentData()
             and self._registry_conn is not None
             # No ticked camera would reach the service as "every camera".
             and self._chosen_cameras()
-        ) and not (self._worker and self._worker.isRunning()))
+        ) and not (self._worker and self._worker.isRunning())
+        self._run_button.setEnabled(ready)
+        self._positions_button.setEnabled(ready)
+
+    def _keep_body_in_session(self):
+        """The analyses read the body from the session; copy a registry or built-in one in."""
+        key = self._body.currentData()
+        if self._conn.execute(
+                "SELECT 1 FROM marker_body_definitions WHERE id=?", (key,)).fetchone():
+            return
+        text = self._body.currentData(Qt.ItemDataRole.UserRole + 1)
+        if self._registry_conn.execute(
+                "SELECT 1 FROM marker_body_definitions WHERE id=?", (key,)).fetchone():
+            copy_marker_body_to_session(self._registry_conn, self._conn, key)
+        else:
+            import_marker_body_str(self._conn, text, name="Standard T-wand", source="built in")
+        self._conn.commit()
+
+    def _run_positions(self):
+        capture_id, sync_id = self._capture.currentData(), self._sync.currentData()
+        _, cameras, (start_s, end_s) = self._scope()
+        if start_s is None or end_s is None or not start_s < end_s:
+            self._status.setText(
+                "Give “From” and “To” of the part of the take where the wand rests, "
+                "in shared seconds.")
+            return
+        self._keep_body_in_session()
+        self._positions = None
+        self._save_positions_button.setEnabled(False)
+        self._summary.clear()
+        self._worker = _PositionsWorker(
+            _db_path(self._conn), _db_path(self._registry_conn), self,
+            capture_id=capture_id, sync_config_id=sync_id,
+            body_yaml=self._body.currentData(Qt.ItemDataRole.UserRole + 1),
+            start_s=start_s, end_s=end_s, camera_labels=cameras)
+        self._worker.progress.connect(self._status.setText)
+        self._worker.completed.connect(
+            lambda result: self._on_positions(*result, capture_id, (start_s, end_s)))
+        self._worker.failed.connect(
+            lambda message: self._status.setText(f"No camera positions: {message}"))
+        self._worker.cancelled.connect(self._on_cancelled)
+        self._worker.finished.connect(self._worker_finished)
+        self._status.setText("Starting…")
+        self._cancel_button.setEnabled(True)
+        self._busy.setRange(0, 0)
+        self._busy.setVisible(True)
+        self._worker.start()
+        self._update_run_enabled()
+
+    def _on_positions(self, solve, instances, capture_id, span):
+        if self._close_requested:
+            return
+        self._positions = (solve, instances, capture_id, span)
+        self._summary.setPlainText(_positions_text(solve))
+        self._status.setText(
+            "Camera positions solved; review the summary. Intrinsics are provisional. "
+            "Nothing written.")
+        self._save_positions_button.setEnabled(True)
+
+    def _save_positions(self):
+        solve, instances, capture_id, (start_s, end_s) = self._positions
+        session_id = self._conn.execute(
+            "SELECT session_id FROM captures WHERE id=?", (capture_id,)).fetchone()[0]
+        key = write_extrinsics_to_db(
+            solve.calibration, self._conn, session_id, instances, method="wand-positions",
+            origin=CalibrationOrigin(capture_id, start_s, end_s, floor=True, provisional=True),
+            fit_px=solve.fit_px)
+        self._save_positions_button.setEnabled(False)
+        used = use_with_question(self, self._conn, capture_id, key, made_here=True)
+        self._status.setText(
+            f"Saved calibration {key[:8]}" +
+            ("; the capture uses it." if used else "; the capture does not use it."))
 
     def _parse_tape_baselines(self):
         values = {}
@@ -647,6 +806,8 @@ class WandExtrinsicsDialog(QDialog):
     def _run_analysis(self, *, ground_stop=None):
         if self._worker is not None and self._worker.isRunning():
             return
+        if self._body.currentData() and self._registry_conn is not None:
+            self._keep_body_in_session()
         capture_id, sync_id, body_id = self._capture.currentData(), self._sync.currentData(), self._body.currentData()
         if not (capture_id and sync_id and body_id and self._registry_conn is not None):
             self._status.setText("Capture, selected sync config, marker-body revision, and registry are required.")
@@ -703,6 +864,9 @@ class WandExtrinsicsDialog(QDialog):
 
     def _on_refused(self, message, eligible, exclusions):
         self._analysis = None
+        if "usable poses" in message or "stationary interval" in message:
+            message += (". If the wand only rests in a few places, give their time range and use "
+                        "“Solve from a few wand positions…”.")
         self._status.setText(f"Refused: {message}")
         self._summary.setPlainText(
             f"Eligible stops before refusal: {len(eligible)} stops\n"

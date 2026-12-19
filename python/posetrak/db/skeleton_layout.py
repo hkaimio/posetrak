@@ -309,6 +309,7 @@ class SkeletonLayout:
             self._joint_by_name[name] = jinfo
 
         self._n_dof = n_dof
+        self._main_slots = self._main_group_slots(data, joints_data)
 
         # ---- Parse markers ----
         for md in data.get("markers", []):
@@ -325,6 +326,31 @@ class SkeletonLayout:
                 track=md.get("track"),
                 landmark=md.get("landmark"),
             ))
+
+    def _main_group_slots(self, data: dict, joints_data: list) -> np.ndarray:
+        """Full-layout state slots of the ``main`` group's DOFs, in the group layout's order.
+
+        The tracker's group layout (C++ ``SkeletonLayout::from_groups``) walks the joints in
+        skeleton order and keeps those named in the ``main`` group's ``joints`` list, or, when
+        the skeleton has no ``main`` group entry, those whose own ``group`` is ``main``.
+
+        Args:
+            data: Parsed skeleton YAML.
+            joints_data: Its ``joints`` list.
+
+        Returns:
+            Slot indices, ascending; empty when the skeleton defines no ``main`` group.
+        """
+        main = next((g for g in data.get("groups") or [] if g.get("name") == "main"), None)
+        if main is not None:
+            names = set(main.get("joints") or [])
+        else:
+            names = {jd["name"] for jd in joints_data if jd.get("group") == "main"}
+        slots: list[int] = []
+        for ji in self._joints:
+            if ji.name in names and ji.state_index >= 0 and not ji.is_scale_follower:
+                slots.extend(range(ji.state_index, ji.state_index + ji.storage_dof))
+        return np.array(slots, dtype=int)
 
     # -----------------------------------------------------------------------
     # Public properties
@@ -360,6 +386,45 @@ class SkeletonLayout:
         return pairs
 
     @property
+    def bone_tips(self) -> dict[str, np.ndarray]:
+        """End of each joint's bone, in the joint's own frame, for joints that have a bone.
+
+        A bone ends at the origin of the child that continues it: the child whose offset points
+        most nearly along ``bone_tip_offset``, if within about 25 degrees of it. A skeleton
+        whose offsets were calibrated keeps the template's tip offsets, so the two can differ
+        by several centimetres (a calibrated shin starts 5 cm beyond the thigh's tip offset);
+        the child's origin is where the next bone actually starts. A joint without such a
+        child (a hand's end, a foot) ends at its ``bone_tip_offset``.
+
+        Returns:
+            Joint name to the bone's end point (3,), metres; joints with a zero
+            ``bone_tip_offset`` are left out.
+        """
+        children: dict[str, list[np.ndarray]] = {}
+        for ji in self._joints:
+            if ji.joint_type == "prismatic":
+                continue
+            parent = ji.parent
+            # A scale group's slider sits at its parent's origin with no rotation of its own.
+            while (parent in self._joint_by_name and self._joint_by_name[parent].joint_type == "prismatic"
+                   and not np.any(self._joint_by_name[parent].offset)):
+                parent = self._joint_by_name[parent].parent
+            if parent:
+                children.setdefault(parent, []).append(ji.offset)
+        tips = {}
+        for ji in self._joints:
+            tip = ji.bone_tip_offset
+            if ji.joint_type == "prismatic" or not np.any(tip):
+                continue
+            u = tip / np.linalg.norm(tip)
+            best = max(children.get(ji.name, []), default=None,
+                       key=lambda o: o @ u / (np.linalg.norm(o) + 1e-12))
+            if best is not None and best @ u > 0.9 * np.linalg.norm(best):
+                tip = best
+            tips[ji.name] = tip
+        return tips
+
+    @property
     def markers(self) -> list:
         return [
             {"name": m.name, "parent": m.parent, "local_pos": m.local_pos,
@@ -386,16 +451,30 @@ class SkeletonLayout:
           root_vel    : np.ndarray shape (3,)
           root_angvel : np.ndarray shape (3,)
           joint_vels  : dict {joint_name: np.ndarray shape (3,)}
+
+        A run whose hand groups got no observation stores only the ``main`` group's state
+        (``12 + 2 * n_main`` doubles); it is expanded to the full layout with every other joint
+        at rest (zero angle, zero velocity). Any other size is refused.
+
+        Raises:
+            ValueError: The blob is neither a full nor a main-group-only state.
         """
         n = self._n_dof
         expected = (12 + 2 * n) * 8
-        if len(blob) != expected:
+        values = np.frombuffer(blob, dtype="<f8") if len(blob) % 8 == 0 else None
+        m = len(self._main_slots)
+        if len(blob) == (12 + 2 * m) * 8 and 0 < m < n:
+            full = np.zeros(12 + 2 * n)
+            full[:6] = values[:6]
+            full[6 + self._main_slots] = values[6 : 6 + m]
+            full[6 + n : 12 + n] = values[6 + m : 12 + m]
+            full[12 + n + self._main_slots] = values[12 + m :]
+            values = full
+        elif len(blob) != expected:
             raise ValueError(
                 f"State blob size mismatch: got {len(blob)} bytes, "
                 f"expected {expected} (n_dof={n})"
             )
-
-        values = np.frombuffer(blob, dtype="<f8")
 
         pos = values[0:3].copy()
         axis_angle_raw = values[3:6].copy()

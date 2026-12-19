@@ -11,8 +11,8 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from posetrak.cli import track  # noqa: E402
-from posetrak.cli.track import _dot_inputs, _placement_skeleton  # noqa: E402
+from posetrak.tracker import subjects as track  # noqa: E402
+from posetrak.tracker.subjects import DotChoice, dot_inputs, placement_skeleton  # noqa: E402
 from posetrak.markers import placements, proposals as proposal_pass, ranges, scores, truth  # noqa: E402
 from posetrak.markers.review import Proposal, Rule, save_proposals, tracklet_rules  # noqa: E402
 from posetrak.tracker import runner  # noqa: E402
@@ -169,14 +169,14 @@ def test_track_run_takes_the_skeleton_of_a_set_and_the_rules_of_named_sets(sessi
     monkeypatch.setattr(track, "RunClock", RunClock)
     set_id = imported(conn, base)
     stored = proposals(conn, set_id)
-    assert _placement_skeleton(conn, set_id, "no sequence", 0) == placements.load_set(conn, set_id)[0].skeleton_id
-    dot = _dot_inputs(conn, None, None, False, (stored[:8],))
+    assert placement_skeleton(conn, set_id, "no sequence", 0) == placements.load_set(conn, set_id)[0].skeleton_id
+    dot = dot_inputs(conn, DotChoice(proposal_sets=(stored[:8],)))
     assert (dot.detection_run_id, dot.edits_trial_id) == ("dots", None)
     assert dot.rules and {r.proposal_set for r in dot.rules} == {stored}
-    dot = _dot_inputs(conn, "dots", "trial", False, ())
+    dot = dot_inputs(conn, DotChoice("dots", "trial"))
     assert dot.edits_trial_id == "trial" and {r.origin for r in dot.rules} == {"edit"}
-    with pytest.raises(ValueError, match="need --dot-detection-run"):
-        _dot_inputs(conn, None, "trial", False, ())
+    with pytest.raises(ValueError, match="--dot-detection-run"):
+        dot_inputs(conn, DotChoice(edits_trial="trial"))
 
 
 @pytest.mark.parametrize("finishes", [True, False])

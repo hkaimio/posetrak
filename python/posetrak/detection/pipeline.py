@@ -139,6 +139,8 @@ class DetectionLoop:
     ) -> None:
         self._session, self._run_id = session, run_id
         self._box_source, self._estimator, self._hand_pass = box_source, estimator, hand_pass
+        if callable(getattr(hand_pass, "choose_detector", None)):
+            hand_pass.choose_detector(box_source)
         self._reader = reader or get_reader(DEFAULT_DECODE_MODE)
         self._batch_frames, self._queue_frames = batch_frames, queue_frames
         self._stop = stop_event or threading.Event()
@@ -431,7 +433,8 @@ def run_config(box_source: BoxSource, estimator: PoseEstimator, hand_pass, decod
     Args:
         box_source: The run's box source.
         estimator: The run's pose estimator.
-        hand_pass: The hand pass, or None; its ``options()``, when it has them, go under ``hand_pass_options``.
+        hand_pass: The hand pass, or None; it takes the box source's choice of hand detector
+            (``choose_detector``), and its ``options()``, when it has them, go under ``hand_pass_options``.
         decode_mode: How the frames are decoded (``frame_readers``).
         batch_frames: Frames per batch of the infer steps.
 
@@ -445,6 +448,8 @@ def run_config(box_source: BoxSource, estimator: PoseEstimator, hand_pass, decod
         "decode_mode": decode_mode,
         "batch_frames": batch_frames,
     }
+    if callable(getattr(hand_pass, "choose_detector", None)):
+        hand_pass.choose_detector(box_source)
     hand_options = getattr(hand_pass, "options", None)
     if callable(hand_options):
         config["hand_pass_options"] = hand_options()

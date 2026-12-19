@@ -84,6 +84,10 @@ class YoloxBoxSource:
     copy in one call when the detector has one (``YOLOXDetector.batched``), otherwise one call per frame.
     """
 
+    #: The hand pass's choice of detector (``HandPass.choose_detector``). On this route the per-frame YOLOX calls
+    #: bound the loop, and the batched hand detector's larger calls delayed them: 19.0 against 24.1 frames/s.
+    batched_hand_detector = False
+
     def __init__(self, detector) -> None:
         self._det = detector
         self.name, self.version, self.conf = detector.name, detector.version, detector._conf

@@ -133,3 +133,27 @@ def test_yolox_box_source_gives_the_same_boxes_batched_and_per_frame():
         results.append(source.detect(works))
     assert results[0] == results[1] and det.calls == 1
     assert YoloxBoxSource(BatchedDet()).options()["batched"] and not YoloxBoxSource(Det()).options()["batched"]
+
+
+def test_hand_pass_takes_the_box_sources_choice_of_detector_unless_given():
+    from posetrak.detection.hand_refinement import HandPass
+    from posetrak.detection.pipeline import run_config
+
+    class Est:
+        input_size, candidates = (256, 192), None
+
+        def options(self):
+            return {}
+
+    class Masks:
+        name = "segmentation"
+
+        def options(self):
+            return {}
+
+    yolox = YoloxBoxSource.__new__(YoloxBoxSource)
+    yolox.name, yolox.conf, yolox._det = "yolox-x", 0.3, type("D", (), {"_iou_thr": 0.3, "batched": None})()
+    assert run_config(Masks(), Est(), HandPass(), "thread", 6)["hand_pass_options"] == {"batched_detector": True}
+    assert run_config(yolox, Est(), HandPass(), "thread", 6)["hand_pass_options"] == {"batched_detector": False}
+    assert run_config(yolox, Est(), HandPass(batched_detector=True), "thread", 6)["hand_pass_options"] == {
+        "batched_detector": True}

@@ -314,16 +314,30 @@ class HandPass:
         pose_model: The stored model name of the poses (COCO-133 when not given); it says which keypoints are the
             wrists and elbows.
         batched_detector: Passed to the :class:`HandBatchModel` made when *model* is not given; stored in the
-            run's options (``options``).
+            run's options (``options``). None leaves the choice to the box source (:meth:`choose_detector`), and
+            means batched if nothing chooses.
     """
 
     def __init__(self, model: HandBatchModel | None = None, pose_model: str | None = None,
-                 batched_detector: bool = True) -> None:
+                 batched_detector: bool | None = None) -> None:
         self._model = model
         self.batched_detector = batched_detector
         spec = spec_for_pose_model(pose_model) if pose_model else COCO133
         self._arms = spec.arm_indices() if spec is not None else {}
         self._width = len(spec.keypoint_names) if spec is not None else 0
+
+    def choose_detector(self, box_source) -> None:
+        """Take the box source's choice of hand detector unless the caller made one.
+
+        The batched hand detector waits less behind the pose model, but on a route whose own per-frame model calls
+        bound the loop (YOLOX) its larger calls delay those calls more than it saves. A box source says which it
+        prefers with ``batched_hand_detector`` (batched when it does not say).
+
+        Args:
+            box_source: The run's box source.
+        """
+        if self.batched_detector is None:
+            self.batched_detector = bool(getattr(box_source, "batched_hand_detector", True))
 
     def options(self) -> dict:
         """The pass's options, as stored in ``detection_runs.config_json`` under ``hand_pass_options``."""
@@ -338,7 +352,7 @@ class HandPass:
     @property
     def model(self) -> HandBatchModel:
         if self._model is None:
-            self._model = HandBatchModel(batched_detector=self.batched_detector)
+            self._model = HandBatchModel(batched_detector=self.batched_detector is not False)
         return self._model
 
     def refine(self, items: list[tuple[np.ndarray, np.ndarray]]) -> list[list[tuple[str, np.ndarray, float]]]:

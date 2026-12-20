@@ -189,6 +189,11 @@ posetrak capture object list [--capture ID]
 posetrak capture object rename ID NAME
 posetrak capture object rm ID           # refused once a detection or tracking run refers to it
 
+# Bookmarks with their note, each camera's video time and the time on the capture's selected
+# time map, with uncertainties. Derived from the camera start times in capture_events when
+# read (python/posetrak/db/bookmark_time.py); --all lists undone ones too.
+posetrak capture bookmarks ID [--all]
+
 posetrak extrinsics import PATH --capture ID [--method pose2sim]
 posetrak extrinsics list [--capture ID]
 

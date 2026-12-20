@@ -35,9 +35,10 @@ def run(coro):
 
 
 class Rig:
-    """Two cameras with a card each, a registry with one mode and a session database."""
+    """Two cameras (or *cameras*) with a card each, a registry with one mode and a session database."""
 
-    def __init__(self, tmp_path: Path, monkeypatch, *, auto=True, lens="Linear", with_offload=True) -> None:
+    def __init__(self, tmp_path: Path, monkeypatch, *, auto=True, lens="Linear", with_offload=True,
+                 cameras=2) -> None:
         self.tmp = tmp_path
         self.registry_path = tmp_path / "registry.db"
         registry = create_registry(self.registry_path)
@@ -46,12 +47,12 @@ class Rig:
             registry, model, width_px=3840, height_px=2160, nominal_fps=120, name="4K 120 linear",
             capture_settings={"lens": "linear"},
         )
-        ids = [create_camera_instance(registry, model, label=f"cam{i}") for i in range(2)]
+        ids = [create_camera_instance(registry, model, label=f"cam{i}") for i in range(cameras)]
         modes = load_modes(registry, model)
         registry.close()
         self.session = create_session(tmp_path / "session.db")
         session_id = create_mocap_session(self.session, location="test")
-        self.drivers = [ScriptedDriver(f"cam{i}") for i in range(2)]
+        self.drivers = [ScriptedDriver(f"cam{i}") for i in range(cameras)]
         for i, d in enumerate(self.drivers):
             d.supports_offload = True
             d.media = {"100GOPRO/OLD.MP4": b"from an earlier day"}

@@ -10,6 +10,8 @@ capture-034/
   capture.json               the capture's ids, name, comments, camera events and camera rows
   gopro13_01/100GOPRO/GX010123.MP4
   gopro13_01/100GOPRO/GX010123.MP4.json   copy sidecar: size, sha256, camera_info
+  timing/<candidate id>/     a wand analysis bundle of the capture (request, result, candidate,
+                             sources, per video index, evidence and traces)
   ...
 ```
 
@@ -19,7 +21,8 @@ capture-034/
 
 Schema id `posetrak.capture-folder.v1`. Written by the daemon when recording starts and rewritten,
 through a temporary file and a rename, whenever the capture's name or comments, its camera events or its
-videos change, and when a bookmark is added, annotated or undone. Written by `posetrak.db.capture_json`.
+videos change, when a bookmark is added, annotated or undone, and when a timing result of the capture is
+stored. Written by `posetrak.db.capture_json`.
 
 ```json
 {
@@ -27,7 +30,8 @@ videos change, and when a bookmark is added, annotated or undone. Written by `po
   "capture": {"id": "<uuid>", "number": 34, "label": "Pair grips", "notes": "…", "plan_id": "<sha256>"},
   "session": {"id": "<uuid>", "recorded_at": "2026-12-20", "location": "home"},
   "videos": {
-    "gopro13_01": [{"id": "<uuid>", "camera_instance_id": "<uuid>", "file": "100GOPRO/GX010123.MP4", "sha256": "…"}]
+    "gopro13_01": [{"id": "<uuid>", "camera_instance_id": "<uuid>", "file": "100GOPRO/GX010123.MP4", "sha256": "…",
+                    "intrinsics_calibration_id": "<uuid>"}]
   },
   "events": [{"camera_instance_id": "<uuid>", "start_cmd_ts": "…", "start_ack_ts": "…", "start_confirm_ts": "…",
               "stop_cmd_ts": "…", "stop_ack_ts": "…", "stop_confirm_ts": "…", "confidence": "confirmed",
@@ -44,7 +48,15 @@ videos change, and when a bookmark is added, annotated or undone. Written by `po
                  "updated_at": "…", "deleted": 0, "plan_id": "<sha256>", "topic_id": "kote-gaeshi"}],
   "plans": [{"id": "<sha256>", "name": "Aikido pairs", "kind": "shot_list",
              "topics": [{"id": "kote-gaeshi", "label": "Kote-gaeshi", "hint": "both sides"}],
-             "derived_from": null, "created_at": "…"}]
+             "derived_from": null, "created_at": "…"}],
+  "timing": [{"bundle": "timing/<candidate id>/", "candidate_id": "…", "sync_config_id": "<uuid>",
+              "state": "ready", "selected": true,
+              "fingerprint": {"candidate_sha256": "…", "time_map_sha256": "…", "artifacts_sha256": "…",
+                              "request_sha256": "…", "detector_fingerprint": "…",
+                              "decoder": {"package": "sync_device", "version": "…", "algorithm": "…",
+                                          "sources_sha256": "…"},
+                              "sources": {"<video id>": {"camera_id": "<uuid>", "sha256": "…", "mode_id": "<uuid>",
+                                                         "intrinsics_calibration_id": "<uuid>"}}}}]
 }
 ```
 
@@ -52,11 +64,12 @@ videos change, and when a bookmark is added, annotated or undone. Written by `po
 |---|---|
 | `capture` | the `captures` row: id, number, label (name), notes (comments) and `plan_id` (the capture's plan; null: none) |
 | `session` | the session the capture was recorded in, kept as provenance; the importing computer links the capture to its own session |
-| `videos` | per camera folder, the registered videos: `capture_videos.id`, the camera, the path relative to the camera folder, the SHA-256 |
+| `videos` | per camera folder, the registered videos: `capture_videos.id`, the camera, the path relative to the camera folder, the SHA-256 and the lens calibration the video uses (`intrinsics_calibrations.id`, its row in `cameras`; null: none) |
 | `events` | the capture's `capture_events` rows (start and stop times on the daemon's clock) |
 | `cameras` | a snapshot of the registry rows describing the capture's cameras, as table name -> rows; columns as in `registry_schema.sql`. Byte values are `{"base64": "…"}`. The undistortion maps of a lens are left out (they are rebuilt from the lens) |
 | `bookmarks` | the capture's `capture_bookmarks` rows without `capture_id` (columns in `session_schema.sql`), undone ones included as tombstones (`deleted: 1`); a press of a plan's topic button has `plan_id` and `topic_id` |
 | `plans` | every plan the capture or a bookmark names, as `capture_plans` rows with the topics as a list (`posetrak/db/capture_plans.py`); a plan's id is the SHA-256 of its content, and import refuses one whose id does not match |
+| `timing` | one entry per wand analysis bundle in `timing/` that is stored in the session: the bundle's path, its candidate id, the `sync_configs.id` it is stored as on the capture computer (provenance only), `state` (the qualification: `ready`, `partial`, `needs-attention`), `selected` (whether it was the capture's selected timing there when the file was written) and `fingerprint`, what the result depends on: the candidate's and time map's hashes, the hash of the bundle's artifact list, the request (target and options), the marker detector, the decoder that made it (null for a bundle made before results recorded it) and per video the source hash, camera mode and lens it was analysed with |
 
 Credentials and network names live in registry-only tables (`registry_private_schema.sql`) and are never
 written.
@@ -80,5 +93,32 @@ also:
   importing computer (`posetrak plan choose`); with `--to-registry` the plans also go to the registry. The
   result names the capture's plan (`plan: NAME (ID)` or `plan: none`).
 
+- gives each video the lens calibration `capture.json` records for it, when the session or the registry
+  has it as a calibration of the video's mode (the snapshot brings it), else the mode's default lens;
+- stores each bundle of `timing` after the videos, in the same transaction (see below).
+
 Importing the same folder again adds only what is new. Without `capture.json` import works from the
 manifest alone and a camera unknown to the session and the registry is refused.
+
+## Timing results
+
+When the daemon's wand ingestion stores a result in its session, the daemon copies the result's bundle
+into `timing/<candidate id>/` (checked against the stored artifact hashes before it takes its name) and
+rewrites `capture.json`. The daemon's operational sidecars and scratch (`<session>.wand-ingestion/`:
+state files, attempt folders, the analysis' session copy) never move.
+
+Import stores each listed bundle through `store_wand_candidate`, which authenticates the bundle without
+the decoder or the media and checks its sources against the capture's videos. The result line names the
+bundle (`timing <candidate id>`), the state in words and where it was analysed. Then:
+
+| Case | What happens |
+|---|---|
+| The videos are the analysed ones | the time map and the qualification are stored; the manifest's `carried` record keeps what the folder said, the bundle's path on this computer (selection reads the bundle from there, so the capture folder stays where it was imported from), the lens notes and the decoder identity |
+| A video's hash, camera or mode differs, or a video is missing | not imported; one line per video says why, and the line offers `posetrak wand analyze` to analyse the timing here |
+| The bundle's files differ from the `artifacts_sha256` listed | not imported, with that reason |
+| A video uses another lens than the one analysed | imported, with a note naming both lenses. The lens is an input of the LED search (tag pose, LED projection), not of the clock fit, so it is never a reason to refuse a timing result. Admitting an analysis on the computer that ran it keeps the strict lens check: there a changed lens means the analysis ran on inputs that are no longer the capture's |
+| Made by another or an older decoder | imported as it is (the bundle is self-contained evidence); the line names the decoder it was made with and this computer's |
+| `selected` and `ready` | the capture's selected timing becomes this result, unless one is already selected on the importing computer |
+| `selected` but not `ready` | imported unselected; select it as usual |
+
+Importing again stores nothing new: the same time map is recognised and reused.

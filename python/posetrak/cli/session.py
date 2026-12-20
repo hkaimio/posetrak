@@ -675,7 +675,11 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
     note fills only an empty one), and
     cameras that neither
     the session nor the registry has are added to the session from its camera
-    snapshot. Importing the same folder again adds only what is new.
+    snapshot. Each video gets the lens calibration it was recorded with. The
+    timing results in FOLDER/timing/ are stored when their videos match the
+    ones they were analysed from (a different lens is noted, never refused);
+    the capture computer's selection comes along for a Ready result. Importing
+    the same folder again adds only what is new.
 
     The capture gets no camera calibration: solve one from it, or give it one
     of the session with 'extrinsics use'.
@@ -715,7 +719,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
             raise click.ClickException(str(exc)) from exc
         if to_registry and (doc is None or registry is None):
             raise click.ClickException("--to-registry needs FOLDER/capture.json and a registry.")
-        capture_id, existing, ids, expected = None, False, {}, {}
+        capture_id, existing, ids, expected, lenses = None, False, {}, {}, {}
         try:
             videos, unlisted = read_manifest(folder, _pairs(add_videos, "--add-video"))
             for path in unlisted:
@@ -738,12 +742,13 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                         continue  # imported before
                     if entry is not None:
                         ids[v.path], expected[v.path] = entry["id"], entry.get("sha256")
+                        lenses[v.path] = entry.get("intrinsics_calibration_id")
                     new.append(v)
                 videos = new
                 for line in capture_json.add_snapshot_cameras(conn, registry, doc, to_registry=to_registry):
                     click.echo(f"Added from {capture_json.FILE_NAME}: {line}", err=True)
             planned = plan_videos(ctx, conn, registry, videos, dict(_pairs(modes, "--mode")),
-                                  progress=lambda text: click.echo(text, err=True))
+                                  progress=lambda text: click.echo(text, err=True), lenses=lenses)
             differ = [f"{p.camera_label}: {p.path} has SHA-256 {p.sha256}, {capture_json.FILE_NAME} says "
                       f"{expected[p.path]}" for p in planned if expected.get(p.path) not in (None, p.sha256)]
             if differ:
@@ -784,6 +789,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 events = capture_json.add_events(conn, capture_id, doc)
                 plan = capture_json.add_plans(conn, capture_id, doc)
                 marks = merge_bookmarks(conn, capture_id, doc.get("bookmarks") or [])
+                # After the videos, in the same transaction: a stored result refers to them.
+                timing = capture_json.add_timing(conn, capture_id, folder, doc)
                 if to_registry:
                     for p in doc.get("plans") or []:
                         copy_plan(p, registry)
@@ -803,6 +810,8 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                    f"events and {marks[0]} bookmarks added, {marks[1]} bookmarks updated from "
                    f"{capture_json.FILE_NAME}", err=True)
         click.echo(f"plan: {plan['name']} ({plan['id'][:12]})" if plan else "plan: none")
+        for line in timing:
+            click.echo(line)
     click.echo("The capture has no camera calibration yet. If the cameras did not move since a calibration of "
                "the session, give it that one: posetrak --session DB extrinsics use CALIBRATION --capture "
                f"{capture_id[:8]} --cameras-not-moved", err=True)

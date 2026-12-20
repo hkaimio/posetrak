@@ -188,3 +188,22 @@ def test_a_folder_without_capture_json_imports_as_before(rig: Rig, tmp_path) -> 
     session_path, registry_path = _workstation(tmp_path)
     result = _import(session_path, registry_path, folder)
     assert result.exit_code != 0 and "is in neither the session nor the registry" in result.output
+
+
+def test_a_camera_whose_model_the_registry_already_has_comes_with_it(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    session_path, registry_path = _workstation(tmp_path)
+    doc = json.loads((folder / capture_json.FILE_NAME).read_text(encoding="utf-8"))
+    reg = sqlite3.connect(registry_path)
+    with reg:
+        for model in doc["cameras"]["camera_models"]:
+            reg.execute("INSERT INTO camera_models (id, manufacturer, model_name) VALUES (?, ?, ?)",
+                        (model["id"], model["manufacturer"], model["model_name"]))
+    reg.close()
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0, result.output
+    assert "camera_models" not in result.output and "camera_instances" in result.output
+    ws = sqlite3.connect(session_path)
+    assert ws.execute("SELECT COUNT(*) FROM camera_models").fetchone() == (1,)
+    assert ws.execute("PRAGMA foreign_key_check").fetchall() == []
+    ws.close()

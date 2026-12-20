@@ -225,10 +225,10 @@ def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
 def add_snapshot_cameras(
     session: sqlite3.Connection, registry: sqlite3.Connection | None, doc: dict[str, Any], *, to_registry: bool = False
 ) -> list[str]:
-    """Add the snapshot's camera rows that neither the session nor the registry has to the session.
+    """Add the snapshot's camera rows that the session lacks to the session.
 
-    A row the registry has is left to the ordinary copy from the registry, and a row is never
-    changed. The caller commits.
+    Every such row is added, also one the registry has, so that a camera the registry lacks finds
+    the model or mode it refers to in the session. A row is never changed. The caller commits.
 
     Args:
         session: The destination session.
@@ -237,7 +237,8 @@ def add_snapshot_cameras(
         to_registry: Also add the rows the registry lacks to the registry (the caller commits it).
 
     Returns:
-        One line per added row, ``table key``, with ``(registry)`` for rows added to the registry.
+        One line per added row that the registry lacks, ``table key``, with ``(registry)`` for rows
+        added to the registry.
 
     Raises:
         ValueError: If *to_registry* is asked without a registry.
@@ -255,9 +256,10 @@ def add_snapshot_cameras(
         for row in snapshot.get(table) or []:
             value = row.get(key)
             in_registry = _has(registry, table, key, value)
-            if not in_registry and not _has(session, table, key, value):
+            if not _has(session, table, key, value):
                 _insert(session, table, row)
-                added.append(f"{table} {value}")
+                if not in_registry:
+                    added.append(f"{table} {value}")
             if to_registry and not in_registry:
                 _insert(registry, table, row)
                 added.append(f"{table} {value} (registry)")

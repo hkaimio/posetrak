@@ -62,8 +62,9 @@ also:
   carried in the folder) refers to the same rows on both computers;
 - takes the capture's name and comments (a name or comment already given on the importing computer is
   kept) and adds its camera events;
-- adds the snapshot's camera rows that neither the session nor the registry has to the session; with
-  `--to-registry` it also adds those the registry lacks to the registry. A row is never changed;
+- adds the snapshot's camera rows that the session lacks to the session, so a camera unknown to the
+  registry comes with its model, modes and lenses; with `--to-registry` it also adds the rows the registry
+  lacks to the registry. A row is never changed;
 - refuses a video whose SHA-256 differs from the one `capture.json` records for its id.
 
 Importing the same folder again adds only what is new. Without `capture.json` import works from the

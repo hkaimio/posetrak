@@ -42,6 +42,7 @@ def _capture(conn, p, number):
     row(conn, "capture_persons", id=person, capture_id=capture, name="person")
     row(conn, "capture_objects", id=thing, capture_id=capture, name="object", marker_body_definition_id="body")
     row(conn, "capture_events", capture_id=capture, camera_instance_id="cam", confidence="manual", status="ok")
+    row(conn, "capture_bookmarks", id=f"{p}-bookmark", capture_id=capture, source="daemon", created_at="t", updated_at="t")
     row(conn, "capture_segmentation_hints", id=f"{p}-hint", capture_id=capture, shot_video_id=video)
     row(conn, "capture_video_indexes", capture_video_id=video, index_id="index", location_id="location")
     row(conn, "sync_configs", id=sync, shot_id=capture)

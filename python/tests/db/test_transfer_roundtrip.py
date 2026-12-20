@@ -31,6 +31,7 @@ VALUES = {
     "seg_quality_runs": {"frame_identity": "video-index"},
     "wand_extrinsic_candidates": {"start_s": 0.0, "end_s": 1.0},
     "capture_events": {"confidence": "manual", "status": "ok"},
+    "capture_bookmarks": {"source": "daemon", "deleted": 0},
     "dot_assignment_edits": {"kind": "assign", "method": "one"},
     "tracking_runs": {"status": "complete"},
     "dot_review_ranges": {"role": "learn"},
@@ -185,7 +186,7 @@ def test_table_copy_scopes_are_consistent(full_session, tmp_path, scope):
     assert not dst.execute("PRAGMA foreign_key_check").fetchall()
     # What describes the capture itself comes at every scope.
     assert_same(src, dst, ["capture_persons", "capture_objects", "capture_subjects",
-                           "capture_events", "capture_segmentation_hints", "camera_recordings",
+                           "capture_events", "capture_bookmarks", "capture_segmentation_hints", "camera_recordings",
                            "extrinsic_entries", "wand_extrinsic_candidates",
                            "scene_marker_bodies", "session_cameras"])
     detection = scope in (ExportScope.DETECTION_ONLY, ExportScope.FULL)

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -320,3 +321,21 @@ def test_bookmarks_over_http(client: TestClient) -> None:
     listed = client.get("/api/bookmarks", headers={"Authorization": A["Authorization"]}).json()
     assert [(b["id"], b["note"], b["deleted"]) for b in listed] == [(mark["id"], "clap", 1)]
     assert client.get("/api/state", headers=A).json()["bookmarks"] == listed
+
+
+def test_a_resent_bookmark_with_the_client_id_is_not_added_twice(client: TestClient) -> None:
+    lease(client, A, label="phone")
+    client.post("/api/capture/arm", headers=A)
+    client.post("/api/capture/start", json={"label": "take 1"}, headers=A)
+    press = {"id": str(uuid.uuid4()), "pressed_ago_ms": 0}
+    first = client.post("/api/bookmarks", json=press, headers=A)
+    assert first.status_code == 200 and first.json()["id"] == press["id"]
+    client.post("/api/capture/stop", headers=A)
+    client.post("/api/capture/arm", headers=A)
+    # the response was lost; the resend comes after the stop, even after the next arm
+    again = client.post("/api/bookmarks", json={**press, "pressed_ago_ms": 5000}, headers=A)
+    assert again.status_code == 200 and again.json() == first.json()
+    capture_id = first.json()["capture_id"]
+    listed = client.get(f"/api/bookmarks?capture_id={capture_id}", headers={"Authorization": A["Authorization"]})
+    assert [b["id"] for b in listed.json()] == [press["id"]]
+    assert client.post("/api/bookmarks", json={"id": "not-a-uuid"}, headers=A).status_code == 422

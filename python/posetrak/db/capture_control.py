@@ -294,6 +294,7 @@ def add_bookmark(
     note: str | None = None,
     created_by: str | None = None,
     now: str | None = None,
+    bookmark_id: str | None = None,
 ) -> dict[str, object]:
     """Add a bookmark stamped on the capture daemon's clock.
 
@@ -305,13 +306,15 @@ def add_bookmark(
         note: Free text, or None.
         created_by: Who made it (``web:<client label>``, ``cli``), or None.
         now: The time the row is made; None for the current time.
+        bookmark_id: The id a client made for the press (a UUID), or None for a new one.
 
     Returns:
         The new row, keyed by :data:`BOOKMARK_COLUMNS`.
     """
     now = now or utc_now_iso()
     row = {
-        "id": str(uuid.uuid4()), "capture_id": capture_id, "source": "daemon", "pressed_utc": pressed_utc,
+        "id": bookmark_id or str(uuid.uuid4()), "capture_id": capture_id, "source": "daemon",
+        "pressed_utc": pressed_utc,
         "pressed_ago_ms": int(pressed_ago_ms), "note": note or None, "created_by": created_by,
         "created_at": now, "updated_at": now, "deleted": 0,
     }

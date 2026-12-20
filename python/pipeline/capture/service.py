@@ -46,6 +46,7 @@ from posetrak.db import capture_json
 from posetrak.db.capture_control import (
     CaptureEvent,
     add_bookmark,
+    get_bookmark,
     list_bookmarks,
     update_bookmark,
     upsert_capture_event,
@@ -447,9 +448,9 @@ class CaptureController:
             self.capture_id = create_capture(
                 self._session, self._session_id, label=(label or "").strip(), notes=(notes or "").strip()
             )
-            self.bus.publish("capture_info", **(self.capture_info() or {}))
             now = self._clock()
             self._recording_window = (_parse_ts(now), None)
+            self.bus.publish("capture_info", **(self.capture_info() or {}))
             for cam in enabled:
                 cam.in_capture = cam in participants
                 # Pessimistic until the outcome is known: a crash leaves 'failed'.
@@ -540,13 +541,20 @@ class CaptureController:
         self._start_offload()
 
     def capture_info(self) -> dict[str, Any] | None:
-        """Number, name and comments of the current capture; None before one has started."""
+        """Number, name, comments and start of the current capture; None before one has started.
+
+        ``started_utc`` is when START was sent, on the daemon's clock; None when this daemon did not start it.
+        """
         if self.capture_id is None:
             return None
         row = self._session.execute(
             "SELECT capture_number, label, notes FROM captures WHERE id = ?", (self.capture_id,)
         ).fetchone()
-        return None if row is None else {"number": row[0], "label": row[1] or "", "notes": row[2] or ""}
+        if row is None:
+            return None
+        window = self._recording_window
+        started = window[0].isoformat(timespec="milliseconds") if window else None
+        return {"number": row[0], "label": row[1] or "", "notes": row[2] or "", "started_utc": started}
 
     def set_capture_info(self, label: str, notes: str) -> None:
         """Change the name and comments of the current capture.
@@ -568,7 +576,12 @@ class CaptureController:
     # -- bookmarks -----------------------------------------------------------
 
     def add_bookmark(
-        self, *, pressed_ago_ms: int = 0, note: str | None = None, created_by: str | None = None
+        self,
+        *,
+        pressed_ago_ms: int = 0,
+        note: str | None = None,
+        created_by: str | None = None,
+        bookmark_id: str | None = None,
     ) -> dict[str, Any]:
         """Bookmark the current capture at the moment of a press.
 
@@ -576,10 +589,14 @@ class CaptureController:
         a press it had to queue. No client clock is used. A queued press that arrives after the stop
         still counts when it was pressed while recording.
 
+        A client that makes the id itself can resend a press whose response it lost: a press with an id
+        that exists already returns that bookmark unchanged, whatever the phase is now.
+
         Args:
             pressed_ago_ms: How long before now the press happened, milliseconds.
             note: Free text, or None.
             created_by: Who made it (``web:<client label>``), or None.
+            bookmark_id: The id the client made for the press (a UUID), or None for a new one.
 
         Returns:
             The bookmark, as :func:`posetrak.db.capture_control.list_bookmarks` lists it.
@@ -590,6 +607,8 @@ class CaptureController:
         """
         if pressed_ago_ms < 0:
             raise ValueError("pressed_ago_ms must not be negative")
+        if bookmark_id is not None and (existing := get_bookmark(self._session, bookmark_id)) is not None:
+            return existing
         now = self._clock()
         pressed = _parse_ts(now) - datetime.timedelta(milliseconds=pressed_ago_ms)
         window = self._recording_window
@@ -600,7 +619,7 @@ class CaptureController:
             raise CaptureStateError("bookmarks are made while recording")
         bookmark = add_bookmark(
             self._session, self.capture_id, pressed.isoformat(timespec="milliseconds"),
-            pressed_ago_ms=pressed_ago_ms, note=note, created_by=created_by, now=now,
+            pressed_ago_ms=pressed_ago_ms, note=note, created_by=created_by, now=now, bookmark_id=bookmark_id,
         )
         self.bus.publish("bookmark", **bookmark)
         self._mirror()

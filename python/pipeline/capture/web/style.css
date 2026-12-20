@@ -174,3 +174,13 @@ h2 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--muted); text-transform
 .incomplete { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--bad); border-radius: 8px; background: var(--panel); font-size: 0.9rem; display: grid; gap: 6px; justify-items: start; }
 .capture-info { display: grid; gap: 6px; justify-items: start; }
 .capture-info input, .capture-info textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+
+/* Bookmarks: the button is the largest target on the recording screen, pressed without looking. */
+button.bookmark { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 800; font-size: 1.5rem; letter-spacing: 0.06em; min-height: 96px; }
+.last-bookmark { display: flex; align-items: center; gap: 8px; }
+.last-bookmark span { flex: 1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.camera-line { text-align: center; margin-top: 4px; }
+.camera-line.bad { color: var(--bad); font-weight: 700; }
+.bookmark-list { display: grid; gap: 6px; }
+.bookmark-list button { display: flex; gap: 12px; text-align: left; font-variant-numeric: tabular-nums; }
+.note-input { width: 100%; font: inherit; padding: 10px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }

@@ -181,18 +181,19 @@ class DBContext:
     # Writes
     # ------------------------------------------------------------------
 
-    def create_shot(self, label: str, capture_number: int | None = None) -> str:
+    def create_shot(self, label: str, capture_number: int | None = None, shot_id: str | None = None) -> str:
         """Insert a ``captures`` row and return its ID.
 
         Args:
             label: The capture's label.
             capture_number: Its number; None assigns one past the highest
                 existing number in this session (starting at 1).
+            shot_id: Its id, when it keeps one given elsewhere; None makes a new one.
 
         Returns:
             The new ``captures.id``.
         """
-        shot_id = generate_id()
+        shot_id = shot_id or generate_id()
         if capture_number is None:
             max_num = self._conn.execute(
                 "SELECT MAX(capture_number) FROM captures WHERE session_id = ?",
@@ -217,18 +218,20 @@ class DBContext:
         camera_mode_id: str | None = None,
         intrinsics_calibration_id: str | None = None,
         sha256: str | None = None,
+        video_id: str | None = None,
     ) -> str:
         """Insert a ``capture_videos`` row and return its ID.
 
         *sha256* is the file's content hash when the caller has checked it;
-        None leaves it to the file check of the wand analysis.
+        None leaves it to the file check of the wand analysis. *video_id* keeps
+        an id given elsewhere; None makes a new one.
 
         Raises ValueError for a file with an unsupported picture orientation.
         """
         from posetrak.analysis.native_video import file_view
 
         file_view(path)
-        video_id = generate_id()
+        video_id = video_id or generate_id()
         self._conn.execute(
             "INSERT INTO capture_videos "
             "(id, shot_id, camera_instance_id, file_path, "

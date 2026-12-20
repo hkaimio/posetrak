@@ -2,21 +2,24 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""capture.json: written by the daemon into the capture folder."""
+"""capture.json: written by the daemon into the capture folder, read by ``capture import``."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
+from click.testing import CliRunner
 
+from posetrak.cli.main import main
 from posetrak.db import capture_json
 from posetrak.db.capture_control import ControlCredential, set_control_credential
-from posetrak.db.db import open_registry
+from posetrak.db.db import create_mocap_session, create_registry, create_session, open_registry
 from tests.capture.test_offload_flow import Rig
 
 
@@ -86,3 +89,102 @@ def test_the_daemon_writes_capture_json_at_start_and_on_every_change(rig: Rig) -
     text = (rig.videos / "capture-001" / capture_json.FILE_NAME).read_text(encoding="utf-8")
     assert "s3cret" not in text and "rig-wlan" not in text
     assert not (rig.videos / "capture-001" / (capture_json.FILE_NAME + ".tmp")).exists()
+
+
+def _laptop_capture(rig: Rig) -> Path:
+    async def go():
+        await rig.ctl.connect()
+        assert (await rig.ctl.arm()).ready
+        await rig.ctl.start_capture("Pair grips", notes="kote-gaeshi")
+        await rig.ctl.stop_capture()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    return rig.videos / "capture-001"
+
+
+def _workstation(tmp_path: Path) -> tuple[Path, Path]:
+    """A fresh session and a registry that knows none of the laptop's cameras."""
+    root = tmp_path / "workstation"
+    root.mkdir()
+    create_registry(root / "registry.db").close()
+    conn = create_session(root / "session.db")
+    create_mocap_session(conn, location="studio")
+    conn.close()
+    return root / "session.db", root / "registry.db"
+
+
+def _import(session: Path, registry: Path, folder: Path, *extra: str):
+    return CliRunner().invoke(main, ["--session", str(session), "--registry", str(registry), "capture", "import",
+                                     str(folder), *extra])
+
+
+def test_a_capture_folder_moves_to_another_computer_with_its_ids_name_events_and_cameras(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    session_path, registry_path = _workstation(tmp_path)
+
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code == 0, result.output
+    ws = sqlite3.connect(session_path)
+    laptop = sqlite3.connect(rig.session.execute("PRAGMA database_list").fetchone()[2])
+    assert ws.execute("SELECT id, capture_number, label, notes FROM captures").fetchall() == \
+        laptop.execute("SELECT id, capture_number, label, notes FROM captures").fetchall()
+    assert ws.execute("SELECT id, sha256 FROM capture_videos ORDER BY id").fetchall() == \
+        laptop.execute("SELECT id, sha256 FROM capture_videos ORDER BY id").fetchall()
+    events = "SELECT camera_instance_id, start_cmd_ts, stop_confirm_ts, status FROM capture_events ORDER BY 1"
+    assert ws.execute(events).fetchall() == laptop.execute(events).fetchall()
+    assert sorted(r[0] for r in ws.execute("SELECT label FROM camera_instances")) == ["cam0", "cam1"]
+    assert ws.execute("SELECT DISTINCT camera_mode_id FROM capture_videos").fetchall() == [(rig.mode_id,)]
+    reg = sqlite3.connect(registry_path)
+    assert reg.execute("SELECT COUNT(*) FROM camera_instances").fetchone() == (0,)  # not without --to-registry
+    reg.close()
+
+    again = _import(session_path, registry_path, folder)
+    assert again.exit_code == 0, again.output
+    assert "Already in the session; 0 videos and 0 camera events added" in again.output
+    assert ws.execute("SELECT COUNT(*) FROM captures").fetchone() == (1,)
+    assert ws.execute("SELECT COUNT(*) FROM capture_videos").fetchone() == (2,)
+    ws.close()
+    laptop.close()
+
+
+def test_cameras_go_to_the_registry_only_when_asked(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    session_path, registry_path = _workstation(tmp_path)
+    result = _import(session_path, registry_path, folder, "--to-registry")
+    assert result.exit_code == 0, result.output
+    reg = sqlite3.connect(registry_path)
+    assert sorted(r[0] for r in reg.execute("SELECT label FROM camera_instances")) == ["cam0", "cam1"]
+    assert reg.execute("SELECT id FROM camera_modes").fetchall() == [(rig.mode_id,)]
+    assert reg.execute("SELECT COUNT(*) FROM control_credentials").fetchone() == (0,)
+    reg.close()
+
+
+def test_a_name_given_on_the_workstation_is_kept_on_reimport(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    session_path, registry_path = _workstation(tmp_path)
+    assert _import(session_path, registry_path, folder).exit_code == 0
+    with sqlite3.connect(session_path) as ws:
+        ws.execute("UPDATE captures SET label = 'Renamed here', notes = ''")
+    assert _import(session_path, registry_path, folder).exit_code == 0
+    ws = sqlite3.connect(session_path)
+    assert ws.execute("SELECT label, notes FROM captures").fetchone() == ("Renamed here", "kote-gaeshi")
+    ws.close()
+
+
+def test_a_video_that_differs_from_capture_json_is_refused(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    doc = json.loads((folder / capture_json.FILE_NAME).read_text(encoding="utf-8"))
+    doc["videos"]["cam0"][0]["sha256"] = "0" * 64
+    capture_json.write(folder, doc)
+    session_path, registry_path = _workstation(tmp_path)
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code != 0 and "capture.json says 0000" in result.output
+
+
+def test_a_folder_without_capture_json_imports_as_before(rig: Rig, tmp_path) -> None:
+    folder = _laptop_capture(rig)
+    (folder / capture_json.FILE_NAME).unlink()
+    session_path, registry_path = _workstation(tmp_path)
+    result = _import(session_path, registry_path, folder)
+    assert result.exit_code != 0 and "is in neither the session nor the registry" in result.output

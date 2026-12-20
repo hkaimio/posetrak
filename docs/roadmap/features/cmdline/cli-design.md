@@ -169,8 +169,11 @@ posetrak capture show ID
 # the session, else the registry; a null mode is the camera model's mode matching the sidecar's
 # resolution and fps; the lens is the mode's default; every file must match its sidecar hash.
 # The capture gets no calibration; give it one with 'extrinsics use'.
+# With capture.json (docs/capture-folder-format.md) the capture keeps its ids, name, comments and
+# events, unknown cameras come from its snapshot (into the registry too with --to-registry), and
+# importing the folder again adds only what is new.
 posetrak capture import FOLDER [--number N] [--label STR] [--add-video CAMERA=PATH]... \
-    [--mode CAMERA=MODE_ID]... [--dry-run]
+    [--mode CAMERA=MODE_ID]... [--to-registry] [--dry-run]
 
 # Cameras are linked to a capture via their videos, not separately.
 # --camera-mode is required; it records which capture mode was used for this video.

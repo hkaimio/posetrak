@@ -52,3 +52,19 @@ or its videos change. Written by `posetrak.db.capture_json`.
 
 Credentials and network names live in registry-only tables (`registry_private_schema.sql`) and are never
 written.
+
+## Import
+
+`posetrak capture import FOLDER` registers the videos of `manifest.json`. When `capture.json` is present it
+also:
+
+- keeps the capture id and the video ids, so that what refers to them (bookmarks, events, a timing result
+  carried in the folder) refers to the same rows on both computers;
+- takes the capture's name and comments (a name or comment already given on the importing computer is
+  kept) and adds its camera events;
+- adds the snapshot's camera rows that neither the session nor the registry has to the session; with
+  `--to-registry` it also adds those the registry lacks to the registry. A row is never changed;
+- refuses a video whose SHA-256 differs from the one `capture.json` records for its id.
+
+Importing the same folder again adds only what is new. Without `capture.json` import works from the
+manifest alone and a camera unknown to the session and the registry is refused.

@@ -46,6 +46,12 @@ def _encode(value: Any) -> Any:
     return {"base64": base64.b64encode(value).decode("ascii")} if isinstance(value, bytes) else value
 
 
+def _decode(value: Any) -> Any:
+    if isinstance(value, dict) and set(value) == {"base64"}:
+        return base64.b64decode(value["base64"])
+    return value
+
+
 def _row(sources: list[sqlite3.Connection], table: str, key: str, value: str) -> dict[str, Any] | None:
     """The row of *table* whose *key* is *value* in the first source that has it."""
     for conn in sources:
@@ -193,3 +199,79 @@ def read(folder: Path) -> dict[str, Any] | None:
     if not isinstance(doc.get("capture"), dict) or not doc["capture"].get("id"):
         raise ValueError(f"{path}: no capture id")
     return doc
+
+
+def video_ids(doc: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    """(camera label, file path relative to the camera's folder) -> the video's entry."""
+    return {(label, v["file"]): v for label, entries in (doc.get("videos") or {}).items() for v in entries}
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _has(conn: sqlite3.Connection | None, table: str, key: str, value: Any) -> bool:
+    return conn is not None and conn.execute(f"SELECT 1 FROM {table} WHERE {key} = ?", (value,)).fetchone() is not None
+
+
+def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
+    cols = [c for c in row if c in _columns(conn, table)]
+    conn.execute(
+        f"INSERT OR IGNORE INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+        [_decode(row[c]) for c in cols],
+    )
+
+
+def add_snapshot_cameras(
+    session: sqlite3.Connection, registry: sqlite3.Connection | None, doc: dict[str, Any], *, to_registry: bool = False
+) -> list[str]:
+    """Add the snapshot's camera rows that neither the session nor the registry has to the session.
+
+    A row the registry has is left to the ordinary copy from the registry, and a row is never
+    changed. The caller commits.
+
+    Args:
+        session: The destination session.
+        registry: The destination registry, or None.
+        doc: A ``capture.json`` document.
+        to_registry: Also add the rows the registry lacks to the registry (the caller commits it).
+
+    Returns:
+        One line per added row, ``table key``, with ``(registry)`` for rows added to the registry.
+
+    Raises:
+        ValueError: If *to_registry* is asked without a registry.
+    """
+    if to_registry and registry is None:
+        raise ValueError("there is no registry to add the cameras to")
+    added = []
+    snapshot = doc.get("cameras") or {}
+    for conn in (session, registry if to_registry else None):
+        if conn is not None:
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
+            conn.execute("PRAGMA defer_foreign_keys = ON")  # a mode and its lens refer to each other
+    for table, key in SNAPSHOT_TABLES:
+        for row in snapshot.get(table) or []:
+            value = row.get(key)
+            in_registry = _has(registry, table, key, value)
+            if not in_registry and not _has(session, table, key, value):
+                _insert(session, table, row)
+                added.append(f"{table} {value}")
+            if to_registry and not in_registry:
+                _insert(registry, table, row)
+                added.append(f"{table} {value} (registry)")
+    return added
+
+
+def add_events(session: sqlite3.Connection, capture_id: str, doc: dict[str, Any]) -> int:
+    """Add the document's camera events the capture lacks; return how many. The caller commits."""
+    cols = [c for c in _EVENT_COLUMNS if c in _columns(session, "capture_events")]
+    count = 0
+    for event in doc.get("events") or []:
+        count += session.execute(
+            f"INSERT OR IGNORE INTO capture_events (capture_id, {', '.join(cols)}) "
+            f"VALUES (?, {', '.join('?' * len(cols))})",
+            [capture_id] + [event.get(c) for c in cols],
+        ).rowcount
+    return count

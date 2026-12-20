@@ -29,8 +29,11 @@ export const initialState = () => ({
   // Bookmarks of the capture being recorded, or of the last one between takes (the daemon forgets
   // the capture at the next arm, so the client keeps the list until the next capture starts).
   bookmarks: { captureId: null, list: [] },
-  // Presses not yet acknowledged by the daemon: { id, at } with `at` from performance.now().
+  // Presses not yet acknowledged by the daemon: { id, at, topic_id? } with `at` from performance.now().
   queue: [],
+  // Plans that can be chosen for a capture ({ id, name, kind, topics }), and the one the next capture gets.
+  plans: [],
+  nextPlanId: null,
   // Outcome of the last start/stop command, per camera, for the confirmation wall.
   report: null,
   // Set when events were lost and a snapshot is needed.
@@ -61,6 +64,8 @@ export function applySnapshot(state, snap) {
     capture: snap.capture ?? null,
     alerts: snap.alerts,
     lease: snap.lease ?? state.lease,
+    plans: snap.plans ?? state.plans,
+    nextPlanId: snap.next_plan_id ?? null,
     bookmarks: snap.capture_id ? { captureId: snap.capture_id, list: snap.bookmarks ?? [] } : state.bookmarks,
     stale: false,
   };
@@ -111,6 +116,8 @@ export function reduce(state, msg) {
     }
     case "bookmark":
       return upsertBookmark(next, d);
+    case "next_plan":
+      return { ...next, nextPlanId: d.plan_id };
     case "lease": {
       const { taken_from, ...lease } = d;
       return { ...next, lease };
@@ -174,7 +181,32 @@ export function uuid4() {
 
 // The body that sends a queued press: how long ago it was pressed by the page's monotonic clock
 // (performance.now()), never a wall-clock time, which the phone may have wrong.
-export const pressBody = (press, now) => ({ id: press.id, pressed_ago_ms: Math.max(0, Math.round(now - press.at)) });
+export const pressBody = (press, now) => ({
+  id: press.id,
+  pressed_ago_ms: Math.max(0, Math.round(now - press.at)),
+  ...(press.topic_id ? { topic_id: press.topic_id } : {}),
+});
+
+export const findPlan = (plans, id) => (id ? plans.find((p) => p.id === id) ?? null : null);
+
+// The plan of the capture being recorded (or the last one), or null.
+export const capturePlan = (state) => findPlan(state.plans, state.capture?.plan_id);
+
+// The label of the topic a bookmark or a queued press is for; null for a plain bookmark.
+export function topicLabel(state, b) {
+  if (!b.topic_id) return null;
+  const plan = b.plan_id ? findPlan(state.plans, b.plan_id) : capturePlan(state);
+  return plan?.topics.find((t) => t.id === b.topic_id)?.label ?? b.topic_id;
+}
+
+// Ids of the topics of the capture's plan that are done: pressed at least once and not undone, or waiting
+// in the queue. Done-ness counts per capture; a topic can be pressed again any number of times.
+export function doneTopics(state) {
+  const plan = capturePlan(state);
+  if (!plan) return new Set();
+  const marked = state.bookmarks.list.filter((b) => !b.deleted && b.plan_id === plan.id && b.topic_id);
+  return new Set([...marked, ...state.queue.filter((p) => p.topic_id)].map((b) => b.topic_id));
+}
 
 // The bookmark shown under the BOOKMARK button: the newest press still waiting to be sent, else the
 // newest bookmark not undone.

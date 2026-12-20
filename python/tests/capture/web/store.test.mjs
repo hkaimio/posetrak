@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  bookmarkOffset, cameraLine, chosenSetup, formatDuration, formatStorage, initialState, lastBookmark, offloadSummary,
-  permissions, pressBody, reduce, uuid4,
+  bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, formatDuration, formatStorage, initialState,
+  lastBookmark, offloadSummary, permissions, pressBody, reduce, topicLabel, uuid4,
 } from "../../../pipeline/capture/web/store.js";
 
 const cam = (label, extra = {}) => ({ label, state: "ready", enabled: true, ...extra });
@@ -202,4 +202,51 @@ test("the camera line is quiet unless a camera has a problem", () => {
     ok: false,
     text: "a fault · b battery 9 %",
   });
+});
+
+const pairs = {
+  id: "p1",
+  name: "Aikido pairs",
+  kind: "shot_list",
+  topics: [{ id: "katate", label: "Katate-dori" }, { id: "kote", label: "Kote-gaeshi" }, { id: "free", label: "Free", optional: true }],
+};
+const topicMark = (id, extra = {}) => ({ id, capture_id: "c1", pressed_utc: `2026-12-20T10:00:0${id.length}.000+00:00`, deleted: 0, ...extra });
+
+test("the snapshot carries the plans and the next capture's plan, which a next_plan event changes", () => {
+  let s = reduce(initialState(), snapshot({ plans: [pairs], next_plan_id: null }));
+  assert.deepEqual(s.plans, [pairs]);
+  assert.equal(s.nextPlanId, null);
+  s = reduce(s, event(11, "next_plan", { plan_id: "p1" }));
+  assert.equal(s.nextPlanId, "p1");
+  s = reduce(s, event(12, "next_plan", { plan_id: null })); // a capture started: back to none
+  assert.equal(s.nextPlanId, null);
+  assert.deepEqual(reduce(s, snapshot()).plans, [pairs]); // a snapshot without plans keeps the known ones
+});
+
+test("a topic is done once pressed in this capture and not undone; queued presses count", () => {
+  let s = reduce(initialState(), snapshot({ phase: "recording", capture_id: "c1", plans: [pairs],
+    capture: { number: 1, label: "", notes: "", started_utc: null, plan_id: "p1" } }));
+  assert.equal(capturePlan(s).name, "Aikido pairs");
+  assert.deepEqual([...doneTopics(s)], []);
+  s = reduce(s, event(11, "bookmark", topicMark("a", { plan_id: "p1", topic_id: "katate" })));
+  s = reduce(s, event(12, "bookmark", topicMark("bb", { plan_id: "p1", topic_id: "katate" }))); // pressed again
+  s = reduce(s, event(13, "bookmark", topicMark("ccc", { plan_id: "p1", topic_id: "kote", deleted: 1 }))); // undone
+  s = reduce(s, event(14, "bookmark", topicMark("dddd"))); // a plain bookmark
+  assert.deepEqual([...doneTopics(s)], ["katate"]);
+  s = reduce(s, { type: "press", press: { id: "q", at: 0, topic_id: "free" } });
+  assert.deepEqual([...doneTopics(s)].sort(), ["free", "katate"]);
+  assert.equal(topicLabel(s, s.bookmarks.list[0]), "Katate-dori");
+  assert.equal(topicLabel(s, lastBookmark(s)), "Free");
+  assert.equal(topicLabel(s, s.bookmarks.list.at(-1)), null);
+  // The next capture starts without a plan: no topic is done and none is shown.
+  s = reduce(s, event(15, "phase", { phase: "recording", capture_id: "c2" }));
+  s = reduce(s, event(16, "capture_info", { number: 2, label: "", notes: "", started_utc: null, plan_id: null }));
+  s = reduce(s, { type: "unqueue", id: "q" });
+  assert.equal(capturePlan(s), null);
+  assert.deepEqual([...doneTopics(s)], []);
+});
+
+test("a topic press is sent with its topic, a plain one without", () => {
+  assert.deepEqual(pressBody({ id: "x", at: 100, topic_id: "kote" }, 350), { id: "x", pressed_ago_ms: 250, topic_id: "kote" });
+  assert.deepEqual(pressBody({ id: "y", at: 100 }, 100), { id: "y", pressed_ago_ms: 0 });
 });

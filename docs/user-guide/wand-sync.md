@@ -49,10 +49,21 @@ hardware sync signal. The same video also gives camera positions (see
 
 ## Static timing targets and the camera readout
 
-Besides the hand-held wand, the LEDs can sit on a **static target**: a board that stays in one
-place, each LED row with its ArUco tag, facing the cameras. Its target file says `"static": true`.
-Choose that file as the wand target (the dialog's **Wand target** field, or `--target` of
+Besides the hand-held wand, the LEDs can sit on a **static target**, a timing beacon: a board that
+stays in one place for the whole take, each row of 14 LEDs (a *bank*) with its own ArUco tag, facing
+the cameras. Its target file says `"static": true`. A beacon that is not built to a drawing is
+surveyed in each session, from the capture itself (see [Setting up a static
+beacon](#setting-up-a-static-beacon)). The survey stores the target with the session, and an
+analysis started without a target uses it when the capture shows its tags. Any other target file can
+be chosen as the wand target (the dialog's **Wand target** field, or `--target` of
 `posetrak wand analyze`).
+
+Because the target does not move, the analysis fits where its LEDs are in each camera once and
+keeps them there: a camera keeps its timing while a performer hides the tag, as long as the LEDs
+stay in view, and every frame of the recording is analysed, not only a few windows. If the target
+was moved during the recording, the frames around the move are left without timing; a target that
+never stays still gets no timing. This needs a sync-device version with static-target support;
+with an older one the analysis runs as for a moving wand.
 
 A camera's rows are read out one after another, so each row is exposed at a slightly different
 time. A moving wand crosses many rows, and the analysis fits that **readout** (the time from the
@@ -91,6 +102,69 @@ added to another session from the registry brings its readout along. `show` with
 
 An error of 0.5 ms in the readout moves the clock of a camera whose target sits at 0.3 to 0.4 of
 the picture height by 0.06 to 0.12 ms.
+
+## Setting up a static beacon
+
+**Build and place it.**
+
+- One bank per face, each bound to its own ArUco tag of the target's dictionary (`DICT_4X4_1000`).
+  Use tag ids that no other marker in the room uses, and measure the tag's printed side.
+- Put the beacon above head height, or put each tag beside or above its LEDs: a camera that loses
+  sight of the tag loses the beacon's pose, even while the LEDs stay visible.
+- Keep every camera within about 55° of the normal of a face it should use. Two faces back to back
+  serve cameras split between two sides of the room; a ring of cameras needs four faces, for
+  example two such boards facing different ways.
+- Lock the shutter (1/240 s, for example), or dim the LEDs, so that they do not saturate.
+
+**Record a still moment.** At the start of each take, or in one take of the session, lay the
+unlit T-wand (or another marker body whose geometry Posetrak knows) where every camera sees some of
+its tags, together with the beacon, and keep it still for a second or two. Nothing else needs to be
+still, but the less moves near the beacon, the cleaner the LED images are. The wand links the
+cameras that see different faces, and sets the scale.
+
+**Survey.**
+
+```sh
+posetrak wand beacon survey --database session.db --capture-id CAPTURE \
+    --start 10.0 --end 11.5 --bank 1=70 --bank 2=71 --tag-size 0.14
+```
+
+- `--start` and `--end` are seconds from the start of each video file, inside the still moment.
+- `--bank BANK=TAG` once per bank: the bank's number in the beacon's firmware and the tag it is
+  bound to. LED 0 is the end of the row on the tag's left, seen face on; `--reverse BANK` for a bank
+  wired the other way.
+- `--body` names another marker body file; `--id` the target's identity; `--output` writes the
+  target elsewhere instead of storing it with the session.
+
+The survey solves the cameras and the tags from the median tag corners of the moment, finds each
+bank's LEDs in the picture of what blinked during it (the brightest minus the darkest value of each
+pixel), and triangulates them. It writes the target into `session.wand-targets/` beside the session
+(for `session.db`), with a report beside it. It prints the report: per bank the cameras that found
+its LEDs, the LED reprojection rms per camera, the worst error as a share of the LED spacing, the
+spacing (pitch), length and straightness of the row, and the tag sizes the solve fits when they are
+left free, which should match the size you gave. It refuses, and writes nothing, when a bank's LEDs
+are found by fewer than two cameras or reproject further than a quarter of the LED spacing in some
+camera: the decoder follows each LED within 0.35 of a spacing of where the target puts it. Survey
+only the banks the cameras see, or record another still moment.
+
+**Analyze.** Store the camera readouts (above) and start the analysis without a target. The command
+line prints which target it chose and why. **Create wand sync** shows the same reason above the
+target's description:
+
+- *Target: the bundled T-wand (the session has no surveyed beacon target).*
+- *Looking for the tags of the session's surveyed beacon targets in the capture…* while it searches
+  five frames of each video; **Start analysis** waits for it.
+- *Target chosen from the tags seen in the capture: stored target ID: 2 of its 2 tags (70, 71)
+  seen.* or *… bundled T-wand target: no stored beacon target's tags seen (tags seen: …)*.
+- A target you typed or browsed to before the search ended is kept, and the line says which target
+  the tags suggest.
+
+A stored beacon counts as seen when at least two of its tags are seen (all of them if it has only one):
+one tag alone may be a fixed room marker with the same id, so give beacon tags ids that no room marker
+uses. A seen beacon wins over the T-wand even when the wand's tags are seen too,
+because the wand rests in view of a surveyed beacon. Among several, the one with the most of its
+tags seen wins, then the newest. The analysis copies the target into its own record, so a stored
+timing does not depend on the file. Survey again whenever the beacon has been moved or rebuilt; cameras may move freely.
 
 ## Names of runs and timings
 

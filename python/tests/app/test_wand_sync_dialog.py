@@ -377,3 +377,42 @@ def test_no_start_without_memory_for_one_file(qapp, wand, monkeypatch):
     dialog._start()  # memory may run short between the last look and the click
     assert dialog._job is None and "Not enough free memory" in dialog.status.text()
     assert _configs(conn) == before
+
+
+def test_a_stored_beacon_whose_tags_are_seen_is_filled_in(
+        qapp, stored_fixture, tmp_path, monkeypatch):  # noqa: F811
+    from posetrak.analysis import wand_targets
+
+    conn, *_ = stored_fixture
+    path = wand_targets.store_target(tmp_path / "session.db", dict(
+        _TARGET, schema="sync-device.wand-target.v1", id="beacon-70", markers=[{"id": 70}]))
+    searched = []
+
+    def tags(paths, dictionaries):
+        searched.append((len(paths), dictionaries))
+        return {51, 70}
+
+    monkeypatch.setattr(wand_targets, "capture_tag_ids", tags)
+    dialog = CreateWandSyncDialog(conn, tmp_path / "session.db", "capture", _LABELS)
+    wait_until(qapp, lambda: dialog._tag_search is None)
+
+    assert searched == [(3, {"DICT_4X4_1000"})]
+    assert dialog.target_edit.text() == str(path)
+    assert dialog.choice_label.text() == ("Target chosen from the tags seen in the capture: stored "
+                                          "target beacon-70: 1 of its 1 tags (70) seen.")
+    assert "beacon-70" in dialog.target_label.text() and dialog.start_button.isEnabled()
+    dialog.close()
+
+    monkeypatch.setattr(wand_targets, "capture_tag_ids", lambda paths, dictionaries: {51})
+    dialog = CreateWandSyncDialog(conn, tmp_path / "session.db", "capture", _LABELS)
+    assert not dialog.start_button.isEnabled()  # until the search has ended
+    wait_until(qapp, lambda: dialog._tag_search is None)
+    assert dialog.target_edit.text() == str(TARGET_PATH)
+    assert "bundled T-wand target: no stored beacon target's tags seen" in dialog.choice_label.text()
+    dialog.close()
+
+
+def test_without_a_stored_beacon_the_dialog_says_it_uses_the_wand(qapp, wand):
+    dialog, *_ = wand
+    assert dialog.choice_label.text() == (
+        "Target: the bundled T-wand (the session has no surveyed beacon target).")

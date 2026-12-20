@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from posetrak.analysis import wand_demonstrator
+from posetrak.analysis.reusable_wand import decoder_reads_static
 from posetrak.cli.main import main
 from posetrak.db.db import (
     _copy_rows_if_missing,
@@ -93,7 +94,8 @@ def test_a_static_target_takes_the_mode_readout_or_refuses_the_camera(stored_fix
     set_mode_readout(conn, "mode", 7.6)
     videos = list_wand_videos(conn, "capture")
     request, sources = wand_demonstrator.capture_inputs("capture", videos, _STATIC, {})
-    assert request["target"] == _TARGET  # the decoder does not know "static"
+    # The flag reaches only a decoder that reads it.
+    assert request["target"] == (_STATIC if decoder_reads_static() else _TARGET)
     for row in request["videos"]:
         assert row["camera_model"]["readout_ms"] == 7.6
         assert row["camera_model"]["provenance"].endswith("; readout 7.60 ms, entered by hand")

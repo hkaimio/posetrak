@@ -28,7 +28,7 @@ from posetrak.analysis import wand_demonstrator, wand_refinement
 from posetrak.analysis.wand_first_pass import first_pass_dir
 from posetrak.db.sync_repository import LEGACY, POLICY, SyncConfigRepository
 from posetrak.db.wand_analysis import wand_qualification
-from posetrak.sync.qualification_text import LEVEL_WORDS, explain, level_lines
+from posetrak.sync.qualification_text import LEVEL_WORDS, explain, level_lines, state_word
 from posetrak.db.calibrations import replaces_another
 from posetrak.db.wand_candidates import apply_wand_candidate, list_wand_candidates
 from posetrak.sync.policy_frames import camera_timing, shared_range
@@ -439,7 +439,7 @@ class SolutionsDialog(QDialog):
         rows = []
         for config in self._configs:
             record, refusal = self._qualification(config.config_id)
-            state = refusal or (record.status if record else "unknown (none stored)")
+            state = refusal or (state_word(record.status) if record else "unknown (none stored)")
             rows.append((config.config_id[:8], _kind(config),
                          (config.parent_config_id or "")[:8], state,
                          "selected" if config.selected else ""))
@@ -469,7 +469,7 @@ class SolutionsDialog(QDialog):
             excluded = ("unknown" if record.excluded_intervals is None
                         else record.excluded_intervals)
             text = "\n".join([
-                f"Qualification: {record.status}; excluded intervals: {excluded}",
+                f"Qualification: {state_word(record.status)}; excluded intervals: {excluded}",
                 *level_lines(record.camera_levels, camera_names(self._conn)),
                 *explain(record.reasons, camera_names(self._conn))])
         self.qualification_label.setText(text)

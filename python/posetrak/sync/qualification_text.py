@@ -42,6 +42,19 @@ _CAMERA = {
 }
 
 
+# The stored status codes of a qualification in the words shown wherever the state is displayed.
+STATE_WORDS = {
+    "ready": "Ready",
+    "partial": "Ready, see notes",
+    "needs-attention": "Needs a look",
+}
+
+
+def state_word(status) -> str:
+    """The displayed word for a stored qualification status; an unknown code is shown as it is."""
+    return STATE_WORDS.get(status, status)
+
+
 # A camera's timing level (posetrak.sync.wand_qualification.LEVELS) in words.
 LEVEL_WORDS = {
     "fine": "fine (within 1 ms)",

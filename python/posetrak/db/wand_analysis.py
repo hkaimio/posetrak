@@ -387,10 +387,13 @@ def load_wand_analysis(session, config_id):
     ):
         raise ValueError("Unsupported wand manifest/qualification")
     policies = {
-        "posetrak.wand-qualification.v1": "observed-only-v1",
-        "posetrak.wand-qualification.v2": "interval-tested-prediction-v2",
+        "posetrak.wand-qualification.v1": ("observed-only-v1",),
+        "posetrak.wand-qualification.v2": (
+            "interval-tested-prediction-v2",
+            "interval-tested-prediction-v3",
+        ),
     }
-    if qualification.get("policy") != policies[
+    if qualification.get("policy") not in policies[
         qualification["schema"]
     ] or qualification.get("status") not in ("ready", "partial", "needs-attention"):
         raise ValueError("Unsupported wand qualification policy/outcome")

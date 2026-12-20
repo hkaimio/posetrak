@@ -63,7 +63,7 @@ def test_lists_every_config_of_the_capture(solutions):
     dialog, _, _, parent, child = solutions
 
     assert _rows(dialog.config_table) == [
-        [parent[:8], "policy map", "", "ready", ""],
+        [parent[:8], "policy map", "", "Ready", ""],
         [child[:8], "refined child", parent[:8], "unknown (none stored)", ""],
         ["anchors", "legacy anchors", "", "unknown (none stored)", ""],
     ]

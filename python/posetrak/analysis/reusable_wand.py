@@ -36,6 +36,22 @@ def _decoder_api():
                            "stop-aware-v2 and a reusable first pass") from error
 
 
+def decoder_reads_static():
+    """Whether the installed sync-device decoder reads a target's ``static`` flag.
+
+    Such a decoder holds a static target's LED positions through a hidden marker and
+    decodes every frame, and echoes the flag in its result. An older one ignores the
+    key, so its result's target would not equal a request that carries it.
+
+    Returns:
+        True when ``WandTarget`` has a ``static`` field.
+
+    Raises:
+        RuntimeError: If no compatible sync-device decoder is installed.
+    """
+    return "static" in _decoder_api()[1].WandTarget.__dataclass_fields__
+
+
 class NativeWandFrames:
     """Translate exact native identities while borrowing images until advance.
 

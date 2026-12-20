@@ -25,7 +25,7 @@ import tempfile
 import av
 import numpy as np
 
-FORMAT = 1
+FORMAT = 2
 KEEP_PER_SOURCE = 4
 
 # Name: (dtype, shape). A letter is a length shared by the arrays that use it;
@@ -46,6 +46,10 @@ _ARRAYS = {
     "scan_signal": ("|b1", ("S", "B")),  # which of bank_ids carried a signal
     "scan_pose_status": ("U", ("S",)),
     "scan_bounds": ("<f8", ("S", 4)),  # native pixels; NaN where there is no pose
+    # Pose of a static target's scan rows (rotation vector, translation in metres);
+    # has_pose is false for a moving target, and a row without a pose is NaN.
+    "has_pose": ("|b1", ()),
+    "scan_pose": ("<f8", ("S", 6)),
     # Marker geometry of the scan rows, present with a coverage profile only.
     "has_geometry": ("|b1", ()),
     "geometry_row": ("<i8", ("G",)),
@@ -134,6 +138,8 @@ def _pack(first_pass, batches, bank_ids):
         scan_pose_status=[e["pose_status"] for e in scan],
         scan_bounds=[e["search_bounds"] or [np.nan] * 4 for e in scan],
         has_geometry=any("marker_geometry" in e for e in scan),
+        has_pose=any("pose" in e for e in scan),
+        scan_pose=[e.get("pose") or [np.nan] * 6 for e in scan],
         geometry_row=[row for row, _ in geometry],
         geometry_id=[m["id"] for _, m in geometry],
         geometry_center=[m["center"] for _, m in geometry],
@@ -233,6 +239,9 @@ class FirstPassStore:
                 signal_banks=[bank for bank, on in zip(bank_ids, a["scan_signal"][row]) if on],
                 pose_status=str(a["scan_pose_status"][row]),
                 search_bounds=None if np.isnan(bounds).all() else bounds.tolist())
+            if a["has_pose"]:
+                pose = a["scan_pose"][row]
+                entry["pose"] = None if np.isnan(pose).any() else pose.tolist()
             if a["has_geometry"]:
                 entry["marker_geometry"] = [
                     dict(id=a["geometry_id"][g].item(), center=a["geometry_center"][g].tolist(),

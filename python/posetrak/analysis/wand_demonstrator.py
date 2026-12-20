@@ -32,6 +32,7 @@ from posetrak.db.wand_analysis import (
 )
 from posetrak.db.sync_repository import POLICY, UnsupportedSyncFormat
 from posetrak.sync.from_analysis import fingerprint
+from posetrak.analysis.reusable_wand import decoder_reads_static
 
 
 class StaleInputs(ValueError):
@@ -163,15 +164,18 @@ def capture_inputs(capture_id, videos, target, options):
     """``analyze``'s request and sources for ``WandVideo`` objects, one per camera.
 
     Options that do not set ``validation_windows`` get ``check_windows`` of the files.
-    For a static target (:func:`is_static`) each camera model carries its mode's readout,
-    and the ``static`` key, which the decoder does not know, is left out of the request.
+    For a static target (:func:`is_static`) each camera model carries its mode's readout.
+    The request keeps the ``static`` key when the installed decoder reads it
+    (:func:`~posetrak.analysis.reusable_wand.decoder_reads_static`); an older decoder gets
+    the request without it and analyses the target as a moving wand with fixed readouts.
 
     Raises:
         ValueError: If a camera lacks mode, intrinsics or hash, two videos share a camera,
             or, for a static target, a camera's mode has no readout.
     """
     static = is_static(target)
-    target = {k: v for k, v in target.items() if k != "static"}
+    if not (static and decoder_reads_static()):
+        target = {k: v for k, v in target.items() if k != "static"}
     options = {"validation_windows": check_windows([v.duration_s for v in videos]), **options}
     cameras = [v.camera_id for v in videos]
     if len(set(cameras)) != len(cameras):

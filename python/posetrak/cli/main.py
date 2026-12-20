@@ -110,6 +110,7 @@ from posetrak.cli.video import video_group  # noqa: E402
 import posetrak.cli.extrinsics_rig  # noqa: E402,F401 -- registers anchor-rig/reanchor on extrinsics_group
 import posetrak.cli.extrinsics_refine  # noqa: E402,F401 -- registers refine on extrinsics_group
 import posetrak.cli.capture_object  # noqa: E402,F401 -- registers the object group on capture_group
+import posetrak.cli.capture_bookmarks  # noqa: E402,F401 -- registers bookmarks on capture_group
 from posetrak.cli.sequence import sequence_group  # noqa: E402
 from posetrak.cli.runs import runs_group  # noqa: E402
 from posetrak.cli.subject import subject_group  # noqa: E402

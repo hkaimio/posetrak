@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Harri Kaimio
 # SPDX-License-Identifier: Apache-2.0
-"""Survey a static timing beacon from a still moment of the capture.
+"""Survey a static timing beacon from a still moment of the capture or a walk around it.
 
 A static beacon is a rigid board of LED banks, each bound to an ArUco tag, that stays
 in one place for the whole take. Its geometry is surveyed without a calibration video:
@@ -15,6 +15,12 @@ of the resting marker body. A bank is refused when fewer than two cameras find i
 LEDs, or when an LED's reprojection error exceeds a quarter of the LED pitch in some
 camera's image: the decoder follows each LED within 0.35 of a pitch of where the
 target puts it, so a larger error would cost it LEDs.
+
+The walkaround survey (``read_walkaround``, ``survey_walkaround``) needs one camera instead:
+it is walked around the beacon with every LED lit, the camera pose of each sharp frame and the
+tags' poses are fitted together to the tag corners, and each LED is triangulated over the frames
+with the camera poses held fixed. Its target is in the frame of the tag of the lowest bank
+number.
 
 LED order: LED 0 is the end of the strip on its tag's left, the side of the tag's
 corners 0 and 3 seen face on, unless the bank is marked reversed.
@@ -321,7 +327,9 @@ def led_centres(lit, tag_quad, other_quads=(), *, reach=4.0, count=LEDS_PER_BANK
         c = mean + ts[i] * u
         cx, cy = int(round(c[0])), int(round(c[1]))
         gx0, gy0 = max(0, cx - radius), max(0, cy - radius)
-        win = lit[gy0:cy + radius + 1, gx0:cx + radius + 1]
+        win = lit[gy0:max(gy0, cy + radius + 1), gx0:max(gx0, cx + radius + 1)]
+        if win.size == 0:  # the peak lies outside the image
+            return None
         weight = np.clip(win - 0.5 * win.max(), 0, None)
         if weight.sum() <= 0:
             return None
@@ -468,5 +476,431 @@ def render_report(report):
                      f"straightness {b['straightness_mm']:.1f} mm rms")
         if b["refusal"]:
             head += ("; " if b["rms_px"] else "") + "REFUSED: " + b["refusal"]
+        lines.append(head)
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ one-camera walkaround
+
+MIN_WALK_FRAMES = 8  # frames in which a bank's 14 LEDs must agree
+MIN_DIRECTIONS = 3  # distinct viewing directions a bank needs ...
+DIRECTION_STEP_DEG = 5.0  # ... at least this far apart
+MIN_SPREAD_DEG = 15.0  # widest angle between two of a bank's viewing directions
+OUTLIER_PITCH = 0.5  # a sighting further than this share of the pitch is not the LED
+MIN_INLIER_SHARE = 0.5  # an LED whose sightings agree less often than this refuses its bank
+LED_REACH = 4.0  # LEDs are searched, and must lie, within this many tag sides of their tag
+
+
+@dataclass
+class Walkaround:
+    """What one camera saw walking around a static beacon with all its LEDs lit.
+
+    Attributes:
+        frames: Sharp sampled frames that show a known tag; corners undistorted.
+        leds: Per entry of *frames*, bank id -> 14x2 undistorted LED centres in the order
+            ``led_centres`` gives (from the tag's left), for each bank whose LEDs were found.
+        sampled: Frames sampled.
+        blurred: Sampled frames refused as blurred.
+        without_tags: Sampled frames without a known tag.
+        blur_px: Per entry of *frames*, its tags' edge width (``edge_width_px``).
+    """
+
+    frames: list
+    leds: list
+    sampled: int = 0
+    blurred: int = 0
+    without_tags: int = 0
+    blur_px: list = field(default_factory=list)
+
+
+def edge_width_px(gray, quad):
+    """How many pixels a tag's black-white edges take: 2 to 3 when sharp, more when blurred.
+
+    The tag's contrast (5th to 95th percentile) over its steepest gradient (99th percentile)
+    inside the tag's bounding box; a step blurred over w pixels has a gradient of contrast / w.
+    The gradient is taken across columns and across rows apart and the flatter one counts, as
+    motion blurs only the edges across the motion.
+
+    Args:
+        gray: The frame, single channel.
+        quad: The tag's corners (4x2), native pixels.
+
+    Returns:
+        The edge width in pixels, infinite for a tag without contrast.
+    """
+    q = np.asarray(quad, float)
+    h, w = gray.shape
+    x0, y0 = np.clip(np.floor(q.min(0)).astype(int), 0, [w, h])
+    x1, y1 = np.clip(np.ceil(q.max(0)).astype(int) + 1, 0, [w, h])
+    roi = gray[y0:y1, x0:x1].astype(np.float32)
+    if roi.shape[0] < 3 or roi.shape[1] < 3:
+        return math.inf
+    lo, hi = np.percentile(roi, [5, 95])
+    gy, gx = np.gradient(roi)
+    peak = min(float(np.percentile(np.abs(gx), 99)), float(np.percentile(np.abs(gy), 99)))
+    return (hi - lo) / peak if peak > 0 else math.inf
+
+
+SPOT_KERNEL = 0.15  # line kernel length in tag sides: longer than an LED spot, shorter than an edge
+
+
+def _line_kernels(length):
+    """Line structuring elements of *length* pixels in eight directions, 22.5 degrees apart."""
+    kernels, c = [], (length - 1) / 2
+    for angle in np.radians(np.arange(0, 180, 22.5)):
+        d = np.array([np.cos(angle), np.sin(angle)]) * c
+        k = np.zeros((length, length), np.uint8)
+        cv2.line(k, tuple(np.rint(c - d).astype(int)), tuple(np.rint(c + d).astype(int)), 1, 1)
+        kernels.append(k)
+    return kernels
+
+
+def walk_leds(image, quads, banks):
+    """Each bank's LED centres in one frame with all LEDs lit.
+
+    A lit LED is a small bright spot. White top-hats of the brightest colour channel with line
+    kernels of ``SPOT_KERNEL`` tag sides in eight directions, of which the smallest counts, keep
+    what is brighter than its surroundings in every direction: spots, but not bright areas
+    (paper, walls, windows) and not thin bright edges (a lit plank edge, a cable), which the
+    kernel along them fits into. A round kernel keeps such edges, and they outshine the LEDs. The white margin around a tag is as narrow as an LED row,
+    so each tag, grown by half its side (a margin of a quarter side), is blanked. Then
+    ``led_centres`` finds the row near the tag.
+
+    Args:
+        image: The frame, BGR, native pixels.
+        quads: Marker id -> 4x2 corners in this frame, of every known marker seen: a row is
+            searched only nearer to its tag than to any other marker.
+        banks: Bank id -> tag id.
+
+    Returns:
+        Bank id -> 14x2 native-pixel centres from the tag's left, for each bank found.
+    """
+    bright = image.max(axis=2)
+    h, w = bright.shape
+    found = {}
+    for bank, tag in banks.items():
+        if tag not in quads:
+            continue
+        q = np.asarray(quads[tag], float)
+        side = float(np.mean([np.linalg.norm(q[i] - q[(i + 1) % 4]) for i in range(4)]))
+        r = int((LED_REACH + 0.5) * side)
+        cx, cy = q.mean(0).astype(int)
+        x0, y0, x1, y1 = max(0, cx - r), max(0, cy - r), min(w, cx + r + 1), min(h, cy + r + 1)
+        if x1 - x0 < 3 or y1 - y0 < 3:
+            continue
+        roi = bright[y0:y1, x0:x1]
+        lit = np.min([cv2.morphologyEx(roi, cv2.MORPH_TOPHAT, k)
+                      for k in _line_kernels(max(3, int(SPOT_KERNEL * side)) | 1)], axis=0).astype(np.float32)
+        offset = np.array([x0, y0], float)
+        for quad in quads.values():  # the tags with a white margin of a quarter side
+            grown = (np.asarray(quad, float) - np.mean(quad, 0)) * 1.5 + np.mean(quad, 0) - offset
+            cv2.fillConvexPoly(lit, np.rint(grown).astype(np.int32), 0)
+        others = [np.asarray(v, float) - offset for k2, v in quads.items() if k2 != tag]
+        centres = led_centres(lit, q - offset, others, reach=LED_REACH)
+        if centres is not None:
+            found[bank] = centres + offset
+    return found
+
+
+def read_walkaround(path, state, banks, marker_ids, dictionary, *, stride=5, first_frame=0,
+                    last_frame=None, max_blur_px=4.0, image_size=None, log=lambda message: None):
+    """Sample a walkaround video: sharp frames, their tag corners and LED centres.
+
+    Args:
+        path: The video file.
+        state: The camera's intrinsics (``CamCalibState``), to undistort pixel positions.
+        banks: Bank id -> tag id.
+        marker_ids: Every marker id to keep: the beacon tags and any anchors.
+        dictionary: ArUco dictionary name.
+        stride: Use every this many frames.
+        first_frame: First frame to sample.
+        last_frame: Frame to stop before; None for the end.
+        max_blur_px: Refuse a frame whose tags' edges are wider than this (``edge_width_px``,
+            median over the frame's known tags).
+        image_size: (width, height) the intrinsics were calibrated for, None if unknown.
+        log: Called with a progress line at a time.
+
+    Returns:
+        A ``Walkaround``; marker ids are strings, as the camera track uses them.
+
+    Raises:
+        ValueError: If the frames are not *image_size*.
+    """
+    from app.setup.extrinsics_solver import _undistort_pts
+    from posetrak.calibration.video_marker_body import FrameObservation
+    from posetrak.detection.frame_source import iter_frames
+
+    params = cv2.aruco.DetectorParameters()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    detector = cv2.aruco.ArucoDetector(
+        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), params)
+    walk = Walkaround([], [])
+    for index, image in iter_frames(str(path), first_frame, last_frame or 10**9, stride):
+        walk.sampled += 1
+        if image_size and tuple(image_size) != (image.shape[1], image.shape[0]):
+            raise ValueError(f"{path}: frames are {image.shape[1]}x{image.shape[0]}, the intrinsics "
+                             f"are for {image_size[0]}x{image_size[1]}; use the calibration of the "
+                             "camera in the mode that filmed the video")
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        found, ids, _ = detector.detectMarkers(gray)
+        quads = {int(k): q.reshape(4, 2).astype(float)
+                 for q, k in zip(found, [] if ids is None else ids.ravel()) if int(k) in marker_ids}
+        if not quads:
+            walk.without_tags += 1
+            continue
+        blur = float(np.median([edge_width_px(gray, q) for q in quads.values()]))
+        if blur > max_blur_px:
+            walk.blurred += 1
+            continue
+        leds = walk_leds(image, quads, banks)
+        walk.frames.append(FrameObservation(index, {str(k): _undistort_pts(q, state)
+                                                    for k, q in quads.items()}))
+        walk.leds.append({b: _undistort_pts(c, state) for b, c in leds.items()})
+        walk.blur_px.append(blur)
+        if walk.sampled % 200 == 0:
+            log(f"  {walk.sampled} frames sampled, {len(walk.frames)} sharp with tags")
+    log(f"{walk.sampled} frames sampled: {len(walk.frames)} used, {walk.blurred} blurred, "
+        f"{walk.without_tags} without tags")
+    return walk
+
+
+def _triangulate_views(poses, pixels, K, pitch):
+    """One static point seen in many frames, robust to sightings that are not the point.
+
+    A linear start from all sightings, a soft-L1 fit, then plain fits on the sightings within
+    ``OUTLIER_PITCH`` of the frame's LED pitch.
+
+    Args:
+        poses: Per sighting (R, t), world to camera.
+        pixels: Nx2 undistorted pixels.
+        K: Camera matrix of the undistorted pixels.
+        pitch: N image LED pitches, pixels.
+
+    Returns:
+        (point, N errors in pixels, N inlier flags).
+    """
+    R = np.array([p[0] for p in poses])
+    t = np.array([p[1] for p in poses])
+    P = np.einsum("ij,njk->nik", K, np.concatenate([R, t[:, :, None]], axis=2))
+    rows = np.concatenate([pixels[:, :1] * P[:, 2] - P[:, 0], pixels[:, 1:] * P[:, 2] - P[:, 1]])
+    X = np.linalg.svd(rows)[2][-1]
+    X = X[:3] / X[3] if abs(X[3]) > 1e-12 else np.zeros(3)
+
+    def errors(point):
+        cam = np.einsum("nij,j->ni", R, point) + t
+        uv = (cam @ K.T)[:, :2] / np.where(cam[:, 2:] > 1e-6, cam[:, 2:], 1e-6)
+        return uv - pixels
+
+    inlier = np.ones(len(poses), bool)
+    X = least_squares(lambda p: errors(p).ravel(), X, loss="soft_l1", f_scale=1.0).x
+    for _ in range(3):
+        e = np.linalg.norm(errors(X), axis=1)
+        new = e <= OUTLIER_PITCH * pitch
+        if new.sum() < 2:
+            break
+        inlier = new
+        X = least_squares(lambda p: errors(p)[inlier].ravel(), X).x
+    return X, np.linalg.norm(errors(X), axis=1), inlier
+
+
+def _fit_bank(poses, centres, K, pitch):
+    """Triangulate a bank's LEDs over its frames, twice: the second time only from the frames
+    in which most LEDs agreed, so a frame whose row is something else drops out whole.
+
+    Args:
+        poses: Per frame (R, t), world to camera.
+        centres: Frames x 14 x 2 undistorted LED centres, in bank order.
+        K: Camera matrix of the undistorted pixels.
+        pitch: Per frame image LED pitch, pixels.
+
+    Returns:
+        (14x3 points, 14 x frames errors over the pitch, 14 x frames agreeing flags,
+        frames flags: most LEDs agree).
+    """
+    n = len(poses)
+    used = np.ones(n, bool)
+    for _ in range(2):
+        index = np.flatnonzero(used)
+        fits = [_triangulate_views([poses[j] for j in index], centres[index, i], K, pitch[index])
+                for i in range(LEDS_PER_BANK)]
+        points = np.array([f[0] for f in fits])
+        ratios = np.full((LEDS_PER_BANK, n), np.nan)
+        ratios[:, index] = np.array([f[1] for f in fits]) / pitch[index]
+        inliers = np.zeros((LEDS_PER_BANK, n), bool)
+        inliers[:, index] = np.array([f[2] for f in fits])
+        agree = inliers.mean(0) > 0.5
+        if agree.sum() < 2:
+            break
+        used = agree
+    return points, ratios, inliers, used
+
+
+def _directions(points_from, centres, step_deg=DIRECTION_STEP_DEG):
+    """(widest angle in degrees, count of directions at least *step_deg* apart) of the rays
+    from *points_from* to the camera *centres*."""
+    rays = centres - points_from
+    rays /= np.linalg.norm(rays, axis=1)[:, None]
+    spread = float(np.degrees(np.arccos(np.clip((rays @ rays.T).min(), -1, 1)))) if len(rays) else 0.0
+    kept, cos_step = [], math.cos(math.radians(step_deg))
+    for r in rays:
+        if all(r @ k < cos_step for k in kept):
+            kept.append(r)
+    return spread, len(kept)
+
+
+def survey_walkaround(walk, K, banks, tag_size, *, dictionary, anchors=None, reversed_banks=(),
+                      target_id, provenance, log=lambda message: None):
+    """Survey a static beacon from one camera walked around it with all LEDs lit.
+
+    The camera pose of every frame and the pose of every tag (and anchor) are fitted together
+    to the tag corners (``solve_camera_track``), in the frame of the tag of the lowest bank
+    number; the tag size fixes the scale. Each LED is then triangulated over the frames that
+    found its bank, the camera poses held fixed.
+
+    A bank is refused when its tag is not linked to the reference tag by frames that see
+    both (directly or through anchors), when its LEDs agree in fewer than
+    ``MIN_WALK_FRAMES`` frames or are seen from fewer than ``MIN_DIRECTIONS`` directions
+    ``DIRECTION_STEP_DEG`` apart or a spread under ``MIN_SPREAD_DEG``, when an LED's
+    sightings agree within ``OUTLIER_PITCH`` pitch less than ``MIN_INLIER_SHARE`` of the
+    time, when the 95th percentile of an LED's agreeing errors exceeds
+    ``MAX_RESIDUAL_PITCH`` of the pitch, or when the row lies more than ``LED_REACH`` tag
+    sides from its tag (LEDs of something else).
+
+    Args:
+        walk: From ``read_walkaround``.
+        K: Camera matrix of the undistorted pixels.
+        banks: Bank id -> tag id.
+        tag_size: Tag side, metres.
+        dictionary: The tags' ArUco dictionary name.
+        anchors: Marker id -> side, metres, of further still markers that link the tags.
+        reversed_banks: Bank ids whose LED 0 is on the tag's right.
+        target_id: The target's identity.
+        provenance: Its provenance text.
+        log: Called with a progress line at a time.
+
+    Returns:
+        (target, report): the target document, or None when a bank is refused, and the
+        report as a dict (``render_walkaround_report`` puts it in words).
+
+    Raises:
+        SurveyRefused: If the banks do not have tags of their own, or no frame can be posed.
+    """
+    from posetrak.calibration.video_marker_body import FrameObservation, solve_camera_track
+
+    tag_ids = set(banks.values())
+    if len(tag_ids) != len(banks):
+        raise SurveyRefused("Each bank needs its own tag")
+    anchors = {str(k): v for k, v in (anchors or {}).items() if int(k) not in tag_ids}
+    sizes = {**anchors, **{str(k): tag_size for k in tag_ids}}
+    reference = str(banks[min(banks)])
+    frames = [FrameObservation(f.frame, {k: q for k, q in f.markers.items() if k in sizes})
+              for f in walk.frames]
+    try:
+        track = solve_camera_track(frames, sizes, K, reference, log=log)
+    except ValueError as error:
+        raise SurveyRefused(f"No frame can be posed: {error}") from None
+    poses = track.camera_poses
+    marker_rms = {}
+    for marker in track.marker_poses:
+        mask = np.array([m == marker for _, m in track.detections])
+        marker_rms[marker] = (int(mask.sum()), float(np.sqrt(np.mean(track.rms_px[mask] ** 2))))
+    results = []
+    for bank_id, tag in sorted(banks.items()):
+        views = [(f, leds[bank_id]) for f, leds in enumerate(walk.leds) if bank_id in leds and f in poses]
+        result = dict(bank=bank_id, tag=tag, frames_found=len(views), frames_used=0,
+                      spread_deg=0.0, directions=0, rms_px=math.nan, max_residual_pitch=math.nan,
+                      inlier_share=math.nan, pitch_mm=[math.nan] * 3, length_mm=math.nan,
+                      straightness_mm=math.nan, refusal=None, points=None)
+        results.append(result)
+        if str(tag) not in track.marker_poses:
+            result["refusal"] = (f"tag {tag} is not linked to tag {reference} by frames that see "
+                                 "both; add anchor markers that link them")
+            continue
+        if len(views) < MIN_WALK_FRAMES:
+            result["refusal"] = f"LEDs found in {len(views)} frame(s), {MIN_WALK_FRAMES} needed"
+            continue
+        frame_poses = [poses[f] for f, _ in views]
+        centres = np.array([c[::-1] if bank_id in reversed_banks else c for _, c in views])
+        pitch = np.median(np.linalg.norm(np.diff(centres, axis=1), axis=2), axis=1)
+        points, ratios, inliers, used = _fit_bank(frame_poses, centres, K, pitch)
+        camera_centres = np.array([-R.T @ t for R, t in frame_poses])
+        spread, directions = _directions(points.mean(0), camera_centres[used])
+        agreeing = inliers & used
+        t_tag = track.marker_poses[str(tag)][1]  # the tag centre
+        gaps = np.linalg.norm(np.diff(points, axis=0), axis=1) * 1000
+        centred = points - points.mean(0)
+        axis = np.linalg.svd(centred)[2][0]
+        off = centred - np.outer(centred @ axis, axis)
+        share = float(agreeing.sum(1).min() / max(1, used.sum()))
+        worst = float(max(np.percentile(r[ok], 95) if ok.any() else math.inf
+                          for r, ok in zip(ratios, agreeing)))
+        errors_px = (ratios * pitch)[agreeing]
+        result.update(
+            frames_used=int(used.sum()), spread_deg=spread, directions=directions,
+            rms_px=float(np.sqrt(np.mean(errors_px ** 2))), max_residual_pitch=worst,
+            inlier_share=share, pitch_mm=[float(gaps.min()), float(np.median(gaps)), float(gaps.max())],
+            length_mm=float(np.linalg.norm(points[-1] - points[0]) * 1000),
+            straightness_mm=float(np.sqrt((np.linalg.norm(off, axis=1) ** 2).mean()) * 1000),
+            points=points)
+        distance = float(np.linalg.norm(points.mean(0) - t_tag))
+        if used.sum() < MIN_WALK_FRAMES:
+            result["refusal"] = f"LEDs agree in {int(used.sum())} frame(s), {MIN_WALK_FRAMES} needed"
+        elif directions < MIN_DIRECTIONS or spread < MIN_SPREAD_DEG:
+            result["refusal"] = (f"seen from {directions} direction(s) {DIRECTION_STEP_DEG:g} deg apart "
+                                 f"over {spread:.1f} deg; {MIN_DIRECTIONS} directions over "
+                                 f"{MIN_SPREAD_DEG:g} deg needed")
+        elif distance > LED_REACH * tag_size:
+            result["refusal"] = (f"LEDs lie {distance:.2f} m from tag {tag}, more than "
+                                 f"{LED_REACH:g} tag sides: not this tag's bank")
+        elif share < MIN_INLIER_SHARE:
+            result["refusal"] = (f"an LED agrees in {share:.0%} of its frames, "
+                                 f"{MIN_INLIER_SHARE:.0%} needed")
+        elif worst > MAX_RESIDUAL_PITCH:
+            result["refusal"] = (f"LED reprojection error {worst:.2f} of the pitch (95th percentile), "
+                                 f"more than {MAX_RESIDUAL_PITCH}")
+    report = dict(
+        frames=dict(sampled=walk.sampled, used=len(walk.frames), blurred=walk.blurred,
+                    without_tags=walk.without_tags, posed=len(poses),
+                    median_blur_px=round(float(np.median(walk.blur_px)), 2) if walk.blur_px else None),
+        reference_tag=int(reference),
+        marker_rms_px={k: dict(frames=n, rms=round(v, 3)) for k, (n, v) in sorted(marker_rms.items())},
+        tag_size_m=tag_size,
+        banks=[{k: (round(v, 3) if isinstance(v, float) else
+                    [round(x, 1) for x in v] if k == "pitch_mm" else v)
+                for k, v in r.items() if k != "points"} for r in results],
+    )
+    if any(r["refusal"] for r in results):
+        return None, report
+    corners = {k: (track.marker_poses[str(k)][0] @ square_corners(tag_size).T).T
+               + track.marker_poses[str(k)][1] for k in tag_ids}
+    target = dict(
+        schema=TARGET_SCHEMA, id=target_id, dictionary=dictionary, waveform=WAVEFORM,
+        provenance=provenance, static=True,
+        markers=[dict(id=k, corners=corners[k].tolist()) for k in sorted(tag_ids)],
+        banks=[dict(id=r["bank"], marker_id=r["tag"], points=r["points"].tolist()) for r in results],
+    )
+    return target, report
+
+
+def render_walkaround_report(report):
+    """The walkaround survey report in words, one line per finding."""
+    f = report["frames"]
+    lines = [f"frames: {f['sampled']} sampled, {f['used']} sharp with tags, {f['blurred']} blurred, "
+             f"{f['without_tags']} without tags, {f['posed']} posed"
+             + (f", tag edges {f['median_blur_px']:.1f} px (median)" if f.get("median_blur_px") else "")
+             + f"; frame of tag {report['reference_tag']}",
+             "marker corner rms px: " + ", ".join(
+                 f"{k} {v['rms']:.2f} ({v['frames']} frames)" for k, v in report["marker_rms_px"].items())]
+    for b in report["banks"]:
+        head = f"bank {b['bank']} (tag {b['tag']}): LEDs found in {b['frames_found']} frames"
+        if b["frames_used"]:
+            head += (f", {b['frames_used']} used; spread {b['spread_deg']:.0f} deg over "
+                     f"{b['directions']} directions; LED rms {b['rms_px']:.2f} px; worst "
+                     f"{b['max_residual_pitch']:.2f} pitch (p95); agreeing {b['inlier_share']:.0%} "
+                     "(least LED); pitch mm " + "/".join(f"{v:.1f}" for v in b["pitch_mm"])
+                     + f" (min/median/max); length {b['length_mm']:.0f} mm; "
+                     f"straightness {b['straightness_mm']:.1f} mm rms")
+        if b["refusal"]:
+            head += "; REFUSED: " + b["refusal"]
         lines.append(head)
     return "\n".join(lines)

@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from posetrak.analysis import beacon_survey, wand_demonstrator, wand_targets
+from posetrak.analysis.reusable_wand import decoder_reads_static
 from posetrak.analysis.beacon_survey import (
     LEDS_PER_BANK, StillView, SurveyRefused, render_report, survey,
 )
@@ -211,5 +212,7 @@ def test_survey_command_stores_the_target_where_analyze_finds_it(
     result = CliRunner().invoke(main, ["wand", "analyze", "--database", session, "--allow-live",
                                        "--capture-id", "capture"])
     assert "stored target beacon-70: 1 of its 1 tags (70) seen" in result.output
-    assert requests[0]["target"]["id"] == "beacon-70" and "static" not in requests[0]["target"]
+    assert requests[0]["target"]["id"] == "beacon-70"
+    # The flag reaches only a decoder with the static-target mode.
+    assert ("static" in requests[0]["target"]) == decoder_reads_static()
     assert requests[0]["videos"][0]["camera_model"]["readout_ms"] == 7.6

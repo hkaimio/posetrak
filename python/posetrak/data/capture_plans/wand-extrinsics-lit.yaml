@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+#
+# Wand extrinsics with a lit T-wand, whose LEDs give the timing. Lay the wand flat on the floor first,
+# then press. The timing hold is needed only while the camera mode has no stored readout.
+name: Wand extrinsics (lit T-wand)
+kind: extrinsics_calibration
+topics:
+  - {id: floor-origin, label: "Floor: origin", hint: "wand flat on the origin spot, then press", role: "extrinsics:floor_origin"}
+  - {id: floor-ends, label: "Floor: ends", optional: true, role: "extrinsics:floor_secondary"}
+  - {id: timing-hold, label: Timing hold, hint: only while the mode has no readout, optional: true, role: "extrinsics:timing_hold"}

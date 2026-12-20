@@ -7,7 +7,7 @@
 The capture daemon writes ``capture.json`` next to ``manifest.json`` in a capture folder when
 recording starts, and rewrites it whenever the capture's name, comments, camera events, videos
 or bookmarks change. ``posetrak capture import`` reads it to rebuild the capture on another
-computer with the same capture and video ids, and merges its bookmarks by id. The format is described in ``docs/capture-folder-format.md``.
+computer with the same capture and video ids, merges its bookmarks by id and adds the capture's plan. The format is described in ``docs/capture-folder-format.md``.
 
 The camera snapshot holds the rows of the registry tables that describe the capture's cameras
 (instances, models, modes, readouts, lens calibrations). Credentials and network names are kept
@@ -23,6 +23,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from posetrak.db import capture_plans
 from posetrak.db.capture_control import list_bookmarks
 
 SCHEMA_ID = "posetrak.capture-folder.v1"
@@ -124,7 +125,7 @@ def build(
         ValueError: If the session has no capture *capture_id*.
     """
     cap = session.execute(
-        "SELECT c.id, c.capture_number, c.label, c.notes, s.id, s.recorded_at, s.location "
+        "SELECT c.id, c.capture_number, c.label, c.notes, s.id, s.recorded_at, s.location, c.plan_id "
         "FROM captures c JOIN mocap_sessions s ON s.id = c.session_id WHERE c.id = ?", (capture_id,)
     ).fetchone()
     if cap is None:
@@ -159,7 +160,7 @@ def build(
     sources = [session] + ([registry] if registry is not None else [])
     doc: dict[str, Any] = {
         "schema": SCHEMA_ID,
-        "capture": {"id": cap[0], "number": cap[1], "label": cap[2] or "", "notes": cap[3] or ""},
+        "capture": {"id": cap[0], "number": cap[1], "label": cap[2] or "", "notes": cap[3] or "", "plan_id": cap[7]},
         "session": {"id": cap[4], "recorded_at": cap[5], "location": cap[6] or ""},
         "videos": videos,
         "events": events,
@@ -168,6 +169,9 @@ def build(
             {k: v for k, v in b.items() if k != "capture_id"} for b in list_bookmarks(session, capture_id)
         ],
     }
+    # Every plan a bookmark or the capture names, so that the topics can be read wherever the folder goes.
+    plan_ids = {cap[7]} | {b["plan_id"] for b in doc["bookmarks"]}
+    doc["plans"] = [p for i in sorted(x for x in plan_ids if x) if (p := capture_plans.get_plan(session, i))]
     return doc
 
 
@@ -278,3 +282,27 @@ def add_events(session: sqlite3.Connection, capture_id: str, doc: dict[str, Any]
             [capture_id] + [event.get(c) for c in cols],
         ).rowcount
     return count
+
+
+def add_plans(session: sqlite3.Connection, capture_id: str, doc: dict[str, Any]) -> dict[str, Any] | None:
+    """Add the document's plans to the session and give the capture its plan unless it has one; the caller commits.
+
+    A plan chosen for the capture on this computer is kept.
+
+    Args:
+        session: The destination session.
+        capture_id: ``captures.id`` of the imported capture.
+        doc: A ``capture.json`` document.
+
+    Returns:
+        The capture's plan after the import; None if it has none.
+
+    Raises:
+        ValueError: If a plan's id does not match its content.
+    """
+    for plan in doc.get("plans") or []:
+        capture_plans.copy_plan(plan, session)
+    pid = (doc.get("capture") or {}).get("plan_id")
+    if pid and capture_plans.get_plan(session, pid) is not None:
+        session.execute("UPDATE captures SET plan_id = COALESCE(plan_id, ?) WHERE id = ?", (pid, capture_id))
+    return capture_plans.capture_plan(session, capture_id)

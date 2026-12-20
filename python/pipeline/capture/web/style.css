@@ -183,4 +183,10 @@ button.bookmark { background: var(--accent); border-color: var(--accent); color:
 .camera-line.bad { color: var(--bad); font-weight: 700; }
 .bookmark-list { display: grid; gap: 6px; }
 .bookmark-list button { display: flex; gap: 12px; text-align: left; font-variant-numeric: tabular-nums; }
+/* Plan topics: two columns above BOOKMARK. Done is a tick as well as a colour (never colour alone). */
+.plan { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+button.topic { min-height: 58px; padding: 8px 10px; display: flex; flex-direction: column; justify-content: center; text-align: left; font-weight: 600; border-width: 2px; }
+button.topic small { color: var(--muted); font-weight: 400; font-size: 0.8rem; }
+button.topic.done { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 18%, var(--panel)); }
+button.topic.optional { border-style: dashed; }
 .note-input { width: 100%; font: inherit; padding: 10px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }

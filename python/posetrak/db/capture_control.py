@@ -18,7 +18,8 @@ docs/roadmap/features/camera-control/camera-control-design.md §4):
 
 ``capture_bookmarks``
     Session table of points in a capture's time marked while recording,
-    with an optional note; undone ones stay as tombstones.
+    with an optional note and an optional topic of the capture's plan;
+    undone ones stay as tombstones.
 
 All timestamps are ISO-8601 UTC strings on the controller clock.
 """
@@ -281,7 +282,7 @@ def get_capture_events(conn: sqlite3.Connection, capture_id: str) -> list[Captur
 #: Columns of a ``capture_bookmarks`` row as functions here return them and ``capture.json`` lists them.
 BOOKMARK_COLUMNS: Final[tuple[str, ...]] = (
     "id", "capture_id", "source", "pressed_utc", "pressed_ago_ms", "note", "created_by", "created_at",
-    "updated_at", "deleted",
+    "updated_at", "deleted", "plan_id", "topic_id",
 )
 
 
@@ -295,6 +296,8 @@ def add_bookmark(
     created_by: str | None = None,
     now: str | None = None,
     bookmark_id: str | None = None,
+    plan_id: str | None = None,
+    topic_id: str | None = None,
 ) -> dict[str, object]:
     """Add a bookmark stamped on the capture daemon's clock.
 
@@ -307,6 +310,8 @@ def add_bookmark(
         created_by: Who made it (``web:<client label>``, ``cli``), or None.
         now: The time the row is made; None for the current time.
         bookmark_id: The id a client made for the press (a UUID), or None for a new one.
+        plan_id: ``capture_plans.id`` of the capture's plan, for a press of one of its topics; else None.
+        topic_id: The topic pressed, or None for a plain bookmark.
 
     Returns:
         The new row, keyed by :data:`BOOKMARK_COLUMNS`.
@@ -316,7 +321,7 @@ def add_bookmark(
         "id": bookmark_id or str(uuid.uuid4()), "capture_id": capture_id, "source": "daemon",
         "pressed_utc": pressed_utc,
         "pressed_ago_ms": int(pressed_ago_ms), "note": note or None, "created_by": created_by,
-        "created_at": now, "updated_at": now, "deleted": 0,
+        "created_at": now, "updated_at": now, "deleted": 0, "plan_id": plan_id, "topic_id": topic_id,
     }
     with conn:
         conn.execute(

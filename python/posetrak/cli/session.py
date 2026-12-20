@@ -653,7 +653,7 @@ def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
               help="Camera mode of CAMERA's videos, where the manifest records none and the file's "
                    "resolution and frame rate match several. Repeatable.")
 @click.option("--to-registry", is_flag=True,
-              help="Also add the cameras, modes and lenses of FOLDER/capture.json that the registry "
+              help="Also add the cameras, modes, lenses and plans of FOLDER/capture.json that the registry "
                    "lacks to the registry. Without it they are added to the session only.")
 @click.option("--dry-run", is_flag=True, help="Resolve and check everything; write nothing.")
 @click.pass_obj
@@ -670,8 +670,9 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
     match its sidecar. Nothing is written unless every video resolves.
 
     When the daemon also wrote FOLDER/capture.json, the capture and its videos
-    keep their ids, name, comments, camera events and bookmarks (merged by id:
-    an undone bookmark never comes back, a note fills only an empty one), and
+    keep their ids, name, comments, camera events, plan (unless one was chosen
+    here) and bookmarks (merged by id: an undone bookmark never comes back, a
+    note fills only an empty one), and
     cameras that neither
     the session nor the registry has are added to the session from its camera
     snapshot. Importing the same folder again adds only what is new.
@@ -687,6 +688,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
     from app.setup.db_context import DBContext
     from posetrak.db import capture_json
     from posetrak.db.capture_control import merge_bookmarks
+    from posetrak.db.capture_plans import copy_plan
     from posetrak.db.capture_folder import (
         FolderProblem, folder_capture_number, plan_videos, read_manifest, register_videos,
     )
@@ -780,7 +782,11 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
                 conn.execute("UPDATE captures SET label = COALESCE(NULLIF(label, ''), ?), "
                              "notes = COALESCE(NULLIF(notes, ''), ?) WHERE id = ?", (label, notes, capture_id))
                 events = capture_json.add_events(conn, capture_id, doc)
+                plan = capture_json.add_plans(conn, capture_id, doc)
                 marks = merge_bookmarks(conn, capture_id, doc.get("bookmarks") or [])
+                if to_registry:
+                    for p in doc.get("plans") or []:
+                        copy_plan(p, registry)
             conn.commit()
             if to_registry:
                 registry.commit()
@@ -796,6 +802,7 @@ def capture_import(obj: dict, folder: Path, mocap_session_id: str | None, number
         click.echo(f"{'Already in the session; ' if existing else ''}{len(planned)} videos, {events} camera "
                    f"events and {marks[0]} bookmarks added, {marks[1]} bookmarks updated from "
                    f"{capture_json.FILE_NAME}", err=True)
+        click.echo(f"plan: {plan['name']} ({plan['id'][:12]})" if plan else "plan: none")
     click.echo("The capture has no camera calibration yet. If the cameras did not move since a calibration of "
                "the session, give it that one: posetrak --session DB extrinsics use CALIBRATION --capture "
                f"{capture_id[:8]} --cameras-not-moved", err=True)

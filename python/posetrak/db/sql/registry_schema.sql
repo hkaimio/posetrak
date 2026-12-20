@@ -54,6 +54,21 @@ CREATE TABLE IF NOT EXISTS camera_mode_readouts (
     set_at         TEXT NOT NULL -- UTC time the value was written, ISO 8601
 );
 
+-- A capture plan: a named list of topics (techniques, poses or calibration parts) that a capture should
+-- contain. In the capture web client each topic is a button; a press is a bookmark with the topic
+-- (capture_bookmarks.plan_id, topic_id). A row is immutable: its id is the SHA-256 of its canonical
+-- content, and an edit makes a new row. Written by `posetrak plan import` and from the plans shipped with
+-- Posetrak (posetrak/data/capture_plans); copied into a session when a capture uses the plan, and carried
+-- in capture.json. See posetrak/db/capture_plans.py for the file format.
+CREATE TABLE IF NOT EXISTS capture_plans (
+    id           TEXT PRIMARY KEY, -- SHA-256 hex of the canonical JSON of name, kind and topics, so the content is its identity
+    name         TEXT NOT NULL, -- display name
+    kind         TEXT NOT NULL CHECK (kind IN ('shot_list', 'person_calibration', 'extrinsics_calibration', 'beacon')), -- 'shot_list': the user's own list; the others: calibration plans whose topics carry a role
+    content_json TEXT NOT NULL, -- JSON object {"topics": [{"id", "label", "hint"?, "optional"?, "role"?}, ...]} in button order
+    derived_from TEXT, -- capture_plans.id of the plan this one was edited from; NULL for an original
+    created_at   TEXT NOT NULL -- UTC time the row was first made, ISO 8601; a copy keeps it
+);
+
 -- Individual physical camera units (serial number, user label)
 CREATE TABLE IF NOT EXISTS camera_instances (
     id               TEXT PRIMARY KEY,

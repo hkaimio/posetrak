@@ -339,3 +339,29 @@ def test_a_resent_bookmark_with_the_client_id_is_not_added_twice(client: TestCli
     listed = client.get(f"/api/bookmarks?capture_id={capture_id}", headers={"Authorization": A["Authorization"]})
     assert [b["id"] for b in listed.json()] == [press["id"]]
     assert client.post("/api/bookmarks", json={"id": "not-a-uuid"}, headers=A).status_code == 422
+
+
+def test_plans_over_http(client: TestClient) -> None:
+    token_only = {"Authorization": A["Authorization"]}
+    plans = client.get("/api/plans", headers=token_only).json()
+    beacon = next(p for p in plans if p["name"] == "Wand extrinsics (beacon)")
+    assert [t["id"] for t in beacon["topics"]] == ["floor-origin", "floor-ends"]
+    assert client.get("/api/state", headers=A).json()["plans"] == plans
+    assert client.put("/api/next-capture/plan", json={"plan_id": beacon["id"]}, headers=A).status_code == 409  # no lease
+    lease(client, A, label="phone")
+    assert client.put("/api/next-capture/plan", json={"plan_id": "nope"}, headers=A).status_code == 404
+    with client.websocket_connect(f"/api/events?token={TOKEN}") as ws:
+        assert ws.receive_json()["next_plan_id"] is None  # snapshot
+        assert client.put("/api/next-capture/plan", json={"plan_id": beacon["id"]}, headers=A).json() == {
+            "plan_id": beacon["id"]}
+        event = ws.receive_json()
+        assert (event["kind"], event["data"]) == ("next_plan", {"plan_id": beacon["id"]})
+    client.post("/api/capture/arm", headers=A)
+    started = client.post("/api/capture/start", json={"label": "wand"}, headers=A).json()
+    state = client.get("/api/state", headers=A).json()
+    assert (state["capture"]["plan_id"], state["next_plan_id"]) == (beacon["id"], None)
+    press = {"id": str(uuid.uuid4()), "topic_id": "floor-origin"}
+    mark = client.post("/api/bookmarks", json=press, headers=A).json()
+    assert (mark["capture_id"], mark["plan_id"], mark["topic_id"]) == (started["capture_id"], beacon["id"], "floor-origin")
+    assert client.post("/api/bookmarks", json={"topic_id": "timing-hold"}, headers=A).status_code == 404
+    assert client.put("/api/next-capture/plan", json={"plan_id": None}, headers=A).status_code == 200

@@ -32,6 +32,7 @@ VALUES = {
     "wand_extrinsic_candidates": {"start_s": 0.0, "end_s": 1.0},
     "capture_events": {"confidence": "manual", "status": "ok"},
     "capture_bookmarks": {"source": "daemon", "deleted": 0},
+    "capture_plans": {"kind": "shot_list"},
     "dot_assignment_edits": {"kind": "assign", "method": "one"},
     "tracking_runs": {"status": "complete"},
     "dot_review_ranges": {"role": "learn"},

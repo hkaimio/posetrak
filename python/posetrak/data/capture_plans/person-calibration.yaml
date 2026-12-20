@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Harri Kaimio
+# SPDX-License-Identifier: Apache-2.0
+#
+# The parts of a person calibration capture, in the order they are performed. A press after each part
+# marks it; the roles let calibration steps find the parts later. Every part is a hint, never required.
+name: Person calibration
+kind: person_calibration
+topics:
+  - {id: t-pose, label: T-pose, hint: 3 s, role: "person_cal:t_pose"}
+  - {id: turn, label: Slow full turn, hint: 10 s, role: "person_cal:turn"}
+  - {id: squats, label: Three squats, hint: "last one deep, 8 s", role: "person_cal:squats"}
+  - {id: arms, label: Arm circles and raises, hint: 10 s, role: "person_cal:arms"}
+  - {id: trunk, label: Trunk bend and twist, hint: 4 s, role: "person_cal:trunk"}
+  - {id: hands, label: Hands, hint: 4 s, role: "person_cal:hands"}
+  - {id: extras, label: "Roll down, head turns, kicks", optional: true, role: "person_cal:extras"}

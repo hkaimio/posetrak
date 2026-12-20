@@ -237,13 +237,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS scene_marker_bodies_unique
 --   manage_config.edit_config() and repoints this column to it. See
 --   docs/roadmap/features/configuration-improvements/config-improvements-design.md.
 CREATE TABLE IF NOT EXISTS captures (
-    id                       TEXT PRIMARY KEY,
-    session_id               TEXT NOT NULL REFERENCES mocap_sessions(id),
-    extrinsic_calibration_id TEXT REFERENCES extrinsic_calibrations(id),
-    capture_number           INTEGER NOT NULL,
-    label                    TEXT,
-    notes                    TEXT,
-    default_tracker_config_id TEXT
+    id                       TEXT PRIMARY KEY, -- UUID; the capture daemon's id is kept by capture import
+    session_id               TEXT NOT NULL REFERENCES mocap_sessions(id), -- the mocap session the capture belongs to
+    extrinsic_calibration_id TEXT REFERENCES extrinsic_calibrations(id), -- camera calibration of the capture; NULL until one is solved or chosen
+    capture_number           INTEGER NOT NULL, -- number within the session (capture-NNN folders)
+    label                    TEXT, -- name of the capture, or NULL / ''
+    notes                    TEXT, -- free-text comments, or NULL / ''
+    default_tracker_config_id TEXT, -- registry tracker_configs.id new runs of the capture use; NULL: a checked-in baseline (see above)
+    plan_id                  TEXT REFERENCES capture_plans(id) -- the capture's plan (capture_plans.id, a copy is in this session); NULL: none
 );
 
 -- A trial is a named, bounded time window within a capture: one technique, one attempt.
@@ -1620,7 +1621,9 @@ CREATE TABLE IF NOT EXISTS capture_bookmarks (
     created_by     TEXT, -- who made it: 'web:<client label>', 'cli', 'app'; NULL if not known
     created_at     TEXT NOT NULL, -- UTC time the row was made, ISO 8601
     updated_at     TEXT NOT NULL, -- UTC time of the last change to note or deleted, ISO 8601
-    deleted        INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)) -- 1: undone; the row stays as a tombstone so that an import of an older copy does not bring the bookmark back
+    deleted        INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)), -- 1: undone; the row stays as a tombstone so that an import of an older copy does not bring the bookmark back
+    plan_id        TEXT REFERENCES capture_plans(id), -- for a press of a plan's topic button: capture_plans.id of the capture's plan at the press; NULL for a plain bookmark
+    topic_id       TEXT -- the topic's id within plan_id's content_json (the button pressed); NULL for a plain bookmark. Its label is the bookmark's visible name; note adds to it
 );
 CREATE INDEX IF NOT EXISTS idx_capture_bookmarks_capture ON capture_bookmarks (capture_id);
 

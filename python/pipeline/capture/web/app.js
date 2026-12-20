@@ -7,8 +7,8 @@
 
 import { html, render, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "./vendor/htm-preact-standalone.js";
 import {
-  bookmarkOffset, cameraLine, chosenSetup, formatDuration, formatStorage, initialState, lastBookmark, offloadSummary,
-  permissions, pressBody, reduce, uuid4,
+  bookmarkOffset, cameraLine, capturePlan, chosenSetup, doneTopics, formatDuration, formatStorage, initialState,
+  lastBookmark, offloadSummary, permissions, pressBody, reduce, topicLabel, uuid4,
 } from "./store.js";
 
 const LEASE_REFRESH_MS = 10_000;
@@ -239,10 +239,10 @@ function useLastCaptureBookmarks(state, dispatch) {
 
 const STATE_CLASS = { recording: "rec", ready: "ok", armed: "ok", fault: "bad", offline: "bad", stopped: "", stopping: "warn" };
 
-function CaptureInfo({ capture, info, setInfo, canEdit, onSave }) {
+function CaptureInfo({ capture, plan, info, setInfo, canEdit, onSave }) {
   const changed = capture && (info.label !== capture.label || info.notes !== capture.notes);
   return html`
-    <h2>${capture ? `Capture ${capture.number}` : "Next capture"}</h2>
+    <h2>${capture ? `Capture ${capture.number}${plan ? ` · ${plan.name}` : ""}` : "Next capture"}</h2>
     <div class="capture-info">
       <input type="text" placeholder="Name" value=${info.label} disabled=${!canEdit} onInput=${(e) => setInfo({ ...info, label: e.target.value })} />
       <textarea rows="2" placeholder="Comments" value=${info.notes} disabled=${!canEdit} onInput=${(e) => setInfo({ ...info, notes: e.target.value })}></textarea>
@@ -344,8 +344,14 @@ function bookmarkWhen(b, capture) {
   return offset == null ? new Date(b.pressed_utc).toLocaleTimeString() : formatDuration(offset);
 }
 
-const bookmarkLabel = (b, capture) =>
-  b.queued ? "Bookmark · waiting for the connection" : `${b.note || "Bookmark"} · ${bookmarkWhen(b, capture)}`;
+// A bookmark's name: its topic, else its note, else "Bookmark"; a note adds to a topic.
+function bookmarkName(state, b) {
+  const topic = topicLabel(state, b);
+  return topic && b.note ? `${topic} – ${b.note}` : topic || b.note || "Bookmark";
+}
+
+const bookmarkLabel = (state, b) =>
+  b.queued ? `${bookmarkName(state, b)} · waiting for the connection` : `${bookmarkName(state, b)} · ${bookmarkWhen(b, state.capture)}`;
 
 function CameraLine({ cameras }) {
   const { ok, text } = cameraLine(cameras);
@@ -353,7 +359,7 @@ function CameraLine({ cameras }) {
 }
 
 // The recording screen's bookmark controls: one large button, the last bookmark with Note and Undo.
-// They sit above STOP; the buttons of a capture plan belong above them.
+// They sit above STOP, below the buttons of the capture's plan.
 function BookmarkBar({ state, canPress, onPress, onUndo, onNote }) {
   const last = lastBookmark(state);
   return html`
@@ -361,10 +367,41 @@ function BookmarkBar({ state, canPress, onPress, onUndo, onNote }) {
     ${last &&
     html`
       <div class="last-bookmark">
-        <span>${bookmarkLabel(last, state.capture)}</span>
+        <span>${bookmarkLabel(state, last)}</span>
         ${!last.queued && html`<button class="small" disabled=${!canPress} onClick=${() => onNote(last)}>Note</button>`}
         <button class="small" disabled=${!canPress} onClick=${() => onUndo(last)}>Undo</button>
       </div>`}`;
+}
+
+// While recording: one button per topic of the capture's plan. A press is a bookmark with the topic; a
+// topic pressed in this capture shows a tick and a colour, and can be pressed again.
+function PlanButtons({ state, canPress, onPress }) {
+  const plan = capturePlan(state);
+  if (!plan) return null;
+  const done = doneTopics(state);
+  return html`
+    <div class="plan">
+      ${plan.topics.map(
+        (t) => html`
+          <button key=${t.id} class=${`topic${done.has(t.id) ? " done" : ""}${t.optional ? " optional" : ""}`}
+            disabled=${!canPress} onClick=${() => onPress(t.id)}>
+            <span>${done.has(t.id) ? "✓ " : ""}${t.label}</span>
+            ${(t.hint || t.optional) && html`<small>${t.hint ?? "optional"}</small>`}
+          </button>`,
+      )}
+    </div>`;
+}
+
+// Between takes: the plan the next capture gets, one or none. It holds for one capture only.
+function PlanPick({ state, canEdit, onPick }) {
+  if (!state.plans.length) return null;
+  return html`
+    <label class="setup-pick">Plan for the next capture
+      <select value=${state.nextPlanId ?? ""} disabled=${!canEdit} onChange=${(e) => onPick(e.target.value || null)}>
+        <option value="">None</option>
+        ${state.plans.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
+      </select>
+    </label>`;
 }
 
 // Between takes: the last capture's bookmarks; tapping one edits its note.
@@ -378,7 +415,7 @@ function BookmarkList({ state, canEdit, onNote }) {
         (b) => html`
           <button key=${b.id} class="small" disabled=${!canEdit} onClick=${() => onNote(b)}>
             <span>${bookmarkWhen(b, state.capture)}</span>
-            <span class=${b.note ? "" : "muted"}>${b.note || "add a note"}</span>
+            <span class=${b.note || b.topic_id ? "" : "muted"}>${b.topic_id || b.note ? bookmarkName(state, b) : "add a note"}</span>
           </button>`,
       )}
     </div>`;
@@ -523,10 +560,11 @@ function App() {
   const onCancelCopy = () => run(() => call("POST", "/offload/cancel"));
   const onResumeCopy = (capture_id) => run(() => call("POST", "/offload/resume", { capture_id }));
   // A press is queued first, so that it is kept with its monotonic time if the request cannot be made.
-  const pressBookmark = () => {
+  const pressBookmark = (topicId) => {
     navigator.vibrate?.(40);
-    dispatch({ type: "press", press: { id: uuid4(), at: performance.now() } });
+    dispatch({ type: "press", press: { id: uuid4(), at: performance.now(), ...(topicId ? { topic_id: topicId } : {}) } });
   };
+  const pickPlan = (plan_id) => run(() => call("PUT", "/next-capture/plan", { plan_id }));
   const undoBookmark = (b) =>
     b.queued
       ? dispatch({ type: "unqueue", id: b.id })
@@ -559,7 +597,8 @@ function App() {
     ${recording && html`<${CameraLine} cameras=${state.cameras} />`}
 
     <div class="controls">
-      ${recording && html`<${BookmarkBar} state=${state} canPress=${perms.mine} onPress=${pressBookmark} onUndo=${undoBookmark} onNote=${setNoteFor} />`}
+      ${recording && html`<${PlanButtons} state=${state} canPress=${perms.mine} onPress=${pressBookmark} />`}
+      ${recording && html`<${BookmarkBar} state=${state} canPress=${perms.mine} onPress=${() => pressBookmark(null)} onUndo=${undoBookmark} onNote=${setNoteFor} />`}
       ${perms.canStart
         ? html`<button class="go" disabled=${busy} onClick=${() => setConfirming(true)}>START ${perms.enabledCount} cameras</button>`
         : recording
@@ -576,7 +615,9 @@ function App() {
         </select>
       </label>`}
 
-    <${CaptureInfo} capture=${state.capture} info=${info} setInfo=${setInfo} canEdit=${perms.mine} onSave=${saveInfo} />
+    ${!recording && html`<${PlanPick} state=${state} canEdit=${perms.mine} onPick=${pickPlan} />`}
+
+    <${CaptureInfo} capture=${state.capture} plan=${capturePlan(state)} info=${info} setInfo=${setInfo} canEdit=${perms.mine} onSave=${saveInfo} />
 
     ${!recording && html`<${BookmarkList} state=${state} canEdit=${perms.mine} onNote=${setNoteFor} />`}
 

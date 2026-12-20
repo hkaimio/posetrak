@@ -33,12 +33,12 @@ _log = logging.getLogger(__name__)
 # Schema version constants
 # ---------------------------------------------------------------------------
 
-REGISTRY_SCHEMA_VERSION: Final[int] = 30
+REGISTRY_SCHEMA_VERSION: Final[int] = 31
 
 #: Seconds a connection waits for another writer's lock before failing. The C++
 #: tracker's connections use the same value.
 BUSY_TIMEOUT_S: Final[float] = 60.0
-SESSION_SCHEMA_VERSION: Final[int] = 105
+SESSION_SCHEMA_VERSION: Final[int] = 106
 
 #: Default registry database location — shared across all projects on the machine.
 DEFAULT_REGISTRY_PATH: Final[Path] = Path.home() / ".posetrak" / "registry.db"
@@ -498,6 +498,9 @@ def open_registry(
         actual = 29
     if actual == 29:
         _migrate_registry_v29_to_v30(conn)
+        actual = 30
+    if actual == 30:
+        _migrate_registry_v30_to_v31(conn)
     _check_schema_version(conn, REGISTRY_SCHEMA_VERSION, "registry")
     return conn
 
@@ -1297,6 +1300,38 @@ def _migrate_session_v104_to_v105(conn: sqlite3.Connection) -> None:
     """
     conn.executescript((_DB_DIR / "migrations" / "059_capture_bookmarks.sql").read_text(encoding="utf-8"))
     _set_schema_version(conn, 105)
+    conn.commit()
+
+
+def _migrate_registry_v30_to_v31(conn: sqlite3.Connection) -> None:
+    """Migrate a registry database from schema version 30 to 31.
+
+    v31 adds capture_plans (mirroring session v105->v106). See 060_capture_plans.sql.
+
+    Args:
+        conn: Open registry connection at schema version 30.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "060_capture_plans.sql").read_text(encoding="utf-8"))
+    _set_schema_version(conn, 31)
+    conn.commit()
+
+
+def _migrate_session_v105_to_v106(conn: sqlite3.Connection) -> None:
+    """Migrate a session database from schema version 105 to 106.
+
+    v106 adds capture_plans, the capture's plan (captures.plan_id) and the plan topic of a bookmark
+    (capture_bookmarks.plan_id, topic_id). See 060_capture_plans.sql. Existing captures and bookmarks
+    keep NULL: no plan.
+
+    Args:
+        conn: Open session connection at schema version 105.
+    """
+    conn.executescript((_DB_DIR / "migrations" / "060_capture_plans.sql").read_text(encoding="utf-8"))
+    _add_missing_columns(conn, "captures", [("plan_id", "TEXT REFERENCES capture_plans(id)")])
+    _add_missing_columns(
+        conn, "capture_bookmarks", [("plan_id", "TEXT REFERENCES capture_plans(id)"), ("topic_id", "TEXT")]
+    )
+    _set_schema_version(conn, 106)
     conn.commit()
 
 
@@ -3630,6 +3665,9 @@ def open_session(
         actual = 104
     if actual == 104:
         _migrate_session_v104_to_v105(conn)
+        actual = 105
+    if actual == 105:
+        _migrate_session_v105_to_v106(conn)
     _check_schema_version(conn, SESSION_SCHEMA_VERSION, "session")
     return conn
 

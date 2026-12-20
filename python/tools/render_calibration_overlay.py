@@ -111,7 +111,7 @@ def _parse_args() -> argparse.Namespace:
 
 def _solve(video: str, state, options: VideoCalibrationOptions, log):
     """Same sequence as `video_marker_body.solve_video_body`, but keeping the
-    internal `_Fit` (per-frame camera poses) and per-frame observations this
+    internal `CameraTrack` (per-frame camera poses) and per-frame observations this
     tool needs, instead of only the final YAML the public function returns."""
     frames = collect_video_observations(video, state, options, log=log)
     sizes = options.marker_sizes()

@@ -486,12 +486,15 @@ def _initial_camera_poses(
 
 
 @dataclass
-class _Fit:
+class CameraTrack:
+    """A solved camera track: every frame's camera pose and every linked marker's pose."""
+
     marker_poses: dict[str, tuple[np.ndarray, np.ndarray]]      # marker -> (R, t): marker frame to reference frame
     camera_poses: dict[int, tuple[np.ndarray, np.ndarray]]      # frame index -> (R, t): reference frame to camera
     detections: list[tuple[int, str]]                           # the (frame index, marker) pairs that were fitted
     residuals_px: np.ndarray                                    # (N, 4, 2) observed minus projected
     size_ratios: dict[str, float] = field(default_factory=dict)  # only with free sizes: fitted size / given size
+    rms_px: np.ndarray | None = None                            # (N,) corner rms of each detection, once solved
 
 
 def _bundle_adjust(
@@ -503,7 +506,7 @@ def _bundle_adjust(
     camera_poses: dict[int, tuple[np.ndarray, np.ndarray]],
     reference_id: str,
     free_sizes: bool = False,
-) -> _Fit:
+) -> CameraTrack:
     """Fit marker and camera poses to the observed corners, the reference marker held fixed.
 
     With *free_sizes* every marker's side length is fitted too, as a factor on the given one.
@@ -574,11 +577,71 @@ def _bundle_adjust(
     for m, i in marker_slot.items():
         fitted_markers[m] = (_rotations(markers[i:i + 1, :3])[0], markers[i, 3:])
     fitted_cameras = {f: (_rotations(cameras[i:i + 1, :3])[0], cameras[i, 3:]) for f, i in frame_slot.items()}
-    return _Fit(fitted_markers, fitted_cameras, detections, observed - project(solution.x),
+    return CameraTrack(fitted_markers, fitted_cameras, detections, observed - project(solution.x),
                 {m: float(np.exp(log_sizes[i])) for m, i in size_slot.items()})
 
 
 # ------------------------------------------------------------------------------ solving
+
+
+def solve_camera_track(
+    frames: list[FrameObservation],
+    sizes: dict[str, float],
+    K: np.ndarray,
+    reference_id: str,
+    *,
+    min_frame_markers: int = 1,
+    max_pnp_rms_px: float = 3.0,
+    log: Callable[[str], None] = lambda message: None,
+) -> CameraTrack:
+    """Solve the camera pose of every frame and the pose of every marker linked to the reference.
+
+    The joint fit described in the module docstring: initial poses chained from the reference
+    marker, a robust bundle adjustment, and a second fit without the sightings that still fit
+    badly. A frame that sees a single placed marker gets a camera pose too when
+    *min_frame_markers* is 1; it then adds nothing to the markers' poses.
+
+    Args:
+        frames: From :func:`collect_video_observations` or an equivalent reader.
+        sizes: Marker id -> side length, metres, for every marker to use.
+        K: The undistorted camera matrix the corners are in.
+        reference_id: The marker whose frame is the result's frame.
+        min_frame_markers: Placed markers a frame must show to be fitted.
+        max_pnp_rms_px: A single-marker pose that reprojects worse than this is not used to start.
+        log: Called with a progress line at a time.
+
+    Returns:
+        The fitted track; ``rms_px`` holds each kept sighting's corner rms. Markers not linked to
+        the reference are absent from ``marker_poses``, frames without a placed marker from
+        ``camera_poses``; both are indexed into *frames*.
+
+    Raises:
+        ValueError: If fewer than *min_frame_markers* markers are linked to the reference, or no
+            frame shows enough linked markers for a fit.
+    """
+    measurements = _measure(frames, sizes, K, max_pnp_rms_px)
+    placed = _chain_from_reference(measurements.pairs, reference_id)
+    if len(placed) < min_frame_markers:
+        raise ValueError(
+            f"the reference marker {reference_id!r} was never seen in a frame together with another known marker"
+        )
+    log(f"{len(placed)} markers linked to the reference: {', '.join(sorted(placed))}")
+    cameras = _initial_camera_poses(measurements, placed)
+    detections = [(f, m) for f, poses in measurements.in_camera.items() for m in poses if m in placed and f in cameras]
+    detections = _drop_thin_frames(detections, min_frame_markers)
+    if not detections:
+        raise ValueError("no frame shows enough linked markers for a fit")
+
+    fit = _bundle_adjust(detections, frames, sizes, K, placed, cameras, reference_id)
+    rms = np.sqrt(np.mean(np.sum(fit.residuals_px ** 2, axis=2), axis=1))
+    keep = rms <= max(_OUTLIER_FLOOR_PX, 3.0 * float(np.median(rms)))
+    if not keep.all():
+        log(f"  dropping {int((~keep).sum())} of {len(keep)} marker sightings that fit badly, fitting again")
+        detections = _drop_thin_frames([d for d, k in zip(fit.detections, keep) if k], min_frame_markers)
+        fit = _bundle_adjust(detections, frames, sizes, K, fit.marker_poses, fit.camera_poses, reference_id)
+        rms = np.sqrt(np.mean(np.sum(fit.residuals_px ** 2, axis=2), axis=1))
+    fit.rms_px = rms
+    return fit
 
 
 def solve_video_body(
@@ -619,31 +682,12 @@ def solve_video_body(
     ref_id = options.reference_id
     K = state.K
 
-    measurements = _measure(frames, sizes, K, options.max_pnp_rms_px)
-    placed = _chain_from_reference(measurements.pairs, ref_id)
-    if len(placed) < 2:
-        raise ValueError(
-            f"the reference marker {ref_id!r} was never seen in a frame together with another known marker"
-        )
-    log(f"{len(placed)} markers linked to the reference: {', '.join(sorted(placed))}")
-    unconnected = [m for m in options.body_markers if m not in placed]
+    track = solve_camera_track(frames, sizes, K, ref_id, min_frame_markers=options.min_frame_markers,
+                               max_pnp_rms_px=options.max_pnp_rms_px, log=log)
+    fit, rms = track, track.rms_px
+    unconnected = [m for m in options.body_markers if m not in fit.marker_poses]
     for marker_id in unconnected:
         log(f"  body marker '{marker_id}': not linked to the reference by any shared frame, left out")
-
-    cameras = _initial_camera_poses(measurements, placed)
-    detections = [(f, m) for f, poses in measurements.in_camera.items() for m in poses if m in placed and f in cameras]
-    detections = _drop_thin_frames(detections, options.min_frame_markers)
-    if not detections:
-        raise ValueError("no frame shows enough linked markers for a fit")
-
-    fit = _bundle_adjust(detections, frames, sizes, K, placed, cameras, ref_id)
-    rms = np.sqrt(np.mean(np.sum(fit.residuals_px ** 2, axis=2), axis=1))
-    keep = rms <= max(_OUTLIER_FLOOR_PX, 3.0 * float(np.median(rms)))
-    if not keep.all():
-        log(f"  dropping {int((~keep).sum())} of {len(keep)} marker sightings that fit badly, fitting again")
-        detections = _drop_thin_frames([d for d, k in zip(fit.detections, keep) if k], options.min_frame_markers)
-        fit = _bundle_adjust(detections, frames, sizes, K, fit.marker_poses, fit.camera_poses, ref_id)
-        rms = np.sqrt(np.mean(np.sum(fit.residuals_px ** 2, axis=2), axis=1))
 
     stats = {}
     for marker_id in fit.marker_poses:
@@ -674,7 +718,7 @@ def solve_video_body(
 
 
 def _check_sizes(
-    fit: _Fit, frames: list[FrameObservation], sizes: dict[str, float], K: np.ndarray, reference_id: str,
+    fit: CameraTrack, frames: list[FrameObservation], sizes: dict[str, float], K: np.ndarray, reference_id: str,
     log: Callable[[str], None],
 ) -> dict[str, float]:
     """Fit every marker's size too, and warn about a marker whose size disagrees with the others.
@@ -754,7 +798,7 @@ def _parallax_deg(poses: list[tuple[np.ndarray, np.ndarray]], point: np.ndarray)
 
 
 def _solve_dots(
-    frames: list[FrameObservation], fit: _Fit, K: np.ndarray, options: VideoCalibrationOptions,
+    frames: list[FrameObservation], fit: CameraTrack, K: np.ndarray, options: VideoCalibrationOptions,
     fit_rms_px: float, log: Callable[[str], None],
 ) -> list[DotStats]:
     """Triangulate the prop's dots from the camera track.

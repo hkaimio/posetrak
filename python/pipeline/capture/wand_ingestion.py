@@ -228,7 +228,23 @@ class WandIngestion:
         resource_cap=None,
         runner=None,
         settling_s=0.25,
+        on_stored=None,
     ):
+        """Set up ingestion for one session; nothing runs before :meth:`start`.
+
+        Args:
+            database: The session database the results are published to.
+            bus: Event bus the operational state is published on.
+            target: The measured target request; None leaves captures not analysed.
+            root: Folder of the operational sidecars; None for ``<session>.wand-ingestion``.
+            workers: Camera workers of one analysis.
+            resource_cap: CPU budget of one analysis; None for the machine's.
+            runner: Replaces the analysis child process (tests).
+            settling_s: How long finalized files must stay unchanged before analysis.
+            on_stored: Called with the capture id after a result of the capture is stored in the
+                session (the daemon copies it into the capture folder); its failure never
+                changes the ingestion outcome.
+        """
         self.database = Path(database).resolve()
         self.bus = bus
         self.target = Path(target) if target else None
@@ -237,6 +253,7 @@ class WandIngestion:
         self.resource_cap = resource_cap
         self._runner = runner or self._process
         self.settling_s = settling_s
+        self._on_stored = on_stored
         self.records = {}
         self._queue = asyncio.Queue()
         self._task = None
@@ -262,6 +279,15 @@ class WandIngestion:
         demo.write_json(temporary, record)
         temporary.replace(path)
         self.bus.publish("wand_analysis", **record)
+
+    def _stored(self, capture):
+        if self._on_stored is None:
+            return
+        try:
+            self._on_stored(capture)
+        except Exception:
+            # The session holds the result; publishing it to the folder is a copy of it.
+            pass
 
     def start(self):
         if self._task is not None:
@@ -570,6 +596,7 @@ class WandIngestion:
                     summary=result,
                     wall_s=time.monotonic() - started,
                 )
+                self._stored(capture)
                 return
             try:
                 await asyncio.to_thread(demo._decoder_required)
@@ -618,6 +645,7 @@ class WandIngestion:
                         summary=result,
                         last_success=dict(input_sha256=identity, bundle=str(bundle)),
                     )
+                    self._stored(capture)
                     return
                 except (demo.StaleInputs, InterruptedError):
                     raise

@@ -273,6 +273,7 @@ class CaptureController:
                 root=wand_output_dir,
                 workers=wand_workers,
                 resource_cap=wand_resource_cap,
+                on_stored=self._mirror,
             )
             if database
             else None
@@ -723,6 +724,9 @@ class CaptureController:
     def _mirror(self, capture_id: str | None = None) -> None:
         """Rewrite the ``capture.json`` of a capture's folder from the session.
 
+        Stored timing results of the capture whose bundles are not in the folder yet are copied
+        into its ``timing/`` first, so that ``capture.json`` can list them.
+
         A failure is logged and never stops the capture: the session holds the same data.
 
         Args:
@@ -737,6 +741,10 @@ class CaptureController:
             path = self._snapshot_registry
             if path is not None and Path(path).is_file():
                 registry = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+            try:
+                capture_json.copy_timing(self._session, capture_id, folder)
+            except (OSError, ValueError):
+                logger.exception("could not copy the timing results of capture %s", capture_id)
             capture_json.write(folder, capture_json.build(self._session, capture_id, folder, registry))
         except (OSError, ValueError, sqlite3.Error):
             logger.exception("could not write %s of capture %s", capture_json.FILE_NAME, capture_id)

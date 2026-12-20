@@ -159,3 +159,16 @@ def test_provider_is_bound_to_analyzed_source_and_dictionary(api, case):
     def unopened(video): raise AssertionError('Source must not be opened')
     with pytest.raises(ValueError, match='Marker provider source/dictionary'):
         analyze_reusable_wand_video(video, target, unopened, markers)
+
+
+def test_decoder_identity_follows_the_decoder_package_code(tmp_path):
+    from posetrak.analysis.reusable_wand import decoder_identity
+
+    package = tmp_path / "sync_device"
+    package.mkdir()
+    (package / "wand_decoder.py").write_text("ALGORITHM = 'x'\n")
+    module = SimpleNamespace(__file__=str(package / "wand_decoder.py"), ALGORITHM="rigid-wand-row-clock-v2")
+    first = decoder_identity(module)
+    assert (first["package"], first["algorithm"]) == ("sync_device", "rigid-wand-row-clock-v2")
+    (package / "wand_decoder.py").write_text("ALGORITHM = 'y'\n")
+    assert decoder_identity(module)["sources_sha256"] != first["sources_sha256"]

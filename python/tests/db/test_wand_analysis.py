@@ -795,3 +795,14 @@ def test_cancelled_refinement_publishes_nothing(stored_fixture, tmp_path, monkey
 
     run(lambda: False)
     assert tables()["sync_configs"] == before["sync_configs"] + 1
+
+
+def test_a_changed_lens_refuses_admission_but_not_a_carried_result(stored_fixture):
+    conn, bundle, *_ = stored_fixture
+    conn.execute("UPDATE intrinsics_calibrations SET fx = fx + 1, matrix_original = NULL")
+    with pytest.raises(ValueError, match="intrinsics differ"):
+        store_wand_candidate(conn, "capture", bundle)
+    key = store_wand_candidate(conn, "capture", bundle, carried=dict(bundle="timing/x/", state="ready", selected=False))
+    manifest = load_wand_analysis(conn, key)["manifest"]
+    assert len(manifest["carried"]["lens_notes"]) == 3
+    assert manifest["carried"]["lens_notes"][0].startswith("camera0: analysed with lens calibration")

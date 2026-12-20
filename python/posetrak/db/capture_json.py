@@ -7,7 +7,9 @@
 The capture daemon writes ``capture.json`` next to ``manifest.json`` in a capture folder when
 recording starts, and rewrites it whenever the capture's name, comments, camera events, videos
 or bookmarks change. ``posetrak capture import`` reads it to rebuild the capture on another
-computer with the same capture and video ids, merges its bookmarks by id and adds the capture's plan. The format is described in ``docs/capture-folder-format.md``.
+computer with the same capture and video ids, merges its bookmarks by id, adds the capture's plan
+and stores the timing results carried in the folder's ``timing/``. The format is described in
+``docs/capture-folder-format.md``.
 
 The camera snapshot holds the rows of the registry tables that describe the capture's cameras
 (instances, models, modes, readouts, lens calibrations). Credentials and network names are kept
@@ -19,6 +21,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,8 @@ from posetrak.db.capture_control import list_bookmarks
 
 SCHEMA_ID = "posetrak.capture-folder.v1"
 FILE_NAME = "capture.json"
+#: Folder of the capture folder holding one wand analysis bundle per candidate id.
+TIMING_DIR = "timing"
 
 #: Snapshot tables in the order their rows can be inserted, with each table's key column.
 SNAPSHOT_TABLES: tuple[tuple[str, str], ...] = (
@@ -152,7 +157,8 @@ def build(
         if len(relative.parts) < 2:
             continue
         videos.setdefault(relative.parts[0], []).append(
-            {"id": vid, "camera_instance_id": instance, "file": "/".join(relative.parts[1:]), "sha256": sha}
+            {"id": vid, "camera_instance_id": instance, "file": "/".join(relative.parts[1:]), "sha256": sha,
+             "intrinsics_calibration_id": lens}
         )
         instances.add(instance)
         modes.update([mode] if mode else [])
@@ -172,7 +178,116 @@ def build(
     # Every plan a bookmark or the capture names, so that the topics can be read wherever the folder goes.
     plan_ids = {cap[7]} | {b["plan_id"] for b in doc["bookmarks"]}
     doc["plans"] = [p for i in sorted(x for x in plan_ids if x) if (p := capture_plans.get_plan(session, i))]
+    doc["timing"] = timing_entries(session, capture_id, folder)
     return doc
+
+
+def _stored_analyses(session: sqlite3.Connection, capture_id: str) -> list[tuple[str, dict, dict]]:
+    """(sync_config_id, manifest, qualification) of the capture's stored wand analyses, oldest first."""
+    return [
+        (key, json.loads(manifest), json.loads(qualification))
+        for key, manifest, qualification in session.execute(
+            "SELECT sync_config_id, manifest_json, qualification_json FROM sync_wand_analyses "
+            "WHERE json_extract(manifest_json, '$.capture_id') = ? ORDER BY rowid", (capture_id,)
+        )
+    ]
+
+
+def copy_timing(session: sqlite3.Connection, capture_id: str, folder: Path) -> list[Path]:
+    """Copy the bundle of each stored wand analysis of a capture into ``<folder>/timing/<candidate id>/``.
+
+    Only analyses whose manifest names the bundle they were admitted from (``offline_admission``)
+    and whose bundle still exists are copied; a bundle already in the folder is left as it is. The
+    copy is checked against the manifest's artifact hashes before it takes its name, so a reader
+    never sees half a bundle. The analysis' scratch (session copy, attempts, receipts) stays
+    where it is.
+
+    Args:
+        session: The session holding the capture.
+        capture_id: ``captures.id``.
+        folder: The capture folder.
+
+    Returns:
+        The bundle folders written.
+
+    Raises:
+        ValueError: If a copy differs from the hashes its manifest records.
+    """
+    from posetrak.db.wand_analysis import _files
+
+    written = []
+    for _, manifest, _ in _stored_analyses(session, capture_id):
+        source = Path((manifest.get("offline_admission") or {}).get("bundle") or "")
+        if not source.name or not source.is_dir():
+            continue
+        destination = Path(folder) / TIMING_DIR / manifest["candidate_id"]
+        if destination.exists():
+            continue
+        partial = destination.with_name(destination.name + ".partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(source, partial)
+        if _files(partial) != manifest["artifacts"]:
+            shutil.rmtree(partial, ignore_errors=True)
+            raise ValueError(f"{source}: the copy differs from the stored analysis' artifacts")
+        os.replace(partial, destination)
+        written.append(destination)
+    return written
+
+
+def timing_entries(session: sqlite3.Connection, capture_id: str, folder: Path) -> list[dict[str, Any]]:
+    """The ``timing`` list of ``capture.json``: one entry per bundle in the folder's ``timing/``.
+
+    Args:
+        session: The session holding the capture.
+        capture_id: ``captures.id``.
+        folder: The capture folder.
+
+    Returns:
+        Per bundle with a stored analysis: ``bundle`` (path relative to the folder),
+        ``candidate_id``, ``sync_config_id``, ``state`` (the qualification: ready, partial or
+        needs-attention), ``selected`` (the capture's selected timing here) and ``fingerprint``
+        (what the result depends on, see ``docs/capture-folder-format.md``).
+    """
+    from posetrak.sync.from_analysis import fingerprint
+
+    root = Path(folder) / TIMING_DIR
+    analyses = _stored_analyses(session, capture_id)
+    row = session.execute(
+        "SELECT sync_config_id FROM capture_sync_selections WHERE capture_id = ?", (capture_id,)
+    ).fetchone()
+    selected = row[0] if row else None
+    entries = []
+    for bundle in sorted(p for p in root.glob("*") if p.is_dir() and not p.name.endswith(".partial")):
+        mine = [a for a in analyses if a[1]["candidate_id"] == bundle.name]
+        if not mine:
+            continue
+        # A requalified result has several configs of one candidate: the selected one, else the newest.
+        key, manifest, qualification = next((a for a in mine if a[0] == selected), mine[-1])
+        try:
+            result = json.loads((bundle / "result.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entries.append({
+            "bundle": f"{TIMING_DIR}/{bundle.name}/",
+            "candidate_id": bundle.name,
+            "sync_config_id": key,
+            "state": qualification["status"],
+            "selected": key == selected,
+            "fingerprint": {
+                "candidate_sha256": manifest["candidate_sha256"],
+                "time_map_sha256": manifest["time_map_sha256"],
+                "artifacts_sha256": fingerprint(manifest["artifacts"]),
+                "request_sha256": result.get("request_sha256"),
+                "detector_fingerprint": result.get("detector_fingerprint"),
+                "decoder": result.get("decoder"),
+                "sources": {
+                    vid: {"camera_id": s["camera_id"], "sha256": s["sha256"], "mode_id": s["mode_id"],
+                          "intrinsics_calibration_id": s["camera_model"].get("id")}
+                    for vid, s in sorted(manifest["sources"].items())
+                },
+            },
+        })
+    return entries
 
 
 def write(folder: Path, doc: dict[str, Any]) -> Path:
@@ -306,3 +421,116 @@ def add_plans(session: sqlite3.Connection, capture_id: str, doc: dict[str, Any])
     if pid and capture_plans.get_plan(session, pid) is not None:
         session.execute("UPDATE captures SET plan_id = COALESCE(plan_id, ?) WHERE id = ?", (pid, capture_id))
     return capture_plans.capture_plan(session, capture_id)
+
+
+def _timing_mismatches(session: sqlite3.Connection, capture_id: str, sources: dict[str, Any]) -> list[str]:
+    """Why the videos of this session are not the ones a carried analysis was made from, one line each."""
+    lines = []
+    for vid, source in sorted(sources.items()):
+        row = session.execute(
+            "SELECT v.shot_id, v.camera_instance_id, v.sha256, v.camera_mode_id, v.file_path, "
+            "COALESCE(i.label, v.camera_instance_id) FROM capture_videos v "
+            "LEFT JOIN camera_instances i ON i.id = v.camera_instance_id WHERE v.id = ?", (vid,)
+        ).fetchone()
+        if row is None or row[0] != capture_id:
+            lines.append(f"video {vid} it was analysed from is not a video of this capture here")
+        elif row[1] != source.get("camera_id"):
+            lines.append(f"{row[5]}: {row[4]} is of another camera than the one analysed")
+        elif row[2] != source.get("sha256"):
+            lines.append(f"{row[5]}: {row[4]} has SHA-256 {row[2]}, the timing was analysed from "
+                         f"{source.get('sha256')}")
+        elif row[3] != source.get("mode_id"):
+            lines.append(f"{row[5]}: {row[4]} is in camera mode {row[3]}, the timing was analysed in "
+                         f"{source.get('mode_id')}")
+    return lines
+
+
+def _decoder_note(made_with: dict[str, Any] | None) -> str | None:
+    """A line on the decoder a carried result was made with, when it is not this computer's."""
+    from posetrak.analysis.reusable_wand import decoder_identity
+
+    try:
+        here = decoder_identity()
+    except RuntimeError:
+        here = None
+
+    def name(identity: dict[str, Any]) -> str:
+        return f"{identity.get('package')} {identity.get('version') or ''} ({identity.get('sources_sha256', '')[:12]})"
+
+    if made_with is None:
+        return "made by a decoder that did not record its identity; imported as it is"
+    if here is not None and here.get("sources_sha256") == made_with.get("sources_sha256"):
+        return None
+    return (f"made by decoder {name(made_with)}, " + (f"this computer has {name(here)}" if here else
+            "this computer has no decoder") + "; imported as it is")
+
+
+def add_timing(session: sqlite3.Connection, capture_id: str, folder: Path, doc: dict[str, Any]) -> list[str]:
+    """Store the timing results the folder's ``timing/`` carries; the caller commits.
+
+    Each bundle goes through :func:`~posetrak.db.wand_analysis.store_wand_candidate`, which
+    authenticates it and checks its sources against the capture's videos (hashes, cameras, modes).
+    A result whose videos differ is not stored and its line says why. A lens that differs from the
+    one the result was analysed with is no reason to refuse it: the line notes it. A result made
+    by another decoder is stored as it is, with the decoder's identity in its manifest. The laptop's
+    selection is carried only for a ``ready`` result, and only when the capture has no selected
+    timing here. Importing the same bundle again stores nothing new.
+
+    Args:
+        session: The destination session, with the capture's videos already written.
+        capture_id: ``captures.id``.
+        folder: The capture folder.
+        doc: Its ``capture.json`` document.
+
+    Returns:
+        One line per ``timing`` entry, then its notes.
+    """
+    from posetrak.db.wand_analysis import (
+        _files, load_wand_analysis, select_wand_candidate, selected_wand_config_id,
+        store_wand_candidate,
+    )
+    from posetrak.sync.from_analysis import fingerprint
+    from posetrak.sync.qualification_text import state_word
+
+    lines = []
+    root = (Path(folder) / TIMING_DIR).resolve()
+    rerun = f"analyse the timing here: posetrak --session DB wand analyze --capture-id {capture_id}"
+    for entry in doc.get("timing") or []:
+        bundle = (Path(folder) / str(entry.get("bundle", ""))).resolve()
+        name = f"timing {bundle.name[:12]}"
+        if not bundle.is_relative_to(root) or not bundle.is_dir():
+            lines.append(f"{name} not imported: {entry.get('bundle')} is not a bundle in {TIMING_DIR}/; {rerun}")
+            continue
+        try:
+            listed = (entry.get("fingerprint") or {}).get("artifacts_sha256")
+            if listed and fingerprint(_files(bundle)) != listed:
+                lines.append(f"{name} not imported: its files differ from the ones {FILE_NAME} lists; {rerun}")
+                continue
+            sources = json.loads((bundle / "sources.json").read_text(encoding="utf-8"))
+            problems = _timing_mismatches(session, capture_id, sources)
+            if problems:
+                lines.append(f"{name} not imported: the videos differ from the ones it was analysed from; {rerun}")
+                lines.extend("  " + p for p in problems)
+                continue
+            carried = {"bundle": entry.get("bundle"), "state": entry.get("state"),
+                       "selected": bool(entry.get("selected")), "path": str(bundle)}
+            config = store_wand_candidate(session, capture_id, bundle, carried=carried)
+            stored = load_wand_analysis(session, config)
+            status = stored["qualification"]["status"]
+            selected = ""
+            if entry.get("selected") and status == "ready" and selected_wand_config_id(session, capture_id) is None:
+                select_wand_candidate(session, capture_id, config, bundle, accept_unknown_uncertainty=True)
+                selected = ", selected as on the capture computer"
+            elif entry.get("selected") and status != "ready":
+                selected = ", not selected: only a Ready result carries the capture computer's selection"
+        except (OSError, ValueError) as exc:
+            lines.append(f"{name} not imported: {exc}; {rerun}")
+            continue
+        # A map stored here before from the same analysis is reused and keeps its own record.
+        record = stored["manifest"].get("carried")
+        notes = list((record or {}).get("lens_notes") or [])
+        decoder = _decoder_note(record.get("decoder")) if record else None
+        lines.append(f"{name}: {state_word(status)} (analysed on the capture computer){selected}")
+        lines.extend("  lens: " + n for n in notes)
+        lines.extend(["  decoder: " + decoder] if decoder else [])
+    return lines

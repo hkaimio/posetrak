@@ -149,14 +149,15 @@ def _instance(conns: list[sqlite3.Connection], camera: str, by_id: bool) -> tupl
 
 def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Connection | None,
                 videos: list[FolderVideo], modes: dict[str, str] | None = None,
-                progress=lambda text: None) -> list[PlannedVideo]:
+                progress=lambda text: None, lenses: dict[Path, str] | None = None) -> list[PlannedVideo]:
     """Resolve each video's camera, mode and lens, and check its file against its sidecar.
 
     A camera instance is looked up in the session, then in the registry. A mode
     the manifest leaves out is the one of the camera model's modes (the
     session's, else the registry's, as in the setup wizard) that matches the
     resolution and frame rate in the sidecar, or of the file where there is no
-    sidecar. The lens is the mode's default calibration.
+    sidecar. The lens is the one *lenses* names for the file when the session or the registry
+    has it as a calibration of the video's mode, else the mode's default calibration.
 
     Args:
         ctx: The session's wizard write gateway (used for its mode and lens lookups).
@@ -165,6 +166,7 @@ def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Conn
         videos: From :func:`read_manifest`.
         modes: camera label or instance id -> camera_modes.id, chosen by the caller.
         progress: Called with a line of text before each file is hashed.
+        lenses: Video file -> intrinsics_calibrations.id it was recorded with (from capture.json).
 
     Returns:
         One planned video per input video.
@@ -201,8 +203,13 @@ def plan_videos(ctx: DBContext, conn: sqlite3.Connection, registry: sqlite3.Conn
         if size is not None and size != v.path.stat().st_size:
             problems.append(f"{v.camera}: {v.path} has {v.path.stat().st_size} bytes, its sidecar says {size}")
             continue
-        lens = ctx.default_calibration(mode_id)
-        resolved.append((v, instance_id, label, mode_id, lens["id"] if lens else None, probe))
+        lens_id = (lenses or {}).get(v.path)
+        if not (lens_id and any(c.execute(
+                "SELECT 1 FROM intrinsics_calibrations WHERE id = ? AND camera_mode_id = ?",
+                (lens_id, mode_id)).fetchone() for c in conns)):
+            lens = ctx.default_calibration(mode_id)
+            lens_id = lens["id"] if lens else None
+        resolved.append((v, instance_id, label, mode_id, lens_id, probe))
     if problems:
         raise FolderProblem("\n".join(problems))
 

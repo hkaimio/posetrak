@@ -17,7 +17,7 @@ import time
 from .decoder_configuration import DecoderConfiguration, opencv_thread_budget
 from .native_source import source_hash
 from .video_index import PassRecorder
-from .reusable_wand import NativeWandFrames, NativeWandMarkers, analyze_reusable_wand_video, _decoder_api
+from .reusable_wand import NativeWandFrames, NativeWandMarkers, analyze_reusable_wand_video, _decoder_api, decoder_identity
 
 PRODUCER = 'posetrak.pyav-native-order.v1'
 
@@ -269,6 +269,7 @@ def analyze_reusable_wand_capture(request, *, sources, output, capture_id, worke
         result['request_sha256']=contract.fingerprint(request)
         result['host_execution']=dict(producer=PRODUCER,workers=workers,configuration=configuration.audit(),
             aggregate_resource_cap=resource_cap)
+        result['decoder']=decoder_identity(decoder)
         from sync_device.wand_report import write_diagnostics
         write_diagnostics(stage,result)
         candidate=compile_wand_candidate(request,result,sources=sources,indexes=indexes,evidence=evidence,capture_id=capture_id)

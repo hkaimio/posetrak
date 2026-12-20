@@ -38,6 +38,12 @@ a new timing wire/schema and do not grant selection authority. A run directory h
 requests, numeric artifacts and diagnostic receipts; source media are read-only. Sidecars are local
 operational history, not exported capture timing metadata.
 
+After a result is stored, the daemon copies its bundle (only the bundle) into the capture folder as
+`timing/<candidate id>/` and lists it in `capture.json`, so that `posetrak capture import` on another
+computer stores the same result; see [Capture folder format](../capture-folder-format.md#timing-results).
+The bundle's `result.json` records the decoder that made it (`decoder`: package, version, algorithm and
+a digest of the decoder package's code), covered by the bundle's artifact hashes.
+
 ## Finalization boundary and release restrictions
 
 `CaptureOffloader._run` calls the hook after all requested camera tasks have copied and registered

@@ -42,7 +42,7 @@ from pipeline.capture.events import EventBus
 from pipeline.capture.modes import ModeChoice, ModePlanner
 from pipeline.capture.offload_flow import CaptureOffloader, OffloadTarget
 from pipeline.capture import offload_manifest
-from posetrak.db import capture_json
+from posetrak.db import capture_json, capture_plans
 from posetrak.db.capture_control import (
     CaptureEvent,
     add_bookmark,
@@ -245,12 +245,16 @@ class CaptureController:
         self._clock = clock
         self.phase = CapturePhase.IDLE
         self.capture_id: str | None = None
+        #: capture_plans.id the next capture gets; reset to None (no plan) when a capture starts
+        self.next_plan_id: str | None = None
         #: (start sent, stop confirmed) of the current capture on the daemon's clock; bookmarks fall inside it
         self._recording_window: tuple[datetime.datetime, datetime.datetime | None] | None = None
         self._busy = False
         self._alerts: dict[tuple[str | None, str], Alert] = {}
         #: registry the capture folder's camera snapshot is read from; None for simulated cameras
         self._snapshot_registry = None if offload_registrar else (registry_path or DEFAULT_REGISTRY_PATH)
+        #: registry the plans to choose from are read from; only one named by the caller
+        self._plan_registry = None if offload_registrar else registry_path
         from pipeline.capture.wand_ingestion import WandIngestion
 
         database = next(
@@ -448,6 +452,15 @@ class CaptureController:
             self.capture_id = create_capture(
                 self._session, self._session_id, label=(label or "").strip(), notes=(notes or "").strip()
             )
+            if self.next_plan_id is not None:
+                plan = next((p for p in self.plans() if p["id"] == self.next_plan_id), None)
+                if plan is None:  # removed since it was chosen: record without a plan rather than not at all
+                    logger.warning("plan %s is gone; capture %s has no plan", self.next_plan_id, self.capture_id)
+                else:
+                    with self._session:
+                        capture_plans.set_capture_plan(self._session, self.capture_id, plan)
+                self.next_plan_id = None
+                self.bus.publish("next_plan", plan_id=None)
             now = self._clock()
             self._recording_window = (_parse_ts(now), None)
             self.bus.publish("capture_info", **(self.capture_info() or {}))
@@ -541,20 +554,21 @@ class CaptureController:
         self._start_offload()
 
     def capture_info(self) -> dict[str, Any] | None:
-        """Number, name, comments and start of the current capture; None before one has started.
+        """Number, name, comments, start and plan of the current capture; None before one has started.
 
         ``started_utc`` is when START was sent, on the daemon's clock; None when this daemon did not start it.
         """
         if self.capture_id is None:
             return None
         row = self._session.execute(
-            "SELECT capture_number, label, notes FROM captures WHERE id = ?", (self.capture_id,)
+            "SELECT capture_number, label, notes, plan_id FROM captures WHERE id = ?", (self.capture_id,)
         ).fetchone()
         if row is None:
             return None
         window = self._recording_window
         started = window[0].isoformat(timespec="milliseconds") if window else None
-        return {"number": row[0], "label": row[1] or "", "notes": row[2] or "", "started_utc": started}
+        return {"number": row[0], "label": row[1] or "", "notes": row[2] or "", "started_utc": started,
+                "plan_id": row[3]}
 
     def set_capture_info(self, label: str, notes: str) -> None:
         """Change the name and comments of the current capture.
@@ -573,6 +587,48 @@ class CaptureController:
         self.bus.publish("capture_info", **(self.capture_info() or {}))
         self._mirror()
 
+    # -- plans ---------------------------------------------------------------
+
+    def plans(self) -> list[dict[str, Any]]:
+        """The plans an operator can choose for the next capture, by name.
+
+        The plans shipped with Posetrak, those of the registry (read only) and those already in the
+        session, each once.
+        """
+        found = {p["id"]: p for p in capture_plans.shipped_plans()}
+        registry = None
+        try:
+            path = self._plan_registry
+            if path is not None and Path(path).is_file():
+                registry = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+                found.update((p["id"], p) for p in capture_plans.list_plans(registry))
+        except sqlite3.Error:
+            logger.exception("could not read the plans of the registry")
+        finally:
+            if registry is not None:
+                registry.close()
+        found.update((p["id"], p) for p in capture_plans.list_plans(self._session))
+        return sorted(found.values(), key=lambda p: (p["name"].casefold(), p["id"]))
+
+    def _find_plan(self, plan_id: str) -> dict[str, Any]:
+        plan = next((p for p in self.plans() if p["id"] == plan_id), None)
+        if plan is None:
+            raise KeyError(f"plan {plan_id}")
+        return plan
+
+    def set_next_plan(self, plan_id: str | None) -> None:
+        """Choose the plan of the next capture to start, or None for none.
+
+        The choice holds for one capture: when it starts, the next one is back to no plan.
+
+        Raises:
+            KeyError: If there is no such plan.
+        """
+        if plan_id is not None:
+            self._find_plan(plan_id)
+        self.next_plan_id = plan_id
+        self.bus.publish("next_plan", plan_id=plan_id)
+
     # -- bookmarks -----------------------------------------------------------
 
     def add_bookmark(
@@ -582,6 +638,7 @@ class CaptureController:
         note: str | None = None,
         created_by: str | None = None,
         bookmark_id: str | None = None,
+        topic_id: str | None = None,
     ) -> dict[str, Any]:
         """Bookmark the current capture at the moment of a press.
 
@@ -597,6 +654,7 @@ class CaptureController:
             note: Free text, or None.
             created_by: Who made it (``web:<client label>``), or None.
             bookmark_id: The id the client made for the press (a UUID), or None for a new one.
+            topic_id: The topic of the capture's plan whose button was pressed; None for a plain bookmark.
 
         Returns:
             The bookmark, as :func:`posetrak.db.capture_control.list_bookmarks` lists it.
@@ -604,6 +662,7 @@ class CaptureController:
         Raises:
             CaptureStateError: If the press did not happen while the current capture was recording.
             ValueError: If *pressed_ago_ms* is negative.
+            KeyError: If *topic_id* is not a topic of the capture's plan.
         """
         if pressed_ago_ms < 0:
             raise ValueError("pressed_ago_ms must not be negative")
@@ -617,9 +676,16 @@ class CaptureController:
         )
         if not recording or self.capture_id is None:
             raise CaptureStateError("bookmarks are made while recording")
+        plan_id = None
+        if topic_id is not None:
+            plan = capture_plans.capture_plan(self._session, self.capture_id)
+            if plan is None or not any(t["id"] == topic_id for t in plan["topics"]):
+                raise KeyError(f"topic {topic_id}")
+            plan_id = plan["id"]
         bookmark = add_bookmark(
             self._session, self.capture_id, pressed.isoformat(timespec="milliseconds"),
             pressed_ago_ms=pressed_ago_ms, note=note, created_by=created_by, now=now, bookmark_id=bookmark_id,
+            plan_id=plan_id, topic_id=topic_id,
         )
         self.bus.publish("bookmark", **bookmark)
         self._mirror()
@@ -751,6 +817,8 @@ class CaptureController:
             "capture_id": self.capture_id,
             "capture": self.capture_info(),
             "bookmarks": self.bookmarks(),
+            "plans": self.plans(),
+            "next_plan_id": self.next_plan_id,
             "cameras": {c.label: self._camera_view(c) for c in self._cameras.values()},
             "checklist": self._checklist_view(),
             "alerts": [vars(a) for a in self._alerts.values()],

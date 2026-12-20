@@ -72,7 +72,8 @@ def test_the_daemon_writes_capture_json_at_start_and_on_every_change(rig: Rig) -
 
     at_start, renamed, stopped, copied = run(go())
     assert at_start["schema"] == capture_json.SCHEMA_ID
-    assert at_start["capture"] == {"id": rig.ctl.capture_id, "number": 1, "label": "Walk", "notes": "two people"}
+    assert at_start["capture"] == {"id": rig.ctl.capture_id, "number": 1, "label": "Walk", "notes": "two people",
+                                   "plan_id": None}
     assert at_start["session"]["location"] == "test"
     assert {e["status"] for e in at_start["events"]} == {"ok"} and at_start["videos"] == {}
     assert (renamed["capture"]["label"], renamed["capture"]["notes"]) == ("Walk 2", "one person")

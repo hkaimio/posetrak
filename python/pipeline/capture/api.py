@@ -13,9 +13,12 @@
 ``POST /api/cameras/{label}/override``   record a by-hand start/stop
 ``POST /api/cameras/{label}/enabled``    include or exclude a camera
 ``POST /api/cameras/{label}/manual``     fall back to manual operation
-``POST /api/bookmarks``                  bookmark the recording capture (``pressed_ago_ms`` ago; ``id`` deduplicates)
+``POST /api/bookmarks``                  bookmark the recording capture (``pressed_ago_ms`` ago; ``id`` deduplicates;
+                                         ``topic_id`` for a topic button of the capture's plan)
 ``PATCH /api/bookmarks/{id}``            change a bookmark's note, or undo it
 ``GET /api/bookmarks``                   the bookmarks of the current (or ``capture_id``) capture
+``GET /api/plans``                       the plans that can be chosen for a capture
+``PUT /api/next-capture/plan``           choose the next capture's plan (``plan_id``, null for none)
 
 Every ``/api`` request carries the access token, as ``Authorization: Bearer
 <token>`` or a ``token`` query parameter (browsers cannot set headers on a
@@ -113,6 +116,13 @@ class BookmarkRequest(BaseModel):
     #: how long before the request the press happened, for a press the client had to queue
     pressed_ago_ms: int = Field(0, ge=0)
     note: str | None = None
+    #: topic of the capture's plan whose button was pressed; None for a plain bookmark
+    topic_id: str | None = None
+
+
+class NextPlanRequest(BaseModel):
+    #: capture_plans.id; None: the next capture has no plan
+    plan_id: str | None = None
 
 
 class BookmarkChange(BaseModel):
@@ -228,6 +238,10 @@ def create_app(
     async def bookmarks(request: Request, capture_id: str | None = None) -> list[dict[str, Any]]:
         return controller_of(request).bookmarks(capture_id)
 
+    @api.get("/plans")
+    async def plans(request: Request) -> list[dict[str, Any]]:
+        return controller_of(request).plans()
+
     commands = APIRouter(dependencies=[Depends(lease_holder)])
 
     def _guard(fn):
@@ -338,8 +352,14 @@ def create_app(
         label = request.app.state.lease.info().label
         return controller_of(request).add_bookmark(
             pressed_ago_ms=body.pressed_ago_ms, note=body.note, created_by=f"web:{label}" if label else "web",
-            bookmark_id=str(body.id) if body.id else None,
+            bookmark_id=str(body.id) if body.id else None, topic_id=body.topic_id,
         )
+
+    @commands.put("/next-capture/plan")
+    @_guard
+    async def next_plan(body: NextPlanRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).set_next_plan(body.plan_id)
+        return {"plan_id": body.plan_id}
 
     @commands.patch("/bookmarks/{bookmark_id}")
     @_guard

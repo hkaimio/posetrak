@@ -218,7 +218,28 @@ def list_wand_videos(session, capture_id):
     ]
 
 
-def _bindings(session, capture_id, sources, *, verify_sources=True):
+def _bindings(session, capture_id, sources, *, verify_sources=True, strict_lens=True):
+    """The capture's rows a wand analysis of *sources* is bound to.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        sources: The analysis' ``sources.json``: video id -> camera, hash, mode and camera model.
+        verify_sources: Also hash the files and check their orientation.
+        strict_lens: Refuse a video whose lens calibration differs from the camera model the
+            analysis used. Analysing and admitting on one computer keep this: a changed lens means
+            the analysis ran on inputs that are no longer the capture's. A result carried in a
+            capture folder (:func:`store_wand_candidate` with ``carried``) passes False: the lens is
+            an input of the LED search, not of the clock fit, so the time map stays valid with
+            another lens, and the difference is recorded instead (:func:`lens_differences`).
+
+    Returns:
+        ``capture_membership`` and per video the mode, lens and camera model rows.
+
+    Raises:
+        ValueError: If a video is not the capture's, or its camera, mode, hash or (with
+            *strict_lens*) lens differs from the analysis.
+    """
     members = [
         list(r)
         for r in session.execute(
@@ -292,15 +313,49 @@ def _bindings(session, capture_id, sources, *, verify_sources=True):
             "SELECT fx,fy,cx,cy,dist_coeffs,matrix_original FROM intrinsics_calibrations WHERE id=?",
             (row[4],),
         ).fetchone()
-        K, dist = _intrinsics(*raw)
-        if not np.array_equal(K, np.asarray(model["K"])) or not np.array_equal(
-            dist, np.asarray(model["distortion"]).reshape(-1)
-        ):
+        if strict_lens and not _same_lens(raw, model):
             raise ValueError("Wand intrinsics differ from analyzed camera model")
         bindings[vid] = dict(
             mode=mode, intrinsics=cal, camera_model_id=camera["camera_model_id"]
         )
     return dict(capture_membership=members, video_bindings=bindings)
+
+
+def _same_lens(raw, model):
+    """Whether an ``intrinsics_calibrations`` row has the camera matrix and distortion of *model*."""
+    K, dist = _intrinsics(*raw)
+    return np.array_equal(K, np.asarray(model["K"])) and np.array_equal(
+        dist, np.asarray(model["distortion"]).reshape(-1)
+    )
+
+
+def lens_differences(session, sources):
+    """One line per video whose lens calibration differs from the one its analysis used.
+
+    Args:
+        session: The session database.
+        sources: The analysis' ``sources.json``.
+
+    Returns:
+        Lines naming the camera, the lens the video was analysed with and the one it has here.
+    """
+    lines = []
+    for vid, source in sorted(sources.items()):
+        row = session.execute(
+            "SELECT v.intrinsics_calibration_id,c.fx,c.fy,c.cx,c.cy,c.dist_coeffs,c.matrix_original,"
+            "COALESCE(i.label,v.camera_instance_id) FROM capture_videos v "
+            "LEFT JOIN intrinsics_calibrations c ON c.id=v.intrinsics_calibration_id "
+            "LEFT JOIN camera_instances i ON i.id=v.camera_instance_id WHERE v.id=?",
+            (vid,),
+        ).fetchone()
+        model = source["camera_model"]
+        if row is None or (row[1] is not None and _same_lens(row[1:7], model)):
+            continue
+        lines.append(
+            f"{row[7]}: analysed with lens calibration {model.get('id')}, "
+            f"the video uses {row[0] or 'none'}"
+        )
+    return lines
 
 
 @contextmanager
@@ -315,18 +370,39 @@ def _transaction(session, name):
         raise
 
 
-def store_wand_candidate(session, capture_id, bundle, *, reuse=True):
+def store_wand_candidate(session, capture_id, bundle, *, reuse=True, carried=None):
     """Append a validated map and qualification; never select it.
 
     Partial records require a separate exclusion acknowledgement at selection.
     External bundle files and shared immutable ledgers are not owned by this row.
+
+    Args:
+        session: The session database.
+        capture_id: ``captures.id``.
+        bundle: The analysis bundle folder.
+        reuse: Return the existing config of the same time map instead of storing another.
+        carried: For a bundle that arrived in a capture folder, what the folder says of it
+            (``bundle``, ``state``, ``selected``) and ``path``, the bundle folder on this
+            computer. It is stored in the manifest as ``carried``,
+            with ``lens_notes`` (:func:`lens_differences`) and ``decoder`` (the decoder identity
+            in the bundle's result, None for a bundle made before results recorded it). A lens
+            difference does not refuse such a bundle (see :func:`_bindings`).
+
+    Returns:
+        ``sync_configs.id`` of the stored map.
+
+    Raises:
+        ValueError: If the bundle is incomplete or altered, or its capture, videos, hashes or
+            modes are not those of the session.
     """
     values, qualification, files = read_wand_bundle(bundle)
     candidate = values["candidate"]
     if candidate["capture_id"] != capture_id:
         raise ValueError("Wand candidate capture mismatch")
     with _transaction(session, "store_wand_candidate"):
-        bindings = _bindings(session, capture_id, values["sources"])
+        bindings = _bindings(
+            session, capture_id, values["sources"], strict_lens=carried is None
+        )
         for vid, video in candidate["time_map"]["videos"].items():
             _require_file_view(session, vid, video["ledger"]["transform_id"])
         config_id, reused = import_time_map_result(session, capture_id, candidate["time_map"], reuse=reuse)
@@ -342,6 +418,12 @@ def store_wand_candidate(session, capture_id, bundle, *, reuse=True):
             artifacts=files,
             bindings=bindings,
         )
+        if carried is not None:
+            manifest["carried"] = dict(
+                carried,
+                lens_notes=lens_differences(session, values["sources"]),
+                decoder=values["result"].get("decoder"),
+            )
         session.execute(
             "INSERT INTO sync_wand_analyses VALUES (?,?,?,?,?)",
             (
@@ -420,7 +502,11 @@ def load_wand_analysis(session, config_id):
         raise ValueError("Wand candidate identity mismatch")
     if (
         _bindings(
-            session, manifest["capture_id"], manifest["sources"], verify_sources=False
+            session,
+            manifest["capture_id"],
+            manifest["sources"],
+            verify_sources=False,
+            strict_lens="carried" not in manifest,
         )
         != manifest["bindings"]
     ):
@@ -465,7 +551,7 @@ class WandQualification:
     status: str  # ready, partial or needs-attention
     reasons: tuple[str, ...]
     excluded_intervals: int | None  # None when the record does not list them
-    bundle: str | None  # analysis directory recorded at admission, if any
+    bundle: str | None  # analysis directory recorded at admission or import, if any
     camera_levels: dict | None = None  # camera id -> fine, coarse or none; None in older records
 
 
@@ -485,7 +571,8 @@ def wand_qualification(session, config_id):
         record["status"],
         tuple(record.get("reasons", ())),
         None if excluded is None else len(excluded),
-        stored["manifest"].get("offline_admission", {}).get("bundle"),
+        stored["manifest"].get("offline_admission", {}).get("bundle")
+        or stored["manifest"].get("carried", {}).get("path"),
         record.get("camera_levels"),
     )
 
@@ -558,7 +645,12 @@ def select_wand_candidate(
         ):
             raise ValueError("Wand artifact identity mismatch")
         if (
-            _bindings(session, capture_id, values["sources"])
+            _bindings(
+                session,
+                capture_id,
+                values["sources"],
+                strict_lens="carried" not in stored["manifest"],
+            )
             != stored["manifest"]["bindings"]
         ):
             raise ValueError("Wand capture/source/mode binding changed")
@@ -583,8 +675,15 @@ def requalify_wand_candidate(session, config_id, bundle):
         values, _, _ = read_wand_bundle(bundle)
         if fingerprint(values["candidate"]) != previous["manifest"]["candidate_sha256"]:
             raise ValueError("Requalification must retain the immutable candidate")
+        carried = previous["manifest"].get("carried")
         new_id = store_wand_candidate(
-            session, previous["manifest"]["capture_id"], bundle, reuse=False
+            session,
+            previous["manifest"]["capture_id"],
+            bundle,
+            reuse=False,
+            carried=None
+            if carried is None
+            else {k: v for k, v in carried.items() if k not in ("lens_notes", "decoder")},
         )
         row = session.execute(
             "SELECT manifest_json FROM sync_wand_analyses WHERE sync_config_id=?",

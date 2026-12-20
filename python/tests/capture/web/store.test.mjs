@@ -5,7 +5,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { chosenSetup, formatDuration, formatStorage, initialState, offloadSummary, permissions, reduce } from "../../../pipeline/capture/web/store.js";
+import {
+  bookmarkOffset, cameraLine, chosenSetup, formatDuration, formatStorage, initialState, lastBookmark, offloadSummary,
+  permissions, pressBody, reduce, uuid4,
+} from "../../../pipeline/capture/web/store.js";
 
 const cam = (label, extra = {}) => ({ label, state: "ready", enabled: true, ...extra });
 const snapshot = (extra = {}) => ({
@@ -148,4 +151,55 @@ test("a snapshot without offload keeps the known state, and the summary adds the
   const sum = offloadSummary(s.offload);
   assert.deepEqual([sum.done, sum.total, sum.fraction, sum.failed, sum.cameras], [50, 200, 0.25, 1, 2]);
   assert.equal(offloadSummary(initialState().offload).fraction, 0);
+});
+
+const mark = (id, t, extra = {}) => ({ id, capture_id: "c1", pressed_utc: `2026-12-20T10:00:0${t}.000+00:00`, note: null, deleted: 0, ...extra });
+
+test("bookmarks follow the recording capture and stay listed between takes", () => {
+  let s = reduce(initialState(), snapshot({ phase: "recording", capture_id: "c1", bookmarks: [mark("a", 2)] }));
+  s = reduce(s, event(11, "bookmark", mark("b", 1)));
+  s = reduce(s, event(12, "bookmark", mark("a", 2, { note: "grip" })));
+  s = reduce(s, event(13, "bookmark", { ...mark("x", 3), capture_id: "old" }));
+  assert.deepEqual(s.bookmarks.list.map((b) => [b.id, b.note]), [["b", null], ["a", "grip"]]);
+  s = reduce(s, event(14, "phase", { phase: "stopped", capture_id: "c1" }));
+  s = reduce(s, event(15, "phase", { phase: "armed", capture_id: null })); // the daemon forgets the capture at arm
+  s = reduce(s, snapshot({ seq: 16, phase: "armed", capture_id: null, bookmarks: [] }));
+  assert.equal(s.bookmarks.captureId, "c1");
+  assert.equal(s.bookmarks.list.length, 2);
+  s = reduce(s, event(17, "phase", { phase: "recording", capture_id: "c2" }));
+  assert.deepEqual(s.bookmarks, { captureId: "c2", list: [] });
+  s = reduce(s, { type: "bookmarks", captureId: "c1", list: [mark("a", 2)] });
+  assert.equal(s.bookmarks.captureId, "c1");
+});
+
+test("a queued press is sent with its age from the monotonic clock and shown as last", () => {
+  let s = reduce(initialState(), snapshot({ phase: "recording", capture_id: "c1", bookmarks: [mark("a", 2), mark("b", 3, { deleted: 1 })] }));
+  assert.equal(lastBookmark(s).id, "a"); // an undone bookmark is not the last one
+  s = reduce(s, { type: "press", press: { id: "p1", at: 1000.4 } });
+  assert.deepEqual(lastBookmark(s), { id: "p1", at: 1000.4, queued: true });
+  assert.deepEqual(pressBody(s.queue[0], 3500), { id: "p1", pressed_ago_ms: 2500 });
+  assert.equal(pressBody(s.queue[0], 900).pressed_ago_ms, 0);
+  s = reduce(s, { type: "unqueue", id: "p1" });
+  assert.deepEqual(s.queue, []);
+});
+
+test("client-made bookmark ids are version 4 UUIDs", () => {
+  const ids = new Set(Array.from({ length: 50 }, uuid4));
+  assert.equal(ids.size, 50);
+  for (const id of ids) assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test("a bookmark's time counts from the capture's start", () => {
+  const capture = { number: 1, started_utc: "2026-12-20T10:00:00.000+00:00" };
+  assert.equal(bookmarkOffset(mark("a", 4), capture), 4);
+  assert.equal(bookmarkOffset(mark("a", 4), { number: 1, started_utc: null }), null);
+});
+
+test("the camera line is quiet unless a camera has a problem", () => {
+  const rec = (label, extra = {}) => cam(label, { state: "recording", ...extra });
+  assert.deepEqual(cameraLine({ a: rec("a"), b: rec("b"), c: cam("c", { enabled: false }) }), { ok: true, text: "2 cameras recording" });
+  assert.deepEqual(cameraLine({ b: rec("b", { battery_pct: 9 }), a: cam("a", { state: "fault" }) }), {
+    ok: false,
+    text: "a fault · b battery 9 %",
+  });
 });

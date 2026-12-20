@@ -26,6 +26,11 @@ export const initialState = () => ({
   offload: { available: false, auto: false, delete_after: false, busy: false, capture_id: null, cameras: {}, incomplete: [] },
   alerts: [],
   lease: { holder: null, label: null, expires_in_s: null },
+  // Bookmarks of the capture being recorded, or of the last one between takes (the daemon forgets
+  // the capture at the next arm, so the client keeps the list until the next capture starts).
+  bookmarks: { captureId: null, list: [] },
+  // Presses not yet acknowledged by the daemon: { id, at } with `at` from performance.now().
+  queue: [],
   // Outcome of the last start/stop command, per camera, for the confirmation wall.
   report: null,
   // Set when events were lost and a snapshot is needed.
@@ -33,6 +38,15 @@ export const initialState = () => ({
 });
 
 const alertKey = (a) => `${a.camera ?? ""}/${a.kind}`;
+
+// Insert or replace a bookmark of the listed capture; others are ignored.
+function upsertBookmark(state, b) {
+  if (b.capture_id !== state.bookmarks.captureId) return state;
+  const list = state.bookmarks.list.filter((x) => x.id !== b.id);
+  list.push(b);
+  list.sort((x, y) => x.pressed_utc.localeCompare(y.pressed_utc));
+  return { ...state, bookmarks: { ...state.bookmarks, list } };
+}
 
 export function applySnapshot(state, snap) {
   return {
@@ -47,6 +61,7 @@ export function applySnapshot(state, snap) {
     capture: snap.capture ?? null,
     alerts: snap.alerts,
     lease: snap.lease ?? state.lease,
+    bookmarks: snap.capture_id ? { captureId: snap.capture_id, list: snap.bookmarks ?? [] } : state.bookmarks,
     stale: false,
   };
 }
@@ -55,6 +70,10 @@ export function reduce(state, msg) {
   if (msg.type === "snapshot") return applySnapshot(state, msg);
   if (msg.type === "connection") return { ...state, connected: msg.connected };
   if (msg.type === "report") return { ...state, report: msg.report };
+  if (msg.type === "bookmarks") return { ...state, bookmarks: { captureId: msg.captureId, list: msg.list } };
+  if (msg.type === "bookmark") return upsertBookmark(state, msg.bookmark);
+  if (msg.type === "press") return { ...state, queue: [...state.queue, msg.press] };
+  if (msg.type === "unqueue") return { ...state, queue: state.queue.filter((p) => p.id !== msg.id) };
   if (msg.type !== "event") return state;
 
   if (msg.seq <= state.seq) return state; // already reflected in a snapshot
@@ -69,6 +88,7 @@ export function reduce(state, msg) {
         captureId: d.capture_id,
         capture: d.capture_id ? next.capture : null,
         report: starting ? null : next.report,
+        bookmarks: d.capture_id && d.capture_id !== next.bookmarks.captureId ? { captureId: d.capture_id, list: [] } : next.bookmarks,
       };
     }
     case "camera":
@@ -89,6 +109,8 @@ export function reduce(state, msg) {
       const rest = next.alerts.filter((a) => alertKey(a) !== alertKey(alert));
       return { ...next, alerts: active ? [...rest, alert] : rest };
     }
+    case "bookmark":
+      return upsertBookmark(next, d);
     case "lease": {
       const { taken_from, ...lease } = d;
       return { ...next, lease };
@@ -138,4 +160,47 @@ export function formatStorage(seconds) {
   if (seconds == null) return "–";
   const m = Math.floor(seconds / 60);
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+}
+
+// A random (version 4) UUID for a bookmark the client makes. crypto.randomUUID exists only in a secure
+// context, and the capture page is usually served over plain http on the capture WLAN.
+export function uuid4() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+// The body that sends a queued press: how long ago it was pressed by the page's monotonic clock
+// (performance.now()), never a wall-clock time, which the phone may have wrong.
+export const pressBody = (press, now) => ({ id: press.id, pressed_ago_ms: Math.max(0, Math.round(now - press.at)) });
+
+// The bookmark shown under the BOOKMARK button: the newest press still waiting to be sent, else the
+// newest bookmark not undone.
+export function lastBookmark(state) {
+  if (state.queue.length) return { ...state.queue[state.queue.length - 1], queued: true };
+  return state.bookmarks.list.filter((b) => !b.deleted).at(-1) ?? null;
+}
+
+// Seconds from the start of the capture to a bookmark; null when the start is not known.
+export function bookmarkOffset(bookmark, capture) {
+  if (!capture?.started_utc || !bookmark.pressed_utc) return null;
+  return (Date.parse(bookmark.pressed_utc) - Date.parse(capture.started_utc)) / 1000;
+}
+
+// One quiet sentence about the cameras while recording, naming only the cameras with a problem.
+export function cameraLine(cameras) {
+  const active = Object.values(cameras).filter((c) => c.enabled).sort((a, b) => a.label.localeCompare(b.label));
+  const problems = active.flatMap((c) => {
+    const p = [];
+    if (c.state !== "recording") p.push(c.state);
+    if (c.battery_pct != null && c.battery_pct < 15) p.push(`battery ${c.battery_pct} %`);
+    if (c.storage_remaining_s != null && c.storage_remaining_s < 300) p.push(`storage ${formatStorage(c.storage_remaining_s)}`);
+    if (c.overheating) p.push("hot");
+    return p.length ? [`${c.label} ${p.join(", ")}`] : [];
+  });
+  return problems.length
+    ? { ok: false, text: problems.join(" · ") }
+    : { ok: true, text: `${active.length} camera${active.length === 1 ? "" : "s"} recording` };
 }

@@ -3,13 +3,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Operator UI of the capture daemon: device wall, arm/start/stop controls,
-// checklist, alerts and the control lease. See api.py for the protocol.
+// bookmarks, checklist, alerts and the control lease. See api.py for the protocol.
 
 import { html, render, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "./vendor/htm-preact-standalone.js";
-import { chosenSetup, formatDuration, formatStorage, initialState, offloadSummary, permissions, reduce } from "./store.js";
+import {
+  bookmarkOffset, cameraLine, chosenSetup, formatDuration, formatStorage, initialState, lastBookmark, offloadSummary,
+  permissions, pressBody, reduce, uuid4,
+} from "./store.js";
 
 const LEASE_REFRESH_MS = 10_000;
 const RECONNECT_MS = [500, 1000, 2000, 4000];
+const PRESS_RETRY_MS = 2000;
 
 // -- identity ----------------------------------------------------------------
 
@@ -49,6 +53,7 @@ const token = readToken();
 
 // -- server calls ------------------------------------------------------------
 
+// A request that got no HTTP response (connection down, response lost) throws an error without `status`.
 async function call(method, path, body) {
   const response = await fetch(`/api${path}`, {
     method,
@@ -169,6 +174,67 @@ function useRecordingTimer(phase) {
   return startedAt ? (now - startedAt) / 1000 : null;
 }
 
+// Sends the queued bookmark presses one at a time while connected. A press that got no answer stays
+// queued and is resent with the same id, which the daemon does not add twice; a press the daemon
+// refused is dropped with its reason shown.
+function usePressQueue(state, dispatch, setError) {
+  const sending = useRef(false);
+  const latest = useRef(state);
+  latest.current = state;
+  const flush = useCallback(async () => {
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      while (latest.current.connected && latest.current.queue.length) {
+        const press = latest.current.queue[0];
+        try {
+          const bookmark = await call("POST", "/bookmarks", pressBody(press, performance.now()));
+          dispatch({ type: "bookmark", bookmark });
+        } catch (e) {
+          if (e.status === undefined) {
+            setTimeout(flush, PRESS_RETRY_MS);
+            break;
+          }
+          setError(`Bookmark not saved: ${e.message}`);
+        }
+        dispatch({ type: "unqueue", id: press.id });
+        latest.current = { ...latest.current, queue: latest.current.queue.filter((p) => p.id !== press.id) };
+      }
+    } finally {
+      sending.current = false;
+    }
+  }, [dispatch, setError]);
+  useEffect(() => {
+    if (state.connected && state.queue.length) flush();
+  }, [state.connected, state.queue.length, flush]);
+}
+
+// After a reload between takes the daemon no longer names the last capture: remember it here.
+function useLastCaptureBookmarks(state, dispatch) {
+  const captureId = state.bookmarks.captureId;
+  useEffect(() => {
+    if (captureId) {
+      try {
+        localStorage.setItem("posetrak.lastCaptureId", captureId);
+      } catch {}
+    }
+  }, [captureId]);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current || !state.connected || state.captureId || captureId) return;
+    asked.current = true;
+    let last = null;
+    try {
+      last = localStorage.getItem("posetrak.lastCaptureId");
+    } catch {}
+    if (last) {
+      call("GET", `/bookmarks?capture_id=${encodeURIComponent(last)}`)
+        .then((list) => dispatch({ type: "bookmarks", captureId: last, list }))
+        .catch(() => {});
+    }
+  }, [state.connected, state.captureId, captureId, dispatch]);
+}
+
 // -- views -------------------------------------------------------------------
 
 const STATE_CLASS = { recording: "rec", ready: "ok", armed: "ok", fault: "bad", offline: "bad", stopped: "", stopping: "warn" };
@@ -272,6 +338,66 @@ function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onDeleteA
     </div>`;
 }
 
+// Time into the capture, or the time of day when the capture's start is not known.
+function bookmarkWhen(b, capture) {
+  const offset = bookmarkOffset(b, capture);
+  return offset == null ? new Date(b.pressed_utc).toLocaleTimeString() : formatDuration(offset);
+}
+
+const bookmarkLabel = (b, capture) =>
+  b.queued ? "Bookmark · waiting for the connection" : `${b.note || "Bookmark"} · ${bookmarkWhen(b, capture)}`;
+
+function CameraLine({ cameras }) {
+  const { ok, text } = cameraLine(cameras);
+  return html`<div class=${`camera-line ${ok ? "muted" : "bad"}`}>${text}</div>`;
+}
+
+// The recording screen's bookmark controls: one large button, the last bookmark with Note and Undo.
+// They sit above STOP; the buttons of a capture plan belong above them.
+function BookmarkBar({ state, canPress, onPress, onUndo, onNote }) {
+  const last = lastBookmark(state);
+  return html`
+    <button class="bookmark" disabled=${!canPress} onClick=${onPress}>BOOKMARK</button>
+    ${last &&
+    html`
+      <div class="last-bookmark">
+        <span>${bookmarkLabel(last, state.capture)}</span>
+        ${!last.queued && html`<button class="small" disabled=${!canPress} onClick=${() => onNote(last)}>Note</button>`}
+        <button class="small" disabled=${!canPress} onClick=${() => onUndo(last)}>Undo</button>
+      </div>`}`;
+}
+
+// Between takes: the last capture's bookmarks; tapping one edits its note.
+function BookmarkList({ state, canEdit, onNote }) {
+  const list = state.bookmarks.list.filter((b) => !b.deleted);
+  if (!list.length) return null;
+  return html`
+    <h2>Bookmarks</h2>
+    <div class="bookmark-list">
+      ${list.map(
+        (b) => html`
+          <button key=${b.id} class="small" disabled=${!canEdit} onClick=${() => onNote(b)}>
+            <span>${bookmarkWhen(b, state.capture)}</span>
+            <span class=${b.note ? "" : "muted"}>${b.note || "add a note"}</span>
+          </button>`,
+      )}
+    </div>`;
+}
+
+function NoteSheet({ bookmark, onSave, onClose }) {
+  const [text, setText] = useState(bookmark.note ?? "");
+  return html`
+    <div class="sheet" onClick=${onClose}>
+      <div onClick=${(e) => e.stopPropagation()}>
+        <strong>Note on the bookmark</strong>
+        <input type="text" class="note-input" value=${text} autofocus onInput=${(e) => setText(e.target.value)}
+          onKeyDown=${(e) => e.key === "Enter" && onSave(text)} />
+        <button class="primary" onClick=${() => onSave(text)}>Save</button>
+        <button onClick=${onClose}>Cancel</button>
+      </div>
+    </div>`;
+}
+
 function Alerts({ alerts }) {
   return alerts.map(
     (a) => html`
@@ -330,7 +456,10 @@ function App() {
   const [confirming, setConfirming] = useState(false);
   const [setup, setSetup] = useState(null);
   const [overrides, setOverrides] = useState({});
+  const [noteFor, setNoteFor] = useState(null);
   const elapsed = useRecordingTimer(state.phase);
+  usePressQueue(state, dispatch, setError);
+  useLastCaptureBookmarks(state, dispatch);
   useLeaseKeeper(perms.mine);
   useWakeLock(state.phase === "recording");
 
@@ -393,6 +522,20 @@ function App() {
   const onCopyNow = () => run(() => call("POST", "/capture/offload"));
   const onCancelCopy = () => run(() => call("POST", "/offload/cancel"));
   const onResumeCopy = (capture_id) => run(() => call("POST", "/offload/resume", { capture_id }));
+  // A press is queued first, so that it is kept with its monotonic time if the request cannot be made.
+  const pressBookmark = () => {
+    navigator.vibrate?.(40);
+    dispatch({ type: "press", press: { id: uuid4(), at: performance.now() } });
+  };
+  const undoBookmark = (b) =>
+    b.queued
+      ? dispatch({ type: "unqueue", id: b.id })
+      : run(async () => dispatch({ type: "bookmark", bookmark: await call("PATCH", `/bookmarks/${b.id}`, { deleted: true }) }));
+  const saveNote = (note) => {
+    const b = noteFor;
+    setNoteFor(null);
+    run(async () => dispatch({ type: "bookmark", bookmark: await call("PATCH", `/bookmarks/${b.id}`, { note }) }));
+  };
   const onTick = (id, done) => run(() => call("POST", `/checklist/${encodeURIComponent(id)}`, { done }));
 
   const chosen = chosenSetup(state, setup);
@@ -413,8 +556,10 @@ function App() {
 
     <div class=${`phase ${state.phase}`}>${state.phase}</div>
     ${elapsed != null && html`<div class="timer">${formatDuration(elapsed)}</div>`}
+    ${recording && html`<${CameraLine} cameras=${state.cameras} />`}
 
     <div class="controls">
+      ${recording && html`<${BookmarkBar} state=${state} canPress=${perms.mine} onPress=${pressBookmark} onUndo=${undoBookmark} onNote=${setNoteFor} />`}
       ${perms.canStart
         ? html`<button class="go" disabled=${busy} onClick=${() => setConfirming(true)}>START ${perms.enabledCount} cameras</button>`
         : recording
@@ -432,6 +577,8 @@ function App() {
       </label>`}
 
     <${CaptureInfo} capture=${state.capture} info=${info} setInfo=${setInfo} canEdit=${perms.mine} onSave=${saveInfo} />
+
+    ${!recording && html`<${BookmarkList} state=${state} canEdit=${perms.mine} onNote=${setNoteFor} />`}
 
     <${Report} report=${state.report} />
     <${Checklist} items=${state.checklist} canControl=${perms.mine} onTick=${onTick} />
@@ -454,6 +601,7 @@ function App() {
     </div>
     ${!cameras.length && html`<p class="muted">No cameras configured.</p>`}
 
+    ${noteFor && html`<${NoteSheet} bookmark=${noteFor} onSave=${saveNote} onClose=${() => setNoteFor(null)} />`}
     ${confirming &&
     html`
       <div class="sheet" onClick=${() => setConfirming(false)}>

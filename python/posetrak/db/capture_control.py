@@ -16,6 +16,10 @@ docs/roadmap/features/camera-control/camera-control-design.md §4):
     stop commands were sent, executed and confirmed, and how trustworthy the
     confirmation is.
 
+``capture_bookmarks``
+    Session table of points in a capture's time marked while recording,
+    with an optional note; undone ones stay as tombstones.
+
 All timestamps are ISO-8601 UTC strings on the controller clock.
 """
 
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 import datetime
 import sqlite3
+import uuid
 from dataclasses import dataclass
 from typing import Final
 
@@ -271,3 +276,142 @@ def get_capture_events(conn: sqlite3.Connection, capture_id: str) -> list[Captur
         (capture_id,),
     ).fetchall()
     return [CaptureEvent(*tuple(r)) for r in rows]
+
+
+#: Columns of a ``capture_bookmarks`` row as functions here return them and ``capture.json`` lists them.
+BOOKMARK_COLUMNS: Final[tuple[str, ...]] = (
+    "id", "capture_id", "source", "pressed_utc", "pressed_ago_ms", "note", "created_by", "created_at",
+    "updated_at", "deleted",
+)
+
+
+def add_bookmark(
+    conn: sqlite3.Connection,
+    capture_id: str,
+    pressed_utc: str,
+    *,
+    pressed_ago_ms: int = 0,
+    note: str | None = None,
+    created_by: str | None = None,
+    now: str | None = None,
+) -> dict[str, object]:
+    """Add a bookmark stamped on the capture daemon's clock.
+
+    Args:
+        conn: The session database.
+        capture_id: ``captures.id``.
+        pressed_utc: When it was pressed, ISO 8601 UTC on the daemon's clock.
+        pressed_ago_ms: How long before the daemon received it the press happened.
+        note: Free text, or None.
+        created_by: Who made it (``web:<client label>``, ``cli``), or None.
+        now: The time the row is made; None for the current time.
+
+    Returns:
+        The new row, keyed by :data:`BOOKMARK_COLUMNS`.
+    """
+    now = now or utc_now_iso()
+    row = {
+        "id": str(uuid.uuid4()), "capture_id": capture_id, "source": "daemon", "pressed_utc": pressed_utc,
+        "pressed_ago_ms": int(pressed_ago_ms), "note": note or None, "created_by": created_by,
+        "created_at": now, "updated_at": now, "deleted": 0,
+    }
+    with conn:
+        conn.execute(
+            f"INSERT INTO capture_bookmarks ({', '.join(BOOKMARK_COLUMNS)}) "
+            f"VALUES ({', '.join('?' * len(BOOKMARK_COLUMNS))})",
+            [row[c] for c in BOOKMARK_COLUMNS],
+        )
+    return row
+
+
+def get_bookmark(conn: sqlite3.Connection, bookmark_id: str) -> dict[str, object] | None:
+    """The bookmark *bookmark_id*, keyed by :data:`BOOKMARK_COLUMNS`; None if there is none."""
+    row = conn.execute(
+        f"SELECT {', '.join(BOOKMARK_COLUMNS)} FROM capture_bookmarks WHERE id = ?", (bookmark_id,)
+    ).fetchone()
+    return None if row is None else dict(zip(BOOKMARK_COLUMNS, tuple(row)))
+
+
+def update_bookmark(
+    conn: sqlite3.Connection,
+    bookmark_id: str,
+    *,
+    note: str | None = None,
+    delete: bool = False,
+    now: str | None = None,
+) -> dict[str, object]:
+    """Change the note of a bookmark, or undo it.
+
+    Undoing keeps the row as a tombstone (``deleted = 1``); it cannot be reversed.
+
+    Args:
+        conn: The session database.
+        bookmark_id: ``capture_bookmarks.id``.
+        note: The new note; "" clears it; None leaves it.
+        delete: Undo the bookmark.
+        now: The time of the change; None for the current time.
+
+    Returns:
+        The changed row.
+
+    Raises:
+        KeyError: If there is no such bookmark.
+    """
+    with conn:
+        changed = conn.execute(
+            "UPDATE capture_bookmarks SET note = CASE WHEN ? IS NULL THEN note ELSE NULLIF(?, '') END, "
+            "deleted = MAX(deleted, ?), updated_at = ? WHERE id = ?",
+            (note, note, int(delete), now or utc_now_iso(), bookmark_id),
+        ).rowcount
+    if not changed:
+        raise KeyError(bookmark_id)
+    return get_bookmark(conn, bookmark_id)  # type: ignore[return-value]
+
+
+def list_bookmarks(conn: sqlite3.Connection, capture_id: str) -> list[dict[str, object]]:
+    """The bookmarks of a capture, tombstones included, in the order they were pressed."""
+    rows = conn.execute(
+        f"SELECT {', '.join(BOOKMARK_COLUMNS)} FROM capture_bookmarks WHERE capture_id = ? "
+        "ORDER BY pressed_utc, created_at, id",
+        (capture_id,),
+    ).fetchall()
+    return [dict(zip(BOOKMARK_COLUMNS, tuple(r))) for r in rows]
+
+
+def merge_bookmarks(conn: sqlite3.Connection, capture_id: str, bookmarks: list[dict[str, object]]) -> tuple[int, int]:
+    """Merge bookmarks from another copy of a capture into it, by id; the caller commits.
+
+    A bookmark with a new id is added. Of one already here, a tombstone deletes the local copy, a
+    deleted local copy stays deleted, and a note fills only an empty local note.
+
+    Args:
+        conn: The session database.
+        capture_id: ``captures.id`` the bookmarks belong to here.
+        bookmarks: Rows keyed by :data:`BOOKMARK_COLUMNS` (``capture_id`` is ignored).
+
+    Returns:
+        (bookmarks added, bookmarks changed).
+    """
+    added = changed = 0
+    for b in bookmarks:
+        here = get_bookmark(conn, str(b["id"]))
+        if here is None:
+            row = {c: b.get(c) for c in BOOKMARK_COLUMNS} | {"capture_id": capture_id}
+            row["pressed_ago_ms"] = row["pressed_ago_ms"] or 0
+            row["deleted"] = int(bool(row["deleted"]))
+            conn.execute(
+                f"INSERT INTO capture_bookmarks ({', '.join(BOOKMARK_COLUMNS)}) "
+                f"VALUES ({', '.join('?' * len(BOOKMARK_COLUMNS))})",
+                [row[c] for c in BOOKMARK_COLUMNS],
+            )
+            added += 1
+            continue
+        deleted = int(bool(here["deleted"]) or bool(b.get("deleted")))
+        note = here["note"] or b.get("note") or None
+        if (deleted, note) != (here["deleted"], here["note"]):
+            conn.execute(
+                "UPDATE capture_bookmarks SET deleted = ?, note = ?, updated_at = MAX(updated_at, ?) WHERE id = ?",
+                (deleted, note, b.get("updated_at") or here["updated_at"], here["id"]),
+            )
+            changed += 1
+    return added, changed

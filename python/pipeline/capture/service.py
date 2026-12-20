@@ -18,6 +18,7 @@ that thread only.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import enum
 import json
 import logging
@@ -40,8 +41,17 @@ from pipeline.capture.devices import (
 from pipeline.capture.events import EventBus
 from pipeline.capture.modes import ModeChoice, ModePlanner
 from pipeline.capture.offload_flow import CaptureOffloader, OffloadTarget
-from posetrak.db.capture_control import CaptureEvent, upsert_capture_event, utc_now_iso
-from posetrak.db.db import create_capture
+from pipeline.capture import offload_manifest
+from posetrak.db import capture_json
+from posetrak.db.capture_control import (
+    CaptureEvent,
+    add_bookmark,
+    list_bookmarks,
+    update_bookmark,
+    upsert_capture_event,
+    utc_now_iso,
+)
+from posetrak.db.db import DEFAULT_REGISTRY_PATH, create_capture
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +71,12 @@ class CapturePhase(enum.StrEnum):
 
 #: prefix of the checklist items that ask the operator to set a camera by hand
 _MODE_ITEM = "mode:"
+
+
+def _parse_ts(text: str) -> datetime.datetime:
+    """An ISO 8601 time of the daemon's clock as an aware datetime (UTC when it states no zone)."""
+    value = datetime.datetime.fromisoformat(text)
+    return value if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)
 
 
 class CaptureStateError(RuntimeError):
@@ -228,8 +244,12 @@ class CaptureController:
         self._clock = clock
         self.phase = CapturePhase.IDLE
         self.capture_id: str | None = None
+        #: (start sent, stop confirmed) of the current capture on the daemon's clock; bookmarks fall inside it
+        self._recording_window: tuple[datetime.datetime, datetime.datetime | None] | None = None
         self._busy = False
         self._alerts: dict[tuple[str | None, str], Alert] = {}
+        #: registry the capture folder's camera snapshot is read from; None for simulated cameras
+        self._snapshot_registry = None if offload_registrar else (registry_path or DEFAULT_REGISTRY_PATH)
         from pipeline.capture.wand_ingestion import WandIngestion
 
         database = next(
@@ -262,6 +282,7 @@ class CaptureController:
             delete_after=delete_after_offload and offload_dir is not None,
             registrar=offload_registrar,
             on_finalized=self._wand.enqueue if self._wand else None,
+            on_copied=self._mirror,
             on_alert=lambda camera, kind, message, active: self._toggle_alert(camera, kind, active, message),
         )
 
@@ -343,6 +364,7 @@ class CaptureController:
         cam.overridden = True
         self._set_state(cam, DeviceState.RECORDING if recording else DeviceState.STOPPED)
         self._write_event(cam, status="operator_override", confidence="manual", notes="operator override")
+        self._mirror()
         self._clear_alert(label, "start_failed")
 
     # -- commands ----------------------------------------------------------
@@ -427,6 +449,7 @@ class CaptureController:
             )
             self.bus.publish("capture_info", **(self.capture_info() or {}))
             now = self._clock()
+            self._recording_window = (_parse_ts(now), None)
             for cam in enabled:
                 cam.in_capture = cam in participants
                 # Pessimistic until the outcome is known: a crash leaves 'failed'.
@@ -436,6 +459,7 @@ class CaptureController:
                     notes="start pending" if cam.in_capture else "not armed, left out of capture",
                     start_cmd_ts=now if cam.in_capture else None,
                 )
+            self._mirror()
             outcomes = dict(
                 await asyncio.gather(*(self._command(c, "start") for c in participants))
             )
@@ -455,6 +479,7 @@ class CaptureController:
                 else:
                     self._set_state(cam, DeviceState.FAULT, out.error)
                     self._raise_alert(cam.label, "start_failed", f"start failed: {out.error}")
+            self._mirror()
             started = any(o.ok for o in outcomes.values())
             self._set_phase(CapturePhase.RECORDING if started else CapturePhase.IDLE)
             return CaptureReport(self.capture_id, outcomes)
@@ -489,6 +514,9 @@ class CaptureController:
             for cam in self._cameras.values():
                 if cam.overridden and cam.state == DeviceState.RECORDING:
                     self._set_state(cam, DeviceState.STOPPED)
+            if self._recording_window is not None:
+                self._recording_window = (self._recording_window[0], _parse_ts(self._clock()))
+            self._mirror()
             self._set_phase(CapturePhase.STOPPED)
             # a camera whose stop is not confirmed keeps its link, so that the stop can be repeated
             await asyncio.gather(*(self._sleep(c) for c in participants if c.state == DeviceState.STOPPED))
@@ -535,6 +563,101 @@ class CaptureController:
                 "UPDATE captures SET label = ?, notes = ? WHERE id = ?", (label.strip(), notes.strip(), self.capture_id)
             )
         self.bus.publish("capture_info", **(self.capture_info() or {}))
+        self._mirror()
+
+    # -- bookmarks -----------------------------------------------------------
+
+    def add_bookmark(
+        self, *, pressed_ago_ms: int = 0, note: str | None = None, created_by: str | None = None
+    ) -> dict[str, Any]:
+        """Bookmark the current capture at the moment of a press.
+
+        The press is stamped on the daemon's clock: now minus *pressed_ago_ms*, which a client sets for
+        a press it had to queue. No client clock is used. A queued press that arrives after the stop
+        still counts when it was pressed while recording.
+
+        Args:
+            pressed_ago_ms: How long before now the press happened, milliseconds.
+            note: Free text, or None.
+            created_by: Who made it (``web:<client label>``), or None.
+
+        Returns:
+            The bookmark, as :func:`posetrak.db.capture_control.list_bookmarks` lists it.
+
+        Raises:
+            CaptureStateError: If the press did not happen while the current capture was recording.
+            ValueError: If *pressed_ago_ms* is negative.
+        """
+        if pressed_ago_ms < 0:
+            raise ValueError("pressed_ago_ms must not be negative")
+        now = self._clock()
+        pressed = _parse_ts(now) - datetime.timedelta(milliseconds=pressed_ago_ms)
+        window = self._recording_window
+        recording = window is not None and pressed >= window[0] and (
+            self.phase in (CapturePhase.RECORDING, CapturePhase.STOPPING) if window[1] is None else pressed <= window[1]
+        )
+        if not recording or self.capture_id is None:
+            raise CaptureStateError("bookmarks are made while recording")
+        bookmark = add_bookmark(
+            self._session, self.capture_id, pressed.isoformat(timespec="milliseconds"),
+            pressed_ago_ms=pressed_ago_ms, note=note, created_by=created_by, now=now,
+        )
+        self.bus.publish("bookmark", **bookmark)
+        self._mirror()
+        return bookmark
+
+    def update_bookmark(self, bookmark_id: str, *, note: str | None = None, delete: bool = False) -> dict[str, Any]:
+        """Change a bookmark's note ("" clears it), or undo it; an undone bookmark stays undone.
+
+        Raises:
+            KeyError: If there is no such bookmark.
+        """
+        bookmark = update_bookmark(self._session, bookmark_id, note=note, delete=delete, now=self._clock())
+        self.bus.publish("bookmark", **bookmark)
+        self._mirror(str(bookmark["capture_id"]))
+        return bookmark
+
+    def bookmarks(self, capture_id: str | None = None) -> list[dict[str, Any]]:
+        """The bookmarks of a capture (the current one by default), undone ones included."""
+        capture_id = capture_id or self.capture_id
+        return list_bookmarks(self._session, capture_id) if capture_id else []
+
+    def capture_folder(self, capture_id: str | None = None) -> Path | None:
+        """The folder a capture's videos are copied to; None when copying is not configured.
+
+        Args:
+            capture_id: ``captures.id``; None for the current capture.
+        """
+        capture_id = capture_id or self.capture_id
+        destination = self._offloader.destination
+        if destination is None or capture_id is None:
+            return None
+        row = self._session.execute("SELECT capture_number FROM captures WHERE id = ?", (capture_id,)).fetchone()
+        return offload_manifest.capture_dir(destination, row[0]) if row else None
+
+    def _mirror(self, capture_id: str | None = None) -> None:
+        """Rewrite the ``capture.json`` of a capture's folder from the session.
+
+        A failure is logged and never stops the capture: the session holds the same data.
+
+        Args:
+            capture_id: ``captures.id``; None for the current capture.
+        """
+        capture_id = capture_id or self.capture_id
+        folder = self.capture_folder(capture_id)
+        if folder is None:
+            return
+        registry = None
+        try:
+            path = self._snapshot_registry
+            if path is not None and Path(path).is_file():
+                registry = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+            capture_json.write(folder, capture_json.build(self._session, capture_id, folder, registry))
+        except (OSError, ValueError, sqlite3.Error):
+            logger.exception("could not write %s of capture %s", capture_json.FILE_NAME, capture_id)
+        finally:
+            if registry is not None:
+                registry.close()
 
     def resume_offload(self, capture_id: str) -> None:
         """Copy the files that an earlier capture is missing.
@@ -608,6 +731,7 @@ class CaptureController:
             "phase": str(self.phase),
             "capture_id": self.capture_id,
             "capture": self.capture_info(),
+            "bookmarks": self.bookmarks(),
             "cameras": {c.label: self._camera_view(c) for c in self._cameras.values()},
             "checklist": self._checklist_view(),
             "alerts": [vars(a) for a in self._alerts.values()],

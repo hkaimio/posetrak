@@ -101,6 +101,11 @@ class CaptureOffloader:
         ``(camera label or None, kind, message, active)`` raises or clears an operator alert.
     registrar:
         Replaces :func:`pipeline.capture.register.register_video`, for simulated cameras.
+    on_finalized:
+        ``(capture id, camera instance id -> mode id, finalized=)`` after a copy has ended.
+    on_copied:
+        Called with the capture id after every copy, whatever its outcome, once its videos are
+        registered.
     """
 
     def __init__(
@@ -117,6 +122,7 @@ class CaptureOffloader:
         on_alert: Callable[[str | None, str, str, bool], None] | None = None,
         registrar: Callable[..., Any] | None = None,
         on_finalized: Callable[..., Any] | None = None,
+        on_copied: Callable[[str], None] | None = None,
     ) -> None:
         self._session = session
         self._session_id = session_id
@@ -129,6 +135,7 @@ class CaptureOffloader:
         self._on_alert = on_alert or (lambda *args: None)
         self._registrar = registrar
         self._on_finalized = on_finalized
+        self._on_copied = on_copied
         self._baseline: dict[str, set[str] | None] = {}
         self._progress: dict[str, _Progress] = {}
         self._task: asyncio.Task[None] | None = None
@@ -293,6 +300,8 @@ class CaptureOffloader:
                 registry.close()
             self.refresh_incomplete()
             self._running = False
+            if self._on_copied is not None:
+                self._on_copied(capture_id)
             self._publish()
 
     def _finalized(self, capture_id: str, root: Path, targets: list[OffloadTarget]) -> None:

@@ -13,6 +13,9 @@
 ``POST /api/cameras/{label}/override``   record a by-hand start/stop
 ``POST /api/cameras/{label}/enabled``    include or exclude a camera
 ``POST /api/cameras/{label}/manual``     fall back to manual operation
+``POST /api/bookmarks``                  bookmark the recording capture now (or ``pressed_ago_ms`` ago)
+``PATCH /api/bookmarks/{id}``            change a bookmark's note, or undo it
+``GET /api/bookmarks``                   the bookmarks of the current (or ``capture_id``) capture
 
 Every ``/api`` request carries the access token, as ``Authorization: Bearer
 <token>`` or a ``token`` query parameter (browsers cannot set headers on a
@@ -36,7 +39,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pipeline.capture.lease import DEFAULT_TIMEOUT_S, ControlLease
 from pipeline.capture.modes import ModeError
@@ -101,6 +104,19 @@ class OverrideRequest(BaseModel):
 
 class EnabledRequest(BaseModel):
     enabled: bool
+
+
+class BookmarkRequest(BaseModel):
+    #: how long before the request the press happened, for a press the client had to queue
+    pressed_ago_ms: int = Field(0, ge=0)
+    note: str | None = None
+
+
+class BookmarkChange(BaseModel):
+    #: new note; "" clears it; None leaves it
+    note: str | None = None
+    #: undo the bookmark (it cannot be redone)
+    deleted: bool = False
 
 
 def _arm_report(report: ArmReport) -> dict[str, Any]:
@@ -205,6 +221,10 @@ def create_app(
             controller_of(request).bus.publish("lease", **_lease_dict(lease))
         return _lease_dict(lease)
 
+    @api.get("/bookmarks")
+    async def bookmarks(request: Request, capture_id: str | None = None) -> list[dict[str, Any]]:
+        return controller_of(request).bookmarks(capture_id)
+
     commands = APIRouter(dependencies=[Depends(lease_holder)])
 
     def _guard(fn):
@@ -308,6 +328,19 @@ def create_app(
     async def manual(label: str, request: Request) -> dict[str, Any]:
         await controller_of(request).fallback_to_manual(label)
         return {"label": label, "manual": True}
+
+    @commands.post("/bookmarks")
+    @_guard
+    async def add_bookmark(body: BookmarkRequest, request: Request) -> dict[str, Any]:
+        label = request.app.state.lease.info().label
+        return controller_of(request).add_bookmark(
+            pressed_ago_ms=body.pressed_ago_ms, note=body.note, created_by=f"web:{label}" if label else "web"
+        )
+
+    @commands.patch("/bookmarks/{bookmark_id}")
+    @_guard
+    async def change_bookmark(bookmark_id: str, body: BookmarkChange, request: Request) -> dict[str, Any]:
+        return controller_of(request).update_bookmark(bookmark_id, note=body.note, delete=body.deleted)
 
     api.include_router(commands)
     app.include_router(api)

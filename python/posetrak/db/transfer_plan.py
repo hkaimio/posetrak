@@ -105,6 +105,7 @@ CHILDREN = (
     ("capture_subjects", "capture_id", "captures", "id"),
     ("capture_segmentation_hints", "capture_id", "captures", "id"),
     ("capture_events", "capture_id", "captures", "id"),
+    ("capture_bookmarks", "capture_id", "captures", "id"),
     ("tracker_config_stages", "tracker_config_id", "tracker_configs", "id"),
     ("sync_map_policies", "sync_config_id", "sync_configs", "id"),
     ("sync_map_videos", "sync_config_id", "sync_configs", "id"),

@@ -297,3 +297,26 @@ def test_arm_takes_a_setup_and_mode_overrides(tmp_path: Path) -> None:
         assert driver.armed_with == {"resolution": "1080"}
         assert client.post("/api/capture/arm", headers=A).json()["ready"]  # no body at all
         assert driver.armed_with == {"resolution": "4K"}
+
+
+def test_bookmarks_over_http(client: TestClient) -> None:
+    assert client.post("/api/bookmarks", json={}, headers=A).status_code == 409  # no lease
+    lease(client, A, label="phone")
+    r = client.post("/api/bookmarks", json={}, headers=A)
+    assert r.status_code == 409 and "while recording" in r.json()["detail"]["error"]
+    client.post("/api/capture/arm", headers=A)
+    client.post("/api/capture/start", json={"label": "take 1"}, headers=A)
+    with client.websocket_connect(f"/api/events?token={TOKEN}") as ws:
+        ws.receive_json()  # snapshot
+        time.sleep(0.3)  # a press 200 ms ago must fall after the start
+        mark = client.post("/api/bookmarks", json={"pressed_ago_ms": 200}, headers=A).json()
+        assert (mark["pressed_ago_ms"], mark["created_by"], mark["deleted"]) == (200, "web:phone", 0)
+        event = ws.receive_json()
+        assert event["kind"] == "bookmark" and event["data"]["id"] == mark["id"]
+    assert client.post("/api/bookmarks", json={"pressed_ago_ms": -1}, headers=A).status_code == 422
+    assert client.patch(f"/api/bookmarks/{mark['id']}", json={"note": "clap"}, headers=A).json()["note"] == "clap"
+    assert client.patch(f"/api/bookmarks/{mark['id']}", json={"deleted": True}, headers=A).json()["deleted"] == 1
+    assert client.patch("/api/bookmarks/nope", json={"note": "x"}, headers=A).status_code == 404
+    listed = client.get("/api/bookmarks", headers={"Authorization": A["Authorization"]}).json()
+    assert [(b["id"], b["note"], b["deleted"]) for b in listed] == [(mark["id"], "clap", 1)]
+    assert client.get("/api/state", headers=A).json()["bookmarks"] == listed

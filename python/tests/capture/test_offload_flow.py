@@ -168,7 +168,7 @@ def test_nothing_is_copied_unless_asked_to(make) -> None:
 
     async def go():
         await rig.take()
-        assert rig.ctl.snapshot()["offload"]["cameras"] == {} and not rig.videos.exists()
+        assert rig.ctl.snapshot()["offload"]["cameras"] == {} and not list(rig.videos.rglob("*.MP4"))
         rig.ctl.offload_now()
         await rig.ctl._offloader.wait()
 

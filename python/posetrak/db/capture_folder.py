@@ -264,7 +264,8 @@ def _mode(ctx: DBContext, instance_id: str, label: str, wanted: str | None,
 
 
 def register_videos(ctx: DBContext, planned: list[PlannedVideo], *, label: str = "",
-                    capture_number: int | None = None) -> tuple[str, list[str]]:
+                    capture_number: int | None = None, capture_id: str | None = None,
+                    existing: bool = False, ids: dict[Path, str] | None = None) -> tuple[str, list[str]]:
     """Write a capture and its videos as the setup wizard does; the caller commits.
 
     Args:
@@ -272,18 +273,23 @@ def register_videos(ctx: DBContext, planned: list[PlannedVideo], *, label: str =
         planned: From :func:`plan_videos`.
         label: The capture's label.
         capture_number: Its number; None for the next free one.
+        capture_id: The capture's id to keep; None makes a new one.
+        existing: Add the videos to the existing capture *capture_id* instead of creating it.
+        ids: Video file -> the capture_videos.id to keep; a file not in it gets a new id.
 
     Returns:
         (captures.id, capture_videos.id per planned video).
     """
-    capture_id = ctx.create_shot(label=label, capture_number=capture_number)
+    if not existing:
+        capture_id = ctx.create_shot(label=label, capture_number=capture_number, shot_id=capture_id)
+    ids = ids or {}
     video_ids = []
     for p in planned:
         ctx.upsert_camera_records(p.instance_id, p.mode_id, p.intrinsics_id)
         ctx.upsert_session_camera(p.instance_id)
         video_ids.append(ctx.create_shot_video(
             capture_id, p.instance_id, p.path.as_posix(), p.fps, max(p.frame_count, 1),
-            p.width, p.height, p.mode_id, p.intrinsics_id, sha256=p.sha256))
+            p.width, p.height, p.mode_id, p.intrinsics_id, sha256=p.sha256, video_id=ids.get(p.path)))
     return capture_id, video_ids
 
 

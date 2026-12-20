@@ -85,6 +85,21 @@ def test_reuse_skips_the_scan_and_changes_nothing(moving, tmp_path, options, ran
     assert markers.entries() == plain_markers.entries()
 
 
+def test_reuse_keeps_the_scan_poses_of_a_static_target(moving, tmp_path):
+    from posetrak.analysis.reusable_wand import decoder_reads_static
+    if not decoder_reads_static():
+        pytest.skip("the installed sync-device decoder predates static targets")
+    path, video, target = moving
+    static = (path, video, dict(target, static=True))
+    plain, *_ = analyze(static, ranges=SHORT)
+    analyze(static, tmp_path, ranges=SHORT)
+    reused, metrics, _, said = analyze(static, tmp_path, ranges=SHORT)
+    assert said == [REUSED] and metrics["passes"] == 1
+    assert all("pose" in row for row in plain.result["scan"])
+    assert any(row["pose"] is not None for row in plain.result["scan"])
+    assert_same(plain, reused)
+
+
 def test_range_refinement_reuses_the_whole_video_scan(moving, tmp_path):
     ranges = [dict(pts_segment=0, first_frame=120, end_frame=480)]
     analyze(moving, tmp_path)

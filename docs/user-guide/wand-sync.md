@@ -116,6 +116,11 @@ the picture height by 0.06 to 0.12 ms.
   example two such boards facing different ways.
 - Lock the shutter (1/240 s, for example), or dim the LEDs, so that they do not saturate.
 
+A beacon is surveyed in one of two ways. The **still survey** below uses the capture itself, but needs
+at least two fixed cameras that see each bank at the same time. The **walkaround survey** further
+below needs only one camera, walked around the beacon in a separate short video; use it when fewer
+cameras face the beacon.
+
 **Record a still moment.** At the start of each take, or in one take of the session, lay the
 unlit T-wand (or another marker body whose geometry Posetrak knows) where every camera sees some of
 its tags, together with the beacon, and keep it still for a second or two. Nothing else needs to be
@@ -146,6 +151,60 @@ left free, which should match the size you gave. It refuses, and writes nothing,
 are found by fewer than two cameras or reproject further than a quarter of the LED spacing in some
 camera: the decoder follows each LED within 0.35 of a spacing of where the target puts it. Survey
 only the banks the cameras see, or record another still moment.
+
+**Or walk around it with one camera.** Without a capture to survey from, or with only one camera
+per face, record a separate video:
+
+- Put the beacon in its all-on mode (every LED lit, not blinking) where it will stand for the
+  session. Survey again if it is moved.
+- Use one camera in a mode whose intrinsics are calibrated (`posetrak calib list`), with
+  stabilization and lens correction off. Lock a short shutter, 1/240 s or shorter, so that the LEDs
+  do not bloom into one line and the tags stay sharp while you move.
+- Walk slowly around the beacon at 1 to 2 m, holding the camera at the beacon's height and
+  keeping the whole face, tag and LED row, in the picture. Cover each face from at least 40° to
+  either side of straight on. A lap of 30 s or more is right, the view turning no faster than about 40° a second;
+  at that pace neither motion blur nor the camera's rolling shutter shows in the result. At
+  120 frames/s and the default `--stride 5` a lap gives several hundred frames, far more than the
+  eight a bank needs.
+- Faces back to back are never seen together, so place two or more extra ArUco tags of the same
+  dictionary nearby (on the floor or a stand, still for the whole video) that the camera sees
+  together with each face's tag, and name them with `--anchor-markers`. A beacon whose faces the
+  camera sees together needs none.
+- Each LED row must lie nearer to its own tag than to any other tag in view, as for the still
+  survey.
+
+```sh
+posetrak wand beacon walkaround --database session.db --video walk.mp4 --intrinsics CALIBRATION \
+    --bank 1=70 --bank 2=71 --tag-size 0.14 --anchor-markers 90,91
+```
+
+- `--bank`, `--tag-size`, `--reverse`, `--id` and `--output` are as for the still survey.
+- `--anchor-markers ID[:SIZE],...`: the extra tags, with their side in metres if it differs from
+  `--tag-size`.
+- `--intrinsics`: the camera's intrinsics calibration in the mode that filmed the video, from the
+  session or the registry. The video must be the size it was calibrated for.
+- `--stride`, `--first-frame`, `--last-frame`: which frames are used; `--max-blur-px` skips frames
+  whose tag edges are blurred wider than that (default 4 pixels; about 3 when sharp in 4K).
+
+The command fits the camera position of every sharp frame and the tags' positions together, in the
+frame of the tag of the lowest bank number, and triangulates every LED over the frames that found
+its bank. It stores the same kind of target as the still survey, which analyses use the same way.
+The report gives the frames sampled, used, blurred and without tags, the corner fit of each tag,
+and per bank: the frames that found its LEDs and those in which they agree, the angle the views
+span and how many distinct directions they come from, the LED reprojection rms, the worst error
+as a share of the LED spacing, the share of frames the least consistent LED agrees in, and the
+spacing, length and straightness of the row. A bank is refused, and nothing is written, when:
+
+- *tag … is not linked to tag …*: no frame sees it together with the first bank's tag or an
+  anchor that leads there. Add anchors and walk again.
+- *LEDs found in … frame(s)* or *LEDs agree in … frame(s)*: the row was not found beside its tag:
+  the beacon is not in all-on mode, the LEDs are clipped out of the picture, the frames are blurred
+  (walk slower, shorten the exposure), or the bank is bound to the wrong tag.
+- *seen from … direction(s)*: the views do not spread over at least 15°; walk further round.
+- *LEDs lie … from tag …*: the row found is too far from its tag to be its bank; check `--bank`.
+- *an LED agrees in …* or *LED reprojection error …*: the frames disagree about the LEDs:
+  something moved during the video, a wrong tag size or intrinsics, or bright reflections next to
+  the row. Check the corner fit in the report, then record again.
 
 **Analyze.** Store the camera readouts (above) and start the analysis without a target. The command
 line prints which target it chose and why. **Create wand sync** shows the same reason above the

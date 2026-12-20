@@ -196,6 +196,62 @@ a marker body of known geometry, normally the unlit T-wand, rests in view for a 
   joined (dilated by 0.3 tag side, which bridges the gap between LEDs) and only the heaviest group,
   the strip, is fitted.
 
+**Walkaround survey** (`posetrak wand beacon walkaround`, `survey_walkaround` in the same module).
+The still survey needs two fixed cameras seeing each bank at once. With fewer cameras, one camera is
+walked around the beacon in a separate video with every LED lit (the beacon's all-on mode), the way
+the T-wand's own LED geometry was measured.
+
+- **Frames.** Every `--stride`-th frame (default 5). ArUco corners with sub-pixel refinement; a frame
+  is used when it shows a beacon tag or an anchor and its tags' edges are sharp: the edge width is
+  the tag's contrast (5th to 95th percentile) over its steepest gradient (99th percentile), taken
+  across columns and across rows apart with the flatter one counting, since motion blurs only edges
+  across the motion; the median over the frame's tags must be at most 4 px (2 for an ideal step; about 3 for sharp 4K action-camera frames).
+- **Camera track.** `solve_camera_track` (`posetrak/calibration/video_marker_body.py`, shared with
+  the one-camera marker body calibration): per-frame IPPE poses of each tag, the pairwise tag poses
+  chained from the reference over the maximum spanning tree of tags seen together, then one sparse
+  robust bundle adjustment (soft L1) of every tag pose and every frame's camera pose to the
+  undistorted corners, and a second fit without sightings that still fit worse than 3 px or three
+  times the median. Frames that see a single tag are posed too. The given tag size fixes the scale.
+  The reference is the tag of the lowest bank number, and the target is written in its frame (x
+  along the tag's top edge, y up, z out of the tag). Nothing downstream depends on the target's
+  frame: the decoder poses the target from the tags each camera sees, and the static hold keeps
+  LED pixels, not world positions. Anchors (`--anchor-markers`) are fitted like tags and left out of
+  the target; they link faces that no frame sees together, such as two faces back to back. A tag
+  that no chain links to the reference refuses its bank.
+- **LED centres.** The brightest colour channel, white top-hats with line kernels of 0.15 tag sides
+  in eight directions 22.5° apart, of which the smallest counts: it keeps what is brighter than its
+  surroundings in every direction, the LED spots, and removes bright areas (paper, walls, windows)
+  and thin bright edges, into which the kernel along them fits. A round kernel keeps such edges: on
+  the T-wand's all-on walkaround a lit plank edge beside the row outshone the LEDs and was taken for
+  the row in most frames. Every seen tag grown by half its side is blanked (its white margin is as
+  thin as an LED row), then `led_centres` as in the still survey, with every other seen tag or
+  anchor as a neighbour.
+- **Triangulation.** Each LED from all its frames with the camera poses fixed: linear start, soft-L1
+  fit, then plain fits on the sightings within 0.5 of that frame's image pitch (beyond that it is
+  not the LED). Then again only from the frames in which most of the bank's LEDs agreed, so a frame
+  whose row was something else drops out whole.
+- **Refusal.** Per bank: tag not linked; fewer than 8 agreeing frames; fewer than 3 viewing
+  directions 5° apart or a spread under 15°; the row's centre more than four tag sides from its tag
+  (a wrong binding); an LED agreeing in under half the frames; the 95th percentile of an LED's
+  agreeing errors over 0.25 pitch. The still survey's rule uses the worst camera, which with two to
+  four cameras is the same as all of them; over hundreds of frames the worst is set by the odd
+  frame, so the walkaround uses the 95th percentile. The report has the frames sampled, used,
+  blurred and without tags with the median edge width, the corner rms and frame count per tag, and
+  per bank the frames found and agreeing, spread and directions, LED rms, worst p95 over the pitch,
+  agreeing share of the worst LED, pitch, length and straightness.
+- **Motion.** A slow walk (about 0.3 m/s at 1-2 m) at 120 frames/s moves the image by a few pixels
+  per frame; with a short exposure the tags stay sharp. Rolling shutter displaces the LED row
+  against its tag by the image motion during the readout between their rows. On a 4K 120 frames/s
+  walkaround of the T-wand (one row, 74 agreeing frames, view turning 10-80°/s, median 18°/s), the
+  LED residual was 0.03 pitch median at every speed, with no trend (correlation 0.03-0.09), so
+  neither rolling shutter nor blur showed at that pace.
+- **Row next to its tag.** As in the still survey, a row is searched only nearer to its own tag than
+  to any other tag seen, which a beacon with each row beside its tag satisfies. On the T-wand the
+  rows run 0.43 m past neighbouring tags; in frames that see two tags the rule cuts a row and the
+  rest is filled with other bright spots, so its banks are refused except from frames that see one
+  tag. There, the row of tag 51 (bank 4) agreed with the wand's separately measured target within
+  1.4 mm median and 3.0 mm at worst (0.09 pitch), LED 0 at the same end.
+
 **Storage.** A surveyed target is a small JSON file in `<session stem>.wand-targets/` beside the
 session, next to `<stem>.wand-analyses/`, with its report as `<id>.survey-report.json`. Not a table:
 a target is a few kilobytes that only the session's own analyses read, an analysis copies the target

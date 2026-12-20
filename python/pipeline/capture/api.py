@@ -76,8 +76,18 @@ class AutoOffloadRequest(BaseModel):
     enabled: bool
 
 
+class ResumeOffloadRequest(BaseModel):
+    capture_id: str
+
+
+class CaptureInfoRequest(BaseModel):
+    label: str = ""
+    notes: str = ""
+
+
 class StartRequest(BaseModel):
     label: str | None = None
+    notes: str | None = None
     force: bool = False
 
 
@@ -220,12 +230,30 @@ def create_app(
     @commands.post("/capture/start")
     @_guard
     async def start(body: StartRequest, request: Request) -> dict[str, Any]:
-        return _capture_report(await controller_of(request).start_capture(body.label, force=body.force))
+        return _capture_report(await controller_of(request).start_capture(body.label, force=body.force, notes=body.notes))
+
+    @commands.post("/capture/info")
+    @_guard
+    async def capture_info(body: CaptureInfoRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).set_capture_info(body.label, body.notes)
+        return {"ok": True}
 
     @commands.post("/capture/offload")
     @_guard
     async def offload(request: Request) -> dict[str, Any]:
         controller_of(request).offload_now()
+        return {"ok": True}
+
+    @commands.post("/offload/delete-after")
+    @_guard
+    async def delete_after_offload(body: AutoOffloadRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).set_delete_after_offload(body.enabled)
+        return {"ok": True}
+
+    @commands.post("/offload/resume")
+    @_guard
+    async def resume_offload(body: ResumeOffloadRequest, request: Request) -> dict[str, Any]:
+        controller_of(request).resume_offload(body.capture_id)
         return {"ok": True}
 
     @commands.post("/offload/cancel")
@@ -272,7 +300,7 @@ def create_app(
     @commands.post("/cameras/{label}/enabled")
     @_guard
     async def enabled(label: str, body: EnabledRequest, request: Request) -> dict[str, Any]:
-        controller_of(request).set_enabled(label, body.enabled)
+        await controller_of(request).set_enabled(label, body.enabled)
         return {"label": label, "enabled": body.enabled}
 
     @commands.post("/cameras/{label}/manual")

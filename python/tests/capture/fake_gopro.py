@@ -83,6 +83,8 @@ class FakeGoPro:
         self.media: dict[str, tuple[bytes, int, dict]] = {}
         #: number of body bytes after which a download is cut off (once), to test resuming
         self.cut_download_at: int | None = None
+        #: the camera answers every delete command with HTTP 403 and keeps the file
+        self.refuse_delete = False
         #: "raw" or "encoded": the only spelling of the folder's slash media/info accepts (404 otherwise)
         self.media_info_only: str | None = None
         self.remaining_video_s = 20_000
@@ -206,6 +208,14 @@ class FakeGoPro:
                 folder, name = path.split("/", 1)
                 folders.setdefault(folder, []).append({"n": name, "cre": str(created), "mod": str(created), "s": str(len(content))})
             return self._reply(handler, 200, {"id": "1", "media": [{"d": d, "fs": fs} for d, fs in folders.items()]})
+        if url.path == "/gopro/media/delete/file":
+            if self.refuse_delete:
+                return self._reply(handler, 403, {"error": "refused"})
+            if "%2F" in handler.path.upper():  # like the camera, accept the folder's slash only as it is
+                return self._reply(handler, 400, {"error": "bad path"})
+            if self.media.pop(query.get("path", ""), None) is None:
+                return self._reply(handler, 400, {"error": "no such file"})
+            return self._reply(handler, 200, {})
         if url.path == "/gopro/media/info":
             spelling = "encoded" if "%2F" in handler.path.upper() else "raw"
             if self.media_info_only not in (None, spelling):

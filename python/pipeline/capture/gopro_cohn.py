@@ -38,7 +38,7 @@ import hashlib
 import logging
 import ssl
 from base64 import b64encode
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -71,8 +71,8 @@ from pipeline.capture.gopro_profile import (
     ST_REMAINING_VIDEO_S,
     SUPPORTED,
     ProfileError,
-    derive,
     label,
+    mode_settings,
     translate,
 )
 from pipeline.capture.network import route_warning
@@ -87,9 +87,16 @@ STATE_MAX_AGE_S = 3.0
 #: between attempts (grows with every attempt up to the maximum). A camera on a marginal WLAN
 #: link is unreachable for several seconds at a time; a copy only gives up when it gets no
 #: further for the whole window.
-TRANSIENT_WINDOW_S = 60.0
+TRANSIENT_WINDOW_S = 180.0
 TRANSIENT_PAUSE_S = 1.0
 TRANSIENT_PAUSE_MAX_S = 5.0
+
+
+#: A camera that cannot be reached is looked for at the other addresses of its network, at most this
+#: often. The addresses are probed this many at a time, and a probe gives up after the timeout.
+SEARCH_INTERVAL_S = 60.0
+SEARCH_CONCURRENCY = 48
+SEARCH_TIMEOUT_S = 2.0
 
 
 class NotProvisionedError(RuntimeError):
@@ -126,6 +133,12 @@ class CohnEndpoint:
             password=creds.password,
             certificate=creds.certificate,
         )
+
+    def at(self, host: str) -> CohnEndpoint:
+        """The same camera and credentials reached at another address."""
+        scheme, rest = self.base_url.split("://", 1)
+        port = rest.split("/", 1)[0].partition(":")[2]
+        return replace(self, base_url=f"{scheme}://{host}{':' + port if port else ''}")
 
     @property
     def host(self) -> str:
@@ -194,23 +207,7 @@ class GoProCohnDriver(CameraDriver):
         }
 
     def mode_settings(self, mode: ModeSpec) -> dict[str, Any]:
-        """Resolution and frame rate derived from the mode's size, with the mode's own settings on top.
-
-        The derived values are the base, so a mode only has to add what its size cannot
-        tell (the lens, the bit rate) and may state resolution or frame rate to override
-        the derivation. A size that maps to no Hero13 resolution is an error unless the
-        mode's settings state the resolution and frame rate themselves. Image stabilization
-        is off unless the mode asks for it: it makes the image geometry change from frame to
-        frame, which an intrinsic calibration of the mode cannot describe.
-        """
-        settings: dict[str, Any] = {"hypersmooth": "off"}
-        try:
-            settings.update(derive(mode.width_px, mode.height_px, mode.fps))
-        except ProfileError:
-            if not {"resolution", "fps"} <= mode.capture_settings.keys():
-                raise
-        settings.update(mode.capture_settings)
-        return settings
+        return mode_settings(mode)
 
     def __init__(
         self,
@@ -225,7 +222,7 @@ class GoProCohnDriver(CameraDriver):
         super().__init__(label)
         if not endpoints:
             raise NotProvisionedError(f"{label}: no COHN credentials; provision the camera first")
-        self._endpoints = endpoints
+        self._endpoints = list(endpoints)
         self._clients: list[httpx.AsyncClient] = []
         self._active = 0
         self._poll_interval = poll_interval_s
@@ -239,6 +236,7 @@ class GoProCohnDriver(CameraDriver):
         self._state_at = 0.0
         self._expected: dict[int, int] = {}
         self._route_warnings: list[str] = []
+        self._last_search = float("-inf")
 
     # -- link ----------------------------------------------------------------
 
@@ -286,6 +284,59 @@ class GoProCohnDriver(CameraDriver):
         if self._failures >= self._failures_before_down and self._status.link != LinkState.DOWN:
             logger.warning("%s: link lost: %r", self.label, last)
             self._set_status(DeviceStatus(state=DeviceState.OFFLINE, link=LinkState.DOWN))
+        loop = asyncio.get_running_loop()
+        if self._failures >= self._failures_before_down and loop.time() - self._last_search >= SEARCH_INTERVAL_S:
+            self._last_search = loop.time()
+            if await self._search_for_camera():
+                with contextlib.suppress(Exception):
+                    await self._refresh()
+
+    async def _search_for_camera(self) -> bool:
+        """Look for the camera at the other addresses of its networks; True when it was found.
+
+        A camera that has been given a new address by the router no longer answers at the one
+        it was provisioned with. Its credentials include a pinned certificate, so only that
+        camera completes a connection, and nothing is sent to any other device.
+        """
+        for index, endpoint in enumerate(self._endpoints):
+            parts = endpoint.host.split(".")
+            if len(parts) != 4 or not all(p.isdigit() for p in parts):
+                continue
+            found = await self._probe_network(endpoint, ".".join(parts[:3]))
+            if found is None:
+                continue
+            moved = endpoint.at(found)
+            logger.info("%s: found at %s on %s (it was at %s)", self.label, found, endpoint.network, endpoint.host)
+            async with self._lock:
+                old, self._endpoints[index] = self._clients[index], moved
+                self._clients[index] = moved.make_client()
+            await asyncio.gather(old.aclose(), return_exceptions=True)
+            return True
+        return False
+
+    async def _probe_network(self, endpoint: CohnEndpoint, prefix: str) -> str | None:
+        """The address on ``prefix.0/24`` where the camera of *endpoint* answers, if any."""
+        client = endpoint.make_client()
+        gate = asyncio.Semaphore(SEARCH_CONCURRENCY)
+
+        async def probe(host: str) -> str | None:
+            async with gate:
+                try:
+                    response = await client.get(
+                        f"{endpoint.at(host).base_url}/gopro/camera/state", timeout=SEARCH_TIMEOUT_S
+                    )
+                except httpx.HTTPError:
+                    return None
+                return host if response.status_code == 200 else None
+
+        try:
+            candidates = [f"{prefix}.{i}" for i in range(1, 255) if f"{prefix}.{i}" != endpoint.host]
+            for found in await asyncio.gather(*(probe(h) for h in candidates)):
+                if found:
+                    return found
+            return None
+        finally:
+            await client.aclose()
 
     async def _get(self, path: str, params: dict[str, Any] | None = None, *, index: int | None = None) -> httpx.Response:
         client = self._clients[self._active if index is None else index]
@@ -336,7 +387,11 @@ class GoProCohnDriver(CameraDriver):
                 storage_remaining_s=st.get(ST_REMAINING_VIDEO_S),
                 overheating=bool(st.get(ST_OVERHEATING)),
                 recording=bool(st.get(ST_ENCODING)),
-                detail={"network": self._endpoints[self._active].network, "flat_mode": st.get(ST_FLAT_MODE)},
+                detail={
+                    "network": self._endpoints[self._active].network,
+                    "host": self._endpoints[self._active].host,
+                    "flat_mode": st.get(ST_FLAT_MODE),
+                },
             )
         )
         return data
@@ -456,6 +511,23 @@ class GoProCohnDriver(CameraDriver):
                     )
                 )
         return files
+
+    supports_delete = True
+
+    async def delete(self, file: MediaFile) -> None:
+        # The folder's slash has to be written as it is; the camera answers 400 to the encoded form.
+        try:
+            await self._get(f"/gopro/media/delete/file?path={file.path}")
+            return
+        except httpx.HTTPError as exc:
+            error = exc
+        # The camera may have deleted the file although the answer did not arrive.
+        try:
+            if file.path not in {f.path for f in await self.list_media()}:
+                return
+        except OffloadError:
+            pass
+        raise OffloadError(f"{self.label}: could not delete {file.path} ({_describe(error)})") from error
 
     async def media_info(self, file: MediaFile) -> dict[str, Any]:
         # The documented form has the folder's slash as it is; fall back to the encoded one.

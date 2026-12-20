@@ -32,6 +32,11 @@ arm time, the WLANs the cameras may be on, and the cameras themselves::
     [[camera]]
     label = "gopro-13_01"             # camera_instances.label; how it is controlled
                                       # comes from the registry (`provision` links it)
+
+    [[camera]]
+    label = "insta_ace2_pro"
+    method = "insta360_ble"           # through a board acting as the camera's remote
+    serial_port = "COM5"
 """
 
 from __future__ import annotations
@@ -49,7 +54,7 @@ DEFAULT_CONFIG_DIR: Final[Path] = Path.home() / ".posetrak" / "capture"
 DEFAULT_PORT: Final[int] = 8765
 
 DISCOVERY_METHODS: Final[tuple[str, ...]] = ("dhcp_reservation", "mdns", "ble_reported")
-CAMERA_METHODS: Final[tuple[str, ...]] = ("gopro_cohn", "manual")
+CAMERA_METHODS: Final[tuple[str, ...]] = ("gopro_cohn", "gopro_ble", "insta360_ble", "manual")
 
 
 class ConfigError(ValueError):
@@ -72,6 +77,8 @@ class DaemonConfig:
     offload_dir: Path | None = None
     #: copy the recordings automatically when a capture has stopped
     auto_offload: bool = False
+    #: delete a recording from the camera once its copy has been checked and registered
+    delete_after_offload: bool = False
     #: measured target request for optional, non-selecting wand ingestion
     wand_request: Path | None = None
     wand_output_dir: Path | None = None
@@ -106,6 +113,8 @@ class CameraConfig:
     method: str | None = None
     #: device identity of a COHN camera; None takes it from the registry
     gopro_serial: str | None = None
+    #: serial port of the board that acts as the camera's remote (``insta360_ble``)
+    serial_port: str | None = None
 
 
 @dataclass(frozen=True)
@@ -199,6 +208,7 @@ def parse_config(data: dict[str, Any]) -> CaptureConfig:
         default_setup=str(d["default_setup"]).strip() if d.get("default_setup") else None,
         offload_dir=_path(d, "offload_dir"),
         auto_offload=bool(d.get("auto_offload", False)),
+        delete_after_offload=bool(d.get("delete_after_offload", False)),
         wand_request=_path(d, "wand_request"),
         wand_output_dir=_path(d, "wand_output_dir"),
         wand_workers=int(d.get("wand_workers", 3)),
@@ -247,6 +257,7 @@ def parse_config(data: dict[str, Any]) -> CaptureConfig:
             label=str(_require(c, "label", where)),
             method=method,
             gopro_serial=c.get("gopro_serial"),
+            serial_port=c.get("serial_port"),
         )
         cameras.append(cam)
     _check_unique([c.label for c in cameras], "camera label")
@@ -317,6 +328,7 @@ token = "{token}"
 # capture has stopped. The operator can also switch it in the web UI.
 # offload_dir = "D:/captures/videos"
 # auto_offload = true
+# delete_after_offload = false   # delete a video from the camera once its copy has been checked
 # wand_request = "D:/captures/measured-wand-request.json"
 # wand_workers = 3
 # wand_resource_cap = 24

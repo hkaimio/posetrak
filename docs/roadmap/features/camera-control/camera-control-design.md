@@ -66,7 +66,8 @@ Key decisions (rationale in the analysis doc):
   the Open GoPro HTTP(S) API over COHN; Android phones over wireless ADB. No extra
   hardware.
 - **Nodes are peripherals with roles.** An ESP32 node has one or more *roles*:
-  `ble_bridge` (relay BLE control for a Hero11, Insta360 or phone-HID target), `led_ring`
+  `ble_bridge` (act as the remote or keyboard of an Insta360 or phone), `ble_gatt` (lend the
+  Bluetooth radio to the controller, for GoPro cameras), `led_ring`
   (switch camera-mounted LEDs), `beacon` (sync LED). Nodes are associated with a camera
   where it matters (`mounted_on`) but are independent registry entities.
 - **Capture daemon with thin clients.** All device logic lives in an asyncio service; the
@@ -85,8 +86,8 @@ the system is explicit about three confidence levels per camera, shown in the UI
 
 | Level | Meaning | Cameras |
 |---|---|---|
-| **Confirmed** | positive status readback (encoding flag / camera pipeline active) | GoPro (Hero13, Hero11), Android |
-| **Commanded** | command delivered to the camera, no readback | Insta360, iPhone |
+| **Confirmed** | positive status readback (encoding flag / camera pipeline active) | GoPro (Hero13, Hero11), Insta360 Ace Pro 2, Android |
+| **Commanded** | command delivered to the camera, no readback | iPhone |
 | **Manual** | operator started it by hand | anything, as fallback |
 
 Independently, the **collection step verifies every file** after the fact — fps,
@@ -125,7 +126,8 @@ Hero11 and Insta360 do. Phones and the PC need no extra hardware.
   the controller at registration time and stored in NVS, so a spare node can replace a
   failed one in the field.
 - 1 node : 1 camera by default. The Insta360 role is a BLE *peripheral* (it advertises as
-  a remote) while the GoPro role is a *central*; do not plan on mixing them in one node.
+  a remote) while the GoPro pass-through is a *central*; do not count on one node doing both
+  until the firmware has been shown to.
 - Firmware is developed in a separate Rust repository. This repository owns only the
   protocol contract ([node-protocol.md](node-protocol.md)).
 
@@ -157,7 +159,8 @@ python/pipeline/capture/
 `camera_instances` row, with a driver:
 
 - `GoProCohnDriver` — Hero13: direct HTTPS to the camera over the capture WLAN
-- `GoProNodeDriver` — Hero11: MQTT to a node with the `ble_bridge` role targeting a GoPro
+- `GoProBleDriver` — Hero11: Bluetooth, from the PC or through a node with the `ble_gatt`
+  pass-through role
 - `Insta360NodeDriver` — MQTT to a `ble_bridge` node in Insta360 remote mode
 - `BleHidNodeDriver` — MQTT to a `ble_bridge` node in HID mode (iPhone / Android fallback)
 - `AdbDriver` — direct ADB over the WLAN
@@ -210,12 +213,11 @@ repository's. The interface is [node-protocol.md](node-protocol.md).
   estimate in status.
 - Execute commands at their scheduled time and report the time actually executed.
 - Roles:
-  - `ble_bridge` / GoPro: maintain BLE connection and keep-alive to the assigned camera
-    (by BLE address); wake; apply preset/settings on `arm` and read back; start/stop
-    shutter; publish camera status (encoding, battery, SD remaining).
+  - `ble_gatt`: lend the radio to the controller as a GATT client (GoPro control and COHN
+    pairing); the GoPro logic stays in the controller.
   - `ble_bridge` / Insta360: hold the emulated-remote pairing; wake via manufacturer
     advertisement payload (captured per camera at registration); shutter on start/stop.
-    Status is command-delivery only.
+    Start and stop are confirmed from the recording timer the camera sends.
   - `ble_bridge` / HID: present as a BLE HID keyboard paired to the phone; send volume-key
     / shutter keycodes.
   - `led_ring`: set LED state and brightness, now or at a scheduled time.
@@ -293,6 +295,23 @@ stopping; Hero11 and Insta360 cameras go on the dock after teardown.
 5. **Register** (see §3.6): create/complete `capture_videos` rows (`file_path`, `actual_fps`,
    frame range) and write provenance (§4). The capture wizard's manual
    "add videos" step becomes a review step.
+6. **Recover**. When the recordings have been listed, the camera paths expected from each
+   camera are written to `manifest.json` in the capture's directory. A capture is
+   incomplete while a file of the manifest has no registered video, or a `.part` file of a
+   stalled copy is left in its directory (which names a missing file even without a
+   manifest). The operator interface lists incomplete captures until they are fixed, and
+   "copy the missing videos" resumes the copies from the bytes already on disk, registering
+   only what was not registered before. The recordings that were on a camera when it was
+   armed count as earlier ones, so a file that stalled is never picked up by a later
+   capture by itself. A copy that stalls is retried for a few minutes: a camera on a
+   marginal link is unreachable for tens of seconds at a time, and several cameras can stall
+   at the same moment when the access point or the controller's WLAN is the cause.
+7. **Free the card** (opt-in, `delete_after_offload`). A recording is deleted from its
+   camera only when it belongs to the capture being copied, its copy on disk has the size the
+   camera announced and a sidecar with the checks, and it is registered as a readable video.
+   Anything else stays on the camera with the reason noted beside the video. The delete
+   command needs the folder's slash written as it is, like the metadata command. The sidecar
+   notes when the recording was deleted.
 
 ### 3.6 Registry integration: identity, capture modes, credentials
 
@@ -654,7 +673,7 @@ synchronization method (S10).
 | # | Risk / unknown | Impact | Spike / mitigation |
 |---|---|---|---|
 | S1 | Ace Pro 2 may not accept the emulated GPS-remote protocol | Insta360 control blocked | Buy a €15 compatible BLE remote, confirm behaviour on the actual camera, sniff its traffic (nRF52 dongle + Wireshark) before writing any firmware |
-| S2 | No known Insta360 recording-state feedback | Insta360 stays at `commanded` confidence | Sniff for state in advertisement data / notifications during S1; otherwise rely on verify-on-collect + operator glance |
+| S2 | No known Insta360 recording-state feedback (answered: the Ace Pro 2 sends the remote a recording timer) | Insta360 stays at `commanded` confidence | Sniff for state in advertisement data / notifications during S1; otherwise rely on verify-on-collect + operator glance |
 | S3 | OEM differences in stock-app key-event handling (esp. OnePlus); settings like "volume = shutter" may reset | Phone start/stop unreliable | Per-model smoke-test script; KeyMapper as per-device hardening; `ble_hid` node as fallback |
 | S4 | Hero11 BLE link stability over multi-hour sessions (sleep, keep-alive) | Missed starts | Node auto-reconnect + wake logic; soak test; device view makes link loss visible before it matters |
 | S5 | Open GoPro wired-USB media download quirks on Hero11 Mini | Hero11 offload | Verify early with one camera; MTP fallback |

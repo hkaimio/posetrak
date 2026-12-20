@@ -433,8 +433,8 @@ CREATE TABLE IF NOT EXISTS control_endpoints (
     method             TEXT NOT NULL CHECK (method IN (
                            'gopro_cohn', 'gopro_ble', 'insta360_ble',
                            'adb', 'ble_hid', 'manual')),
-    gopro_serial       TEXT,  -- gopro_cohn: stable camera identity (tail of the serial, as in the BLE name); NULL for other methods
-    ble_mac            TEXT,  -- gopro_ble: camera BLE address; NULL for other methods
+    gopro_serial       TEXT,  -- gopro_cohn, gopro_ble: stable camera identity (tail of the serial, as in the BLE name); NULL for other methods
+    ble_mac            TEXT,  -- unused: a gopro_ble camera is found by its name (gopro_serial); NULL
     wake_payload       BLOB,  -- insta360_ble: per-unit wake advertisement payload; NULL for other methods
     adb_serial         TEXT,  -- adb: persistent device serial; NULL for other methods
     notes              TEXT   -- free text; NULL if none

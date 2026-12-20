@@ -54,6 +54,8 @@ class ScriptedDriver(CameraDriver):
         self.media: dict[str, bytes] = {}
         self.recorded: dict[str, bytes] = {}
         self.fail_download: str | None = None
+        self.fail_delete: str | None = None
+        self.deleted: list[str] = []
         self.download_delay_s = 0.0
 
     # -- test controls -----------------------------------------------------
@@ -110,6 +112,14 @@ class ScriptedDriver(CameraDriver):
         if not self.supports_offload:
             return await super().list_media()
         return [MediaFile(p, len(c), 1_700_000_000 + i) for i, (p, c) in enumerate(self.media.items())]
+
+    supports_delete = True
+
+    async def delete(self, file: MediaFile) -> None:
+        if self.fail_delete:
+            raise OffloadError(f"{self.label}: {self.fail_delete}")
+        self.media.pop(file.path, None)
+        self.deleted.append(file.path)
 
     async def download(self, file: MediaFile, dest: Path, progress=None) -> Downloaded:
         await asyncio.sleep(self.download_delay_s)

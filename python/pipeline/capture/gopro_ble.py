@@ -125,6 +125,23 @@ def open_camera(serial: str, state_dir: Path | None = None) -> Any:
     )
 
 
+async def pair(serial: str) -> tuple[str, str | None]:
+    """Connect to a camera controlled over Bluetooth; returns its model name and full serial.
+
+    The first connection pairs the camera with this computer, for which the camera has to be
+    in pairing mode.
+    """
+    from pipeline.capture.gopro_ble_driver import open_sdk_camera
+
+    gopro = open_sdk_camera(serial)
+    await gopro.open(timeout=15, retries=3)
+    try:
+        info = (await gopro.ble_command.get_hardware_info()).data
+        return str(info.model_name).strip(), str(info.serial_number).strip() or None
+    finally:
+        await gopro.close()
+
+
 async def list_networks(serial: str, state_dir: Path | None = None) -> list[VisibleNetwork]:
     """The WLANs the camera sees, and which of them it has credentials for."""
     from open_gopro.models.proto import EnumScanEntryFlags as Flags

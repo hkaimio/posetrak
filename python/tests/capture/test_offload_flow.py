@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.capture import register
+from pipeline.capture import offload_flow, register
 from pipeline.capture.config import SetupConfig
 from pipeline.capture.mode_detect import VideoFacts
 from pipeline.capture.modes import ModePlanner, PlannedCamera, load_modes, model_keys
@@ -125,12 +125,14 @@ def test_a_file_copied_earlier_is_hashed_when_it_is_registered_again(make) -> No
     async def go():
         await rig.take()
         await rig.ctl._offloader.wait()
+        with rig.session:
+            rig.session.execute("DELETE FROM capture_videos")
         rig.ctl.offload_now()  # the files are there already, so nothing is copied
         await rig.ctl._offloader.wait()
 
     run(go())
     rows = rig.videos_in_session()
-    assert len(rows) == 4
+    assert len(rows) == 2
     assert all(r["sha256"] == hashlib.sha256(Path(r["file_path"]).read_bytes()).hexdigest() for r in rows)
 
 
@@ -247,6 +249,26 @@ def test_a_camera_whose_earlier_recordings_were_not_listed_is_skipped(make) -> N
     assert any(a.camera == "cam0" and a.kind == "offload_failed" for a in rig.ctl.alerts)
 
 
+def test_a_camera_that_does_not_list_its_recordings_in_time_does_not_hold_the_arming_back(make, monkeypatch) -> None:
+    rig = make()
+    monkeypatch.setattr(offload_flow, "BASELINE_TIMEOUT_S", 0.2)
+
+    async def never() -> list:
+        await asyncio.sleep(60)
+        return []
+
+    async def go():
+        await rig.ctl.connect()
+        rig.drivers[0].list_media = never
+        started = asyncio.get_running_loop().time()
+        result = await rig.ctl.arm()
+        return result, asyncio.get_running_loop().time() - started
+
+    result, seconds = run(go())
+    assert result.ready and seconds < 5
+    assert rig.ctl._offloader._baseline["cam0"] is None and rig.ctl._offloader._baseline["cam1"] is not None
+
+
 def test_a_video_in_another_mode_than_armed_raises_an_alert(make) -> None:
     rig = make(lens="Super View")
 
@@ -311,6 +333,191 @@ def test_a_camera_waiting_for_its_turn_has_already_listed_its_recordings(make) -
     assert sorted(states.values()) == [("copying", 1), ("waiting", 1)]
 
 
+def test_a_capture_with_a_failed_copy_is_incomplete_until_the_missing_video_is_copied(make) -> None:
+    rig = make()
+    rig.drivers[0].fail_download = "the card was ejected"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        first = rig.ctl.snapshot()["offload"]["incomplete"]
+        rig.drivers[0].fail_download = None
+        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl._offloader.wait()
+        return first, rig.ctl.snapshot()["offload"]
+
+    first, view = run(go())
+    assert [(c["number"], sorted(c["cameras"])) for c in first] == [(1, ["cam0"])]
+    assert first[0]["cameras"]["cam0"]["files"] == ["100GOPRO/GX010000.MP4"]
+    assert view["incomplete"] == [] and view["cameras"]["cam0"]["state"] == "done"
+    assert [r["source_path"] for r in rig.videos_in_session()] == ["100GOPRO/GX010000.MP4", "100GOPRO/GX010001.MP4"]
+    assert rig.ctl.alerts == []
+
+
+def test_copying_the_same_capture_again_does_not_register_a_video_twice(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        rig.ctl.offload_now()
+        await rig.ctl._offloader.wait()
+        return rig.ctl.snapshot()["offload"]
+
+    view = run(go())
+    assert len(rig.videos_in_session()) == 2
+    assert view["cameras"]["cam0"]["videos"][0]["status"] == "ok"
+
+
+def test_a_partial_file_marks_a_capture_incomplete_even_without_a_manifest(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    (rig.videos / "capture-001" / "manifest.json").unlink()
+    part = rig.videos / "capture-001" / "cam1" / "100GOPRO" / "GX010009.MP4.part"
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(b"x" * 1234)
+    rig.ctl._offloader.refresh_incomplete()
+    (incomplete,) = rig.ctl.snapshot()["offload"]["incomplete"]
+    assert incomplete["cameras"] == {"cam1": {"files": ["100GOPRO/GX010009.MP4"], "partial": {"100GOPRO/GX010009.MP4": 1234}}}
+
+
+def test_a_missing_file_that_is_gone_from_the_camera_is_reported(make) -> None:
+    rig = make()
+    rig.drivers[0].fail_download = "the card was ejected"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        rig.drivers[0].fail_download = None
+        rig.drivers[0].media.clear()
+        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl._offloader.wait()
+        return rig.ctl.snapshot()["offload"]
+
+    view = run(go())
+    assert view["cameras"]["cam0"]["state"] == "failed" and "no longer on the camera" in view["cameras"]["cam0"]["error"]
+    assert [c["capture_id"] for c in view["incomplete"]] == [rig.ctl.capture_id]
+
+
+def test_nothing_is_resumed_for_a_complete_capture(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        with pytest.raises(CaptureStateError, match="not missing"):
+            rig.ctl.resume_offload(rig.ctl.capture_id)
+
+    run(go())
+
+
+def test_a_capture_has_a_name_and_comments_that_can_be_changed(make) -> None:
+    rig = make(auto=False)
+
+    async def go():
+        await rig.ctl.connect()
+        assert rig.ctl.capture_info() is None and rig.ctl.snapshot()["capture"] is None
+        with pytest.raises(CaptureStateError, match="no capture"):
+            rig.ctl.set_capture_info("too early", "")
+        assert (await rig.ctl.arm()).ready
+        await rig.ctl.start_capture("  Walk 1 ", notes="two people")
+        assert rig.ctl.snapshot()["capture"] == {"number": 1, "label": "Walk 1", "notes": "two people"}
+        await rig.ctl.stop_capture()
+        rig.ctl.set_capture_info("Walk 1, retake", "one person left early")
+
+    run(go())
+    row = rig.session.execute("SELECT label, notes FROM captures WHERE capture_number = 1").fetchone()
+    assert (row["label"], row["notes"]) == ("Walk 1, retake", "one person left early")
+
+
+def test_a_video_is_deleted_from_the_camera_only_after_it_has_been_copied_and_registered(make) -> None:
+    rig = make()
+    rig.ctl.set_delete_after_offload(True)
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    assert [d.deleted for d in rig.drivers] == [["100GOPRO/GX010000.MP4"], ["100GOPRO/GX010001.MP4"]]
+    assert all("100GOPRO/OLD.MP4" in d.media for d in rig.drivers)  # earlier recordings stay
+    assert len(rig.videos_in_session()) == 2
+    sidecar = next((rig.videos / "capture-001" / "cam0").rglob("GX010000.MP4.json"))
+    assert "deleted_from_camera_at" in sidecar.read_text(encoding="utf-8")
+    view = rig.ctl.snapshot()["offload"]
+    assert view["delete_after"] and view["cameras"]["cam0"]["videos"][0]["deleted"] is True
+
+
+def test_nothing_is_deleted_unless_asked_to(make) -> None:
+    rig = make()
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    assert [d.deleted for d in rig.drivers] == [[], []]
+
+
+def test_a_video_that_failed_to_copy_stays_on_the_camera(make) -> None:
+    rig = make()
+    rig.ctl.set_delete_after_offload(True)
+    rig.drivers[0].fail_download = "the card was ejected"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    assert rig.drivers[0].deleted == [] and "100GOPRO/GX010000.MP4" in rig.drivers[0].media
+    assert rig.drivers[1].deleted == ["100GOPRO/GX010001.MP4"]
+
+
+def test_a_video_that_cannot_be_read_is_not_deleted(make, monkeypatch) -> None:
+    rig = make()
+    rig.ctl.set_delete_after_offload(True)
+
+    def unreadable(path):
+        raise register.ProbeError("not a video")
+
+    monkeypatch.setattr(register, "read_video_facts", unreadable)
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    view = rig.ctl.snapshot()["offload"]["cameras"]
+    assert [d.deleted for d in rig.drivers] == [[], []]
+    assert all("kept on the camera" in v["notes"] for c in view.values() for v in c["videos"])
+
+
+def test_a_failed_delete_keeps_the_copy_and_is_reported_with_the_video(make) -> None:
+    rig = make()
+    rig.ctl.set_delete_after_offload(True)
+    rig.drivers[0].fail_delete = "the camera refused"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    view = rig.ctl.snapshot()["offload"]["cameras"]["cam0"]
+    assert view["state"] == "done" and "kept on the camera: " in view["videos"][0]["notes"] and not view["videos"][0].get("deleted")
+    assert len(rig.videos_in_session()) == 2
+
+
+def test_deleting_is_refused_without_a_directory_to_copy_to(make) -> None:
+    rig = make(with_offload=False)
+    with pytest.raises(CaptureStateError, match="no directory"):
+        rig.ctl.set_delete_after_offload(True)
+
+
 def test_finalized_hook_runs_after_registration_and_is_nonfatal(make):
     rig=make();calls=[]
     def callback(capture,requested,*,finalized):
@@ -324,3 +531,36 @@ def test_finalized_hook_runs_after_registration_and_is_nonfatal(make):
         await rig.ctl.close()
     run(go())
     assert len(calls)==1 and calls[0][2] is True
+
+
+def test_finishing_a_copy_reports_the_whole_capture_to_the_finalized_hook(make) -> None:
+    rig = make()
+    calls = []
+    rig.ctl._offloader._on_finalized = lambda capture, requested, *, finalized: calls.append((set(requested), finalized))
+    rig.drivers[0].fail_download = "the card was ejected"
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        rig.drivers[0].fail_download = None
+        rig.ctl.resume_offload(rig.ctl.capture_id)
+        await rig.ctl._offloader.wait()
+
+    run(go())
+    cameras = {r["camera_instance_id"] for r in rig.videos_in_session()}
+    assert calls == [(cameras, False), (cameras, True)]
+
+
+def test_a_camera_whose_videos_cannot_be_copied_raises_no_alert(make) -> None:
+    rig = make()
+    rig.drivers[1].supports_offload = False
+
+    async def go():
+        await rig.take()
+        await rig.ctl._offloader.wait()
+        return rig.ctl.snapshot()["offload"]["cameras"]
+
+    cameras = run(go())
+    assert cameras["cam0"]["state"] == "done"
+    assert cameras["cam1"]["state"] == "skipped" and "by hand" in cameras["cam1"]["error"]
+    assert rig.ctl.alerts == []

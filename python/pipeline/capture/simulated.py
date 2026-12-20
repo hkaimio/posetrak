@@ -46,6 +46,7 @@ class SimulatedDriver(CameraDriver):
         self.stop_delay_s = stop_delay_s
         self._battery = battery_pct
         self._recordings = 1
+        self._deleted: set[str] = set()
 
     def _update(self, **changes: Any) -> None:
         self._set_status(replace(self._status, **changes))
@@ -89,7 +90,13 @@ class SimulatedDriver(CameraDriver):
     copy_seconds = 3.0
 
     async def list_media(self) -> list[MediaFile]:
-        return [MediaFile(f"100SIM/SIM{i:04d}.MP4", self.recording_bytes, 1_700_000_000 + i) for i in range(self._recordings)]
+        files = [MediaFile(f"100SIM/SIM{i:04d}.MP4", self.recording_bytes, 1_700_000_000 + i) for i in range(self._recordings)]
+        return [f for f in files if f.path not in self._deleted]
+
+    supports_delete = True
+
+    async def delete(self, file: MediaFile) -> None:
+        self._deleted.add(file.path)
 
     async def download(self, file: MediaFile, dest: Path, progress: ProgressCallback | None = None) -> Downloaded:
         dest.parent.mkdir(parents=True, exist_ok=True)

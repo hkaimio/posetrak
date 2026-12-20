@@ -7,7 +7,7 @@
 A registry ``camera_instances`` row is the camera as the rest of posetrak knows
 it (its label, calibrations, videos). Capture control reaches the physical
 camera through a ``control_endpoints`` row, which is the link between the two:
-it names the control method and the device identity (for a Hero13 the last
+it names the control method and the device identity (for a GoPro the last
 digits of its serial number, which is also its Bluetooth name).
 
 ``camera_instances.serial_number`` is entered by hand and is often empty, so
@@ -23,6 +23,11 @@ import sqlite3
 from dataclasses import dataclass
 
 from posetrak.db.capture_control import ControlEndpoint, get_control_endpoint, set_control_endpoint
+
+
+#: control methods whose device identity is a GoPro serial: over the WLAN (Hero13) and over
+#: Bluetooth (Hero11)
+GOPRO_METHODS: tuple[str, ...] = ("gopro_cohn", "gopro_ble")
 
 
 class LinkError(RuntimeError):
@@ -41,8 +46,8 @@ class RegistryCamera:
 
     @property
     def gopro_serial(self) -> str | None:
-        """Device identity of a COHN-controlled Hero13, or None if not linked."""
-        if self.endpoint is None or self.endpoint.method != "gopro_cohn":
+        """Device identity of a linked GoPro, or None if not linked."""
+        if self.endpoint is None or self.endpoint.method not in GOPRO_METHODS:
             return None
         return self.endpoint.gopro_serial or None
 
@@ -72,11 +77,11 @@ def find_camera(registry: sqlite3.Connection, label: str) -> RegistryCamera:
 
 
 def cameras_by_gopro_serial(registry: sqlite3.Connection) -> dict[str, str]:
-    """Labels of the cameras linked as COHN cameras, keyed by device serial."""
+    """Labels of the cameras linked to a GoPro, keyed by device serial."""
     rows = registry.execute(
         "SELECT e.gopro_serial, c.label FROM control_endpoints e "
         "JOIN camera_instances c ON c.id = e.camera_instance_id "
-        "WHERE e.method = 'gopro_cohn' AND e.gopro_serial IS NOT NULL"
+        "WHERE e.method IN ('gopro_cohn', 'gopro_ble') AND e.gopro_serial IS NOT NULL"
     ).fetchall()
     return {r[0]: r[1] for r in rows}
 
@@ -86,8 +91,10 @@ def serial_matches(full_serial: str, device_serial: str) -> bool:
     return bool(device_serial) and full_serial.endswith(device_serial)
 
 
-def check_link(registry: sqlite3.Connection, camera: RegistryCamera, device_serial: str) -> None:
-    """Raise :class:`LinkError` unless *camera* can be linked to the Hero13 with this device serial.
+def check_link(
+    registry: sqlite3.Connection, camera: RegistryCamera, device_serial: str, method: str = "gopro_cohn"
+) -> None:
+    """Raise :class:`LinkError` unless *camera* can be linked to the GoPro with this device serial.
 
     The camera must not be linked to a different Hero13 or controlled by another
     method, no other registry camera may hold the serial, and a serial number
@@ -97,8 +104,8 @@ def check_link(registry: sqlite3.Connection, camera: RegistryCamera, device_seri
         raise LinkError(
             f"{camera.label} is already linked to camera {camera.gopro_serial}, not {device_serial}"
         )
-    if camera.endpoint is not None and camera.endpoint.method != "gopro_cohn":
-        raise LinkError(f"{camera.label} is controlled by method {camera.endpoint.method!r}, not gopro_cohn")
+    if camera.endpoint is not None and camera.endpoint.method != method:
+        raise LinkError(f"{camera.label} is controlled by method {camera.endpoint.method!r}, not {method}")
     other = cameras_by_gopro_serial(registry).get(device_serial)
     if other is not None and other != camera.label:
         raise LinkError(f"camera {device_serial} is already linked to {other}")
@@ -109,12 +116,14 @@ def check_link(registry: sqlite3.Connection, camera: RegistryCamera, device_seri
         )
 
 
-def link_gopro(registry: sqlite3.Connection, camera: RegistryCamera, device_serial: str) -> None:
-    """Make *camera* the controllable Hero13 with this device serial (see :func:`check_link`)."""
-    check_link(registry, camera, device_serial)
+def link_gopro(
+    registry: sqlite3.Connection, camera: RegistryCamera, device_serial: str, method: str = "gopro_cohn"
+) -> None:
+    """Make *camera* the controllable GoPro with this device serial (see :func:`check_link`)."""
+    check_link(registry, camera, device_serial, method)
     notes = camera.endpoint.notes if camera.endpoint else None
     set_control_endpoint(
-        registry, ControlEndpoint(camera.instance_id, "gopro_cohn", gopro_serial=device_serial, notes=notes)
+        registry, ControlEndpoint(camera.instance_id, method, gopro_serial=device_serial, notes=notes)
     )
 
 

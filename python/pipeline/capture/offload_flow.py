@@ -22,13 +22,14 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from pipeline.capture import offload_manifest as manifest
 from pipeline.capture import register as registration
-from pipeline.capture.collect import is_video, offload_camera
-from pipeline.capture.devices import CameraDriver, MediaFile, OffloadError
+from pipeline.capture.collect import is_video, mark_deleted, offload_camera, recorded_hash, sidecar_path
+from pipeline.capture.devices import CameraDriver, LinkState, MediaFile, OffloadError
 from pipeline.capture.events import EventBus
 from posetrak.db.db import DEFAULT_REGISTRY_PATH, open_registry
 from posetrak.db.video_hashes import hash_file
@@ -37,6 +38,9 @@ logger = logging.getLogger(__name__)
 
 #: how often progress of a copy is published at most
 PROGRESS_INTERVAL_S = 0.5
+#: Longest wait for a camera's list of recordings before a capture. A camera that does not answer in
+#: time is left out of the copying of that capture instead of holding the arming back.
+BASELINE_TIMEOUT_S = 20.0
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,8 @@ class CaptureOffloader:
         Camera registry used when registering files; None means the default registry.
     auto:
         Copy automatically when a capture has stopped.
+    delete_after:
+        Delete a recording from its camera once its copy has been checked and registered.
     concurrency:
         Cameras copied at the same time.
     on_alert:
@@ -106,6 +112,7 @@ class CaptureOffloader:
         destination: Path | None,
         registry_path: Path | None = None,
         auto: bool = False,
+        delete_after: bool = False,
         concurrency: int = 2,
         on_alert: Callable[[str | None, str, str, bool], None] | None = None,
         registrar: Callable[..., Any] | None = None,
@@ -117,6 +124,7 @@ class CaptureOffloader:
         self.destination = destination
         self._registry_path = registry_path
         self.auto = auto
+        self.delete_after = delete_after
         self._concurrency = max(1, concurrency)
         self._on_alert = on_alert or (lambda *args: None)
         self._registrar = registrar
@@ -127,6 +135,7 @@ class CaptureOffloader:
         self._running = False
         self._capture_id: str | None = None
         self._last_publish = 0.0
+        self._incomplete: list[manifest.IncompleteCapture] = []
 
     # -- state ---------------------------------------------------------------
 
@@ -142,14 +151,32 @@ class CaptureOffloader:
         return {
             "available": self.available,
             "auto": self.auto,
+            "delete_after": self.delete_after,
             "busy": self.busy,
             "capture_id": self._capture_id,
             "cameras": {label: p.view() for label, p in self._progress.items()},
+            "incomplete": [c.view() for c in self._incomplete],
         }
 
     def _publish(self) -> None:
         self._last_publish = time.monotonic()
         self._bus.publish("offload", **self.view())
+
+    def set_delete_after(self, enabled: bool) -> None:
+        if enabled and not self.available:
+            raise OffloadError("no directory to copy to is configured (daemon.offload_dir)")
+        self.delete_after = enabled
+        self._publish()
+
+    def refresh_incomplete(self) -> None:
+        """Look for captures that are missing files; they are shown until they have been copied."""
+        if self.destination is None:
+            self._incomplete = []
+            return
+        try:
+            self._incomplete = manifest.find_incomplete(self.destination, self._session, self._session_id)
+        except (OSError, sqlite3.Error):
+            logger.exception("could not look for incomplete captures")
 
     def set_auto(self, enabled: bool) -> None:
         if enabled and not self.available:
@@ -168,18 +195,26 @@ class CaptureOffloader:
             if not target.driver.supports_offload:
                 self._baseline[target.label] = None
                 return
+            if target.driver.status.link != LinkState.UP:
+                logger.warning("%s: not reachable, its recordings are not listed before the capture", target.label)
+                self._baseline[target.label] = None
+                return
             try:
-                self._baseline[target.label] = {f.path for f in await target.driver.list_media()}
-            except OffloadError as exc:
-                logger.warning("%s: could not list the recordings before the capture: %s", target.label, exc)
+                listing = await asyncio.wait_for(target.driver.list_media(), BASELINE_TIMEOUT_S)
+                self._baseline[target.label] = {f.path for f in listing}
+            except (OffloadError, asyncio.TimeoutError) as exc:
+                logger.warning("%s: could not list the recordings before the capture: %r", target.label, exc)
                 self._baseline[target.label] = None
 
         await asyncio.gather(*(one(t) for t in targets))
 
     # -- after the capture ---------------------------------------------------
 
-    def start(self, capture_id: str, targets: list[OffloadTarget]) -> None:
+    def start(self, capture_id: str, targets: list[OffloadTarget], only: dict[str, list[str]] | None = None) -> None:
         """Copy the recordings of *capture_id* in the background.
+
+        *only* names the camera paths to copy for each camera label, instead of the recordings
+        that appeared since the capture was armed.
 
         Raises
         ------
@@ -196,8 +231,27 @@ class CaptureOffloader:
             self._on_alert(t.label, "offload_failed", "", False)
             self._on_alert(t.label, "video_mode", "", False)
         self._running = True
-        self._task = asyncio.create_task(self._run(capture_id, targets))
+        self._task = asyncio.create_task(self._run(capture_id, targets, only))
         self._publish()
+
+    def resume(self, capture_id: str, targets: list[OffloadTarget]) -> None:
+        """Copy the files that *capture_id* is missing, from the cameras of *targets*.
+
+        Raises
+        ------
+        OffloadError
+            If the capture is not missing any files that these cameras can give, or copying is
+            not possible now.
+        """
+        self.refresh_incomplete()
+        capture = next((c for c in self._incomplete if c.capture_id == capture_id), None)
+        if capture is None:
+            raise OffloadError("that capture is not missing any files")
+        by_label = {t.label: t for t in targets}
+        chosen = [replace(by_label[label], mode_id=capture.modes.get(label, by_label[label].mode_id)) for label in capture.cameras if label in by_label]
+        if not chosen:
+            raise OffloadError("none of the cameras that are missing files is connected")
+        self.start(capture_id, chosen, {t.label: capture.cameras[t.label].files for t in chosen})
 
     def cancel(self) -> None:
         """Stop copying; files already copied stay and the rest resumes next time."""
@@ -210,9 +264,9 @@ class CaptureOffloader:
         if self._task is not None:
             await asyncio.gather(self._task, return_exceptions=True)
 
-    async def _run(self, capture_id: str, targets: list[OffloadTarget]) -> None:
+    async def _run(self, capture_id: str, targets: list[OffloadTarget], only: dict[str, list[str]] | None) -> None:
         number = self._session.execute("SELECT capture_number FROM captures WHERE id = ?", (capture_id,)).fetchone()
-        root = self.destination / f"capture-{number[0]:03d}" if number else self.destination / "capture"  # type: ignore[operator]
+        root = manifest.capture_dir(self.destination, number[0] if number else None)  # type: ignore[arg-type]
         gate = asyncio.Semaphore(self._concurrency)
         registry: sqlite3.Connection | None = None
         try:
@@ -220,22 +274,9 @@ class CaptureOffloader:
                 registry = open_registry(self._registry_path or DEFAULT_REGISTRY_PATH)
             opened = registry
 
-            await asyncio.gather(*(self._one(capture_id, t, root, opened, gate) for t in targets))
+            await asyncio.gather(*(self._one(capture_id, t, root, opened, gate, only) for t in targets))
             if self._on_finalized is not None:
-                finalized = bool(targets) and all(
-                    p.state == "done"
-                    and p.videos
-                    and all(v["status"] == "ok" for v in p.videos)
-                    for p in self._progress.values()
-                )
-                try:
-                    self._on_finalized(
-                        capture_id,
-                        {t.camera_instance_id: t.mode_id for t in targets},
-                        finalized=finalized,
-                    )
-                except Exception:
-                    logger.exception("Optional wand ingestion enqueue failed")
+                self._finalized(capture_id, root, targets)
         except asyncio.CancelledError:
             for p in self._progress.values():
                 if p.state in ("waiting", "copying", "registering"):
@@ -250,20 +291,60 @@ class CaptureOffloader:
         finally:
             if registry is not None:
                 registry.close()
+            self.refresh_incomplete()
             self._running = False
             self._publish()
 
+    def _finalized(self, capture_id: str, root: Path, targets: list[OffloadTarget]) -> None:
+        """Tell the listener that a copy of *capture_id* has ended, and whether all of it is there.
+
+        A copy that finishes an earlier one covers only some cameras, so the cameras of the
+        capture come from its manifest as well as from *targets*.
+        """
+        requested = {e.camera_instance_id: e.mode_id for e in manifest.load(root).values()}
+        requested.update({t.camera_instance_id: t.mode_id for t in targets})
+        self.refresh_incomplete()
+        finalized = (
+            bool(targets)
+            and all(c.capture_id != capture_id for c in self._incomplete)
+            and all(
+                p.state == "done" and p.videos and all(v["status"] == "ok" for v in p.videos)
+                for p in self._progress.values()
+            )
+        )
+        try:
+            self._on_finalized(capture_id, requested, finalized=finalized)
+        except Exception:
+            logger.exception("Optional wand ingestion enqueue failed")
+
     async def _one(
-        self, capture_id: str, target: OffloadTarget, root: Path, registry: sqlite3.Connection | None, gate: asyncio.Semaphore
+        self,
+        capture_id: str,
+        target: OffloadTarget,
+        root: Path,
+        registry: sqlite3.Connection | None,
+        gate: asyncio.Semaphore,
+        only: dict[str, list[str]] | None = None,
     ) -> None:
         progress = self._progress[target.label]
+        if not target.driver.supports_offload:
+            progress.state = "skipped"
+            progress.error = "this camera's videos cannot be copied over its link; copy them by hand"
+            self._publish()
+            return
         try:
-            files = await self._new_recordings(target)
+            absent: list[str] = []
+            if only is None:
+                files = await self._new_recordings(target)
+            else:
+                files, absent = await self._named_recordings(target, only[target.label])
             if files is None:
                 progress.state = "skipped"
                 progress.error = "the recordings from before the capture were not listed, so the new ones cannot be told"
                 self._on_alert(target.label, "offload_failed", f"{target.label}: {progress.error}", True)
                 return
+            if only is None:
+                manifest.record(root, target.label, target.camera_instance_id, target.mode_id, [f.path for f in files])
             progress.files = len(files)
             progress.bytes_total = sum(f.size or 0 for f in files)
             self._publish()
@@ -286,13 +367,20 @@ class CaptureOffloader:
                 self._publish()
                 for result in results:
                     await self._register(capture_id, target, result, registry, progress)
+                    if self.delete_after:
+                        await self._delete_from_camera(target, result, progress)
                     progress.files_done += 1
             progress.bytes_done = progress.bytes_total
-            progress.state = "done"
+            if absent:
+                progress.state = "failed"
+                progress.error = f"no longer on the camera: {', '.join(absent)}"
+                self._on_alert(target.label, "offload_failed", f"{target.label}: {progress.error}", True)
+            else:
+                progress.state = "done"
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001  (one camera's failure must not stop the others)
-            logger.exception("%s: offload failed", target.label)
+            logger.exception("%s: offload failed; the camera reports %s", target.label, target.driver.status)
             progress.state, progress.error = "failed", str(exc)
             self._on_alert(target.label, "offload_failed", f"{target.label}: copying the videos failed: {exc}", True)
         finally:
@@ -305,9 +393,55 @@ class CaptureOffloader:
         now = await target.driver.list_media()
         return sorted((f for f in now if f.path not in before and is_video(f)), key=lambda f: (f.created or 0, f.path))
 
+    async def _named_recordings(self, target: OffloadTarget, paths: list[str]) -> tuple[list[MediaFile], list[str]]:
+        """The files of *paths* that are on the camera, and those that are not."""
+        on_camera = {f.path: f for f in await target.driver.list_media()}
+        found = sorted((on_camera[p] for p in paths if p in on_camera), key=lambda f: (f.created or 0, f.path))
+        return found, [p for p in paths if p not in on_camera]
+
+    async def _delete_from_camera(self, target: OffloadTarget, result: Any, progress: _Progress) -> None:
+        """Delete a copied recording from the camera, if the copy can be relied on.
+
+        Only a recording that has been registered, whose copy is on disk with the size the
+        camera announced, and that could be read as a video, is deleted. Anything else stays on
+        the camera, and the reason is noted with the video.
+        """
+        video = progress.videos[-1] if progress.videos else {}
+        reason = None
+        if not target.driver.supports_delete:
+            return
+        if video.get("status") in (None, "not_registered", str(registration.VideoStatus.UNREADABLE)):
+            reason = "it was not registered as a readable video"
+        elif not result.path.is_file() or (result.file.size is not None and result.path.stat().st_size != result.file.size):
+            reason = "the copy is not the size the camera announced"
+        elif not sidecar_path(result.path).is_file():
+            reason = "the copy has no record of its checks"
+        if reason is None:
+            try:
+                await target.driver.delete(result.file)
+                mark_deleted(result.path)
+                video["deleted"] = True
+                return
+            except OffloadError as exc:
+                reason = str(exc)
+        video["notes"] = f"{video.get('notes') or ''} kept on the camera: {reason}".strip()
+        logger.warning("%s: %s kept on the camera: %s", target.label, result.file.path, reason)
+
+    def _registered_video(self, capture_id: str, target: OffloadTarget, result: Any) -> dict[str, Any] | None:
+        row = self._session.execute(
+            "SELECT v.verify_status, v.verify_notes, m.name FROM capture_videos v "
+            "LEFT JOIN camera_modes m ON m.id = v.camera_mode_id "
+            "WHERE v.shot_id = ? AND v.camera_instance_id = ? AND v.source_path = ?",
+            (capture_id, target.camera_instance_id, result.file.path),
+        ).fetchone()
+        if row is None:
+            return None
+        return {"file": result.file.name, "status": row[0] or "ok", "mode": row[2], "notes": row[1] or ""}
+
     async def _register(self, capture_id: str, target: OffloadTarget, result: Any, registry: sqlite3.Connection | None, progress: _Progress) -> None:
+        earlier = self._registered_video(capture_id, target, result)
         facts = None
-        if self._registrar is None:
+        if self._registrar is None and earlier is None:
             try:
                 facts = await asyncio.to_thread(registration.read_video_facts, result.path)
             except registration.ProbeError:
@@ -321,6 +455,12 @@ class CaptureOffloader:
             except (OSError, ValueError) as exc:
                 logger.warning("%s: %s was not hashed: %s", target.label, result.file.name, exc)
         try:
+            if earlier is not None:  # copied before; adding the file again would register the video twice
+                recorded = recorded_hash(result.path)
+                if sha256 is not None and recorded is not None and sha256 != recorded:
+                    raise registration.HashMismatchError(result.path, recorded, sha256)
+                progress.videos.append(earlier)
+                return
             video = (self._registrar or registration.register_video)(
                 self._session,
                 registry,

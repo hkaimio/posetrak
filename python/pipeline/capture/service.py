@@ -170,10 +170,14 @@ class CaptureController:
         Camera registry used to register copied videos; None means the default registry.
     auto_offload:
         Copy the recordings automatically when a capture has stopped.
+    delete_after_offload:
+        Delete a recording from its camera once the copy has been checked and registered.
     offload_registrar:
         Replaces the registration of copied videos, for simulated cameras.
     checklist:
         Items the operator must tick before the controller reports ready.
+    wake_timeout_s:
+        How long arming waits for a camera that is connected only when needed to come up.
     command_timeout_s:
         How long a start or stop may take on one camera before it counts as
         unconfirmed.
@@ -190,14 +194,16 @@ class CaptureController:
         offload_dir: Path | None = None,
         registry_path: Path | None = None,
         auto_offload: bool = False,
+        delete_after_offload: bool = False,
         offload_registrar: Callable[..., Any] | None = None,
         wand_request: Path | None = None,
         wand_output_dir: Path | None = None,
         wand_workers: int = 3,
         wand_resource_cap: int | None = None,
         checklist: list[ChecklistItem] | None = None,
-        command_timeout_s: float = 5.0,
+        command_timeout_s: float = 10.0,
         arm_timeout_s: float = 30.0,
+        wake_timeout_s: float = 75.0,
         bus: EventBus | None = None,
         clock: Callable[[], str] = utc_now_iso,
     ) -> None:
@@ -217,6 +223,7 @@ class CaptureController:
         self._mode_ticks: dict[str, str] = {}
         self._timeout = command_timeout_s
         self._arm_timeout = arm_timeout_s
+        self._wake_timeout = wake_timeout_s
         self.bus = bus or EventBus()
         self._clock = clock
         self.phase = CapturePhase.IDLE
@@ -252,6 +259,7 @@ class CaptureController:
             destination=offload_dir,
             registry_path=registry_path,
             auto=auto_offload and offload_dir is not None,
+            delete_after=delete_after_offload and offload_dir is not None,
             registrar=offload_registrar,
             on_finalized=self._wand.enqueue if self._wand else None,
             on_alert=lambda camera, kind, message, active: self._toggle_alert(camera, kind, active, message),
@@ -267,6 +275,8 @@ class CaptureController:
             cam.driver.on_status(self._on_driver_status)
 
         async def one(cam: _Camera) -> None:
+            if cam.driver.link_on_demand:
+                return  # connected when a capture is armed
             try:
                 await asyncio.wait_for(cam.driver.connect(), self._arm_timeout)
             except Exception as exc:  # noqa: BLE001
@@ -274,6 +284,7 @@ class CaptureController:
                 self._set_state(cam, DeviceState.FAULT, f"connect failed: {exc!r}")
 
         await asyncio.gather(*(one(c) for c in self._cameras.values()))
+        self._offloader.refresh_incomplete()
 
     async def close(self) -> None:
         self._offloader.cancel()
@@ -292,11 +303,17 @@ class CaptureController:
         (self._ticked.add if done else self._ticked.discard)(item_id)
         self.bus.publish("checklist", item=item_id, done=done)
 
-    def set_enabled(self, label: str, enabled: bool) -> None:
-        """Include or exclude a camera from the next capture."""
+    async def set_enabled(self, label: str, enabled: bool) -> None:
+        """Include or exclude a camera from the next capture.
+
+        A camera that is connected only when needed is disconnected when it is excluded.
+        """
         if self.phase in (CapturePhase.STARTING, CapturePhase.RECORDING, CapturePhase.STOPPING):
             raise CaptureStateError("cameras cannot be added or removed during a capture")
-        self._cameras[label].enabled = enabled
+        cam = self._cameras[label]
+        if not enabled and cam.driver.link_on_demand:
+            await self._sleep(cam)
+        cam.enabled = enabled
         self.bus.publish("camera", **self._camera_view(self._cameras[label]))
 
     async def fallback_to_manual(self, label: str) -> None:
@@ -378,12 +395,18 @@ class CaptureController:
                 c.state == DeviceState.ARMED for c in cams
             )
             self._set_phase(CapturePhase.ARMED if ready else CapturePhase.IDLE)
+            if not ready:
+                await asyncio.gather(*(self._sleep(c) for c in cams))
             return ArmReport(ready, arm_results, problems, open_items)
         finally:
             self._busy = False
 
-    async def start_capture(self, label: str | None = None, *, force: bool = False) -> CaptureReport:
+    async def start_capture(
+        self, label: str | None = None, *, force: bool = False, notes: str | None = None
+    ) -> CaptureReport:
         """Start recording on every armed camera.
+
+        *label* and *notes* are the name and the comments of the new capture.
 
         With ``force=False`` the group must be ready (:meth:`arm` returned
         ``ready``). With ``force=True`` cameras that are not armed are left
@@ -399,7 +422,10 @@ class CaptureController:
             if not participants:
                 raise CaptureStateError("no armed camera to start")
             self._set_phase(CapturePhase.STARTING)
-            self.capture_id = create_capture(self._session, self._session_id, label=label)
+            self.capture_id = create_capture(
+                self._session, self._session_id, label=(label or "").strip(), notes=(notes or "").strip()
+            )
+            self.bus.publish("capture_info", **(self.capture_info() or {}))
             now = self._clock()
             for cam in enabled:
                 cam.in_capture = cam in participants
@@ -464,6 +490,8 @@ class CaptureController:
                 if cam.overridden and cam.state == DeviceState.RECORDING:
                     self._set_state(cam, DeviceState.STOPPED)
             self._set_phase(CapturePhase.STOPPED)
+            # a camera whose stop is not confirmed keeps its link, so that the stop can be repeated
+            await asyncio.gather(*(self._sleep(c) for c in participants if c.state == DeviceState.STOPPED))
             if self._offloader.auto:
                 self._start_offload()
             return CaptureReport(self.capture_id, outcomes)
@@ -482,6 +510,46 @@ class CaptureController:
         """
         self._require_phase("offload", CapturePhase.STOPPED)
         self._start_offload()
+
+    def capture_info(self) -> dict[str, Any] | None:
+        """Number, name and comments of the current capture; None before one has started."""
+        if self.capture_id is None:
+            return None
+        row = self._session.execute(
+            "SELECT capture_number, label, notes FROM captures WHERE id = ?", (self.capture_id,)
+        ).fetchone()
+        return None if row is None else {"number": row[0], "label": row[1] or "", "notes": row[2] or ""}
+
+    def set_capture_info(self, label: str, notes: str) -> None:
+        """Change the name and comments of the current capture.
+
+        Raises
+        ------
+        CaptureStateError
+            If no capture has started since the cameras were armed.
+        """
+        if self.capture_id is None:
+            raise CaptureStateError("no capture to name; it is created when recording starts")
+        with self._session:
+            self._session.execute(
+                "UPDATE captures SET label = ?, notes = ? WHERE id = ?", (label.strip(), notes.strip(), self.capture_id)
+            )
+        self.bus.publish("capture_info", **(self.capture_info() or {}))
+
+    def resume_offload(self, capture_id: str) -> None:
+        """Copy the files that an earlier capture is missing.
+
+        Raises
+        ------
+        CaptureStateError
+            If cameras are recording or being armed, the capture is not missing any files that
+            the connected cameras can give, or copying is not possible.
+        """
+        self._require_phase("copy missing videos", CapturePhase.IDLE, CapturePhase.ARMED, CapturePhase.STOPPED)
+        try:
+            self._offloader.resume(capture_id, [self._offload_target(c) for c in self._cameras.values()])
+        except OffloadError as exc:
+            raise CaptureStateError(str(exc)) from exc
 
     def set_auto_offload(self, enabled: bool) -> None:
         try:
@@ -502,6 +570,12 @@ class CaptureController:
                 self._wand.retry(capture_id)
             except ValueError as error:
                 raise CaptureStateError(str(error)) from error
+
+    def set_delete_after_offload(self, enabled: bool) -> None:
+        try:
+            self._offloader.set_delete_after(enabled)
+        except OffloadError as exc:
+            raise CaptureStateError(str(exc)) from exc
 
     def cancel_offload(self) -> None:
         self._offloader.cancel()
@@ -533,6 +607,7 @@ class CaptureController:
             "seq": self.bus.seq,
             "phase": str(self.phase),
             "capture_id": self.capture_id,
+            "capture": self.capture_info(),
             "cameras": {c.label: self._camera_view(c) for c in self._cameras.values()},
             "checklist": self._checklist_view(),
             "alerts": [vars(a) for a in self._alerts.values()],
@@ -591,6 +666,8 @@ class CaptureController:
             "recording": st.recording,
             "mode": cam.mode.name if cam.mode else None,
             "settings_control": cam.driver.settings_control,
+            "address": st.detail.get("host"),
+            "network": st.detail.get("network"),
         }
 
     def _plan_modes(self, cams: list[_Camera], setup: str | None, modes: dict[str, str] | None) -> None:
@@ -625,10 +702,21 @@ class CaptureController:
     def _camera_settings(self, cam: _Camera) -> dict[str, Any]:
         return cam.mode.settings if cam.mode is not None else self._settings
 
+    async def _sleep(self, cam: _Camera) -> None:
+        """Close the link of a camera that is connected only when needed."""
+        if not cam.driver.link_on_demand:
+            return
+        try:
+            await asyncio.wait_for(cam.driver.sleep(), self._arm_timeout)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s: closing the link failed: %r", cam.label, exc)
+
     async def _arm_one(self, cam: _Camera) -> ArmResult:
         if cam.mode is not None and cam.mode.problem:
             return ArmResult(False, (cam.mode.problem,))
         try:
+            if cam.driver.link_on_demand:
+                await asyncio.wait_for(cam.driver.wake(), self._wake_timeout)
             return await asyncio.wait_for(cam.driver.arm(self._camera_settings(cam)), self._arm_timeout)
         except Exception as exc:  # noqa: BLE001
             return ArmResult(False, (f"arm failed: {exc!r}",))

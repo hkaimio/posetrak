@@ -377,7 +377,7 @@ def test_disabled_camera_is_skipped(make_rig) -> None:
 
     async def scenario():
         await rig.ctl.connect()
-        rig.ctl.set_enabled("cam2", False)
+        await rig.ctl.set_enabled("cam2", False)
         report = await rig.ctl.arm()
         assert report.ready
         return await rig.ctl.start_capture()
@@ -385,6 +385,55 @@ def test_disabled_camera_is_skipped(make_rig) -> None:
     report = run(scenario())
     assert set(report.outcomes) == {"cam0", "cam1"}
     assert "inst-cam2" not in rig.events()
+
+
+def test_a_camera_with_an_on_demand_link_is_connected_only_for_a_capture(make_rig) -> None:
+    rig = make_rig()
+    cam = rig.drivers[2]
+    cam.link_on_demand = True
+    woken, slept = [], []
+
+    connect = cam.connect
+
+    async def wake():
+        woken.append(1)
+        await connect()
+
+    async def sleep():
+        slept.append(1)
+
+    cam.wake, cam.sleep = wake, sleep
+
+    async def scenario():
+        await rig.ctl.connect()
+        assert not woken and not slept
+        assert (await rig.ctl.arm()).ready
+        assert woken and not slept
+        await rig.ctl.start_capture()
+        await rig.ctl.stop_capture()
+        return len(slept)
+
+    assert run(scenario()) == 1
+
+
+def test_excluding_a_camera_with_an_on_demand_link_closes_it(make_rig) -> None:
+    rig = make_rig()
+    slept = []
+
+    async def sleep():
+        slept.append(1)
+
+    rig.drivers[2].link_on_demand = True
+    rig.drivers[2].sleep = sleep
+
+    async def scenario():
+        await rig.ctl.connect()
+        await rig.ctl.set_enabled("cam0", False)
+        assert not slept
+        await rig.ctl.set_enabled("cam2", False)
+
+    run(scenario())
+    assert slept == [1]
 
 
 def test_events_and_snapshot_describe_the_same_state(make_rig) -> None:

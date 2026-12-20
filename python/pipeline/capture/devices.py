@@ -163,6 +163,10 @@ class CameraDriver(ABC):
     #: ``"driver"``: :meth:`arm` applies the settings and reads them back. ``"manual"``: the
     #: camera cannot be configured remotely, the operator sets it by hand and confirms it.
     settings_control: str = "driver"
+    #: True when an open link keeps the camera awake, or trying to open one wakes it. The link is then
+    #: closed while the camera is idle: it is opened by :meth:`wake` when a capture is armed and closed
+    #: by :meth:`sleep` when the capture is over, so that the camera can sleep and be charged.
+    link_on_demand: bool = False
 
     def __init__(self, label: str) -> None:
         self.label = label
@@ -197,6 +201,19 @@ class CameraDriver(ABC):
     async def media_info(self, file: MediaFile) -> dict[str, Any]:
         """Metadata the camera keeps about a recording; empty if it has none."""
         return {}
+
+    #: True when the driver can delete a recording from the camera
+    supports_delete: bool = False
+
+    async def delete(self, file: MediaFile) -> None:
+        """Delete a recording from the camera.
+
+        Raises
+        ------
+        OffloadError
+            If the recording is still on the camera afterwards.
+        """
+        raise OffloadError(f"{self.label}: this camera type cannot delete recordings over the link")
 
     async def download(self, file: MediaFile, dest: Path, progress: ProgressCallback | None = None) -> Downloaded:
         """Copy a recording to *dest*, resuming a partial copy left by an earlier attempt.
@@ -244,6 +261,12 @@ class CameraDriver(ABC):
     @abstractmethod
     async def close(self) -> None:
         """Release the link and stop background work."""
+
+    async def wake(self) -> None:
+        """Open the link of a camera with ``link_on_demand`` and wait until it is up (or gives up)."""
+
+    async def sleep(self) -> None:
+        """Close the link of a camera with ``link_on_demand``; it may be opened again by :meth:`wake`."""
 
 
 class ManualDriver(CameraDriver):

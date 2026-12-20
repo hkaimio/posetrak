@@ -173,6 +173,17 @@ function useRecordingTimer(phase) {
 
 const STATE_CLASS = { recording: "rec", ready: "ok", armed: "ok", fault: "bad", offline: "bad", stopped: "", stopping: "warn" };
 
+function CaptureInfo({ capture, info, setInfo, canEdit, onSave }) {
+  const changed = capture && (info.label !== capture.label || info.notes !== capture.notes);
+  return html`
+    <h2>${capture ? `Capture ${capture.number}` : "Next capture"}</h2>
+    <div class="capture-info">
+      <input type="text" placeholder="Name" value=${info.label} disabled=${!canEdit} onInput=${(e) => setInfo({ ...info, label: e.target.value })} />
+      <textarea rows="2" placeholder="Comments" value=${info.notes} disabled=${!canEdit} onInput=${(e) => setInfo({ ...info, notes: e.target.value })}></textarea>
+      ${changed && canEdit && html`<button class="small" onClick=${onSave}>Save</button>`}
+    </div>`;
+}
+
 function CameraTile({ cam, options, override, canControl, onAction, onMode }) {
   const lowBattery = cam.battery_pct != null && cam.battery_pct < 15;
   const lowStorage = cam.storage_remaining_s != null && cam.storage_remaining_s < 300;
@@ -187,6 +198,7 @@ function CameraTile({ cam, options, override, canControl, onAction, onMode }) {
         <span>battery</span><span class=${lowBattery ? "low" : ""}>${cam.battery_pct == null ? "–" : `${cam.battery_pct} %`}</span>
         <span>storage</span><span class=${lowStorage ? "low" : ""}>${formatStorage(cam.storage_remaining_s)}</span>
         <span>control</span><span>${cam.confidence}</span>
+        ${cam.address && html`<span>address</span><span>${cam.address}${cam.network ? ` (${cam.network})` : ""}</span>`}
         ${cam.enabled && html`<span>mode</span><span>${cam.mode ?? "–"}${cam.settings_control === "manual" ? " (set by hand)" : ""}</span>`}
         ${cam.overheating && html`<span class="low">heat</span><span class="low">hot</span>`}
       </div>
@@ -211,7 +223,7 @@ function CameraTile({ cam, options, override, canControl, onAction, onMode }) {
 const MB = (bytes) => `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`;
 const OFFLOAD_STATE = { waiting: "waiting", copying: "copying", registering: "adding to the capture", done: "done", failed: "failed", skipped: "skipped" };
 
-function Offload({ offload, canControl, canCopyNow, onAuto, onNow, onCancel }) {
+function Offload({ offload, canControl, canCopyNow, canResume, onAuto, onDeleteAfter, onNow, onCancel, onResume }) {
   if (!offload.available) return null;
   const cams = Object.entries(offload.cameras).sort(([a], [b]) => a.localeCompare(b));
   const summary = offloadSummary(offload);
@@ -221,12 +233,28 @@ function Offload({ offload, canControl, canCopyNow, onAuto, onNow, onCancel }) {
       <input type="checkbox" checked=${offload.auto} disabled=${!canControl || offload.busy} onChange=${(e) => onAuto(e.target.checked)} />
       <span>Copy the videos to this computer after stopping</span>
     </label>
+    <label class="auto-offload">
+      <input type="checkbox" checked=${offload.delete_after} disabled=${!canControl || offload.busy} onChange=${(e) => onDeleteAfter(e.target.checked)} />
+      <span>Delete a video from its camera once its copy has been checked</span>
+    </label>
     ${offload.busy &&
     html`
       <div class="progress"><div style=${`width:${Math.round(summary.fraction * 100)}%`}></div></div>
       <div class="muted">${MB(summary.done)} of ${MB(summary.total)}</div>
       ${canControl && html`<button class="small" onClick=${onCancel}>Cancel copying</button>`}`}
     ${canCopyNow && html`<button class="small" onClick=${onNow}>Copy the videos now</button>`}
+    ${(offload.incomplete ?? []).map(
+      (c) => html`
+        <div key=${c.capture_id} class="incomplete">
+          <strong>Capture ${c.number} is missing videos</strong>
+          ${Object.entries(c.cameras).map(
+            ([label, cam]) => html`<div class="fault-text">
+              ${label}: ${cam.files.map((f) => `${f.split("/").pop()}${cam.partial[f] ? ` (${MB(cam.partial[f])} copied)` : ""}`).join(", ")}
+            </div>`,
+          )}
+          ${canResume && html`<button class="small" onClick=${() => onResume(c.capture_id)}>Copy the missing videos</button>`}
+        </div>`,
+    )}
     <div class="offload-list">
       ${cams.map(
         ([label, c]) => html`
@@ -236,7 +264,7 @@ function Offload({ offload, canControl, canCopyNow, onAuto, onNow, onCancel }) {
             ${c.error && html`<div class="fault-text">${c.error}</div>`}
             ${c.videos.map(
               (v) => html`<div class=${v.status === "ok" || v.status === "mode_assumed" ? "muted" : "fault-text"}>
-                ${v.file}: ${v.mode ?? "no mode"}${v.status === "ok" ? "" : ` (${v.status.replaceAll("_", " ")})`}${v.notes ? ` – ${v.notes}` : ""}
+                ${v.file}: ${v.mode ?? "no mode"}${v.status === "ok" ? "" : ` (${v.status.replaceAll("_", " ")})`}${v.deleted ? " – deleted from the camera" : ""}${v.notes ? ` – ${v.notes}` : ""}
               </div>`,
             )}
           </div>`,
@@ -306,6 +334,11 @@ function App() {
   useLeaseKeeper(perms.mine);
   useWakeLock(state.phase === "recording");
 
+  // Name and comments of the capture: the text for the next capture before one has started, then the capture's own.
+  const [info, setInfo] = useState({ label: "", notes: "" });
+  const captureNumber = state.capture?.number ?? null;
+  useEffect(() => setInfo({ label: state.capture?.label ?? "", notes: state.capture?.notes ?? "" }), [captureNumber]);
+
   const run = useCallback(
     async (fn) => {
       setBusy(true);
@@ -336,7 +369,7 @@ function App() {
   const start = () =>
     run(async () => {
       setConfirming(false);
-      const r = await call("POST", "/capture/start", {});
+      const r = await call("POST", "/capture/start", { label: info.label, notes: info.notes });
       dispatch({ type: "report", report: { ...r, title: r.ok ? "Started" : "Start incomplete" } });
     });
   const stop = () =>
@@ -351,9 +384,15 @@ function App() {
       if (what === "enabled") return call("POST", `${base}/enabled`, { enabled: value });
       return call("POST", `${base}/manual`);
     });
+  const saveInfo = () => run(() => call("POST", "/capture/info", info));
   const onAuto = (enabled) => run(() => call("POST", "/offload/auto", { enabled }));
+  const onDeleteAfter = (enabled) => {
+    if (enabled && !window.confirm("Delete each video from its camera after its copy has been checked and added to the capture? Deleted videos cannot be recovered from the camera.")) return;
+    run(() => call("POST", "/offload/delete-after", { enabled }));
+  };
   const onCopyNow = () => run(() => call("POST", "/capture/offload"));
   const onCancelCopy = () => run(() => call("POST", "/offload/cancel"));
+  const onResumeCopy = (capture_id) => run(() => call("POST", "/offload/resume", { capture_id }));
   const onTick = (id, done) => run(() => call("POST", `/checklist/${encodeURIComponent(id)}`, { done }));
 
   const chosen = chosenSetup(state, setup);
@@ -392,6 +431,8 @@ function App() {
         </select>
       </label>`}
 
+    <${CaptureInfo} capture=${state.capture} info=${info} setInfo=${setInfo} canEdit=${perms.mine} onSave=${saveInfo} />
+
     <${Report} report=${state.report} />
     <${Checklist} items=${state.checklist} canControl=${perms.mine} onTick=${onTick} />
 
@@ -399,9 +440,12 @@ function App() {
       offload=${state.offload}
       canControl=${perms.mine}
       canCopyNow=${perms.mine && state.phase === "stopped" && !state.offload.busy && !state.offload.auto && Object.keys(state.offload.cameras).length === 0}
+      canResume=${perms.mine && ["idle", "armed", "stopped"].includes(state.phase) && !state.offload.busy}
       onAuto=${onAuto}
+      onDeleteAfter=${onDeleteAfter}
       onNow=${onCopyNow}
       onCancel=${onCancelCopy}
+      onResume=${onResumeCopy}
     />
 
     <h2>Cameras</h2>

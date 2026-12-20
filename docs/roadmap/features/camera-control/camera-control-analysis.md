@@ -157,14 +157,33 @@ button presses. Verified capabilities (on X3 / RS 1-inch):
 
 Known limitations, which the design must absorb:
 
-- **No status feedback** — the remote protocol is fire-and-forget. There is no known way
-  to confirm over BLE that recording actually started. (Spike: check whether the Ace Pro 2
-  reflects recording state in its BLE advertisement or notifies on any characteristic.)
+- **No status feedback** in the published descriptions of the X3 and RS 1-inch. The Ace Pro 2
+  does report its state, see below.
 - **Wake payloads differ per model** and possibly per unit — must be captured per camera
   (one-time sniffing step at device-registration time).
 - **Ace Pro 2 specifically is untested** with this code. Third-party remote compatibility
   strongly suggests the same protocol family, but this is the single highest-risk
   assumption in the whole design → verification spike S1 in the design doc.
+
+### What the camera tells the remote
+
+Measured on an Ace Pro 2 with an ESP32 presenting itself as the remote. The camera writes
+frames `FE EF FE <type> ...` to the remote's characteristic `ce81`; type `0x10` carries the
+text of the remote's display.
+
+| State | Display text | Seen |
+|---|---|---|
+| idle | mode, e.g. `4K\|120\|L`, and a remaining time, e.g. `3h45m` | about once a second |
+| recording | running timer `.00:00:05` | about once a second |
+
+- Start: the first timer text, `.00:00:00`, arrived 0.6 to 0.8 s after the shutter command
+  (4 recordings).
+- Stop: the timer ends and the idle texts return 2 to 3.5 s after the command. A status frame
+  (type `0x02`) with different content arrived after 0.3 to 0.7 s; its meaning is not known.
+
+So start and stop can be confirmed, and resolution, frame rate and lens can be checked before
+a recording (not set). The camera can therefore be a confirmed device rather than a commanded one.
+Image stabilisation is not in the text.
 
 ### Mode enforcement
 

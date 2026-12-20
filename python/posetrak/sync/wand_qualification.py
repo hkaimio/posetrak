@@ -16,6 +16,13 @@ SCHEMA = "posetrak.wand-qualification.v2"
 # only, within the stated tolerance of its intervals) or none (no time in the map).
 LEVELS = ("fine", "coarse", "none")
 MIN_TIMED_CAMERAS = 3
+# A domain whose rejected frames are both rare overall and never bunched is reported like a clean one
+# ("sparse_rejection"). The share keeps a handful of stray frames from labelling a camera, while staying
+# well under the 5 % the held-out p95 test already tolerates; the per-second count separates stray frames
+# from a burst, which a low share alone cannot (a burst in a long take is still a low share). Rejected
+# frames stay unqualified and shown either way.
+SPARSE_REJECTION_MAX_SHARE = 0.02
+SPARSE_REJECTION_MAX_PER_SECOND = 12
 
 
 def _intersect(left, right):
@@ -31,6 +38,24 @@ def _intersect(left, right):
         else:
             j += 1
     return result
+
+
+def rejection_load(rejected_ordinals, decoded, window):
+    """Share of decoded frames rejected, and the most rejected frames in any *window* native frames.
+
+    Args:
+        rejected_ordinals: Native ordinals of the rejected frames.
+        decoded: Number of observed plus contradicted frames.
+        window: Window length in native frames (one second).
+
+    Returns:
+        ``(share, most_in_window)``; both 0 when nothing is rejected.
+    """
+    ords = np.sort(np.asarray(rejected_ordinals, int))
+    if not len(ords):
+        return 0.0, 0
+    last = np.searchsorted(ords, ords + window, side="left")
+    return len(ords) / max(decoded, 1), int((last - np.arange(len(ords))).max())
 
 
 def _overlapping_spans(spans):
@@ -247,6 +272,16 @@ def qualify_wand_candidate(
                 blocked.append(
                     "missing:clock-validation.json/refit_result,refit_evidence,independent_coarse_checks"
                 )
+            codes = evidence[vid].get(prefix + "support_code", np.array([]))
+            share, per_window = rejection_load(
+                evidence[vid][prefix + "ordinals"][codes == 2] if len(codes) else [],
+                int(np.count_nonzero((codes == 1) | (codes == 2))),
+                max(1, round(1 / cadence)) if cadence > 0 else n,
+            )
+            sparse = bool(rejected) and (
+                share <= SPARSE_REJECTION_MAX_SHARE
+                and per_window <= SPARSE_REJECTION_MAX_PER_SECOND
+            )
             classification = (
                 (
                     "insufficient_calibration"
@@ -254,6 +289,8 @@ def qualify_wand_candidate(
                     else "unresolved_clock_epoch_contradiction"
                 )
                 if blocked
+                else "sparse_rejection"
+                if sparse
                 else "local_rejection"
                 if rejected
                 else "clean"
@@ -265,11 +302,13 @@ def qualify_wand_candidate(
                     classification=classification,
                     reasons=blocked,
                     rejected_intervals=rejected,
+                    rejected_share=share,
+                    most_rejected_in_one_second=per_window,
                     validation=validation_record,
                 )
             )
             issues.extend(f"{cam}:domain{dom}:{reason}" for reason in blocked)
-            if rejected and not blocked:
+            if rejected and not blocked and not sparse:
                 local_rejections.append(f"{cam}:domain{dom}:local_rejection")
             clock = d["clock"]
             prefix = f"domain{d['pts_segment']}_"
@@ -390,7 +429,7 @@ def qualify_wand_candidate(
     status = "needs-attention" if issues else "partial" if local_rejections or notes else "ready"
     record = dict(
         schema=SCHEMA,
-        policy="interval-tested-prediction-v2",
+        policy="interval-tested-prediction-v3",
         selectable=not issues,
         local_rejections=local_rejections,
         excluded_intervals=excluded_intervals,

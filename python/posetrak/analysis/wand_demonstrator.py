@@ -33,6 +33,7 @@ from posetrak.db.wand_analysis import (
 from posetrak.db.sync_repository import POLICY, UnsupportedSyncFormat
 from posetrak.sync.from_analysis import fingerprint
 from posetrak.analysis.reusable_wand import decoder_reads_static
+from posetrak.sync.qualification_text import state_word
 
 
 class StaleInputs(ValueError):
@@ -367,7 +368,7 @@ def summary(session, config_id, *, timings=None, reused=False):
 
 def render_summary(value):
     lines = [
-        f"Capture {value['capture_id']}: {value['qualification']['status']}",
+        f"Capture {value['capture_id']}: {state_word(value['qualification']['status'])}",
         f"Configuration: {value['sync_config_id']} (reused={value['reused']})",
         f"Selected: {value['selected_sync_config_id']}",
         "Reference: image-derived, independently unverified. Uncertainty: unknown.",
